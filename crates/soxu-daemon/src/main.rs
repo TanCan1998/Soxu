@@ -327,6 +327,10 @@ async fn main() -> anyhow::Result<()> {
     // 时不启动（不删历史、不回填双序号、不自动 VACUUM）。任务持有弱引用，
     // 守护进程释放后自行退出，不会延长其生命周期。
     let _event_retention = soxu_daemon::state::spawn_event_retention(&state);
+    // 调度 tick：把到点的定时/心跳定义真正推进下去。缺省 30 秒一轮，
+    // `SOXU_SCHEDULE_TICK=off` 时不注册，`SOXU_SCHEDULE_TICK_SECS` 覆盖周期；
+    // 任务持弱引用，不延命、不参与关停等待（`drop(state)` 后自行退出）。
+    let _schedule_tick = soxu_daemon::state::spawn_schedule_tick(&state);
     info!(
         address = %local_addr,
         magpie_detected = state.magpie_detected(),
