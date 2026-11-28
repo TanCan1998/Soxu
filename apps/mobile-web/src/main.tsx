@@ -91,10 +91,12 @@ import {
   type StoredPairing,
 } from "@/lib/daemon-client";
 import {
+  appendRetainedTurn,
   eventToViewUpdaters,
   mapSnapshot,
   pickDefaultSession,
-  upsertMappedTurn,
+  retainTurnMessages,
+  sessionModelKey,
 } from "@/lib/daemon-store";
 import { type EventEnvelope, type ServerHello } from "@/lib/daemon-protocol";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -352,7 +354,7 @@ function MobileAppInner({
           ? target.kind === "workspace" && session.target.workspace_id === target.id
           : target.kind === "quick" && session.target.chat_id === target.id
         : false;
-      if (isCurrent) setTurns((cur) => upsertMappedTurn(cur, message));
+      if (isCurrent) setTurns((cur) => appendRetainedTurn(cur, message));
     }
     setSeqCursor((prev) => Math.max(prev, env.seq));
   }
@@ -387,6 +389,22 @@ function MobileAppInner({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
+
+  // 会话切换释放：切换工作区/快聊时清空上一会话的 UI 模型，避免多会话回合在同一数组里叠加
+  // （参考 t3code threadOverlayRetention：会话级状态不得越过它所属的会话存活）。
+  const sessionKey = sessionModelKey(
+    targetKind === "workspace"
+      ? { kind: "workspace", id: selectedWorkspaceId }
+      : { kind: "quick", id: selectedQuickChatId },
+  );
+  const sessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    if (sessionKeyRef.current === sessionKey) return;
+    sessionKeyRef.current = sessionKey;
+    setTurns([]);
+    setOpenTools({});
+    setDiffExpanded({});
+  }, [sessionKey]);
 
   // ---------- 真实 Daemon 链路：#offer= 自动配对 / WS 连接 / 增量事件应用 ----------
 
@@ -727,16 +745,18 @@ function MobileAppInner({
   function handlePromoteSteerItem(item: QueuedPromptItem) {
     const nextSeq = seqCursor + 2;
     setSeqCursor(nextSeq);
-    setTurns((prev) => [
-      ...prev,
-      { id: `turn-q-${nextSeq}`, role: "user", author: "你", text: item.text, badge: "提级为热纠偏" },
-      {
-        id: `turn-qa-${nextSeq + 1}`,
-        role: "assistant",
-        author: `${cli} · ${model}`,
-        text: `已提级为热纠偏，优先处理排队指令：「${item.text}」。`,
-      },
-    ]);
+    setTurns((prev) =>
+      retainTurnMessages([
+        ...prev,
+        { id: `turn-q-${nextSeq}`, role: "user", author: "你", text: item.text, badge: "提级为热纠偏" },
+        {
+          id: `turn-qa-${nextSeq + 1}`,
+          role: "assistant",
+          author: `${cli} · ${model}`,
+          text: `已提级为热纠偏，优先处理排队指令：「${item.text}」。`,
+        },
+      ]).turns,
+    );
     setQueuedPrompts((prev) => prev.filter((q) => q.id !== item.id));
     flashToast("已将排队指令提级为热纠偏注入当前回合");
   }
@@ -829,7 +849,14 @@ function MobileAppInner({
       };
       setQuickChats((prev) =>
         prev.map((q) =>
-          q.id === activeQuickChat.id ? { ...q, updatedAt: "刚刚", messages: [...q.messages, uMsg, aMsg] } : q,
+          q.id === activeQuickChat.id
+            ? {
+                ...q,
+                updatedAt: "刚刚",
+                // 每个快聊按自己的会话维护上限，避免切回时多会话消息叠加。
+                messages: appendRetainedTurn(appendRetainedTurn(q.messages, uMsg), aMsg),
+              }
+            : q,
         ),
       );
       setContextTokens((cur) => cur + Math.max(1200, text.length * 40));
@@ -890,7 +917,7 @@ function MobileAppInner({
           ? `已在不中断当前进程前提下热纠偏：收到指令「${text}」，正在应用至活跃上下文。`
           : `已按「${permLabel}」策略接收新指令，正在执行检验。`,
     };
-    setTurns((prev) => [...prev, userTurn, replyTurn]);
+    setTurns((prev) => retainTurnMessages([...prev, userTurn, replyTurn]).turns);
     setContextTokens((cur) => cur + Math.max(1800, text.length * 45));
     if (!isDirectChip) {
       setComposerChips([]);
