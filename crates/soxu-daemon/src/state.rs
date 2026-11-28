@@ -57,6 +57,21 @@ pub const DAEMON_FEATURES_ENV: &str = "SOXU_DAEMON_FEATURES";
 /// 调度定义持久化文件名（与 `soxu-daemon.db` 同放在宿主数据目录）。
 pub const SCHEDULES_STORE_FILE: &str = "schedules.json";
 
+/// 调度 tick 开关：`off`/`0`/`false`/`no`/`disabled` 关闭，缺省开启。
+///
+/// 关闭后守护进程不再注册周期任务：定时调度与心跳都不会由宿主自动触发，
+/// 只有显式调用 [`DaemonState::tick_schedules_once`] 才会推进一次。
+pub const SCHEDULE_TICK_ENV: &str = "SOXU_SCHEDULE_TICK";
+
+/// 调度 tick 间隔覆盖，单位秒（缺省 [`DEFAULT_SCHEDULE_TICK_INTERVAL_SECS`]）。
+pub const SCHEDULE_TICK_INTERVAL_ENV: &str = "SOXU_SCHEDULE_TICK_SECS";
+
+/// 默认调度 tick 间隔：30 秒。
+///
+/// 协议规定固定周期不得短于 60 秒、cron 粒度为 1 分钟，因此半分钟的轮询粒度
+/// 已能把「到点 → 下发触发」的延迟压到半个周期以内，同时保持空转成本可忽略。
+pub const DEFAULT_SCHEDULE_TICK_INTERVAL_SECS: u64 = 30;
+
 /// 域事件出口：与 [`DaemonState`] 共用同一条「落盘 + 广播」管线。
 ///
 /// 域服务会在自己的后台线程（脚本执行器、PTY 排流线程）里回调事件出口，
@@ -272,6 +287,132 @@ pub fn spawn_event_retention(state: &Arc<DaemonState>) -> Option<tokio::task::Jo
             drop(state);
         }
     }))
+}
+
+/// 调度 tick 运行配置。
+///
+/// 把环境变量翻译成显式结构体，因此「关闭 / 覆盖周期」可以脱离进程级环境变量单测，
+/// 与留存开关 [`RetentionConfig`] 的取舍一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleTickConfig {
+    /// 是否注册周期任务（`SOXU_SCHEDULE_TICK=off` 时为 `false`）。
+    pub enabled: bool,
+    /// 周期长度，单位秒；恒大于 0。
+    pub interval_secs: u64,
+}
+
+impl Default for ScheduleTickConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_secs: DEFAULT_SCHEDULE_TICK_INTERVAL_SECS,
+        }
+    }
+}
+
+impl ScheduleTickConfig {
+    /// 由宿主环境翻译配置：关闭令牌与留存开关同义，周期只接受正整数秒。
+    #[must_use]
+    pub fn from_lookup(read: impl Fn(&str) -> Option<String>) -> Self {
+        let mut config = Self::default();
+        if let Some(raw) = read(SCHEDULE_TICK_ENV) {
+            config.enabled = !is_disabled_token(&raw);
+        }
+        if let Some(secs) = read(SCHEDULE_TICK_INTERVAL_ENV)
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+        {
+            config.interval_secs = secs;
+        }
+        config
+    }
+
+    /// 读取当前进程环境。
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+}
+
+/// 一轮宿主驱动的调度推进结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleTickOutcome {
+    /// 本轮执行器的收敛统计。
+    pub report: TickReport,
+    /// 本轮判定出的 Agent 空闲快照（心跳 `only_when_idle` 的唯一依据）。
+    pub agent_idle: bool,
+}
+
+/// 周期调度 tick 任务：把到点的定时与心跳定义真正推进下去。
+///
+/// 与 [`spawn_event_retention`] 同形：任务只持 `Weak<DaemonState>`，宿主释放后
+/// 自行退出，不延长守护进程生命周期；关停也不等待它——`DaemonState` 释放后下一轮
+/// `upgrade` 失败即 break。`SOXU_SCHEDULE_TICK=off` 时不注册，周期由
+/// `SOXU_SCHEDULE_TICK_SECS` 覆盖（缺省 30 秒）。
+pub fn spawn_schedule_tick(state: &Arc<DaemonState>) -> Option<tokio::task::JoinHandle<()>> {
+    spawn_schedule_tick_with_config(state, ScheduleTickConfig::from_env())
+}
+
+/// 以显式配置启动调度 tick 任务。
+///
+/// 配置解析与运行时装配分开，测试可注入「关闭」或更短周期，无需改动进程环境。
+/// 周期任务在无异步运行时（纯同步测试）下不启动，调用方可显式跑一轮
+/// [`DaemonState::tick_schedules_once`]。
+pub fn spawn_schedule_tick_with_config(
+    state: &Arc<DaemonState>,
+    config: ScheduleTickConfig,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !config.enabled {
+        tracing::debug!(
+            env = SCHEDULE_TICK_ENV,
+            "调度 tick 已关闭：定时与心跳不会由宿主自动触发"
+        );
+        return None;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return None;
+    };
+    // 周期为 0 会让 interval 陷入忙等，构造时就收敛到 1 秒。
+    let interval_secs = config.interval_secs.max(1);
+    let weak = Arc::downgrade(state);
+    Some(handle.spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 第一次 tick 立即返回：启动瞬间不抢在宿主完成装配前触发。
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let Some(state) = weak.upgrade() else {
+                break;
+            };
+            match state.tick_schedules_once() {
+                // 空转（无到点、无跳过、无过期）不刷屏：只有真实动作才留 info。
+                Ok(outcome) if !outcome.report.is_quiet() => tracing::info!(
+                    triggered = outcome.report.triggered,
+                    gated = outcome.report.gated,
+                    idle_skipped = outcome.report.idle_skipped,
+                    expired = outcome.report.expired,
+                    agent_idle = outcome.agent_idle,
+                    "调度 tick 完成"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    summary = %error.summary_zh,
+                    detail = error.diagnostic_detail.as_deref().unwrap_or("无底层细节"),
+                    "调度 tick 失败，下一轮重试"
+                ),
+            }
+            drop(state);
+        }
+    }))
+}
+
+/// 关闭令牌：与留存开关 `off`/`0`/`false`/`no`/`disabled` 保持同一语义。
+fn is_disabled_token(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "off" | "0" | "false" | "no" | "disabled"
+    )
 }
 
 impl DaemonState {
@@ -601,7 +742,26 @@ impl DaemonState {
         self.catch_up_probe.pages_fetched.swap(0, Ordering::Relaxed)
     }
 
+    /// 读取完整状态快照（含 Worktree 宿主复核）。
     pub fn snapshot(&self) -> Result<StateSnapshot, ActionableError> {
+        let mut snapshot = self.load_persisted_snapshot()?;
+        for workspace in &mut snapshot.workspaces {
+            if matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
+                && !workspace.needs_recovery
+                && !self.worktree_directory_ready(&workspace.workspace_id)?
+            {
+                workspace.needs_recovery = true;
+                workspace.recovery_reason = Some("Worktree 需要重新通过宿主接入复核".to_owned());
+            }
+        }
+        Ok(snapshot)
+    }
+
+    /// 读取持久化快照，不做 Worktree 宿主复核。
+    ///
+    /// 心跳空闲判定只需要会话与工作区记录：某个 Worktree 目录临时不可用不应让周期任务
+    /// 反复失败，因此这条路径只读库表，两条路径共用同一装配。
+    fn load_persisted_snapshot(&self) -> Result<StateSnapshot, ActionableError> {
         let (agents, models) = {
             let orch = self
                 .orchestrator
@@ -623,20 +783,9 @@ impl DaemonState {
             .values()
             .cloned()
             .collect();
-        let mut snapshot = self
-            .store
+        self.store
             .load_snapshot(&agents, &models, subagents, pending_inputs)
-            .map_err(internal_err)?;
-        for workspace in &mut snapshot.workspaces {
-            if matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
-                && !workspace.needs_recovery
-                && !self.worktree_directory_ready(&workspace.workspace_id)?
-            {
-                workspace.needs_recovery = true;
-                workspace.recovery_reason = Some("Worktree 需要重新通过宿主接入复核".to_owned());
-            }
-        }
-        Ok(snapshot)
+            .map_err(internal_err)
     }
 
     /// 校验远程设备 Bearer 令牌（含未吊销、存在性及空闲锁定超时检查）。
@@ -1487,6 +1636,24 @@ impl DaemonState {
         self.domain.schedules.tick_with_idle(agent_idle)
     }
 
+    /// 当前 Agent 是否空闲（心跳 `only_when_idle` 的宿主快照）。
+    ///
+    /// 判定只看会话自身的进行中标志，不把「存在会话」当忙，详见
+    /// [`schedules_agent_idle`]。
+    pub fn agent_idle(&self) -> Result<bool, ActionableError> {
+        let snapshot = self.load_persisted_snapshot()?;
+        Ok(schedules_agent_idle(&snapshot.sessions))
+    }
+
+    /// 一轮完整推进：先取空闲快照，再 `tick_schedules(agent_idle)`。
+    ///
+    /// 周期任务与测试共用这一入口，保证宿主侧判定与执行器语义只有一份实现。
+    pub fn tick_schedules_once(&self) -> Result<ScheduleTickOutcome, ActionableError> {
+        let agent_idle = self.agent_idle()?;
+        let report = self.tick_schedules(agent_idle)?;
+        Ok(ScheduleTickOutcome { report, agent_idle })
+    }
+
     /// 收敛一次调度运行结果（宿主执行完触发后回调）。
     ///
     /// 只在本次实例下发过触发事件时收敛；未知 `run_id` 返回可执行错误，
@@ -1709,6 +1876,27 @@ impl DaemonState {
         }
         Ok(())
     }
+}
+
+/// 会话是否仍占着 Agent：有活动 turn，或停在需要人工接管的桶。
+///
+/// 对齐 Padu `session_is_reapable` 的多条件判定：读会话自身的活动标志，
+/// 不把「会话存在」当成忙碌，也不看会话数量。
+fn session_occupies_agent(session: &SessionSummary) -> bool {
+    !matches!(session.lifecycle, TurnLifecycleState::Idle)
+        || matches!(
+            session.bucket,
+            WorkspaceBucket::Running | WorkspaceBucket::NeedsInput
+        )
+}
+
+/// 纯判定：给定会话集合，Agent 是否空闲（无活动 turn、无待接管会话）。
+///
+/// 没有任何会话时同样判为空闲——心跳等的是「Agent 手上没有活」，
+/// 不是「本机没有历史会话」。
+#[must_use]
+pub fn schedules_agent_idle(sessions: &[SessionSummary]) -> bool {
+    !sessions.iter().any(session_occupies_agent)
 }
 
 fn lock_err(name: &str) -> ActionableError {

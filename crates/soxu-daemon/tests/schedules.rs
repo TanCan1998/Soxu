@@ -1,18 +1,27 @@
 //! 调度域跨模块回归：门控、幂等、周期、重试、停用/删除收敛与持久化。
 
 use chrono::{DateTime, Duration, Utc};
+use soxu_daemon::state::{
+    ScheduleTickConfig, schedules_agent_idle, spawn_schedule_tick_with_config,
+};
 use soxu_daemon::{
-    FeatureGate, FinishOutcome, ManualClock, ScheduleEventSink, ScheduleService, ScheduleStore,
+    DaemonState, FeatureGate, FinishOutcome, ManualClock, SCHEDULES_STORE_FILE, ScheduleEventSink,
+    ScheduleService, ScheduleStore, StoredSchedule,
 };
 use soxu_protocol::{
-    ActionableError, CreateScheduleRequest, CronExpression, DaemonFeature, DeleteScheduleRequest,
-    ErrorCode, IdempotencyKey, ListSchedulesRequest, PauseScheduleRequest, ScheduleCadence,
-    ScheduleCommand, ScheduleCommandResult, ScheduleEvent, ScheduleId, ScheduleName,
-    ScheduleRetryPolicy, ScheduleRunOutcome, ScheduleRunResult, ScheduleState, ScheduleTrigger,
-    ScheduleValidityWindow, TriggerScheduleRequest,
+    ActionableError, CreateScheduleRequest, CronExpression, DaemonEvent, DaemonFeature,
+    DeleteScheduleRequest, ErrorCode, EventEnvelope, IdempotencyKey, ListSchedulesRequest,
+    PauseScheduleRequest, PermissionLevel, ScheduleCadence, ScheduleCommand, ScheduleCommandResult,
+    ScheduleEvent, ScheduleId, ScheduleName, ScheduleRetryPolicy, ScheduleRunOutcome,
+    ScheduleRunResult, ScheduleState, ScheduleSummary, ScheduleTrigger, ScheduleValidityWindow,
+    SessionSummary, SessionTarget, TriggerScheduleRequest, TurnLifecycleState, WorkspaceBucket,
 };
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration as StdDuration;
 use tempfile::TempDir;
+use tokio::sync::broadcast;
+use tokio::time::timeout;
 
 const START: i64 = 1_800_000_000;
 
@@ -664,4 +673,254 @@ fn api_errors_remain_actionable_and_non_mutating() {
     assert_eq!(error.code, ErrorCode::NotFound);
     assert!(service.is_empty());
     assert!(recorder.snapshot().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// #174 宿主接线：周期 tick、空闲判定与关停
+//
+// 协议规定固定周期不得短于 60 秒、cron 粒度为 1 分钟，因此无法通过公开创建入口
+// 得到「秒级后到点」的定义。夹具改用调度域自持的受控存储（`ScheduleStore`，生产同一条
+// fail-closed 加载路径）落一份 `next_run_at` 已到点或 1 秒后到点的定义，再由真实守护进程
+// 加载，从而在真实时钟下观察触发，不引入额外依赖或私有入口。
+// ---------------------------------------------------------------------------
+
+const TICK_WORKSPACE: &str = "wks_tick";
+const TICK_SCHEDULE: &str = "sch_tick_due";
+
+/// 落一份已排定的调度定义并打开守护进程（调度能力位已声明）。
+fn state_with_due_schedule(dir: &TempDir, due_at: DateTime<Utc>) -> Arc<DaemonState> {
+    let entry = StoredSchedule {
+        summary: ScheduleSummary {
+            schedule_id: ScheduleId::try_from(TICK_SCHEDULE.to_owned()).expect("调度标识"),
+            workspace_id: TICK_WORKSPACE.to_owned(),
+            name: ScheduleName::try_from("宿主接线巡检".to_owned()).expect("调度名称"),
+            cadence: ScheduleCadence::Interval { every_seconds: 60 },
+            trigger: ScheduleTrigger {
+                agent_id: "agent-tick".to_owned(),
+                model_id: None,
+                permission: None,
+                text: "检查当前状态".to_owned(),
+            },
+            validity: ScheduleValidityWindow::default(),
+            retry: ScheduleRetryPolicy::default(),
+            state: ScheduleState::Active,
+            next_run_at: Some(due_at),
+            last_run_at: None,
+            created_at: due_at - Duration::seconds(60),
+            updated_at: due_at - Duration::seconds(60),
+        },
+        paused: false,
+        last_result: None,
+        attempts: 0,
+        pending_retry: None,
+        idempotency_key: key("tick-host-wiring"),
+    };
+    let mut schedules = BTreeMap::new();
+    schedules.insert(entry.summary.schedule_id.clone(), entry);
+    ScheduleStore::new(dir.path().join(SCHEDULES_STORE_FILE))
+        .save(&schedules)
+        .expect("写入到点调度夹具");
+    Arc::new(
+        DaemonState::open(Some(dir.path()), "http://127.0.0.1:0", false)
+            .expect("打开测试守护进程")
+            .with_feature_gate(FeatureGate::from_features([DaemonFeature::Schedules]))
+            .expect("注入调度能力位"),
+    )
+}
+
+/// 在事件总线上等到下一条调度触发事件。
+async fn next_trigger(
+    events: &mut broadcast::Receiver<EventEnvelope<DaemonEvent>>,
+) -> soxu_protocol::ScheduleTriggeredEvent {
+    loop {
+        match events.recv().await {
+            Ok(envelope) => {
+                if let DaemonEvent::ScheduleActivity(ScheduleEvent::Triggered(triggered)) =
+                    envelope.payload
+                {
+                    return triggered;
+                }
+            }
+            Err(error) => panic!("事件总线异常：{error}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn single_tick_emits_trigger_and_never_repeats_the_same_occurrence() {
+    let temp = TempDir::new().expect("临时目录");
+    let state = state_with_due_schedule(&temp, Utc::now());
+    assert!(state.agent_idle().expect("空闲快照"), "无会话时应判为空闲");
+    let mut events = state.subscribe_events();
+
+    let outcome = state.tick_schedules_once().expect("推进一次调度");
+    assert!(outcome.report.triggered >= 1, "到点的定义必须被推进");
+    assert!(outcome.agent_idle, "无会话时心跳条件成立");
+    let triggered = timeout(StdDuration::from_secs(5), next_trigger(&mut events))
+        .await
+        .expect("事件总线应收到触发事件");
+    assert_eq!(triggered.schedule_id.as_str(), TICK_SCHEDULE);
+
+    // 同一计划时刻重复 tick 不得重复触发（沿用执行器「前移 next_run_at」语义）。
+    let repeated = state.tick_schedules_once().expect("重复推进");
+    assert!(repeated.report.is_quiet(), "重复 tick 必须空转");
+    assert!(
+        timeout(StdDuration::from_millis(300), next_trigger(&mut events))
+            .await
+            .is_err(),
+        "同一计划时刻不得下发第二个触发事件"
+    );
+}
+
+#[tokio::test]
+async fn spawned_tick_task_triggers_short_due_schedule_and_exits_with_the_state() {
+    let temp = TempDir::new().expect("临时目录");
+    // 1 秒后到点 + 1 秒 tick 间隔：触发应在一个秒级窗口内出现。
+    let state = state_with_due_schedule(&temp, Utc::now() + Duration::seconds(1));
+    let mut events = state.subscribe_events();
+    let handle = spawn_schedule_tick_with_config(
+        &state,
+        ScheduleTickConfig {
+            enabled: true,
+            interval_secs: 1,
+        },
+    )
+    .expect("注册周期 tick 任务");
+
+    let triggered = timeout(StdDuration::from_secs(20), next_trigger(&mut events))
+        .await
+        .expect("周期任务应在秒级窗口内触发到点调度");
+    assert_eq!(triggered.schedule_id.as_str(), TICK_SCHEDULE);
+    assert!(
+        timeout(StdDuration::from_secs(2), next_trigger(&mut events))
+            .await
+            .is_err(),
+        "周期任务同样不得重复触发同一计划时刻"
+    );
+
+    // 关停：状态释放后任务在下一次 tick 自行退出，宿主无需等待。
+    drop(state);
+    timeout(StdDuration::from_secs(10), handle)
+        .await
+        .expect("状态释放后 tick 任务应自行退出")
+        .expect("tick 任务应正常结束");
+}
+
+#[tokio::test]
+async fn disabled_config_registers_nothing_and_never_triggers() {
+    let temp = TempDir::new().expect("临时目录");
+    let state = state_with_due_schedule(&temp, Utc::now() + Duration::seconds(1));
+    let mut events = state.subscribe_events();
+    assert!(
+        spawn_schedule_tick_with_config(
+            &state,
+            ScheduleTickConfig {
+                enabled: false,
+                interval_secs: 1,
+            },
+        )
+        .is_none(),
+        "关闭时不注册周期任务"
+    );
+    assert!(
+        timeout(StdDuration::from_millis(1500), next_trigger(&mut events))
+            .await
+            .is_err(),
+        "没有宿主 tick 时到点定义不得自行触发"
+    );
+    // 反向确认：定义一直在等待宿主推进，显式推进一次才触发。
+    let outcome = state.tick_schedules_once().expect("显式推进一次");
+    assert_eq!(outcome.report.triggered, 1);
+}
+
+#[test]
+fn schedule_tick_config_translates_host_environment() {
+    assert_eq!(
+        ScheduleTickConfig::from_lookup(|_| None),
+        ScheduleTickConfig {
+            enabled: true,
+            interval_secs: 30,
+        },
+        "缺省开启，周期 30 秒"
+    );
+    assert!(
+        !ScheduleTickConfig::from_lookup(|key| {
+            (key == soxu_daemon::state::SCHEDULE_TICK_ENV).then(|| "off".to_owned())
+        })
+        .enabled,
+        "`off` 关闭周期任务"
+    );
+    assert_eq!(
+        ScheduleTickConfig::from_lookup(|key| {
+            (key == soxu_daemon::state::SCHEDULE_TICK_INTERVAL_ENV).then(|| " 7 ".to_owned())
+        })
+        .interval_secs,
+        7,
+        "周期可被环境覆盖"
+    );
+    assert_eq!(
+        ScheduleTickConfig::from_lookup(|key| {
+            (key == soxu_daemon::state::SCHEDULE_TICK_INTERVAL_ENV)
+                .then(|| "0".to_owned())
+                .or_else(|| {
+                    (key == soxu_daemon::state::SCHEDULE_TICK_ENV).then(|| "disabled".to_owned())
+                })
+        }),
+        ScheduleTickConfig {
+            enabled: false,
+            interval_secs: 30,
+        },
+        "非正周期被忽略，关闭令牌与留存开关同义"
+    );
+}
+
+#[test]
+fn agent_is_idle_only_when_no_session_holds_an_active_turn() {
+    let idle = session(TurnLifecycleState::Idle, WorkspaceBucket::Done);
+    assert!(schedules_agent_idle(&[]), "没有会话时判为空闲");
+    assert!(
+        schedules_agent_idle(&[idle.clone(), idle.clone()]),
+        "存在空闲会话不等于忙碌"
+    );
+    assert!(
+        !schedules_agent_idle(&[
+            idle.clone(),
+            session(TurnLifecycleState::Running, WorkspaceBucket::Running)
+        ]),
+        "有运行中会话即忙碌"
+    );
+    assert!(
+        !schedules_agent_idle(&[session(
+            TurnLifecycleState::Preparing,
+            WorkspaceBucket::Attention
+        )]),
+        "准备中的 turn 仍算活动 turn"
+    );
+    assert!(
+        !schedules_agent_idle(&[session(
+            TurnLifecycleState::Idle,
+            WorkspaceBucket::NeedsInput
+        )]),
+        "停在待接管桶的会话同样算忙碌"
+    );
+}
+
+fn session(lifecycle: TurnLifecycleState, bucket: WorkspaceBucket) -> SessionSummary {
+    SessionSummary {
+        session_id: "ses_tick_fixture".to_owned(),
+        target: SessionTarget::Workspace {
+            workspace_id: TICK_WORKSPACE.to_owned(),
+        },
+        title: "宿主接线会话".to_owned(),
+        agent_id: "agent-tick".to_owned(),
+        model_id: "agent-tick-default".to_owned(),
+        thinking: None,
+        permission: PermissionLevel::ReadOnly,
+        lifecycle,
+        bucket,
+        archived: false,
+        native_session_id: None,
+        created_at: at(START),
+        updated_at: at(START),
+    }
 }
