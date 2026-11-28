@@ -31,7 +31,7 @@
 | `L-010` | PR 关联与防竞态合入 | PR 正文裸写 `Closes #<num>` 不套反引号；合入强制带 `--match-head-commit <reviewed_sha>` | `L3 · Seen 1×` | `CODE_STANDARDS.md` / `SKILL.md` / 本文 |
 | `L-011` | `.ps1` UTF-8 防乱码 | 中文 Windows 无终端宿主默认 CP936；读写 `git` 输出的门禁脚本开头必设 `Console/OutputEncoding = UTF8` | `L3 · Seen 1×` | `check-all.ps1` / `verify-commits-and-privacy.ps1` |
 | `L-012` | Pi 上下文与缓存 | 项目级 `.pi/settings.json` 必设 `autoload: false` + `["!**"]` 禁 `context-mode` 防 `.pi/npm/` 漂移，且 `trust.json` 覆 worktrees | `L3 · Seen 1×` | `.pi/settings.json` / `.gitignore` / `SKILL.md` |
-| `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` 必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 4×` | 本文 / 波次验收 |
+| `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
 | `L-015` | 管道退出码 | `cargo ... \| tail` 拿到的是 `tail` 的 0；WSL/Linux 验证脚本必 `set -euo pipefail` 或查 `${PIPESTATUS[0]}`，重跑前 `--no-run` 重建并核对二进制 SHA/mtime | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-016` | 测试内子进程等待 | 观察“某子进程是否被派生”时，受测进程 stdin/stdout/stderr 全 `Stdio::null()`，证据只从 trace2 读；等待用 `spawn`+`try_wait`+截止+`kill`+回收窗口，五态可区分（成功/非零退出/超时/观察异常/回收未确认）；禁 `output()` 无界收集 | `L2 · Seen 1×` | 本文 / 波次验收 |
@@ -141,7 +141,7 @@
 
 ### `L-020` 同因扩围由主控裁决并入同一 PR，不越权也不碎片化
 - **场景与根因**（`Seen 1× (2026-11-27)`）：`#100` 首轮只修 `diff.rs` 一处，定向扫描发现 `probe.rs`/`worktrees.rs` 两处同因用例不在 Owned Paths 内。若子代理自行扩面即越权；若各自另开 Issue/PR，则需三轮独立验证、三轮 Darwin 重跑才能全部闭合，且每轮都会被前一处先行失败掩盖。
-- **预防动作**：先按 `[BLOCKED / NEED-DECISION]` 上报精确复现、目标执行顺序与掩盖机制，不动手修改；主控裁决后由主控把 Owned Paths 正式扩至同因文件，执行代理在同一工作树/分支续做并保留原环境、参考索引复用与安全边界，不重启代理或另开分支。
+- **预防动作**：先按 `[BLOCKED / NEED-DECISION]` 上报精确复现、目标执行顺序与掩盖机制，不动手修改；主控裁决后由主控把 Owned Paths 正式扩至同因文件，执行代理在同一工作树/分支续做并保留原环境、参考索引复用与安全边界，不重启代理或另开分支。起草任务书时先用 `rg` 定位符号的**真实文件**再写白名单（`#160` 的 `ServerHello` 实际在 `soxu-protocol/src/rpc.rs`，任务书却写了 `events.rs`，导致开工即阻塞）。
 - **验证方式**：三处用例在同一 PR 内同口径门控与改名，一次 WSL 全仓复验三处均实际执行通过；PR 正文与看板同步记录裁决与扩围原因。**状态**：活跃。
 
 ### `L-021` GitHub Actions 并发块按运行时求值，`queue: max` 不能与动态取消共存

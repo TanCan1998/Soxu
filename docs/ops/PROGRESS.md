@@ -17,6 +17,7 @@
 | **M4** | Live Mobile PWA & GPUI Workbench Foundation | ✅ 已完成 | PWA 去 Mock 接真实 Daemon WS、`rust-embed` 伺服、`#offer=`/6 位码配对、13 组视口真实渲染验收（PR `#126`）；GPUI App/主题/字体/i18n/焦点栈/四栏壳层（PR `#125`）；令牌三产物零漂移（PR `#120`） |
 | **M5** | GPUI Core Views: Transcript, Composer & Inspector | ✅ 已完成 | 时间线（`<=8.3Hz` 合批、5 类工具卡/审批卡/提问卡、20px 导航轨，PR `#132`）；输入舱（760px 同步宽、6 档权限、移交、三色圆环 + 11 项统计，PR `#131`）；右栏 Diff/Files、7 分区设置、核心模态（PR `#134`） |
 | **M6** | Scripts, PTY Terminal, Search & Automation | ✅ 功能完成 | 契约（PR `#137`）；脚本执行器 + 受控 PTY（PR `#142`）；检索 + Onboarding（PR `#141`）；调度中心 + 50k Diff（PR `#146`）；传输契约（PR `#149`）；daemon 端到端接线 + 真实冒烟 26 项（PR `#152`）。**剩余**：发版级打包 dry-run（需正式 tag，属用户发布决策） |
+| **M7** | Resource Lifecycle & Event Retention | 🟡 进行中 | 方案（PR `#157`）；采集脚本与门禁归因（`#162`/`#163`）+ 首批实测（PR `#165`/`#166`）；追平分页与游标（PR `#164`）；PTY/脚本生命周期与优雅关停（PR `#168`）。**剩余**：事件留存（`#167`）、UI 模型上限（`#169`） |
 
 ---
 
@@ -25,9 +26,9 @@
 - **主线基线**：`main` = `5e36a49`（`#157` 资源治理方案）。
 - **最近合入**：资源治理方案 `#157`（`5e36a49`，P0/P1 分级 + t3code/Paseo/Padu 对照 + 阶段 0–4 计划）、M3 恢复执行 `#156`（`d6b2aad`，原生身份绑定、受控解锁、journal 与未知结局留痕；整仓 `prune`/`repair`/在线移除仍只读）、M6 接线 `#152`（`7084de7`）、M6 传输契约 `#149`、M6-C `#146`、看板重构 `#145`。
 - **阶段 0 已完成**：采集脚本 `#158`（`80f5206`）与门禁归因 `#163`（`2f3b7e3`）合入；首批实测见 [`runtime-baseline-2026-11-28.md`](../dev/runtime-baseline-2026-11-28.md)：空载 daemon 10.1 MB 工作集、1 万条 16 KB 事件 148 MB、删空后仍占 148 MB（36,104 空闲页）。
-- **进行中**：`#160` 追平分页与游标一致性（PR `#164`，服务端分页 + 客户端游标 + reducer 修复）；`#161` PTY/脚本生命周期与优雅关停（`feat/161-pty-lifecycle`）。两路文件不重叠，均限 `CARGO_BUILD_JOBS=2`。
+- **进行中**：`#167` 事件日志双序号留存与磁盘回收（`feat/167-event-retention`，阶段 3）；`#169` 桌面/PWA 模型保留上限（阶段 4，待派发）。
 - **已知缺口（真实）**：`ClientHello` 无能力字段，M6 门控是守护进程级（`SOXU_DAEMON_FEATURES`，缺省全关）而非按连接级；调度节拍需宿主驱动，独立入口尚未起定时器。
-- **资源治理缺口（据 `docs/dev/resource-lifecycle-and-retention.md`）**：P0 追平分页 1000 条后仍报完成、PTY 生命周期未闭环、容量 check-then-act；P1 `event_log` 只增、UI 模型无上限、调度无 tick、关停未证明。均未修复，按阶段 1–4 推进。
+- **资源治理进展**：P0 三项已收口——追平分页（`#164`）、PTY 生命周期与容量竞态、优雅关停（`#168`）；剩余 P1：`event_log` 只增（`#167` 进行中）、UI 模型无上限（`#169`）、调度 tick 宿主接线仍未做。
 - **门禁**：三平台 Rust（windows/linux/macos-arm64）+ PWA + 格式 + 隐私 + `CI Gate`；合入统一 `--match-head-commit`，合并后归档工作树与分支。
 - **尚未交付**：Rewind/结构性提交、资源治理阶段 1–4、`direct` MCP 运行时挂载、非 Windows 宿主真机补测、Antigravity 项目入口与全代理验收、正式发布（未核验原生测试）。
 
