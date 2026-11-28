@@ -10,6 +10,9 @@
 //!   通过 [`session::CapacityLease`] 持有；检查与占用不再是两步，超限请求绝不派生子进程。
 //! * **终态即释放**：会话进入 `Exited` / `Closed` / `Failed` 时经终态回调立即归还许可
 //!   并从活动表摘除，`live_sessions()` 只统计真正活动的会话。
+//! * **终态即拒写**：终态落定与摘表之间存在窗口（落终态 → 下发事件 → 摘表），窗口内
+//!   会话仍在活动表却已不可用；输入与尺寸调整必须按墓碑口径返回同一个冲突错误，
+//!   绝不能写进已退出的 shell 再回执成功。
 //! * **有界墓碑**：摘除后保留最后快照（最多 [`PTY_TOMBSTONE_MAX`] 条、保留
 //!   [`PTY_TOMBSTONE_TTL`]），重复 `close` 与事后 `snapshot` 仍能拿到明确终态。
 //! * **周期回收**：宿主构造时若处于 tokio 运行时内，则启动维护任务
@@ -562,9 +565,19 @@ impl PtyHost {
         report
     }
 
+    /// 定位**可写**会话：终态会话即使在活动表中也按墓碑口径拒绝。
+    ///
+    /// 终态判定与摘表不是同一时刻（会话先落 `Exited` 并下发事件，再经终态回调摘表），
+    /// 只看活动表会让这个窗口内的写入落到已退出的 shell 上并回执成功；因此这里额外
+    /// 用 [`PtySession::is_terminal`] 把窗口收敛到与 `Located::Retired` 相同的结论。
     fn live_session(&self, pty_id: &PtySessionId) -> Result<Arc<PtySession>, ActionableError> {
         match self.table.locate(pty_id) {
-            Some(Located::Live(session)) => Ok(session),
+            Some(Located::Live(session)) => {
+                if session.is_terminal() {
+                    return Err(finished_session(pty_id, &session.snapshot()));
+                }
+                Ok(session)
+            }
             Some(Located::Retired(snapshot)) => Err(finished_session(pty_id, &snapshot)),
             None => Err(unknown_session(pty_id)),
         }

@@ -13,8 +13,8 @@
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use soxu_daemon::{
-    DaemonState, FeatureGate, FinishOutcome, PtyBackend, PtyChild, PtyControl, PtySpawnSpec,
-    build_router,
+    DaemonState, FeatureGate, FinishOutcome, PtyBackend, PtyChild, PtyControl, PtyEventSink,
+    PtyHost, PtySpawnSpec, build_router,
 };
 use soxu_protocol::{
     ActionableError, ClientHello, ClientKind, CreateScheduleRequest, DaemonEvent, DaemonFeature,
@@ -33,8 +33,8 @@ use soxu_protocol::{
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -203,6 +203,179 @@ impl PtyControl for FixedControl {
             exit_signal: None,
         }))
     }
+}
+
+// ---------------------------------------------------------------------------
+// 终态窗口夹具：把「已进入终态、尚未摘表」变成确定性时点
+// ---------------------------------------------------------------------------
+
+/// 可拦截的事件出口：在 `Exited` 事件下发时把输出泵线程停在缓冲区里。
+///
+/// 会话先落终态并下发事件，再经终态回调摘表；中间那段窗口原本只能靠抢先调度命中。
+/// 在本口挡住泵线程后，主线程可以确定性地「在终态已落定、表项尚未摘除时」发起写入。
+/// 这里只持弱引用：主线程断言失败并退出时窗口会自行放行，不会把泵线程钉死在缓冲里。
+struct TerminalWindowSink {
+    gate: Weak<TerminalWindow>,
+}
+
+impl PtyEventSink for TerminalWindowSink {
+    fn emit(&self, event: PtyEvent) {
+        if matches!(event, PtyEvent::Exited { .. })
+            && let Some(gate) = self.gate.upgrade()
+        {
+            gate.park_once();
+        }
+    }
+}
+
+#[derive(Default)]
+struct TerminalWindow {
+    state: Mutex<TerminalWindowState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct TerminalWindowState {
+    parked: bool,
+    released: bool,
+}
+
+impl TerminalWindow {
+    /// 泵线程调用：首次进入时向主线程报告并等待放行。
+    fn park_once(&self) {
+        let mut state = self.state.lock().expect("终态窗口锁");
+        if state.parked {
+            return;
+        }
+        state.parked = true;
+        self.cv.notify_all();
+        while !state.released {
+            state = self.cv.wait(state).expect("终态窗口等待");
+        }
+    }
+
+    /// 主线程调用：有界等待泵线程停在窗口内。
+    fn wait_until_parked(&self) {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut state = self.state.lock().expect("终态窗口锁");
+        while !state.parked {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "输出泵未在限期内停在终态窗口");
+            let (next, timeout) = self
+                .cv
+                .wait_timeout(state, remaining)
+                .expect("终态窗口等待");
+            state = next;
+            assert!(
+                !timeout.timed_out() || state.parked,
+                "输出泵未在限期内停在终态窗口"
+            );
+        }
+    }
+
+    /// 主线程调用：放行泵线程，让它继续走终态回调与摘表。
+    fn release(&self) {
+        let mut state = self.state.lock().expect("终态窗口锁");
+        state.released = true;
+        self.cv.notify_all();
+    }
+}
+
+impl Drop for TerminalWindow {
+    fn drop(&mut self) {
+        // 断言失败时也要放行泵线程，否则停住的线程会把测试进程钉住。
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.released = true;
+        self.cv.notify_all();
+    }
+}
+
+/// 确定性回归：终态已落定、表项尚未摘除时，写入与尺寸调整必须被拒绝。
+///
+/// 旧实现（`live_session` 只查活动表）在这个窗口内把数据写进已退出的 shell 并回执成功，
+/// 因此本函数就是 Issue #184 的「回退即 FAIL」守卫：不再依赖「事件先于摘表」的时序。
+fn assert_terminal_window_rejects_input() {
+    let root = TempDir::new().expect("工作区目录");
+    let window = Arc::new(TerminalWindow::default());
+    let host = PtyHost::new(
+        FeatureGate::from_features([DaemonFeature::ControlledPty]),
+        Arc::new(TerminalWindowSink {
+            gate: Arc::downgrade(&window),
+        }),
+        Arc::new(FixedOutputBackend::new(b"window".to_vec())),
+    );
+
+    let opened = host
+        .open(root.path(), open_pty_request())
+        .expect("打开会话");
+    window.wait_until_parked();
+
+    // 窗口成立性：会话已落终态，却仍在活动表里（终态回调还没执行）。
+    let live_in_window = host.live_sessions();
+    let terminal = host.snapshot(&opened.pty_id).expect("窗口内仍可查快照");
+    let tombstones_in_window = host.table_stats().tombstones;
+
+    // 在窗口内发起请求。旧实现会在这里写进已退出的 shell 并回执成功，所以先把结果
+    // 录下来，等放行泵线程之后再断言：断言失败不会把泵线程留在窗口里。
+    let write_in_window = host.write(&opened.pty_id, pty_input());
+    let resize_in_window = host.resize(&opened.pty_id, PtySize::new(120, 40).expect("合法尺寸"));
+
+    // 放行：终态回调应把这会话摘表并留下墓碑。
+    window.release();
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    while host.live_sessions() != 0 {
+        assert!(Instant::now() < deadline, "终态回调未在限期内摘表");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stats = host.table_stats();
+    let write_after_retire = host.write(&opened.pty_id, pty_input());
+    let closed = host.close(&opened.pty_id, PtyCloseReason::ClientRequest);
+
+    // ---- 以下断言均发生在窗口已放行之后 ----
+    assert_eq!(live_in_window, 1, "终态窗口内会话必须仍计入活动表");
+    assert_eq!(
+        terminal.state,
+        PtySessionState::Exited,
+        "窗口成立时快照必须是终态"
+    );
+    assert_eq!(tombstones_in_window, 0, "窗口内还不得存在墓碑");
+
+    let error = write_in_window.expect_err("终态窗口内的写入必须被拒绝，而不是写进已退出的 shell");
+    assert_eq!(error.code, ErrorCode::Conflict, "终态会话必须返回冲突错误");
+    assert!(
+        error.summary_zh.contains("已结束"),
+        "拒绝原因需说明会话已结束，实际：{}",
+        error.summary_zh
+    );
+    assert!(
+        error.impact_scope_zh.contains("未写入"),
+        "影响面必须先声明未送达，实际：{}",
+        error.impact_scope_zh
+    );
+
+    let error = resize_in_window.expect_err("终态窗口内的尺寸调整必须被拒绝");
+    assert_eq!(error.code, ErrorCode::Conflict, "终态会话不得接受尺寸变更");
+
+    assert_eq!(
+        (stats.live, stats.tombstones),
+        (0, 1),
+        "摘表必须留下一条墓碑"
+    );
+    let error = write_after_retire.expect_err("墓碑会话必须拒绝写入");
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let closed = closed.expect("终态会话的重复关闭是幂等回执");
+    assert_eq!(
+        closed.state,
+        PtySessionState::Exited,
+        "幂等关闭不得把终态改写成 Closed"
+    );
+}
+
+fn pty_input() -> PtyInputData {
+    PtyInputData::try_from("echo hi".to_owned()).expect("输入")
 }
 
 fn run_script_request() -> RunScriptRequest {
@@ -618,6 +791,10 @@ async fn every_m6_variant_is_routed_when_capabilities_are_declared() {
     ));
 
     // PTY 四条：打开 / 写入 / 调整 / 关闭全部落到受控终端域。
+    // 先订阅事件再打开会话：假后端派生即 EOF，`Exited` 事件到达就是会话已落终态的
+    // 确定性信号，此后写入与尺寸调整必须被终端域裁决为 Conflict（而不是 Unsupported），
+    // 不再靠「事件是否早于摘表」的时序碰运气。
+    let mut rx = state.subscribe_events();
     let opened = expect_ok(rpc(
         &state,
         "route-open-pty",
@@ -628,47 +805,49 @@ async fn every_m6_variant_is_routed_when_capabilities_are_declared() {
         other => panic!("期望会话已打开，实际 {other:?}"),
     };
     assert_eq!(session.workspace_id, workspace_id);
-    // 本用例只验证「请求进了受控终端域」。假后端可能在写入前就自然退出，
-    // 此时域服务返回 Conflict（会话已结束），同样证明路由生效；只需排除 Unsupported。
-    let written = rpc(
+    let exited = next_event(&mut rx, |payload| {
+        pty_event_of(payload).is_some_and(
+            |event| matches!(&event, PtyEvent::Exited { pty_id, .. } if *pty_id == session.pty_id),
+        )
+    })
+    .await;
+    assert!(
+        pty_event_of(&exited.payload).is_some(),
+        "终态信号必须是终端事件"
+    );
+
+    let written = error_of(rpc(
         &state,
         "route-write-pty",
         RpcCommand::WritePty(WritePtyRequest {
             pty_id: session.pty_id.clone(),
             data: PtyInputData::try_from("echo hi".to_owned()).expect("输入"),
         }),
+    ));
+    assert_eq!(
+        written.code,
+        ErrorCode::Conflict,
+        "写入必须由受控终端域裁决为终态冲突"
     );
-    if written.ok {
-        match written.result.expect("成功响应必须带结果") {
-            RpcResultData::ControlledPty(PtyCommandResult::Written(response)) => {
-                assert_eq!(response.accepted_bytes, 7, "写入字节数必须如实回执");
-            }
-            other => panic!("期望写入回执，实际 {other:?}"),
-        }
-    } else {
-        let error = written.error.expect("失败响应必须带三要素错误");
-        assert_ne!(
-            error.code,
-            ErrorCode::Unsupported,
-            "写入必须由受控终端域裁决"
-        );
-    }
-    let resized = rpc(
+    assert!(
+        written.summary_zh.contains("已结束"),
+        "拒绝原因需说明会话已结束，实际：{}",
+        written.summary_zh
+    );
+
+    let resized = error_of(rpc(
         &state,
         "route-resize-pty",
         RpcCommand::ResizePty(ResizePtyRequest {
             pty_id: session.pty_id.clone(),
             size: PtySize::new(100, 30).expect("合法尺寸"),
         }),
+    ));
+    assert_eq!(
+        resized.code,
+        ErrorCode::Conflict,
+        "尺寸调整必须由受控终端域裁决为终态冲突"
     );
-    if !resized.ok {
-        let error = resized.error.expect("失败响应必须带三要素错误");
-        assert_ne!(
-            error.code,
-            ErrorCode::Unsupported,
-            "调整尺寸必须由受控终端域裁决"
-        );
-    }
     let closed = expect_ok(rpc(
         &state,
         "route-close-pty",
@@ -684,6 +863,9 @@ async fn every_m6_variant_is_routed_when_capabilities_are_declared() {
         }
         other => panic!("期望关闭回执，实际 {other:?}"),
     }
+
+    // 终态窗口的确定性回归：旧实现（只查活动表）在这里稳定失败。
+    assert_terminal_window_rejects_input();
 }
 
 // ---------------------------------------------------------------------------
@@ -889,6 +1071,8 @@ async fn controlled_pty_rpc_streams_sequenced_output_chunks() {
 
     // 语义变更（资源治理阶段 2，P0-2）：自然退出后会话进入终态并退出容量计数，
     // 后续写入必须是明确的冲突错误，而不是像旧实现那样写进已死 shell 被静默接受。
+    // 修复 #184 后，本断言不再依赖「终态事件是否早于摘表」：终态会话无论仍在活动表
+    // 还是只剩墓碑，都按同一口径返回 Conflict；文末的固定桩把该窗口钉成确定性时点。
     let written = error_of(rpc(
         &state,
         "pty-write",
@@ -942,6 +1126,9 @@ async fn controlled_pty_rpc_streams_sequenced_output_chunks() {
         }
         other => panic!("期望关闭回执，实际 {other:?}"),
     }
+
+    // 终态窗口的确定性回归：旧实现（只查活动表）在这里稳定失败。
+    assert_terminal_window_rejects_input();
 }
 
 // ---------------------------------------------------------------------------
