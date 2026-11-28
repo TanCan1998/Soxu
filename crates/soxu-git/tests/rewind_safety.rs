@@ -411,11 +411,11 @@ async fn unreadable_tracked_file_blocks() {
             .expect("独占打开夹具文件")
     };
     #[cfg(target_os = "linux")]
-    let _hold = {
+    {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(f.root.join("locked.txt"), fs::Permissions::from_mode(0o000))
             .expect("撤销读取权限");
-    };
+    }
     match probe().capture_safety_snapshot(&f.root, &f.options()).await {
         Err(SafetyError::Blocked(block)) => {
             assert_eq!(block.reason, SafetyBlockReason::Unreadable, "{block:?}");
