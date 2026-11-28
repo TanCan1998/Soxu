@@ -1,7 +1,7 @@
 use super::*;
 
 const MAGIC: &[u8] = b"SOXU-CKPT\0";
-const REASONS: &[OmissionReason] = &[
+pub(in crate::checkpoint) const REASONS: &[OmissionReason] = &[
     OmissionReason::Ignored,
     OmissionReason::SensitivePath,
     OmissionReason::SensitiveContent,

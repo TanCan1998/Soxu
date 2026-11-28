@@ -313,7 +313,7 @@ pub(super) async fn capture(
     Ok(record)
 }
 
-fn within(path: &Path, directory: &Path) -> bool {
+pub(super) fn within(path: &Path, directory: &Path) -> bool {
     #[cfg(windows)]
     return Path::new(&path.to_string_lossy().to_lowercase())
         .starts_with(Path::new(&directory.to_string_lossy().to_lowercase()));
@@ -351,7 +351,7 @@ fn policy_version(p: &CheckpointPolicy) -> String {
     )
 }
 
-async fn parent_oid(git: &Git<'_>) -> Result<Option<String>, CheckpointError> {
+pub(super) async fn parent_oid(git: &Git<'_>) -> Result<Option<String>, CheckpointError> {
     let bytes = git
         .accepted(
             &strings(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
@@ -421,7 +421,7 @@ pub(super) async fn repository_paths(
     ))
 }
 
-async fn observation(
+pub(super) async fn observation(
     git: &Git<'_>,
     root: &Directory,
 ) -> Result<CheckpointObservation, CheckpointError> {
@@ -492,7 +492,10 @@ async fn observation(
     })
 }
 
-async fn validate_repository(git: &Git<'_>, admin: &Directory) -> Result<(), CheckpointError> {
+pub(super) async fn validate_repository(
+    git: &Git<'_>,
+    admin: &Directory,
+) -> Result<(), CheckpointError> {
     for marker in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -548,7 +551,10 @@ async fn validate_repository(git: &Git<'_>, admin: &Directory) -> Result<(), Che
     Ok(())
 }
 
-async fn reject_reflogs(git: &Git<'_>, common: &Directory) -> Result<(), CheckpointError> {
+pub(super) async fn reject_reflogs(
+    git: &Git<'_>,
+    common: &Directory,
+) -> Result<(), CheckpointError> {
     if let Some(logs) = child_if_present(common, "logs")?
         && let Some(refs) = child_if_present(&logs, "refs")?
         && platform::metadata_if_present(&refs.anchored().join("soxu"))?.is_some()
@@ -586,7 +592,10 @@ fn verify_ref_directories(
     Ok(())
 }
 
-fn child_if_present(parent: &Directory, name: &str) -> Result<Option<Directory>, CheckpointError> {
+pub(super) fn child_if_present(
+    parent: &Directory,
+    name: &str,
+) -> Result<Option<Directory>, CheckpointError> {
     match parent.child(name.as_ref()) {
         Ok(directory) => Ok(Some(directory)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -786,7 +795,7 @@ async fn enumerate(
         .collect())
 }
 
-fn sensitive_path(path: &[u8]) -> bool {
+pub(super) fn sensitive_path(path: &[u8]) -> bool {
     path.split(|b| *b == b'/').any(|p| {
         let p = p.to_ascii_lowercase();
         p == b".env"
@@ -818,7 +827,7 @@ fn sensitive_path(path: &[u8]) -> bool {
     })
 }
 
-fn sensitive_content(bytes: &[u8]) -> bool {
+pub(super) fn sensitive_content(bytes: &[u8]) -> bool {
     let lower = bytes.iter().map(u8::to_ascii_lowercase).collect::<Vec<_>>();
     [
         b"private key-----".as_slice(),
@@ -838,7 +847,7 @@ fn sensitive_content(bytes: &[u8]) -> bool {
     .any(|p| lower.windows(p.len()).any(|v| v == *p))
 }
 
-fn binary(bytes: &[u8]) -> bool {
+pub(super) fn binary(bytes: &[u8]) -> bool {
     bytes.contains(&0) || std::str::from_utf8(bytes).is_err()
 }
 
@@ -896,7 +905,11 @@ pub(super) fn safe_path(path: &[u8]) -> Result<PathBuf, CheckpointError> {
     Ok(result)
 }
 
-async fn ignored(git: &Git<'_>, path: &[u8], is_dir: bool) -> Result<bool, CheckpointError> {
+pub(super) async fn ignored(
+    git: &Git<'_>,
+    path: &[u8],
+    is_dir: bool,
+) -> Result<bool, CheckpointError> {
     let mut input = path.to_vec();
     if is_dir {
         input.push(b'/');
@@ -912,7 +925,7 @@ async fn ignored(git: &Git<'_>, path: &[u8], is_dir: bool) -> Result<bool, Check
         .is_empty())
 }
 
-async fn attributes_for(git: &Git<'_>, path: &[u8]) -> Result<Vec<u8>, CheckpointError> {
+pub(super) async fn attributes_for(git: &Git<'_>, path: &[u8]) -> Result<Vec<u8>, CheckpointError> {
     let mut input = path.to_vec();
     input.push(0);
     git.run(
@@ -931,7 +944,7 @@ async fn attributes_for(git: &Git<'_>, path: &[u8]) -> Result<Vec<u8>, Checkpoin
     .await
 }
 
-fn transformation(attributes: &[u8]) -> Option<OmissionReason> {
+pub(super) fn transformation(attributes: &[u8]) -> Option<OmissionReason> {
     let parts = attributes.split(|b| *b == 0).collect::<Vec<_>>();
     for attr in parts.as_chunks::<3>().0 {
         if attr[2] == b"unspecified" || attr[2] == b"unset" {
@@ -948,7 +961,7 @@ fn transformation(attributes: &[u8]) -> Option<OmissionReason> {
     None
 }
 
-async fn set_entry(
+pub(super) async fn set_entry(
     git: &Git<'_>,
     mode: &str,
     oid: &str,
@@ -965,7 +978,7 @@ async fn set_entry(
     Ok(())
 }
 
-async fn remove_entry(git: &Git<'_>, path: &[u8]) -> Result<(), CheckpointError> {
+pub(super) async fn remove_entry(git: &Git<'_>, path: &[u8]) -> Result<(), CheckpointError> {
     let empty = git::oid(&git.text(&["write-tree"]).await?)?;
     set_entry(git, "0", &"0".repeat(empty.len()), path).await
 }

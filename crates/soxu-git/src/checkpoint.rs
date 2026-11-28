@@ -4,6 +4,7 @@ mod capture;
 mod git;
 mod platform;
 mod record;
+mod safety;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,6 +12,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{CheckpointSummary, GitError, GitProbe};
+
+pub use safety::{
+    SafetyBlockReason, SafetyDomain, SafetyError, SafetyIncomplete, SafetyLifecycle, SafetyOptions,
+    SafetyPolicy, SafetyProtectionState, SafetyRetentionPolicy, SafetySnapshotRecord, SafetyStage,
+    SafetyUntrackedPolicy, SafetyVerificationState,
+};
 
 const MAX_ENUMERATED_PATHS: usize = 40_000;
 
