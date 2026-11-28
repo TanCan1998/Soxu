@@ -7,7 +7,7 @@ use super::git::{self, Git};
 use super::platform::{self, Directory, Entry};
 use super::*;
 
-mod encoding;
+pub(in crate::checkpoint) mod encoding;
 
 const MAX_RECORD: u64 = 48 * 1024 * 1024;
 
@@ -55,12 +55,26 @@ impl Operation {
         }
     }
 
+    pub(super) fn index(&self) -> &Path {
+        &self.index
+    }
+
+    pub(super) fn hooks(&self) -> &Path {
+        &self.hooks
+    }
+
+    pub(super) fn directory(&self) -> &Directory {
+        &self.dir
+    }
+
     pub(super) fn lock(&self, digest: &str) -> Result<File, CheckpointError> {
+        self.lock_kind("worktree", digest)
+    }
+
+    /// 同一工作树的不同写操作按用途各自独占，锁文件仍留在应用状态目录。
+    pub(super) fn lock_kind(&self, kind: &str, digest: &str) -> Result<File, CheckpointError> {
         // 系统锁随进程退出释放，保留文件以避免两个进程锁住不同 inode。
-        let path = self
-            .state
-            .anchored()
-            .join(format!("worktree-{digest}.lock"));
+        let path = self.state.anchored().join(format!("{kind}-{digest}.lock"));
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(target_os = "linux")]
@@ -92,8 +106,16 @@ impl Operation {
     }
 
     fn write(&self, label: &str, record: &CheckpointRecord) -> Result<(), CheckpointError> {
+        self.write_payload(label, &encoding::encode(record)?)
+    }
+
+    /// 临时文件 → fsync → 原子重命名 → 同步目录；中断只留前一阶段完整记录。
+    pub(super) fn write_payload(&self, label: &str, payload: &[u8]) -> Result<(), CheckpointError> {
         self.state.verify()?;
         self.dir.verify()?;
+        if payload.len() as u64 > MAX_RECORD {
+            return Err(CheckpointError::Budget("Checkpoint 记录大小"));
+        }
         let temporary = self.dir.anchored().join(format!("{label}.pending"));
         let destination = self.dir.anchored().join(label);
         let mut options = OpenOptions::new();
@@ -104,11 +126,7 @@ impl Operation {
             options.mode(0o600);
         }
         let mut file = options.open(&temporary)?;
-        let payload = encoding::encode(record)?;
-        if payload.len() as u64 > MAX_RECORD {
-            return Err(CheckpointError::Budget("Checkpoint 记录大小"));
-        }
-        file.write_all(&payload)?;
+        file.write_all(payload)?;
         file.sync_all()?;
         drop(file);
         fs::rename(temporary, destination)?;
@@ -235,13 +253,22 @@ pub(super) async fn inspect(
 }
 
 fn read(dir: &Directory, label: &str) -> Result<Option<CheckpointRecord>, CheckpointError> {
+    read_payload(dir, label)?
+        .map(|bytes| encoding::decode(&bytes))
+        .transpose()
+}
+
+pub(super) fn read_payload(
+    dir: &Directory,
+    label: &str,
+) -> Result<Option<Vec<u8>>, CheckpointError> {
     match dir.entry(Path::new(label))? {
         Entry::Absent => Ok(None),
         Entry::Special => Err(CheckpointError::Invalid("记录必须为普通文件")),
         Entry::Regular(mut file) => {
             let (bytes, _) = platform::read_bounded(&mut file, MAX_RECORD)?
                 .ok_or(CheckpointError::Budget("Checkpoint 记录大小"))?;
-            Ok(Some(encoding::decode(&bytes)?))
+            Ok(Some(bytes))
         }
     }
 }

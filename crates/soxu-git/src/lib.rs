@@ -16,7 +16,10 @@ mod worktrees;
 pub use checkpoint::{
     CheckpointError, CheckpointLifecycle, CheckpointObservation, CheckpointOptions,
     CheckpointPolicy, CheckpointRecord, CheckpointScope, CheckpointStage, CoverageManifest,
-    CoveredPath, Omission, OmissionReason,
+    CoveredPath, Omission, OmissionReason, SafetyBlockReason, SafetyDomain, SafetyError,
+    SafetyIncomplete, SafetyLifecycle, SafetyOptions, SafetyPolicy, SafetyProtectionState,
+    SafetyRetentionPolicy, SafetySnapshotRecord, SafetyStage, SafetyUntrackedPolicy,
+    SafetyVerificationState,
 };
 pub use diff::{
     DiffBaseline, DiffChange, DiffError, DiffFileMode, DiffKind, DiffObservation, DiffOutput,
