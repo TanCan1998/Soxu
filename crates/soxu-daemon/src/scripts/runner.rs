@@ -55,6 +55,9 @@ pub struct ScriptShutdownReport {
 ///
 /// 由宿主注入（守护进程侧可为广播通道）；门控关闭时执行器不会调用该出口，
 /// 因此未协商能力的客户端一条事件都收不到。
+///
+/// 事件是在运行的生命周期临界区内下发的，实现必须**快速返回**，且不得回调
+/// [`ScriptRun`] 的查询或迁移方法：阻塞出口会推迟同一运行的状态收敛。
 pub trait ScriptEventSink: Send + Sync {
     /// 下发一条生命周期事件。
     fn emit(&self, event: ScriptLifecycleEvent);
@@ -160,7 +163,12 @@ impl OutputBudget {
 /// 一次运行的可查询句柄。
 #[derive(Debug)]
 pub struct ScriptRun {
-    snapshot: Mutex<ScriptRunSnapshot>,
+    /// 生命周期临界区：持有最近一次写入的运行快照。
+    ///
+    /// 这把锁同时是「状态 + 事件」的唯一临界区：写状态、补时间戳与下发对应
+    /// 生命周期事件都在同一次持锁内完成，因此外部不可能观察到「状态已变但事件
+    /// 未发」，终态之后也不可能再冒出任何生命周期事件。
+    lifecycle: Mutex<ScriptRunSnapshot>,
     output: Arc<OutputBudget>,
     stop: mpsc::Sender<bool>,
     reap: Mutex<Option<ReapOutcome>>,
@@ -176,7 +184,7 @@ impl ScriptRun {
     /// 当前运行快照。
     #[must_use]
     pub fn snapshot(&self) -> ScriptRunSnapshot {
-        lock(&self.snapshot).clone()
+        lock(&self.lifecycle).clone()
     }
 
     /// 输出快照。
@@ -206,30 +214,78 @@ impl ScriptRun {
         drop(permit);
     }
 
-    fn transition(&self, state: ScriptRunState) -> ScriptRunSnapshot {
-        let mut snapshot = lock(&self.snapshot);
-        snapshot.state = state;
-        if state == ScriptRunState::Running && snapshot.started_at.is_none() {
-            snapshot.started_at = Some(Utc::now());
-        }
-        if snapshot.finished_at.is_none() && is_terminal_state(state) {
-            snapshot.finished_at = Some(Utc::now());
-        }
+    /// 初始相位公告：与后续迁移共用同一把锁，事件顺序因此严格单调。
+    fn announce(
+        &self,
+        phase: ScriptLifecyclePhase,
+        sink: &dyn ScriptEventSink,
+    ) -> ScriptRunSnapshot {
+        let snapshot = lock(&self.lifecycle);
+        emit_lifecycle(sink, phase, &snapshot);
         snapshot.clone()
     }
 
-    fn finish(&self, state: ScriptRunState, exit_code: Option<i32>) -> ScriptRunSnapshot {
-        let mut snapshot = lock(&self.snapshot);
-        snapshot.state = state;
-        snapshot.exit_code = exit_code;
-        if snapshot.finished_at.is_none() {
+    /// 迁移状态；`event` 非空时在同一临界区内下发对应相位。
+    fn transition(
+        &self,
+        next: ScriptRunState,
+        event: Option<(ScriptLifecyclePhase, &dyn ScriptEventSink)>,
+    ) -> (ScriptRunSnapshot, TransitionOutcome) {
+        self.apply_lifecycle(next, None, event)
+    }
+
+    /// 写入终态与退出码；终态事件在同一临界区内下发。
+    fn finish(
+        &self,
+        state: ScriptRunState,
+        exit_code: Option<i32>,
+        event: Option<(ScriptLifecyclePhase, &dyn ScriptEventSink)>,
+    ) -> (ScriptRunSnapshot, TransitionOutcome) {
+        self.apply_lifecycle(state, Some(exit_code), event)
+    }
+
+    /// 生命周期临界区：写状态、补时间戳与发对应事件都在同一次持锁内完成。
+    ///
+    /// 终态不可逆：一旦进入 [`ScriptRunState::Exited`] / [`ScriptRunState::Failed`] /
+    /// [`ScriptRunState::Cancelled`]，后续迁移一律被拒绝，事件也不再下发——
+    /// `Stopped` 之后绝不会再出现任何生命周期事件。
+    fn apply_lifecycle(
+        &self,
+        next: ScriptRunState,
+        exit_code: Option<Option<i32>>,
+        event: Option<(ScriptLifecyclePhase, &dyn ScriptEventSink)>,
+    ) -> (ScriptRunSnapshot, TransitionOutcome) {
+        let mut snapshot = lock(&self.lifecycle);
+        if is_terminal_state(snapshot.state) {
+            let outcome = if snapshot.state == next {
+                TransitionOutcome::Unchanged
+            } else {
+                TransitionOutcome::RejectedTerminal
+            };
+            return (snapshot.clone(), outcome);
+        }
+        if snapshot.state == next && exit_code.is_none() {
+            return (snapshot.clone(), TransitionOutcome::Unchanged);
+        }
+        snapshot.state = next;
+        if let Some(exit_code) = exit_code {
+            snapshot.exit_code = exit_code;
+        }
+        if next == ScriptRunState::Running && snapshot.started_at.is_none() {
+            snapshot.started_at = Some(Utc::now());
+        }
+        if is_terminal_state(next) && snapshot.finished_at.is_none() {
             snapshot.finished_at = Some(Utc::now());
         }
-        snapshot.clone()
+        // 事件在持锁内下发：观察到新状态的一方可以确定对应事件已经发出。
+        if let Some((phase, sink)) = event {
+            emit_lifecycle(sink, phase, &snapshot);
+        }
+        (snapshot.clone(), TransitionOutcome::Applied)
     }
 
     fn is_terminal(&self) -> bool {
-        is_terminal_state(lock(&self.snapshot).state)
+        is_terminal_state(lock(&self.lifecycle).state)
     }
 }
 
@@ -238,6 +294,31 @@ const fn is_terminal_state(state: ScriptRunState) -> bool {
         state,
         ScriptRunState::Exited | ScriptRunState::Failed | ScriptRunState::Cancelled
     )
+}
+
+/// 生命周期迁移结论：非法迁移如实返回，绝不静默覆盖既有状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionOutcome {
+    /// 新状态已写入；若附带事件，该事件已在同一临界区内发出。
+    Applied,
+    /// 目标状态与当前一致：没有重复写状态，也没有重复发事件。
+    Unchanged,
+    /// 当前已是终态：迁移被拒绝，状态保持终态不变（终态不可逆）。
+    RejectedTerminal,
+}
+
+impl TransitionOutcome {
+    /// 迁移是否改变了可观察状态。
+    #[must_use]
+    pub const fn applied(self) -> bool {
+        matches!(self, Self::Applied)
+    }
+
+    /// 迁移是否因终态不可逆而被拒绝。
+    #[must_use]
+    pub const fn rejected(self) -> bool {
+        matches!(self, Self::RejectedTerminal)
+    }
 }
 
 /// 启动一次脚本运行的入参。#[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -351,7 +432,7 @@ impl ScriptRunner {
         };
         let (stop, stop_rx) = mpsc::channel::<bool>(1);
         let run = Arc::new(ScriptRun {
-            snapshot: Mutex::new(snapshot.clone()),
+            lifecycle: Mutex::new(snapshot.clone()),
             output: Arc::new(OutputBudget::new(SCRIPT_OUTPUT_LIMIT_BYTES)),
             stop,
             reap: Mutex::new(None),
@@ -370,14 +451,8 @@ impl ScriptRunner {
                     .insert(key.as_str().to_owned(), run_id.clone());
             }
         }
-        emit_lifecycle(
-            &self.sink,
-            ScriptLifecyclePhase::Queued,
-            &ScriptRunSnapshot {
-                state: ScriptRunState::Queued,
-                ..snapshot.clone()
-            },
-        );
+        // `Queued` 与后续迁移共用同一把生命周期锁，事件顺序因此严格单调。
+        run.announce(ScriptLifecyclePhase::Queued, self.sink.as_ref());
 
         let spec = SpawnSpec {
             program,
@@ -441,7 +516,11 @@ impl ScriptRunner {
         if is_terminal_state(snapshot.state) {
             return Ok(snapshot);
         }
-        let stopping = run.transition(ScriptRunState::Stopping);
+        let (stopping, outcome) = run.transition(ScriptRunState::Stopping, None);
+        if outcome.rejected() {
+            // 候选快照与临界区之间运行已自行进入终态：终态不可逆，不再下发停止请求。
+            return Ok(stopping);
+        }
         let _ = run.stop.try_send(force);
         Ok(stopping)
     }
@@ -466,7 +545,11 @@ impl ScriptRunner {
         };
         let requested = pending.len();
         for (_, run) in &pending {
-            run.transition(ScriptRunState::Stopping);
+            // `Stopping` 没有独立生命周期事件；写入同样走临界区，不得与运行自身交错。
+            let (_, outcome) = run.transition(ScriptRunState::Stopping, None);
+            if outcome.rejected() {
+                continue;
+            }
             // 关停不是普通 Stop：一律请求强制终止进程树。
             let _ = run.stop.try_send(true);
         }
@@ -490,10 +573,20 @@ impl ScriptRunner {
                 .pid()
                 .is_some_and(|pid| crate::pty::backend::terminate_process_tree(pid, true));
             *lock(&run.reap) = Some(ReapOutcome::ReapUnconfirmed);
-            let snapshot = run.finish(ScriptRunState::Cancelled, None);
+            // 终态与 `Stopped` 事件同一临界区：一旦窗口边缘已被运行自身写入终态，
+            // 这里会得到拒绝而不是补发一条使事件流回退的终态事件。
+            let (snapshot, outcome) = run.finish(
+                ScriptRunState::Cancelled,
+                None,
+                Some((ScriptLifecyclePhase::Stopped, self.sink.as_ref())),
+            );
             run.release_lease();
-            emit_lifecycle(&self.sink, ScriptLifecyclePhase::Stopped, &snapshot);
             release_terminal(&self.state);
+            if outcome.rejected() {
+                // 竞态：运行自身已在临界区内写入终态并发出事件，按已收敛处理。
+                confirmed += 1;
+                continue;
+            }
             tracing::warn!(
                 run_id = run_id.as_str(),
                 script_id = snapshot.script_id.as_str(),
@@ -578,8 +671,11 @@ async fn execute(
         Ok(child) => child,
         Err(err) => {
             *lock(&run.reap) = Some(ReapOutcome::SpawnFailed);
-            let snapshot = run.finish(ScriptRunState::Failed, None);
-            emit_lifecycle(&sink, ScriptLifecyclePhase::Failed, &snapshot);
+            let _ = run.finish(
+                ScriptRunState::Failed,
+                None,
+                Some((ScriptLifecyclePhase::Failed, sink.as_ref())),
+            );
             run.release_lease();
             release_terminal(&state);
             tracing::warn!(
@@ -594,8 +690,20 @@ async fn execute(
     let pid = child.id();
     // 进程标识必须落库：关停超时取消任务后，只能靠它兜底收敛残留进程树。
     run.pid.store(pid.unwrap_or(0), Ordering::Release);
-    let started = run.transition(ScriptRunState::Running);
-    emit_lifecycle(&sink, ScriptLifecyclePhase::Started, &started);
+    // 状态写入与 `Started` 事件在同一临界区：等待者绝不会在事件之前看到 `Running`。
+    let (started, started_outcome) = run.transition(
+        ScriptRunState::Running,
+        Some((ScriptLifecyclePhase::Started, sink.as_ref())),
+    );
+    if started_outcome.rejected() {
+        // 终态不可逆：运行在派生与登记之间已被取消，`Started` 绝不补发；
+        // 子进程仍按下面的回收流程有界终止，不留游离进程树。
+        tracing::debug!(
+            script_id = entry.script_id.as_str(),
+            state = ?started.state,
+            "脚本运行已进入终态，跳过 Started 事件"
+        );
+    }
 
     let budget = Arc::clone(&run.output);
     if let Some(stdout) = child.stdout.take() {
@@ -637,7 +745,7 @@ async fn execute(
         Trigger::Exited(Err(_)) => reap = ReapOutcome::ReapUnconfirmed,
         Trigger::Stop { force } => {
             stopped = true;
-            run.transition(ScriptRunState::Stopping);
+            let _ = run.transition(ScriptRunState::Stopping, None);
             waited = terminate_and_reap(
                 &mut child,
                 pid,
@@ -650,7 +758,7 @@ async fn execute(
         }
         Trigger::Timeout => {
             stopped = true;
-            run.transition(ScriptRunState::Stopping);
+            let _ = run.transition(ScriptRunState::Stopping, None);
             waited = terminate_and_reap(
                 &mut child,
                 pid,
@@ -672,13 +780,13 @@ async fn execute(
         ScriptRunState::Failed
     };
     let exit_code = waited.and_then(|status| status.code());
-    let snapshot = run.finish(final_state, exit_code);
     let phase = match final_state {
         ScriptRunState::Exited => ScriptLifecyclePhase::Exited,
         ScriptRunState::Cancelled => ScriptLifecyclePhase::Stopped,
         _ => ScriptLifecyclePhase::Failed,
     };
-    emit_lifecycle(&sink, phase, &snapshot);
+    // 终态与对应事件同一临界区；若关停已先写入终态，这里被拒绝且不再补发事件。
+    let _ = run.finish(final_state, exit_code, Some((phase, sink.as_ref())));
     run.release_lease();
     release_terminal(&state);
 }
@@ -972,7 +1080,7 @@ fn unknown_run(run_id: &str) -> ActionableError {
 }
 
 fn emit_lifecycle(
-    sink: &Arc<dyn ScriptEventSink>,
+    sink: &dyn ScriptEventSink,
     phase: ScriptLifecyclePhase,
     snapshot: &ScriptRunSnapshot,
 ) {

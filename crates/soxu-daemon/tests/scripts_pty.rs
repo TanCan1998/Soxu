@@ -23,7 +23,7 @@ use soxu_protocol::{
 use std::io::{Cursor, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
@@ -1073,11 +1073,182 @@ async fn dropping_runner_cancels_running_runs() {
 
     // 执行器 Drop 会在有界窗口内取消运行并写入停止终态（事件出口在释放前必须可观察）。
     drop(service);
+    wait_script_phase(&sink, soxu_protocol::ScriptLifecyclePhase::Stopped).await;
+    let phases = sink.phases();
     assert_eq!(
-        sink.phases().last().copied(),
+        phases.last().copied(),
         Some(soxu_protocol::ScriptLifecyclePhase::Stopped),
         "执行器释放必须为在飞运行写入 Stopped 终态"
     );
+    // 终态不可逆：`Started` 必须先于 `Stopped`，且 `Stopped` 之后不得再冒出任何事件。
+    let started = phases
+        .iter()
+        .position(|phase| *phase == soxu_protocol::ScriptLifecyclePhase::Started)
+        .expect("在飞运行必须先发出 Started");
+    let stopped = phases
+        .iter()
+        .rposition(|phase| *phase == soxu_protocol::ScriptLifecyclePhase::Stopped)
+        .expect("终态必须发出 Stopped");
+    assert!(started < stopped, "Started 必须早于 Stopped：{phases:?}");
+    let settled = sink.len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        sink.phases().len(),
+        settled,
+        "Stopped 之后不得再出现任何生命周期事件"
+    );
+}
+
+/// 可闸停的生命周期事件出口：把「状态已写、`Started` 事件尚未发出」的瞬间钉住。
+///
+/// 只有 `Started` 相位在闸门放行前阻塞在出口内部，其余相位直接记录，
+/// 因此终态事件可以与「尚未发出的 Started」正面竞争事件顺序。
+#[derive(Default)]
+struct GatedScriptSink {
+    events: Mutex<Vec<soxu_protocol::ScriptLifecycleEvent>>,
+    gate: Mutex<GateState>,
+    entered: Condvar,
+    released: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    started_entered: bool,
+    released: bool,
+}
+
+impl GatedScriptSink {
+    fn phases(&self) -> Vec<soxu_protocol::ScriptLifecyclePhase> {
+        self.events
+            .lock()
+            .expect("事件锁")
+            .iter()
+            .map(|event| event.phase)
+            .collect()
+    }
+
+    /// 有界等待 `Started` 进入闸门（禁止无限期挂起）。
+    fn wait_started_entered(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.gate.lock().expect("闸门锁");
+        while !state.started_entered {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .entered
+                .wait_timeout(state, deadline - now)
+                .expect("闸门等待");
+            state = next;
+        }
+        true
+    }
+
+    /// 放行被钉住的 `Started` 事件。
+    fn release(&self) {
+        self.gate.lock().expect("闸门锁").released = true;
+        self.released.notify_all();
+    }
+}
+
+impl ScriptEventSink for GatedScriptSink {
+    fn emit(&self, event: soxu_protocol::ScriptLifecycleEvent) {
+        if event.phase == soxu_protocol::ScriptLifecyclePhase::Started {
+            let mut state = self.gate.lock().expect("闸门锁");
+            state.started_entered = true;
+            self.entered.notify_all();
+            while !state.released {
+                state = self.released.wait(state).expect("闸门等待");
+            }
+            drop(state);
+        }
+        self.events.lock().expect("事件锁").push(event);
+    }
+}
+
+/// 回归 #179：`Started` 尚未发出时请求关停，终态必须是 `Stopped` 且事件顺序不得回退。
+///
+/// 旧实现把「写 `Running`」与「发 `Started`」拆成两次独立加锁：闸门把这两步拉开
+/// 后，关停会先写入 `Stopped` 终态，工作线程随后补发 `Started`——本用例在旧实现
+/// 上稳定失败（回退即 FAIL）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_before_started_event_keeps_terminal_order() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let entry = script_entry("idler", "stub_child_idles");
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(GatedScriptSink::default());
+    let service = Arc::new(ScriptService::new(enabled_scripts(), sink.clone()));
+    let accepted = accepted_snapshot(
+        service
+            .handle(Some(root.path()), run_request("idler"))
+            .expect("脚本应可执行"),
+    );
+
+    // 钉住临界区：状态已写、`Started` 事件尚未发出。
+    let gated = tokio::task::spawn_blocking({
+        let sink = Arc::clone(&sink);
+        move || sink.wait_started_entered(Duration::from_secs(30))
+    })
+    .await
+    .expect("闸门等待不得 panic");
+    assert!(gated, "受控桩必须在 30s 内进入 Started 出口");
+
+    let shutdown = tokio::task::spawn_blocking({
+        let service = Arc::clone(&service);
+        move || service.runner().shutdown(Duration::from_secs(1))
+    });
+    // 关停窗口必须小于闸门持续时间：旧实现会在 `Started` 仍被钉住时提前结束并
+    // 写入终态，新实现则须等到同一临界区的 `Started` 发出后才能推进。
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    sink.release();
+    let report = shutdown.await.expect("关停不得 panic");
+
+    // `Started` 可能在放行后稍晚到达：有界等待事件流静止，再校验终态顺序。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while sink.phases().len() < 3 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        sink.phases(),
+        vec![
+            soxu_protocol::ScriptLifecyclePhase::Queued,
+            soxu_protocol::ScriptLifecyclePhase::Started,
+            soxu_protocol::ScriptLifecyclePhase::Stopped,
+        ],
+        "Started 必须早于 Stopped，且 Stopped 之后不得再出现任何生命周期事件"
+    );
+    assert_eq!(report.requested, 1);
+    assert!(
+        report.unconfirmed.is_empty(),
+        "受控桩必须在窗口内收敛：{:?}",
+        report.unconfirmed
+    );
+    assert_eq!(
+        service
+            .runner()
+            .inspect(&accepted.run_id)
+            .expect("查询运行")
+            .state,
+        ScriptRunState::Cancelled,
+        "关停后运行必须收敛到 Cancelled 终态"
+    );
+}
+
+/// 有界等待某个生命周期相位出现在出口（含终态事件，禁止无界等待）。
+async fn wait_script_phase(
+    sink: &Arc<RecordingScriptSink>,
+    expected: soxu_protocol::ScriptLifecyclePhase,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !sink.phases().contains(&expected) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "生命周期事件 {expected:?} 未在 10s 内出现（当前 {:?}）",
+            sink.phases()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// 有界等待运行进入指定状态（禁止在运行时线程上阻塞睡眠）。
