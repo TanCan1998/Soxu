@@ -57,6 +57,7 @@
 ### `L-002` WSL Linux 真机构建绕开 `mise` shims 与 Windows `.git` 隔离约定
 - **场景与根因**（`Seen 2× (2026-11-26)`）：在 WSL 调用 `mise` shims 会覆盖 `CARGO_TARGET_DIR` 指向 `/mnt/...` 导致慢且污染共享缓存；宿主 Worktree `.git` 含 Windows 路径导致 WSL `git` 报错。
 - **预防动作**：WSL 内运行 `cargo` 前将真实 Rust/Node toolchain `bin` 目录前置到 `PATH` 并设 Linux 本地 `CARGO_TARGET_DIR=/root/.cache/<isolated-dir>`；所有 `git`/`gh` 留在本机执行。
+- **补充（`Seen 1× (2026-11-29)`）**：Linux 专用路径语义不能照搬 Windows——`checkpoint::platform::Directory::anchored()` 在 Linux 返回 `/proc/self/fd/<fd>`，任何「按路径重新打开」的 API 再吃这个路径都会得到 `ENOTDIR`（no-follow + O_DIRECTORY 对符号链接）。fd 相对打开用 `Directory::child()`，需要真实路径的 API 传 `dir.path().join(name)`。Windows 上 `anchored()` 是真实路径，故此类缺陷只在 Linux 暴露。
 - **验证方式**：WSL 复验零污染宿主机共享 target；**状态**：活跃。
 
 ### `L-003` Pi 子代理模型路由选型以 `pi --list-models` 实测为准且优先自动路由组
@@ -159,6 +160,7 @@
 ### `L-023` GitHub `pull_request` 触发丢失时的 dispatch 兜底复验
 - **场景与根因**（`Seen 1× (2026-11-28)`）：PR `#121` 的热修提交（`592eb2a`）与空提交强制触发（`3667f99`）均未产生任何 CI run，`gh api actions/runs?head_sha=<sha>` 计数为 0；期间主线 push run 正常创建，说明并非配额或仓库级禁用，属单次事件投递丢失。关闭再重开 PR 亦未触发。
 - **预防动作**：确认 head_sha 无 run 后不盲推、不无脑重开；等待一个队列周期（同并发组在途 run 完成）后仍未触发，改用 `gh workflow run ci.yml --ref <分支> -f mode=scope` 对同一棵树做 workflow_dispatch 复验（独立并发分组，不占主线槽位），并在 PR 说明单列该 run 作为三平台证据；本次在合并 `origin/main` 后的推送中事件自然恢复，最终以正式 pull_request run `46065749309` 作为合并门禁。
+- **补充（`Seen 1× (2026-11-29)`）**：本仓 CI Gate 要求「同一 run/attempt」的三平台证据。对失败作业用 `gh run rerun --failed` 只会重跑部分平台，gate 会报 `evidence_platform_missing:linux/macos-arm64` 与 `matrix_job_from_previous_attempt`；要么整轮 `gh run rerun <id>`，要么推一个新提交触发全新 run。
 - **验证方式**：dispatch run `46063223938`（Darwin Clippy 通过）与 pull_request run `46065749309`（全绿）双证据落档；**状态**：活跃。
 
 ### `L-024` 前端构建会重写设计系统预览页，必须按白名单恢复
