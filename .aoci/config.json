@@ -129,6 +129,17 @@
         "created_by": "aoci-init",
         "order": 106,
         "enabled": true
+      },
+      {
+        "rule_id": "soxu-refs-exclude",
+        "action": "exclude",
+        "pattern": ".refs/**",
+        "pattern_kind": "glob",
+        "reason": "参考项目只读副本（t3code 等）不属于本仓库托管内容，纳入基线会膨胀 2 MB 且绑定未版本化第三方树",
+        "source": "user",
+        "created_by": "soxu-agent-172",
+        "order": 0,
+        "enabled": true
       }
     ]
   },
