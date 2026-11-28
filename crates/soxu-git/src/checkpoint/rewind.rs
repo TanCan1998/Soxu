@@ -840,7 +840,9 @@ fn regular_mode(mode: &str) -> bool {
 }
 
 fn target_directory(state: &Directory, id: &str) -> Result<Directory, RewindError> {
-    match Directory::open(&state.anchored().join(id)) {
+    // Linux 的 `anchored()` 是 `/proc/self/fd/<fd>`，按路径重走会因 no-follow 得到 ENOTDIR；
+    // 这里用 fd 相对的 `child()`，既避免重走也保留 no-follow 语义。
+    match state.child(std::ffi::OsStr::new(id)) {
         Ok(directory) => Ok(directory),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Err(RewindError::UnknownTarget(id.to_owned()))
@@ -867,10 +869,10 @@ async fn resolve_checkpoint(
 ) -> Result<Option<SnapshotTarget>, RewindError> {
     let directory = target_directory(state, checkpoint_id)?;
     has_intent(&directory, checkpoint_id)?;
-    let record = match probe
-        .inspect_checkpoint(root.path(), directory.path())
-        .await
-    {
+    // `Directory::anchored()` 在 Linux 返回 `/proc/self/fd/<fd>`；`inspect_*` 会按路径重新
+    // 打开并逐级 no-follow，把该路径再传回去会得到 `ENOTDIR`。重开只接受真实绝对路径。
+    let directory_path = state.path().join(checkpoint_id);
+    let record = match probe.inspect_checkpoint(root.path(), &directory_path).await {
         Ok(record) => record,
         Err(CheckpointError::Invalid(detail)) => {
             blockers.push(RewindBlocker {
@@ -926,8 +928,9 @@ async fn resolve_safety(
 ) -> Result<Option<SnapshotTarget>, RewindError> {
     let directory = target_directory(state, safety_id)?;
     has_intent(&directory, safety_id)?;
+    let directory_path = state.path().join(safety_id);
     let record = match probe
-        .inspect_safety_snapshot(root.path(), directory.path())
+        .inspect_safety_snapshot(root.path(), &directory_path)
         .await
     {
         Ok(record) => record,
