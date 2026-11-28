@@ -7,6 +7,13 @@
 //! `Rc::ptr_eq` 做 `O(1)` 指针相等性比较，禁止每帧深度遍历消息切片。因此
 //! [`TimelineSnapshot`] 的 `PartialEq` 对 `turns` / `rows` 走指针比较，
 //! 行高度量与轮次顶部偏移在快照构建时**一次性**算好，渲染循环不再重算。
+//!
+//! **保留上限**（`docs/dev/resource-lifecycle-and-retention.md` §3 P1-2、§5 阶段 4）：
+//! 快照构建时执行 [`RetentionPolicy`]——默认「最近 [`DEFAULT_RETENTION_MAX_TURNS`] 轮」
+//! **且**「估算 [`DEFAULT_RETENTION_MAX_BYTES`] 字节」，两者取更严格者；被丢弃的
+//! 旧轮次折叠成一条 [`RetentionSummary`] 摘要行放在列表头部（丢弃发生在头部，
+//! 摘要必须出现在第一条保留轮次之前才能正确表达时序）。进行中轮次、待审批轮次与
+//! 当前选中轮次经 [`TurnPins`] 声明后**永不裁剪**。
 
 use std::rc::Rc;
 
@@ -17,6 +24,22 @@ pub type TurnId = u64;
 
 /// 行标识（单调递增；用于展开态缓存与虚拟列表 key）。
 pub type RowId = u64;
+
+/// 默认保留的最大轮次数（「最近 500 轮」）。
+pub const DEFAULT_RETENTION_MAX_TURNS: usize = 500;
+/// 默认保留的估算字节预算（8 MiB）。
+pub const DEFAULT_RETENTION_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// 折叠摘要行占用的保留行标识（`u64::MAX`，与递增正数行 id 永不冲突）。
+pub const RETENTION_SUMMARY_ROW_ID: RowId = RowId::MAX;
+
+/// 单行结构自身开销估算（`TimelineRow` 字段与堆分配记账）。
+const ROW_STRUCT_BYTES: usize = 96;
+/// 单轮结构自身开销估算（`TurnSnapshot` 字段与堆分配记账）。
+const TURN_STRUCT_BYTES: usize = 128;
+/// 每行正文的平均字节估算（行正文不进快照，只记 `body_lines`）。
+const BODY_LINE_BYTES: usize = 64;
+/// 折叠摘要行的字节预留：裁剪时先扣掉它，保证「保留模型 + 摘要行」仍落在预算内。
+const RETENTION_SUMMARY_RESERVE_BYTES: usize = 256;
 
 /// 单行最小高度：用户消息胶囊（`padding 12px 16px` + 正文）。
 pub const USER_TURN_HEIGHT_PX: f32 = 64.0;
@@ -258,9 +281,148 @@ impl TurnSnapshot {
     }
 }
 
+/// 保留策略：条数上限与字节预算，两者取更严格者。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    /// 最多保留的轮次数。
+    pub max_turns: usize,
+    /// 保留模型的估算字节预算。
+    pub max_bytes: usize,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_turns: DEFAULT_RETENTION_MAX_TURNS,
+            max_bytes: DEFAULT_RETENTION_MAX_BYTES,
+        }
+    }
+}
+
+impl RetentionPolicy {
+    /// 构造自定义策略；`max_turns` 至少为 1（最新一轮永远保留，否则时间线变空）。
+    pub fn new(max_turns: usize, max_bytes: usize) -> Self {
+        Self {
+            max_turns: max_turns.max(1),
+            max_bytes,
+        }
+    }
+
+    /// 关闭裁剪（仅供需要全量模型的测试与调试面板使用）。
+    pub fn unlimited() -> Self {
+        Self {
+            max_turns: usize::MAX,
+            max_bytes: usize::MAX,
+        }
+    }
+}
+
+/// 「永不裁剪」提示：进行中轮次与当前选中轮次的标识。
+///
+/// 参考 Padu `apps/desktop/src/app/runtime.rs` 的 `session_is_reapable`：释放/裁剪
+/// 前必须同时满足多个守卫（无活跃 turn、无实时后台工作），单一维度不构成裁剪理由。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnPins {
+    /// 进行中轮次（`LiveSteps` 对应的那一轮）。
+    pub live_turn: Option<TurnId>,
+    /// 当前选中（键盘焦点/导航高亮）的轮次。
+    pub selected_turn: Option<TurnId>,
+}
+
+impl TurnPins {
+    /// 构造钉住提示。
+    pub fn new(live_turn: Option<TurnId>, selected_turn: Option<TurnId>) -> Self {
+        Self {
+            live_turn,
+            selected_turn,
+        }
+    }
+
+    /// 该轮是否被钉住（永不裁剪）。
+    pub fn pins(&self, turn: &TurnSnapshot) -> bool {
+        self.live_turn == Some(turn.id) || self.selected_turn == Some(turn.id)
+    }
+}
+
+/// 保留策略的诊断结果（仅调试面板与测试使用，**不进协议**）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetentionStats {
+    /// 实际保留的轮次数。
+    pub retained_turns: usize,
+    /// 被折叠的轮次数。
+    pub dropped_turns: usize,
+    /// 保留模型的估算字节数（含折叠摘要行）。
+    pub estimated_bytes: usize,
+}
+
+/// 被丢弃轮次的折叠摘要（同时是导航锚点与调试信息）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetentionSummary {
+    /// 折叠的轮次数。
+    pub dropped_turns: usize,
+    /// 被丢弃范围的首个轮次序号（原始 `TurnSnapshot::index`）。
+    pub first_dropped_index: usize,
+    /// 被丢弃范围的末个轮次序号（含）。
+    pub last_dropped_index: usize,
+}
+
+impl RetentionSummary {
+    /// 摘要行文案（导航、调试面板与测试共用同一定义）。
+    pub fn label(&self) -> String {
+        format!(
+            "已折叠 {} 轮（#{}–#{}）",
+            self.dropped_turns, self.first_dropped_index, self.last_dropped_index
+        )
+    }
+
+    /// 折叠摘要行。
+    ///
+    /// 复用检查点胶囊栅格承载：`TimelineRowKind` 是 view 层穷举匹配的冻结枚举，
+    /// 在未开放 view 层变更前不新增变体，避免跨模块契约漂移。
+    pub fn to_row(&self) -> TimelineRow {
+        TimelineRow::new(
+            RETENTION_SUMMARY_ROW_ID,
+            TimelineRowKind::Checkpoint,
+            self.label(),
+            0,
+        )
+        .with_tone(RowTone::Handoff)
+    }
+}
+
+/// 单行估算字节（结构开销 + 字符串 + 正文行估算）。
+pub fn estimate_row_bytes(row: &TimelineRow) -> usize {
+    ROW_STRUCT_BYTES
+        + row.title.len()
+        + row.subtitle.as_ref().map_or(0, String::len)
+        + row.body_lines * BODY_LINE_BYTES
+}
+
+/// 单轮估算字节（结构开销 + 提问摘要）。
+pub fn estimate_turn_bytes(turn: &TurnSnapshot) -> usize {
+    TURN_STRUCT_BYTES + turn.prompt_preview.len()
+}
+
+/// 每轮占据的行区间 `[start, end)`（按 `first_row` 切分，越界钳制）。
+fn turn_row_bounds(turns: &[TurnSnapshot], rows_len: usize) -> Vec<(usize, usize)> {
+    turns
+        .iter()
+        .enumerate()
+        .map(|(i, turn)| {
+            let start = turn.first_row.min(rows_len);
+            let end = turns
+                .get(i + 1)
+                .map_or(rows_len, |next| next.first_row.min(rows_len))
+                .max(start);
+            (start, end)
+        })
+        .collect()
+}
+
 /// 一次渲染就绪的对话流快照。
 ///
-/// 构建时一次性算好行高度量 [`RowMetrics`] 与轮次顶部偏移，渲染循环只做只读访问。
+/// 构建时一次性算好行高度量 [`RowMetrics`] 与轮次顶部偏移，渲染循环只做只读访问；
+/// 同一时机按 [`RetentionPolicy`] 裁剪旧轮次并折叠为一条摘要行。
 #[derive(Clone, Debug)]
 pub struct TimelineSnapshot {
     turns: Rc<Vec<TurnSnapshot>>,
@@ -269,6 +431,8 @@ pub struct TimelineSnapshot {
     turn_tops: Rc<Vec<f32>>,
     live_steps: Option<String>,
     reset_generation: u64,
+    retention: RetentionStats,
+    retention_summary: Option<RetentionSummary>,
 }
 
 impl PartialEq for TimelineSnapshot {
@@ -290,11 +454,40 @@ impl Default for TimelineSnapshot {
 }
 
 impl TimelineSnapshot {
-    /// 由轮次、行与可选的 `LiveSteps` 单行文案构建快照。
+    /// 由轮次、行与可选的 `LiveSteps` 单行文案构建快照（应用默认保留策略）。
     pub fn new(
         turns: Vec<TurnSnapshot>,
         rows: Vec<TimelineRow>,
         live_steps: Option<String>,
+    ) -> Self {
+        Self::new_with_retention(
+            turns,
+            rows,
+            live_steps,
+            RetentionPolicy::default(),
+            TurnPins::default(),
+        )
+    }
+
+    /// 带显式保留策略与「永不裁剪」提示构建快照。
+    pub fn new_with_retention(
+        turns: Vec<TurnSnapshot>,
+        rows: Vec<TimelineRow>,
+        live_steps: Option<String>,
+        policy: RetentionPolicy,
+        pins: TurnPins,
+    ) -> Self {
+        let (turns, rows, retention, retention_summary) =
+            apply_retention(turns, rows, policy, pins);
+        Self::from_parts(turns, rows, live_steps, retention, retention_summary)
+    }
+
+    fn from_parts(
+        turns: Vec<TurnSnapshot>,
+        rows: Vec<TimelineRow>,
+        live_steps: Option<String>,
+        retention: RetentionStats,
+        retention_summary: Option<RetentionSummary>,
     ) -> Self {
         let metrics =
             RowMetrics::from_heights(rows.iter().map(TimelineRow::estimated_height_px).collect());
@@ -309,6 +502,8 @@ impl TimelineSnapshot {
             turn_tops: Rc::new(turn_tops),
             live_steps,
             reset_generation: 0,
+            retention,
+            retention_summary,
         }
     }
 
@@ -352,6 +547,151 @@ impl TimelineSnapshot {
     pub fn shares_storage_with(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.turns, &other.turns) && Rc::ptr_eq(&self.rows, &other.rows)
     }
+
+    /// 保留策略诊断（仅调试面板与测试使用，不进协议）。
+    pub fn retention(&self) -> RetentionStats {
+        self.retention
+    }
+
+    /// 实际保留的轮次数。
+    pub fn retained_turns(&self) -> usize {
+        self.retention.retained_turns
+    }
+
+    /// 被折叠的轮次数（未裁剪时为 0）。
+    pub fn dropped_turns(&self) -> usize {
+        self.retention.dropped_turns
+    }
+
+    /// 保留模型的估算字节数。
+    pub fn estimated_bytes(&self) -> usize {
+        self.retention.estimated_bytes
+    }
+
+    /// 折叠摘要（未裁剪时为 `None`）。
+    pub fn retention_summary(&self) -> Option<&RetentionSummary> {
+        self.retention_summary.as_ref()
+    }
+}
+
+/// 按保留策略裁剪旧轮次，并把它折叠成一条摘要行放在列表头部。
+///
+/// 裁剪顺序：从最旧的轮次开始丢弃，直到同时满足条数与字节预算；
+/// 待审批轮次（[`TurnSnapshot::needs_input`]）与 [`TurnPins`] 钉住的轮次永不丢弃，
+/// 最后（最新）一轮无条件保留。未发生裁剪时原样返回入参（保留 `Rc` 复用语义）。
+fn apply_retention(
+    turns: Vec<TurnSnapshot>,
+    rows: Vec<TimelineRow>,
+    policy: RetentionPolicy,
+    pins: TurnPins,
+) -> (
+    Vec<TurnSnapshot>,
+    Vec<TimelineRow>,
+    RetentionStats,
+    Option<RetentionSummary>,
+) {
+    let row_bytes: usize = rows.iter().map(estimate_row_bytes).sum();
+    let turn_bytes_total: usize = turns.iter().map(estimate_turn_bytes).sum();
+    let total_bytes = row_bytes + turn_bytes_total;
+    let turn_count = turns.len();
+
+    if turn_count <= policy.max_turns && total_bytes <= policy.max_bytes {
+        return (
+            turns,
+            rows,
+            RetentionStats {
+                retained_turns: turn_count,
+                dropped_turns: 0,
+                estimated_bytes: total_bytes,
+            },
+            None,
+        );
+    }
+
+    let bounds = turn_row_bounds(&turns, rows.len());
+    let costs: Vec<usize> = turns
+        .iter()
+        .zip(&bounds)
+        .map(|(turn, (start, end))| {
+            estimate_turn_bytes(turn)
+                + rows[*start..*end]
+                    .iter()
+                    .map(estimate_row_bytes)
+                    .sum::<usize>()
+        })
+        .collect();
+
+    // 摘要行本身也占预算：先扣掉预留额度再裁决。
+    let byte_target = policy
+        .max_bytes
+        .saturating_sub(RETENTION_SUMMARY_RESERVE_BYTES);
+    let mut keep = vec![true; turns.len()];
+    let mut retained = turns.len();
+    let mut retained_bytes = total_bytes;
+    let last_index = turns.len().saturating_sub(1);
+    for (index, turn) in turns.iter().enumerate().take(last_index) {
+        if retained <= policy.max_turns && retained_bytes <= byte_target {
+            break;
+        }
+        if turn.needs_input || pins.pins(turn) {
+            continue;
+        }
+        keep[index] = false;
+        retained -= 1;
+        retained_bytes -= costs[index];
+    }
+
+    let dropped: Vec<usize> = (0..turns.len()).filter(|i| !keep[*i]).collect();
+    if dropped.is_empty() {
+        return (
+            turns,
+            rows,
+            RetentionStats {
+                retained_turns: turn_count,
+                dropped_turns: 0,
+                estimated_bytes: total_bytes,
+            },
+            None,
+        );
+    }
+
+    let summary = RetentionSummary {
+        dropped_turns: dropped.len(),
+        first_dropped_index: turns[dropped[0]].index,
+        last_dropped_index: turns[*dropped.last().expect("dropped 非空")].index,
+    };
+
+    let mut new_rows: Vec<TimelineRow> = Vec::with_capacity(rows.len());
+    new_rows.push(summary.to_row());
+    // 首轮起行之前的无主行（防御 `first_row` 不从 0 开始的调用方）原样保留。
+    let leading_end = bounds
+        .first()
+        .map_or(0, |(start, _)| *start)
+        .min(rows.len());
+    new_rows.extend(rows[..leading_end].iter().cloned());
+
+    let mut new_turns: Vec<TurnSnapshot> = Vec::with_capacity(retained);
+    let mut cursor = new_rows.len();
+    for (index, turn) in turns.iter().enumerate() {
+        let (start, end) = bounds[index];
+        if !keep[index] {
+            continue;
+        }
+        let mut kept = turn.clone();
+        kept.first_row = cursor;
+        cursor += end - start;
+        new_rows.extend(rows[start..end].iter().cloned());
+        new_turns.push(kept);
+    }
+
+    let estimated_bytes = new_rows.iter().map(estimate_row_bytes).sum::<usize>()
+        + new_turns.iter().map(estimate_turn_bytes).sum::<usize>();
+    let stats = RetentionStats {
+        retained_turns: new_turns.len(),
+        dropped_turns: summary.dropped_turns,
+        estimated_bytes,
+    };
+    (new_turns, new_rows, stats, Some(summary))
 }
 
 #[cfg(test)]
@@ -494,5 +834,193 @@ mod tests {
         let tops = snapshot.turn_tops();
         assert_eq!(tops.len(), 1);
         assert_eq!(tops[0], snapshot.metrics().total_height());
+    }
+
+    // ---------- 保留上限（Issue #169） ----------
+
+    /// 构造夹具：`turn_count` 轮，每轮恰好一行用户消息，行标题长度 `title_len` 字节。
+    fn fixture(turn_count: usize, title_len: usize) -> (Vec<TurnSnapshot>, Vec<TimelineRow>) {
+        let title = "回".repeat(title_len);
+        let mut rows: Vec<TimelineRow> = Vec::with_capacity(turn_count);
+        let mut turns: Vec<TurnSnapshot> = Vec::with_capacity(turn_count);
+        for index in 0..turn_count {
+            let mut source_row = row(index as RowId, TimelineRowKind::UserMessage);
+            source_row.title = title.clone();
+            rows.push(source_row);
+            turns.push(TurnSnapshot::new(
+                index as TurnId + 1,
+                index,
+                format!("第 {index} 轮"),
+                index,
+            ));
+        }
+        (turns, rows)
+    }
+
+    #[test]
+    fn retention_caps_ten_thousand_turns_by_default_policy() {
+        let (turns, rows) = fixture(10_000, 8);
+        let snapshot = TimelineSnapshot::new(turns, rows, None);
+
+        assert_eq!(snapshot.retained_turns(), DEFAULT_RETENTION_MAX_TURNS);
+        assert_eq!(
+            snapshot.dropped_turns(),
+            10_000 - DEFAULT_RETENTION_MAX_TURNS
+        );
+        assert!(
+            snapshot.estimated_bytes() <= DEFAULT_RETENTION_MAX_BYTES,
+            "估算字节 {} 超出 8 MiB 预算",
+            snapshot.estimated_bytes()
+        );
+
+        // 摘要行只一条、位于列表头部，且记录的丢弃轮数与诊断一致。
+        let summary_rows: Vec<&TimelineRow> = snapshot
+            .rows()
+            .iter()
+            .filter(|row| row.id == RETENTION_SUMMARY_ROW_ID)
+            .collect();
+        assert_eq!(summary_rows.len(), 1, "摘要行数量必须为 1");
+        assert_eq!(snapshot.rows()[0].id, RETENTION_SUMMARY_ROW_ID);
+        assert_eq!(summary_rows[0].kind, TimelineRowKind::Checkpoint);
+        assert_eq!(summary_rows[0].tone, RowTone::Handoff);
+
+        let summary = snapshot.retention_summary().expect("应产生折叠摘要");
+        assert_eq!(summary.dropped_turns, snapshot.dropped_turns());
+        assert_eq!(summary.first_dropped_index, 0);
+        assert_eq!(summary.last_dropped_index, 9_499);
+        assert_eq!(summary_rows[0].title, summary.label());
+        assert!(summary_rows[0].title.contains("9500"));
+
+        // 保留的是最近 500 轮，首行紧跟摘要行，行与轮次映射仍连续。
+        assert_eq!(snapshot.rows().len(), DEFAULT_RETENTION_MAX_TURNS + 1);
+        assert_eq!(snapshot.turns()[0].index, 9_500);
+        assert_eq!(snapshot.turns()[0].first_row, 1);
+        assert_eq!(snapshot.turns().last().expect("非空").index, 9_999);
+        for (offset, turn) in snapshot.turns().iter().enumerate() {
+            assert_eq!(turn.first_row, offset + 1);
+        }
+
+        // 高度量与导航轨输入依旧自洽。
+        assert_eq!(snapshot.metrics().len(), snapshot.rows().len());
+        assert_eq!(snapshot.turn_tops().len(), snapshot.retained_turns());
+        assert!(
+            snapshot
+                .turn_tops()
+                .windows(2)
+                .all(|pair| pair[1] >= pair[0])
+        );
+    }
+
+    #[test]
+    fn retention_budget_binds_by_bytes_before_count() {
+        // 每行 8 KiB 标题 → 字节预算先于 500 轮触底。
+        let (turns, rows) = fixture(10_000, 8 * 1024);
+        let snapshot = TimelineSnapshot::new(turns, rows, None);
+
+        assert!(snapshot.retained_turns() > 0);
+        assert!(
+            snapshot.retained_turns() < DEFAULT_RETENTION_MAX_TURNS,
+            "字节预算应先于条数上限生效，实际保留 {}",
+            snapshot.retained_turns()
+        );
+        assert!(snapshot.estimated_bytes() <= DEFAULT_RETENTION_MAX_BYTES);
+        assert_eq!(snapshot.dropped_turns(), 10_000 - snapshot.retained_turns());
+        assert_eq!(
+            snapshot
+                .retention_summary()
+                .expect("应产生折叠摘要")
+                .dropped_turns,
+            snapshot.dropped_turns()
+        );
+    }
+
+    #[test]
+    fn retention_never_drops_live_pending_or_selected_turns() {
+        let (mut turns, rows) = fixture(10_000, 8);
+        // 最旧三轮都在裁剪区间内：进行中（pins.live）、待审批、当前选中（pins.selected）。
+        turns[1] = turns[1].clone().with_needs_input(true);
+        let pins = TurnPins::new(Some(1), Some(3));
+        let snapshot = TimelineSnapshot::new_with_retention(
+            turns,
+            rows,
+            None,
+            RetentionPolicy::default(),
+            pins,
+        );
+
+        let kept_ids: Vec<TurnId> = snapshot.turns().iter().map(|turn| turn.id).collect();
+        assert!(kept_ids.contains(&1), "进行中轮次不得裁剪");
+        assert!(kept_ids.contains(&2), "待审批轮次不得裁剪");
+        assert!(kept_ids.contains(&3), "选中轮次不得裁剪");
+        // 条数上限是「总保留量」：钉住的三轮也占配额，剩下 497 条来自尾部。
+        assert_eq!(snapshot.retained_turns(), DEFAULT_RETENTION_MAX_TURNS);
+        assert_eq!(snapshot.dropped_turns(), 9_500);
+        let summary = snapshot.retention_summary().expect("应产生折叠摘要");
+        assert_eq!(summary.first_dropped_index, 3);
+        assert_eq!(summary.last_dropped_index, 9_502);
+        assert_eq!(summary.dropped_turns, snapshot.dropped_turns());
+        // 尾部保留从第 9503 轮开始，钉住轮次原地保留且行序单调。
+        let tail_start = snapshot
+            .turns()
+            .iter()
+            .position(|turn| turn.index == 9_503)
+            .expect("尾部区间应从第 9503 轮开始");
+        assert_eq!(tail_start, 3);
+        assert_eq!(snapshot.rows().len(), DEFAULT_RETENTION_MAX_TURNS + 1);
+        let rows_len = snapshot.rows().len();
+        assert!(
+            snapshot
+                .turns()
+                .windows(2)
+                .all(|pair| pair[0].first_row < pair[1].first_row)
+        );
+        assert!(snapshot.turns().last().expect("非空").first_row < rows_len);
+    }
+
+    #[test]
+    fn retention_always_keeps_the_newest_turn() {
+        let (turns, rows) = fixture(600, 8);
+        // 故意把条数预算压到 0：最新一轮仍必须保留，否则时间线会变空。
+        let snapshot = TimelineSnapshot::new_with_retention(
+            turns,
+            rows,
+            None,
+            RetentionPolicy {
+                max_turns: 0,
+                max_bytes: usize::MAX,
+            },
+            TurnPins::default(),
+        );
+        assert_eq!(snapshot.retained_turns(), 1);
+        assert_eq!(snapshot.dropped_turns(), 599);
+        assert_eq!(snapshot.turns()[0].index, 599);
+        assert_eq!(snapshot.rows().len(), 2);
+    }
+
+    #[test]
+    fn unlimited_policy_keeps_input_storage_and_first_rows() {
+        let (turns, rows) = fixture(600, 8);
+        let snapshot = TimelineSnapshot::new_with_retention(
+            turns,
+            rows,
+            None,
+            RetentionPolicy::unlimited(),
+            TurnPins::default(),
+        );
+        assert_eq!(snapshot.retained_turns(), 600);
+        assert_eq!(snapshot.dropped_turns(), 0);
+        assert!(snapshot.retention_summary().is_none());
+        assert_eq!(snapshot.rows().len(), 600);
+        assert!(
+            snapshot
+                .rows()
+                .iter()
+                .all(|row| row.id != RETENTION_SUMMARY_ROW_ID),
+            "未裁剪时不得插入摘要行"
+        );
+        // `first_row` 保持原值（无摘要行偏移）。
+        for (index, turn) in snapshot.turns().iter().enumerate() {
+            assert_eq!(turn.first_row, index);
+        }
     }
 }

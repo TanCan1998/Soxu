@@ -323,6 +323,121 @@ export function upsertMappedTurn(turns: TurnMessage[], message: TurnMessage): Tu
   return [...turns, message];
 }
 
+// ---------- UI 模型保留上限（Issue #169；resource-lifecycle §3 P1-2 / §5 阶段 4） ----------
+//
+// 裁剪只发生在 UI 模型层：服务端事件仍然完整，历史回填需求由后续分页能力承担。
+
+/** 默认条数上限（最近 500 条）。 */
+export const TURN_RETENTION_MAX_TURNS = 500;
+/** 默认字节预算（8 MiB）。 */
+export const TURN_RETENTION_MAX_BYTES = 8 * 1024 * 1024;
+
+/** 保留上限：条数与字节预算，两者取更严格者。 */
+export interface TurnRetentionLimits {
+  maxTurns: number;
+  maxBytes: number;
+}
+
+/** 默认保留上限。 */
+export const DEFAULT_TURN_RETENTION: TurnRetentionLimits = {
+  maxTurns: TURN_RETENTION_MAX_TURNS,
+  maxBytes: TURN_RETENTION_MAX_BYTES,
+};
+
+/** 保留诊断（仅调试面板与测试使用，不进协议）。 */
+export interface TurnRetentionStats {
+  /** 实际保留的条数。 */
+  retained: number;
+  /** 被丢弃的条数。 */
+  dropped: number;
+  /** 保留模型的估算字节数。 */
+  estimatedBytes: number;
+}
+
+/** UTF-8 字节数估算（非 ASCII 一律按 3 字节保守计，宁高勿低）。 */
+function utf8Bytes(value: string): number {
+  let bytes = 0;
+  for (const ch of value) {
+    bytes += (ch.codePointAt(0) ?? 0) > 0x7f ? 3 : 1;
+  }
+  return bytes;
+}
+
+/** 单条回合消息的估算字节数（正文、推理步骤与工具卡一并计入）。 */
+export function estimateTurnBytes(turn: TurnMessage): number {
+  let bytes = 64 + utf8Bytes(turn.id) + utf8Bytes(turn.author) + utf8Bytes(turn.text);
+  bytes += utf8Bytes(turn.badge ?? "");
+  bytes += utf8Bytes(turn.reasoningSec ?? "");
+  for (const step of turn.reasoningSteps ?? []) bytes += 8 + utf8Bytes(step);
+  for (const tool of turn.tools ?? []) {
+    bytes += 48 + utf8Bytes(tool.title) + utf8Bytes(tool.status);
+    for (const line of tool.lines) bytes += 4 + utf8Bytes(line);
+  }
+  return bytes;
+}
+
+/**
+ * 尾部「进行中回合组」的起始下标：最后一条 user 消息及其之后的消息都不参与裁剪。
+ *
+ * 参考 Padu `session_is_reapable`：释放/裁剪前必须同时满足多个守卫，
+ * 单看条数或字节预算不足以构成丢弃正在推进的回合的理由。
+ */
+function inFlightFrom(turns: TurnMessage[]): number {
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (turns[i].role === "user") return i;
+  }
+  return Math.max(0, turns.length - 1);
+}
+
+/**
+ * 丢弃最旧的「已完成」回合消息，直到同时满足条数与字节预算。
+ *
+ * - 尾部进行中的回合组与最后一条消息永不裁剪；
+ * - `askQuestion` / 待审批属于独立切片，本函数不触碰；
+ * - 未触发裁剪时原样返回入参（保持引用稳定，避免无意义重渲染）。
+ */
+export function retainTurnMessages(
+  turns: TurnMessage[],
+  limits: TurnRetentionLimits = DEFAULT_TURN_RETENTION,
+): { turns: TurnMessage[]; stats: TurnRetentionStats } {
+  const maxTurns = Math.max(1, limits.maxTurns);
+  let estimatedBytes = turns.reduce((sum, turn) => sum + estimateTurnBytes(turn), 0);
+  const total = turns.length;
+  if (total <= maxTurns && estimatedBytes <= limits.maxBytes) {
+    return { turns, stats: { retained: total, dropped: 0, estimatedBytes } };
+  }
+
+  const pinnedFrom = inFlightFrom(turns);
+  let start = 0;
+  while (start < pinnedFrom && (total - start > maxTurns || estimatedBytes > limits.maxBytes)) {
+    estimatedBytes -= estimateTurnBytes(turns[start]);
+    start += 1;
+  }
+  if (start === 0) {
+    return { turns, stats: { retained: total, dropped: 0, estimatedBytes } };
+  }
+  const kept = turns.slice(start);
+  return {
+    turns: kept,
+    stats: { retained: kept.length, dropped: start, estimatedBytes },
+  };
+}
+
+/** 事件入口：按 id upsert 后立即施加保留上限。 */
+export function appendRetainedTurn(turns: TurnMessage[], message: TurnMessage): TurnMessage[] {
+  return retainTurnMessages(upsertMappedTurn(turns, message)).turns;
+}
+
+/**
+ * 会话模型归属键：工作区与快速对话共用同一命名空间，避免 id 相撞。
+ *
+ * 切换会话时调用方据此释放上一会话的回合模型（参考 t3code
+ * `apps/web/src/components/chat/threadOverlayRetention.ts`：会话级 UI 状态不得越过它所属的会话存活）。
+ */
+export function sessionModelKey(target: { kind: string; id: string }): string {
+  return `${target.kind}:${target.id}`;
+}
+
 /** 从快照里挑默认会话：优先绑定工作区、按注意力排序的第一个活跃会话。 */
 export function pickDefaultSession(sessions: SessionSummary[]): SessionSummary | null {
   const active = sessions
