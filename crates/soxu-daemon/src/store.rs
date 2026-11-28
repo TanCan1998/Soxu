@@ -11,16 +11,167 @@ use soxu_protocol::{
 };
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// 事件日志「日志头」持久键：写入时单调推进，**永不因删行回退**（即 `H`）。
+pub const EVENT_HEAD_SEQ_KEY: &str = "event_head_seq";
+/// 事件日志「已裁剪到」持久键（即 `P`）：该序号及之前的行已被（或正被）删除。
+pub const EVENT_PRUNED_THROUGH_KEY: &str = "event_pruned_through";
+
+/// 留存开关：`off`/`0`/`false`/`no`/`disabled` 关闭，缺省开启。
+pub const EVENT_RETENTION_ENV: &str = "SOXU_EVENT_RETENTION";
+/// 行数上限覆盖（缺省 [`DEFAULT_EVENT_MAX_ROWS`]；`0` 表示不保留任何行）。
+pub const EVENT_MAX_ROWS_ENV: &str = "SOXU_EVENT_MAX_ROWS";
+/// 最短保留时长覆盖，单位秒（缺省 [`DEFAULT_EVENT_MIN_AGE_SECS`]）。
+pub const EVENT_MIN_AGE_ENV: &str = "SOXU_EVENT_MIN_AGE_SECS";
+/// 磁盘回收开关：仅 `on`/`1`/`true`/`yes`/`enabled` 才执行 `VACUUM`，缺省关闭。
+pub const EVENT_VACUUM_ENV: &str = "SOXU_EVENT_VACUUM";
+/// 周期维护间隔覆盖，单位秒（缺省 [`DEFAULT_EVENT_RETENTION_INTERVAL_SECS`]）。
+pub const EVENT_RETENTION_INTERVAL_ENV: &str = "SOXU_EVENT_RETENTION_INTERVAL_SECS";
+
+/// 默认行数上限：约 5 万行，配合 16 KiB 的 PTY 输出行仍可控。
+pub const DEFAULT_EVENT_MAX_ROWS: u64 = 50_000;
+/// 默认最短保留时长：7 天。
+pub const DEFAULT_EVENT_MIN_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+/// 默认维护间隔：5 分钟。
+pub const DEFAULT_EVENT_RETENTION_INTERVAL_SECS: u64 = 300;
+/// 单批删除行数上限：批间让出运行时与连接锁，避免一次裁剪长时间挡住事件追加。
+pub const DEFAULT_EVENT_PRUNE_BATCH_ROWS: u32 = 5_000;
+
+/// 事件日志留存配置。
+///
+/// 全部字段显式可注入（[`RetentionConfig::from_env`] 只负责把环境变量翻译成它），
+/// 因此集成测试无需改动进程级环境变量即可覆盖关闭/激进裁剪等场景。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionConfig {
+    /// 是否启用留存（关闭后不删历史、不回填双序号、不自动 `VACUUM`）。
+    pub enabled: bool,
+    /// 行数上限；`0` 表示不保留任何行（仅在同时满足最短保留时长时才真正删空）。
+    pub max_rows: u64,
+    /// 最短保留时长：早于该时长的行才允许被裁剪，年轻行永不被删。
+    pub min_age: Duration,
+    /// 单批删除行数。
+    pub batch_rows: u32,
+    /// 是否在维护窗口执行 `VACUUM` + `wal_checkpoint(TRUNCATE)`。
+    pub vacuum: bool,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_rows: DEFAULT_EVENT_MAX_ROWS,
+            min_age: Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS),
+            batch_rows: DEFAULT_EVENT_PRUNE_BATCH_ROWS,
+            vacuum: false,
+        }
+    }
+}
+
+impl RetentionConfig {
+    /// 从进程环境变量构造配置。
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// 从任意键值来源构造配置：`from_env` 与解析测试共用同一套判定，避免为测试
+    /// 改写进程级环境变量而污染并发用例。
+    #[must_use]
+    pub fn from_lookup(read: impl Fn(&str) -> Option<String>) -> Self {
+        let mut config = Self::default();
+        if let Some(raw) = read(EVENT_RETENTION_ENV) {
+            config.enabled = !is_disabled_token(&raw);
+        }
+        if let Some(rows) = read(EVENT_MAX_ROWS_ENV).and_then(|raw| raw.trim().parse::<u64>().ok())
+        {
+            config.max_rows = rows;
+        }
+        if let Some(secs) = read(EVENT_MIN_AGE_ENV).and_then(|raw| raw.trim().parse::<u64>().ok()) {
+            config.min_age = Duration::from_secs(secs);
+        }
+        if let Some(raw) = read(EVENT_VACUUM_ENV) {
+            config.vacuum = is_enabled_token(&raw);
+        }
+        config
+    }
+}
+
+fn is_disabled_token(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "off" | "0" | "false" | "no" | "disabled"
+    )
+}
+
+fn is_enabled_token(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "on" | "1" | "true" | "yes" | "enabled"
+    )
+}
+
+/// 事件日志留存诊断快照（只读、无副作用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionState {
+    /// 留存是否启用。
+    pub enabled: bool,
+    /// 行数上限。
+    pub max_rows: u64,
+    /// 最短保留时长（秒）。
+    pub min_age_secs: u64,
+    /// 磁盘回收开关。
+    pub vacuum: bool,
+    /// 日志头 `H`：单调递增，不因删行回退。
+    pub head_seq: u64,
+    /// 已裁剪到 `P`。
+    pub pruned_through: u64,
+    /// 当前最小现存序号；空日志为 `None`。
+    pub oldest_seq: Option<u64>,
+    /// 当前事件行数。
+    pub row_count: u64,
+}
+
+/// SQLite 页级存储统计，用于区分「行已删」与「磁盘已归还」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageStats {
+    /// `PRAGMA page_count`。
+    pub page_count: u64,
+    /// `PRAGMA freelist_count`。
+    pub freelist_count: u64,
+    /// `PRAGMA page_size`。
+    pub page_size: u64,
+}
+
+impl StorageStats {
+    /// 主库文件当前分配字节（`page_count * page_size`）。
+    #[must_use]
+    pub fn allocated_bytes(&self) -> u64 {
+        self.page_count.saturating_mul(self.page_size)
+    }
+
+    /// 空闲页可复用字节（`freelist_count * page_size`）：删行后仍在文件内。
+    #[must_use]
+    pub fn reclaimable_bytes(&self) -> u64 {
+        self.freelist_count.saturating_mul(self.page_size)
+    }
+}
 
 /// 线程安全的 SQLite 本地持久化层。
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    retention: RetentionConfig,
 }
 
 impl SqliteStore {
     /// 打开指定路径的持久化数据库文件（自动创建父目录并开启 WAL）。
     pub fn open(db_path: &Path) -> Result<Self> {
+        Self::open_with_retention(db_path, RetentionConfig::from_env())
+    }
+
+    /// 按显式留存配置打开数据库文件（集成测试与嵌入式宿主专用）。
+    pub fn open_with_retention(db_path: &Path, retention: RetentionConfig) -> Result<Self> {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -29,16 +180,21 @@ impl SqliteStore {
         }
         let conn = Connection::open(db_path)
             .with_context(|| format!("打开 SQLite 数据库失败: {}", db_path.display()))?;
-        Self::init_with_conn(conn)
+        Self::init_with_conn(conn, retention)
     }
 
     /// 打开内存数据库（用于隔离单元与集成测试）。
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().context("打开内存 SQLite 失败")?;
-        Self::init_with_conn(conn)
+        Self::open_in_memory_with_retention(RetentionConfig::from_env())
     }
 
-    fn init_with_conn(conn: Connection) -> Result<Self> {
+    /// 按显式留存配置打开内存数据库。
+    pub fn open_in_memory_with_retention(retention: RetentionConfig) -> Result<Self> {
+        let conn = Connection::open_in_memory().context("打开内存 SQLite 失败")?;
+        Self::init_with_conn(conn, retention)
+    }
+
+    fn init_with_conn(conn: Connection, retention: RetentionConfig) -> Result<Self> {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -123,9 +279,20 @@ impl SqliteStore {
         )
         .context("初始化 SQLite 表结构失败")?;
 
+        // 老库升级：首次启用留存时把 `head_seq` 回填为 `MAX(seq)`，使 `latest_seq`
+        // 与升级前完全一致（不跳变）。关闭留存时不做任何回填与写入。
+        ensure_event_sequence_state(&conn, &retention)?;
+
         Ok(Self {
             conn: Mutex::new(conn),
+            retention,
         })
+    }
+
+    /// 当前生效的留存配置。
+    #[must_use]
+    pub fn retention_config(&self) -> RetentionConfig {
+        self.retention
     }
 
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -597,7 +764,14 @@ impl SqliteStore {
                 payload_json
             ],
         )?;
-        let seq = u64::try_from(conn.last_insert_rowid()).unwrap_or(0);
+        let seq_i64 = conn.last_insert_rowid();
+        // 日志头随插入单调推进；键不存在（留存关闭或尚未回填）时绝不创建，
+        // 使关闭状态下的库与升级前逐字节等价。
+        conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) < ?1",
+            params![seq_i64, EVENT_HEAD_SEQ_KEY],
+        )?;
+        let seq = u64::try_from(seq_i64).unwrap_or(0);
         Ok(EventEnvelope {
             protocol_version: PROTOCOL_VERSION,
             seq,
@@ -606,11 +780,167 @@ impl SqliteStore {
         })
     }
 
+    /// 当前日志头 `H`：来自持久化的 `head_seq`，因此删行不会让它回退到 0。
+    ///
+    /// 留存关闭（或旧库尚未回填）时退化为旧行为 `MAX(seq)`，与升级前一致。
     pub fn latest_seq(&self) -> Result<u64> {
         let conn = self.lock_conn()?;
-        let max_seq: Option<i64> =
-            conn.query_row("SELECT MAX(seq) FROM event_log", [], |row| row.get(0))?;
-        Ok(max_seq.map_or(0, |v| u64::try_from(v).unwrap_or(0)))
+        read_head_seq(&conn)
+    }
+
+    /// 只读留存诊断（`H` / `P` / 现存范围 / 行数），供日志与测试判定。
+    pub fn retention_state(&self) -> Result<RetentionState> {
+        let conn = self.lock_conn()?;
+        let head_seq = read_head_seq(&conn)?;
+        let pruned_through = read_pruned_through(&conn)?;
+        let row_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM event_log", [], |row| row.get(0))?;
+        let oldest: Option<i64> =
+            conn.query_row("SELECT MIN(seq) FROM event_log", [], |row| row.get(0))?;
+        Ok(RetentionState {
+            enabled: self.retention.enabled,
+            max_rows: self.retention.max_rows,
+            min_age_secs: self.retention.min_age.as_secs(),
+            vacuum: self.retention.vacuum,
+            head_seq,
+            pruned_through,
+            oldest_seq: oldest.and_then(|seq| u64::try_from(seq).ok()),
+            row_count: u64::try_from(row_count).unwrap_or(0),
+        })
+    }
+
+    /// 计算本轮裁剪边界并**先持久化推进 `P`**，返回新的 `P`（无需推进时为 `None`）。
+    ///
+    /// 顺序刻意如此：`P` 一落盘就声明「`<= P` 的行可以消失」，客户端下次握手会以全量
+    /// 快照重建；随后才分批删行。若在删行中途崩溃，`P` 与残留行会一起保留到重启，
+    /// 下一轮按 `<= P` 幂等续删即可收敛（见 [`SqliteStore::delete_events_through`]）。
+    ///
+    /// 边界取「行数上限」与「最短保留时长」两个条件的**较小者**：只有既超过行数上限、
+    /// 又早于最短保留时长的行才会被删——最短保留时长因此是一条硬下限，任何年轻行都
+    /// 不会被行数上限挤掉；`pruned_through` 只增不减，且永不越过 `H`。
+    pub fn plan_retention(&self, now: DateTime<Utc>) -> Result<Option<u64>> {
+        if !self.retention.enabled {
+            return Ok(None);
+        }
+        let conn = self.lock_conn()?;
+        let head = read_head_seq(&conn)?;
+        let pruned = read_pruned_through(&conn)?;
+
+        // 上一轮已发布 `P` 但仍有残留行（崩在删行中途）：本轮不再推进，先续删。
+        let pending: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM event_log WHERE seq <= ?1",
+            params![i64::try_from(pruned).unwrap_or(i64::MAX)],
+            |row| row.get(0),
+        )?;
+        if pending > 0 {
+            return Ok(Some(pruned));
+        }
+
+        let row_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM event_log", [], |row| row.get(0))?;
+        let rows = u64::try_from(row_count).unwrap_or(0);
+        if rows == 0 {
+            return Ok(None);
+        }
+
+        // 条件一：行数上限。取「删完恰好剩 `max_rows` 行」的前缀末序号。
+        let row_cap = if rows > self.retention.max_rows {
+            let excess = i64::try_from(rows - self.retention.max_rows).unwrap_or(i64::MAX);
+            conn.query_row(
+                "SELECT seq FROM event_log ORDER BY seq ASC LIMIT 1 OFFSET ?1",
+                params![excess.saturating_sub(1)],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .map_or(0, |seq| u64::try_from(seq).unwrap_or(0))
+        } else {
+            0
+        };
+
+        // 条件二：最短保留时长。`timestamp` 与写入侧同为 `to_rfc3339()` 的 UTC 定长
+        // 前缀格式，同偏移下字典序与时间序一致，故直接做字符串比较（避免 SQLite 日期
+        // 解析对纳秒小数位的差异）。
+        let age_secs = i64::try_from(self.retention.min_age.as_secs()).unwrap_or(i64::MAX);
+        let cutoff =
+            now - chrono::TimeDelta::try_seconds(age_secs).unwrap_or(chrono::TimeDelta::MAX);
+        let age_cap: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM event_log WHERE timestamp < ?1",
+            params![cutoff.to_rfc3339()],
+            |row| row.get(0),
+        )?;
+
+        let target = row_cap
+            .min(u64::try_from(age_cap).unwrap_or(0))
+            .min(head)
+            .max(pruned);
+        if target <= pruned {
+            return Ok(None);
+        }
+        write_meta_i64(
+            &conn,
+            EVENT_PRUNED_THROUGH_KEY,
+            i64::try_from(target).unwrap_or(i64::MAX),
+        )?;
+        Ok(Some(target))
+    }
+
+    /// 删除一批 `seq <= through` 的行，返回本批删除行数。
+    ///
+    /// 每批单独成句、单独持锁；批间由调用方 `yield`，事件追加不会被一次大裁剪长时间
+    /// 挡住。反复调用直到返回 `0` 即把 `<= P` 的**所有**残留行删净——崩溃恢复靠的正是
+    /// 这个幂等性，而不是任何额外记账。
+    pub fn delete_events_through(&self, through: u64, batch_rows: u32) -> Result<usize> {
+        let conn = self.lock_conn()?;
+        let through_i64 = i64::try_from(through).unwrap_or(i64::MAX);
+        let limit = i64::from(batch_rows.max(1));
+        let deleted = conn.execute(
+            "DELETE FROM event_log WHERE seq IN (
+                 SELECT seq FROM event_log WHERE seq <= ?1 ORDER BY seq ASC LIMIT ?2
+             )",
+            params![through_i64, limit],
+        )?;
+        Ok(deleted)
+    }
+
+    /// 维护窗口的 `wal_checkpoint(PASSIVE)`：只回填不阻塞读者，也不收缩 WAL 文件。
+    ///
+    /// 返回 `(busy, log_frames, checkpointed_frames)`，与 `PRAGMA wal_checkpoint` 一致。
+    pub fn wal_checkpoint_passive(&self) -> Result<(i64, i64, i64)> {
+        let conn = self.lock_conn()?;
+        let (busy, log_frames, checkpointed) =
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        Ok((busy, log_frames, checkpointed))
+    }
+
+    /// 显式开关下的磁盘回收：`VACUUM` 重写数据库把空闲页归还文件系统，随后
+    /// `wal_checkpoint(TRUNCATE)` 把 WAL 收缩回 0 字节。
+    ///
+    /// 默认不执行：`VACUUM` 需要约两倍库空间的临时文件并整库重写，而且会与长读者
+    /// 争抢。这里也不改 `auto_vacuum` 模式——把老库切成 `INCREMENTAL` 同样需要整库
+    /// 重写并永久改变库模式，超出本阶段的授权范围。
+    pub fn vacuum_reclaim(&self) -> Result<(i64, i64, i64)> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch("VACUUM;")?;
+        let (busy, log_frames, checkpointed) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        Ok((busy, log_frames, checkpointed))
+    }
+
+    /// SQLite 页级统计：区分「行已删」与「磁盘已归还」。
+    pub fn storage_stats(&self) -> Result<StorageStats> {
+        let conn = self.lock_conn()?;
+        let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        Ok(StorageStats {
+            page_count: u64::try_from(page_count).unwrap_or(0),
+            freelist_count: u64::try_from(freelist_count).unwrap_or(0),
+            page_size: u64::try_from(page_size).unwrap_or(0),
+        })
     }
 
     pub fn query_events_after(
@@ -619,7 +949,25 @@ impl SqliteStore {
         limit: u32,
     ) -> Result<Vec<EventEnvelope<DaemonEvent>>> {
         let conn = self.lock_conn()?;
-        let after_i64 = i64::try_from(after_seq).unwrap_or(i64::MAX);
+        let pruned = read_pruned_through(&conn)?;
+        let mut effective_seq = after_seq;
+        if effective_seq < pruned {
+            // 「快照先行 ⇒ 钳制安全」：握手固定顺序是「先读全量快照，后取头部 `H`」
+            // （`DaemonState::snapshot_with_head`），所以 `seq <= H` 的一切状态写入要么
+            // 已落在快照里、要么会被 `[after, H]` 的追平重放覆盖；`after < P` 只说明
+            // 客户端游标指向一段**已被快照覆盖**的陈旧区间，从 `P` 续读不会丢任何状态。
+            //
+            // 因此这里钳制到 `P` 而不是报错：报错会让客户端拿着同一个旧游标反复重连，
+            // 形成不可收敛的补读循环；钳制则保证追平仍能逐页推进到 `H` 并正常完成。
+            tracing::debug!(
+                after_seq,
+                pruned_through = pruned,
+                head_seq = read_head_seq(&conn)?,
+                "追平游标早于已裁剪边界，钳制到 pruned_through 续读"
+            );
+            effective_seq = pruned;
+        }
+        let after_i64 = i64::try_from(effective_seq).unwrap_or(i64::MAX);
         let limit_i64 = i64::from(limit.clamp(1, 2000));
         let mut stmt = conn.prepare(
             "SELECT seq, protocol_version, timestamp, payload_json
@@ -707,6 +1055,66 @@ impl SqliteStore {
             paired_devices,
         })
     }
+}
+
+/// 首次启用留存时回填双序号状态：`head_seq = MAX(seq)`、`pruned_through = 0`。
+///
+/// 只在留存开启时执行（`SOXU_EVENT_RETENTION=off` 完全不写这两把键，`latest_seq`
+/// 退化为旧行为 `MAX(seq)`，与升级前等价）。回填只升不降：若库里已有 `head_seq`，
+/// 但期间在关闭状态下又插入了新行，取两者较大值，保证 `latest_seq` 绝不跳变。
+fn ensure_event_sequence_state(conn: &Connection, retention: &RetentionConfig) -> Result<()> {
+    if !retention.enabled {
+        return Ok(());
+    }
+    let max_seq: i64 =
+        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM event_log", [], |row| {
+            row.get(0)
+        })?;
+    match read_meta_i64(conn, EVENT_HEAD_SEQ_KEY)? {
+        None => write_meta_i64(conn, EVENT_HEAD_SEQ_KEY, max_seq)?,
+        Some(head) if head < max_seq => write_meta_i64(conn, EVENT_HEAD_SEQ_KEY, max_seq)?,
+        Some(_) => {}
+    }
+    if read_meta_i64(conn, EVENT_PRUNED_THROUGH_KEY)?.is_none() {
+        write_meta_i64(conn, EVENT_PRUNED_THROUGH_KEY, 0)?;
+    }
+    Ok(())
+}
+
+/// 读取日志头 `H`；键不存在时退化为 `MAX(seq)`（留存关闭或旧库未回填）。
+fn read_head_seq(conn: &Connection) -> Result<u64> {
+    if let Some(head) = read_meta_i64(conn, EVENT_HEAD_SEQ_KEY)? {
+        return Ok(u64::try_from(head).unwrap_or(0));
+    }
+    let max_seq: Option<i64> =
+        conn.query_row("SELECT MAX(seq) FROM event_log", [], |row| row.get(0))?;
+    Ok(max_seq.map_or(0, |value| u64::try_from(value).unwrap_or(0)))
+}
+
+/// 读取已裁剪边界 `P`；键不存在时视为 0（从未裁剪）。
+fn read_pruned_through(conn: &Connection) -> Result<u64> {
+    Ok(read_meta_i64(conn, EVENT_PRUNED_THROUGH_KEY)?
+        .map_or(0, |value| u64::try_from(value).unwrap_or(0)))
+}
+
+fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|value| value.trim().parse::<i64>().ok()))
+}
+
+fn write_meta_i64(conn: &Connection, key: &str, value: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value.to_string()],
+    )?;
+    Ok(())
 }
 
 fn load_table_json<T: serde::de::DeserializeOwned>(conn: &Connection, sql: &str) -> Result<Vec<T>> {

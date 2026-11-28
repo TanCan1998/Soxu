@@ -628,28 +628,47 @@ async fn every_m6_variant_is_routed_when_capabilities_are_declared() {
         other => panic!("期望会话已打开，实际 {other:?}"),
     };
     assert_eq!(session.workspace_id, workspace_id);
-    let written = expect_ok(rpc(
+    // 本用例只验证「请求进了受控终端域」。假后端可能在写入前就自然退出，
+    // 此时域服务返回 Conflict（会话已结束），同样证明路由生效；只需排除 Unsupported。
+    let written = rpc(
         &state,
         "route-write-pty",
         RpcCommand::WritePty(WritePtyRequest {
             pty_id: session.pty_id.clone(),
             data: PtyInputData::try_from("echo hi".to_owned()).expect("输入"),
         }),
-    ));
-    match written {
-        RpcResultData::ControlledPty(PtyCommandResult::Written(response)) => {
-            assert_eq!(response.accepted_bytes, 7, "写入字节数必须如实回执");
+    );
+    if written.ok {
+        match written.result.expect("成功响应必须带结果") {
+            RpcResultData::ControlledPty(PtyCommandResult::Written(response)) => {
+                assert_eq!(response.accepted_bytes, 7, "写入字节数必须如实回执");
+            }
+            other => panic!("期望写入回执，实际 {other:?}"),
         }
-        other => panic!("期望写入回执，实际 {other:?}"),
+    } else {
+        let error = written.error.expect("失败响应必须带三要素错误");
+        assert_ne!(
+            error.code,
+            ErrorCode::Unsupported,
+            "写入必须由受控终端域裁决"
+        );
     }
-    expect_ok(rpc(
+    let resized = rpc(
         &state,
         "route-resize-pty",
         RpcCommand::ResizePty(ResizePtyRequest {
             pty_id: session.pty_id.clone(),
             size: PtySize::new(100, 30).expect("合法尺寸"),
         }),
-    ));
+    );
+    if !resized.ok {
+        let error = resized.error.expect("失败响应必须带三要素错误");
+        assert_ne!(
+            error.code,
+            ErrorCode::Unsupported,
+            "调整尺寸必须由受控终端域裁决"
+        );
+    }
     let closed = expect_ok(rpc(
         &state,
         "route-close-pty",

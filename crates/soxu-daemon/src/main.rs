@@ -323,6 +323,10 @@ async fn main() -> anyhow::Result<()> {
         state = state.with_native_asset_guard(NativeCliKind::Antigravity, guard)?;
     }
     let state = Arc::new(state);
+    // 事件留存与磁盘治理的周期维护：默认 5 分钟一轮，`SOXU_EVENT_RETENTION=off`
+    // 时不启动（不删历史、不回填双序号、不自动 VACUUM）。任务持有弱引用，
+    // 守护进程释放后自行退出，不会延长其生命周期。
+    let _event_retention = soxu_daemon::state::spawn_event_retention(&state);
     info!(
         address = %local_addr,
         magpie_detected = state.magpie_detected(),

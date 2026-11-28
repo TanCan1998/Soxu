@@ -4,7 +4,10 @@ use crate::pairing::PairingManager;
 use crate::pty::{PtyBackend, PtyEventSink, PtyHost, discover_or_unavailable};
 use crate::schedules::{FinishOutcome, ScheduleEventSink, ScheduleService, TickReport};
 use crate::scripts::{FeatureGate, ScriptEventSink, ScriptService};
-use crate::store::SqliteStore;
+use crate::store::{
+    EVENT_RETENTION_ENV, EVENT_RETENTION_INTERVAL_ENV, RetentionConfig, RetentionState,
+    SqliteStore, StorageStats,
+};
 use anyhow::Result;
 use chrono::Utc;
 use soxu_core::{CoreOrchestrator, DraftSaveOutcome, ReconcileRequest};
@@ -22,6 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -195,6 +199,81 @@ pub struct DaemonState {
     catch_up_probe: Arc<CatchUpProbe>,
 }
 
+/// 单轮维护最多执行的删除批数，防止异常超量时长时间占用维护窗口。
+pub const MAX_PRUNE_BATCHES_PER_PASS: u32 = 64;
+
+/// 一次留存维护窗口的结果（同时作为日志与测试可断言的诊断输出）。
+#[derive(Debug, Clone, Copy)]
+pub struct RetentionPassReport {
+    /// 本轮是否启用留存。
+    pub enabled: bool,
+    /// 本轮发布（或续删）的已裁剪边界 `P`。
+    pub published: Option<u64>,
+    /// 实际删除行数。
+    pub deleted: u64,
+    /// 实际执行的删除批数。
+    pub batches: u32,
+    /// `wal_checkpoint` 返回的 `(busy, log_frames, checkpointed_frames)`。
+    pub checkpoint: Option<(i64, i64, i64)>,
+    /// 是否执行了显式磁盘回收。
+    pub vacuumed: bool,
+    /// 维护后的页级统计。
+    pub stats: Option<StorageStats>,
+}
+
+/// 周期留存维护任务：只在 tokio 运行时内且未关闭时启动。
+///
+/// 任务持有 `Weak<DaemonState>`：宿主释放后任务自行退出，不会把守护进程续命。
+/// 周期由 `SOXU_EVENT_RETENTION_INTERVAL_SECS` 覆盖（缺省 5 分钟），刻意长于 PTY
+/// 回收周期：裁剪是磁盘治理，不需要秒级响应。
+pub fn spawn_event_retention(state: &Arc<DaemonState>) -> Option<tokio::task::JoinHandle<()>> {
+    if !state.retention_config().enabled {
+        tracing::debug!(
+            env = EVENT_RETENTION_ENV,
+            "事件留存已关闭：不删历史、不回填双序号、不自动 VACUUM"
+        );
+        return None;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        // 无异步运行时（纯同步测试）时不启动周期任务，调用方可显式跑一轮 pass。
+        return None;
+    };
+    let interval_secs = std::env::var(EVENT_RETENTION_INTERVAL_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(crate::store::DEFAULT_EVENT_RETENTION_INTERVAL_SECS);
+    let weak = Arc::downgrade(state);
+    Some(handle.spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 第一次 tick 立即返回：跳过，避免启动瞬间做一次无意义裁剪。
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let Some(state) = weak.upgrade() else {
+                break;
+            };
+            match state.run_event_retention_pass().await {
+                Ok(report) if report.deleted > 0 => tracing::info!(
+                    pruned_through = report.published,
+                    deleted = report.deleted,
+                    batches = report.batches,
+                    vacuumed = report.vacuumed,
+                    "事件日志留存维护完成"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    summary = %error.summary_zh,
+                    detail = error.diagnostic_detail.as_deref().unwrap_or("无底层细节"),
+                    "事件留存维护失败，下一轮重试"
+                ),
+            }
+            drop(state);
+        }
+    }))
+}
+
 impl DaemonState {
     /// 打开或初始化持久化守护进程状态；传 `None` 时启用纯内存测试库。
     pub fn open(
@@ -217,9 +296,44 @@ impl DaemonState {
         require_auth_for_all: bool,
         environment_mode: EnvironmentMode,
     ) -> Result<Self> {
+        Self::open_with_environment_and_retention(
+            data_dir,
+            endpoint_base_url,
+            require_auth_for_all,
+            environment_mode,
+            RetentionConfig::from_env(),
+        )
+    }
+
+    /// 显式给定留存配置打开状态（集成测试与嵌入式宿主专用）。
+    ///
+    /// 留存配置必须在打开时注入：`head_seq` 的回填、`latest_seq` 的退化语义都取决于
+    /// 打开时的开关，事后注入会让“关闭时不回填”的承诺失真。
+    pub fn open_with_retention(
+        data_dir: Option<&Path>,
+        endpoint_base_url: &str,
+        require_auth_for_all: bool,
+        retention: RetentionConfig,
+    ) -> Result<Self> {
+        Self::open_with_environment_and_retention(
+            data_dir,
+            endpoint_base_url,
+            require_auth_for_all,
+            discover_environment().mode,
+            retention,
+        )
+    }
+
+    fn open_with_environment_and_retention(
+        data_dir: Option<&Path>,
+        endpoint_base_url: &str,
+        require_auth_for_all: bool,
+        environment_mode: EnvironmentMode,
+        retention: RetentionConfig,
+    ) -> Result<Self> {
         let store = match data_dir {
-            Some(dir) => SqliteStore::open(&dir.join("soxu-daemon.db"))?,
-            None => SqliteStore::open_in_memory()?,
+            Some(dir) => SqliteStore::open_with_retention(&dir.join("soxu-daemon.db"), retention)?,
+            None => SqliteStore::open_in_memory_with_retention(retention)?,
         };
         let daemon_fingerprint = store.get_or_create_daemon_fingerprint()?;
         let pairing = PairingManager::new(daemon_fingerprint.clone(), endpoint_base_url.to_owned());
@@ -330,6 +444,93 @@ impl DaemonState {
 
     pub fn latest_seq(&self) -> Result<u64, ActionableError> {
         self.store.latest_seq().map_err(internal_err)
+    }
+
+    /// 只读留存诊断：`H`（日志头）、`P`（已裁剪到）、现存范围与行数。
+    pub fn retention_state(&self) -> Result<RetentionState, ActionableError> {
+        self.store.retention_state().map_err(internal_err)
+    }
+
+    /// 当前生效的留存配置（开关、上限、周期回收）。
+    #[must_use]
+    pub fn retention_config(&self) -> RetentionConfig {
+        self.store.retention_config()
+    }
+
+    /// 一次完整的留存维护窗口：推进并发布 `P` → 分批删行 → `PASSIVE` checkpoint
+    /// →（显式开关）`VACUUM` 回收磁盘。
+    ///
+    /// 每批删除之间 `yield` 一次：单批 ≤ `batch_rows` 行，批间其他写入可以拿到连接锁，
+    /// 避免一次大裁剪把事件追加挡在长事务后面。
+    pub async fn run_event_retention_pass(&self) -> Result<RetentionPassReport, ActionableError> {
+        let config = self.retention_config();
+        let mut report = RetentionPassReport {
+            enabled: config.enabled,
+            published: None,
+            deleted: 0,
+            batches: 0,
+            checkpoint: None,
+            vacuumed: false,
+            stats: None,
+        };
+        if !config.enabled {
+            // 关闭：不推进 `P`、不删行、不 VACUUM（只在下一轮再看开关）。
+            return Ok(report);
+        }
+        if let Some(through) = self
+            .store
+            .plan_retention(Utc::now())
+            .map_err(internal_err)?
+        {
+            report.published = Some(through);
+            loop {
+                let deleted = self
+                    .store
+                    .delete_events_through(through, config.batch_rows)
+                    .map_err(internal_err)?;
+                if deleted == 0 {
+                    break;
+                }
+                report.deleted += u64::try_from(deleted).unwrap_or(0);
+                report.batches += 1;
+                tokio::task::yield_now().await;
+                if report.batches >= MAX_PRUNE_BATCHES_PER_PASS {
+                    // 单轮封顶：剩余残留下一轮续删（`P` 已落盘，幂等）。
+                    break;
+                }
+            }
+        }
+        // 维护窗口总是做一次 PASSIVE checkpoint：只回填不阻塞读者，也不收缩 WAL。
+        match self.store.wal_checkpoint_passive() {
+            Ok(triple) => report.checkpoint = Some(triple),
+            Err(error) => tracing::warn!(%error, "事件日志 WAL checkpoint 失败"),
+        }
+        if config.vacuum && report.deleted > 0 {
+            match self.store.vacuum_reclaim() {
+                Ok(triple) => {
+                    report.vacuumed = true;
+                    report.checkpoint = Some(triple);
+                }
+                Err(error) => tracing::warn!(%error, "事件日志 VACUUM 回收失败"),
+            }
+        }
+        match self.store.storage_stats() {
+            Ok(stats) => report.stats = Some(stats),
+            Err(error) => tracing::warn!(%error, "事件日志存储统计读取失败"),
+        }
+        if report.deleted > 0 || report.vacuumed {
+            let stats = report.stats;
+            tracing::debug!(
+                pruned_through = report.published,
+                deleted = report.deleted,
+                batches = report.batches,
+                vacuumed = report.vacuumed,
+                freelist_count = stats.map(|s| s.freelist_count),
+                reclaimable_bytes = stats.map(|s| s.reclaimable_bytes()),
+                "事件日志留存维护完成"
+            );
+        }
+        Ok(report)
     }
 
     pub fn events_after(
