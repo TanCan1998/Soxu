@@ -1,5 +1,6 @@
 //! 轮次 Checkpoint：私有 index、覆盖清单及可恢复的私有 ref 发布。
 
+mod apply;
 mod capture;
 mod git;
 mod platform;
@@ -14,6 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CheckpointSummary, GitError, GitProbe};
 
+pub use apply::{
+    RewindActionOutcome, RewindApplyError, RewindApplyOptions, RewindApplyReport, RewindApplyStage,
+    RewindApplyStatus, RewindObserved, RewindPathOutcome, RewindPathResult,
+};
 pub use rewind::{
     RewindActionScope, RewindApproval, RewindApprovalTicket, RewindBlocker, RewindBlockerCode,
     RewindChangeKind, RewindConsumption, RewindError, RewindOptions, RewindPathPreview, RewindPlan,
@@ -49,6 +54,18 @@ impl CheckpointScope {
             session: git::id(),
         }
     }
+    /// 由已核验的受控身份重建作用域（应用阶段按已批准计划回填同一工作区/会话）。
+    /// 只接受单段标识，不接受调用者提供的 ref 片段。
+    pub fn from_ids(
+        workspace: impl Into<String>,
+        session: impl Into<String>,
+    ) -> Result<Self, CheckpointError> {
+        Ok(Self {
+            workspace: scope_segment(workspace.into())?,
+            session: scope_segment(session.into())?,
+        })
+    }
+
     #[must_use]
     pub fn new_session(&self) -> Self {
         Self {
@@ -64,6 +81,19 @@ impl CheckpointScope {
     pub fn session_id(&self) -> &str {
         &self.session
     }
+}
+
+fn scope_segment(value: String) -> Result<String, CheckpointError> {
+    if value.is_empty()
+        || value.len() > 128
+        || value.contains(['/', '\\', '\0'])
+        || value == "."
+        || value == ".."
+        || value.chars().any(char::is_control)
+    {
+        return Err(CheckpointError::Invalid("作用域标识不是受控单段标识"));
+    }
+    Ok(value)
 }
 
 /// 必须指向工作树及 Git 元数据之外、由应用独占管理的既有目录。
