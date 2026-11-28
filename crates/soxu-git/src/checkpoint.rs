@@ -4,6 +4,7 @@ mod capture;
 mod git;
 mod platform;
 mod record;
+mod rewind;
 mod safety;
 
 use std::path::PathBuf;
@@ -13,6 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CheckpointSummary, GitError, GitProbe};
 
+pub use rewind::{
+    RewindActionScope, RewindApproval, RewindApprovalTicket, RewindBlocker, RewindBlockerCode,
+    RewindChangeKind, RewindConsumption, RewindError, RewindOptions, RewindPathPreview, RewindPlan,
+    RewindPlanBindings, RewindPolicy, RewindPreviewRequest, RewindStage, RewindTargetAction,
+    RewindWorktreeTarget, rewind_plan_digest, verify_rewind_approval,
+};
 pub use safety::{
     SafetyBlockReason, SafetyDomain, SafetyError, SafetyIncomplete, SafetyLifecycle, SafetyOptions,
     SafetyPolicy, SafetyProtectionState, SafetyRetentionPolicy, SafetySnapshotRecord, SafetyStage,
