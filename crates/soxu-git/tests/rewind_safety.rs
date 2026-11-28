@@ -507,8 +507,11 @@ async fn unmerged_index_blocks() {
     f.assert_unpublished();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn second_capture_on_same_worktree_is_rejected() {
+// 第一次捕获必须停在 Captured 阶段才能观察单写者冲突。观察钩子是同步阻塞的，
+// 因此把它放进独立线程与独立 runtime，避免与测试自身 runtime 的调度互相等待
+// （Linux 上单/双 worker 的 async 版本会永久挂起）。
+#[test]
+fn second_capture_on_same_worktree_is_rejected() {
     let f = Fixture::new("sha1");
     f.write("file", b"base\n");
     f.commit();
@@ -517,25 +520,39 @@ async fn second_capture_on_same_worktree_is_rejected() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let root = f.root.clone();
     let options = f.options();
-    let first = tokio::spawn(async move {
-        probe()
-            .capture_safety_snapshot_observed(&root, &options, move |stage| {
-                if stage == SafetyStage::Captured {
-                    reached_tx.send(()).expect("通知主控");
-                    release_rx.recv().expect("等待放行");
-                }
-            })
-            .await
+    let first = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("独立 runtime");
+        runtime.block_on(async move {
+            probe()
+                .capture_safety_snapshot_observed(&root, &options, move |stage| {
+                    if stage == SafetyStage::Captured {
+                        reached_tx.send(()).expect("通知主控");
+                        release_rx.recv().expect("等待放行");
+                    }
+                })
+                .await
+        })
     });
     reached_rx
-        .recv_timeout(Duration::from_secs(120))
+        .recv_timeout(Duration::from_secs(60))
         .expect("第一次捕获进入 Captured");
-    match probe().capture_safety_snapshot(&f.root, &f.options()).await {
+    let second = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("测试 runtime")
+        .block_on(async { probe().capture_safety_snapshot(&f.root, &f.options()).await });
+    match second {
         Err(SafetyError::Busy) => {}
         other => panic!("期望单写者冲突，实际：{other:?}"),
     }
     release_tx.send(()).expect("放行第一次捕获");
-    let record = first.await.expect("任务未崩溃").expect("第一次捕获成功");
+    let record = first
+        .join()
+        .expect("捕获线程未崩溃")
+        .expect("第一次捕获成功");
     assert!(record.durable());
     assert_eq!(f.refs().len(), 2);
 }
