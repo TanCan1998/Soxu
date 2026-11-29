@@ -1489,6 +1489,7 @@ fn checkpoint_action(checkpoint_id: &str) -> Vec<RewindTargetAction> {
     }]
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_program() -> std::path::PathBuf {
     GitProbe::discover()
         .expect("夹具依赖本机 Git")
@@ -1496,6 +1497,7 @@ fn git_program() -> std::path::PathBuf {
         .to_path_buf()
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
     let mut command = std::process::Command::new(git_program());
     command.current_dir(repo);
