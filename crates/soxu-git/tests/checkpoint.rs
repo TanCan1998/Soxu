@@ -504,3 +504,26 @@ async fn linux_rejects_links_fifos_nested_repositories_and_preserves_raw_path_by
             .any(|item| item.path == raw)
     );
 }
+
+/// 真实守护进程的 `wks_*` / `sess_*` 标识必须能随记录一起写入并回读（#203）。
+#[tokio::test]
+async fn real_workspace_and_session_ids_round_trip_through_record() {
+    let f = Fixture::new("sha1");
+    f.write("note.txt", b"live\n");
+    let mut options = f.options();
+    options.scope =
+        CheckpointScope::from_ids("wks_01JABCDEF", "sess_01JXYZUVW").expect("真实形态标识");
+    let result = probe()
+        .capture_checkpoint(&f.root, &options)
+        .await
+        .expect("捕获工作树");
+    assert_eq!(result.workspace_id, "wks_01JABCDEF");
+    assert_eq!(result.session_id, "sess_01JXYZUVW");
+    assert_eq!(
+        probe()
+            .inspect_checkpoint(&f.root, f.operation())
+            .await
+            .expect("重开记录"),
+        result
+    );
+}
