@@ -338,6 +338,24 @@ fn natural_exit_releases_capacity_and_only_leaves_bounded_tombstones() {
 }
 
 #[test]
+fn repeated_open_close_reclaims_every_live_table_entry() {
+    let backend = HoldOpenBackend::new();
+    let host = enabled_host(backend.clone());
+    let root = tempfile::tempdir().expect("临时工作区");
+
+    for _ in 0..100 {
+        let session = host.open(root.path(), open_request()).expect("打开会话");
+        host.close(&session.pty_id, PtyCloseReason::ClientRequest)
+            .expect("关闭会话");
+        assert_eq!(host.live_sessions(), 0, "关闭后活动表必须立即摘表");
+    }
+
+    assert_eq!(host.table_stats().live, 0, "100 次开关后活动表必须为空");
+    assert_eq!(backend.spawned(), 100, "每轮只派生一个会话");
+    assert_eq!(backend.terminated(), 100, "每轮只终止一个会话");
+}
+
+#[test]
 fn tombstones_are_bounded_and_expire_via_maintenance() {
     let host = enabled_host(Arc::new(ImmediateExitBackend));
     let root = tempfile::tempdir().expect("临时工作区");
