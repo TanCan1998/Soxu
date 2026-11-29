@@ -1362,6 +1362,7 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
 // Git 只读预览接线（Issue #200）
 // ---------------------------------------------------------------------------
 
+#[cfg(any(windows, target_os = "linux"))]
 use soxu_git::GitProbe;
 #[cfg(any(windows, target_os = "linux"))]
 use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope};
@@ -1524,6 +1525,7 @@ fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
         .expect("运行夹具 Git")
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
     let output = git_output(repo, args);
     assert!(
