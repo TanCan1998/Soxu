@@ -101,6 +101,18 @@ pub enum FixedDiffKind {
     Renamed,
 }
 
+/// 单个区段的双侧行范围：只保留位置与计数，绝不携带行文本。
+///
+/// 由 `git diff --unified=0` 的 `@@ -old,count +new,count @@` 头解析得到：
+/// 纯新增区段的 `old_lines` 为 0，纯删除区段的 `new_lines` 为 0。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedDiffHunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+}
+
 /// 单文件变更；行统计缺失表示该侧为二进制内容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedDiffChange {
@@ -114,6 +126,8 @@ pub struct FixedDiffChange {
     pub binary: bool,
     pub additions: Option<u64>,
     pub deletions: Option<u64>,
+    /// 区段范围；补丁读取触及预算时为空，并已由 `incomplete_reason` 显式登记。
+    pub hunks: Vec<FixedDiffHunk>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +238,34 @@ impl GitProbe {
         }
         self.fixed_compare(worktree_root.as_ref(), &checkpoint, None, paths, output)
             .await
+    }
+
+    /// 两个已发布 Checkpoint 之间的只读固定端点比较。
+    ///
+    /// `request.base` 与 `request.head` 都必须是 [`FixedDiffEndpoint::AuthorizedCheckpoint`]：
+    /// 两端各自解析目录记录并固定 tree/commit OID，比较结束后再二次核验同一批 OID，
+    /// 因此不接受可变工作树端点，也不把它伪装成历史身份。
+    ///
+    /// # Errors
+    /// 任一端不是已授权 Checkpoint、记录与私有 ref 不一致或请求预算耗尽时返回错误。
+    pub async fn readonly_checkpoint_pair_diff(
+        &self,
+        worktree_root: impl AsRef<Path>,
+        request: FixedDiffRequest<'_>,
+    ) -> Result<FixedDiffResult, FixedDiffError> {
+        if !matches!(request.base, FixedDiffEndpoint::AuthorizedCheckpoint { .. })
+            || !matches!(request.head, FixedDiffEndpoint::AuthorizedCheckpoint { .. })
+        {
+            return Err(FixedDiffError::UnauthorizedCheckpoint);
+        }
+        self.fixed_compare(
+            worktree_root.as_ref(),
+            &request.base,
+            Some(&request.head),
+            request.paths,
+            request.output,
+        )
+        .await
     }
 
     async fn fixed_compare(
@@ -571,6 +613,14 @@ async fn compare(
         )
         .await?;
     result.changes = parse::changes(&raw, &selected, base.len(), head.is_none())?;
+    collect_hunks(
+        runner,
+        &base,
+        head.as_deref(),
+        &mut result.changes,
+        &mut result.incomplete_reason,
+    )
+    .await?;
     if let Some(path) = review_path {
         result.review =
             review_change(runner, &base, head.as_deref(), &result.changes, path).await?;
@@ -734,4 +784,53 @@ async fn review_change(
         return Ok(None);
     }
     Ok(Some(DiffReview::Text(patch)))
+}
+
+/// 逐文件取回区段范围：只解析 `@@` 头，行文本一律丢弃。
+///
+/// 逐个变更文件单独派生一次 `diff` 是刻意选择：一次批量补丁需要重新解析
+/// `diff --git` 段头才能归属路径，而重命名、引号路径与编码路径都存在歧义。
+/// 单文件调用让归属由命令行给定，不依赖任何路径文本解析。
+///
+/// 预算口径与 `readonly_fixed_diff` 一致：补丁读取触及请求累计预算或单次补丁不上限时，
+/// 已取得的行计数与文件条目保留，改用 [`FixedDiffIncomplete::ReviewBudget`] 显式登记，
+/// 绝不把无法读取的区段当作“无区段”。
+async fn collect_hunks(
+    runner: &mut Runner<'_>,
+    base: &str,
+    head: Option<&str>,
+    changes: &mut [FixedDiffChange],
+    reasons: &mut Vec<FixedDiffIncomplete>,
+) -> Result<(), DiffError> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let options = ["--patch", "--unified=0"];
+    for change in changes.iter_mut() {
+        if change.binary {
+            continue;
+        }
+        let mut paths = Vec::new();
+        if let Some(old) = &change.old_path {
+            paths.push(repository::native_file_path(old)?);
+        }
+        paths.push(repository::native_file_path(&change.path)?);
+        let patch = match runner
+            .read("diff", diff_arguments(base, head, &options, paths.iter()))
+            .await
+        {
+            Ok(patch) => patch,
+            Err(DiffError::Limit(_)) => {
+                push_once(reasons, FixedDiffIncomplete::ReviewBudget);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if patch.len() > MAX_REVIEW_BYTES {
+            push_once(reasons, FixedDiffIncomplete::ReviewBudget);
+            return Ok(());
+        }
+        change.hunks = parse::hunks(&patch)?;
+    }
+    Ok(())
 }

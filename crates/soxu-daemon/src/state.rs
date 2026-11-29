@@ -14,19 +14,21 @@ use soxu_core::{CoreOrchestrator, DraftSaveOutcome, ReconcileRequest};
 use soxu_magpie::{EnvironmentMode, discover_environment};
 use soxu_protocol::{
     ActionableError, ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot,
-    CheckpointCoverageSummary, CheckpointId, CheckpointOmissionReason, CheckpointOmissionRecord,
-    CheckpointRecordSummary, CheckpointState, CommitContentSource, CommitHook, CommitIndexSyncPlan,
-    CommitPathPreview, CommitPathRisk, CommitPlanPreview, CommitPreviewRequest,
-    CommitVerificationRequirements, DaemonEvent, DaemonFeature, ErrorCode, EventEnvelope,
-    GitOperationId, GitPathChange, GitPathChangeKind, GitPlanBlocker, HandoffAnchorCard,
-    HealthSnapshot, ListCheckpointsRequest, ListCheckpointsResult, PROTOCOL_VERSION,
-    PairedDeviceSummary, PendingUserInputRequest, ProjectSummary, PtyCommand, PtyEvent,
-    QueuedMessageItem, QuickChatSummary, RewindActionScope, RewindPathPreview, RewindPlanPreview,
-    RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcDomainCommand,
-    RpcRequest, RpcResponse, RpcResultData, SafetyId, ScheduleEvent, ScheduleRunResult,
-    ScriptCommand, ScriptLifecycleEvent, SessionSummary, SessionTarget, StateSnapshot,
-    SubagentSummary, TurnLifecycleState, TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket,
-    WorkspaceIsolation, WorkspaceSummary,
+    CheckpointBaseline, CheckpointCoverageSummary, CheckpointDiffCompareRequest,
+    CheckpointDiffCompareResult, CheckpointDiffFileSummary, CheckpointDiffHunkSummary,
+    CheckpointDiffIncompleteReason, CheckpointId, CheckpointOmissionReason,
+    CheckpointOmissionRecord, CheckpointRecordSummary, CheckpointState, CommitContentSource,
+    CommitHook, CommitIndexSyncPlan, CommitPathPreview, CommitPathRisk, CommitPlanPreview,
+    CommitPreviewRequest, CommitVerificationRequirements, DaemonEvent, DaemonFeature, ErrorCode,
+    EventEnvelope, FixedDiffEndpoint, GitOperationId, GitPathChange, GitPathChangeKind,
+    GitPlanBlocker, HandoffAnchorCard, HealthSnapshot, ListCheckpointsRequest,
+    ListCheckpointsResult, PROTOCOL_VERSION, PairedDeviceSummary, PendingUserInputRequest,
+    ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary, RewindActionScope,
+    RewindPathPreview, RewindPlanPreview, RewindPreviewRequest, RewindTargetAction,
+    RewindWorktreeTarget, RpcCommand, RpcDomainCommand, RpcRequest, RpcResponse, RpcResultData,
+    SafetyId, ScheduleEvent, ScheduleRunResult, ScriptCommand, ScriptLifecycleEvent,
+    SessionSummary, SessionTarget, StateSnapshot, SubagentSummary, TurnLifecycleState,
+    TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1034,14 +1036,14 @@ impl DaemonState {
 
     fn dispatch_command(&self, cmd: RpcCommand) -> Result<RpcResultData, ActionableError> {
         match cmd {
-            // 只读 Git 预览与 Checkpoint 列表：本切片接线两个预览命令（Issue #200）
-            // 与 Checkpoint 列表（Issue #207）。
+            // 只读 Git 动作：两个预览命令（Issue #200）、Checkpoint 列表（Issue #207）
+            // 与两个已发布 Checkpoint 的比较（Issue #223）。
             // 写入口与其余 Git 动作仍显式回 `Unsupported` 三要素，不靠“没分支”静默失败。
             RpcCommand::PreviewRewind(request) => self.preview_rewind(request),
             RpcCommand::PreviewStructuredCommit(request) => self.preview_structured_commit(request),
             RpcCommand::ListCheckpoints(request) => self.list_checkpoints(request),
-            RpcCommand::CompareCheckpoints(_)
-            | RpcCommand::ExecuteRewind(_)
+            RpcCommand::CompareCheckpoints(request) => self.compare_checkpoints(request),
+            RpcCommand::ExecuteRewind(_)
             | RpcCommand::ExecuteStructuredCommit(_)
             | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
                 ErrorCode::Unsupported,
@@ -1806,6 +1808,55 @@ impl DaemonState {
         }))
     }
 
+    /// `compare_checkpoints`：两个已发布 Checkpoint 的只读固定端点比较（Issue #223）。
+    ///
+    /// 顺序与只读预览同构：先用受控单段作用域挡住非法工作区/会话标识，再解析受控工作区根，
+    /// 最后才派生 Git 子进程。协议限制没有路径字段，因此一律比较两端已跟踪集合的全集。
+    ///
+    /// 只读红线：两端都必须是已发布目录记录；`soxu-git` 先固定各自的 tree/commit OID，
+    /// 比较后二次核验同一批 OID 与记录字节，全程不写 ref、主 index、工作树或对象库。
+    ///
+    /// 端点口径：`AuthorizedBaseTree` 只有树 OID、没有可核验的提交身份，无法形成固定端点，
+    /// 因此 fail-closed 回 `Unsupported` 并给出改用 checkpoint id 的补救方式，绝不猜提交。
+    fn compare_checkpoints(
+        &self,
+        request: CheckpointDiffCompareRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        // 作用域标识必须与记录内的 workspace/session 逐字相等；单段校验与捕获同源。
+        let scope = soxu_git::CheckpointScope::from_ids(
+            request.workspace_id.clone(),
+            request.session_id.clone(),
+        )
+        .map_err(|error| compare_scope_err(&error))?;
+        let root = self.resolve_workspace_root(&request.workspace_id)?;
+        let from = checkpoint_baseline_id(&request.from)?;
+        let to = checkpoint_baseline_id(&request.to)?;
+        let state_directory = self.git_state_dir()?;
+        let result = run_git_plane(move |runtime| {
+            let probe = discover_git_probe()?;
+            let git_request = soxu_git::FixedDiffRequest {
+                base: soxu_git::FixedDiffEndpoint::AuthorizedCheckpoint {
+                    state_directory: &state_directory,
+                    scope: &scope,
+                    checkpoint_id: &from,
+                },
+                head: soxu_git::FixedDiffEndpoint::AuthorizedCheckpoint {
+                    state_directory: &state_directory,
+                    scope: &scope,
+                    checkpoint_id: &to,
+                },
+                paths: &[],
+                output: soxu_git::DiffOutput::Metadata,
+            };
+            runtime
+                .block_on(probe.readonly_checkpoint_pair_diff(&root, git_request))
+                .map_err(compare_endpoint_err)
+        })?;
+        Ok(RpcResultData::CheckpointsCompared(
+            checkpoint_compare_result(&request, &result)?,
+        ))
+    }
+
     /// 解析 Git 操作状态目录：绝对路径且已存在，否则 fail-closed。
     ///
     /// 不在这里建目录：预览路径必须零写入，目录由守护进程启动阶段负责准备。
@@ -2322,6 +2373,120 @@ fn checkpoint_list_err(error: soxu_git::CheckpointError) -> ActionableError {
     }
 }
 
+/// `FixedDiffError` → 三要素错误（Checkpoint 比较专用）。
+///
+/// 分类：端点缺失/未发布/跨作用域一律 `NotFound`（不泄露另一端是否存在），
+/// 记录损坏 `WorkspaceDamaged`，漂移 `Conflict`，端点形态缺位 `Unsupported`，
+/// 预算与耗时 `InternalError`（已阻断，不返回半份结果）。
+fn compare_endpoint_err(error: soxu_git::FixedDiffError) -> ActionableError {
+    use soxu_git::FixedDiffError;
+    match error {
+        FixedDiffError::InvalidCommit | FixedDiffError::UnreachableCommit => git_validation_err(
+            "Checkpoint 比较端点不是完整的本地提交",
+            "固定端点只接受完整的 40/64 位本地可达提交 OID",
+        ),
+        // 不存在、未发布、跨工作区/会话、私有 ref 与记录不一致共用同一口径：
+        // 一律回 NotFound，避免通过错误差异探测其它作用域的记录。
+        FixedDiffError::UnauthorizedCheckpoint => ActionableError::new(
+            ErrorCode::NotFound,
+            "找不到该工作区与会话下的已发布 Checkpoint",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请刷新 Checkpoint 列表后重试",
+        ),
+        FixedDiffError::Checkpoint(error) => compare_checkpoint_record_err(error),
+        FixedDiffError::Diff(error) => compare_diff_err(error),
+    }
+}
+
+/// 作用域标识不合法：协议没有 `InvalidArgument`，沿用既有校验错误码。
+fn compare_scope_err(error: &soxu_git::CheckpointError) -> ActionableError {
+    ActionableError::new(
+        ErrorCode::ValidationFailed,
+        "工作区或会话标识不能用于 Checkpoint 作用域",
+        "该请求未执行，ref、主 index、工作树与对象库均未修改",
+        "请使用服务端签发的工作区与会话标识后重试",
+    )
+    .with_diagnostic(error.to_string())
+}
+
+/// 记录层错误：与 `checkpoint_list_err` 同源分类。
+///
+/// 列表对单条损坏记录是“跳过并计数”，比较无法跳过（跳过就等于静默改变结果），
+/// 因此改为拒绝并给出可诊断原因：同一类损坏在两处表现为同一错误族。
+fn compare_checkpoint_record_err(error: soxu_git::CheckpointError) -> ActionableError {
+    use soxu_git::CheckpointError;
+    match error {
+        CheckpointError::UnsupportedPlatform => ActionableError::new(
+            ErrorCode::Unsupported,
+            "当前平台缺少稳定句柄锚定能力，Checkpoint 比较未启用",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请在受支持平台或后续版本上重试",
+        ),
+        CheckpointError::Invalid(detail) => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "Checkpoint 记录损坏或与所在目录不一致",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对守护进程数据目录的完整性，或改用其它已发布 Checkpoint 后重试",
+        )
+        .with_diagnostic(detail.to_owned()),
+        CheckpointError::Io(error) => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "Checkpoint 记录当前不可读",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对守护进程数据目录的权限与完整性后重试",
+        )
+        .with_diagnostic(error.to_string()),
+        CheckpointError::Drift | CheckpointError::CasConflict => ActionableError::new(
+            ErrorCode::Conflict,
+            "Checkpoint 记录在比较期间发生变化",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新发起比较",
+        ),
+        error => git_internal_err("Checkpoint 记录核验失败", &error),
+    }
+}
+
+/// Diff 层错误：只读比较不返回半份结果，分类与两个预览同构。
+fn compare_diff_err(error: soxu_git::DiffError) -> ActionableError {
+    use soxu_git::DiffError;
+    match error {
+        DiffError::Limit(reason) => git_internal_err("Checkpoint 比较未在只读预算内完成", &reason),
+        DiffError::Changed => ActionableError::new(
+            ErrorCode::Conflict,
+            "Checkpoint 比较期间仓库或记录发生漂移",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新发起比较",
+        ),
+        DiffError::InvalidWorktree => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "该工作区根目录不满足只读比较前提",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对项目绑定目录后重试",
+        ),
+        DiffError::Unsupported(detail) => ActionableError::new(
+            ErrorCode::Unsupported,
+            "两个 Checkpoint 之间无法按只读口径比较",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请改用不含该特殊条目的端点后重试",
+        )
+        .with_diagnostic(detail.to_owned()),
+        error => git_internal_err("Checkpoint 比较的 Git 只读查询失败", &error),
+    }
+}
+
+/// 协议端点 → Checkpoint ID；`AuthorizedBaseTree` 暂不支持。
+fn checkpoint_baseline_id(baseline: &CheckpointBaseline) -> Result<String, ActionableError> {
+    match baseline {
+        CheckpointBaseline::Checkpoint { checkpoint_id } => Ok(checkpoint_id.0.clone()),
+        CheckpointBaseline::AuthorizedBaseTree { .. } => Err(ActionableError::new(
+            ErrorCode::Unsupported,
+            "暂只支持两个已发布 Checkpoint 比较",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请在端点中使用 Checkpoint 列表中已发布的 checkpoint id（而不是 base tree）后重试",
+        )),
+    }
+}
+
 /// 记录 → 协议摘要。
 ///
 /// 只搬运记录已声明的字段，不推导记录里没有的事实：`created_at` 不是 RFC3339 时
@@ -2344,15 +2509,174 @@ fn checkpoint_record_summary(
             .coverage
             .omissions
             .iter()
-            .map(|omission| CheckpointOmissionRecord {
-                // 协议路径字段是 `String`；原始字节无法解码时不谎报路径。
-                path: String::from_utf8(omission.path.clone()).ok(),
-                reason: checkpoint_omission_reason(omission.reason),
-            })
+            .map(checkpoint_omission)
             .collect(),
         state: checkpoint_state(record),
         created_at: created_at.with_timezone(&Utc),
     })
+}
+
+/// `FixedDiffResult` → 比较结果：端点、覆盖、遗漏、不完整原因与文件摘要。
+///
+/// 只搬运 Git 侧已经固定的事实，不在协议层重新猜算行数或覆盖域。
+fn checkpoint_compare_result(
+    request: &CheckpointDiffCompareRequest,
+    result: &soxu_git::FixedDiffResult,
+) -> Result<CheckpointDiffCompareResult, ActionableError> {
+    let omissions = merge_checkpoint_omissions(&result.base_coverage, &result.head_coverage);
+    Ok(CheckpointDiffCompareResult {
+        workspace_id: request.workspace_id.clone(),
+        session_id: request.session_id.clone(),
+        from: checkpoint_endpoint(&result.base, &result.base_coverage)?,
+        to: checkpoint_endpoint(&result.head, &result.head_coverage)?,
+        coverage: checkpoint_compare_coverage(
+            result.base_coverage.checkpoint.as_ref(),
+            result.head_coverage.checkpoint.as_ref(),
+            &omissions,
+        ),
+        omissions,
+        incomplete_reason: checkpoint_compare_incomplete(&result.incomplete_reason),
+        files: result.changes.iter().map(checkpoint_diff_file).collect(),
+    })
+}
+
+/// 已固定端点 → 协议端点：OID、覆盖摘要、遗漏与状态全部来自同一条记录事实。
+fn checkpoint_endpoint(
+    identity: &soxu_git::FixedDiffIdentity,
+    coverage: &soxu_git::FixedDiffCoverage,
+) -> Result<FixedDiffEndpoint, ActionableError> {
+    let tree_oid = identity
+        .tree_oid
+        .clone()
+        .ok_or_else(|| internal_preview_invariant("固定端点缺少树 OID"))?;
+    let checkpoint_id = identity
+        .checkpoint_id
+        .clone()
+        .ok_or_else(|| internal_preview_invariant("固定端点缺少 Checkpoint ID"))?;
+    let manifest = coverage
+        .checkpoint
+        .as_ref()
+        .ok_or_else(|| internal_preview_invariant("固定端点缺少覆盖清单"))?;
+    Ok(FixedDiffEndpoint {
+        baseline: CheckpointBaseline::Checkpoint {
+            checkpoint_id: CheckpointId(checkpoint_id),
+        },
+        tree_oid,
+        commit_oid: identity.commit_oid.clone(),
+        coverage: checkpoint_coverage_manifest(manifest),
+        omissions: manifest.omissions.iter().map(checkpoint_omission).collect(),
+        state: coverage_state(manifest.complete),
+    })
+}
+
+/// 两侧遗漏合并：按 `(path, reason)` 去重，同一缺口不在结果里重复出现。
+fn merge_checkpoint_omissions(
+    base: &soxu_git::FixedDiffCoverage,
+    head: &soxu_git::FixedDiffCoverage,
+) -> Vec<CheckpointOmissionRecord> {
+    let mut merged: Vec<CheckpointOmissionRecord> = Vec::new();
+    for coverage in [base, head] {
+        let Some(manifest) = coverage.checkpoint.as_ref() else {
+            continue;
+        };
+        for omission in &manifest.omissions {
+            let record = checkpoint_omission(omission);
+            if !merged.contains(&record) {
+                merged.push(record);
+            }
+        }
+    }
+    merged
+}
+
+/// 两端覆盖汇总的合成口径（保守，不虚报完整）。
+///
+/// - `tracked_paths` 取两侧较大值：比较域是两棵树路径的并集，取大者是不虚报的下界，
+///   绝不把两侧相加冒充覆盖量。
+/// - `untracked_paths` 恒为 0：两端都是固定树，不存在工作树未跟踪路径。
+/// - `omitted_paths` 等于合并去重后的 `omissions` 条数，缺口不因去重而减少。
+/// - `manifest_digest` 为 `None`：合成结果没有对应的单一清单，不编造摘要。
+fn checkpoint_compare_coverage(
+    base: Option<&soxu_git::CoverageManifest>,
+    head: Option<&soxu_git::CoverageManifest>,
+    omissions: &[CheckpointOmissionRecord],
+) -> CheckpointCoverageSummary {
+    let tracked = |manifest: Option<&soxu_git::CoverageManifest>| {
+        manifest.map_or(0, |manifest| count_u32(manifest.included.len()))
+    };
+    CheckpointCoverageSummary {
+        tracked_paths: tracked(base).max(tracked(head)),
+        untracked_paths: 0,
+        omitted_paths: count_u32(omissions.len()),
+        manifest_digest: None,
+    }
+}
+
+/// 不完整原因合成：端点覆盖缺口与预算命中分别归并，两类都命中才给合并值。
+///
+/// 路径选择与各类预算都归入 `DiffBudget`：它们描述的都是“结果范围被收紧”，
+/// 而不是端点捕获时就已缺失的内容。
+fn checkpoint_compare_incomplete(
+    reasons: &[soxu_git::FixedDiffIncomplete],
+) -> Option<CheckpointDiffIncompleteReason> {
+    use soxu_git::FixedDiffIncomplete;
+    let mut coverage = false;
+    let mut budget = false;
+    for reason in reasons {
+        match reason {
+            FixedDiffIncomplete::BaseOmissions
+            | FixedDiffIncomplete::HeadOmissions
+            | FixedDiffIncomplete::UntrackedWorktreePaths => coverage = true,
+            FixedDiffIncomplete::PathSelection
+            | FixedDiffIncomplete::PathBudget
+            | FixedDiffIncomplete::OutputBudget
+            | FixedDiffIncomplete::ReviewBudget => budget = true,
+        }
+    }
+    match (coverage, budget) {
+        (true, true) => Some(CheckpointDiffIncompleteReason::EndpointCoverageAndDiffBudget),
+        (true, false) => Some(CheckpointDiffIncompleteReason::EndpointCoverage),
+        (false, true) => Some(CheckpointDiffIncompleteReason::DiffBudget),
+        (false, false) => None,
+    }
+}
+
+/// 单文件变更 → 协议摘要：只带类型、行计数与区段范围，绝不携带行文本。
+fn checkpoint_diff_file(change: &soxu_git::FixedDiffChange) -> CheckpointDiffFileSummary {
+    CheckpointDiffFileSummary {
+        change: GitPathChange {
+            kind: fixed_diff_change_kind(change.kind),
+            path: display_path(&change.path),
+            previous_path: change.old_path.as_deref().map(display_path),
+        },
+        binary: change.binary,
+        added_lines: change.additions.map(line_count),
+        deleted_lines: change.deletions.map(line_count),
+        hunks: change
+            .hunks
+            .iter()
+            .map(|hunk| CheckpointDiffHunkSummary {
+                old_start: hunk.old_start,
+                old_lines: hunk.old_lines,
+                new_start: hunk.new_start,
+                new_lines: hunk.new_lines,
+            })
+            .collect(),
+    }
+}
+
+fn fixed_diff_change_kind(kind: soxu_git::FixedDiffKind) -> GitPathChangeKind {
+    match kind {
+        soxu_git::FixedDiffKind::Added => GitPathChangeKind::Added,
+        soxu_git::FixedDiffKind::Deleted => GitPathChangeKind::Deleted,
+        soxu_git::FixedDiffKind::Modified => GitPathChangeKind::Modified,
+        soxu_git::FixedDiffKind::Renamed => GitPathChangeKind::Renamed,
+    }
+}
+
+/// 行计数的协议上限是 `u32`：超出按饱和处理，不静默回绕。
+fn line_count(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 /// 覆盖清单 → 脱敏计数。
@@ -2360,12 +2684,26 @@ fn checkpoint_record_summary(
 /// `CoverageManifest` 不区分跟踪/未跟踪路径（只有 `included` 与 `omissions`），
 /// 因此 `included` 全部计入 `tracked_paths`，`untracked_paths` 恒为 0，
 /// `manifest_digest` 为 `None`：宁缺不编造记录里没有的分类与摘要。
-fn checkpoint_coverage(record: &soxu_git::CheckpointRecord) -> CheckpointCoverageSummary {
+fn checkpoint_coverage_manifest(
+    manifest: &soxu_git::CoverageManifest,
+) -> CheckpointCoverageSummary {
     CheckpointCoverageSummary {
-        tracked_paths: count_u32(record.coverage.included.len()),
+        tracked_paths: count_u32(manifest.included.len()),
         untracked_paths: 0,
-        omitted_paths: count_u32(record.coverage.omissions.len()),
+        omitted_paths: count_u32(manifest.omissions.len()),
         manifest_digest: None,
+    }
+}
+
+fn checkpoint_coverage(record: &soxu_git::CheckpointRecord) -> CheckpointCoverageSummary {
+    checkpoint_coverage_manifest(&record.coverage)
+}
+
+/// 单项遗漏 → 协议记录。原始字节无法解码时不谎报路径，仍保留稳定原因。
+fn checkpoint_omission(omission: &soxu_git::Omission) -> CheckpointOmissionRecord {
+    CheckpointOmissionRecord {
+        path: String::from_utf8(omission.path.clone()).ok(),
+        reason: checkpoint_omission_reason(omission.reason),
     }
 }
 
@@ -2380,7 +2718,12 @@ fn checkpoint_state(record: &soxu_git::CheckpointRecord) -> CheckpointState {
     if record.lifecycle != soxu_git::CheckpointLifecycle::Published {
         return CheckpointState::Unavailable;
     }
-    if record.coverage.complete {
+    coverage_state(record.coverage.complete)
+}
+
+/// 覆盖清单完整性 → 协议状态（列表与比较共用同一口径）。
+fn coverage_state(complete: bool) -> CheckpointState {
+    if complete {
         CheckpointState::Complete
     } else {
         CheckpointState::Incomplete
@@ -2765,14 +3108,7 @@ mod git_operation_tests {
             "idempotency_key": "attempt-1",
             "expires_at": "2026-11-26T12:00:00Z"
         });
-        let endpoint = json!({"kind": "checkpoint", "checkpoint_id": "cp-1"});
         let commands = [
-            (
-                "compare_checkpoints",
-                json!({
-                    "workspace_id": "ws-1", "session_id": "session-1", "from": endpoint, "to": endpoint
-                }),
-            ),
             ("execute_rewind", approval.clone()),
             ("execute_structured_commit", approval),
             (
@@ -2856,5 +3192,175 @@ mod git_operation_tests {
             request_id: method.into(),
             command,
         })
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_compare_tests {
+    use super::*;
+    use soxu_git::{CoverageManifest, CoveredPath, Omission, OmissionReason};
+
+    fn covered(path: &[u8]) -> CoveredPath {
+        CoveredPath {
+            path: path.to_vec(),
+            blob_oid: Some("1".repeat(40)),
+            bytes: 8,
+            warning: false,
+            representation: "raw-blob".to_owned(),
+        }
+    }
+
+    fn omitted(path: &[u8], reason: OmissionReason) -> Omission {
+        Omission {
+            path: path.to_vec(),
+            reason,
+            retains_base_entry: true,
+        }
+    }
+
+    fn manifest(complete: bool, included: &[&[u8]], omissions: Vec<Omission>) -> CoverageManifest {
+        CoverageManifest {
+            complete,
+            included: included.iter().map(|path| covered(path)).collect(),
+            omissions,
+            captured_bytes: 8,
+            policy_version: "soxu-checkpoint-v1".to_owned(),
+        }
+    }
+
+    fn coverage(manifest: CoverageManifest) -> soxu_git::FixedDiffCoverage {
+        soxu_git::FixedDiffCoverage {
+            checkpoint: Some(manifest),
+            untracked_paths: Vec::new(),
+        }
+    }
+
+    /// 覆盖合成必须保守：跟踪路径取两侧较大值、不虚报未跟踪路径、缺口按去重后条数计。
+    #[test]
+    fn compare_coverage_merges_both_endpoints_conservatively() {
+        let base = coverage(manifest(
+            true,
+            &[b"a.txt", b"b.txt"],
+            vec![omitted(b"secret.key", OmissionReason::SensitivePath)],
+        ));
+        let head = coverage(manifest(
+            false,
+            &[b"a.txt", b"b.txt", b"c.txt"],
+            vec![
+                omitted(b"secret.key", OmissionReason::SensitivePath),
+                omitted(b"big.bin", OmissionReason::TextBudget),
+            ],
+        ));
+        let omissions = merge_checkpoint_omissions(&base, &head);
+        assert_eq!(omissions.len(), 2, "同一 (path, reason) 只能出现一次");
+        let summary = checkpoint_compare_coverage(
+            base.checkpoint.as_ref(),
+            head.checkpoint.as_ref(),
+            &omissions,
+        );
+        assert_eq!(summary.tracked_paths, 3, "取两侧较大值而非相加");
+        assert_eq!(summary.untracked_paths, 0, "固定树没有未跟踪路径");
+        assert_eq!(summary.omitted_paths, 2, "与合并后的遗漏条数一致");
+        assert_eq!(summary.manifest_digest, None, "合成结果不编造摘要");
+    }
+
+    /// 遗漏去重只按 `(path, reason)`：同一路径的不同原因必须各自保留。
+    #[test]
+    fn omissions_deduplicate_by_path_and_reason_only() {
+        let base = coverage(manifest(
+            true,
+            &[b"a.txt"],
+            vec![omitted(b"x.txt", OmissionReason::Ignored)],
+        ));
+        let head = coverage(manifest(
+            false,
+            &[b"a.txt"],
+            vec![
+                omitted(b"x.txt", OmissionReason::Ignored),
+                omitted(b"x.txt", OmissionReason::TextBudget),
+                omitted(b"\xff\xfe.bin", OmissionReason::Ignored),
+            ],
+        ));
+        let merged = merge_checkpoint_omissions(&base, &head);
+        assert_eq!(merged.len(), 3, "相同原因去重，不同原因与不同路径保留");
+        assert_eq!(merged[0].path.as_deref(), Some("x.txt"));
+        assert_eq!(merged[1].reason, CheckpointOmissionReason::SizeLimit);
+    }
+
+    /// 不完整原因：覆盖缺口与预算命中分开归并，两类都命中才给合并值。
+    #[test]
+    fn incomplete_reason_splits_coverage_and_budget() {
+        use soxu_git::FixedDiffIncomplete as Incomplete;
+        assert_eq!(checkpoint_compare_incomplete(&[]), None);
+        assert_eq!(
+            checkpoint_compare_incomplete(&[Incomplete::BaseOmissions]),
+            Some(CheckpointDiffIncompleteReason::EndpointCoverage)
+        );
+        assert_eq!(
+            checkpoint_compare_incomplete(&[Incomplete::HeadOmissions, Incomplete::OutputBudget]),
+            Some(CheckpointDiffIncompleteReason::EndpointCoverageAndDiffBudget)
+        );
+        for budget in [
+            Incomplete::PathSelection,
+            Incomplete::PathBudget,
+            Incomplete::OutputBudget,
+            Incomplete::ReviewBudget,
+        ] {
+            assert_eq!(
+                checkpoint_compare_incomplete(&[budget]),
+                Some(CheckpointDiffIncompleteReason::DiffBudget),
+                "{budget:?} 必须归入预算类"
+            );
+        }
+    }
+
+    /// 文件摘要只搬行计数与区段范围，不把补丁正文带进协议。
+    #[test]
+    fn file_summary_carries_hunks_without_line_text() {
+        let change = soxu_git::FixedDiffChange {
+            path: b"src/lib.rs".to_vec(),
+            old_path: Some(b"src/main.rs".to_vec()),
+            kind: soxu_git::FixedDiffKind::Renamed,
+            old_mode: Some(soxu_git::DiffFileMode::Regular),
+            new_mode: Some(soxu_git::DiffFileMode::Regular),
+            old_oid: Some("1".repeat(40)),
+            new_oid: Some("2".repeat(40)),
+            binary: false,
+            additions: Some(3),
+            deletions: Some(1),
+            hunks: vec![soxu_git::FixedDiffHunk {
+                old_start: 4,
+                old_lines: 1,
+                new_start: 4,
+                new_lines: 3,
+            }],
+        };
+        let summary = checkpoint_diff_file(&change);
+        assert_eq!(summary.change.kind, GitPathChangeKind::Renamed);
+        assert_eq!(summary.change.path, "src/lib.rs");
+        assert_eq!(summary.change.previous_path.as_deref(), Some("src/main.rs"));
+        assert_eq!(summary.added_lines, Some(3));
+        assert_eq!(summary.deleted_lines, Some(1));
+        assert_eq!(summary.hunks.len(), 1);
+        assert_eq!(summary.hunks[0].old_lines, 1);
+        assert_eq!(summary.hunks[0].new_lines, 3);
+    }
+
+    /// `AuthorizedBaseTree` 端点没有提交身份：只能 fail-closed。
+    #[test]
+    fn base_tree_endpoint_is_explicitly_unsupported() {
+        let baseline = CheckpointBaseline::AuthorizedBaseTree {
+            tree_oid: serde_json::from_str(&format!("\"{}\"", "a".repeat(40)))
+                .expect("完整 OID 合法"),
+        };
+        let error = checkpoint_baseline_id(&baseline).expect_err("base tree 必须拒绝");
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert!(
+            error
+                .summary_zh
+                .contains("暂只支持两个已发布 Checkpoint 比较")
+        );
+        assert!(error.remediation_zh.contains("checkpoint id"));
+        assert!(error.impact_scope_zh.contains("未执行"));
     }
 }

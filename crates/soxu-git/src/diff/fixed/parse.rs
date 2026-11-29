@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::super::format::Tracked;
-use super::{DiffError, DiffFileMode, FixedDiffChange, FixedDiffKind};
+use super::{DiffError, DiffFileMode, FixedDiffChange, FixedDiffHunk, FixedDiffKind};
 use crate::GitError;
 
 const NUL: u8 = 0;
@@ -16,6 +16,10 @@ const NEWLINE: u8 = 10;
 
 fn malformed() -> DiffError {
     GitError::InvalidMetadata("畸形的固定端点 Diff 记录").into()
+}
+
+fn malformed_patch() -> DiffError {
+    GitError::InvalidMetadata("畸形的固定端点 Diff 补丁头").into()
 }
 
 /// 完整 40/64 位十六进制 OID；全零不代表任何真实对象。
@@ -211,6 +215,8 @@ pub(super) fn changes(
             binary: false,
             additions: None,
             deletions: None,
+            // 区段范围由 `fixed.rs` 的 `@@` 头解析阶段回填，此处不伪造。
+            hunks: Vec::new(),
         };
         if changes.insert(path.to_vec(), change).is_some() {
             return Err(malformed());
@@ -256,4 +262,118 @@ pub(super) fn changes(
         }
     }
     Ok(result)
+}
+
+/// `git diff --unified=0` 的区段头：`@@ -old[,count] +new[,count] @@`。
+///
+/// 只保留行范围，不保存补丁正文与任何行文本。补丁正文的行一律以空格、`+`、`-`
+/// 或 `\` 开头，因此以 `@@ -` 开头的行只能是区段头；段头尾部的函数上下文文本
+/// （例如 `@@ -10,4 +10,6 @@ fn main() {`）被忽略，不进入结果。
+pub(super) fn hunks(patch: &[u8]) -> Result<Vec<FixedDiffHunk>, DiffError> {
+    let mut hunks = Vec::new();
+    for line in patch.split(|byte| *byte == NEWLINE) {
+        let Some(mut rest) = line.strip_prefix(b"@@ -") else {
+            continue;
+        };
+        let old_start = patch_number(&mut rest)?;
+        let old_lines = patch_count(&mut rest)?;
+        let Some(mut rest) = rest.strip_prefix(b" +") else {
+            return Err(malformed_patch());
+        };
+        let new_start = patch_number(&mut rest)?;
+        let new_lines = patch_count(&mut rest)?;
+        if !rest.starts_with(b" @@") {
+            return Err(malformed_patch());
+        }
+        hunks.push(FixedDiffHunk {
+            old_start,
+            old_lines,
+            new_start,
+            new_lines,
+        });
+    }
+    Ok(hunks)
+}
+
+fn patch_number(input: &mut &[u8]) -> Result<u32, DiffError> {
+    let digits = input
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return Err(malformed_patch());
+    }
+    let (value, rest) = input.split_at(digits);
+    *input = rest;
+    std::str::from_utf8(value)
+        .map_err(|_| malformed_patch())?
+        .parse()
+        .map_err(|_| malformed_patch())
+}
+
+/// 段头里的行计数可省略，省略即 1（例：`@@ -1 +1 @@`）。
+fn patch_count(input: &mut &[u8]) -> Result<u32, DiffError> {
+    let Some(rest) = input.strip_prefix(b",") else {
+        return Ok(1);
+    };
+    let mut rest = rest;
+    let value = patch_number(&mut rest)?;
+    *input = rest;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod hunk_tests {
+    use super::*;
+
+    fn parse(patch: &[u8]) -> Vec<(u32, u32, u32, u32)> {
+        hunks(patch)
+            .expect("合法补丁头必须可解析")
+            .into_iter()
+            .map(|hunk| {
+                (
+                    hunk.old_start,
+                    hunk.old_lines,
+                    hunk.new_start,
+                    hunk.new_lines,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reads_only_ranges_and_drops_line_text() {
+        let patch = b"diff --git a/note.txt b/note.txt\n--- a/note.txt\n+++ b/note.txt\n@@ -1,2 +1,3 @@\n-committed\n+updated\n+extra\n@@ -9 +10,2 @@ fn keep()\n\n";
+        assert_eq!(parse(patch), vec![(1, 2, 1, 3), (9, 1, 10, 2)]);
+    }
+
+    #[test]
+    fn treats_omitted_count_as_one() {
+        assert_eq!(parse(b"@@ -3 +7 @@\n"), vec![(3, 1, 7, 1)]);
+    }
+
+    #[test]
+    fn reads_added_and_deleted_only_ranges() {
+        assert_eq!(parse(b"@@ -0,0 +1,5 @@\n"), vec![(0, 0, 1, 5)]);
+        assert_eq!(parse(b"@@ -4,6 +0,0 @@\n"), vec![(4, 6, 0, 0)]);
+    }
+
+    #[test]
+    fn ignores_body_lines_starting_with_at_sign() {
+        // 新增行正文可能是 `@@ ...`，带 `+` 前缀后不得被当成区段头。
+        assert_eq!(parse(b"@@ -1,1 +1,2 @@\n x\n+@@ -9 +9 @@\n").len(), 1);
+    }
+
+    #[test]
+    fn rejects_malformed_headers() {
+        for patch in [
+            b"@@ -1,2 +x @@\n".as_slice(),
+            b"@@ -1,2 3,4 @@\n",
+            b"@@ -1,2 +3,4\n",
+            b"@@ - +3,4 @@\n",
+            b"@@ -1,2 +3, @@\n",
+        ] {
+            assert!(hunks(patch).is_err(), "必须拒绝：{patch:?}");
+        }
+    }
 }
