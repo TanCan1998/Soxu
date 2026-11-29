@@ -44,6 +44,45 @@ const DEFAULT_VIEWPORTS = [
 const MOCK_MARKERS = ["~/projects/Soxu", "gemini-4-carbon", "主工作目录：纯黑设计系统"];
 
 /**
+ * 遥测与编辑器标签的旧硬编码 demo 常量：
+ * `$31.49` / `94.4 tok/s` / `86.4%` 与 `crates/soxu-drivers/src/lib.rs:22-27` 文件 chip
+ * 曾作为 `main.tsx` 初始 state 写死，看似真实数据但并非守护进程下发。
+ * 真实模式下不得出现：遥测缺失应显 `—`，标签初始为空。
+ */
+const FABRICATED_TELEMETRY_MARKERS = [
+  "$31.49",
+  "94.4 tok/s",
+  "86.4%",
+  "crates/soxu-drivers/src/lib.rs:22-27",
+];
+
+/**
+ * 已认证界面的判定表达式。
+ *
+ * 不能用空态文案「守护服务已连接，暂无会话」当唯一已认证标志：那是 `hasNoTargets` 分支独有
+ * 的零会话引导态，真实数据目录里一旦存在快速对话或工作区，页面渲染的是工作台，空态文案
+ * 不会出现（用 `--data-dir` 复用数据时必然命中）。
+ *
+ * 同样不能用笼统的「#数字」：重载后首帧先渲染空态、快照到达后才换成工作台，只等游标会把
+ * 竞态当通过。因此有快照目标时必须等到目标标题真实出现，没有目标时才回到零会话引导态。
+ */
+function authenticatedReadyExpr(titles) {
+  return `(() => {
+    const text = document.body.innerText;
+    if (text.includes('尚未与守护服务配对') || text.includes('验证指纹并上线')) return false;
+    const titles = ${JSON.stringify(titles ?? [])};
+    if (titles.length > 0) return titles.some((title) => text.includes(title));
+    return text.includes('守护服务已连接，暂无会话');
+  })()`;
+}
+
+/** 配对成功后配对表单消失（表单内文案均不再出现）。 */
+const PAIRING_FORM_GONE_EXPR = `(() => {
+  const text = document.body.innerText;
+  return !text.includes('尚未与守护服务配对') && !text.includes('验证指纹并上线');
+})()`;
+
+/**
  * 环境不足（无浏览器 / CDP 不可用）的降级错误。
  *
  * 必须作为异常抛出而不是 `process.exit(2)`：`process.exit` 会**跳过 finally**，
@@ -71,6 +110,7 @@ function printUsage() {
       --root <目录>      PWA 产物目录，默认 apps/mobile-web/dist
       --data-dir <目录>  复用指定守护进程数据目录（默认每次新建临时目录）
       --viewports <列表>  视口列表，默认 1440x900,1024x768,390x844
+      --expect-sessions <n> 断言快照至少含 n 个可预览目标（工作区 + 快速对话），且标题在界面可见
   -h, --help             显示本帮助
 
 环境变量: SOXU_PREVIEW_OUT SOXU_BROWSER_PATH SOXU_CDP_PORT SOXU_DAEMON_BIN SOXU_PWSH`);
@@ -103,6 +143,7 @@ function parseArgs(argv) {
     daemonBinary: process.env.SOXU_DAEMON_BIN ?? null,
     root: process.env.SOXU_PREVIEW_ROOT ?? null,
     dataDir: process.env.SOXU_PREVIEW_DATA_DIR ?? null,
+    expectTargets: Number(process.env.SOXU_EXPECT_SESSIONS ?? 0),
     viewports: DEFAULT_VIEWPORTS,
     help: false,
   };
@@ -124,6 +165,11 @@ function parseArgs(argv) {
     else if (arg === "--root") options.root = readValue(arg);
     else if (arg === "--data-dir") options.dataDir = readValue(arg);
     else if (arg === "--viewports") options.viewports = parseViewports(readValue(arg));
+    else if (arg === "--expect-sessions") {
+      const raw = readValue(arg);
+      if (!/^\d+$/.test(raw)) failUsage(`--expect-sessions 需要非负整数，收到: ${raw}`);
+      options.expectTargets = Number(raw);
+    }
     else failUsage(`未知参数: ${arg}`);
   }
   return options;
@@ -472,10 +518,10 @@ async function main() {
     }
     const claimObservedAt = new Date().toISOString();
 
-    await waitFor(
-      () => cdp.evaluate(`document.body.innerText.includes('守护服务已连接')`),
-      { timeoutMs: 20000, label: "配对后进入已认证界面" },
-    );
+    await waitFor(() => cdp.evaluate(PAIRING_FORM_GONE_EXPR), {
+      timeoutMs: 20000,
+      label: "配对后离开配对表单",
+    });
 
     // localStorage 里只记录非敏感字段；Bearer 令牌绝不写入证据
     const storedPairing = await cdp.evaluate(`(() => {
@@ -565,6 +611,29 @@ async function main() {
           }
         : null,
     };
+    // 真实数据目录里可能已有快速对话 / 工作区：把快照里的目标标题带进 DOM 断言，
+    // 确保「有会话」时验的是真实会话区域，而不是假装空态仍然成立。
+    const snapshotTargets = (() => {
+      const snapshot = hello?.snapshot ?? null;
+      const quickChats = (snapshot?.quick_chats ?? [])
+        .filter((chat) => !chat.archived)
+        .map((chat) => chat.title)
+        .filter(Boolean);
+      const workspaces = (snapshot?.workspaces ?? [])
+        .filter((workspace) => !workspace.archived)
+        .map((workspace) => `${workspace.project_name} / ${workspace.branch}`)
+        .filter(Boolean);
+      return { quickChats, workspaces, total: quickChats.length + workspaces.length };
+    })();
+    evidence.snapshotTargets = snapshotTargets;
+    if (options.expectTargets > 0) {
+      check(
+        `快照含至少 ${options.expectTargets} 个真实可预览目标`,
+        snapshotTargets.total >= options.expectTargets,
+        { total: snapshotTargets.total, quickChats: snapshotTargets.quickChats.length, workspaces: snapshotTargets.workspaces.length },
+      );
+    }
+
     check("WS 连接建立（/ws + 令牌参数）", !!wsCreated?.raw?.includes("/ws?token="), wsCreated?.url);
     check("WS 握手 101", handshake?.status === 101, { status: handshake?.status });
     check(
@@ -653,6 +722,16 @@ async function main() {
     );
 
     // ---------- 8. 已认证界面：真实快照而非 Mock ----------
+    // 在默认桌面视口取证：宽视口页头与空态都用「游标 #N」；配对阶段停在窄视口时页头只有「#N」。
+    await setViewport(options.viewports[0]);
+    await cdp.call("Page.navigate", { url: stack.url });
+    await waitFor(
+      () => cdp.evaluate(authenticatedReadyExpr(snapshotTargets.quickChats.concat(snapshotTargets.workspaces))),
+      {
+        timeoutMs: 20000,
+        label: "已认证界面（默认视口）",
+      },
+    );
     const authenticated = await cdp.evaluate(`(() => {
       const text = document.body.innerText;
       const de = document.documentElement;
@@ -661,6 +740,8 @@ async function main() {
         bodyText: text.replace(/\\s+/g, ' ').slice(0, 300),
         cursorText: (text.match(/游标\\s*#\\d+/) ?? [null])[0],
         emptyStateVisible: text.includes('守护服务已连接，暂无会话'),
+        sessionTitleVisible: ${JSON.stringify(snapshotTargets.quickChats.concat(snapshotTargets.workspaces))}.some((title) => text.includes(title)),
+        fabricatedMarkers: ${JSON.stringify(FABRICATED_TELEMETRY_MARKERS)}.filter((marker) => text.includes(marker)),
         mockMarkers: ${JSON.stringify(MOCK_MARKERS)}.filter((marker) => text.includes(marker)),
         overflowX: de.scrollWidth - de.clientWidth,
       };
@@ -669,9 +750,24 @@ async function main() {
     check("真实快照无 Mock 演示数据", authenticated.mockMarkers.length === 0, {
       markers: authenticated.mockMarkers,
     });
+    check(
+      "页面无伪造遥测/编辑器标签常量",
+      authenticated.fabricatedMarkers.length === 0,
+      {
+        markers: authenticated.fabricatedMarkers,
+        candidates: FABRICATED_TELEMETRY_MARKERS,
+        expectation: "遥测缺失应显示「—」，编辑器标签初始为空",
+      },
+    );
     check("已认证界面展示真实事件游标", !!authenticated.cursorText, {
       cursorText: authenticated.cursorText,
     });
+    if (snapshotTargets.total > 0) {
+      check("快照里的真实会话/工作区标题在界面可见", authenticated.sessionTitleVisible === true, {
+        titles: snapshotTargets.quickChats.concat(snapshotTargets.workspaces).slice(0, 5),
+        emptyStateVisible: authenticated.emptyStateVisible,
+      });
+    }
 
     // ---------- 9. 三视口截图 + 溢出与关键区域 ----------
     const LAYOUT_EVAL = `(() => {
@@ -690,6 +786,13 @@ async function main() {
       const textNodes = [...document.querySelectorAll('div,span')];
       const textEl = (needle) => textNodes.find((el) => el.children.length === 0 && (el.textContent ?? '').trim().includes(needle)) ?? null;
       const emptyState = textEl('守护服务已连接，暂无会话');
+      const targetTitles = ${JSON.stringify(snapshotTargets.quickChats.concat(snapshotTargets.workspaces))};
+      const sessionTitle =
+        targetTitles.length > 0
+          ? textNodes.find(
+              (el) => el.children.length === 0 && targetTitles.includes((el.textContent ?? '').trim()),
+            ) ?? null
+          : null;
       const cursor = [...document.querySelectorAll('div,span')].find((el) => /游标\\s*#\\d+/.test(el.textContent ?? '') && el.children.length === 0) ?? null;
       return {
         url: location.href,
@@ -704,7 +807,8 @@ async function main() {
         bodyBg: getComputedStyle(document.body).backgroundColor,
         hasDaemonOnlineChip: /守护服务在线|Daemon Online/.test(document.body.innerText),
         emptyStateText: emptyState ? emptyState.textContent.trim().slice(0, 40) : null,
-        rects: { emptyState: rectOf(emptyState), cursor: rectOf(cursor) },
+        targetTitles,
+        rects: { emptyState: rectOf(emptyState), sessionTitle: rectOf(sessionTitle), cursor: rectOf(cursor) },
         sampleText: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 200),
       };
     })()`;
@@ -712,19 +816,38 @@ async function main() {
     for (const viewport of options.viewports) {
       await setViewport(viewport);
       await cdp.call("Page.navigate", { url: stack.url });
-      await waitFor(() => cdp.evaluate(`document.body.innerText.includes('守护服务已连接')`), {
-        timeoutMs: 20000,
-        label: `${viewport.name} 已认证界面（重新握手）`,
-      });
+      await waitFor(
+        () => cdp.evaluate(authenticatedReadyExpr(snapshotTargets.quickChats.concat(snapshotTargets.workspaces))),
+        {
+          timeoutMs: 20000,
+          label: `${viewport.name} 已认证界面（重新握手）`,
+        },
+      );
       await sleep(400);
       const layout = await cdp.evaluate(LAYOUT_EVAL);
       const image = await shot(`viewport-${viewport.name}-real`);
-      const regionOk =
-        !!layout.rects.emptyState?.visible && !!layout.rects.emptyState?.inViewport;
-      const pass = layout.overflowX === 0 && regionOk;
-      evidence.viewports.push({ viewport, layout, checks: { noOverflow: layout.overflowX === 0, regionOk }, pass, screenshot: image });
+      // 关键区域随真实快照形态切换：零会话看引导态，有会话看真实会话标题（列表/时间线所属目标）。
+      const emptyOk = !!layout.rects.emptyState?.visible && !!layout.rects.emptyState?.inViewport;
+      const sessionOk =
+        !!layout.rects.sessionTitle?.visible && !!layout.rects.sessionTitle?.inViewport;
+      const regionMode = layout.rects.emptyState ? "empty" : layout.rects.sessionTitle ? "session" : "none";
+      const regionOk = regionMode === "empty" ? emptyOk : sessionOk;
+      const pass = layout.overflowX === 0 && regionOk && regionMode !== "none";
+      evidence.viewports.push({
+        viewport,
+        layout,
+        checks: { noOverflow: layout.overflowX === 0, regionOk, regionMode },
+        pass,
+        screenshot: image,
+      });
       check(`${viewport.name} 无水平溢出`, layout.overflowX === 0, { overflowX: layout.overflowX });
-      check(`${viewport.name} 关键区域可见`, regionOk, { rects: layout.rects });
+      check(
+        `${viewport.name} 关键区域可见（${
+          regionMode === "empty" ? "零会话引导态" : regionMode === "session" ? "真实会话标题" : "未找到"
+        }）`,
+        regionOk && regionMode !== "none",
+        { regionMode, rects: layout.rects },
+      );
     }
 
     // 每次导航都会重新握手：WS 建立次数应随视口数增长（真实重连，不是静态页）

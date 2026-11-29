@@ -274,24 +274,14 @@ function MobileAppInner({
   const [composerCollapsed, setComposerCollapsed] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>("");
-  const [composerChips, setComposerChips] = useState<ComposerChip[]>([
-    { id: "mob-init-chip", kind: "file", label: "crates/soxu-drivers/src/lib.rs:22-27" },
-  ]);
-  const [contextTokens, setContextTokens] = useState<number>(172800);
-  const [sessionStats, setSessionStats] = useState<SessionTelemetryStats>({
-    turns: 24,
-    steps: 1439,
-    totalTokens: 104800000,
-    apiCostUsd: 31.49,
-    avgSpeed: 77.2,
-    peakSpeed: 313.9,
-    recentSpeed: 94.4,
-    cacheHitPct: 91.9,
-    cacheNote: "待确认",
-    modelDurationSec: 182 * 60 + 13,
-    toolDurationSec: 143 * 60 + 34,
-    ttftSec: 11,
-  });
+  // 真实模式不预置任何会话内容：初始编辑器标签为空，等用户经真实文件/引用入口添加。
+  const [composerChips, setComposerChips] = useState<ComposerChip[]>([]);
+  // 上下文用量与会话遥测只认守护进程真实数据。protocol_version=1 快照未提供 usage 字段，
+  // 因此在拿到真实来源前保持 null，界面以「—」显式表示未知，绝不伪造数值。
+  const [contextTokens, setContextTokens] = useState<number | null>(null);
+  // 会话遥测（回合/步数/token/费用/速率/缓存命中）在 protocol_version=1 快照与事件里均不存在，
+  // 因此保持 null（界面显「—」）。后续协议下发 usage 时在此增加 setter 并从事件写入。
+  const [sessionStats] = useState<SessionTelemetryStats | null>(null);
 
   const [openReasons, setOpenReasons] = useState<Record<string, boolean>>({});
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({ "tl-edit": true });
@@ -828,16 +818,8 @@ function MobileAppInner({
       : "";
     const text = rawText || `请处理已附加的 ${attachedChips.length} 项上下文标签`;
 
-    setSessionStats((prev) => ({
-      ...prev,
-      turns: prev.turns + 1,
-      steps: prev.steps + 4,
-      totalTokens: prev.totalTokens + Math.max(2400, text.length * 60),
-      apiCostUsd: Number((prev.apiCostUsd + 0.08).toFixed(2)),
-      recentSpeed: Number((88 + (text.length % 15)).toFixed(1)),
-      modelDurationSec: prev.modelDurationSec + 14,
-      toolDurationSec: prev.toolDurationSec + 6,
-    }));
+    // 会话遥测不在这里自增：protocol_version=1 未下发 usage，本地乐观计数会造成伪造的
+    // 回合/费用/速率。真实遥测源接入前 `sessionStats` 保持 null，界面量显示「—」。
 
     if (targetKind === "quick" && activeQuickChat) {
       const nextSeq = seqCursor + 2;
@@ -870,7 +852,7 @@ function MobileAppInner({
             : q,
         ),
       );
-      setContextTokens((cur) => cur + Math.max(1200, text.length * 40));
+      setContextTokens((cur) => (cur === null ? null : cur + Math.max(1200, text.length * 40)));
       if (!isDirectChip) {
         setComposerChips([]);
         setDraft("");
@@ -929,7 +911,7 @@ function MobileAppInner({
           : `已按「${permLabel}」策略接收新指令，正在执行检验。`,
     };
     setTurns((prev) => retainTurnMessages([...prev, userTurn, replyTurn]).turns);
-    setContextTokens((cur) => cur + Math.max(1800, text.length * 45));
+    setContextTokens((cur) => (cur === null ? null : cur + Math.max(1800, text.length * 45)));
     if (!isDirectChip) {
       setComposerChips([]);
       setDraft("");
@@ -2881,22 +2863,42 @@ function MobileAppInner({
               </div>
 
               <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                <ContextUsageRing
-                  model={model}
-                  usedTokens={contextTokens}
-                  compact={false}
-                  onCompact={() => {
-                    setContextTokens((c) => Math.round(c * 0.42));
-                    flashToast("已完成上下文摘要压缩");
-                  }}
-                  onOpenSheet={sizeClass !== "wide" ? () => setSheet("context") : undefined}
-                />
-                <SessionStatsPopover
-                  stats={sessionStats}
-                  showCost={!vp.isUltraNarrow}
-                  compact={vp.isUltraNarrow}
-                  onOpenSheet={sizeClass !== "wide" ? () => setSheet("stats") : undefined}
-                />
+                {contextTokens === null ? (
+                  <span
+                    className="soxu-mono text-[12px] text-[var(--soxu-text-tertiary)] px-1.5 shrink-0"
+                    title="守护进程未提供上下文用量数据"
+                    aria-label="上下文窗口用量未知"
+                  >
+                    —
+                  </span>
+                ) : (
+                  <ContextUsageRing
+                    model={model}
+                    usedTokens={contextTokens}
+                    compact={false}
+                    onCompact={() => {
+                      setContextTokens((c) => (c === null ? null : Math.round(c * 0.42)));
+                      flashToast("已完成上下文摘要压缩");
+                    }}
+                    onOpenSheet={sizeClass !== "wide" ? () => setSheet("context") : undefined}
+                  />
+                )}
+                {sessionStats === null ? (
+                  <span
+                    className="soxu-mono text-[12px] text-[var(--soxu-text-tertiary)] px-1.5 shrink-0"
+                    title="守护进程未提供会话遥测数据"
+                    aria-label="会话遥测未知"
+                  >
+                    —
+                  </span>
+                ) : (
+                  <SessionStatsPopover
+                    stats={sessionStats}
+                    showCost={!vp.isUltraNarrow}
+                    compact={vp.isUltraNarrow}
+                    onOpenSheet={sizeClass !== "wide" ? () => setSheet("stats") : undefined}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -3459,21 +3461,33 @@ function MobileAppInner({
 
           {sheet === "context" && (
             <SheetContent title="上下文窗口分析" subtitle={`当前模型：${model}`}>
-              <ContextUsagePanel
-                model={model}
-                usedTokens={contextTokens}
-                onCompact={() => {
-                  setContextTokens((c) => Math.round(c * 0.42));
-                  flashToast("已完成上下文摘要压缩");
-                }}
-                onClose={() => setSheet(null)}
-              />
+              {contextTokens === null ? (
+                <div className="rounded-xl p-3 text-xs leading-relaxed bg-[var(--soxu-surface-card-muted)] border border-[var(--soxu-border-subtle)] text-[var(--soxu-text-tertiary)]">
+                  守护进程快照未提供上下文用量（protocol_version=1 无 usage 字段），此处显示 —，不伪造数值。
+                </div>
+              ) : (
+                <ContextUsagePanel
+                  model={model}
+                  usedTokens={contextTokens}
+                  onCompact={() => {
+                    setContextTokens((c) => (c === null ? null : Math.round(c * 0.42)));
+                    flashToast("已完成上下文摘要压缩");
+                  }}
+                  onClose={() => setSheet(null)}
+                />
+              )}
             </SheetContent>
           )}
 
           {sheet === "stats" && (
             <SheetContent title={t("stats.title")} subtitle="实时会话速率、缓存命中率与参考费用统计">
-              <SessionStatsPanel stats={sessionStats} />
+              {sessionStats === null ? (
+                <div className="rounded-xl p-3 text-xs leading-relaxed bg-[var(--soxu-surface-card-muted)] border border-[var(--soxu-border-subtle)] text-[var(--soxu-text-tertiary)]">
+                  守护进程快照未提供回合数、速率与费用统计，此处显示 —，不伪造数值。
+                </div>
+              ) : (
+                <SessionStatsPanel stats={sessionStats} />
+              )}
             </SheetContent>
           )}
 
