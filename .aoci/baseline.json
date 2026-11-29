@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-11-29T01:55:12Z",
+  "updated_at": "2026-11-29T02:01:01Z",
   "files": {
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "21038f807fd6b0a617462f588dd5f4f2a17e18158550d2a015c2ba9d59b3beb6",
+      "sha256": "3a5b4223406ada4a9104f58cc8b824ea71a96dbf75f86cefc700a56bcb967db1",
       "size": 161686,
-      "normalized_sha256": "21038f807fd6b0a617462f588dd5f4f2a17e18158550d2a015c2ba9d59b3beb6"
+      "normalized_sha256": "3a5b4223406ada4a9104f58cc8b824ea71a96dbf75f86cefc700a56bcb967db1"
     },
     "aoci.meta.txt": {
       "role": "index",
