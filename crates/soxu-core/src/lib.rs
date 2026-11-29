@@ -4,6 +4,7 @@ pub mod buckets;
 pub mod capabilities;
 pub mod drafts;
 pub mod orchestrator;
+pub mod process_tree;
 pub mod queue;
 pub mod redline;
 
@@ -17,6 +18,9 @@ pub use capabilities::{
 };
 pub use drafts::{DraftSaveOutcome, DraftStore};
 pub use orchestrator::CoreOrchestrator;
+pub use process_tree::{
+    ProcessTreeMechanism, TerminationEvidence, TreeTerminationOutcome, TreeTerminationReport,
+};
 pub use queue::{QueuePromotion, TurnQueueManager};
 pub use redline::{RedlineAssessment, assess_command_safety, validate_approval_resolution};
 pub use soxu_protocol::WorkspaceIsolation;

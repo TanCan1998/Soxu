@@ -8,6 +8,7 @@
 use crate::scripts::gate::FeatureGate;
 use crate::scripts::manifest::{child_facing_path, resolve_workdir};
 use chrono::Utc;
+use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
 use soxu_protocol::{
     ActionableError, DaemonFeature, ErrorCode, IdempotencyKey, ManagedScriptEntry,
     ScriptLifecycleEvent, ScriptLifecyclePhase, ScriptProgram, ScriptRunSnapshot, ScriptRunState,
@@ -942,11 +943,26 @@ async fn terminate_and_reap(
 ) -> Option<ExitStatus> {
     // 强制终止途中若客户端再次要求强制，就地升级为硬终止。
     let escalate = stop_rx.try_recv().unwrap_or(false);
-    let terminated = match (reaper, pid) {
+    let termination = match (reaper, pid) {
         (Some(reaper), Some(pid)) => reaper.terminate(pid, force || escalate).await,
-        _ => child.start_kill().is_ok(),
+        // 没有进程树终止器（平台无机制或 spawn 未给出 pid）：只能直接终止子进程。
+        _ => {
+            let outcome = if child.start_kill().is_ok() {
+                TreeTerminationOutcome::Succeeded
+            } else {
+                TreeTerminationOutcome::Failed
+            };
+            TreeTerminationReport::from_outcome(
+                pid.unwrap_or_default(),
+                ProcessTreeMechanism::DirectChild,
+                None,
+                Duration::ZERO,
+                outcome,
+            )
+        }
     };
-    if !terminated {
+    // 证据仍是 E0：只有命令报告成功时不补发硬终止（与旧 bool 行为一致）。
+    if !termination.is_success() {
         let _ = child.start_kill();
     }
     // 第一段：有界等待确认退出。
@@ -1076,33 +1092,75 @@ impl ProcessTreeReaper {
         }
     }
 
-    async fn terminate(&self, pid: u32, force: bool) -> bool {
-        let mut command = Command::new(&self.program);
-        #[cfg(unix)]
+    async fn terminate(&self, pid: u32, force: bool) -> TreeTerminationReport {
+        let started = Instant::now();
+        let requested_signal = ProcessTreeMechanism::native_signal(force);
+        #[cfg(any(unix, windows))]
         {
-            let signal = if force { "KILL" } else { "TERM" };
-            command.args(["-s", signal, "--", &format!("-{pid}")]);
-        }
-        #[cfg(windows)]
-        {
-            command.args(["/PID", &pid.to_string(), "/T"]);
-            if force {
-                command.arg("/F");
+            let mut command = Command::new(&self.program);
+            #[cfg(unix)]
+            {
+                let signal = if force { "KILL" } else { "TERM" };
+                command.args(["-s", signal, "--", &format!("-{pid}")]);
             }
+            #[cfg(windows)]
+            {
+                command.args(["/PID", &pid.to_string(), "/T"]);
+                if force {
+                    command.arg("/F");
+                }
+            }
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let outcome = match tokio::time::timeout(Duration::from_secs(5), command.status()).await
+            {
+                Ok(Ok(status)) if status.success() => TreeTerminationOutcome::Succeeded,
+                Ok(Ok(_)) => TreeTerminationOutcome::Failed,
+                Ok(Err(_)) => TreeTerminationOutcome::SpawnFailed,
+                Err(_) => TreeTerminationOutcome::TimedOut,
+            };
+            let report = TreeTerminationReport::from_outcome(
+                pid,
+                ProcessTreeMechanism::native(),
+                requested_signal,
+                started.elapsed(),
+                outcome,
+            );
+            // 成功只到 E0；未收敛必须带 evidence 与原因出来，不得静默当作已回收。
+            if report.is_success() {
+                tracing::debug!(
+                    root_pid = pid,
+                    mechanism = report.mechanism.as_str(),
+                    evidence = report.evidence.as_str(),
+                    elapsed_ms = report.elapsed_ms,
+                    "脚本域进程树终止结论"
+                );
+            } else {
+                tracing::warn!(
+                    root_pid = pid,
+                    mechanism = report.mechanism.as_str(),
+                    evidence = report.evidence.as_str(),
+                    elapsed_ms = report.elapsed_ms,
+                    degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+                    "脚本域进程树终止未能确认收敛"
+                );
+            }
+            report
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (pid, force);
-            return false;
+            TreeTerminationReport::from_outcome(
+                pid,
+                ProcessTreeMechanism::Unsupported,
+                requested_signal,
+                started.elapsed(),
+                TreeTerminationOutcome::Unsupported,
+            )
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        tokio::time::timeout(Duration::from_secs(5), command.status())
-            .await
-            .is_ok_and(|result| result.is_ok_and(|status| status.success()))
     }
 }
 
