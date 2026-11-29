@@ -18,12 +18,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// 单次运行累计输出预算（stdout + stderr 合计），超出后丢弃并置截断标记。
 pub const SCRIPT_OUTPUT_LIMIT_BYTES: usize = 256 * 1024;
@@ -39,6 +39,12 @@ const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub const SCRIPT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// 关停等待的轮询粒度。
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// 输出读取（drain）任务的归集窗口。
+///
+/// 子进程**确认退出或已终止之后**，stdout/stderr 读取任务必须在窗口内收口；
+/// 窗口用尽即登记 [`ReapOutcome::ReapUnconfirmed`]，绝不无限期等待，也绝不以
+/// 「进程已退出」冒充「输出流已收口」。
+pub const SCRIPT_DRAIN_JOIN_GRACE: Duration = Duration::from_secs(2);
 
 /// 关停结论：绝不把「没法确认」当成「已经回收干净」。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,6 +118,70 @@ impl RunOutput {
     }
 }
 
+/// 输出读取任务的活动计数与有界归集点（按执行器一份）。
+///
+/// 计数只在 drain 任务内部增减：任务读到 EOF、出错或因 `abort` 被丢弃都会归还
+/// 计数，因此「活动 drain 归零」是任务确实不再运行的可判别证据，而不是日志推断。
+#[derive(Debug, Default)]
+struct DrainTracker {
+    active: AtomicUsize,
+    /// 归零通知的互斥体：等待方持锁检查计数后进入等待，通知方持锁唤醒，
+    /// 两者不会在「检查」与「等待」之间丢掉唤醒。
+    idle: Mutex<()>,
+    settled: Condvar,
+}
+
+impl DrainTracker {
+    /// 登记一个正在运行的 drain 任务；守卫释放即归还计数。
+    fn enter(self: &Arc<Self>) -> DrainGuard {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        DrainGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    /// 归还计数；归零时唤醒有界等待方。
+    fn leave(&self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // 持锁通知：等待方在同一把锁下检查计数，因此不会漏掉这次归零。
+            let _guard = lock(&self.idle);
+            self.settled.notify_all();
+        }
+    }
+
+    fn active(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// 有界等待归零：窗口内归零返回 `true`，否则返回 `false`（不宣称已收口）。
+    fn wait_idle(&self, deadline: Instant) -> bool {
+        let mut guard = lock(&self.idle);
+        while self.active() > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, _) = self
+                .settled
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+        }
+        true
+    }
+}
+
+/// drain 计数守卫：任务被正常结束或被 `abort` 丢弃都会归还计数。
+struct DrainGuard {
+    tracker: Arc<DrainTracker>,
+}
+
+impl Drop for DrainGuard {
+    fn drop(&mut self) {
+        self.tracker.leave();
+    }
+}
+
 #[derive(Debug)]
 struct OutputBudget {
     limit: usize,
@@ -176,6 +246,11 @@ pub struct ScriptRun {
     lease: Mutex<Option<OwnedSemaphorePermit>>,
     /// 执行任务的句柄（关停时用于取消与有界等待）。
     task: Mutex<Option<JoinHandle<()>>>,
+    /// stdout/stderr 读取任务：终态后在这里有界 join，关停时先 abort 再等待。
+    ///
+    /// 句柄与 `task` 分开持有：run 结构体被丢弃时既不会提前 detach 读取任务，
+    /// 也不会让它们变成无法核对的游离任务。
+    drains: Mutex<Option<JoinSet<()>>>,
     /// 直接子进程标识（关停兜底收敛进程树用；0 表示尚未派生）。
     pid: AtomicU32,
 }
@@ -345,6 +420,8 @@ pub struct ScriptRunner {
     state: Arc<Mutex<RunnerState>>,
     /// 并发许可：派生之前原子预留，运行进入终态即归还。
     permits: Arc<Semaphore>,
+    /// 输出读取任务的活动计数（关停与回归断言的可判别证据）。
+    drains: Arc<DrainTracker>,
 }
 
 impl std::fmt::Debug for ScriptRunner {
@@ -365,7 +442,17 @@ impl ScriptRunner {
             sink,
             state: Arc::new(Mutex::new(RunnerState::default())),
             permits: Arc::new(Semaphore::new(SCRIPT_MAX_CONCURRENT_RUNS)),
+            drains: Arc::new(DrainTracker::default()),
         }
+    }
+
+    /// 当前仍在运行的输出读取（drain）任务数。
+    ///
+    /// 归零是「脚本输出流已全部收口」的可判别证据：正常退出、超时、`Stop` 与
+    /// daemon 关停都必须在有界窗口内让它回到 0。
+    #[must_use]
+    pub fn active_drains(&self) -> usize {
+        self.drains.active()
     }
 
     /// 当前门控。
@@ -438,6 +525,7 @@ impl ScriptRunner {
             reap: Mutex::new(None),
             lease: Mutex::new(Some(permit)),
             task: Mutex::new(None),
+            drains: Mutex::new(None),
             pid: AtomicU32::new(0),
         });
 
@@ -464,10 +552,20 @@ impl ScriptRunner {
         let task_run = Arc::clone(&run);
         let task_sink = Arc::clone(&self.sink);
         let task_state = Arc::clone(&self.state);
+        let task_drains = Arc::clone(&self.drains);
         let task_entry = entry.clone();
         // 句柄必须保存：关停时要能取消并有界等待，不留无法核对的游离任务。
         let handle = tokio::spawn(async move {
-            execute(task_state, task_run, task_sink, task_entry, spec, stop_rx).await;
+            execute(
+                task_state,
+                task_run,
+                task_sink,
+                task_entry,
+                spec,
+                stop_rx,
+                task_drains,
+            )
+            .await;
         });
         let previous = lock(&run.task).replace(handle);
         drop(previous);
@@ -531,6 +629,9 @@ impl ScriptRunner {
     /// 进程树」：窗口内没收敛的运行会被登记进 [`ScriptShutdownReport::unconfirmed`]
     /// 并写警告日志，绝不以「已关停」措辞覆盖未确认状态。
     ///
+    /// 输出读取任务同样纳管：被取消的运行先 `abort` 其 drain，再在关停截止时间前
+    /// 有界等待活动 drain 归零；未归零只记警告，不宣称已经收口。
+    ///
     /// 本方法故意是同步的：它既要在 daemon 退出时（`Drop`）可用，也要能被
     /// 测试直接调用；等待期间只占当前线程，靠其它 worker 线程推进任务。
     pub fn shutdown(&self, grace: Duration) -> ScriptShutdownReport {
@@ -559,7 +660,7 @@ impl ScriptRunner {
         }
         let mut confirmed = 0;
         let mut unconfirmed = Vec::new();
-        for (run_id, run) in pending {
+        for (run_id, run) in &pending {
             if run.is_terminal() {
                 run.release_lease();
                 confirmed += 1;
@@ -569,6 +670,8 @@ impl ScriptRunner {
             if let Some(handle) = lock(&run.task).take() {
                 handle.abort();
             }
+            // 先 abort 输出读取任务，再靠下面的统一有界等待确认归零。
+            abort_drains(&run.drains);
             let tree_reaped = run
                 .pid()
                 .is_some_and(|pid| crate::pty::backend::terminate_process_tree(pid, true));
@@ -593,7 +696,15 @@ impl ScriptRunner {
                 tree_reaped,
                 "daemon 关停后脚本运行回收未确认"
             );
-            unconfirmed.push(run_id);
+            unconfirmed.push(run_id.clone());
+        }
+        // 输出读取任务必须与运行一样有界收敛：运行已取消，drain 只剩「管道 EOF」
+        // 这一条退出路径，因此这里等的是同一份关停截止时间，不额外拉长关停。
+        if self.drains.active() > 0 && !self.drains.wait_idle(deadline) {
+            tracing::warn!(
+                active = self.drains.active(),
+                "daemon 关停后仍有脚本输出读取任务未收口"
+            );
         }
         let report = ScriptShutdownReport {
             requested,
@@ -647,6 +758,7 @@ async fn execute(
     entry: ManagedScriptEntry,
     spec: SpawnSpec,
     mut stop_rx: mpsc::Receiver<bool>,
+    drains: Arc<DrainTracker>,
 ) {
     let mut command = Command::new(&spec.program);
     command
@@ -705,15 +817,27 @@ async fn execute(
         );
     }
 
+    // 句柄必须随运行一起持有：终态后在这里有界 join，关停时先 abort 再等待。
+    // 存进 `ScriptRun` 而不是丢掉，才能把「输出流是否收口」变成可判别的证据。
     let budget = Arc::clone(&run.output);
+    let mut readers = JoinSet::new();
     if let Some(stdout) = child.stdout.take() {
         let budget = Arc::clone(&budget);
-        tokio::spawn(async move { drain(stdout, budget).await });
+        let tracker = Arc::clone(&drains);
+        readers.spawn(async move {
+            let _guard = tracker.enter();
+            drain(stdout, budget).await;
+        });
     }
     if let Some(stderr) = child.stderr.take() {
         let budget = Arc::clone(&budget);
-        tokio::spawn(async move { drain(stderr, budget).await });
+        let tracker = Arc::clone(&drains);
+        readers.spawn(async move {
+            let _guard = tracker.enter();
+            drain(stderr, budget).await;
+        });
     }
+    *lock(&run.drains) = Some(readers);
 
     let timeout = entry
         .timeout_seconds
@@ -742,7 +866,12 @@ async fn execute(
     let mut stopped = false;
     match trigger {
         Trigger::Exited(Ok(status)) => waited = Some(status),
-        Trigger::Exited(Err(_)) => reap = ReapOutcome::ReapUnconfirmed,
+        Trigger::Exited(Err(_)) => {
+            // 等待出错时子进程状态不确定：补一次终止，让管道尽快关闭，
+            // 否则下面的 drain 归集会白白等满整个窗口。
+            let _ = child.start_kill();
+            reap = ReapOutcome::ReapUnconfirmed;
+        }
         Trigger::Stop { force } => {
             stopped = true;
             let _ = run.transition(ScriptRunState::Stopping, None);
@@ -786,8 +915,19 @@ async fn execute(
         _ => ScriptLifecyclePhase::Failed,
     };
     // 终态与对应事件同一临界区；若关停已先写入终态，这里被拒绝且不再补发事件。
-    let _ = run.finish(final_state, exit_code, Some((phase, sink.as_ref())));
+    let (snapshot, _outcome) = run.finish(final_state, exit_code, Some((phase, sink.as_ref())));
     run.release_lease();
+    // 事件已下发之后才归集输出读取：join 绝不推迟终态事件，但必须在子进程
+    // 已退出/已终止之后有界收口；未收口就如实登记「回收未确认」。
+    if !join_drains(&run.drains, SCRIPT_DRAIN_JOIN_GRACE).await {
+        *lock(&run.reap) = Some(ReapOutcome::ReapUnconfirmed);
+        tracing::warn!(
+            run_id = snapshot.run_id.as_str(),
+            script_id = snapshot.script_id.as_str(),
+            grace_ms = u64::try_from(SCRIPT_DRAIN_JOIN_GRACE.as_millis()).unwrap_or(0),
+            "脚本输出读取任务未在归集窗口内收口，登记回收未确认"
+        );
+    }
     release_terminal(&state);
 }
 
@@ -852,6 +992,50 @@ async fn drain<R: AsyncRead + Unpin>(mut reader: R, budget: Arc<OutputBudget>) {
             Ok(read) => budget.push(&buffer[..read]),
             Err(_) => return,
         }
+    }
+}
+
+/// 有界归集 stdout/stderr 读取任务：全部收口返回 `true`，窗口用尽返回 `false`。
+///
+/// 只在子进程**已确认退出或已终止之后**调用：管道写端此时已关闭，读取者会在
+/// 读到 EOF 后自然结束，所以窗口内收口是常态。窗口用尽则中止剩余任务并返回
+/// `false`，句柄随 `JoinSet` 丢弃一并回收，绝不留无法核对的游离任务。
+///
+/// 本函数由运行任务调用（而不是 drain 任务内部调用），因此不存在自 join 死锁。
+async fn join_drains(drains: &Mutex<Option<JoinSet<()>>>, window: Duration) -> bool {
+    // 句柄先取出再 await：绝不在持有同步锁时等待任务。
+    let Some(mut readers) = lock(drains).take() else {
+        return true;
+    };
+    let deadline = tokio::time::Instant::now() + window;
+    let mut drained = true;
+    while !readers.is_empty() {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            drained = false;
+            readers.abort_all();
+            break;
+        }
+        match tokio::time::timeout(remaining, readers.join_next()).await {
+            // 任务被 panic 中止同样算收口：句柄已经回收，不再有游离读取者。
+            Ok(Some(_)) => {}
+            // 空集合 `join_next` 返回 `None`，与超时分支必须分开处理。
+            Ok(None) => break,
+            Err(_) => {
+                drained = false;
+                readers.abort_all();
+                break;
+            }
+        }
+    }
+    drained
+}
+
+/// 先中止一组输出读取任务（关停路径用；等待归零由调用方统一有界进行）。
+fn abort_drains(drains: &Mutex<Option<JoinSet<()>>>) {
+    if let Some(mut readers) = lock(drains).take() {
+        readers.abort_all();
+        drop(readers);
     }
 }
 
@@ -1113,4 +1297,86 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::pending;
+
+    /// 一个永不结束的读取者，模拟“管道写端仍被持有、EOF 还没到”的 drain 任务。
+    fn stuck_readers(tracker: &Arc<DrainTracker>, count: usize) -> JoinSet<()> {
+        let mut readers = JoinSet::new();
+        for _ in 0..count {
+            let tracker = Arc::clone(tracker);
+            readers.spawn(async move {
+                let _guard = tracker.enter();
+                pending::<()>().await;
+            });
+        }
+        readers
+    }
+
+    /// 归集必须**有界**：窗口内未收口就返回 `false` 并 abort，绝不无限期挂起。
+    #[tokio::test]
+    async fn join_drains_is_bounded_and_aborts_stragglers() {
+        let tracker = Arc::new(DrainTracker::default());
+        let drains = Mutex::new(Some(stuck_readers(&tracker, 2)));
+        // 任务在被轮询前不计入活动数：这里只能有界等待它们真正开始运行。
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while tracker.active() < 2 {
+            assert!(Instant::now() < deadline, "两个读取者必须在窗口内开始运行");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let started = Instant::now();
+        assert!(
+            !join_drains(&drains, Duration::from_millis(100)).await,
+            "窗口内未收口必须如实返回未收口"
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(80),
+            "归集不得提前放弃：{elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "归集必须有界，实际等待 {elapsed:?}"
+        );
+        assert!(
+            lock(&drains).is_none(),
+            "句柄必须已被取出，不留无法核对的游离任务"
+        );
+
+        // abort 后计数在运行时推进后归零：不会因为“没人 await”而永久占用。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while tracker.active() > 0 {
+            assert!(Instant::now() < deadline, "abort 后 drain 计数未归零");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// 空集合同样有界：`join_next()` 返回 `None` 而不是等待整个窗口。
+    #[tokio::test]
+    async fn join_drains_returns_immediately_when_empty() {
+        let drains: Mutex<Option<JoinSet<()>>> = Mutex::new(None);
+        let started = Instant::now();
+        assert!(join_drains(&drains, Duration::from_secs(30)).await);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "空集合不得等满窗口：{:?}",
+            started.elapsed()
+        );
+
+        let tracker = Arc::new(DrainTracker::default());
+        let empty = Mutex::new(Some(JoinSet::new()));
+        let started = Instant::now();
+        assert!(join_drains(&empty, Duration::from_secs(30)).await);
+        assert!(tracker.active() == 0);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "已收口的集合不得等满窗口：{:?}",
+            started.elapsed()
+        );
+    }
 }
