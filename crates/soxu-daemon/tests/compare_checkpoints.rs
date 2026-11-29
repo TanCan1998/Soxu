@@ -18,9 +18,15 @@
 use chrono::Utc;
 use soxu_daemon::DaemonState;
 use soxu_protocol::{
-    ActionableError, CheckpointBaseline, CheckpointDiffCompareRequest, CheckpointDiffCompareResult,
-    CheckpointId, CheckpointState, ErrorCode, GitPathChangeKind, ProjectSummary, RpcCommand,
-    RpcRequest, RpcResponse, RpcResultData, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+    ActionableError, CheckpointBaseline, CheckpointDiffCompareRequest, CheckpointId, ErrorCode,
+    ProjectSummary, RpcCommand, RpcRequest, RpcResponse, WorkspaceBucket, WorkspaceIsolation,
+    WorkspaceSummary,
+};
+// 仅 windows|linux 用例（真实 Checkpoint 捕获）使用的协议类型：与用例同 cfg 门控，
+// 避免 macOS 编译分支因用例被裁掉而出现 unused imports。
+#[cfg(any(windows, target_os = "linux"))]
+use soxu_protocol::{
+    CheckpointDiffCompareResult, CheckpointState, GitPathChangeKind, RpcResultData,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -28,15 +34,22 @@ use tempfile::TempDir;
 
 /// `soxu-git` 的记录编码要求工作区与会话标识是 32 位十六进制。
 const WORKSPACE_ID: &str = "8620b1e0d5c34f7a9e2f4b6d8c0a1e3f";
-const OTHER_WORKSPACE_ID: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
 const SESSION_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-const OTHER_SESSION_ID: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f809";
 const PROJECT_ID: &str = "prj_compare_checkpoints";
+/// 跨作用域用例专用：只在真实记录用例里被使用。
+#[cfg(any(windows, target_os = "linux"))]
+const OTHER_WORKSPACE_ID: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+#[cfg(any(windows, target_os = "linux"))]
+const OTHER_SESSION_ID: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f809";
 
 // ---------------------------------------------------------------------------
 // 夹具：真实仓库 + 已登记工作区 + 真实 Checkpoint 捕获
+//
+// 整块只在 linux / windows 可用：`soxu-git` 的 Checkpoint 捕获要求稳定句柄锚定。
+// 夹具与仅在 gated 用例里被引用的辅助函数必须与用例同一个 cfg，不得靠 `allow` 容忍。
 // ---------------------------------------------------------------------------
 
+#[cfg(any(windows, target_os = "linux"))]
 struct CompareFixture {
     // 只靠 Drop 回收临时目录。
     _repo_dir: TempDir,
@@ -46,6 +59,7 @@ struct CompareFixture {
     state: Arc<DaemonState>,
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 impl CompareFixture {
     async fn new() -> Self {
         let repo_dir = TempDir::new().expect("建立 Git 夹具目录");
@@ -201,6 +215,7 @@ fn rpc(state: &Arc<DaemonState>, request_id: &str, command: RpcCommand) -> RpcRe
     })
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn compared(response: RpcResponse) -> CheckpointDiffCompareResult {
     assert!(response.ok, "期望成功，实际错误：{:?}", response.error);
     match response.result.expect("成功响应必须带结果") {
@@ -219,6 +234,7 @@ fn error_of(response: RpcResponse) -> ActionableError {
     response.error.expect("失败响应必须带三要素错误")
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn assert_no_leak(error: &ActionableError, secrets: &[&str]) {
     let joined = [
         error.summary_zh.as_str(),
@@ -501,9 +517,10 @@ async fn malformed_scope_is_rejected_as_request_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// 夹具 Git 帮助函数
+// 夹具 Git 帮助函数（仅真实记录用例使用）
 // ---------------------------------------------------------------------------
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_program() -> std::path::PathBuf {
     soxu_git::GitProbe::discover()
         .expect("夹具依赖本机 Git")
@@ -511,6 +528,7 @@ fn git_program() -> std::path::PathBuf {
         .to_path_buf()
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
     let mut command = std::process::Command::new(git_program());
     command.current_dir(repo);
@@ -532,6 +550,7 @@ fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
         .expect("运行夹具 Git")
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
     let output = git_output(repo, args);
     assert!(
@@ -542,6 +561,7 @@ fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn repository_snapshot(repo: &Path) -> Vec<(String, Vec<u8>)> {
     let commands: [(&str, &[&str]); 5] = [
         ("head_oid", &["rev-parse", "HEAD"]),
