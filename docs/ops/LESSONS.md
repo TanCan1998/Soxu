@@ -178,7 +178,8 @@
 ### `L-026` Windows 进程身份必须绑定出生时间，未核实身份绝不终止
 - **场景与根因**（`Seen 1× (2026-11-30)`）：`#237` 真机排查发现长命系统进程 `AMDRSServ.exe` 的父进程早已退出，其陈旧 `ppid` 恰好等于当轮 shell 的 PID，被父链误判为后代；同时若出生时间读不到（`start_time == 0`），仅凭 PID 更无法区分 PID 复用，直接 `taskkill` 可能误杀受保护/系统进程。
 - **预防动作**：父链归属必须校验「父仍在同一快照」且「父出生时间不晚于子」；终止集合只取 `identity.verified()`（`start_time != 0`）的容器外后代；未核实者保留在诊断与复核范围，并使复核返回 `Unavailable(snapshot_identity_unverified)`，不得产出 E3。回归必须同时覆盖「未核实身份不进入可终止集合」与「未核实身份强制 Unavailable」。
-- **验证方式**：`soxu-core` 纯逻辑回归 27 passed；`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；**状态**：活跃。
+- **补充（`Seen 1× (2026-11-30)`，`#251`）**：驱动域 7 类 CLI 统一在 `start_with_assets` 建立 Job 并在 spawn 后立即指派；daemon 启动早期持有不可继承兜底 Job。T8 交互式 PowerShell 测试须先回 DSR `ESC[1;1R`，受控 PTY 的 `env_clear` 启动需绝对路径；Node 夹具子进程必须 `detached` 才能区分“有无容器”，否则会随父退出被回收；子进程测试显式固定 `RUST_LOG=info`，避免宿主默认 `warn` 吞掉证据。
+- **验证方式**：`soxu-core` 纯逻辑回归 27 passed；`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；`#251` 驱动域 7 类正常结束/cancel/Job-off 对照与 T8 真机通过，Windows/Linux/macOS CI + `CI Gate` 全绿；**状态**：活跃。
 
 ### `L-027` Windows ConPTY EOF 不保证，进程树证明与输出泵收敛必须分层
 - **场景与根因**（`Seen 1× (2026-11-30)`）：`#237` 实测 Job `active_processes == 0`、快照 `AllGone` 后，输出泵线程仍可能长期阻塞在 ConPTY `read`；手工 drop `master`/关闭 HPCON 后 30 秒仍不返回。调大 `PTY_PUMP_JOIN_GRACE` 只会掩盖阻塞，不会产生可核对证据。

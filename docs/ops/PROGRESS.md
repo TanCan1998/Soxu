@@ -18,15 +18,15 @@
 | **M5** | GPUI 核心视图 | ✅ 完成 | 时间线合批与工具/审批卡、输入舱 6 档权限与统计、右栏 Diff/Files、7 分区设置与核心模态（`#131`/`#132`/`#134`） |
 | **M6** | 脚本、PTY、检索与自动化 | ✅ 功能完成 | 契约（`#137`）、脚本 + 受控 PTY（`#142`）、检索/Onboarding（`#141`）、调度与 50k Diff（`#146`）、传输契约（`#149`）、端到端 26 项冒烟（`#152`）；剩余发版级打包 dry-run |
 | **M7** | 资源生命周期与事件留存 | ✅ 完成 | 采集/门禁（`#158`/`#163`）、追平分页（`#164`）、PTY/脚本生命周期（`#168`）、事件留存双序号（`#171`）、桌面/PWA 上限（`#172`）、1 GiB 字节预算（`#213`） |
-| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）、Windows PTY Job Object P2（`#234`）、PTY 最近快照双判据/脚本域 Job（`#237`，`#248` 已合入）；进行中：驱动域 Job 与 daemon 兜底（`#240`）；剩余 Unix 成员枚举、固定负载观测基线 |
+| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）、Windows PTY Job Object P2（`#234`）、PTY 最近快照双判据/脚本域 Job（`#237`/`#248`）、驱动域 Job/daemon 兜底（`#240`/`#251`）；进行中：ConPTY 可取消读实验（`#252`，Part of `#245`）；剩余 Unix 成员枚举、固定负载观测基线 |
 
 ---
 
 ## 2. 当前阶段（2026-11-30）
 
-- **主线基线**：`main` = `0fab23a`（`#248` 双判据与脚本域 Job 已合入）。
-- **最近合入**：`#248` Windows PTY 最近快照双判据 + 脚本域 Job（关闭 `#237`）、`#247` 桌面预览可用性巡检、`#243` 桌面静态预览一键入口与浏览器验收脚本、`#236` Windows PTY 会话级 Job、`#239` t3code 参考裁决、`#233` P1 进程树证明层、`#232` 运行时指标 schema v3。
-- **进行中**：`#240` 驱动域 7 类原生 CLI Job 全覆盖 + daemon 自身兜底 Job + T8 强杀验证（`pi/magpie/group/jev-adaptive`，`max`，工作树 `wks_66b24f2cd0e72d30`）。`#248` 已确立 E3 只由「Job `active_processes == 0` + 快照中容器外后代不可观测」产出；父链按「父仍在快照且父出生时间不晚于子」校验；只终止 `identity.verified()` 的容器外后代。Windows ConPTY 读端不保证 EOF，继续按「进程树证明 / 输出泵收敛」分层记录，未放宽 `PTY_PUMP_JOIN_GRACE`。
+- **主线基线**：`main` = `18e31aa`（`#251` 驱动域 Job 与 daemon 兜底 Job 已合入）。
+- **最近合入**：`#251` 驱动域 7 类 Job 全覆盖 + daemon 兜底 Job（关闭 `#240`）、`#250` ConPTY 读泵可取消关闭方案、`#249` `#237` 收口与经验登记、`#248` Windows PTY 最近快照双判据 + 脚本域 Job、`#247` 桌面预览可用性巡检。
+- **进行中**：`#252` Windows ConPTY 可取消读隔离最小实验（`pi/magpie/group/jev-adaptive`，`max`，工作树 `wks_7666551bafa46fbe`，代理 `8c2cce50-7e1d-489a-8ff6-651fd3a96fee`）。实验只碰 `scripts/experiments/conpty-cancel/**` 与文档，不改 `crates/**`、产品默认路径或依赖；先验证匿名同步管道两类取消时序，再做真实 ConPTY 对照。`#251` 已确立驱动域 7 类 Job 在 spawn 后立即指派，daemon 启动早期持有不可继承兜底 Job；强杀 T8 已在 30 秒窗口内有界收敛。Windows ConPTY 读端不保证 EOF，继续按「进程树证明 / 输出泵收敛」分层记录，未放宽 `PTY_PUMP_JOIN_GRACE`。
 - **预览能力**：`#242` 已提供 `pnpm --dir apps/mobile-web run preview:desktop`（默认 `127.0.0.1:4176`）与 `verify:desktop` 真浏览器验收；静态预览消费 `preview-data.ts` Mock 数据，不接 Daemon/WS，状态栏与助手回复为演示态。`#246` 独立工作树复测（4177 端口）：构建 759,931 字节、HTTP 200 + `no-store`、仅绑回环、三视口与 5 项交互全通过、错误路径与中断退出符合预期；巡检结论与未覆盖范围见 `docs/dev/desktop-preview.md`。
 - **已接线**：`PreviewRewind`、`PreviewStructuredCommit`、`ListCheckpoints`、`CompareCheckpoints` 均走真实 `soxu-git` 只读路径。
 - **仍未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 仍为 `Unsupported`，等待写入口授权模型的三项裁决（开关、hooks 适配、`prune` 立项）。
@@ -44,7 +44,7 @@
 - **移动 PWA**：真实 Daemon WS、`#offer=`/6 位码配对、会话时间线、追平分页、审批与终端只读/受控操作；已做 13 组窄宽视口渲染验收。
 - **桌面静态预览**：单文件 `desktop.html`（约 760 KB），支持 1440×900 / 1024×768 / 390×844 三视口和主题、设置、Diff、输入舱交互验收；一键启服不依赖 Python，端口占用/缺产物均显式失败。
 - **Daemon**：SQLite WAL、`afterSeq` 追平、PTY 容量 8、脚本并发 8、事件留存（行数/年龄/字节三道闸）、幂等关闭与墓碑。
-- **驱动层**：Codex、Pi、Claude、Qwen、Copilot、OpenCode、Antigravity 七类原生 CLI；Magpie 未安装时降级为原生目录扫描。
+- **驱动层**：Codex、Pi、Claude、Qwen、Copilot、OpenCode、Antigravity 七类原生 CLI；Magpie 未安装时降级为原生目录扫描。Windows 下 7 类驱动已统一接入独立 Job，daemon 自身持有兜底 Job（`#251`）。
 
 ### 3.2 资源占用（实测 / 预估分列）
 
@@ -81,14 +81,15 @@
 
 ## 5. 下一步行动队列
 
-1. **P2c 驱动域与 daemon 兜底（`#240`）**：驱动域 7 类 Job 全覆盖、daemon 兜底 Job、强杀 T8；当前单路 Rust 编译；PR 后由主控审查合入。
-2. **ConPTY 读泵可取消关闭（`#245`）**：先出方案与风险评估，不直接实现；保留 `unconfirmed`/`timed_out` 证据。
+1. **ConPTY 可取消读实验（`#252`，Part of `#245`）**：先完成匿名同步管道两类时序与真实 ConPTY 最小对照；结论三选一后再决定是否立实现 PR，不直接改默认路径。
+2. **ConPTY 接入（`#245`）**：仅在 `#252` 给出“进入实现”结论后推进；保留 `unconfirmed`/`timed_out` 证据，禁止调大 grace。
 3. **P3 Unix 成员枚举**：`setsid` 会话/进程组枚举 + TERM→KILL；macOS 降级为组/父子级。
 4. **观测基线**：扩展 `collect-runtime-metrics.ps1` 的 PTY/脚本/drain/DB 口径，补固定负载三次采样，形成趋势而非单点。
-5. **M3 写入口**：hooks/签名适配器与崩溃恢复执行；`Execute*` 仍需用户授权模型。
-6. **M3 剩余**：整仓 `prune`/`repair` 写入口待范围与数据保全证据；`finish_schedule_run` 待宿主执行器接线。
-7. **M6-D 发布核验**：正式 tag 前做一次打包 dry-run（需用户给版本号）。
-8. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
+5. **内存治理（`#210`/`#155`）**：按 `docs/dev/memory-safety-plan-2026-11-29.md` 推进 P0 修复与固定负载复测。
+6. **M3 写入口**：hooks/签名适配器与崩溃恢复执行；`Execute*` 仍需用户授权模型。
+7. **M3 剩余**：整仓 `prune`/`repair` 写入口待范围与数据保全证据；`finish_schedule_run` 待宿主执行器接线。
+8. **M6-D 发布核验**：正式 tag 前做一次打包 dry-run（需用户给版本号）。
+9. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
 
 ---
 
@@ -108,5 +109,5 @@
 ## 7. 历史归档
 
 - [`PROGRESS-ARCHIVE.md`](PROGRESS-ARCHIVE.md)：2026-11-28 前的波次记录、验收证据与旧行动队列。
-- [`LESSONS.md`](LESSONS.md)：活跃规则速查表（L-001…L-025）。
+- [`LESSONS.md`](LESSONS.md)：活跃规则速查表（L-001…L-027）。
 - [`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-013。
