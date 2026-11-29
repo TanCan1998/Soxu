@@ -13,6 +13,7 @@ use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyProcessStatus, MasterPty, PtyPair,
     PtySize as RawPtySize, native_pty_system,
 };
+use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
 use soxu_protocol::{ActionableError, ErrorCode, PtyExitStatus, PtySize};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio as StdStdio};
@@ -153,9 +154,10 @@ impl PtyControl for PortablePtyControl {
     fn terminate(&self) -> Result<(), ActionableError> {
         // 先按进程树收敛：ConPTY/openpty 下 shell 会再派生子孙进程，只终止直接子进程
         // 会把子孙进程留到宿主退出之后。树终止带超时窗口，失败才退回直接终止。
+        // 报告里的成功只到 E0（命令成功），不代表成员级收敛。
         let tree_terminated = self
             .pid()
-            .is_some_and(|pid| terminate_process_tree(pid, true));
+            .is_some_and(|pid| terminate_process_tree_report(pid, true).is_success());
         let mut child = lock(&self.child);
         if let Err(err) = child.kill() {
             // 已经自然退出的会话视为终止成功，避免把幂等关闭变成错误。
@@ -201,23 +203,66 @@ impl PtyControl for PortablePtyControl {
 ///
 /// 证据边界：Windows 用 `taskkill /T`（系统枚举子孙进程）；Unix 先尝试向以该 pid
 /// 为组长的进程组发信号，仅当该子进程确实是组长时才能连带回收子孙，否则只能证明
-/// 直接子进程已终止。两条路径都带超时窗口，返回值为「命令报告成功」，不代表已经
-/// 逐个核对过进程树成员。
+/// 直接子进程已终止。两条路径都带超时窗口；布尔返回值只表示「命令报告成功」，
+/// 不代表已经逐个核对过进程树成员，因此只是 E0 证据。完整证明走
+/// [`terminate_process_tree_report`]。
 pub fn terminate_process_tree(pid: u32, force: bool) -> bool {
+    terminate_process_tree_report(pid, force).is_success()
+}
+
+/// 有界终止一个进程树，返回证明结论（P1：只统一结论表达，不改机制与时序）。
+///
+/// 证据等级：成功只到 E0（`command_success`，命令退出码 0）；
+/// 失败、超时、无法启动与平台无机制一律为 `unverified`，并带稳定 `degraded_reason`。
+/// P1 不做成员枚举，`residual_pids` 恒为空。
+pub fn terminate_process_tree_report(pid: u32, force: bool) -> TreeTerminationReport {
+    let started = Instant::now();
+    let mechanism = ProcessTreeMechanism::native();
+    let requested_signal = ProcessTreeMechanism::native_signal(force);
+    let outcome = run_tree_termination(pid, force);
+    let report = TreeTerminationReport::from_outcome(
+        pid,
+        mechanism,
+        requested_signal,
+        started.elapsed(),
+        outcome,
+    );
+    // 只如实播报证据等级：`Unverified` 不得被读成「已收敛」。
+    tracing::debug!(
+        root_pid = pid,
+        mechanism = report.mechanism.as_str(),
+        evidence = report.evidence.as_str(),
+        command_succeeded = report.command_succeeded,
+        forced = force,
+        elapsed_ms = report.elapsed_ms,
+        degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+        "PTY 进程树终止结论"
+    );
+    report
+}
+
+/// 执行一次树终止命令，并在 5 秒窗口内有界等待它结束。
+fn run_tree_termination(pid: u32, force: bool) -> TreeTerminationOutcome {
     let mut command = command_for_tree(pid, force);
     let Ok(mut child) = command.spawn() else {
-        return false;
+        return TreeTerminationOutcome::SpawnFailed;
     };
     let deadline = Instant::now() + TREE_TERMINATE_GRACE;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => {
+                return if status.success() {
+                    TreeTerminationOutcome::Succeeded
+                } else {
+                    TreeTerminationOutcome::Failed
+                };
+            }
             Ok(None) => {}
-            Err(_) => return false,
+            Err(_) => return TreeTerminationOutcome::Failed,
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            return false;
+            return TreeTerminationOutcome::TimedOut;
         }
         std::thread::sleep(TREE_POLL_INTERVAL);
     }
