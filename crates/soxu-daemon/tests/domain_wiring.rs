@@ -1362,7 +1362,6 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
 // Git 只读预览接线（Issue #200）
 // ---------------------------------------------------------------------------
 
-#[cfg(any(windows, target_os = "linux"))]
 use soxu_git::GitProbe;
 #[cfg(any(windows, target_os = "linux"))]
 use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope};
@@ -1490,7 +1489,7 @@ fn checkpoint_action(checkpoint_id: &str) -> Vec<RewindTargetAction> {
     }]
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+/// 夹具 Git 可执行文件：纯子进程调用，与平台能力无关，因此不参与 Checkpoint 门控。
 fn git_program() -> std::path::PathBuf {
     GitProbe::discover()
         .expect("夹具依赖本机 Git")
@@ -1498,7 +1497,6 @@ fn git_program() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
     let mut command = std::process::Command::new(git_program());
     command.current_dir(repo);
@@ -1525,7 +1523,6 @@ fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
         .expect("运行夹具 Git")
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
     let output = git_output(repo, args);
     assert!(
