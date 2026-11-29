@@ -18,15 +18,15 @@
 | **M5** | GPUI 核心视图 | ✅ 完成 | 时间线合批与工具/审批卡、输入舱 6 档权限与统计、右栏 Diff/Files、7 分区设置与核心模态（`#131`/`#132`/`#134`） |
 | **M6** | 脚本、PTY、检索与自动化 | ✅ 功能完成 | 契约（`#137`）、脚本 + 受控 PTY（`#142`）、检索/Onboarding（`#141`）、调度与 50k Diff（`#146`）、传输契约（`#149`）、端到端 26 项冒烟（`#152`）；剩余发版级打包 dry-run |
 | **M7** | 资源生命周期与事件留存 | ✅ 完成 | 采集/门禁（`#158`/`#163`）、追平分页（`#164`）、PTY/脚本生命周期（`#168`）、事件留存双序号（`#171`）、桌面/PWA 上限（`#172`）、1 GiB 字节预算（`#213`） |
-| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）；剩余 Windows Job Object（`#234`）、Unix 成员枚举、固定负载观测基线 |
+| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）、Windows PTY Job Object P2（`#234`）；剩余 P2b 最近快照/其他进程域接线、Unix 成员枚举、固定负载观测基线 |
 
 ---
 
 ## 2. 当前阶段（2026-11-29）
 
-- **主线基线**：`main` = `4dce026`（P1 进程树证明层已合入）。
+- **主线基线**：`main` = `06a34a9`（ADR-013 与 P1 进程树证明层已合入）；`#234` 工作树已吸收此基线。
 - **最近合入**：`#233` P1 进程树证明层；`#232` 运行时指标 schema v3（进程树、summary、PID 复用防护）；`#230` 进程树硬收敛设计文档。
-- **进行中**：`#234` Windows Job Object 进程树硬收敛（P2，PTY 切片，`pi/magpie/group/jev-adaptive`，`high`）；Job 指派失败降级 `taskkill /T`，成功证据只认 E3。
+- **进行中**：`#234` Windows Job Object 进程树硬收敛（P2，PTY 切片，`pi/magpie/group/jev-adaptive`，`high`）；实现与 Windows T1/T2/T6/T7、Job-off 实测及 `check-all` 已通过，待提交与 PR。E3 只由 `active_processes == 0` 构造；最近快照双判据及脚本/驱动域接线留作 P2b 风险。AOCI maintain 探查为 blocked、19 个目标待处理；正式 AOCI 资产不在本 Issue Owned Paths，本次不写入，留待有授权的收尾任务。
 - **已接线**：`PreviewRewind`、`PreviewStructuredCommit`、`ListCheckpoints`、`CompareCheckpoints` 均走真实 `soxu-git` 只读路径。
 - **仍未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 仍为 `Unsupported`，等待写入口授权模型的三项裁决（开关、hooks 适配、`prune` 立项）。
 - **已知缺口**：`ClientHello` 无能力字段；M6 门控是守护进程级（`SOXU_DAEMON_FEATURES`，缺省全关）；调度节拍需宿主驱动，独立入口尚未起定时器。

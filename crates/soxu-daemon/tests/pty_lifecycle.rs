@@ -9,9 +9,11 @@
 //! 5. 常态终态归集：终态会话的泵线程句柄经非阻塞移交到回收器，短会话逐个 `join`
 //!    完成，阻塞泵只在窗口内等待并登记超时，宿主关停时回收线程被 join。
 //!
-//! 进程树证据边界：Windows 用例用 `taskkill /T` 之外的独立进程快照断言子孙进程已消失；
-//! Unix 侧的组信号收敛由 CI（Linux）覆盖，本文件只断言会话与直接子进程。
+//! 进程树证据边界：Windows 专项用例同时断言 Job `active_processes == 0` 的 E3 报告；
+//! Job 关闭开关用旧 taskkill 路径作对照。Unix 侧的组信号收敛由 CI（Linux）覆盖。
 
+#[cfg(windows)]
+use soxu_core::TerminationEvidence;
 use soxu_daemon::pty::{
     PTY_IDLE_TIMEOUT, PTY_MAX_SESSIONS, PTY_PUMP_JOIN_GRACE, PTY_PUMP_REAP_GRACE,
     PTY_TOMBSTONE_MAX, PTY_TOMBSTONE_TTL, PtyBackend, PtyChild, PtyControl, PtyEventSink, PtyHost,
@@ -23,6 +25,8 @@ use soxu_protocol::{
     PtyEvent, PtyExitStatus, PtyInputData, PtySessionId, PtySessionState, PtySize,
     PtyWorkdirPolicy,
 };
+#[cfg(windows)]
+use std::io::Write;
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -724,6 +728,154 @@ fn shutdown_joins_reaper_thread() {
 // ---------------------------------------------------------------------------
 // 7. 真实后端与进程树证据（仅 Windows）
 // ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn spawn_test_pty(root: &std::path::Path) -> PtyChild {
+    use soxu_daemon::pty::PortablePtyBackend;
+    let shell = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .expect("Windows SystemRoot")
+        .join("System32")
+        .join("cmd.exe");
+    let backend = PortablePtyBackend::with_shell(shell).expect("cmd.exe 可用");
+    backend
+        .spawn(&PtySpawnSpec {
+            workspace_root: root.to_path_buf(),
+            workdir: root.to_path_buf(),
+            size: PtySize::new(100, 30).expect("合法尺寸"),
+            environment: Vec::new(),
+        })
+        .expect("PTY shell 启动")
+}
+
+#[cfg(windows)]
+fn run_and_confirm_pty_command(child: &mut PtyChild, command: &[u8], marker: &str) {
+    child
+        .writer
+        .write_all(b"\x1b[1;1R")
+        .expect("回应 ConPTY 光标位置查询");
+    std::thread::sleep(Duration::from_millis(800));
+    let reader = std::mem::replace(&mut child.reader, Box::new(Cursor::new(Vec::<u8>::new())));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let marker_text = marker.to_owned();
+    let expected_marker = marker_text.clone();
+    std::thread::spawn(move || {
+        let mut reader = reader;
+        let mut output = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => return,
+                Ok(count) => {
+                    output.extend_from_slice(&buffer[..count]);
+                    if String::from_utf8_lossy(&output).contains(&expected_marker) {
+                        let _ = sender.send(());
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    child.writer.write_all(command).expect("写入 PTY 命令");
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("PTY 命令未输出确认标记 {marker_text}"));
+}
+
+#[cfg(windows)]
+fn assert_job_empty(child: &PtyChild) {
+    let report = child
+        .control
+        .termination_report()
+        .expect("终止必须保存证明报告");
+    assert_eq!(
+        report.evidence,
+        TerminationEvidence::KernelContainerEmpty,
+        "{report:?}"
+    );
+    assert_eq!(report.mechanism.as_str(), "windows_job_object");
+    assert!(report.command_succeeded);
+    assert!(report.residual_pids.is_empty());
+    assert_eq!(report.degraded_reason, None);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_job_t1_short_command_close_proves_empty_container() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let mut child = spawn_test_pty(root.path());
+    run_and_confirm_pty_command(&mut child, b"echo SOXU-T1\r\n", "SOXU-T1");
+    child.control.terminate().expect("关闭短命令 PTY");
+    assert_job_empty(&child);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_job_t2_cmd_descendant_is_in_kernel_container() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let mut child = spawn_test_pty(root.path());
+    run_and_confirm_pty_command(
+        &mut child,
+        b"start /b cmd /c \"echo SOXU-T2-CHILD & ping -n 300 127.0.0.1\"\r\n",
+        "SOXU-T2-CHILD",
+    );
+    child.control.terminate().expect("关闭带后代的 PTY");
+    assert_job_empty(&child);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_job_t6_immediate_close_reports_kernel_result_without_leak() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let child = spawn_test_pty(root.path());
+    let root_pid = child.control.pid().expect("shell root pid");
+    child.control.terminate().expect("spawn 后立即关闭");
+    wait_process_gone(root_pid, "立即关闭后 shell 仍存活");
+    let report = child.control.termination_report().expect("终止报告");
+    assert!(
+        matches!(
+            report.evidence,
+            TerminationEvidence::KernelContainerEmpty | TerminationEvidence::Unverified
+        ),
+        "不得伪报 E3 或泄漏：{report:?}"
+    );
+    if report.evidence == TerminationEvidence::KernelContainerEmpty {
+        assert!(report.residual_pids.is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_job_t7_repeated_real_open_close_reaches_empty_container() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    for round in 0..100 {
+        let child = spawn_test_pty(root.path());
+        child
+            .control
+            .terminate()
+            .unwrap_or_else(|error| panic!("第 {round} 轮关闭失败：{error}"));
+        assert_job_empty(&child);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_job_off_uses_legacy_taskkill_path() {
+    let disabled = std::env::var("SOXU_TREE_JOB")
+        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"));
+    if !disabled {
+        eprintln!("跳过：请在 SOXU_TREE_JOB=off 环境下单独运行本用例");
+        return;
+    }
+    let root = tempfile::tempdir().expect("临时工作区");
+    let child = spawn_test_pty(root.path());
+    child.control.terminate().expect("旧 taskkill 路径关闭");
+    let report = child.control.termination_report().expect("终止报告");
+    assert_eq!(report.mechanism.as_str(), "windows_taskkill");
+    assert_eq!(report.evidence, TerminationEvidence::CommandSuccess);
+    assert!(report.command_succeeded, "旧 taskkill 路径必须保持可用");
+    assert_eq!(report.degraded_reason.as_deref(), Some("job_disabled"));
+}
 
 /// Windows：daemon 关停后，PTY 直接子进程（受控 shell）不得存活。
 ///

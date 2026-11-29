@@ -6,20 +6,22 @@
 //! 提升为一等类型 [`TreeTerminationReport`]，让调用方描述「结论的依据」，而不是把 `bool`
 //! 说成「树已收敛」。
 //!
-//! 本模块的 P1 硬约束：
+//! 本模块的证明边界：
 //!
 //! - [`TreeTerminationReport::is_success`] 与旧的 `bool` 返回值逐位一致，只读
 //!   [`TreeTerminationReport::command_succeeded`]；
-//! - 只允许产出 [`TerminationEvidence::CommandSuccess`] 与 [`TerminationEvidence::Unverified`]：
-//!   成员枚举（E2）与内核容器（E3）证据属 P2/P3，P1 **不得**伪报；
-//! - [`TreeTerminationReport::residual_pids`] 在 P1 恒为空（未做成员枚举），字段保留供 P2/P3 填充；
+//! - [`TreeTerminationReport::from_outcome`] 保留 P1 映射：命令成功只产生 E0，绝不自动升级；
+//! - P2 Windows Job 路径仅由显式构造器在内核成员计数为零时产生 E3；
+//! - `residual_pids` 只记录 Job 成员查询实际返回的 PID，不虚构成员级证据；
 //! - 不实现 `Serialize`/`Deserialize`，不进入协议层，也不改变任何对外行为。
 
 use std::time::Duration;
 
-/// 一次树终止实际使用的机制（P1 只记录，不改变机制选择）。
+/// 一次树终止实际使用的机制。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessTreeMechanism {
+    /// Windows：匿名 Job Object，按内核成员计数证明会话容器为空。
+    WindowsJobObject,
     /// Windows：`taskkill /PID <pid> /T [/F]`（由系统枚举子孙进程）。
     WindowsTaskkill,
     /// Unix：向以 root pid 为组长的进程组发信号（子进程非组长时只能覆盖直接子进程）。
@@ -72,6 +74,7 @@ impl ProcessTreeMechanism {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::WindowsJobObject => "windows_job_object",
             Self::WindowsTaskkill => "windows_taskkill",
             Self::UnixGroupSignal => "unix_group_signal",
             Self::DirectChild => "direct_child",
@@ -82,8 +85,8 @@ impl ProcessTreeMechanism {
 
 /// 终止结论的证据等级（E0/E1/E2/E3 与未收敛）。
 ///
-/// P1 只会产出 [`Self::CommandSuccess`] 与 [`Self::Unverified`]；[`Self::LeaderExited`]、
-/// [`Self::MembersObservedGone`]、[`Self::KernelContainerEmpty`] 属 P2/P3，当前无人填写。
+/// `from_outcome` 只会产出 [`Self::CommandSuccess`] 与 [`Self::Unverified`]；更高等级必须由
+/// 明确对应的成员或内核容器观测构造，命令退出码不能自动升级证据。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminationEvidence {
     /// E0：终止命令报告成功。只证明命令跑完，不证明任何成员消失。
@@ -143,7 +146,7 @@ pub struct TreeTerminationReport {
     pub command_succeeded: bool,
     /// 本次下发的终止请求记号（Unix 信号名 / Windows `taskkill` 力度）。
     pub requested_signal: Option<String>,
-    /// 未收敛的成员 PID；P1 恒为空（未做成员枚举），字段供 P2/P3 填充。
+    /// 未收敛的成员 PID；仅在成员查询实际返回时填充。
     pub residual_pids: Vec<u32>,
     /// 未收敛或降级原因（稳定记号，不是用户可见文案）。
     pub degraded_reason: Option<String>,
@@ -152,7 +155,50 @@ pub struct TreeTerminationReport {
 }
 
 impl TreeTerminationReport {
-    /// 把「命令结果」按 P1 规则映射为证明结论。
+    /// 按 Job Object 的内核活动成员计数构造证明；只有计数为零才产生 E3。
+    #[must_use]
+    pub fn from_windows_job_active_processes(
+        root_pid: u32,
+        active_processes: u32,
+        residual_pids: Vec<u32>,
+        elapsed: Duration,
+    ) -> Self {
+        if active_processes == 0 {
+            return Self {
+                root_pid,
+                mechanism: ProcessTreeMechanism::WindowsJobObject,
+                evidence: TerminationEvidence::KernelContainerEmpty,
+                command_succeeded: true,
+                requested_signal: Some("JOB_OBJECT_AND_TASKKILL".to_owned()),
+                residual_pids: Vec::new(),
+                degraded_reason: None,
+                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            };
+        }
+        Self::windows_job_unverified(root_pid, "residual_after_taskkill", residual_pids, elapsed)
+    }
+
+    /// Job Object 路径无法证明容器为空时保留 Unverified 及可得残留 PID。
+    #[must_use]
+    pub fn windows_job_unverified(
+        root_pid: u32,
+        reason: impl Into<String>,
+        residual_pids: Vec<u32>,
+        elapsed: Duration,
+    ) -> Self {
+        Self {
+            root_pid,
+            mechanism: ProcessTreeMechanism::WindowsJobObject,
+            evidence: TerminationEvidence::Unverified,
+            command_succeeded: false,
+            requested_signal: Some("JOB_OBJECT_AND_TASKKILL".to_owned()),
+            residual_pids,
+            degraded_reason: Some(reason.into()),
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// 把「命令结果」按兼容的 P1 规则映射为证明结论。
     ///
     /// - [`TreeTerminationOutcome::Succeeded`] → [`TerminationEvidence::CommandSuccess`]，
     ///   `command_succeeded = true`；
@@ -162,7 +208,7 @@ impl TreeTerminationReport {
     /// - [`TreeTerminationOutcome::Unsupported`] 会把机制改写为
     ///   [`ProcessTreeMechanism::Unsupported`]，不保留调用方声称的机制。
     ///
-    /// `residual_pids` 恒为空：P1 不做成员枚举，绝不虚构成员级证据。
+    /// `residual_pids` 恒为空：本入口只处理命令结果，不做成员枚举，绝不虚构成员级证据。
     #[must_use]
     pub fn from_outcome(
         root_pid: u32,
@@ -308,6 +354,7 @@ mod tests {
     #[test]
     fn evidence_and_mechanism_tokens_are_stable() {
         let mechanisms = [
+            ProcessTreeMechanism::WindowsJobObject,
             ProcessTreeMechanism::WindowsTaskkill,
             ProcessTreeMechanism::UnixGroupSignal,
             ProcessTreeMechanism::DirectChild,
@@ -326,6 +373,69 @@ mod tests {
         for evidence in evidences {
             assert!(!evidence.as_str().is_empty());
         }
+    }
+
+    #[test]
+    fn windows_job_empty_is_explicit_e3_and_taskkill_success_stays_e0() {
+        let report = TreeTerminationReport::from_windows_job_active_processes(
+            8181,
+            0,
+            Vec::new(),
+            Duration::from_millis(12),
+        );
+        assert_eq!(report.mechanism, ProcessTreeMechanism::WindowsJobObject);
+        assert_eq!(report.evidence, TerminationEvidence::KernelContainerEmpty);
+        assert!(report.command_succeeded);
+        assert_eq!(
+            report.requested_signal.as_deref(),
+            Some("JOB_OBJECT_AND_TASKKILL")
+        );
+        assert_eq!(report.degraded_reason, None);
+        assert!(report.residual_pids.is_empty());
+        assert_eq!(report.elapsed_ms, 12);
+        assert_eq!(
+            ProcessTreeMechanism::WindowsJobObject.as_str(),
+            "windows_job_object"
+        );
+        assert_eq!(
+            TreeTerminationReport::from_outcome(
+                8181,
+                ProcessTreeMechanism::WindowsTaskkill,
+                None,
+                Duration::ZERO,
+                TreeTerminationOutcome::Succeeded,
+            )
+            .evidence,
+            TerminationEvidence::CommandSuccess,
+            "旧 from_outcome 成功不能自动升级为 E3"
+        );
+    }
+
+    #[test]
+    fn windows_job_nonzero_count_and_query_failure_stay_unverified() {
+        let report = TreeTerminationReport::from_windows_job_active_processes(
+            8181,
+            2,
+            vec![91, 92],
+            Duration::from_millis(4),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert!(!report.command_succeeded);
+        assert_eq!(report.residual_pids, vec![91, 92]);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some("residual_after_taskkill")
+        );
+        let report = TreeTerminationReport::windows_job_unverified(
+            8181,
+            "job_query_failed",
+            vec![91, 92],
+            Duration::from_millis(4),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert!(!report.command_succeeded);
+        assert_eq!(report.residual_pids, vec![91, 92]);
+        assert_eq!(report.degraded_reason.as_deref(), Some("job_query_failed"));
     }
 
     #[test]

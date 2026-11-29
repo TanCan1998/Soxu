@@ -29,6 +29,7 @@ pub mod session;
 
 use crate::scripts::FeatureGate;
 use crate::scripts::manifest::resolve_workdir;
+use soxu_core::TreeTerminationReport;
 use soxu_protocol::{
     ActionableError, DaemonFeature, ErrorCode, OpenPtyRequest, PtyCloseReason, PtyCommand,
     PtyCommandResult, PtyEnvPolicy, PtyEvent, PtyExitStatus, PtyInputData, PtySessionId,
@@ -111,6 +112,10 @@ pub trait PtyControl: Send + Sync {
     fn try_wait(&self) -> Result<Option<PtyExitStatus>, ActionableError>;
     /// 子进程标识（供关停核对进程树是否收敛；未知时返回 `None`）。
     fn pid(&self) -> Option<u32> {
+        None
+    }
+    /// 最近一次进程树终止证明；不参与协议状态或 `PtyExitStatus`。
+    fn termination_report(&self) -> Option<TreeTerminationReport> {
         None
     }
 }
