@@ -9,7 +9,9 @@
     "check": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "build:preview": "tsc --noEmit && vite build --config vite.preview.config.ts",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preview:desktop": "node scripts/preview-desktop.mjs",
+    "verify:desktop": "node scripts/desktop-preview-verify.mjs"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",
