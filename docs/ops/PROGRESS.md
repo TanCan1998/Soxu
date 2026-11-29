@@ -18,15 +18,16 @@
 | **M5** | GPUI 核心视图 | ✅ 完成 | 时间线合批与工具/审批卡、输入舱 6 档权限与统计、右栏 Diff/Files、7 分区设置与核心模态（`#131`/`#132`/`#134`） |
 | **M6** | 脚本、PTY、检索与自动化 | ✅ 功能完成 | 契约（`#137`）、脚本 + 受控 PTY（`#142`）、检索/Onboarding（`#141`）、调度与 50k Diff（`#146`）、传输契约（`#149`）、端到端 26 项冒烟（`#152`）；剩余发版级打包 dry-run |
 | **M7** | 资源生命周期与事件留存 | ✅ 完成 | 采集/门禁（`#158`/`#163`）、追平分页（`#164`）、PTY/脚本生命周期（`#168`）、事件留存双序号（`#171`）、桌面/PWA 上限（`#172`）、1 GiB 字节预算（`#213`） |
-| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）、Windows PTY Job Object P2（`#234`）、PTY 最近快照双判据/脚本域 Job（`#237`/`#248`）、驱动域 Job/daemon 兜底（`#240`/`#251`）；进行中：ConPTY 可取消读实验（`#252`，Part of `#245`）；剩余 Unix 成员枚举、固定负载观测基线 |
+| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）、Windows PTY Job Object P2（`#234`）、PTY 最近快照双判据/脚本域 Job（`#237`/`#248`）、驱动域 Job/daemon 兜底（`#240`/`#251`）；`#252` ConPTY 可取消读隔离实验已完成（结论：暂不接入）；剩余 Unix 成员枚举、固定负载观测基线 |
 
 ---
 
 ## 2. 当前阶段（2026-11-30）
 
 - **主线基线**：`main` = `18e31aa`（`#251` 驱动域 Job 与 daemon 兜底 Job 已合入）。
-- **最近合入**：`#251` 驱动域 7 类 Job 全覆盖 + daemon 兜底 Job（关闭 `#240`）、`#250` ConPTY 读泵可取消关闭方案、`#249` `#237` 收口与经验登记、`#248` Windows PTY 最近快照双判据 + 脚本域 Job、`#247` 桌面预览可用性巡检。
-- **进行中**：`#252` Windows ConPTY 可取消读隔离最小实验（`pi/magpie/group/jev-adaptive`，`max`，工作树 `wks_7666551bafa46fbe`，代理 `8c2cce50-7e1d-489a-8ff6-651fd3a96fee`）。实验只碰 `scripts/experiments/conpty-cancel/**` 与文档，不改 `crates/**`、产品默认路径或依赖；先验证匿名同步管道两类取消时序，再做真实 ConPTY 对照。`#251` 已确立驱动域 7 类 Job 在 spawn 后立即指派，daemon 启动早期持有不可继承兜底 Job；强杀 T8 已在 30 秒窗口内有界收敛。Windows ConPTY 读端不保证 EOF，继续按「进程树证明 / 输出泵收敛」分层记录，未放宽 `PTY_PUMP_JOIN_GRACE`。
+- **最近合入**：`#253` `#240` 收口与进展更新、`#251` 驱动域 7 类 Job 全覆盖 + daemon 兜底 Job（关闭 `#240`）、`#250` ConPTY 读泵可取消关闭方案、`#249` `#237` 收口与经验登记、`#248` Windows PTY 最近快照双判据 + 脚本域 Job、`#247` 桌面预览可用性巡检。
+- **已完成（`#252`，Part of `#245`）**：Windows ConPTY 可取消读隔离最小实验（工作树 `wks_7666551bafa46fbe`）。Windows 11 build `26300.10075` 真机上，匿名同步管道的「取消早于读」与「读已阻塞后取消」两类时序均使专用读线程返回并 `join`；真实 ConPTY 三组（旧同步读 / 只释放端点 / 显式取消）各 5 轮全部返回、全部 `join`，三组均由 ConPTY 输出 reader 读到 marker。**结论：暂不接入**——`portable-pty 0.9.0`、`conpty 0.7.0`、`cancelreader 0.2.0` 均无可取消读的安全接口，`windows-sys` / `windows` 需 `unsafe` 与本仓 `unsafe_code = forbid` 冲突；20+20 验收、故障注入、24H2 之前系统与 ETW 因果证明未覆盖，`#248` 卡读现象本轮未复现。另记录两条实证：`CancelSynchronousIo` 成功 ≠ 读被中止（12 轮中 1 轮 API 成功但读仍取得数据）；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台（`CreateProcess` 期间需临时清空 std 句柄，见 microsoft/terminal#15814）。证据与复现命令见 `docs/dev/conpty-cancel-experiment.md`，实验代码在 `scripts/experiments/conpty-cancel/`。
+- **进行中**：`#240`/`#251` 已确立驱动域 7 类 Job 在 spawn 后立即指派，daemon 启动早期持有不可继承兜底 Job；强杀 T8 已在 30 秒窗口内有界收敛。Windows ConPTY 读端不保证 EOF，继续按「进程树证明 / 输出泵收敛」分层记录，未放宽 `PTY_PUMP_JOIN_GRACE`。
 - **预览能力**：`#242` 已提供 `pnpm --dir apps/mobile-web run preview:desktop`（默认 `127.0.0.1:4176`）与 `verify:desktop` 真浏览器验收；静态预览消费 `preview-data.ts` Mock 数据，不接 Daemon/WS，状态栏与助手回复为演示态。`#246` 独立工作树复测（4177 端口）：构建 759,931 字节、HTTP 200 + `no-store`、仅绑回环、三视口与 5 项交互全通过、错误路径与中断退出符合预期；巡检结论与未覆盖范围见 `docs/dev/desktop-preview.md`。
 - **已接线**：`PreviewRewind`、`PreviewStructuredCommit`、`ListCheckpoints`、`CompareCheckpoints` 均走真实 `soxu-git` 只读路径。
 - **仍未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 仍为 `Unsupported`，等待写入口授权模型的三项裁决（开关、hooks 适配、`prune` 立项）。
@@ -81,8 +82,8 @@
 
 ## 5. 下一步行动队列
 
-1. **ConPTY 可取消读实验（`#252`，Part of `#245`）**：先完成匿名同步管道两类时序与真实 ConPTY 最小对照；结论三选一后再决定是否立实现 PR，不直接改默认路径。
-2. **ConPTY 接入（`#245`）**：仅在 `#252` 给出“进入实现”结论后推进；保留 `unconfirmed`/`timed_out` 证据，禁止调大 grace。
+1. **ConPTY 可取消读（`#252` 已完成 / `#245`）**：隔离实验结论为**暂不接入**（无可审计安全封装、20+20 与故障注入未覆盖、`#248` 卡读条件未复现）。下一步优先推动上游提供安全取消接口；上游不可行时再评独立 helper，不直接改默认路径。
+2. **ConPTY 接入（`#245`）**：仅在拿到安全接口且 #252 剩余项全数通过后才推进；保留 `unconfirmed`/`timed_out` 证据，禁止调大 grace。
 3. **P3 Unix 成员枚举**：`setsid` 会话/进程组枚举 + TERM→KILL；macOS 降级为组/父子级。
 4. **观测基线**：扩展 `collect-runtime-metrics.ps1` 的 PTY/脚本/drain/DB 口径，补固定负载三次采样，形成趋势而非单点。
 5. **内存治理（`#210`/`#155`）**：按 `docs/dev/memory-safety-plan-2026-11-29.md` 推进 P0 修复与固定负载复测。
