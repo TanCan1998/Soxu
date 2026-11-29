@@ -11,8 +11,9 @@
 //! - [`TreeTerminationReport::is_success`] 与旧的 `bool` 返回值逐位一致，只读
 //!   [`TreeTerminationReport::command_succeeded`]；
 //! - [`TreeTerminationReport::from_outcome`] 保留 P1 映射：命令成功只产生 E0，绝不自动升级；
-//! - P2 Windows Job 路径仅由显式构造器在内核成员计数为零时产生 E3；
-//! - `residual_pids` 只记录 Job 成员查询实际返回的 PID，不虚构成员级证据；
+//! - P2 Windows Job 路径仅由显式构造器 [`TreeTerminationReport::from_windows_job_and_snapshot`]
+//!   在「内核成员计数为零 **且** 最近快照记录的后代身份全部不可观测」时产生 E3；
+//! - `residual_pids` 只记录 Job 成员查询或快照复核实际返回的 PID，不虚构成员级证据；
 //! - 不实现 `Serialize`/`Deserialize`，不进入协议层，也不改变任何对外行为。
 
 use std::time::Duration;
@@ -133,6 +134,59 @@ pub enum TreeTerminationOutcome {
     Unsupported,
 }
 
+/// 「最近快照」复核结论（终止窗口内的成员级证据）。
+///
+/// 该结论只描述**观测**：不与 Job 计数合并、也不自行宣称收敛。合并判据由
+/// [`TreeTerminationReport::from_windows_job_and_snapshot`] 统一执行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotVerdict {
+    /// 终止前记录的后代身份在复核快照中全部不可观测。
+    AllGone,
+    /// 仍有存活后代；PID 已按 `(pid, start_time)` 核对身份。
+    Residual(Vec<u32>),
+    /// 未执行或无法核对（快照读不到、出生时间缺失、平台无实现）；
+    /// 载荷为稳定原因记号，绝不包含用户可见文案。
+    Unavailable(String),
+    /// 未执行复核（例如 Job 计数本就没归零）：不得被读成「已消失」。
+    NotChecked,
+}
+
+impl SnapshotVerdict {
+    /// 快照判据是否成立（只有「全部不可观测」才成立）。
+    #[must_use]
+    pub const fn proven_gone(&self) -> bool {
+        matches!(self, Self::AllGone)
+    }
+
+    /// 快照中仍可观测的后代 PID。
+    #[must_use]
+    pub fn residual_pids(&self) -> &[u32] {
+        match self {
+            Self::Residual(pids) => pids,
+            Self::AllGone | Self::Unavailable(_) | Self::NotChecked => &[],
+        }
+    }
+}
+
+/// Windows Job 容器的内核观测事实。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsJobObservation {
+    /// `active_processes`；`None` 表示计数查询失败。
+    pub active_processes: Option<u32>,
+    /// 成员 PID（诊断与残留报告；空表示不可得或容器内没有成员）。
+    pub member_pids: Vec<u32>,
+    /// 成员列表是否命中 `win32job` 的固定容量上限（超限时列表不完整）。
+    pub members_truncated: bool,
+}
+
+impl WindowsJobObservation {
+    /// 只有计数查询成功且为零时，才可能成为 E3 的一半证据。
+    #[must_use]
+    pub const fn counts_zero(&self) -> bool {
+        matches!(self.active_processes, Some(0))
+    }
+}
+
 /// 一次进程树终止的证明结论（三处回收路径共用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeTerminationReport {
@@ -146,6 +200,13 @@ pub struct TreeTerminationReport {
     pub command_succeeded: bool,
     /// 本次下发的终止请求记号（Unix 信号名 / Windows `taskkill` 力度）。
     pub requested_signal: Option<String>,
+    /// 本次实际观测到的内核活动成员计数（Windows Job；其余路径为 `None`）。
+    pub active_processes: Option<u32>,
+    /// 终止前快照中发现、但不在 Job 内（建时竞态）的后代 PID。
+    ///
+    /// 只有**身份已核实**的成员会被逐个直接终止；未核实者不得下发终止请求，只保留
+    /// 在诊断与复核范围，并使快照复核得出未核实。非空不代表未收敛，但永远不得静默忽略。
+    pub outside_job_pids: Vec<u32>,
     /// 未收敛的成员 PID；仅在成员查询实际返回时填充。
     pub residual_pids: Vec<u32>,
     /// 未收敛或降级原因（稳定记号，不是用户可见文案）。
@@ -155,27 +216,91 @@ pub struct TreeTerminationReport {
 }
 
 impl TreeTerminationReport {
-    /// 按 Job Object 的内核活动成员计数构造证明；只有计数为零才产生 E3。
+    /// 按 Windows Job 的**双判据**构造证明。
+    ///
+    /// 只有同时满足以下两条才产生 E3：
+    ///
+    /// 1. Job 的内核活动成员计数为 `0`；
+    /// 2. 最近一次快照复核中，终止前记录的后代身份全部不可观测。
+    ///
+    /// 任何一条不成立都只能得出 [`TerminationEvidence::Unverified`] 并带稳定原因：
+    ///
+    /// - 计数非零 → `residual_after_taskkill`（成员列表命中 1024 上限时 `job_list_truncated`）；
+    /// - 计数查询失败 → `job_query_failed`；
+    /// - 计数为零但快照仍有存活后代 → `snapshot_residual`；
+    /// - 计数为零但快照不可用 / 身份无法核对 → 由 [`SnapshotVerdict::Unavailable`] 携带的原因。
+    ///
+    /// `outside_job` 是快照中发现、因建时竞态而漏在 Job 之外的后代 PID：它们在 E3 成立时
+    /// 不进入 `residual_pids`，但会把 `degraded_reason` 记为 `snapshot_outside_job`，
+    /// 保证这类成员永远不被静默忽略。
     #[must_use]
-    pub fn from_windows_job_active_processes(
+    pub fn from_windows_job_and_snapshot(
         root_pid: u32,
-        active_processes: u32,
-        residual_pids: Vec<u32>,
+        observation: WindowsJobObservation,
+        snapshot: SnapshotVerdict,
+        outside_job: &[u32],
         elapsed: Duration,
     ) -> Self {
-        if active_processes == 0 {
-            return Self {
-                root_pid,
-                mechanism: ProcessTreeMechanism::WindowsJobObject,
-                evidence: TerminationEvidence::KernelContainerEmpty,
-                command_succeeded: true,
-                requested_signal: Some("JOB_OBJECT_AND_TASKKILL".to_owned()),
-                residual_pids: Vec::new(),
-                degraded_reason: None,
-                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-            };
-        }
-        Self::windows_job_unverified(root_pid, "residual_after_taskkill", residual_pids, elapsed)
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        let WindowsJobObservation {
+            active_processes,
+            member_pids,
+            members_truncated,
+        } = observation;
+        let mut residual_pids = member_pids;
+        residual_pids.extend_from_slice(snapshot.residual_pids());
+        residual_pids.sort_unstable();
+        residual_pids.dedup();
+
+        let reason = match (active_processes, &snapshot) {
+            (Some(0), SnapshotVerdict::AllGone) => {
+                return Self {
+                    root_pid,
+                    mechanism: ProcessTreeMechanism::WindowsJobObject,
+                    evidence: TerminationEvidence::KernelContainerEmpty,
+                    command_succeeded: true,
+                    requested_signal: Some("JOB_OBJECT_AND_TASKKILL".to_owned()),
+                    active_processes,
+                    outside_job_pids: outside_job.to_vec(),
+                    residual_pids: Vec::new(),
+                    degraded_reason: (!outside_job.is_empty())
+                        .then(|| "snapshot_outside_job".to_owned()),
+                    elapsed_ms,
+                };
+            }
+            (Some(0), SnapshotVerdict::Residual(_)) => "snapshot_residual",
+            (Some(0), SnapshotVerdict::NotChecked) => "snapshot_unverified",
+            (Some(0), SnapshotVerdict::Unavailable(reason)) => {
+                // 快照判据未核实：原样保留原因，且不虚构残留 PID。
+                return Self {
+                    root_pid,
+                    mechanism: ProcessTreeMechanism::WindowsJobObject,
+                    evidence: TerminationEvidence::Unverified,
+                    command_succeeded: false,
+                    requested_signal: Some("JOB_OBJECT_AND_TASKKILL".to_owned()),
+                    active_processes,
+                    outside_job_pids: outside_job.to_vec(),
+                    residual_pids,
+                    degraded_reason: Some(reason.clone()),
+                    elapsed_ms,
+                };
+            }
+            (Some(_), _) => {
+                if members_truncated && residual_pids.len() >= 1024 {
+                    "job_list_truncated"
+                } else {
+                    "residual_after_taskkill"
+                }
+            }
+            (None, _) => "job_query_failed",
+        };
+        Self::windows_job_unverified_with(
+            root_pid,
+            reason.to_owned(),
+            residual_pids,
+            active_processes,
+            elapsed,
+        )
     }
 
     /// Job Object 路径无法证明容器为空时保留 Unverified 及可得残留 PID。
@@ -186,14 +311,26 @@ impl TreeTerminationReport {
         residual_pids: Vec<u32>,
         elapsed: Duration,
     ) -> Self {
+        Self::windows_job_unverified_with(root_pid, reason.into(), residual_pids, None, elapsed)
+    }
+
+    fn windows_job_unverified_with(
+        root_pid: u32,
+        reason: String,
+        residual_pids: Vec<u32>,
+        active_processes: Option<u32>,
+        elapsed: Duration,
+    ) -> Self {
         Self {
             root_pid,
             mechanism: ProcessTreeMechanism::WindowsJobObject,
             evidence: TerminationEvidence::Unverified,
             command_succeeded: false,
             requested_signal: Some("JOB_OBJECT_AND_TASKKILL".to_owned()),
+            active_processes,
+            outside_job_pids: Vec::new(),
             residual_pids,
-            degraded_reason: Some(reason.into()),
+            degraded_reason: Some(reason),
             elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         }
     }
@@ -252,6 +389,9 @@ impl TreeTerminationReport {
             evidence,
             command_succeeded,
             requested_signal,
+            // 本入口只处理命令结果，没有内核计数观测，绝不虚构 Job 证据。
+            active_processes: None,
+            outside_job_pids: Vec::new(),
             residual_pids: Vec::new(),
             degraded_reason,
             elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
@@ -375,12 +515,21 @@ mod tests {
         }
     }
 
+    fn observation(active_processes: Option<u32>, member_pids: Vec<u32>) -> WindowsJobObservation {
+        WindowsJobObservation {
+            active_processes,
+            member_pids,
+            members_truncated: false,
+        }
+    }
+
     #[test]
-    fn windows_job_empty_is_explicit_e3_and_taskkill_success_stays_e0() {
-        let report = TreeTerminationReport::from_windows_job_active_processes(
+    fn process_windows_job_empty_plus_snapshot_gone_is_explicit_e3() {
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
             8181,
-            0,
-            Vec::new(),
+            observation(Some(0), Vec::new()),
+            SnapshotVerdict::AllGone,
+            &[],
             Duration::from_millis(12),
         );
         assert_eq!(report.mechanism, ProcessTreeMechanism::WindowsJobObject);
@@ -391,6 +540,7 @@ mod tests {
             Some("JOB_OBJECT_AND_TASKKILL")
         );
         assert_eq!(report.degraded_reason, None);
+        assert_eq!(report.active_processes, Some(0));
         assert!(report.residual_pids.is_empty());
         assert_eq!(report.elapsed_ms, 12);
         assert_eq!(
@@ -412,20 +562,96 @@ mod tests {
     }
 
     #[test]
-    fn windows_job_nonzero_count_and_query_failure_stay_unverified() {
-        let report = TreeTerminationReport::from_windows_job_active_processes(
+    fn process_windows_job_count_alone_never_escalates_to_e3() {
+        // 计数为零但快照仍有存活后代：建时竞态遗留，必须报残留而不是 E3。
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
             8181,
-            2,
-            vec![91, 92],
+            observation(Some(0), Vec::new()),
+            SnapshotVerdict::Residual(vec![77]),
+            &[],
+            Duration::from_millis(3),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert!(!report.command_succeeded);
+        assert!(!report.is_success());
+        assert_eq!(report.degraded_reason.as_deref(), Some("snapshot_residual"));
+        assert_eq!(report.residual_pids, vec![77]);
+        assert_eq!(report.active_processes, Some(0));
+    }
+
+    #[test]
+    fn process_windows_job_count_alone_is_not_e3_when_snapshot_unavailable() {
+        // 快照失败注入：不得产出 E3，也不得伪造残留 PID。
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
+            8181,
+            observation(Some(0), Vec::new()),
+            SnapshotVerdict::Unavailable("snapshot_unavailable".to_owned()),
+            &[],
+            Duration::from_millis(5),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert!(!report.command_succeeded);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some("snapshot_unavailable")
+        );
+        assert!(report.residual_pids.is_empty());
+        assert_ne!(
+            report.degraded_reason.as_deref(),
+            Some("snapshot_residual"),
+            "快照读取失败不得被说成残留"
+        );
+    }
+
+    #[test]
+    fn process_windows_job_outside_race_member_is_recorded_and_never_silently_ignored() {
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
+            8181,
+            observation(Some(0), Vec::new()),
+            SnapshotVerdict::AllGone,
+            &[91, 92],
+            Duration::from_millis(6),
+        );
+        // 双判据成立：仍是 E3；但建时竞态成员必须留下稳定痕迹。
+        assert_eq!(report.evidence, TerminationEvidence::KernelContainerEmpty);
+        assert!(report.command_succeeded);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some("snapshot_outside_job")
+        );
+        assert_eq!(report.outside_job_pids, vec![91, 92]);
+        assert!(report.residual_pids.is_empty());
+    }
+
+    #[test]
+    fn process_windows_job_nonzero_count_and_query_failure_stay_unverified() {
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
+            8181,
+            observation(Some(2), vec![91, 92]),
+            SnapshotVerdict::Residual(vec![92, 93]),
+            &[],
             Duration::from_millis(4),
         );
         assert_eq!(report.evidence, TerminationEvidence::Unverified);
         assert!(!report.command_succeeded);
-        assert_eq!(report.residual_pids, vec![91, 92]);
+        // 成员列表与快照残留取并集：不丢失任一侧的实际观测。
+        assert_eq!(report.residual_pids, vec![91, 92, 93]);
         assert_eq!(
             report.degraded_reason.as_deref(),
             Some("residual_after_taskkill")
         );
+
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
+            8181,
+            observation(None, Vec::new()),
+            SnapshotVerdict::AllGone,
+            &[],
+            Duration::from_millis(4),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert_eq!(report.degraded_reason.as_deref(), Some("job_query_failed"));
+        assert_eq!(report.active_processes, None);
+
         let report = TreeTerminationReport::windows_job_unverified(
             8181,
             "job_query_failed",
@@ -436,6 +662,21 @@ mod tests {
         assert!(!report.command_succeeded);
         assert_eq!(report.residual_pids, vec![91, 92]);
         assert_eq!(report.degraded_reason.as_deref(), Some("job_query_failed"));
+    }
+
+    #[test]
+    fn process_snapshot_verdict_only_proves_gone_when_all_members_are_gone() {
+        assert!(SnapshotVerdict::AllGone.proven_gone());
+        assert!(!SnapshotVerdict::Residual(vec![1]).proven_gone());
+        assert!(!SnapshotVerdict::Unavailable("snapshot_unavailable".to_owned()).proven_gone());
+        assert_eq!(
+            SnapshotVerdict::Residual(vec![1, 2]).residual_pids(),
+            &[1, 2]
+        );
+        assert!(SnapshotVerdict::AllGone.residual_pids().is_empty());
+        assert!(observation(Some(0), Vec::new()).counts_zero());
+        assert!(!observation(None, Vec::new()).counts_zero());
+        assert!(!observation(Some(1), Vec::new()).counts_zero());
     }
 
     #[test]

@@ -14,3 +14,12 @@ serde.workspace = true
 soxu-protocol.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+# Windows 进程树容器与进程表快照只在 Windows 目标编译：Linux/macOS 既不引入
+# `win32job`，也不编译快照 Windows 分支（见 src/process_job.rs 平台边界）。
+[target.'cfg(windows)'.dependencies]
+# 受审计的 Job Object 安全封装（当前 crates-io 最新稳定版 2.1.0）。
+win32job = "2.1.0"
+# 进程表快照（成员身份 = `(pid, 出生时间)`）；只启用 `system`，避免拉入磁盘/网络特性。
+# 版本经 `cargo info -q --registry crates-io sysinfo` 核实为最新稳定版 0.40.4。
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }

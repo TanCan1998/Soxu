@@ -13,14 +13,14 @@ use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyProcessStatus, MasterPty, PtyPair,
     PtySize as RawPtySize, native_pty_system,
 };
+#[cfg(windows)]
+use soxu_core::{ProcessJob, SnapshotVerdict, SnapshotWitness, WindowsJobObservation};
 use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
 use soxu_protocol::{ActionableError, ErrorCode, PtyExitStatus, PtySize};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio as StdStdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use win32job::{ExtendedLimitInfo, Job};
 
 /// 进程树终止的有界等待窗口（`taskkill` / `kill` 本身是短命令，绝不无限期阻塞）。
 pub const TREE_TERMINATE_GRACE: Duration = Duration::from_secs(5);
@@ -114,7 +114,21 @@ impl PtyBackend for PortablePtyBackend {
             builder.env(key, value);
         }
         #[cfg(windows)]
-        let (mut job, mut job_degraded_reason) = create_session_job();
+        let (mut job, mut job_degraded_reason) = {
+            let state = ProcessJob::create();
+            let reason = state.degraded_reason().map(str::to_owned);
+            if let Some(reason) = reason.as_deref() {
+                tracing::warn!(
+                    mechanism = "windows_taskkill",
+                    evidence = "unverified",
+                    active_processes = Option::<u32>::None,
+                    elapsed_ms = 0u64,
+                    degraded_reason = reason,
+                    "PTY Job Object 不可用，降级至 taskkill"
+                );
+            }
+            (state.into_job(), reason)
+        };
         let child = slave
             .spawn_command(builder)
             .map_err(|err| spawn_error("无法在伪终端内派生 shell", err.to_string()))?;
@@ -122,10 +136,11 @@ impl PtyBackend for PortablePtyBackend {
         if let Some(candidate) = job.take() {
             let assigned = child
                 .as_raw_handle()
-                .is_some_and(|handle| candidate.assign_process(handle as isize).is_ok());
+                .is_some_and(|handle| candidate.assign(handle as isize));
             if assigned {
                 job = Some(candidate);
             } else {
+                // 指派失败必须如实降级：后续终止走 taskkill，且只能报 E0。
                 job_degraded_reason = Some("assign_denied".to_owned());
                 tracing::warn!(
                     root_pid = child.process_id().unwrap_or_default(),
@@ -166,7 +181,7 @@ struct PortablePtyControl {
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     #[cfg(windows)]
-    job: Mutex<Option<Job>>,
+    job: Mutex<Option<ProcessJob>>,
     #[cfg(windows)]
     job_degraded_reason: Option<String>,
     termination_report: Mutex<Option<TreeTerminationReport>>,
@@ -250,6 +265,16 @@ impl PtyControl for PortablePtyControl {
 
 #[cfg(windows)]
 impl PortablePtyControl {
+    /// Windows 终止路径：`taskkill /T /F` + 「Job 计数 + 最近快照」双判据。
+    ///
+    /// 顺序固定，不得调换：
+    /// 1. 终止开始前抓一次进程表快照，按父链记录 root 的全部后代身份 `(pid, start_time)`；
+    /// 2. 快照后代里不在 Job 内的成员是建时竞态遗漏，逐个直接终止并留下
+    ///    `snapshot_outside_job` 痕迹；
+    /// 3. 下发既有 `taskkill /T /F`（其退出码本身不构成 E3）；
+    /// 4. 有界轮询 Job `active_processes`；
+    /// 5. 计数归零后再抓一次快照，确认记录的后代身份全部不可观测；
+    /// 6. 两条都成立才产出 E3，否则保留 `Unverified` 与稳定原因。
     fn terminate_with_job(&self, pid: u32) -> TreeTerminationReport {
         let started = Instant::now();
         let job_guard = lock(&self.job);
@@ -258,31 +283,46 @@ impl PortablePtyControl {
             let reason = self.job_degraded_reason.as_deref();
             let report =
                 reason.map_or(report.clone(), |reason| report.with_degraded_reason(reason));
-            log_termination_report(&report, None);
+            log_termination_report(&report);
             return report;
         };
 
-        // 保留旧的 taskkill /T 路径作为显式树终止动作；其退出码本身不构成 E3。
+        // ① 终止开始前的唯一一次快照：身份必须固定在终止之前。
+        //    成员列表同时取一次，用与区分「容器内」与「建时竞态漏在容器外」。
+        let before_members = job.members();
+        let witness = SnapshotWitness::capture(
+            pid,
+            before_members
+                .as_ref()
+                .map(|members| members.pids.as_slice()),
+        );
+        let outside_job: Vec<u32> = witness
+            .outside_job()
+            .iter()
+            .map(|identity| identity.pid)
+            .collect();
+        // ② 建时竞态遗漏在 Job 之外的成员：只对**身份已核实**的后代逐个直接终止；
+        //    未核实者不得 `taskkill`（可能误杀陈旧 ppid 而命中的系统进程），只留在诊断与复核范围。
+        for outside in witness.terminable_outside_job() {
+            let _ = terminate_process_tree_report(outside.pid, true);
+        }
+
+        // ③ 保留旧的 taskkill /T 作为显式树终止动作。
         let _taskkill_report = terminate_process_tree_report(pid, true);
+
+        // ④ 有界轮询内核活动成员计数（不逐 PID 轮询全表）。
         let deadline = Instant::now() + TREE_TERMINATE_GRACE;
-        let mut last_active_processes = None;
+        let mut active_processes = None;
         let mut query_failed = false;
         loop {
-            match job.query_basic_and_io_accounting_info() {
-                Ok(info) => {
-                    last_active_processes = Some(info.active_processes);
-                    if info.active_processes == 0 {
-                        let report = TreeTerminationReport::from_windows_job_active_processes(
-                            pid,
-                            info.active_processes,
-                            Vec::new(),
-                            started.elapsed(),
-                        );
-                        log_termination_report(&report, last_active_processes);
-                        return report;
+            match job.active_processes() {
+                Some(count) => {
+                    active_processes = Some(count);
+                    if count == 0 {
+                        break;
                     }
                 }
-                Err(_) => {
+                None => {
                     query_failed = true;
                     break;
                 }
@@ -293,76 +333,43 @@ impl PortablePtyControl {
             std::thread::sleep(TREE_POLL_INTERVAL);
         }
 
-        let (residual_pids, pid_list_failed) = match job.query_process_id_list() {
-            Ok(pids) => (
-                pids.iter()
-                    .filter_map(|pid| u32::try_from(*pid).ok())
-                    .collect::<Vec<_>>(),
-                false,
-            ),
-            Err(_) => (Vec::new(), true),
-        };
-        let reason = if query_failed {
-            "job_query_failed"
-        } else if pid_list_failed {
-            "job_list_query_failed"
-        } else if residual_pids.len() >= 1024 {
-            "job_list_truncated"
+        // ⑤ 计数归零后才有资格做第二次快照复核；否则不抓多余的全表。
+        let snapshot = if active_processes == Some(0) && !query_failed {
+            witness.verify()
         } else {
-            "residual_after_taskkill"
+            SnapshotVerdict::NotChecked
         };
-        let report = TreeTerminationReport::windows_job_unverified(
+        // 残留诊断必须在终止动作之后取，否则会把已被内核终止的成员当成残留。
+        let members = job.members();
+        let observation = WindowsJobObservation {
+            active_processes,
+            member_pids: members
+                .as_ref()
+                .map(|members| members.pids.clone())
+                .unwrap_or_default(),
+            members_truncated: members.as_ref().is_some_and(|members| members.truncated),
+        };
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
             pid,
-            reason,
-            residual_pids,
+            observation,
+            snapshot,
+            &outside_job,
             started.elapsed(),
         );
-        log_termination_report(&report, last_active_processes);
+        log_termination_report(&report);
         report
     }
 }
 
 #[cfg(windows)]
-fn tree_job_enabled() -> bool {
-    tree_job_enabled_value(std::env::var("SOXU_TREE_JOB").ok().as_deref())
-}
-
-#[cfg(windows)]
-fn tree_job_enabled_value(value: Option<&str>) -> bool {
-    !value.is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
-}
-
-#[cfg(windows)]
-fn create_session_job() -> (Option<Job>, Option<String>) {
-    if !tree_job_enabled() {
-        return (None, Some("job_disabled".to_owned()));
-    }
-    let mut limits = ExtendedLimitInfo::new();
-    limits.limit_kill_on_job_close();
-    match Job::create_with_limit_info(&limits) {
-        Ok(job) => (Some(job), None),
-        Err(_) => {
-            tracing::warn!(
-                mechanism = "windows_taskkill",
-                evidence = "unverified",
-                active_processes = Option::<u32>::None,
-                elapsed_ms = 0u64,
-                degraded_reason = "job_create_failed",
-                "PTY Job Object 创建失败，降级至 taskkill"
-            );
-            (None, Some("job_create_failed".to_owned()))
-        }
-    }
-}
-
-#[cfg(windows)]
-fn log_termination_report(report: &TreeTerminationReport, active_processes: Option<u32>) {
+fn log_termination_report(report: &TreeTerminationReport) {
     tracing::debug!(
         root_pid = report.root_pid,
         mechanism = report.mechanism.as_str(),
         evidence = report.evidence.as_str(),
         command_succeeded = report.command_succeeded,
-        active_processes,
+        active_processes = report.active_processes,
+        outside_job_pids = ?report.outside_job_pids,
         elapsed_ms = report.elapsed_ms,
         degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
         residual_pids = ?report.residual_pids,
@@ -652,12 +659,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn tree_job_switch_defaults_on_and_only_recognized_values_disable() {
-        assert!(tree_job_enabled_value(None));
-        assert!(tree_job_enabled_value(Some("on")));
-        for value in ["off", "OFF", "0", "false", "FaLsE"] {
-            assert!(!tree_job_enabled_value(Some(value)), "{value} disables Job");
-        }
+    fn job_switch_and_creation_report_stable_reasons() {
+        // 开关与创建判定的回归已收敛到 soxu-core；这里只保证 PTY 侧消费的记号稳定。
+        use soxu_core::ProcessJobState;
+        assert_eq!(
+            ProcessJobState::Disabled.degraded_reason(),
+            Some("job_disabled")
+        );
+        assert_eq!(
+            ProcessJobState::Failed.degraded_reason(),
+            Some("job_create_failed")
+        );
+        assert!(ProcessJobState::Disabled.into_job().is_none());
+        assert!(!soxu_core::process_job::tree_job_enabled_value(Some("off")));
+        assert!(soxu_core::process_job::tree_job_enabled_value(None));
     }
 
     #[test]

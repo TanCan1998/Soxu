@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **M0** | 现状与缺口取证 | 本文件 | 每条缺口带 `file:line`；区分命令成功/成员枚举/内核保证 | ✅ 本次完成 |
 | **M1** | 证明层（无新依赖、跨平台） | 统一 `TreeTermination` 证明类型 + 三处回收路径（PTY/脚本/驱动）收敛到同一报告；`unconfirmed` 语义显式化 | 现有行为不变（机制未换）下，报告能区分 `leader_exited` 与 `unverified`；既有 5 秒窗口与终态语义不回归 | ⚪ 待实施（P0，单独可合入） |
-| **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | 🟡 P2 PTY 切片（`#234`）已实现；daemon 强杀、最近快照双判据和 P2b 进程域接线未纳入本次验收 |
+| **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | 🟡 P2 PTY 切片（`#234`）与 P2b 双判据 + 脚本域（`#237`）已实现；daemon 强杀、驱动域接线与 Unix 成员枚举仍未纳入 |
 | **M3** | Unix 会话/组成员级收敛 | 于 setsid 会话（Linux `sid`/`pgid`、macOS `group_id`）枚举成员、TERM→KILL 升级、逃逸成员识别 | Linux：`setsid` 逃逸子进程被单列为残留而非谎报收敛；非组长场景不再静默降级；macOS 证明等级显式降为会话级 | ⚪ 待实施（P1） |
 | **M4** | 观测与回归 | §11 字段落地 + §12 测试矩阵 + CI 分平台覆盖 | `proof_kind` 覆盖率指标；100 次开关无残留；PID 复用用例不误杀 | ⚪ 待实施（P1） |
 | **M5** | 收口 | 本文修订、`docs/ops/PROGRESS.md`/`LESSONS.md` 更新、AOCI 维护 | 门禁 `scripts/check-all.ps1` 全绿；AOCI aligned | ⚪ 待派发（不在本任务） |
@@ -173,14 +173,56 @@
 
 因此 C 的唯一合规实现是：① 给 `portable-pty` 上游提 PR，暴露「创建时注入 Job 句柄列表」；或 ② 新增一个受审计的封装 crate（沿用本项目既有「把系统调用面收敛到受审计 crate」的做法，见 `crates/soxu-daemon/src/pty/backend.rs:1-6` 与 `crates/soxu-daemon/Cargo.toml:19-20` 注释）。两条路径都需要独立的契约/依赖 PR。
 
-### 8.3 已知限制与降级
+### 8.3 已实现：双判据与每 run Job（`#237`）
+
+P2b 在 `#234` 的 PTY Job 切片上补齐 ADR-013 要求的**双判据**，并把 Job 接入脚本域。实现位置：`crates/soxu-core/src/process_job.rs`（容器与快照封装）+ `crates/soxu-core/src/process_tree.rs`（证明裁决）。
+
+1. **E3 的两个必要条件**（缺一不可）：
+   - Job `active_processes == 0`；
+   - 终止前快照记录的后代身份 `(pid, start_time)` 在计数归零后的复核快照中**全部不可观测**。
+2. **终止时序**（PTY 与脚本域同一套）：终止开始前抓一次快照 → 快照后代中不在 Job 内的成员逐个直接终止并记 `snapshot_outside_job` → 既有 `taskkill /T /F`（退出码不构成 E3）→ 有界轮询 Job 计数（仍受 5 秒宽限）→ 计数归零后再抓一次快照复核。快照总量固定为 0/1/2 次，不逐 PID 轮询全表。
+3. **稳定降级原因**：`snapshot_residual`（仍有存活后代）、`snapshot_unavailable`（进程表不可读）、`snapshot_identity_unverified`（出生时间取不到）、`snapshot_outside_job`（建时竞态成员已单独终止）、`residual_after_taskkill` / `job_list_truncated` / `job_query_failed`。
+4. **脚本域**：每个 run 一个匿名 Job（`KILL_ON_JOB_CLOSE`），spawn 后、`Running` 事件与输出对外可见前指派；指派失败降级 `taskkill /T` 并记 `assign_denied`；`SOXU_TREE_JOB=off` 跳过 Job 并只报 E0。证明报告带 `run_id` 写入 `tracing`，作为 daemon 内部字段保存（`ScriptRunner::termination_report`），**不进入协议**，`PtyExitStatus` 与 `ScriptRunSnapshot` 不变。
+5. **平台边界**：`win32job` 与 `sysinfo` 均挂在 `[target.'cfg(windows)'.dependencies]`；Linux 依赖树中不出现这两个 crate（`cargo tree -p soxu-daemon --target x86_64-unknown-linux-gnu | grep -E 'win32job|sysinfo'` 为空）。
+
+### 8.4 ConPTY 不保证 EOF：进程树证明与输出泵收敛必须分层（`#237` 实测）
+
+实测事实（Windows 真机，`#237`）：`powershell.exe` 会话被 `taskkill /T /F` 终止、且 Job
+`active_processes` 已为 `0`（E3 成立）后，输出泵线程仍可能**一直阻塞在 ConPTY 主端
+读上**——不是被饿死，也不是 HPCON 未关：手工 `take/drop` 掉 `master`（触发
+`ClosePseudoConsole`）后，泵线程 30 秒内仍未收到 EOF（相关探针已删）。因此在 Windows
+上「子进程已退出」与「读端返回 EOF」**不是同一件事**。
+
+由此确定的分层契约：
+
+- **进程树收敛（E3）**：只由「Job `active_processes == 0` + 快照中容器外后代不可观测」
+  预定；与读端是否 EOF **无关**。
+- **父链归属必须经身份校验**（`#237` 真机事故）：Windows 只给 `ppid`，父进程可能早已
+  退出且 PID 被复用。实测中长命系统进程 `AMDRSServ.exe`（数天前启动）的陈旧 `ppid`
+  恰好等于当轮 shell 的 PID，被误判为「后代」：既让 E3 永远无法成立，又会让「容器外
+  后代逐个终止」分支去 `taskkill` 一个无关系统服务。因此 `descendants` 只接受同时满足
+  两条的边：父进程仍在同一快照里，且父出生时间不晚于子。宁可少认后代，绝不误认。
+- **输出泵收敛**：独立证据。`shutdown` 在有界窗口内 `wait_pump`，未收敛则登记进
+  `PtyShutdownReport::unconfirmed` 并保留回收器 `timed_out` 计数，绝不把
+  「没法确认」写成「已回收干净」；`confirmed + unconfirmed == requested` 必须可相加核对。
+- **测试口径**：PTY 关停用例断言「直接 shell PID 在窗口内消失 + 会话已摘表 + 不收敛时
+  能看到确切证据」，**不**把「泵必然 EOF」当作断言（否则会变成平台依赖的伪回归）。
+
+残余风险（后续任务）：泵线程卡在阻塞 `read` 时无法用安全 API 取消；可评估
+「`child.try_wait` 早退 + 有界 `wait_pump` + 回收器 detach」常态化，或引入可取消读
+（overlapped/异步适配器，需另议受审计 crate）。**禁止**用调大 `PTY_PUMP_JOIN_GRACE`
+代替根因处理。
+
+### 8.5 已知限制与降级
 
 | 限制 | 事实 | 处置 |
 | :--- | :--- | :--- |
 | 成员列表 1024 上限 | `win32job` `query_process_id_list()` 固定 `[usize; 1024]`，源码 TODO 自陈超限会出错（`query.rs:39-46`） | 不作为唯一判据：优先 `active_processes` 计数；成员列表仅用于诊断与 `residual_pids`，超限时记录 `degraded_reason = job_list_truncated` 并降级到 E2 快照 |
 | 进程已在其他 Job 且目标 Job 不允许嵌套 | 指派要求「目标 Job 为空或处于同一嵌套层级，且不得设置 UI 限制」；Windows 7 及更早直接 `ERROR_ACCESS_DENIED`（[AssignProcessToJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)） | 捕获指派失败 → `mechanism = taskkill_degraded`，`degraded_reason = assign_denied`，仍执行 D 并做快照验证 |
+| 父链陈旧 ppid 误归属 | `#237` 实测：长命无关进程的 `ppid` 等于当轮 shell PID | `descendants` 只接受「父仍在快照中且父出生时间不晚于子」的边；宁可少认（§8.4） |
+| ConPTY 读端不保证 EOF | `#237` 实测：Job 计数已 0 但泵仍阻塞在读 | 进程树证明与泵收敛分层；未收敛计入 `unconfirmed`/`timed_out`，不得当作已收敛（见 §8.4） |
 | 子进程主动 breakaway | 目标 Job 若未设 `BREAKAWAY_OK`/`SILENT_BREAKAWAY_OK`，子进程不能脱离（[Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)） | **默认两个 breakaway 标志都不设**，并用 §12 用例验证「拒绝 breakaway 后 `npm`/`cmd start` 等仍可工作」；若实测出现兼容性问题，再评估只在特定会话类别开 `BREAKAWAY_OK` 并接受「显式 breakaway 成员成为已知逃逸」 |
-| 建时竞态（B 固有） | `CreateProcess` 返回到 `assign_process` 之间派生的后代不在 Job | ① 指派前不放行客户端输入/不回快照；② 若 shell 启动脚本已在窗口内派生进程，Job 计数只能证明「Job 内为空」，不能证明「树内为空」——因此 **收敛判定必须同时满足 E3 与最后一次快照无该 root 的后代**（若快照可用）；③ 长期由 C 消灭 |
+| 建时竞态（B 固有） | `CreateProcess` 返回到 `assign_process` 之间派生的后代不在 Job | ① 指派前不放行客户端输入/不回快照；② 若 shell 启动脚本已在窗口内派生进程，Job 计数只能证明「Job 内为空」，不能证明「树内为空」——因此 **收敛判定必须同时满足 E3 与最后一次快照无该 root 的后代**（若快照可用）；③ 长期由 C 消灭 | 已实现（`#237`）：E3 = Job 计数 0 **且** 快照复核无后代；快照后代中不在 Job 内的成员逐个直接终止并记 `snapshot_outside_job` |
 
 ---
 
@@ -215,7 +257,10 @@
 
 | 场景 | 触发面 | 观测 | 降级动作 | 最终 `proof_kind` / `degraded_reason` |
 | :--- | :--- | :--- | :--- | :--- |
-| `taskkill` 退出 0 但孙进程存活 | Windows 现状 | 快照/Job 计数发现残留 | 保留残留 PID，硬终止一次，再有界复核 | `members_observed_gone` 或 `unverified` / `residual_after_taskkill` |
+| `taskkill` 退出 0 但孙进程存活 | Windows 现状 | 快照/Job 计数发现残留 | 保留残留 PID，硬终止一次，再有界复核 | `unverified` / `snapshot_residual`（`#237` 已实现） |
+| Job 计数为 0 但快照仍可观测后代 | Windows B | 快照复核命中身份匹配成员 | 保留 `residual_pids`，不升级为 E3 | `unverified` / `snapshot_residual` |
+| 快照读不到 / 出生时间取不到 | Windows | `ProcessSnapshot::capture` 失败或 `start_time == 0` | 不发送额外信号，不宣称收敛 | `unverified` / `snapshot_unavailable` 或 `snapshot_identity_unverified` |
+| 快照后代不在 Job 内（建时竞态） | Windows B | 快照后代 ∪ 成员列表差集 | 逐个直接终止，并在报告与日志里留下 PID | E3 + `degraded_reason = snapshot_outside_job` |
 | Job 指派被拒（权限/嵌套/UI 限制） | Windows B | `AssignFailed` | 走 D + 快照验证 | `unverified` / `assign_denied` |
 | 目标进程已在不允许嵌套的 Job | Windows B | 同上级 | 同上 | `unverified` / `nested_job_rejected` |
 | 成员数 > 1024 | Windows B | `query_process_id_list` 出错 | 用 `active_processes` 计数 + 快照 | `kernel_container_empty` / `job_list_truncated` |
@@ -287,6 +332,8 @@ pub struct TreeTerminationReport {
 | T7 | 100 次开关 | 100/100 无残留、句柄不泄漏（Job 计数回落） | 无残留进程、无僵尸累积 | 同 | ✅ 双平台（CI 内做 100 次，短链路） |
 | T8 | daemon 强杀（`TerminateProcess` / `SIGKILL`） | Job 语义终止成员 | 不保证（无内核容器）→ 必须报 `unverified` 语义（下次启动扫描） | 不保证 | ✅ Windows 必须；Linux 断言「不承诺」 |
 | T9 | PID 复用 | 身份不匹配不误杀（可用 Job 成员身份构造） | `(pid, start_time)` 不匹配不误杀 | 同 | ⚠️ Linux 可用合成快照单测；Windows 真机难构造 → 以单测覆盖判定逻辑 |
+| T9b | 终止前快照 ↔ 计数双判据 | 计数 0 但快照有后代 → `snapshot_residual`；快照失败 → `snapshot_unavailable`（均不得产出 E3） | 单测同构 | 单测同构 | ✅ Windows 真机 + 三平台单测（`cargo test -p soxu-core process_`） |
+| T9c | 脚本域每 run Job | `stop` 后 E3（计数 0 + 快照无后代），孙进程被独立探针确认消失；`SOXU_TREE_JOB=off` 只报 E0 | n/a | n/a | ✅ Windows 真机 |
 | T10 | 进程表不可读 | Job 路径不依赖进程表 | 注入读取失败 → 不信号 + `unverified` | 同 | ⚠️ 单测（故障注入） |
 | T11 | `D` 状态/僵尸 | n/a | `D` → `uninterruptible`；`Z` 不算残留 | 同 | ⚠️ Linux 难稳定构造 `D`，以单测覆盖判定；`Z` 可构造 |
 | T12 | cgroup v2 可用性 | n/a | 有委派时 E3；无委派 `cgroup_unavailable` | n/a | ⚠️ 仅在容器/CI 有委派时跑，默认跳过并显式标记跳过原因 |
