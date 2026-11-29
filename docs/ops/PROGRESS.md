@@ -13,7 +13,7 @@
 | **M0.5** | Pure Black Design System & Dual Prototypes | ✅ 已完成 | 纯黑 7 级海拔 `tokens.json` + `shadcn/ui` 变量、MASTER + 7 份分页面规范、双端原型与 7 分区设置、`preview.html`、移动遥控 PWA 原型（PR `#4`） |
 | **M1** | Protocol v1, Domain Core & Daemon Spine | ✅ 已完成 | `soxu-protocol` RPC/WS `seq` 契约、`soxu-core` 状态桶/能力协商/红线/队列、`soxu-daemon` SQLite WAL + `afterSeq` 追平 + `#offer=`/6 位码鉴权、`soxu-cli` 闭环（`#5`/`#6`/`#7`） |
 | **M2** | Magpie Discovery & 7 Native CLI Drivers | 🟡 主体完成 | 双态发现、7 原生驱动、Codex/Pi/Claude/Qwen/Copilot/OpenCode 只读对话、Pi 原生 Queue/Steer/Stop、Antigravity 隔离快聊（PR `#55`）；**剩余**：Antigravity 项目目录入口、七代理全验收、Copilot 钩子/历史导入/遥测/移动投递 |
-| **M3** | Git Worktree Pool, Checkpoints & Commit Engine | 🟡 主体完成 | 只读身份/清单/Diff、受控注册/检出、宿主接入与原生只读会话、显式 Init/Clone、公开 Git 操作契约、Checkpoint 底座、恢复预览与执行+journal（`#156`）、Rewind 捕获/预览/应用（`#178`/`#183`/`#189`）；**剩余**：结构化提交（`#188`）、整仓 `prune`/`repair` 写入口、`direct` MCP 挂载、Linux 真机端到端 |
+| **M3** | Git Worktree Pool, Checkpoints & Commit Engine | 🟡 主体完成 | 只读身份/清单/Diff、受控注册/检出、原生只读会话、显式 Init/Clone、公开 Git 操作契约、Checkpoint 底座、恢复预览与执行+journal（`#156`）、Rewind 捕获/预览/应用（`#178`/`#183`/`#189`）、结构化提交只读预检（`#191`）；**剩余**：选中树与发布（C2/C3）、整仓 `prune`/`repair` 写入口、`direct` MCP 挂载、Linux 真机端到端 |
 | **M4** | Live Mobile PWA & GPUI Workbench Foundation | ✅ 已完成 | PWA 去 Mock 接真实 Daemon WS、`rust-embed` 伺服、`#offer=`/6 位码配对、13 组视口真实渲染验收（PR `#126`）；GPUI App/主题/字体/i18n/焦点栈/四栏壳层（PR `#125`）；令牌三产物零漂移（PR `#120`） |
 | **M5** | GPUI Core Views: Transcript, Composer & Inspector | ✅ 已完成 | 时间线（`<=8.3Hz` 合批、5 类工具卡/审批卡/提问卡、20px 导航轨，PR `#132`）；输入舱（760px 同步宽、6 档权限、移交、三色圆环 + 11 项统计，PR `#131`）；右栏 Diff/Files、7 分区设置、核心模态（PR `#134`） |
 | **M6** | Scripts, PTY Terminal, Search & Automation | ✅ 功能完成 | 契约（PR `#137`）；脚本执行器 + 受控 PTY（PR `#142`）；检索 + Onboarding（PR `#141`）；调度中心 + 50k Diff（PR `#146`）；传输契约（PR `#149`）；daemon 端到端接线 + 真实冒烟 26 项（PR `#152`）。**剩余**：发版级打包 dry-run（需正式 tag，属用户发布决策） |
@@ -23,12 +23,12 @@
 
 ## 2. 当前阶段（2026-11-28）
 
-- **主线基线**：`main` = `383c402`（Rewind 切片 3 已合入，Rewind 全链路完成）。
-- **最近合入**：Rewind 应用与验证（`#189`，`383c402`）；Rewind 预览与票据（`#183`）；PTY 终态拒写（`#185`）；生命周期同序（`#182`）；Rewind Safety 捕获（`#178`）。
+- **主线基线**：`main` = `f924647`（结构化提交 C1 预检已合入）。
+- **最近合入**：结构化提交只读预检（`#191`，`f924647`）；Rewind 应用与验证（`#189`）；Rewind 预览与票据（`#183`）；PTY 终态拒写（`#185`）；生命周期同序（`#182`）。
 - **阶段 0–4 已完成**：采集脚本 `#158`、门禁归因 `#163`、基线报告 `#165`/`#166`；空载 daemon 实测 10.1 MB 工作集，1 万条 16 KB 事件 148 MB，删空后仍占 148 MB（36,104 空闲页）；阶段 1 后空载 10.0 MB。
 - **已知缺口（真实）**：`ClientHello` 无能力字段，M6 门控是守护进程级（`SOXU_DAEMON_FEATURES`，缺省全关）而非按连接级；调度节拍需宿主驱动，独立入口尚未起定时器。
 - **资源治理进展**：追平分页（`#164`）、PTY 生命周期与容量竞态/优雅关停（`#168`）、事件留存双序号（`#171`）、桌面/PWA 会话模型上限（`#172`）、调度 tick 宿主接线（`#176`）均已完成；M7 阶段 0–4 全部收口。
-- **进行中**：无；下一项为结构化提交只读预检（`#188`）。
+- **进行中**：无；下一项为结构化提交 C2（私有选中树）。
 - **已修复**：脚本生命周期事件晚于终态（`#179`/`#182`）；PTY 终态与摘表窗口内写入仍成功（`#184`/`#185`）；Linux `anchored()` `/proc/self/fd` 路径被重开导致 `ENOTDIR`（`#183` 收口修正）。
 - **门禁**：三平台 Rust（windows/linux/macos-arm64）+ PWA + 格式 + 隐私 + `CI Gate`；合入统一 `--match-head-commit`，合并后归档工作树与分支。
 - **尚未交付**：Rewind/结构性提交、资源治理阶段 1–4、`direct` MCP 运行时挂载、非 Windows 宿主真机补测、Antigravity 项目入口与全代理验收、正式发布（未核验原生测试）。
@@ -46,7 +46,7 @@
 
 ## 4. 下一步行动队列（Next Actions）
 
-1. **M3 结构化提交**：`#188` 只读预检与不可变计划（C1）→ 私有选中树（C2）→ CAS 发布与 index 同步（C3）。
+1. **M3 结构化提交**：C1 预检已合入（`#191`）→ C2 私有选中树 → C3 CAS 发布与 index 同步。
 2. **M3 剩余**：整仓 `prune`/`repair` 写入口待范围与数据保全证据；`finish_schedule_run` 仍待宿主执行器接线。
 3. **M6-D 打包与发布核验**：四平台构建已含 `pnpm build` 前置；正式发版前补一次 tag 级 dry-run（需用户给版本号）。
 4. **`direct` MCP 挂载 / 非 Windows 补测 / M2 收尾**：协议冻结后接入；`#49`/`#51`/`#56`/`#69` 真机补测；Antigravity 入口与七代理全验收。

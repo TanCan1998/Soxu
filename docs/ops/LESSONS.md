@@ -69,6 +69,7 @@
 - **场景与根因**（`Seen 3× (2026-11-26)`）：内联 `node -e` 易引文冲突且缺少首包 `id: 1` `initialize` 会挂起；宿主插件下 `aoci_overview` 可能被截断。
 - **预防动作**：`$env:TEMP` 独立 `.mjs`/Python 脚本严格发 `id: 1` `initialize` → `notifications/initialized` → `tools/call`；`aoci_overview` 出现 `continuation_required=false` 以外的截断信号（Host 截断、缺块、乱序、cursor 失败、Index/chunk 变化）时，**立即停止本次认知链**：禁止读取落地溢出文件，禁止用 `aoci_search` / `aoci_get_entries` / 改 `scope` / 读源码回补 Challenge，也禁止自行调小 `overview_delivery.chunk_tokens` 后自动重开（只提示用户）。截断后可继续 source-bound 调查与工程，但不得声称已具备完整系统认知；完整认知验证必须由一次干净的完整传输重新完成。严禁改 `.aoci/config.json`。
 - **验证方式**：`aoci_maintain`、`aoci_update_entry` 与 `aoci verify`/`check` 可重复通过；**状态**：活跃。
+- **补充（`Seen 1× (2026-11-29)`）**：`.refs/t3code` 这类**非 Git 根**在运行 `codegraph explore --path <该目录>` 时，工具可能向上找到父仓库（Soxu）的 `.git` 并把查询绑定到本仓索引——表现为「返回的符号全是 Soxu 自己的」，而不是参考项目内容。判定方式：先看返回路径是否落在 `<该目录>` 之下；不满足就按任务书回退到直接读参考源码，不能把父仓的命中当作参考证据。
 
 ### `L-005` AOCI `scope acknowledge` 审查署名脱敏规范
 - **场景与根因**（`Seen 2× (2026-11-26)`）：白名单文档/测试触发 `observe` 确认时填写个人用户名既不合规又易泄露隐私。
