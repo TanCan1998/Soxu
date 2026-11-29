@@ -40,7 +40,7 @@
 | `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 | `L-023` | CI 触发丢失兜底 | PR push（synchronize）/ reopen 后若远端长时间无对应 run（用 `actions/runs?head_sha=<sha>` 查 API 计数为 0 即确认事件丢失，不要反复盲推或重开 PR 空转），先等一个队列周期，再用 `gh workflow run ci.yml --ref <分支> -f mode=scope` 对同一棵树做 dispatch 复验并在 PR 说明单列该 run 证据；事件恢复后以正式 pull_request run 作为最终合并门禁 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-024` | 前端预览生成物越界 | `pnpm run build:preview` / 设计门禁脚本会重写 `design-system/soxu/preview.html`（不在移动端或桌面端任务的 Owned Paths 内）。跑完前端构建后必须 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；需要变更预览页时另开设计系统任务 | `L2 · Seen 2×` | 本文 / 波次验收 |
-| `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force` | `L2 · Seen 1×` | 本文 / 波次验收 |
+| `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 3×` | 本文 / 波次验收 |
 | `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
 | `L-027` | ConPTY 读泵与取消证据 | Windows ConPTY 读端不保证 EOF；进程树证明与输出泵收敛必须分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据。取消路径必用读终态判据：`CancelSynchronousIo` 成功 ≠ 读被中止，`ERROR_OPERATION_ABORTED(995)` 才算中止，`ERROR_BROKEN_PIPE(109)` 是 EOF；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台，`CreateProcess` 期间须临时清空并恢复 std 句柄 | `L3 · Seen 2×` | `pty/backend.rs` / 本文 / 波次验收 |
 | `L-028` | 门禁退出判据 | 本地 `check-all` 被外层超时终止时，日志可能停在某个 `running N tests`，既无通过标记也非测试失败：先跑 `detect-check-scope.ps1 -IncludeWorkingTree -Json` 看计划与 `fallbackReasons`、确认无活动 `cargo`/`rustc`、读完整日志尾部与退出证据；新增只读脚本先修归因（`#260` 已于 `1c64da6` 把只读运维脚本登记为治理级门禁范围），确有全量需求则后台运行并捕获真实退出码，禁止用截断日志或末尾 `running` 冒充全绿/失败 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
@@ -175,11 +175,13 @@
 - **预防动作**：先只读确认 `gh pr view <n> --json state,mergedAt` 为 `MERGED` 且 `git log -1 main` 已含该提交；再 `paseo workspace archive <wks> --json`；随后 `git worktree list` 确认目标树已不在列表（Paseo 归档可能已删目录，此时不要 `git worktree remove --force`）；最后 `git diff --stat main <branch>` 为空才 `git branch -D <branch>`。squash 合并后 `git branch -d` 会因「未合并」拒绝，属预期。
 - **工作树补充**：工作树内禁止 `git stash push/pop`（共享仓库的 stash ref 与 index 语义容易把其他工作树的改动卷进来）；需要临时保存时用 `git stash create` 或 `git diff > <工作树外文件>`，恢复后核对 `git status` 与文件 SHA-256。
 - **验证方式**：`#156` 回收后 `git worktree list` 仅剩主检出、`git status -sb` 干净、`main` 为 `d6b2aad`；`#237`/`#248` 同因复现：PR 报 `Permission denied` 但 `state=MERGED`、`main` 已推进到 `0fab23a`，归档工作区后目录仍可能残留，删除前必须确认无进程占用并单独授权。**状态**：活跃。
+- **补充（`Seen 1× (2026-11-30)`，`#265`/PR `#268`）**：`gh pr merge` 已把远端分支删除并移除 worktree 注册，但代理进程仍以该目录为 cwd，导致目录未完全删除且代理后续命令报 `fatal: not a git repository`。正确顺序是：先确认 PR `MERGED`，再 `paseo stop <agent>`，随后 `paseo workspace archive <wks>`；`git worktree list` 已无该树后，用 `git branch -d`（squash 后可能提示未合入）或经确认的 `-D` 回收本地分支，最后 `git fetch --prune`。不要把删除阶段的权限错误当成合并失败，也不要在代理 cwd 未释放时先做递归删除。
 
 ### `L-026` Windows 进程身份必须绑定出生时间，未核实身份绝不终止
 - **场景与根因**（`Seen 1× (2026-11-30)`）：`#237` 真机排查发现长命系统进程 `AMDRSServ.exe` 的父进程早已退出，其陈旧 `ppid` 恰好等于当轮 shell 的 PID，被父链误判为后代；同时若出生时间读不到（`start_time == 0`），仅凭 PID 更无法区分 PID 复用，直接 `taskkill` 可能误杀受保护/系统进程。
 - **预防动作**：父链归属必须校验「父仍在同一快照」且「父出生时间不晚于子」；终止集合只取 `identity.verified()`（`start_time != 0`）的容器外后代；未核实者保留在诊断与复核范围，并使复核返回 `Unavailable(snapshot_identity_unverified)`，不得产出 E3。回归必须同时覆盖「未核实身份不进入可终止集合」与「未核实身份强制 Unavailable」。
 - **补充（`Seen 1× (2026-11-30)`，`#251`）**：驱动域 7 类 CLI 统一在 `start_with_assets` 建立 Job 并在 spawn 后立即指派；daemon 启动早期持有不可继承兜底 Job。T8 交互式 PowerShell 测试须先回 DSR `ESC[1;1R`，受控 PTY 的 `env_clear` 启动需绝对路径；Node 夹具子进程必须 `detached` 才能区分“有无容器”，否则会随父退出被回收；子进程测试显式固定 `RUST_LOG=info`，避免宿主默认 `warn` 吞掉证据。
+- **补充（`Seen 1× (2026-11-30)`，`#265`）**：`sysinfo::Process::group_id()` 是用户主组 GID，不是进程组 ID，**不能**据此判 `pgrp`。Linux 必须从 `/proc/<pid>/stat` 读取进程组，解析时以最后一个 `)` 为界（comm 可含空格/括号）；macOS 无 `pgrp` 时只能降级为 `sid == pid` 或父子级推断，并在报告里保留 `not_group_leader` / `process_table_unreadable` 等降级原因。Unix 专属 `use` 与辅助函数必须按最窄 `cfg` 门控，否则 WSL `-D warnings` 会报 `unused_imports` / `dead_code`。
 - **验证方式**：`soxu-core` 纯逻辑回归 27 passed；`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；`#251` 驱动域 7 类正常结束/cancel/Job-off 对照与 T8 真机通过，Windows/Linux/macOS CI + `CI Gate` 全绿；**状态**：活跃。
 
 ### `L-027` Windows ConPTY EOF 不保证，进程树证明与输出泵收敛必须分层
@@ -192,6 +194,7 @@
 - **场景与根因**（`Seen 1× (2026-11-30)`）：本地 `check-all` 被外层 900 秒超时终止时，日志可能停在某个 `running N tests`，既没有最终通过标记，也不是测试失败。本次根因是新增的只读脚本被 `detect-check-scope.ps1` 判为 `unattributed_path`，门禁因此回退到全 workspace Rust，编译与测试耗时远超外层窗口。
 - **预防动作**：遇到「日志停在 `running`」时按顺序取证，不得跳步：① 跑 `pwsh -NoProfile -File scripts/detect-check-scope.ps1 -IncludeWorkingTree -Json`，看增量计划与 `fallbackReasons`，确认是否发生全量回退及具体回退原因；② 确认是否还有活动的 `cargo`/`rustc` 进程（超时通常只终止父进程，编译子进程可能继续跑）；③ 读完整日志尾部与真实退出码/退出证据，而不是只看最后几行。新增只读脚本先修归因（`#260` 已合入 `1c64da6`，PR `#261`）再跑门禁；确需全量时改为后台运行并捕获真实退出码。禁止用截断日志、末尾 `running` 或「没看到红色」冒充全绿，也禁止据此判定测试失败或反复重跑同一条命令。
 - **验证方式**：`detect-check-scope.ps1` 输出显示该脚本已归因、`fallbackReasons` 为空，增量门禁在窗口内跑完并留下 `exit 0` 证据；**状态**：活跃（`L2`，待复现或脚本防呆后归档）。
+- **补充（`Seen 1× (2026-11-30)`，`#264`/`#265`）**：两类“假成功”必须单独防呆：① Paseo 包装脚本 `logs` / `inspect` 可能静默返回空且 exit 0，不能据此判断代理空闲或结束，改用 `ls --all --format json`、代理元数据与 Pi 会话 JSONL（`user_message.text` / 最后 assistant 文本）交叉核对；② WSL/Linux 命令接 `| tail` 后看到 `EXIT=0` 只代表 `tail`，必须 `set -euo pipefail` 或无管道保留真实退出码。预览/验收脚本的失败路径必须统一 `await teardown()` 并在 `finally` 收敛 daemon、浏览器、CDP 与端口，禁止用 `process.exit()` 绕过清理；负向回归要断言失败后进程/端口无残留。
 
 ## 四、已自动化防呆归档区
 
