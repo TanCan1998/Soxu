@@ -228,7 +228,15 @@ impl<'a> Reader<'a> {
     }
     fn id(&mut self) -> Result<String, CheckpointError> {
         let value = self.text()?;
-        if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        // 记录里的作用域标识来自应用受控 ID：既有 32 位十六进制与真实
+        // `wks_*` / `sess_*` 形态都必须可读；这里只保留「单段、无控制字符」的约束。
+        let valid = !value.is_empty()
+            && value.len() <= 128
+            && value != "."
+            && value != ".."
+            && !value.contains(['/', '\\', '\0'])
+            && !value.chars().any(char::is_control);
+        if !valid {
             return Err(corrupt());
         }
         Ok(value)
