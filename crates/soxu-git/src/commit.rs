@@ -2482,15 +2482,18 @@ impl TreeRunner<'_> {
         let objects = crate::worktree_lifecycle::native_command_path(self.objects)
             .map_err(|_| CommitTreeError::Invalid("私有对象目录无法无损传给 Git"))?;
         #[cfg(not(windows))]
-        let objects = self.objects;
+        let objects = self.objects.to_path_buf();
+        // 同一个私有对象库同时用作主对象目录与 quarantine 目录；
+        // 两条 `.env` 各自拿走一个所有值，避免 Windows/Unix 的借用差异触发 Clippy。
+        let quarantine = objects.clone();
         let mut command = self.probe.command(self.root);
         command
             .env("GIT_INDEX_FILE", index)
-            .env("GIT_OBJECT_DIRECTORY", &objects)
+            .env("GIT_OBJECT_DIRECTORY", objects)
             // 真实对象库只作为只读 alternate 参与查询；新对象一律写进私有对象库。
             .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", self.alternates)
             // 与参考实现一致：临时对象库不得因 filter/hooks 发布依赖它的 ref。
-            .env("GIT_QUARANTINE_PATH", &objects)
+            .env("GIT_QUARANTINE_PATH", quarantine)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_LFS_SKIP_SMUDGE", "1")
