@@ -109,3 +109,19 @@
   7. 本波先接 PTY；脚本与驱动域在 P2b 复用同一语义。任何「命令退出 0」都不得升级为 E2/E3。
 - **验证边界**：Windows Job 路径必须在真机验证 T1/T2/T6/T7；非 Windows 只以编译矩阵证明依赖不参与，不得声称 macOS/Linux 成员枚举已完成。P1 当前三处接线仅记录机制与证据等级，残留 PID 列表为空。
 - **收口要求**：P2 合入必须附 `check-all`、真实 PTY 生命周期证据、`SOXU_TREE_JOB=off` 回退证据与 AOCI 对齐；未达到时保持 Issue 开放，不以任务书或设计文档替代运行证据。
+
+## ADR-014：Windows ConPTY 可取消读暂不接入产品，优先上游安全接口
+
+- **状态**：已采纳（2026-11-30，`#252` 实验 / PR `#254`；父 `#245` 保持开放）
+- **背景**：`#237` 确认 Windows ConPTY 读端不保证 EOF，`#245` 需要可取消/可关闭读路径。`#252` 在 Windows 11 build `26300.10075`、PowerShell `7.6.9` 上完成匿名同步管道与真实 ConPTY 最小实验。
+- **决策**：
+  1. 本轮不把 `CancelSynchronousIo` 或任何 Win32 `unsafe` 接入产品；`unsafe_code = "forbid"` 不放宽。
+  2. 保留现有 5 秒泵等待与 `unconfirmed`/`timed_out` 证据，禁止调大 `PTY_PUMP_JOIN_GRACE` 或清空证据。
+  3. 优先推动 `portable-pty` 上游暴露可关闭 reader / 安全取消接口；上游不可行时再评独立 helper 进程。
+  4. 任何未来接入必须满足：20 次 close + 20 次 shutdown、故障注入、24H2 前后系统、daemon 真实 std 句柄场景、读终态判据（`ERROR_OPERATION_ABORTED(995)`）而非仅 API 返回成功。
+- **关键证据**：
+  - `CancelSynchronousIo` 成功 ≠ 读被中止：C3 12 轮中 1 轮 API 成功但读仍取得 15 字节。
+  - 父进程 std 句柄被重定向时，ConPTY 子进程会继承父句柄并绕开伪控制台；`CreateProcess` 期间临时清空并恢复三个 std 句柄后，三组各 5 轮 marker 全部命中。
+  - `ERROR_BROKEN_PIPE(109)` 是 Windows 匿名管道 EOF，`filedescriptor 0.8.3` 映射为 `Ok(0)`。
+- **回滚**：删除 `scripts/experiments/conpty-cancel/` 即完全回滚；未改 `crates/**`、依赖或默认路径。
+- **未覆盖**：20+20、故障注入、24H2 之前系统、ETW 因果、`#248` 稳定复现、多机器/CI 真机。
