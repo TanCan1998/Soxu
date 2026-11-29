@@ -14,6 +14,13 @@
 #    避免 sqlite3 的残留 `$LASTEXITCODE` 污染调用方。
 # 5. 隐私：不读取凭据，不硬编码任何本机用户目录；提示信息中的绝对路径统一收敛为 `<path>`。
 #    脚本会回显 `-DataDir` 指定的被观测目录（这是测量对象），贴出报告前请自行判断是否脱敏。
+# 6. 留存口径（v2 新增 `retention` 块）：把「环境变量推断出的配置」与「库里的存留事实」放在一起，
+#    字段名对齐 `crates/soxu-daemon/src/store.rs` 的 `RetentionState`；payload 字节口径与 Rust 侧
+#    共用同一条 SQL 表达式 `LENGTH(CAST(payload_json AS BLOB))`——`LENGTH(text)` 返回字符数，
+#    多字节 UTF-8 会少算。配置缺省值同样由 store.rs 单方面定义，本脚本只做镜像、不做裁剪判定，
+#    也不复刻裁剪算法：只报告事实，结论留给使用方。
+# 7. 夹具纪律（`-Fixture`）：源库只做文件复制，一切写入发生在 `$env:TEMP` 下的副本，结束后删除副本；
+#    失败时保留副本目录并把路径写进 `fixture.tempDir` 便于排查（该字段是绝对路径，贴报告前请脱敏）。
 
 param(
   [int[]]$ProcessId = @(),
@@ -25,7 +32,12 @@ param(
   [int]$IntervalMilliseconds = 0,
   [ValidateRange(0, 8)]
   [int]$MaxDepth = 3,
-  [switch]$SelfTest
+  [switch]$SelfTest,
+  # 夹具开关：只在 $env:TEMP 下的副本上写入，源库保持只读、不被改动。
+  [switch]$Fixture,
+  # 夹具插入行数：默认 10 000 条 × 16 KiB ≈ 160 MB payload，与基线表里的同量级场景对齐。
+  [ValidateRange(1, 200000)]
+  [int]$FixtureRows = 10000
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,13 +45,43 @@ $ErrorActionPreference = "Stop"
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
 # 报告契约版本：字段只做加法演进，既有字段语义不变。
-$MetricsSchemaVersion = 1
+# v2 追加 `retention`（环境变量配置 + `RetentionState` 同口径事实）与 `fixture`（夹具实测）两个块。
+$MetricsSchemaVersion = 2
 # 只认这些数据面文件；`-wal`/`-shm` 必须与同名主库成对出现才属于同一库。
 $DataFilePattern = '(?i)\.(db|sqlite|sqlite3)(-wal|-shm)?$'
 # SQLite `auto_vacuum` 整数值到名称的稳定映射，报告里两者都给出，避免读者二次查表。
 $AutoVacuumModes = @{ 0 = "none"; 1 = "full"; 2 = "incremental" }
 # 单次 sqlite3 调用的硬上限：`.timeout` 只覆盖锁等待，这里防止异常挂起。
 $SqliteHardTimeoutMilliseconds = 30000
+
+# payload 真实字节口径：与 store.rs 的 `PAYLOAD_BYTES_SQL` 逐字一致，诊断与 Rust 裁剪同一口径。
+$PayloadBytesSql = "LENGTH(CAST(payload_json AS BLOB))"
+
+# 留存环境变量名与缺省值：镜像 store.rs 的 `EVENT_*_ENV` / `DEFAULT_EVENT_*` 常量。
+# 这里只复制「同样的缺省值」用于报告，任何口径变更都必须以 Rust 侧为准。
+$EventRetentionEnv = "SOXU_EVENT_RETENTION"
+$EventMaxRowsEnv = "SOXU_EVENT_MAX_ROWS"
+$EventMinAgeEnv = "SOXU_EVENT_MIN_AGE_SECS"
+$EventMaxBytesEnv = "SOXU_EVENT_MAX_BYTES"
+$EventVacuumEnv = "SOXU_EVENT_VACUUM"
+$DefaultEventMaxRows = 50000
+$DefaultEventMinAgeSecs = 604800
+$DefaultEventMaxBytes = 1073741824
+$EventHeadSeqKey = "event_head_seq"
+$EventPrunedThroughKey = "event_pruned_through"
+# 留存事实的来源库：优先根级同名库，避免把 `phone/...` 之类的副本当成主库。
+$PrimaryDatabaseName = "soxu-daemon.db"
+
+# 夹具固定负载：16 KiB 的**合法 JSON 文本**（前缀 31 + 十六进制填充 16 350 + 后缀 3 = 16 384）。
+# 用 `substr(hex(zeroblob(9000)), 1, N)` 生成填充，SQL 文本本身不随行数增长。
+$FixturePayloadBytes = 16384
+$FixturePayloadPrefix = '{"kind":"fixture","v":0,"pad":"'
+$FixturePayloadSuffix = '"} '
+$FixturePaddingChars = 16350
+# 夹具行时间戳固定为 2000-01-01：便于在临时副本里一眼认出夹具行，格式与写入侧 RFC3339 定长前缀一致。
+$FixtureTimestamp = "2000-01-01T00:00:00.000000000+00:00"
+# 只在临时副本缺表时用于建表：DDL 与 store.rs 的 `event_log` 定义一致（源库永不被写入）。
+$EventLogDdl = "CREATE TABLE IF NOT EXISTS event_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, protocol_version INTEGER NOT NULL, timestamp TEXT NOT NULL, payload_json TEXT NOT NULL);"
 
 function Format-IsoTimestamp([datetimeoffset]$Value) {
   return $Value.ToString("yyyy-MM-ddTHH:mm:ss.fffzzz", [System.Globalization.CultureInfo]::InvariantCulture)
@@ -93,7 +135,9 @@ function Resolve-SqliteCommand {
 function Invoke-CapturedTool {
   param(
     [Parameter(Mandatory = $true)][string]$FilePath,
-    [string[]]$Arguments = @()
+    [string[]]$Arguments = @(),
+    # 默认沿用全局硬上限；夹具插入 1 万条 16 KiB 负载需要更宽的预算。
+    [int]$TimeoutMilliseconds = $SqliteHardTimeoutMilliseconds
   )
   $psi = [System.Diagnostics.ProcessStartInfo]::new()
   $psi.FileName = $FilePath
@@ -112,7 +156,7 @@ function Invoke-CapturedTool {
   try {
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($SqliteHardTimeoutMilliseconds)) {
+    if (-not $process.WaitForExit($TimeoutMilliseconds)) {
       try { $process.Kill($true) } catch { }
       return [pscustomobject]@{ started = $true; exitCode = -2; stdout = ""; stderr = "工具调用超时" }
     }
@@ -133,21 +177,42 @@ function Get-SqliteVersion([string]$SqliteExe) {
   return $first
 }
 
-# 只读会话：`-readonly` + `PRAGMA query_only=1` 双保险；`.timeout 2000` 只等待锁，不写库。
+# 只读 URI：用 `mode=ro` 让 SQLite 自己拒绝写入（连打开都不允许写），与 CLI 的 `-readonly`
+# 叠加为双保险；`PRAGMA query_only=1` 是第三层。三者任一命中就只会得到 prepare 阶段失败。
+# 路径里的 `%`/`?`/`#` 会被 SQLite 当成 URI 语法，必须先百分号转义。
+function ConvertTo-SqliteReadOnlyUri([string]$DatabasePath) {
+  $escaped = $DatabasePath.Replace("%", "%25").Replace("#", "%23").Replace("?", "%3F")
+  $normalized = $escaped.Replace("\", "/")
+  return ("file:" + $normalized + "?mode=ro")
+}
+
+# 只读会话：`mode=ro` + `-readonly` + `PRAGMA query_only=1` 三重保险；
+# `.timeout 2000` 只等待锁，不写库。
 function Invoke-SqliteReadOnlyQuery {
   param(
     [Parameter(Mandatory = $true)][string]$SqliteExe,
     [Parameter(Mandatory = $true)][string]$DatabasePath,
-    [Parameter(Mandatory = $true)][string]$Sql
+    [Parameter(Mandatory = $true)][string]$Sql,
+    $Warnings = $null
   )
   $arguments = @(
     "-readonly",
     "-cmd", ".timeout 2000",
     "-cmd", ".bail on",
-    $DatabasePath,
+    (ConvertTo-SqliteReadOnlyUri $DatabasePath),
     $Sql
   )
-  return Invoke-CapturedTool -FilePath $SqliteExe -Arguments $arguments
+  $result = Invoke-CapturedTool -FilePath $SqliteExe -Arguments $arguments
+  if ($result.exitCode -eq 0) { return $result }
+
+  # 少数包含 URI 保留字符或不常见命名的库可能拒绝 `file:` 形式：退回裸路径（仍然 `-readonly`）。
+  if ("$($result.stderr) $($result.stdout)" -notmatch '(?i)unable to open') { return $result }
+  $fallback = Invoke-CapturedTool -FilePath $SqliteExe -Arguments @(
+    "-readonly", "-cmd", ".timeout 2000", "-cmd", ".bail on", $DatabasePath, $Sql
+  )
+  if ($fallback.exitCode -ne 0) { return $result }
+  Add-Warning $Warnings "sqlite_uri_fallback" "以 file: URI 只读打开失败，已退回裸路径（仍为只读）。" ""
+  return $fallback
 }
 
 # 把 `key=value` 行解析成哈希表；非匹配行（含提示噪音）直接忽略。
@@ -286,6 +351,8 @@ function Read-SqliteDatabaseMetrics {
     journalMode   = $null
     autoVacuum    = $null
     autoVacuumMode = $null
+    # `meta` 只是双序号（`H`/`P`）的存放位置，与 `event_log` 是否存在无关，因此单独成块。
+    meta          = [ordered]@{ status = "unknown"; headSeq = $null; prunedThrough = $null }
     eventLog      = $null
     message       = $null
   }
@@ -299,9 +366,10 @@ SELECT 'freelist_count=' || (SELECT * FROM pragma_freelist_count());
 SELECT 'journal_mode=' || (SELECT * FROM pragma_journal_mode());
 SELECT 'auto_vacuum=' || (SELECT * FROM pragma_auto_vacuum());
 SELECT 'event_log=' || (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'event_log');
+SELECT 'meta_table=' || (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta');
 '@
 
-  $probe = Invoke-SqliteReadOnlyQuery -SqliteExe $SqliteExe -DatabasePath $DatabasePath -Sql $probeSql
+  $probe = Invoke-SqliteReadOnlyQuery -SqliteExe $SqliteExe -DatabasePath $DatabasePath -Sql $probeSql -Warnings $Warnings
   if ($probe.exitCode -ne 0) {
     $detail = if (-not [string]::IsNullOrWhiteSpace($probe.stderr)) { $probe.stderr } else { $probe.stdout }
     $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
@@ -336,6 +404,29 @@ SELECT 'event_log=' || (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' 
     $entry.freelistBytes = [long]($entry.pageSize * $entry.freelistCount)
   }
 
+  # 双序号：缺表 = 旧库/未启用形态（absent），缺键 = 从未回填（键值为 null），两者都不算失败。
+  if ((ConvertTo-LongOrNull $map["meta_table"]) -ne 1) {
+    $entry.meta.status = "absent"
+  } else {
+    $metaSql = @"
+PRAGMA query_only = 1;
+SELECT 'head_seq=' || COALESCE((SELECT CAST(value AS TEXT) FROM meta WHERE key = '$EventHeadSeqKey' LIMIT 1), '');
+SELECT 'pruned_through=' || COALESCE((SELECT CAST(value AS TEXT) FROM meta WHERE key = '$EventPrunedThroughKey' LIMIT 1), '');
+"@
+    $metaProbe = Invoke-SqliteReadOnlyQuery -SqliteExe $SqliteExe -DatabasePath $DatabasePath -Sql $metaSql -Warnings $Warnings
+    if ($metaProbe.exitCode -ne 0) {
+      $detail = if (-not [string]::IsNullOrWhiteSpace($metaProbe.stderr)) { $metaProbe.stderr } else { $metaProbe.stdout }
+      $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
+      $entry.meta.status = "error"
+      Add-Warning $Warnings "meta_read_failed" "meta 双序号读取失败（保留 null）：$(ConvertTo-SafeMessage $firstLine)" $RelativePath
+    } else {
+      $metaMap = ConvertFrom-KeyValueLines $metaProbe.stdout
+      $entry.meta.status = "present"
+      $entry.meta.headSeq = ConvertTo-LongOrNull $metaMap["head_seq"]
+      $entry.meta.prunedThrough = ConvertTo-LongOrNull $metaMap["pruned_through"]
+    }
+  }
+
   $hasEventLog = (ConvertTo-LongOrNull $map["event_log"]) -eq 1
   if (-not $hasEventLog) {
     # 缺表是正常形态（未启用事件日志的库），不是失败。
@@ -343,25 +434,29 @@ SELECT 'event_log=' || (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' 
     return $entry
   }
 
-  $eventSql = @'
+  $eventSql = @"
 PRAGMA query_only = 1;
 SELECT 'row_count=' || COUNT(*) FROM event_log;
-SELECT 'max_seq=' || COALESCE((SELECT MAX(seq) FROM event_log), 0);
-'@
-  $eventProbe = Invoke-SqliteReadOnlyQuery -SqliteExe $SqliteExe -DatabasePath $DatabasePath -Sql $eventSql
+SELECT 'oldest_seq=' || COALESCE(MIN(seq), '') FROM event_log;
+SELECT 'max_seq=' || COALESCE(MAX(seq), 0) FROM event_log;
+SELECT 'payload_bytes=' || COALESCE(SUM($PayloadBytesSql), 0) FROM event_log;
+"@
+  $eventProbe = Invoke-SqliteReadOnlyQuery -SqliteExe $SqliteExe -DatabasePath $DatabasePath -Sql $eventSql -Warnings $Warnings
   if ($eventProbe.exitCode -ne 0) {
     $detail = if (-not [string]::IsNullOrWhiteSpace($eventProbe.stderr)) { $eventProbe.stderr } else { $eventProbe.stdout }
     $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
-    $entry.eventLog = [ordered]@{ status = "error"; rowCount = $null; maxSeq = $null }
+    $entry.eventLog = [ordered]@{ status = "error"; rowCount = $null; oldestSeq = $null; maxSeq = $null; payloadBytes = $null }
     Add-Warning $Warnings "event_log_read_failed" "event_log 存在但读取失败：$(ConvertTo-SafeMessage $firstLine)" $RelativePath
     return $entry
   }
 
   $eventMap = ConvertFrom-KeyValueLines $eventProbe.stdout
   $entry.eventLog = [ordered]@{
-    status   = "present"
-    rowCount = (ConvertTo-LongOrNull $eventMap["row_count"])
-    maxSeq   = (ConvertTo-LongOrNull $eventMap["max_seq"])
+    status       = "present"
+    rowCount     = (ConvertTo-LongOrNull $eventMap["row_count"])
+    oldestSeq    = (ConvertTo-LongOrNull $eventMap["oldest_seq"])
+    maxSeq       = (ConvertTo-LongOrNull $eventMap["max_seq"])
+    payloadBytes = (ConvertTo-LongOrNull $eventMap["payload_bytes"])
   }
   return $entry
 }
@@ -491,6 +586,7 @@ function Get-DataMetrics {
           journalMode    = $null
           autoVacuum     = $null
           autoVacuumMode = $null
+          meta           = [ordered]@{ status = "unavailable"; headSeq = $null; prunedThrough = $null }
           eventLog       = $null
           message        = "sqlite3 不可用，仅采集文件长度。"
         })
@@ -506,13 +602,393 @@ function Get-DataMetrics {
   return $result
 }
 
+function Get-EnvToken([string]$Name) {
+  $raw = [Environment]::GetEnvironmentVariable($Name)
+  if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+  return $raw
+}
+
+# 以下两个词表必须与 store.rs 的 `is_disabled_token` / `is_enabled_token` 完全一致：
+# 留存开关只认关断词，磁盘回收只认启开词，两者不对称。
+function Test-DisabledToken([string]$Raw) {
+  return @("off", "0", "false", "no", "disabled") -contains $Raw.Trim().ToLowerInvariant()
+}
+
+function Test-EnabledToken([string]$Raw) {
+  return @("on", "1", "true", "yes", "enabled") -contains $Raw.Trim().ToLowerInvariant()
+}
+
+function ConvertTo-NonNegativeOrNull([string]$Value) {
+  if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
+  $parsed = 0L
+  if (-not [long]::TryParse($Value.Trim(), [ref]$parsed)) { return $null }
+  if ($parsed -lt 0) { return $null }
+  return [long]$parsed
+}
+
+# 把 `SOXU_EVENT_*` 环境变量翻译成与 Rust `RetentionConfig::from_env` 相同的配置快照。
+# 判定规则逐条对齐 store.rs：非法/负数数字静默回落缺省，空值等同未设置。
+# 与 Rust 的唯一差异：超出 Int64 的极端数字在这里回落缺省（u64 在真实部署中不可达）。
+function Get-RetentionConfig {
+  $config = [ordered]@{
+    enabled      = $true
+    maxRows      = [long]$DefaultEventMaxRows
+    maxBytes     = [long]$DefaultEventMaxBytes
+    minAgeSecs   = [long]$DefaultEventMinAgeSecs
+    vacuum       = $false
+    envOverrides = @()
+  }
+  $overrides = [System.Collections.Generic.List[string]]::new()
+
+  $token = Get-EnvToken $EventRetentionEnv
+  if ($null -ne $token) {
+    $config.enabled = -not (Test-DisabledToken $token)
+    $overrides.Add($EventRetentionEnv)
+  }
+  $token = Get-EnvToken $EventMaxRowsEnv
+  if ($null -ne $token) {
+    $parsed = ConvertTo-NonNegativeOrNull $token
+    if ($null -ne $parsed) { $config.maxRows = $parsed; $overrides.Add($EventMaxRowsEnv) }
+  }
+  $token = Get-EnvToken $EventMinAgeEnv
+  if ($null -ne $token) {
+    $parsed = ConvertTo-NonNegativeOrNull $token
+    if ($null -ne $parsed) { $config.minAgeSecs = $parsed; $overrides.Add($EventMinAgeEnv) }
+  }
+  $token = Get-EnvToken $EventMaxBytesEnv
+  if ($null -ne $token) {
+    $parsed = ConvertTo-NonNegativeOrNull $token
+    if ($null -ne $parsed) { $config.maxBytes = $parsed; $overrides.Add($EventMaxBytesEnv) }
+  }
+  $token = Get-EnvToken $EventVacuumEnv
+  if ($null -ne $token) {
+    $config.vacuum = Test-EnabledToken $token
+    $overrides.Add($EventVacuumEnv)
+  }
+
+  $config.envOverrides = @($overrides)
+  return $config
+}
+
+# 留存事实的来源库：优先根级 `soxu-daemon.db`（最短路径），其次唯一的库；多库且无同名库时不猜。
+function Select-RetentionDatabase($Databases) {
+  $list = @($Databases)
+  $named = @($list | Where-Object {
+      [System.IO.Path]::GetFileName([string]$_.relativePath) -eq $PrimaryDatabaseName
+    } | Sort-Object { ([string]$_.relativePath).Length })
+  if ($named.Count -ge 1) { return $named[0] }
+  if ($list.Count -eq 1) { return $list[0] }
+  return $null
+}
+
+# `retention` 块 = 配置（环境变量 + 缺省值） + 事实（库里的 `H`/`P`/现存范围/行数/payload 字节）。
+# 事实退化一律用 `0`（数量）或 `null`（序号）表达，不抛异常；原因看 `warnings`。
+function Get-RetentionMetrics {
+  param(
+    $Data,
+    $Config,
+    $Warnings
+  )
+  $entry = [ordered]@{
+    enabled       = [bool]$Config.enabled
+    maxRows       = $Config.maxRows
+    maxBytes      = $Config.maxBytes
+    minAgeSecs    = $Config.minAgeSecs
+    vacuum        = [bool]$Config.vacuum
+    headSeq       = $null
+    prunedThrough = $null
+    payloadBytes  = [long]0
+    eventRows     = [long]0
+    oldestSeq     = $null
+    newestSeq     = $null
+    source        = $null
+    envOverrides  = @($Config.envOverrides)
+  }
+  if (-not $Data.requested -or -not $Data.exists) { return $entry }
+
+  $database = Select-RetentionDatabase $Data.databases
+  if ($null -eq $database) {
+    if (@($Data.databases).Count -gt 1) {
+      Add-Warning $Warnings "retention_db_ambiguous" "数据目录含多个库且没有 soxu-daemon.db，留存事实保持 null；可用 -DataDir 直接指向目标库目录。" "retention"
+    }
+    return $entry
+  }
+
+  $entry.source = [string]$database.relativePath
+  if ($null -ne $database.meta -and $database.meta -isnot [string]) {
+    $entry.headSeq = $database.meta.headSeq
+    $entry.prunedThrough = $database.meta.prunedThrough
+  }
+  $eventLog = $database.eventLog
+  if ($null -ne $eventLog -and $eventLog -isnot [string]) {
+    if ($null -ne $eventLog.payloadBytes) { $entry.payloadBytes = [long]$eventLog.payloadBytes }
+    if ($null -ne $eventLog.rowCount) {
+      $entry.eventRows = [long]$eventLog.rowCount
+      $entry.oldestSeq = $eventLog.oldestSeq
+      # 空日志没有“最新序号”，这里用 null 而不是 0，避免与真实 seq=0 混淆。
+      if ($entry.eventRows -gt 0) { $entry.newestSeq = $eventLog.maxSeq }
+    }
+  }
+  return $entry
+}
+
+# 副本上的读写事实（**仅用于 `$env:TEMP` 下的临时副本**）：允许写，并先 `wal_checkpoint(TRUNCATE)`
+# 把 WAL 折叠进主库，让 pageCount/freelistCount 反映真实分配而不是旧头。
+# 源库始终只以只读方式打开（夹具页只做文件复制，不连源库）。
+function Read-SqliteWritableFacts {
+  param(
+    [Parameter(Mandatory = $true)][string]$SqliteExe,
+    [Parameter(Mandatory = $true)][string]$DatabasePath
+  )
+  $entry = [ordered]@{
+    status        = "ok"
+    pageSize      = $null
+    pageCount     = $null
+    freelistCount = $null
+    eventRows     = $null
+    payloadBytes  = $null
+    hasEventLog   = $false
+    message       = $null
+  }
+  $storageSql = @'
+PRAGMA wal_checkpoint(TRUNCATE);
+SELECT 'page_size=' || (SELECT * FROM pragma_page_size());
+SELECT 'page_count=' || (SELECT * FROM pragma_page_count());
+SELECT 'freelist_count=' || (SELECT * FROM pragma_freelist_count());
+SELECT 'event_log=' || (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'event_log');
+'@
+  $storage = Invoke-CapturedTool -FilePath $SqliteExe -Arguments @("-cmd", ".timeout 2000", "-cmd", ".bail on", $DatabasePath, $storageSql)
+  if ($storage.exitCode -ne 0) {
+    $detail = if (-not [string]::IsNullOrWhiteSpace($storage.stderr)) { $storage.stderr } else { $storage.stdout }
+    $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
+    $entry.status = "error"
+    $entry.message = (ConvertTo-SafeMessage $firstLine)
+    return $entry
+  }
+  $map = ConvertFrom-KeyValueLines $storage.stdout
+  $entry.pageSize = ConvertTo-LongOrNull $map["page_size"]
+  $entry.pageCount = ConvertTo-LongOrNull $map["page_count"]
+  $entry.freelistCount = ConvertTo-LongOrNull $map["freelist_count"]
+  $entry.hasEventLog = (ConvertTo-LongOrNull $map["event_log"]) -eq 1
+  if (-not $entry.hasEventLog) {
+    $entry.eventRows = [long]0
+    $entry.payloadBytes = [long]0
+    return $entry
+  }
+
+  $eventSql = @"
+SELECT 'event_rows=' || COUNT(*) FROM event_log;
+SELECT 'payload_bytes=' || COALESCE(SUM($PayloadBytesSql), 0) FROM event_log;
+"@
+  $facts = Invoke-CapturedTool -FilePath $SqliteExe -Arguments @("-cmd", ".timeout 2000", "-cmd", ".bail on", $DatabasePath, $eventSql)
+  if ($facts.exitCode -ne 0) {
+    $detail = if (-not [string]::IsNullOrWhiteSpace($facts.stderr)) { $facts.stderr } else { $facts.stdout }
+    $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
+    $entry.status = "error"
+    $entry.message = (ConvertTo-SafeMessage $firstLine)
+    return $entry
+  }
+  $eventMap = ConvertFrom-KeyValueLines $facts.stdout
+  $entry.eventRows = ConvertTo-LongOrNull $eventMap["event_rows"]
+  $entry.payloadBytes = ConvertTo-LongOrNull $eventMap["payload_bytes"]
+  return $entry
+}
+
+# 夹具：在 `$env:TEMP` 下的副本上插入固定行数的 16 KiB 负载，报告插入前后的页级事实。
+# 不复刻 Rust 裁剪算法（计划/删行/checkpoint 的策略在 store.rs），只提供可对照的实测值：
+# 源库零写入，副本成败与路径全部结构化回报，结束时删除副本，失败时保留路径便于排查。
+function Invoke-FixtureRun {
+  param(
+    $Data,
+    [int]$Rows = 10000,
+    $Warnings
+  )
+  $fixture = [ordered]@{
+    enabled              = $true
+    status               = "skipped"
+    sourceRelativePath   = $null
+    tempDir              = $null
+    rowsRequested        = $Rows
+    rowsInserted         = $null
+    payloadBytesPerRow   = $FixturePayloadBytes
+    transaction          = "single"
+    createdEventLog      = $false
+    before               = $null
+    after                = $null
+    delta                = $null
+    verification         = $null
+    durationMilliseconds = $null
+    message              = $null
+  }
+
+  $sqliteExe = Resolve-SqliteCommand
+  if ($null -eq $sqliteExe) {
+    $fixture.message = "sqlite3 不可用，夹具未执行。"
+    Add-Warning $Warnings "fixture_sqlite_unavailable" "sqlite3 不可用，夹具未执行。" "fixture"
+    return $fixture
+  }
+
+  $sourceRelativePath = $null
+  $sourcePath = $null
+  if ($Data.requested -and $Data.exists) {
+    $database = Select-RetentionDatabase $Data.databases
+    if ($null -ne $database) {
+      $sourceRelativePath = [string]$database.relativePath
+      $sourcePath = Join-Path ([string]$Data.resolvedDir) ($sourceRelativePath.Replace("/", [System.IO.Path]::DirectorySeparatorChar))
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($sourceRelativePath)) {
+    $fixture.message = "没有可复制的库：请用 -DataDir 指向含 soxu-daemon.db 的目录。"
+    Add-Warning $Warnings "fixture_source_missing" "没有可复制的库，夹具未执行。" "fixture"
+    return $fixture
+  }
+  $fixture.sourceRelativePath = $sourceRelativePath
+  if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+    $fixture.message = "源库不存在或不是文件，夹具未执行。"
+    Add-Warning $Warnings "fixture_source_missing" "源库不存在或不是文件，夹具未执行。" $sourceRelativePath
+    return $fixture
+  }
+
+  $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+  $keepTempDir = $false
+  try {
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("soxu-metrics-fixture-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tempDir -Force -ErrorAction Stop | Out-Null
+    $fixture.tempDir = $tempDir
+    $copyPath = Join-Path $tempDir ([System.IO.Path]::GetFileName($sourcePath))
+
+    # 只复制：源库不做任何写入。`-wal`/`-shm` 一并复制，让副本自带同一份已提交状态。
+    $sidecars = [System.Collections.Generic.List[string]]::new()
+    [System.IO.File]::Copy($sourcePath, $copyPath, $true)
+    foreach ($suffix in @("-wal", "-shm")) {
+      $sidecarPath = "$sourcePath$suffix"
+      if (-not (Test-Path -LiteralPath $sidecarPath -PathType Leaf)) { continue }
+      [System.IO.File]::Copy($sidecarPath, "$copyPath$suffix", $true)
+      $sidecars.Add($suffix)
+    }
+
+    $before = Read-SqliteWritableFacts -SqliteExe $sqliteExe -DatabasePath $copyPath
+    if ($before.status -ne "ok" -and $sidecars.Count -gt 0) {
+      # 复制期间源库可能正在写，副本的 -wal/-shm 可能是撕裂快照：丢掉侧文件按仅主库重试一次。
+      foreach ($suffix in $sidecars) {
+        Remove-Item -LiteralPath "$copyPath$suffix" -Force -ErrorAction SilentlyContinue
+      }
+      $fixture.message = "副本的 -wal/-shm 未能沿用（源库未被改动）：已按仅主库副本重试。"
+      Add-Warning $Warnings "fixture_sidecar_discarded" "副本连带的 -wal/-shm 无法直接打开，已丢弃侧文件后重试。" $sourceRelativePath
+      $before = Read-SqliteWritableFacts -SqliteExe $sqliteExe -DatabasePath $copyPath
+    }
+    if ($before.status -ne "ok") { throw "副本无法打开：$($before.message)" }
+
+    $fixture.before = [ordered]@{
+      pageSize      = $before.pageSize
+      pageCount     = $before.pageCount
+      freelistCount = $before.freelistCount
+      payloadBytes  = $before.payloadBytes
+      eventRows     = $before.eventRows
+      hasEventLog   = $before.hasEventLog
+    }
+    $fixture.createdEventLog = -not $before.hasEventLog
+
+    # 单事务插入：一条 recursive CTE 生成行，payload 由 SQL 侧拼出，PowerShell 不承载 160 MB 文本。
+    $insertSql = @"
+$EventLogDdl
+BEGIN IMMEDIATE;
+WITH RECURSIVE batch(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM batch WHERE i < $Rows)
+INSERT INTO event_log (protocol_version, timestamp, payload_json)
+SELECT 1, '$FixtureTimestamp', '$FixturePayloadPrefix' || substr(hex(zeroblob(9000)), 1, $FixturePaddingChars) || '$FixturePayloadSuffix'
+FROM batch;
+COMMIT;
+"@
+    $insertTimeout = [Math]::Max($SqliteHardTimeoutMilliseconds, 300000)
+    $insert = Invoke-CapturedTool -FilePath $sqliteExe -TimeoutMilliseconds $insertTimeout -Arguments @(
+      "-cmd", ".timeout 30000", "-cmd", ".bail on", $copyPath, $insertSql
+    )
+    if ($insert.exitCode -ne 0) {
+      $detail = if (-not [string]::IsNullOrWhiteSpace($insert.stderr)) { $insert.stderr } else { $insert.stdout }
+      $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
+      throw "插入失败：$(ConvertTo-SafeMessage $firstLine)"
+    }
+
+    $after = Read-SqliteWritableFacts -SqliteExe $sqliteExe -DatabasePath $copyPath
+    if ($after.status -ne "ok") { throw "插入后读数失败：$($after.message)" }
+    $fixture.after = [ordered]@{
+      pageSize      = $after.pageSize
+      pageCount     = $after.pageCount
+      freelistCount = $after.freelistCount
+      payloadBytes  = $after.payloadBytes
+      eventRows     = $after.eventRows
+      hasEventLog   = $after.hasEventLog
+    }
+    $fixture.delta = [ordered]@{
+      pageCount     = $(if ($null -ne $after.pageCount -and $null -ne $before.pageCount) { [long]$after.pageCount - [long]$before.pageCount } else { $null })
+      freelistCount = $(if ($null -ne $after.freelistCount -and $null -ne $before.freelistCount) { [long]$after.freelistCount - [long]$before.freelistCount } else { $null })
+      payloadBytes  = $(if ($null -ne $after.payloadBytes -and $null -ne $before.payloadBytes) { [long]$after.payloadBytes - [long]$before.payloadBytes } else { $null })
+      eventRows     = $(if ($null -ne $after.eventRows -and $null -ne $before.eventRows) { [long]$after.eventRows - [long]$before.eventRows } else { $null })
+    }
+
+    # 直查夹具行对账（验收要求与 `delta.payloadBytes` 误差 0）；LIKE 前缀即固定负载前缀。
+    $verifySql = @"
+SELECT 'fixture_rows=' || COUNT(*) FROM event_log WHERE payload_json LIKE '$FixturePayloadPrefix%';
+SELECT 'fixture_payload_bytes=' || COALESCE(SUM($PayloadBytesSql), 0) FROM event_log WHERE payload_json LIKE '$FixturePayloadPrefix%';
+"@
+    $verify = Invoke-CapturedTool -FilePath $sqliteExe -Arguments @("-cmd", ".timeout 2000", "-cmd", ".bail on", $copyPath, $verifySql)
+    if ($verify.exitCode -ne 0) {
+      $detail = if (-not [string]::IsNullOrWhiteSpace($verify.stderr)) { $verify.stderr } else { $verify.stdout }
+      $firstLine = @(($detail -split "`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
+      throw "夹具行对账失败：$(ConvertTo-SafeMessage $firstLine)"
+    }
+    $verifyMap = ConvertFrom-KeyValueLines $verify.stdout
+    $fixtureRows = ConvertTo-LongOrNull $verifyMap["fixture_rows"]
+    $fixtureBytes = ConvertTo-LongOrNull $verifyMap["fixture_payload_bytes"]
+    $expectedBytes = [long]$Rows * $FixturePayloadBytes
+    $deltaBytes = $fixture.delta.payloadBytes
+
+    $fixture.rowsInserted = $fixtureRows
+    $fixture.verification = [ordered]@{
+      expectedPayloadBytes = $expectedBytes
+      sqlRowCount          = $fixtureRows
+      sqlPayloadBytes      = $fixtureBytes
+      deltaPayloadBytes    = $deltaBytes
+      rowBytes             = $(if ($null -ne $fixtureBytes -and $null -ne $fixtureRows -and $fixtureRows -gt 0) { [long]($fixtureBytes / $fixtureRows) } else { $null })
+      rowsMatch            = ($fixtureRows -eq [long]$Rows)
+      bytesMatch           = ($fixtureBytes -eq $expectedBytes)
+      # 报告的 `delta.payloadBytes` 必须与 SQL 直查完全一致（误差 0）。
+      deltaMatch           = ($null -ne $deltaBytes -and [long]$deltaBytes -eq $expectedBytes)
+    }
+    if (-not ($fixture.verification.rowsMatch -and $fixture.verification.bytesMatch -and $fixture.verification.deltaMatch)) {
+      Add-Warning $Warnings "fixture_verification_mismatch" "夹具行数或 payload 字节与预期不一致，请对照 verification 块排查。" $sourceRelativePath
+    }
+    $fixture.status = "ok"
+  } catch {
+    $fixture.status = "error"
+    $fixture.message = (ConvertTo-SafeMessage $_.Exception.Message)
+    $keepTempDir = $true
+    Add-Warning $Warnings "fixture_failed" "夹具执行失败，已保留临时副本：$($_.Exception.Message)" $sourceRelativePath
+  } finally {
+    $stopwatch.Stop()
+    $fixture.durationMilliseconds = $stopwatch.ElapsedMilliseconds
+    if (-not $keepTempDir -and -not [string]::IsNullOrWhiteSpace([string]$fixture.tempDir)) {
+      try {
+        Remove-Item -LiteralPath $fixture.tempDir -Recurse -Force -ErrorAction Stop
+        $fixture.tempDir = $null
+      } catch {
+        Add-Warning $Warnings "fixture_cleanup_failed" "临时副本清理失败，已保留路径：$($_.Exception.Message)" "fixture"
+        $fixture.message = "临时副本清理失败，已保留路径以便排查。"
+      }
+    }
+  }
+  return $fixture
+}
+
 function New-RuntimeMetricsReport {
   param(
     [int[]]$Ids = @(),
     [string]$Dir = "",
     [int]$Samples = 1,
     [int]$Interval = 0,
-    [int]$Depth = 3
+    [int]$Depth = 3,
+    [bool]$RunFixture = $false,
+    [int]$FixtureRowCount = 10000
   )
   $warnings = New-Warnings
   $sampleList = [System.Collections.Generic.List[object]]::new()
@@ -521,6 +997,15 @@ function New-RuntimeMetricsReport {
     if ($index -lt $Samples -and $Interval -gt 0) { Start-Sleep -Milliseconds $Interval }
   }
   $data = Get-DataMetrics -Dir $Dir -MaxDepth $Depth -Warnings $warnings
+  # 配置先于事实：环境变量快照与库内事实分开取，避免把未启用的留存配置当成库属性。
+  $retentionConfig = Get-RetentionConfig
+  $retention = Get-RetentionMetrics -Data $data -Config $retentionConfig -Warnings $warnings
+  # 夹具在临时副本上跑，不影响上面的真实测量值；未请求时显式输出 null，保持报告形状稳定。
+  $fixture = if ($RunFixture) {
+    Invoke-FixtureRun -Data $data -Rows $FixtureRowCount -Warnings $warnings
+  } else {
+    $null
+  }
 
   $lastSample = if ($sampleList.Count -gt 0) { $sampleList[$sampleList.Count - 1] } else { $null }
   # 先落到变量：直接写 `processes = if (...) { @(...) }` 会被管道展开成单个对象。
@@ -541,6 +1026,8 @@ function New-RuntimeMetricsReport {
     # `processes` 恒等于最后一次采样，便于单次读取；观察波动请读 `samples`。
     processes            = $processSnapshot
     data                 = $data
+    retention            = $retention
+    fixture              = $fixture
     warnings             = @($warnings)
   }
 }
@@ -604,7 +1091,12 @@ function Format-MetricsReport($Report) {
         } elseif ($null -eq $database.eventLog) {
           "-"
         } else {
-          "rowCount=$(Format-Value $database.eventLog.rowCount) maxSeq=$(Format-Value $database.eventLog.maxSeq) status=$(Format-Value $database.eventLog.status)"
+          "status=$(Format-Value $database.eventLog.status) rowCount=$(Format-Value $database.eventLog.rowCount) oldestSeq=$(Format-Value $database.eventLog.oldestSeq) maxSeq=$(Format-Value $database.eventLog.maxSeq) payloadBytes=$(Format-Value $database.eventLog.payloadBytes)"
+        }
+        $metaText = if ($null -ne $database.meta -and $database.meta -isnot [string]) {
+          "status=$(Format-Value $database.meta.status) headSeq=$(Format-Value $database.meta.headSeq) prunedThrough=$(Format-Value $database.meta.prunedThrough)"
+        } else {
+          "-"
         }
         $lines.Add(("    {0}" -f $database.relativePath))
         $lines.Add(("      status={0} lengthBytes={1} walBytes={2} shmBytes={3}" -f `
@@ -616,10 +1108,79 @@ function Format-MetricsReport($Report) {
         $lines.Add(("      journalMode={0} autoVacuum={1} ({2}) eventLog={3}" -f `
               (Format-Value $database.journalMode), (Format-Value $database.autoVacuum), `
               (Format-Value $database.autoVacuumMode), $eventLogText))
+        $lines.Add(("      meta: {0}" -f $metaText))
         if (-not [string]::IsNullOrWhiteSpace([string]$database.message)) {
           $lines.Add(("      message={0}" -f $database.message))
         }
       }
+    }
+  }
+  $lines.Add("")
+
+  # 事件留存：配置（环境变量/缺省）与事实（库内双序号 + 现存范围 + payload 字节）同行展示，
+  # 便于把“预算”和“当前占用”直接对齐；脚本不做任何判定。
+  $retention = $Report.retention
+  $lines.Add("[事件留存]")
+  if ($null -eq $retention) {
+    $lines.Add("  （报告未包含 retention 块）")
+  } else {
+    $retentionSource = if ([string]::IsNullOrWhiteSpace([string]$retention.source)) {
+      "（未找到 $PrimaryDatabaseName；事实保持 0/null）"
+    } else {
+      [string]$retention.source
+    }
+    $envOverrides = @($retention.envOverrides)
+    $lines.Add(("  来源：{0} | 环境覆盖：{1}" -f $retentionSource, $(if ($envOverrides.Count -eq 0) { "无（全部为 store.rs 缺省值）" } else { $envOverrides -join ', ' })))
+    $lines.Add(("  enabled={0} maxRows={1} maxBytes={2} minAgeSecs={3} vacuum={4}" -f `
+          (Format-Value $retention.enabled), (Format-Value $retention.maxRows), `
+          (Format-Value $retention.maxBytes), (Format-Value $retention.minAgeSecs), `
+          (Format-Value $retention.vacuum)))
+    $lines.Add(("  headSeq={0} prunedThrough={1} eventRows={2} payloadBytes={3} oldestSeq={4} newestSeq={5}" -f `
+          (Format-Value $retention.headSeq), (Format-Value $retention.prunedThrough), `
+          (Format-Value $retention.eventRows), (Format-Value $retention.payloadBytes), `
+          (Format-Value $retention.oldestSeq), (Format-Value $retention.newestSeq)))
+  }
+  $lines.Add("")
+
+  # 夹具：固定负载实测，不复刻 Rust 裁剪算法；只在临时副本上写入。
+  $fixture = $Report.fixture
+  $lines.Add("[夹具]")
+  if ($null -eq $fixture) {
+    $lines.Add("  （未指定 -Fixture）")
+  } else {
+    $fixtureSource = if ([string]::IsNullOrWhiteSpace([string]$fixture.sourceRelativePath)) { "-" } else { [string]$fixture.sourceRelativePath }
+    $lines.Add(("  状态={0} 来源={1} 行数={2}/{3} 负载={4} B/行 事务={5} 新建event_log={6} 耗时={7} ms" -f `
+          (Format-Value $fixture.status), $fixtureSource, (Format-Value $fixture.rowsInserted), `
+          (Format-Value $fixture.rowsRequested), (Format-Value $fixture.payloadBytesPerRow), `
+          (Format-Value $fixture.transaction), (Format-Value $fixture.createdEventLog), `
+          (Format-Value $fixture.durationMilliseconds)))
+    if ($null -ne $fixture.before) {
+      $lines.Add(("  插入前：pageCount={0} freelistCount={1} payloadBytes={2} eventRows={3}" -f `
+            (Format-Value $fixture.before.pageCount), (Format-Value $fixture.before.freelistCount), `
+            (Format-Value $fixture.before.payloadBytes), (Format-Value $fixture.before.eventRows)))
+    }
+    if ($null -ne $fixture.after) {
+      $lines.Add(("  插入后：pageCount={0} freelistCount={1} payloadBytes={2} eventRows={3}" -f `
+            (Format-Value $fixture.after.pageCount), (Format-Value $fixture.after.freelistCount), `
+            (Format-Value $fixture.after.payloadBytes), (Format-Value $fixture.after.eventRows)))
+    }
+    if ($null -ne $fixture.delta) {
+      $lines.Add(("  差值：pageCount={0} freelistCount={1} payloadBytes={2} eventRows={3}" -f `
+            (Format-Value $fixture.delta.pageCount), (Format-Value $fixture.delta.freelistCount), `
+            (Format-Value $fixture.delta.payloadBytes), (Format-Value $fixture.delta.eventRows)))
+    }
+    if ($null -ne $fixture.verification) {
+      $lines.Add(("  对账：expected={0} sql={1} delta={2} 单行字节={3} rowsMatch={4} bytesMatch={5} deltaMatch={6}" -f `
+            (Format-Value $fixture.verification.expectedPayloadBytes), (Format-Value $fixture.verification.sqlPayloadBytes), `
+            (Format-Value $fixture.verification.deltaPayloadBytes), (Format-Value $fixture.verification.rowBytes), `
+            (Format-Value $fixture.verification.rowsMatch), (Format-Value $fixture.verification.bytesMatch), `
+            (Format-Value $fixture.verification.deltaMatch)))
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$fixture.message)) {
+      $lines.Add(("  message={0}" -f $fixture.message))
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$fixture.tempDir)) {
+      $lines.Add(("  保留副本（排查用，贴报告前请脱敏）：{0}" -f $fixture.tempDir))
     }
   }
   $lines.Add("")
@@ -663,6 +1224,8 @@ function Invoke-SelfTest {
     $sqliteFixturesOk = $true
     if ($null -ne $sqliteExe) {
       $eventsSql = "CREATE TABLE event_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, protocol_version INTEGER NOT NULL, timestamp TEXT NOT NULL, payload_json TEXT NOT NULL);" +
+      "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
+      "INSERT INTO meta (key, value) VALUES ('event_head_seq', '2');" +
       "INSERT INTO event_log (protocol_version, timestamp, payload_json) VALUES (1, '2026-01-01T00:00:00Z', '{}'), (1, '2026-01-02T00:00:00Z', '{}');"
       $createEvents = Invoke-CapturedTool -FilePath $sqliteExe -Arguments @((Join-Path $eventsDir "app.db"), $eventsSql)
       $plainSql = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta (key, value) VALUES ('schema_version', '1');"
@@ -718,9 +1281,87 @@ function Invoke-SelfTest {
       Add-SelfTestCheck $checks "event-log-absent" `
         ($plainDb.status -eq "ok" -and $plainDb.eventLog -is [string] -and $plainDb.eventLog -eq "absent") `
         ("status={0} eventLog={1}" -f $plainDb.status, $(if ($plainDb.eventLog -is [string]) { $plainDb.eventLog } else { "object" }))
+
+      # 双序号：键存在取原值，缺键返回 null（旧库形态），不能报错也不能编 0。
+      Add-SelfTestCheck $checks "meta-head-present" `
+        ($eventsDb.meta.status -eq "present" -and $eventsDb.meta.headSeq -eq 2) `
+        ("status={0} headSeq={1}" -f $eventsDb.meta.status, (Format-Value $eventsDb.meta.headSeq))
+      Add-SelfTestCheck $checks "meta-pruned-missing-null" `
+        ($eventsDb.meta.status -eq "present" -and $null -eq $eventsDb.meta.prunedThrough) `
+        ("prunedThrough={0}" -f $(if ($null -eq $eventsDb.meta.prunedThrough) { "null" } else { $eventsDb.meta.prunedThrough }))
+      Add-SelfTestCheck $checks "meta-keys-absent-null" `
+        ($plainDb.meta.status -eq "present" -and $null -eq $plainDb.meta.headSeq -and $null -eq $plainDb.meta.prunedThrough) `
+        ("status={0} headSeq={1}" -f $plainDb.meta.status, $(if ($null -eq $plainDb.meta.headSeq) { "null" } else { $plainDb.meta.headSeq }))
+
+      # payload 字节 = CAST(... AS BLOB) 后的真实 UTF-8 字节，不是字符数。
+      Add-SelfTestCheck $checks "event-log-bytes" `
+        ($eventLog -isnot [string] -and $eventLog.payloadBytes -eq 4 -and $eventLog.oldestSeq -eq 1) `
+        ("payloadBytes={0} oldestSeq={1}" -f $(if ($eventLog -is [string]) { "-" } else { $eventLog.payloadBytes }), `
+          $(if ($eventLog -is [string]) { "-" } else { $eventLog.oldestSeq }))
+
+      $defaultConfig = Get-RetentionConfig
+      $retentionEvents = Get-RetentionMetrics -Data $eventsMetrics -Config $defaultConfig -Warnings (New-Warnings)
+      Add-SelfTestCheck $checks "retention-events" `
+        ($retentionEvents.source -eq "app.db" -and $retentionEvents.eventRows -eq 2 -and $retentionEvents.payloadBytes -eq 4 -and
+          $retentionEvents.oldestSeq -eq 1 -and $retentionEvents.newestSeq -eq 2 -and $retentionEvents.headSeq -eq 2 -and
+          $null -eq $retentionEvents.prunedThrough) `
+        ("source={0} rows={1} payloadBytes={2} oldest={3} newest={4} head={5} pruned={6}" -f `
+          (Format-Value $retentionEvents.source), $retentionEvents.eventRows, $retentionEvents.payloadBytes, `
+          $retentionEvents.oldestSeq, $retentionEvents.newestSeq, (Format-Value $retentionEvents.headSeq), `
+          $(if ($null -eq $retentionEvents.prunedThrough) { "null" } else { $retentionEvents.prunedThrough }))
+
+      # 夹具：源库字节必须零变化，副本对账误差必须为 0，临时目录必须被清理。
+      $sourceDbPath = Join-Path $eventsDir "app.db"
+      $sourceHashBefore = (Get-FileHash -LiteralPath $sourceDbPath -Algorithm SHA256).Hash
+      $fixtureRun = Invoke-FixtureRun -Data $eventsMetrics -Rows 200 -Warnings (New-Warnings)
+      $sourceHashAfter = (Get-FileHash -LiteralPath $sourceDbPath -Algorithm SHA256).Hash
+      $fixtureVerify = $fixtureRun.verification
+      Add-SelfTestCheck $checks "fixture-copy-run" `
+        ($fixtureRun.status -eq "ok" -and $fixtureRun.rowsInserted -eq 200 -and $null -ne $fixtureVerify -and
+          $fixtureVerify.rowsMatch -and $fixtureVerify.bytesMatch -and $fixtureVerify.deltaMatch -and
+          [long]$fixtureVerify.rowBytes -eq $FixturePayloadBytes -and [string]::IsNullOrWhiteSpace([string]$fixtureRun.tempDir)) `
+        ("status={0} rows={1} sqlBytes={2} deltaBytes={3} rowBytes={4} tempDirCleaned={5}" -f `
+          (Format-Value $fixtureRun.status), (Format-Value $fixtureRun.rowsInserted), `
+          (Format-Value $fixtureVerify.sqlPayloadBytes), (Format-Value $fixtureVerify.deltaPayloadBytes), `
+          (Format-Value $fixtureVerify.rowBytes), [string]::IsNullOrWhiteSpace([string]$fixtureRun.tempDir))
+      Add-SelfTestCheck $checks "fixture-source-untouched" ($sourceHashBefore -eq $sourceHashAfter) `
+        ("sha256={0}" -f $sourceHashAfter.Substring(0, 12))
     } else {
       Add-SelfTestCheck $checks "sqlite-unavailable" ($plainMetrics.sqlite -eq "unavailable" -and @($plainMetrics.files).Count -eq 1) `
         ("sqlite={0} files={1}" -f $plainMetrics.sqlite, @($plainMetrics.files).Count)
+    }
+
+    $defaultConfig = Get-RetentionConfig
+    $retentionEmpty = Get-RetentionMetrics -Data $emptyMetrics -Config $defaultConfig -Warnings (New-Warnings)
+    Add-SelfTestCheck $checks "retention-empty-dir" `
+      ($null -eq $retentionEmpty.source -and $retentionEmpty.eventRows -eq 0 -and $retentionEmpty.payloadBytes -eq 0 -and
+        $null -eq $retentionEmpty.oldestSeq -and $null -eq $retentionEmpty.newestSeq -and
+        $null -eq $retentionEmpty.headSeq -and $null -eq $retentionEmpty.prunedThrough) `
+      ("source={0} rows={1} payloadBytes={2} head={3}" -f (Format-Value $retentionEmpty.source), `
+        $retentionEmpty.eventRows, $retentionEmpty.payloadBytes, (Format-Value $retentionEmpty.headSeq))
+
+    # 环境变量推断：只在本进程临时设值，finally 里原样还原（无值 = 删除变量）。
+    $envNames = @($EventRetentionEnv, $EventMaxRowsEnv, $EventMinAgeEnv, $EventMaxBytesEnv, $EventVacuumEnv)
+    $envBackup = @{}
+    foreach ($name in $envNames) { $envBackup[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+      $env:SOXU_EVENT_RETENTION = "off"
+      $env:SOXU_EVENT_MAX_ROWS = "7"
+      $env:SOXU_EVENT_MIN_AGE_SECS = "not-a-number"
+      $env:SOXU_EVENT_MAX_BYTES = "0"
+      $env:SOXU_EVENT_VACUUM = "on"
+      $overridden = Get-RetentionConfig
+      Add-SelfTestCheck $checks "retention-env-overrides" `
+        ((-not $overridden.enabled) -and $overridden.maxRows -eq 7 -and $overridden.maxBytes -eq 0 -and
+          $overridden.minAgeSecs -eq $DefaultEventMinAgeSecs -and $overridden.vacuum -and
+          @($overridden.envOverrides).Count -eq 4) `
+        ("enabled={0} maxRows={1} maxBytes={2} minAgeSecs={3} vacuum={4} overrides={5}" -f `
+          $overridden.enabled, $overridden.maxRows, $overridden.maxBytes, $overridden.minAgeSecs,
+          $overridden.vacuum, (@($overridden.envOverrides) -join ','))
+    } finally {
+      foreach ($name in $envNames) {
+        [Environment]::SetEnvironmentVariable($name, $envBackup[$name])
+      }
     }
 
     $selfSample = Get-ProcessSample -Ids @($PID) -Warnings (New-Warnings) -Index 1
@@ -743,16 +1384,24 @@ function Invoke-SelfTest {
     Add-SelfTestCheck $checks "relative-paths" ($absoluteLeaks.Count -eq 0) `
       ("offenders={0}" -f $absoluteLeaks.Count)
 
-    $probeReport = New-RuntimeMetricsReport -Ids @($PID) -Dir $eventsDir -Samples 1 -Interval 0 -Depth 3
+    $probeFixture = ($null -ne $sqliteExe -and $sqliteFixturesOk)
+    $probeReport = New-RuntimeMetricsReport -Ids @($PID) -Dir $eventsDir -Samples 1 -Interval 0 -Depth 3 -RunFixture $probeFixture -FixtureRowCount 50
     $jsonText = $probeReport | ConvertTo-Json -Depth 8
     $parsed = $jsonText | ConvertFrom-Json
     $roundTripOk = $parsed.schemaVersion -eq $MetricsSchemaVersion -and
     @($parsed.processes).Count -eq 1 -and
     @($parsed.samples).Count -eq 1 -and
     $parsed.data.exists -and
-    $parsed.PSObject.Properties.Name -contains "warnings"
+    $parsed.PSObject.Properties.Name -contains "warnings" -and
+    $parsed.PSObject.Properties.Name -contains "retention" -and
+    $parsed.PSObject.Properties.Name -contains "fixture" -and
+    $parsed.retention.eventRows -eq 2 -and
+    $parsed.retention.payloadBytes -eq 4 -and
+    (-not $probeFixture -or ($parsed.fixture.status -eq "ok" -and $parsed.fixture.rowsInserted -eq 50))
     Add-SelfTestCheck $checks "json-roundtrip" $roundTripOk `
-      ("bytes={0} processes={1} samples={2}" -f $jsonText.Length, @($parsed.processes).Count, @($parsed.samples).Count)
+      ("bytes={0} processes={1} samples={2} retentionRows={3} fixture={4}" -f `
+        $jsonText.Length, @($parsed.processes).Count, @($parsed.samples).Count, `
+        $parsed.retention.eventRows, (Format-Value $parsed.fixture.status))
   } finally {
     if (Test-Path -LiteralPath $tempRoot) {
       try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop } catch {
@@ -782,7 +1431,7 @@ if ($SelfTest) {
   exit (Invoke-SelfTest)
 }
 
-$report = New-RuntimeMetricsReport -Ids $ProcessId -Dir $DataDir -Samples $SampleCount -Interval $IntervalMilliseconds -Depth $MaxDepth
+$report = New-RuntimeMetricsReport -Ids $ProcessId -Dir $DataDir -Samples $SampleCount -Interval $IntervalMilliseconds -Depth $MaxDepth -RunFixture ([bool]$Fixture) -FixtureRowCount $FixtureRows
 
 if ($Json) {
   $report | ConvertTo-Json -Depth 8

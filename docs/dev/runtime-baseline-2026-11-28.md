@@ -96,3 +96,51 @@ Stop-Process -Id $p.Id
 | 线程数 | 20 | 20 | 0 |
 
 结论：逐页追平未抬高常驻；单页 500 条的上界只在追平期间短暂生效，空闲后回落。追平期间的峰值仍属**未实测**（需要 RPC 客户端制造 >1000 条积压），阶段 2 一并补齐。
+
+## 8. 阶段 3 事件留存口径与固定负载夹具（`collect-runtime-metrics.ps1` v2）
+
+`#222` 把观测脚本从「页级存储事实」扩展到「留存事实 + 可复现的写入压力」，报告契约版本由 1 升到 2（只做加法，既有字段语义不变）。
+
+### 8.1 `retention` 块
+
+字段名与 `crates/soxu-daemon/src/store.rs` 的 `RetentionState` 对齐：配置一侧由环境变量推断（缺省值镜像 Rust 常量），事实一侧只读自库。
+
+| 字段 | 来源 | 口径 |
+| :--- | :--- | :--- |
+| `enabled` / `maxRows` / `maxBytes` / `minAgeSecs` / `vacuum` | `SOXU_EVENT_*` 环境变量，缺省 `true` / `50000` / `1073741824` / `604800` / `false` | 与 `RetentionConfig::from_env` 逐条对齐：留存只认 `off`/`0`/`false`/`no`/`disabled` 关断词，`VACUUM` 只认 `on`/`1`/`true`/`yes`/`enabled` 启开词；非法数字静默回落缺省 |
+| `headSeq` | `meta.event_head_seq` | 键缺失（旧库或留存关闭）为 `null`，不报错 |
+| `prunedThrough` | `meta.event_pruned_through` | 同上 |
+| `payloadBytes` | `SUM(LENGTH(CAST(payload_json AS BLOB)))` | 与 Rust `PAYLOAD_BYTES_SQL` 同一条表达式；`LENGTH(text)` 返回字符数，多字节 UTF-8 会少算 |
+| `eventRows` / `oldestSeq` / `newestSeq` | `event_log` | 空日志为 `0` / `null` / `null`（`newestSeq` 不用 0，避免与真实 `seq = 0` 混淆） |
+| `source` / `envOverrides` | 脚本附加 | 事实取自哪个库（优先根级 `soxu-daemon.db`）、哪些环境变量真正生效 |
+
+退化形态一律用 `0`（数量）或 `null`（序号）表达，原因写在 `warnings`。脚本**不复刻裁剪算法**：`H`/`P` 的推进策略，以及行数、最短时长、字节预算三条边界如何取交并集，全部由 `store.rs` 单方面定义。
+
+### 8.2 `-Fixture`：固定负载夹具
+
+- 把 `soxu-daemon.db`（及 `-wal`/`-shm`，若存在）复制到 `$env:TEMP` 下的临时目录，**所有写入只发生在副本**；源库只做文件复制，脚本前后哈希一致。
+- 副本内以**单事务**插入 `-FixtureRows`（默认 10 000）条恰好 16 384 B 的合法 JSON `payload_json`（用 `substr(hex(zeroblob(9000)), 1, 16350)` 生成填充，SQL 文本不随行数增长）；副本缺 `event_log` 时按 store.rs 的 DDL 建表，并在 `fixture.createdEventLog` 标注。
+- 报告插入前后的 `pageCount` / `freelistCount` / `payloadBytes` / `eventRows`；测量前对副本执行 `PRAGMA wal_checkpoint(TRUNCATE)`，避免未 checkpoint 的 WAL 让页数失真。
+- 对账：`verification.deltaMatch` 要求「报告的 `delta.payloadBytes`」与「SQL 直查夹具行字节数」完全相等。
+- 结束后删除临时目录；失败时保留路径并写入 `fixture.tempDir`（**绝对路径**，贴报告前请自行脱敏）。
+
+2026-11-29 实测（现存 1 200 行、payload 265 560 B 的样例库副本）：
+
+| 指标 | 插入前 | 插入后 | 差值 |
+| :--- | ---: | ---: | ---: |
+| `eventRows` | 1 200 | 11 200 | +10 000 |
+| `payloadBytes` | 265 560 | 164 105 560 | +163 840 000 |
+| `pageCount`（4 KiB 页） | 181 | 41 434 | +41 253 |
+| `freelistCount` | 0 | 0 | 0 |
+
+`verification`：`rowBytes = 16384`、`rowsMatch`/`bytesMatch`/`deltaMatch` 全为 `true`（误差 0）；源库 SHA-256 前后一致；单次耗时约 2.4 s。
+
+复现：
+
+```powershell
+pwsh -NoProfile -File scripts/collect-runtime-metrics.ps1 -DataDir '<数据目录>' -Fixture -Json
+# 不写源库的自检（含夹具小样本、双序号缺键、环境变量推断）：
+pwsh -NoProfile -File scripts/collect-runtime-metrics.ps1 -SelfTest
+```
+
+结论与边界：这组数字只说明「写入 160 MB payload 会让主库增长约 161 MB、freelist 不变」，不构成对 Rust 裁剪实现的验收；裁剪收益（删行 + `wal_checkpoint` + `VACUUM` 的差值）仍须由阶段 3 的实测补齐。
