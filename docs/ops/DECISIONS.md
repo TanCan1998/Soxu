@@ -94,3 +94,18 @@
   - **口径纪律**：`run_started_at` 在排队 run 上等于创建时间，排队等待只能从**首个 job 的 `started_at`** 读出；墙钟只能用 job 起止计算，不能用 run 的 API 时间戳凑。
 - **校验与契约**：`verify-ci-gate.ps1` 新增硬编码版本、版本来源接线、缓存键维度、并发组/取消/queue 合法组合、摘要接线断言；`test-ci-gate.ps1` 扩到 514 项断言（含 8 个负向变体与 Summary 脱敏用例）；`test-read-mise-versions.ps1` 81 项断言；`check-all.ps1` 在 `mise.toml`/读取脚本/`ci.yml` 变更时自动跑版本自测。
 - **未验证边界**（不得当作已完成）：① 联动仓未实际运行 `release.yml`（无 `v*` 正式 tag 授权，也未确认 `SOXU_RELEASES_TOKEN`/`SOXU_DEPLOY_KEY`），`macos-15-intel` 原生 Runner 与 daemon 冒烟**未在真实发布 run 中执行**，只做了 workflow 语法与安全自检；② `main` 自身 ref 的排队未直接实测（禁止 push `main`），以同配置的非取消分组实测替代；③ `queue: max` 的多 pending 能力在本仓不可用（见决策 4），本 PR 不声称取得 `queue: max` 通过证据。
+
+## ADR-013：进程树硬收敛分阶段落地，先以证明语义和 Windows Job Object 收口
+
+- **状态**：已采纳（2026-11-29，设计与 P1 已合入，P2 由 `#234` 实施）
+- **背景**：PTY、脚本与原生 CLI 驱动三条回收路径长期以终止命令退出码作为成功判据；Windows `taskkill /T` 与 Unix 组信号都可能出现「命令成功但后代仍存活」。`docs/dev/process-tree-convergence-plan.md` 已给出 E0–E3 证据分级、平台机制、失败矩阵与回滚方案。
+- **决策**：
+  1. P1 只统一证明报告，不改变机制；`is_success()` 继续与旧布尔值逐位一致，禁止把 E0 伪报成成员级或内核容器证据。
+  2. Windows P2 采用每会话匿名 Job Object（`KILL_ON_JOB_CLOSE`，不设 breakaway），通过 `portable_pty::Child::as_raw_handle()` 在 spawn 后、会话可见前指派；指派失败降级 `taskkill /T` 并记录 `assign_denied`。
+  3. 接受 D1 的建时竞态，收敛判定同时要求 Job 的 `active_processes == 0`（E3）与最近一次快照无该 root 的后代；创建时入 Job（C）另立任务，不 fork `portable-pty`。
+  4. `sysinfo` 成员枚举、macOS 组/父子级上限与 Linux cgroup v2 默认关闭的可选强化归 P3；不阻塞 Windows 切片。
+  5. 未收敛对外仍保持既有 `Failed`/`unconfirmed`，只新增内部证明字段，不改 `PtyExitStatus` 状态枚举。
+  6. 宽限窗口沿用 5 秒，TERM→KILL 升级另计，总上限 10 秒；提供 `SOXU_TREE_JOB=off` 与 `SOXU_TREE_PROOF=off` 回退。
+  7. 本波先接 PTY；脚本与驱动域在 P2b 复用同一语义。任何「命令退出 0」都不得升级为 E2/E3。
+- **验证边界**：Windows Job 路径必须在真机验证 T1/T2/T6/T7；非 Windows 只以编译矩阵证明依赖不参与，不得声称 macOS/Linux 成员枚举已完成。P1 当前三处接线仅记录机制与证据等级，残留 PID 列表为空。
+- **收口要求**：P2 合入必须附 `check-all`、真实 PTY 生命周期证据、`SOXU_TREE_JOB=off` 回退证据与 AOCI 对齐；未达到时保持 Issue 开放，不以任务书或设计文档替代运行证据。
