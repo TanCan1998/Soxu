@@ -73,6 +73,14 @@ $DocsOrGovernancePaths = @(
   "paseo.json", "scripts/mise-doctor.ps1", "scripts/setup-hooks.ps1", "scripts/setup-worktree.ps1",
   "scripts/collect-runtime-metrics.ps1"
 )
+# 治理级只读运维脚本：只做采集与基线比对，不编译 Rust、不构建 PWA。
+# 这里只登记具体脚本，并额外放行 scripts/tests/ 下的治理回归测试；
+# 其余 scripts/** 一律视为未归因并回退全量，避免把任意新脚本一概放行。
+$GovernanceScriptPaths = @(
+  "scripts/fixed-load-baseline.ps1"
+)
+$GovernanceScriptTestDir = "scripts/tests/"
+$GovernanceScriptTestPrefix = "test-"
 
 $reasons = [System.Collections.Generic.List[string]]::new()
 $fallbackReasons = [System.Collections.Generic.List[string]]::new()
@@ -105,6 +113,18 @@ function Test-StructuredRepoPath([string]$PathValue) {
     if ($segment -eq "" -or $segment -eq "." -or $segment -eq "..") { return $false }
   }
   return $true
+}
+
+function Test-GovernanceScriptPath([string]$PathValue) {
+  # 只承认两类窄范围路径：显式登记的治理脚本，或 scripts/tests/ 单层的 test-*.ps1。
+  # 不做 scripts/** 前缀放行，未知脚本仍交给调用方按未归因回退全量。
+  if ($GovernanceScriptPaths -contains $PathValue) { return $true }
+  if (-not $PathValue.StartsWith($GovernanceScriptTestDir, $pathComparison)) { return $false }
+  $fileName = $PathValue.Substring($GovernanceScriptTestDir.Length)
+  # 嵌套子目录不属于治理回归测试目录的既定布局，不得借此放宽归因。
+  if ($fileName.Contains('/')) { return $false }
+  return $fileName.StartsWith($GovernanceScriptTestPrefix, $pathComparison) -and
+    $fileName.EndsWith(".ps1", $pathComparison)
 }
 
 function Get-SanitizedProcessDetail([string]$Text, [int]$ExitCode) {
@@ -805,6 +825,12 @@ if (-not $fullScope) {
     ) {
       $runPaseoOrchestration = $true
       Add-Reason "paseo_orchestration:$path"
+      continue
+    }
+
+    if (Test-GovernanceScriptPath $path) {
+      # 治理级只读运维脚本与治理回归测试：只需要治理与隐私门禁。
+      Add-Reason "governance_script:$path"
       continue
     }
 
