@@ -225,6 +225,21 @@ impl PtySession {
         crate::pty::is_terminal_state(lock(&self.snapshot).state)
     }
 
+    /// 终态回调是否已执行过（宿主据此判定输出泵句柄是否可能晚到）。
+    #[must_use]
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    /// 取出输出泵线程句柄（唯一所有权：取走后本会话不再持有它）。
+    ///
+    /// 终态通常由输出泵线程自己触发，所以这里只做非阻塞移交，调用方必须到别的线程
+    /// `join`；在泵线程里 `join` 自己会自锁。
+    #[must_use]
+    pub fn take_pump_handle(&self) -> Option<JoinHandle<()>> {
+        lock(&self.pump).take()
+    }
+
     /// 是否已超过空闲阈值（仅运行中会话可回收）。
     #[must_use]
     pub fn is_idle(&self, now: Instant, timeout: Duration) -> bool {
@@ -325,6 +340,9 @@ impl PtySession {
     }
 
     /// 有界等待输出泵收敛；返回 `true` 表示泵已在期限内结束。
+    ///
+    /// 句柄可能已被终态回调移交给回收器（终态即摘表，而摘表先于宿主等待），那时这里
+    /// 只剩完成标志可等：泵线程在 `run_pump` 返回后立即置位，因此结论不变。
     #[must_use]
     pub fn wait_pump(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
