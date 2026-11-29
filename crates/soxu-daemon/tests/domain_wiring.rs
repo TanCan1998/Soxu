@@ -1366,8 +1366,8 @@ use soxu_git::GitProbe;
 #[cfg(any(windows, target_os = "linux"))]
 use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope};
 use soxu_protocol::{
-    CheckpointId, CheckpointState, CommitPreviewRequest, ListCheckpointsRequest,
-    RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget,
+    CheckpointId, CommitPreviewRequest, ListCheckpointsRequest, RewindPreviewRequest,
+    RewindTargetAction, RewindWorktreeTarget,
 };
 
 /// Checkpoint 记录编码（`soxu-git` 的 `record::encoding::Reader::id`）要求工作区与会话
@@ -1848,9 +1848,9 @@ async fn git_checkpoint_list_rpc_returns_records_in_turn_order() {
         assert_eq!(
             summary.state,
             if record.coverage.complete {
-                CheckpointState::Complete
+                soxu_protocol::CheckpointState::Complete
             } else {
-                CheckpointState::Incomplete
+                soxu_protocol::CheckpointState::Incomplete
             }
         );
         assert_eq!(
