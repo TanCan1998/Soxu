@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-11-29T04:38:19Z",
+  "updated_at": "2026-11-29T06:06:00Z",
   "files": {
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "cb8dc4e4afc5f1f5c4bfef67a3fa3a11f0f44433f137fd10ed39fd71cee6b1a7",
-      "size": 162499,
-      "normalized_sha256": "cb8dc4e4afc5f1f5c4bfef67a3fa3a11f0f44433f137fd10ed39fd71cee6b1a7"
+      "sha256": "21f29be986c963663e90dbc347a03c2809a80e53b56c1ad33fba1b10dc7ad9b1",
+      "size": 163314,
+      "normalized_sha256": "21f29be986c963663e90dbc347a03c2809a80e53b56c1ad33fba1b10dc7ad9b1"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1737,11 +1737,17 @@
       "size": 4676,
       "normalized_sha256": "acfec585ebee583e11e808867b235a5268b15feb5d664acad2fd2f2d46b780d2"
     },
+    "docs/dev/memory-safety-plan-2026-11-29.md": {
+      "role": "index",
+      "sha256": "cd40bcbce932a3f46b2d0ef3352b250c60009ba4570de18623bcc5391bf300fa",
+      "size": 16885,
+      "normalized_sha256": "cd40bcbce932a3f46b2d0ef3352b250c60009ba4570de18623bcc5391bf300fa"
+    },
     "docs/dev/resource-lifecycle-and-retention.md": {
       "role": "index",
-      "sha256": "5e115671815492868c9396a6cb53796d4edd805fe23075a5f05f2641d4b642f6",
-      "size": 13996,
-      "normalized_sha256": "5e115671815492868c9396a6cb53796d4edd805fe23075a5f05f2641d4b642f6"
+      "sha256": "13c58ad0731dc03955af0552366e793ece6aec2ea5fd82732eeb90dabc52d08d",
+      "size": 14186,
+      "normalized_sha256": "13c58ad0731dc03955af0552366e793ece6aec2ea5fd82732eeb90dabc52d08d"
     },
     "docs/dev/runtime-baseline-2026-11-28.md": {
       "role": "index",
@@ -1775,9 +1781,9 @@
     },
     "docs/ops/PROGRESS.md": {
       "role": "index",
-      "sha256": "42bfee9c94d9bc4f662f4fe2d3188af73347c701fc689090b89350eb1218bb38",
-      "size": 8271,
-      "normalized_sha256": "42bfee9c94d9bc4f662f4fe2d3188af73347c701fc689090b89350eb1218bb38"
+      "sha256": "50bc4a6930695e285007537e8d7964128bb30e4a45e8286f65e3d61c500e347f",
+      "size": 9152,
+      "normalized_sha256": "50bc4a6930695e285007537e8d7964128bb30e4a45e8286f65e3d61c500e347f"
     },
     "docs/user/getting-started.md": {
       "role": "index",
