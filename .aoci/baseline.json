@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-11-29T00:27:11Z",
+  "updated_at": "2026-11-29T01:18:42Z",
   "files": {
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "40ddc0a17ad03ab6c738850f19fd1d038991a6efdd773fc3ee94d60419ef221d",
-      "size": 161754,
-      "normalized_sha256": "40ddc0a17ad03ab6c738850f19fd1d038991a6efdd773fc3ee94d60419ef221d"
+      "sha256": "db3005eced8b2934e84e488171e9ce506502322524534809c57a72c03ce54235",
+      "size": 161756,
+      "normalized_sha256": "db3005eced8b2934e84e488171e9ce506502322524534809c57a72c03ce54235"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1145,9 +1145,9 @@
     },
     "crates/soxu-git/src/commit.rs": {
       "role": "index",
-      "sha256": "28d967230d52f9f3965cc8afbb389bcfcff561bac84ed89708ad3d79f5eecb00",
-      "size": 77632,
-      "normalized_sha256": "28d967230d52f9f3965cc8afbb389bcfcff561bac84ed89708ad3d79f5eecb00"
+      "sha256": "9e7102e2227f64bc7d12d014d4a8ba15515c7c92c9f6028b508697a51a7c4bc7",
+      "size": 113337,
+      "normalized_sha256": "9e7102e2227f64bc7d12d014d4a8ba15515c7c92c9f6028b508697a51a7c4bc7"
     },
     "crates/soxu-git/src/diff.rs": {
       "role": "index",
@@ -1181,9 +1181,9 @@
     },
     "crates/soxu-git/src/lib.rs": {
       "role": "index",
-      "sha256": "3e7bd337c9f70492caf9adbe908a590190cdc334fef76e95888c13f41af7de5f",
-      "size": 4792,
-      "normalized_sha256": "3e7bd337c9f70492caf9adbe908a590190cdc334fef76e95888c13f41af7de5f"
+      "sha256": "04cf3b158f3f6f085a9ea136b40dd7e2715aebba7bdb7bc9a7192b1f49488188",
+      "size": 4950,
+      "normalized_sha256": "04cf3b158f3f6f085a9ea136b40dd7e2715aebba7bdb7bc9a7192b1f49488188"
     },
     "crates/soxu-git/src/probe.rs": {
       "role": "index",
@@ -1364,6 +1364,12 @@
       "sha256": "07e5a5bda23d272fc4a672c8b0d069db9b337ef1b979b11c8dc1653da2228b59",
       "size": 35229,
       "normalized_sha256": "07e5a5bda23d272fc4a672c8b0d069db9b337ef1b979b11c8dc1653da2228b59"
+    },
+    "crates/soxu-git/tests/commit_tree.rs": {
+      "role": "observe",
+      "sha256": "6eb100a0d02919ca8a6d6b9bec86dc5b15a27511135936a968a6f94ecda4171e",
+      "size": 25162,
+      "normalized_sha256": "6eb100a0d02919ca8a6d6b9bec86dc5b15a27511135936a968a6f94ecda4171e"
     },
     "crates/soxu-git/tests/diff.rs": {
       "role": "observe",
@@ -1757,9 +1763,9 @@
     },
     "docs/ops/PROGRESS.md": {
       "role": "index",
-      "sha256": "143739b15a3cd2f7f796228a91956d148cc226ac50f0feb1e15ba8c7a06bb43d",
-      "size": 7783,
-      "normalized_sha256": "143739b15a3cd2f7f796228a91956d148cc226ac50f0feb1e15ba8c7a06bb43d"
+      "sha256": "41c957c5d44aad32bcb304a059ec630def6b42f5b907228112b012982b12dae5",
+      "size": 7788,
+      "normalized_sha256": "41c957c5d44aad32bcb304a059ec630def6b42f5b907228112b012982b12dae5"
     },
     "docs/user/getting-started.md": {
       "role": "index",
