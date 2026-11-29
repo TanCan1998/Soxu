@@ -18,15 +18,15 @@
 | **M5** | GPUI 核心视图 | ✅ 完成 | 时间线合批与工具/审批卡、输入舱 6 档权限与统计、右栏 Diff/Files、7 分区设置与核心模态（`#131`/`#132`/`#134`） |
 | **M6** | 脚本、PTY、检索与自动化 | ✅ 功能完成 | 契约（`#137`）、脚本 + 受控 PTY（`#142`）、检索/Onboarding（`#141`）、调度与 50k Diff（`#146`）、传输契约（`#149`）、端到端 26 项冒烟（`#152`）；剩余发版级打包 dry-run |
 | **M7** | 资源生命周期与事件留存 | ✅ 完成 | 采集/门禁（`#158`/`#163`）、追平分页（`#164`）、PTY/脚本生命周期（`#168`）、事件留存双序号（`#171`）、桌面/PWA 上限（`#172`）、1 GiB 字节预算（`#213`） |
-| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2（`#224`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）；剩余 Job Object/进程组成员级证明、固定负载观测基线 |
+| **M8** | 内存与进程硬收敛 | 🟡 进行中 | 运行时指标 v2/v3（`#224`/`#229`）、PTY 泵线程有界回收（`#225`）、进程树硬收敛设计（`#227`）、P1 统一证明层（`#231`）；剩余 Windows Job Object（`#234`）、Unix 成员枚举、固定负载观测基线 |
 
 ---
 
 ## 2. 当前阶段（2026-11-29）
 
-- **主线基线**：`main` = `df553db`（`CompareCheckpoints` 只读 RPC 已合入）。
-- **最近合入**：`#226` 接线 `CompareCheckpoints`；`#225` PTY 泵线程常态有界回收；`#224` 运行时指标 schema v2（`retention`、`payloadBytes`、双序号、只读 URI）。
-- **进行中**：`#227` 进程树硬收敛与成员级回收设计（`design-227-process-tree-convergence`，`pi/magpie/group/jev-adaptive`，`high`）；只产出设计文档，不改业务代码。
+- **主线基线**：`main` = `4dce026`（P1 进程树证明层已合入）。
+- **最近合入**：`#233` P1 进程树证明层；`#232` 运行时指标 schema v3（进程树、summary、PID 复用防护）；`#230` 进程树硬收敛设计文档。
+- **进行中**：`#234` Windows Job Object 进程树硬收敛（P2，PTY 切片，`pi/magpie/group/jev-adaptive`，`high`）；Job 指派失败降级 `taskkill /T`，成功证据只认 E3。
 - **已接线**：`PreviewRewind`、`PreviewStructuredCommit`、`ListCheckpoints`、`CompareCheckpoints` 均走真实 `soxu-git` 只读路径。
 - **仍未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 仍为 `Unsupported`，等待写入口授权模型的三项裁决（开关、hooks 适配、`prune` 立项）。
 - **已知缺口**：`ClientHello` 无能力字段；M6 门控是守护进程级（`SOXU_DAEMON_FEATURES`，缺省全关）；调度节拍需宿主驱动，独立入口尚未起定时器。
@@ -63,7 +63,7 @@
 
 - **已自动回收**：PTY 空闲会话 60 秒回收、终态墓碑 64 条/300 秒、脚本终态保留 64 条、事件留存每 5 分钟一轮、广播慢消费者背压后从持久日志补读、桌面/PWA 各 500 轮且 8 MB 上限。
 - **已修复**：PTY 维护任务可停止（`#212`）、脚本 drain 句柄纳管（`#219`）、PTY 泵线程非阻塞交接 + 2 秒有界 join（`#225`）。
-- **剩余风险**：Windows `taskkill /T` 成功不等于成员级退出；Unix 非组长只能证明直接子进程；孙进程自行 `setsid`/breakaway 可逃逸；事件库删除后空闲页不自动归还；GPUI/PWA 尚无固定负载长跑基线。
+- **剩余风险**：P1 已统一证明语义，但仍无成员级证据；Windows `taskkill /T` 成功不等于成员级退出；Unix 非组长只能证明直接子进程；孙进程自行 `setsid`/breakaway 可逃逸；事件库删除后空闲页不自动归还；GPUI/PWA 尚无固定负载长跑基线。
 - **结论**：当前没有已证实的无界增长型泄漏；但“进程树硬收敛”和“固定负载观测”仍未闭环，不能宣称内存安全已完全收口。
 
 ---
@@ -79,12 +79,13 @@
 
 ## 5. 下一步行动队列
 
-1. **#227 设计收口**：评审进程树硬收敛文档，裁决 Windows Job 方案与 `unsafe_code = "forbid"` 的边界，再拆实现 Issue。
-2. **观测基线**：扩展 `collect-runtime-metrics.ps1` 的 PTY/脚本/drain/DB 口径，补固定负载三次采样，形成趋势而非单点。
-3. **M3 写入口**：hooks/签名适配器与崩溃恢复执行；`Execute*` 仍需用户授权模型。
-4. **M3 剩余**：整仓 `prune`/`repair` 写入口待范围与数据保全证据；`finish_schedule_run` 待宿主执行器接线。
-5. **M6-D 发布核验**：正式 tag 前做一次打包 dry-run（需用户给版本号）。
-6. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
+1. **P2 Windows Job Object（`#234`）**：PTY 会话 Job + `KILL_ON_JOB_CLOSE`，E3 证明，`SOXU_TREE_JOB=off` 回退。
+2. **P3 Unix 成员枚举**：`setsid` 会话/进程组枚举 + TERM→KILL；macOS 降级为组/父子级。
+3. **观测基线**：扩展 `collect-runtime-metrics.ps1` 的 PTY/脚本/drain/DB 口径，补固定负载三次采样，形成趋势而非单点。
+4. **M3 写入口**：hooks/签名适配器与崩溃恢复执行；`Execute*` 仍需用户授权模型。
+5. **M3 剩余**：整仓 `prune`/`repair` 写入口待范围与数据保全证据；`finish_schedule_run` 待宿主执行器接线。
+6. **M6-D 发布核验**：正式 tag 前做一次打包 dry-run（需用户给版本号）。
+7. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
 
 ---
 
@@ -104,5 +105,5 @@
 ## 7. 历史归档
 
 - [`PROGRESS-ARCHIVE.md`](PROGRESS-ARCHIVE.md)：2026-11-28 前的波次记录、验收证据与旧行动队列。
-- [`LESSONS.md`](LESSONS.md)：活跃规则速查表（L-001…L-024）。
-- [`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-012。
+- [`LESSONS.md`](LESSONS.md)：活跃规则速查表（L-001…L-025）。
+- [`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-013。
