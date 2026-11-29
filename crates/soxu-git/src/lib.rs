@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 mod checkpoint;
+mod commit;
 mod diff;
 mod probe;
 mod project;
@@ -25,6 +26,14 @@ pub use checkpoint::{
     SafetyDomain, SafetyError, SafetyIncomplete, SafetyLifecycle, SafetyOptions, SafetyPolicy,
     SafetyProtectionState, SafetyRetentionPolicy, SafetySnapshotRecord, SafetyStage,
     SafetyUntrackedPolicy, SafetyVerificationState, rewind_plan_digest, verify_rewind_approval,
+};
+pub use commit::{
+    CommitBlocker, CommitBlockerCode, CommitChangeKind, CommitConfigSource, CommitContentSource,
+    CommitHookPresence, CommitHooksSummary, CommitIndexAction, CommitIndexSyncPlan,
+    CommitIndexUpdate, CommitPathPreview, CommitPlanBindings, CommitPlanPreview, CommitPlanTotals,
+    CommitPolicy, CommitPreviewError, CommitPreviewRequest, CommitRenamePreview, CommitRisk,
+    CommitSelection, CommitSigningSummary, CommitStagedChange, CommitStagedLeftover,
+    CommitTreeEntry, commit_plan_digest, verify_commit_plan,
 };
 pub use diff::{
     DiffBaseline, DiffChange, DiffError, DiffFileMode, DiffKind, DiffObservation, DiffOutput,
