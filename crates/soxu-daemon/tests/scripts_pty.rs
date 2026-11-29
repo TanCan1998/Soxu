@@ -11,8 +11,9 @@ use soxu_daemon::pty::{
     PtySpawnSpec,
 };
 use soxu_daemon::scripts::{
-    FeatureGate, ReapOutcome, RunScriptOptions, SCRIPT_MAX_CONCURRENT_RUNS,
-    SCRIPT_OUTPUT_LIMIT_BYTES, ScriptEventSink, ScriptService,
+    FeatureGate, ReapOutcome, RunScriptOptions, SCRIPT_DRAIN_JOIN_GRACE,
+    SCRIPT_MAX_CONCURRENT_RUNS, SCRIPT_OUTPUT_LIMIT_BYTES, ScriptEventSink, ScriptRunner,
+    ScriptService,
 };
 use soxu_protocol::{
     ActionableError, DaemonFeature, ErrorCode, ManagedScriptEntry, OpenPtyRequest, PtyCloseReason,
@@ -472,6 +473,9 @@ async fn timeout_stops_run_and_reclaims_process_tree_within_bounds() {
         sink.phases().last().copied(),
         Some(soxu_protocol::ScriptLifecyclePhase::Stopped)
     );
+    // 超时终止后 stdout/stderr 读取任务必须在归集窗口内收口，不则不充许
+    // 把「进程已终止」当成「输出流已收口」。
+    wait_drains_idle(service.runner()).await;
 }
 
 #[tokio::test]
@@ -1099,6 +1103,144 @@ async fn dropping_runner_cancels_running_runs() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// 脚本域：stdout/stderr drain 任务句柄纳管（Issue #218）
+// ---------------------------------------------------------------------------
+
+/// 正常退出 + stdout/stderr 双流大输出：终态后 drain 必须仍有界归零，
+/// 且不得因为 join 而把「正常退出」降级成回收未确认。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_output_normal_exit_settles_drains() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let entry = script_entry("flood-both", "stub_child_floods_both");
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(RecordingScriptSink::default());
+    let service = ScriptService::new(enabled_scripts(), sink);
+
+    let accepted = accepted_snapshot(
+        service
+            .handle(Some(root.path()), run_request("flood-both"))
+            .expect("脚本应可执行"),
+    );
+    let final_snapshot = wait_terminal(&service, &accepted.run_id).await;
+    assert_eq!(final_snapshot.state, ScriptRunState::Exited);
+    assert_eq!(final_snapshot.exit_code, Some(0));
+
+    // 输出预算不变：双流合计仍被 256 KiB 硬上限截断。
+    let output = service.runner().output(&accepted.run_id).expect("输出快照");
+    assert!(
+        output.as_bytes().len() <= SCRIPT_OUTPUT_LIMIT_BYTES,
+        "输出必须仍受预算截断，实际 {} 字节",
+        output.as_bytes().len()
+    );
+    assert!(output.truncated(), "超预算必须置截断标记");
+
+    wait_drains_idle(service.runner()).await;
+    assert_eq!(
+        service
+            .runner()
+            .reap_outcome(&accepted.run_id)
+            .expect("回收结论"),
+        Some(ReapOutcome::NotRequired),
+        "大输出正常退出路径不得登记回收未确认"
+    );
+}
+
+/// `Stop` 路径：运行中先看到两个活动 drain（证明句柄确实被持有），
+/// 停止后必须在归集窗口内归零。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_request_settles_drains_within_grace() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let entry = script_entry("stoppable", "stub_child_idles");
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(RecordingScriptSink::default());
+    let service = ScriptService::new(enabled_scripts(), sink);
+
+    let accepted = accepted_snapshot(
+        service
+            .handle(Some(root.path()), run_request("stoppable"))
+            .expect("脚本应可执行"),
+    );
+    wait_state(&service, &accepted.run_id, ScriptRunState::Running).await;
+    // 长驻运行时两个读取者阻塞在管道上：活动 drain 必须能被观测到。
+    wait_active_drains(service.runner(), 2).await;
+
+    service
+        .runner()
+        .stop(&accepted.run_id, false)
+        .expect("停止请求应被接受");
+    let final_snapshot = wait_terminal(&service, &accepted.run_id).await;
+    assert_eq!(final_snapshot.state, ScriptRunState::Cancelled);
+
+    wait_drains_idle(service.runner()).await;
+    assert_eq!(
+        service
+            .runner()
+            .reap_outcome(&accepted.run_id)
+            .expect("回收结论"),
+        Some(ReapOutcome::ExitedAfterStop),
+        "停止后必须先确认子进程退出，再收口输出读取"
+    );
+}
+
+/// daemon 关停：多个运行共 4 个 drain 必须先被 abort、再有界等待归零。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_settles_every_drain_task() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let entry = script_entry("idler", "stub_child_idles");
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(RecordingScriptSink::default());
+    let service = ScriptService::new(enabled_scripts(), sink);
+
+    let mut accepted = Vec::new();
+    for _ in 0..2 {
+        accepted.push(accepted_snapshot(
+            service
+                .handle(Some(root.path()), run_request("idler"))
+                .expect("脚本应可执行"),
+        ));
+    }
+    for snapshot in &accepted {
+        wait_state(&service, &snapshot.run_id, ScriptRunState::Running).await;
+    }
+    wait_active_drains(service.runner(), 4).await;
+
+    let report = service.runner().shutdown(Duration::from_secs(10));
+    assert_eq!(report.requested, 2);
+    assert!(report.unconfirmed.is_empty(), "脚本必须被有界取消");
+    assert_eq!(
+        service.runner().active_drains(),
+        0,
+        "关停返回时不得残留任何输出读取任务"
+    );
+}
+
+/// 有界等待活动 drain 数达到期望值（证明句柄确实被持有并登记）。
+async fn wait_active_drains(runner: &ScriptRunner, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while runner.active_drains() < expected {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "活动 drain 数未在 10s 内达到 {expected}（当前 {}）",
+            runner.active_drains()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// 有界等待活动 drain 归零：归零是「输出流已收口」的可判别证据，不靠日志断言。
+async fn wait_drains_idle(runner: &ScriptRunner) {
+    let deadline = tokio::time::Instant::now() + SCRIPT_DRAIN_JOIN_GRACE + Duration::from_secs(5);
+    while runner.active_drains() > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "输出读取任务未在有界窗口内归零（当前 {} 个）",
+            runner.active_drains()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// 可闸停的生命周期事件出口：把「状态已写、`Started` 事件尚未发出」的瞬间钉住。
 ///
 /// 只有 `Started` 相位在闸门放行前阻塞在出口内部，其余相位直接记录，
@@ -1294,6 +1436,26 @@ fn stub_child_floods_stdout() {
         written += chunk.len();
     }
     out.flush().expect("桩刷新");
+}
+
+/// 受控子进程桩：stdout 与 stderr 同时刷出远超输出预算的字节。
+#[test]
+#[ignore = "受控子进程桩：仅由父测试经当前二进制重新执行"]
+fn stub_child_floods_both() {
+    const TOTAL_BYTES: usize = 512 * 1024;
+    let chunk = [b'y'; 8192];
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut out = stdout.lock();
+    let mut err = stderr.lock();
+    let mut written = 0;
+    while written < TOTAL_BYTES {
+        out.write_all(&chunk).expect("桩 stdout 输出");
+        err.write_all(&chunk).expect("桩 stderr 输出");
+        written += chunk.len();
+    }
+    out.flush().expect("桩 stdout 刷新");
+    err.flush().expect("桩 stderr 刷新");
 }
 
 /// 受控子进程桩：长时间挂起，用于验证超时后的进程树回收。
