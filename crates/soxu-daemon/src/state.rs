@@ -13,13 +13,18 @@ use chrono::Utc;
 use soxu_core::{CoreOrchestrator, DraftSaveOutcome, ReconcileRequest};
 use soxu_magpie::{EnvironmentMode, discover_environment};
 use soxu_protocol::{
-    ActionableError, ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, DaemonEvent,
-    DaemonFeature, ErrorCode, EventEnvelope, HandoffAnchorCard, HealthSnapshot, PROTOCOL_VERSION,
-    PairedDeviceSummary, PendingUserInputRequest, ProjectSummary, PtyCommand, PtyEvent,
-    QueuedMessageItem, QuickChatSummary, RpcCommand, RpcDomainCommand, RpcRequest, RpcResponse,
-    RpcResultData, ScheduleEvent, ScheduleRunResult, ScriptCommand, ScriptLifecycleEvent,
-    SessionSummary, SessionTarget, StateSnapshot, SubagentSummary, TurnLifecycleState,
-    TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+    ActionableError, ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, CheckpointId,
+    CommitContentSource, CommitHook, CommitIndexSyncPlan, CommitPathPreview, CommitPathRisk,
+    CommitPlanPreview, CommitPreviewRequest, CommitVerificationRequirements, DaemonEvent,
+    DaemonFeature, ErrorCode, EventEnvelope, GitOperationId, GitPathChange, GitPathChangeKind,
+    GitPlanBlocker, HandoffAnchorCard, HealthSnapshot, PROTOCOL_VERSION, PairedDeviceSummary,
+    PendingUserInputRequest, ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem,
+    QuickChatSummary, RewindActionScope, RewindPathPreview, RewindPlanPreview,
+    RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcDomainCommand,
+    RpcRequest, RpcResponse, RpcResultData, SafetyId, ScheduleEvent, ScheduleRunResult,
+    ScriptCommand, ScriptLifecycleEvent, SessionSummary, SessionTarget, StateSnapshot,
+    SubagentSummary, TurnLifecycleState, TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket,
+    WorkspaceIsolation, WorkspaceSummary,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +61,20 @@ pub const DAEMON_FEATURES_ENV: &str = "SOXU_DAEMON_FEATURES";
 
 /// 调度定义持久化文件名（与 `soxu-daemon.db` 同放在宿主数据目录）。
 pub const SCHEDULES_STORE_FILE: &str = "schedules.json";
+
+/// Git 操作状态目录名，相对于宿主数据目录。
+///
+/// 该目录只承载 Checkpoint / Safety 记录与私有 index 占位路径，位于应用数据目录内，
+/// **永不进入仓库**；它的存在使 `preview_rewind` / `preview_commit` 的只读路径零写入：
+/// 预览本身不改 ref、主 index、工作树，也不新建任何目录（Issue #200 红线）。
+pub const GIT_STATE_DIR_NAME: &str = "git";
+
+/// 预览票据的有效期（分钟）。
+///
+/// 结构化提交的 Git 侧计划不带期限，而协议 `CommitPlanPreview::expires_at` 必填；
+/// 这里与结构化提交发布票据同源取 15 分钟，仅作展示与重检超时提示，
+/// 不参与任何授权判定（本切片不开放写入口）。
+const GIT_PREVIEW_TICKET_TTL_MINUTES: i64 = 15;
 
 /// 调度 tick 开关：`off`/`0`/`false`/`no`/`disabled` 关闭，缺省开启。
 ///
@@ -161,6 +180,27 @@ impl DomainServices {
             pty: PtyHost::new(gate.clone(), sink, pty_backend),
         })
     }
+}
+
+/// 准备 Git 操作状态目录（宿主数据目录下的 `git/`），返回其绝对路径。
+///
+/// 只建目录本身，不创建任何记录或 index：目录必须在预览前已存在，
+/// 因为记录解析要求真实的独占目录（Linux 上还要求 `0700`）。
+fn prepare_git_state_dir(base: &Path) -> std::io::Result<PathBuf> {
+    let dir = base.join(GIT_STATE_DIR_NAME);
+    if dir.is_dir() {
+        return Ok(dir);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::fs::create_dir(&dir)?;
+    }
+    Ok(dir)
 }
 
 /// 读取宿主能力位配置；未设置时全关（M6 契约红线：能力位缺省关闭）。
@@ -498,6 +538,17 @@ impl DaemonState {
             data_dir,
             Arc::clone(&pty_backend),
         )?;
+        // Git 操作状态目录：在宿主数据目录内一次性准备（绝不进入仓库）。
+        // 只在这里建目录，预览路径因此保持零写入；准备失败仅告警，
+        // 后续预览会以明确的三要素错误拒绝服务，而不是隐式建目录。
+        if let Some(dir) = data_dir
+            && let Err(error) = prepare_git_state_dir(dir)
+        {
+            tracing::warn!(
+                detail = %error,
+                "Git 操作状态目录准备失败：Git 预览将拒绝服务"
+            );
+        }
 
         Ok(Self {
             store,
@@ -981,11 +1032,13 @@ impl DaemonState {
 
     fn dispatch_command(&self, cmd: RpcCommand) -> Result<RpcResultData, ActionableError> {
         match cmd {
+            // 只读 Git 预览：本切片只接线两个预览命令（Issue #200）。
+            // 写入口与其余 Git 动作仍显式回 `Unsupported` 三要素，不靠“没分支”静默失败。
+            RpcCommand::PreviewRewind(request) => self.preview_rewind(request),
+            RpcCommand::PreviewStructuredCommit(request) => self.preview_structured_commit(request),
             RpcCommand::ListCheckpoints(_)
             | RpcCommand::CompareCheckpoints(_)
-            | RpcCommand::PreviewRewind(_)
             | RpcCommand::ExecuteRewind(_)
-            | RpcCommand::PreviewStructuredCommit(_)
             | RpcCommand::ExecuteStructuredCommit(_)
             | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
                 ErrorCode::Unsupported,
@@ -1629,6 +1682,119 @@ impl DaemonState {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Git 只读预览（Issue #200）
+    //
+    // 顺序红线与 M6 域命令同构：先把非法请求挡在 Git 之前，再按 `workspace_id`
+    // 解析受控工作区根，最后才派生 git 子进程。
+    //
+    // 只读红线：两个预览都不写 ref、主 index、工作树或对象库；唯一被触碰的
+    // 外部路径是宿主数据目录下的 Git 操作状态目录，且只在 `open` 阶段一次性
+    // 准备（`prepare_git_state_dir`），预览本身零写入。
+    // -----------------------------------------------------------------------
+
+    /// `preview_rewind`：协议请求 → Git 只读计划 → 协议预览。
+    ///
+    /// 阻断项非空时返回 `Conflict`，完整 blockers 以协议 JSON 形态留在
+    /// `diagnostic_detail`，不静默降级为“空计划”。
+    fn preview_rewind(
+        &self,
+        request: RewindPreviewRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        let root = self.resolve_workspace_root(&request.workspace_id)?;
+        if request.actions.is_empty() {
+            return Err(git_validation_err(
+                "Rewind 预览请求缺少动作",
+                "至少需要一个 Rewind 动作",
+            ));
+        }
+        let state_directory = self.git_state_dir()?;
+        let git_request = soxu_git::RewindPreviewRequest {
+            workspace_id: request.workspace_id.clone(),
+            session_id: request.session_id.clone(),
+            actions: request
+                .actions
+                .iter()
+                .map(git_rewind_target_action)
+                .collect(),
+        };
+        let plan = run_git_plane(move |runtime| {
+            let probe = discover_git_probe()?;
+            let options = soxu_git::RewindOptions::new(state_directory);
+            runtime
+                .block_on(probe.preview_rewind(&root, &git_request, &options))
+                .map_err(rewind_preview_err)
+        })?;
+        if !plan.blockers.is_empty() {
+            let blockers: Vec<GitPlanBlocker> = plan.blockers.iter().map(rewind_blocker).collect();
+            return Err(git_blockers_conflict("Rewind", &blockers));
+        }
+        Ok(RpcResultData::RewindPreviewed(rewind_plan_preview(&plan)))
+    }
+
+    /// `preview_structured_commit`：协议选中集 → Git 只读计划 → 协议预览。
+    ///
+    /// 协议只携带 `selected_paths`，因此一律按工作树当前内容提交（首版语义）；
+    /// 阻断项处理与 Rewind 同构。
+    fn preview_structured_commit(
+        &self,
+        request: CommitPreviewRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        let root = self.resolve_workspace_root(&request.workspace_id)?;
+        if request.selected_paths.is_empty() {
+            return Err(git_validation_err(
+                "结构化提交预览缺少选中路径",
+                "至少需要一个选中路径",
+            ));
+        }
+        let state_directory = self.git_state_dir()?;
+        let paths: Vec<String> = request.selected_paths.clone();
+        let plan = run_git_plane(move |runtime| {
+            let probe = discover_git_probe()?;
+            let policy = soxu_git::CommitPolicy {
+                state_directory,
+                ..soxu_git::CommitPolicy::default()
+            };
+            let git_request =
+                soxu_git::CommitPreviewRequest::worktree(paths.into_iter().map(String::into_bytes));
+            runtime
+                .block_on(probe.preview_commit(&root, &git_request, &policy))
+                .map_err(commit_preview_err)
+        })?;
+        if !plan.blockers.is_empty() {
+            let blockers: Vec<GitPlanBlocker> = plan.blockers.iter().map(commit_blocker).collect();
+            return Err(git_blockers_conflict("结构化提交", &blockers));
+        }
+        Ok(RpcResultData::StructuredCommitPreviewed(
+            commit_plan_preview(&plan, &request.workspace_id)?,
+        ))
+    }
+
+    /// 解析 Git 操作状态目录：绝对路径且已存在，否则 fail-closed。
+    ///
+    /// 不在这里建目录：预览路径必须零写入，目录由守护进程启动阶段负责准备。
+    fn git_state_dir(&self) -> Result<PathBuf, ActionableError> {
+        let Some(base) = self.data_dir.as_ref() else {
+            return Err(ActionableError::new(
+                ErrorCode::WorkspaceDamaged,
+                "守护进程未绑定宿主数据目录，Git 预览不可用",
+                "该请求未执行，ref、主 index、工作树与对象库均未修改",
+                "请以携带数据目录的方式启动守护进程后重试",
+            ));
+        };
+        let dir = base.join(GIT_STATE_DIR_NAME);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(ActionableError::new(
+                ErrorCode::WorkspaceDamaged,
+                "Git 操作状态目录当前不可用",
+                "该请求未执行，ref、主 index、工作树与对象库均未修改",
+                "请核对守护进程数据目录的权限与完整性后重试",
+            )
+            .with_diagnostic("Git 操作状态目录缺失或不是目录"));
+        }
+        Ok(dir)
+    }
+
     /// 推进一次调度（宿主按自身节拍驱动，或测试推进 `ManualClock`）。
     ///
     /// 心跳节奏由 `agent_idle` 决定是否跳过；触发事件经同一信封下发。
@@ -1899,6 +2065,496 @@ pub fn schedules_agent_idle(sessions: &[SessionSummary]) -> bool {
     !sessions.iter().any(session_occupies_agent)
 }
 
+// ---------------------------------------------------------------------------
+// Git 只读预览：异步桥接、错误映射与协议转换
+// ---------------------------------------------------------------------------
+
+/// 发现可信 Git 可执行文件；失败即 `InternalError`（宿主 Git 不可用，不是请求错误）。
+fn discover_git_probe() -> Result<soxu_git::GitProbe, ActionableError> {
+    soxu_git::GitProbe::discover()
+        .map_err(|error| git_internal_err("未找到可用的 Git 可执行文件", &error))
+}
+
+/// 在同步 RPC 调度器里跑 Git 预览所需的异步探针。
+///
+/// 预览内部经 `tokio::process` 派生 git 子进程，因此必须处于异步运行时；而 RPC 调度
+/// 是同步的，且可能已经在 AXUM / WebSocket 的异步线程上（current-thread 与多线程
+/// 运行时都可能）。嵌套 `Runtime::block_on` 会 panic，`block_in_place` 在 current-thread
+/// 运行时同样 panic。这里固定「私有线程 + current-thread 运行时 + 一次性通道」，
+/// 任何调用上下文都能安全收敛且不 panic。
+fn run_git_plane<T, F>(work: F) -> Result<T, ActionableError>
+where
+    T: Send + 'static,
+    F: FnOnce(&tokio::runtime::Runtime) -> Result<T, ActionableError> + Send + 'static,
+{
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("soxu-git-preview".to_owned())
+        .spawn(move || {
+            let outcome = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => work(&runtime),
+                Err(error) => Err(git_internal_err("创建 Git 预览运行时失败", &error)),
+            };
+            // 接收端可能已随宿主关停而放弃：发送失败不再上报。
+            let _ = sender.send(outcome);
+        });
+    if let Err(error) = spawned {
+        return Err(git_internal_err("派生 Git 预览线程失败", &error));
+    }
+    receiver.recv().unwrap_or_else(|_| {
+        Err(ActionableError::new(
+            ErrorCode::InternalError,
+            "Git 预览线程未回传结果",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重试；若持续失败请查看守护进程诊断日志",
+        ))
+    })
+}
+
+/// 非法请求（含空选中集、越界预算）：在任何 Git 查询之前拒绝。
+fn git_validation_err(summary: &str, detail: &str) -> ActionableError {
+    ActionableError::new(
+        ErrorCode::ValidationFailed,
+        summary,
+        "该请求未执行，ref、主 index、工作树与对象库均未修改",
+        "请修正请求参数后重新预览",
+    )
+    .with_diagnostic(detail.to_owned())
+}
+
+/// IO / 内部错误：一律 `InternalError`，不把 Git 原始输出当用户可读摘要。
+fn git_internal_err(summary: &str, detail: &impl std::fmt::Display) -> ActionableError {
+    ActionableError::new(
+        ErrorCode::InternalError,
+        summary,
+        "该请求未执行，ref、主 index、工作树与对象库均未修改",
+        "请稍后重试；若持续失败请查看守护进程诊断日志",
+    )
+    .with_diagnostic(detail.to_string())
+}
+
+/// 仓库阻断：`Conflict` 三要素 + 完整 blockers（协议形态 JSON）留在诊断详情。
+///
+/// blockers 的 `path` 始终是仓库相对路径，诊断详情因此不含本机绝对路径。
+fn git_blockers_conflict(kind: &str, blockers: &[GitPlanBlocker]) -> ActionableError {
+    let codes: Vec<String> = blockers
+        .iter()
+        .map(|blocker| format!("{:?}", blocker.code))
+        .collect();
+    ActionableError::new(
+        ErrorCode::Conflict,
+        format!("{kind}预览存在 {} 项阻断", blockers.len()),
+        "该请求未执行，ref、主 index、工作树与对象库均未修改",
+        "请在界面逐条处理阻断项后重新预览",
+    )
+    .with_diagnostic(
+        serde_json::json!({
+            "blockers": blockers,
+            "codes": codes,
+        })
+        .to_string(),
+    )
+}
+
+/// `RewindError` → 三要素错误。
+///
+/// 分类：请求不合法 → `ValidationFailed`；目标不存在 → `NotFound`；
+/// 仓库/计划阻断与漂移 → `Conflict`（保留 blockers）；平台能力缺位 → `Unsupported`；
+/// 其余 IO/Git 失败 → `InternalError`。
+fn rewind_preview_err(error: soxu_git::RewindError) -> ActionableError {
+    use soxu_git::RewindError;
+    match error {
+        RewindError::Invalid(detail) => git_validation_err("Rewind 预览请求不合法", detail),
+        RewindError::Budget(detail) => git_validation_err("Rewind 预览预算越界", detail),
+        RewindError::UnknownTarget(detail) => ActionableError::new(
+            ErrorCode::NotFound,
+            "找不到 Rewind 预览目标",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请刷新 Checkpoint 列表后重试",
+        )
+        .with_diagnostic(detail),
+        RewindError::TargetMismatch => git_validation_err(
+            "Rewind 目标属于其他工作区或会话",
+            "目标记录与请求的工作区/会话不一致",
+        ),
+        RewindError::Record(detail) => ActionableError::new(
+            ErrorCode::SafetyIncomplete,
+            "Rewind 目标快照记录不可用于预览",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新捕获该目标的 Safety 快照后重试",
+        )
+        .with_diagnostic(detail),
+        RewindError::Blocked(plan) => git_blockers_conflict(
+            "Rewind",
+            &plan.blockers.iter().map(rewind_blocker).collect::<Vec<_>>(),
+        ),
+        RewindError::Drift
+        | RewindError::DigestMismatch
+        | RewindError::BindingMismatch
+        | RewindError::ActionMismatch
+        | RewindError::Expired
+        | RewindError::Replayed => ActionableError::new(
+            ErrorCode::Conflict,
+            "Rewind 预览期间仓库或请求发生漂移",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新预览以获取新的计划与摘要",
+        ),
+        RewindError::UnsupportedPlatform => ActionableError::new(
+            ErrorCode::Unsupported,
+            "当前平台缺少稳定句柄锚定能力，Rewind 预览未启用",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请在受支持平台或后续版本上重试",
+        ),
+        RewindError::Timeout => git_internal_err("Rewind 预览超时", &"预览预算内未完成"),
+        RewindError::Git { code, stderr } => git_internal_err(
+            "Rewind 预览的 Git 命令失败",
+            &format!("退出码 {code:?}: {}", String::from_utf8_lossy(&stderr)),
+        ),
+        RewindError::Probe(error) => git_internal_err("Rewind 预览的仓库探针失败", &error),
+        RewindError::Io(error) => git_internal_err("Rewind 预览的本地 IO 失败", &error),
+    }
+}
+
+/// `CommitPreviewError` → 三要素错误（分类口径与 Rewind 一致）。
+fn commit_preview_err(error: soxu_git::CommitPreviewError) -> ActionableError {
+    use soxu_git::CommitPreviewError;
+    match error {
+        CommitPreviewError::Invalid(detail) => {
+            git_validation_err("结构化提交预览请求不合法", detail)
+        }
+        CommitPreviewError::Budget(detail) => git_validation_err("结构化提交预览预算越界", detail),
+        CommitPreviewError::Blocked(plan) => git_blockers_conflict(
+            "结构化提交",
+            &plan.blockers.iter().map(commit_blocker).collect::<Vec<_>>(),
+        ),
+        CommitPreviewError::DigestMismatch | CommitPreviewError::Drift => ActionableError::new(
+            ErrorCode::Conflict,
+            "结构化提交预览期间仓库或输入发生漂移",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新预览以获取新的计划与摘要",
+        ),
+        CommitPreviewError::Timeout => git_internal_err("结构化提交预览超时", &"预览预算内未完成"),
+        CommitPreviewError::Git { code, stderr } => git_internal_err(
+            "结构化提交预览的 Git 命令失败",
+            &format!("退出码 {code:?}: {}", String::from_utf8_lossy(&stderr)),
+        ),
+        CommitPreviewError::Probe(error) => {
+            git_internal_err("结构化提交预览的仓库探针失败", &error)
+        }
+        CommitPreviewError::Io(error) => git_internal_err("结构化提交预览的本地 IO 失败", &error),
+    }
+}
+
+/// Git 侧阻断码 → 协议错误码。
+///
+/// Git 侧只给稳定字符串（`RewindBlockerCode::error_code` /
+/// `CommitBlockerCode::error_code`），这里做唯一一处字符串→枚举映射。
+fn blocker_error_code(code: &str) -> ErrorCode {
+    match code {
+        "workspace_damaged" => ErrorCode::WorkspaceDamaged,
+        "conflict" => ErrorCode::Conflict,
+        "safety_incomplete" => ErrorCode::SafetyIncomplete,
+        "identity_changed" => ErrorCode::IdentityChanged,
+        "policy_denied" => ErrorCode::PolicyDenied,
+        _ => ErrorCode::ValidationFailed,
+    }
+}
+
+/// Git 原始路径字节 → 协议字符串。
+///
+/// 协议路径字段是 `String`，无法承载非 UTF-8 字节；这里保留可解码部分并在
+/// 无法解码时使用替换字符。计划摘要与授权绑定始终在 Git 侧的原始字节上计算，
+/// 因此显示层的降级不会放宽任何写入前提。
+fn display_path(path: &[u8]) -> String {
+    String::from_utf8_lossy(path).into_owned()
+}
+
+fn rewind_blocker(blocker: &soxu_git::RewindBlocker) -> GitPlanBlocker {
+    GitPlanBlocker {
+        code: blocker_error_code(blocker.code.error_code()),
+        path: blocker.path.as_deref().map(display_path),
+        summary: blocker.summary.clone(),
+    }
+}
+
+fn commit_blocker(blocker: &soxu_git::CommitBlocker) -> GitPlanBlocker {
+    GitPlanBlocker {
+        code: blocker_error_code(blocker.code.error_code()),
+        path: blocker.path.as_deref().map(display_path),
+        // Git 侧的提交阻断不带自述文本，稳定摘要由阻断码唯一给出。
+        summary: blocker.code.summary().to_owned(),
+    }
+}
+
+fn rewind_change_kind(kind: soxu_git::RewindChangeKind) -> GitPathChangeKind {
+    match kind {
+        soxu_git::RewindChangeKind::Added => GitPathChangeKind::Added,
+        soxu_git::RewindChangeKind::Replaced => GitPathChangeKind::Modified,
+        soxu_git::RewindChangeKind::Deleted => GitPathChangeKind::Deleted,
+        soxu_git::RewindChangeKind::Unchanged => GitPathChangeKind::Unchanged,
+    }
+}
+
+fn commit_change_kind(kind: soxu_git::CommitChangeKind) -> GitPathChangeKind {
+    match kind {
+        soxu_git::CommitChangeKind::Added => GitPathChangeKind::Added,
+        soxu_git::CommitChangeKind::Deleted => GitPathChangeKind::Deleted,
+        soxu_git::CommitChangeKind::TypeChanged => GitPathChangeKind::Modified,
+        soxu_git::CommitChangeKind::Unchanged | soxu_git::CommitChangeKind::Unsupported => {
+            GitPathChangeKind::Unchanged
+        }
+        soxu_git::CommitChangeKind::Modified => GitPathChangeKind::Modified,
+    }
+}
+
+fn staged_change_kind(kind: soxu_git::CommitStagedChange) -> GitPathChangeKind {
+    match kind {
+        soxu_git::CommitStagedChange::Added => GitPathChangeKind::Added,
+        soxu_git::CommitStagedChange::Deleted => GitPathChangeKind::Deleted,
+        soxu_git::CommitStagedChange::Modified | soxu_git::CommitStagedChange::ModeChanged => {
+            GitPathChangeKind::Modified
+        }
+    }
+}
+
+fn rewind_path_preview(preview: &soxu_git::RewindPathPreview) -> RewindPathPreview {
+    RewindPathPreview {
+        change: GitPathChange {
+            kind: rewind_change_kind(preview.change),
+            path: display_path(&preview.path),
+            previous_path: None,
+        },
+        current_content_digest: preview.current_content_digest.clone(),
+        target_blob_oid: preview.target_blob_oid.clone(),
+    }
+}
+
+fn rewind_target_action(action: &soxu_git::RewindTargetAction) -> RewindTargetAction {
+    match action {
+        soxu_git::RewindTargetAction::RestoreWorktree { target } => {
+            RewindTargetAction::RestoreWorktree {
+                target: match target {
+                    soxu_git::RewindWorktreeTarget::Checkpoint { checkpoint_id } => {
+                        RewindWorktreeTarget::Checkpoint {
+                            checkpoint_id: CheckpointId(checkpoint_id.clone()),
+                        }
+                    }
+                    soxu_git::RewindWorktreeTarget::Safety { safety_id } => {
+                        RewindWorktreeTarget::Safety {
+                            safety_id: SafetyId(safety_id.clone()),
+                        }
+                    }
+                },
+            }
+        }
+        soxu_git::RewindTargetAction::RestoreIndex { safety_id } => {
+            RewindTargetAction::RestoreIndex {
+                safety_id: SafetyId(safety_id.clone()),
+            }
+        }
+    }
+}
+
+fn git_rewind_target_action(action: &RewindTargetAction) -> soxu_git::RewindTargetAction {
+    match action {
+        RewindTargetAction::RestoreWorktree { target } => {
+            soxu_git::RewindTargetAction::RestoreWorktree {
+                target: match target {
+                    RewindWorktreeTarget::Checkpoint { checkpoint_id } => {
+                        soxu_git::RewindWorktreeTarget::Checkpoint {
+                            checkpoint_id: checkpoint_id.0.clone(),
+                        }
+                    }
+                    RewindWorktreeTarget::Safety { safety_id } => {
+                        soxu_git::RewindWorktreeTarget::Safety {
+                            safety_id: safety_id.0.clone(),
+                        }
+                    }
+                },
+            }
+        }
+        RewindTargetAction::RestoreIndex { safety_id } => {
+            soxu_git::RewindTargetAction::RestoreIndex {
+                safety_id: safety_id.0.clone(),
+            }
+        }
+    }
+}
+
+fn rewind_action_scope(scope: &soxu_git::RewindActionScope) -> RewindActionScope {
+    RewindActionScope {
+        action: rewind_target_action(&scope.action),
+        paths: scope.paths.iter().map(|path| display_path(path)).collect(),
+    }
+}
+
+fn rewind_plan_preview(plan: &soxu_git::RewindPlan) -> RewindPlanPreview {
+    RewindPlanPreview {
+        operation_id: GitOperationId(plan.operation_id.clone()),
+        workspace_id: plan.workspace_id.clone(),
+        session_id: plan.session_id.clone(),
+        actions: plan.actions.iter().map(rewind_action_scope).collect(),
+        worktree_changes: plan
+            .worktree_changes
+            .iter()
+            .map(rewind_path_preview)
+            .collect(),
+        index_changes: plan.index_changes.iter().map(rewind_path_preview).collect(),
+        blockers: plan.blockers.iter().map(rewind_blocker).collect(),
+        estimated_safety_bytes: plan.estimated_safety_bytes,
+        plan_digest: plan.plan_digest.clone(),
+        expires_at: plan.expires_at,
+    }
+}
+
+fn commit_content_source(source: soxu_git::CommitContentSource) -> CommitContentSource {
+    match source {
+        soxu_git::CommitContentSource::Worktree => CommitContentSource::Worktree,
+        soxu_git::CommitContentSource::Staged => CommitContentSource::Index,
+    }
+}
+
+/// Git 风险标记 → 协议风险标记。
+///
+/// 协议只建模三种风险（体积、二进制、敏感内容）；Git 侧的 `IgnoredPath`
+/// 没有协议对应值，本切片不下发（不是降级：它本身不构成阻断）。
+fn commit_path_risk(risk: soxu_git::CommitRisk) -> Option<CommitPathRisk> {
+    match risk {
+        soxu_git::CommitRisk::LargeFile => Some(CommitPathRisk::SizeLimit),
+        soxu_git::CommitRisk::Binary => Some(CommitPathRisk::Binary),
+        soxu_git::CommitRisk::SensitivePath | soxu_git::CommitRisk::SensitiveContent => {
+            Some(CommitPathRisk::SensitiveContent)
+        }
+        soxu_git::CommitRisk::IgnoredPath => None,
+    }
+}
+
+fn commit_path_preview(preview: &soxu_git::CommitPathPreview) -> CommitPathPreview {
+    CommitPathPreview {
+        change: GitPathChange {
+            kind: commit_change_kind(preview.change),
+            path: display_path(&preview.path),
+            previous_path: preview.rename_peer.as_deref().map(display_path),
+        },
+        source: commit_content_source(preview.source),
+        // 协议字段是内容摘要；计划条目的 blob OID 就是发布内容在对象库中的
+        // 内容标识，因此直接用它，不另造摘要口径。
+        content_digest: preview.planned.as_ref().map(|entry| entry.blob_oid.clone()),
+        size_bytes: preview.planned_bytes,
+        risks: preview
+            .risks
+            .iter()
+            .filter_map(|risk| commit_path_risk(*risk))
+            .collect(),
+    }
+}
+
+/// Git hook 名 → 协议 hook 枚举；协议只建模三个会影响提交的 hook。
+fn commit_hook(name: &str) -> Option<CommitHook> {
+    match name {
+        "pre-commit" => Some(CommitHook::PreCommit),
+        "prepare-commit-msg" => Some(CommitHook::PrepareCommitMsg),
+        "commit-msg" => Some(CommitHook::CommitMsg),
+        _ => None,
+    }
+}
+
+/// Git 计划 → 协议预览。
+///
+/// `parent_oid` / `target_ref` 在协议里是非可选字段：detached / unborn HEAD 会先
+/// 产生 Git 侧阻断并走 `Conflict`，因此这里缺字段属于内部不变量破坏，
+/// 以 `InternalError` fail-closed，不伪造父提交或分支。
+fn commit_plan_preview(
+    plan: &soxu_git::CommitPlanPreview,
+    workspace_id: &str,
+) -> Result<CommitPlanPreview, ActionableError> {
+    let parent_oid = plan
+        .parent_oid
+        .clone()
+        .ok_or_else(|| internal_preview_invariant("计划缺少父提交绑定"))?;
+    let target_branch_ref = plan
+        .target_ref
+        .as_deref()
+        .map(display_path)
+        .ok_or_else(|| internal_preview_invariant("计划缺少提交目标 ref"))?;
+    let files: Vec<CommitPathPreview> = plan.selections.iter().map(commit_path_preview).collect();
+    Ok(CommitPlanPreview {
+        operation_id: GitOperationId(plan.operation_id.clone()),
+        workspace_id: workspace_id.to_owned(),
+        parent_oid,
+        target_branch_ref,
+        selected_paths: plan
+            .selections
+            .iter()
+            .map(|selection| display_path(&selection.path))
+            .collect(),
+        files,
+        unselected_staged_paths: plan
+            .staged_leftovers
+            .iter()
+            .map(|leftover| GitPathChange {
+                kind: staged_change_kind(leftover.change),
+                path: display_path(&leftover.path),
+                previous_path: None,
+            })
+            .collect(),
+        replaced_staged_paths: plan
+            .selections
+            .iter()
+            .filter(|selection| selection.index_action == soxu_git::CommitIndexAction::Replace)
+            .map(|selection| GitPathChange {
+                kind: GitPathChangeKind::Modified,
+                path: display_path(&selection.path),
+                previous_path: None,
+            })
+            .collect(),
+        requirements: CommitVerificationRequirements {
+            hooks: plan
+                .hooks
+                .hooks
+                .iter()
+                .filter(|hook| hook.present)
+                .filter_map(|hook| commit_hook(&hook.name))
+                .collect(),
+            hook_adapter_available: plan.hooks.adapter_available,
+            signature_required: plan.hooks.signing.required,
+        },
+        // `install_paths` 是发布后需要写入的主 index 条目；删除条目不是 install。
+        index_sync: CommitIndexSyncPlan {
+            install_paths: plan
+                .index_sync
+                .updates
+                .iter()
+                .filter(|update| update.planned_after.is_some())
+                .map(|update| display_path(&update.path))
+                .collect(),
+            preserve_staged_paths: plan
+                .index_sync
+                .retained_staged
+                .iter()
+                .map(|path| display_path(path))
+                .collect(),
+        },
+        blockers: plan.blockers.iter().map(commit_blocker).collect(),
+        plan_digest: plan.plan_digest.clone(),
+        // Git 侧计划不带期限：协议必填字段沿用发布票据同源有效期（仅展示/重检提示）。
+        expires_at: plan.created_at + chrono::Duration::minutes(GIT_PREVIEW_TICKET_TTL_MINUTES),
+    })
+}
+
+fn internal_preview_invariant(detail: &str) -> ActionableError {
+    ActionableError::new(
+        ErrorCode::InternalError,
+        "Git 预览计划不满足协议不变量",
+        "该请求未执行，ref、主 index、工作树与对象库均未修改",
+        "请重试；若持续失败请升级守护进程",
+    )
+    .with_diagnostic(detail.to_owned())
+}
+
 fn lock_err(name: &str) -> ActionableError {
     ActionableError::new(
         ErrorCode::InternalError,
@@ -1932,6 +2588,7 @@ mod git_operation_tests {
     use super::*;
     use serde_json::json;
 
+    /// 写入口与状态查询仍显式回 `Unsupported` 三要素（本切片不开放写能力）。
     #[test]
     fn git_operation_rpc_returns_actionable_unsupported() {
         let state = DaemonState::open(None, "http://127.0.0.1:0", false).expect("打开测试守护进程");
@@ -1957,17 +2614,7 @@ mod git_operation_tests {
                     "workspace_id": "ws-1", "session_id": "session-1", "from": endpoint, "to": endpoint
                 }),
             ),
-            (
-                "preview_rewind",
-                json!({"workspace_id": "ws-1", "session_id": "session-1", "actions": []}),
-            ),
             ("execute_rewind", approval.clone()),
-            (
-                "preview_structured_commit",
-                json!({
-                    "workspace_id": "ws-1", "selected_paths": ["src/lib.rs"], "message": "更新示例"
-                }),
-            ),
             ("execute_structured_commit", approval),
             (
                 "get_git_operation_status",
@@ -1979,20 +2626,54 @@ mod git_operation_tests {
         ];
 
         for (method, params) in commands {
-            let command = serde_json::from_value(json!({"method": method, "params": params}))
-                .expect("解析 Git 操作命令");
-            let response = state.handle_rpc(RpcRequest {
-                request_id: method.into(),
-                command,
-            });
+            let response = rpc_response(&state, method, params);
             assert_eq!(response.request_id, method);
-            assert!(!response.ok);
+            assert!(!response.ok, "{method} 必须保持 Unsupported");
             assert!(response.result.is_none());
             let error = response.error.expect("返回三要素错误");
-            assert_eq!(error.code, ErrorCode::Unsupported);
+            assert_eq!(error.code, ErrorCode::Unsupported, "{method}");
             assert!(error.summary_zh.contains("尚未接入"));
             assert!(!error.impact_scope_zh.is_empty());
             assert!(!error.remediation_zh.is_empty());
         }
+    }
+
+    /// 两个预览命令不再落到 `Unsupported`：未登记工作区先命中 `NotFound`。
+    ///
+    /// 未知工作区必须在派生任何 Git 子进程之前被拒，因此只建内存守护进程（无数据目录）
+    /// 也足以证明路由已接通且顺序正确。
+    #[test]
+    fn git_preview_rpc_requires_registered_workspace() {
+        let state = DaemonState::open(None, "http://127.0.0.1:0", false).expect("打开测试守护进程");
+        let commands = [
+            (
+                "preview_rewind",
+                json!({"workspace_id": "ws-1", "session_id": "session-1", "actions": []}),
+            ),
+            (
+                "preview_structured_commit",
+                json!({
+                    "workspace_id": "ws-1", "selected_paths": ["src/lib.rs"], "message": "更新示例"
+                }),
+            ),
+        ];
+
+        for (method, params) in commands {
+            let response = rpc_response(&state, method, params);
+            assert!(!response.ok, "{method} 必须拒绝未登记工作区");
+            let error = response.error.expect("返回三要素错误");
+            assert_eq!(error.code, ErrorCode::NotFound, "{method}");
+            assert!(error.impact_scope_zh.contains("未执行"));
+            assert!(!error.remediation_zh.is_empty());
+        }
+    }
+
+    fn rpc_response(state: &DaemonState, method: &str, params: serde_json::Value) -> RpcResponse {
+        let command = serde_json::from_value(json!({"method": method, "params": params}))
+            .expect("解析 Git 操作命令");
+        state.handle_rpc(RpcRequest {
+            request_id: method.into(),
+            command,
+        })
     }
 }

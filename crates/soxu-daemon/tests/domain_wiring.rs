@@ -72,10 +72,19 @@ fn open_state_with(
 }
 
 fn register_workspace(state: &DaemonState, root: &Path) -> String {
+    register_workspace_with(state, root, WORKSPACE_ID, "prj_m6_wiring")
+}
+
+fn register_workspace_with(
+    state: &DaemonState,
+    root: &Path,
+    workspace_id: &str,
+    project_id: &str,
+) -> String {
     let display = root.to_string_lossy().into_owned();
     state
         .upsert_project(ProjectSummary {
-            project_id: "prj_m6_wiring".to_owned(),
+            project_id: project_id.to_owned(),
             name: "M6 接线夹具项目".to_owned(),
             display_path: "~/project-fixture".to_owned(),
             root_path: display.clone(),
@@ -87,8 +96,8 @@ fn register_workspace(state: &DaemonState, root: &Path) -> String {
         .expect("登记夹具项目");
     state
         .upsert_workspace(WorkspaceSummary {
-            workspace_id: WORKSPACE_ID.to_owned(),
-            project_id: "prj_m6_wiring".to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            project_id: project_id.to_owned(),
             project_name: "M6 接线夹具项目".to_owned(),
             display_path: display,
             branch: "main".to_owned(),
@@ -105,7 +114,7 @@ fn register_workspace(state: &DaemonState, root: &Path) -> String {
             updated_at: Utc::now(),
         })
         .expect("登记夹具工作区");
-    WORKSPACE_ID.to_owned()
+    workspace_id.to_owned()
 }
 
 /// 当前测试二进制路径（作为受控子进程桩）。
@@ -516,11 +525,7 @@ fn rpc(state: &Arc<DaemonState>, request_id: &str, command: RpcCommand) -> RpcRe
 }
 
 fn expect_ok(response: RpcResponse) -> RpcResultData {
-    assert!(
-        response.ok,
-        "期望成功，实际错误：{:?}",
-        response.error.map(|error| error.summary_zh)
-    );
+    assert!(response.ok, "期望成功，实际错误：{:?}", response.error);
     response.result.expect("成功响应必须带结果")
 }
 
@@ -1318,18 +1323,32 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
     assert!(!observed.is_empty(), "订阅客户端必须收到 PTY 输出分片");
 
     // 事件都发生在订阅之后：此时再连的客户端不会被回放历史 M6 事件。
+    //
+    // 断言按 `seq` 边界而不是「500ms 内事件静默」：PTY 输出结束后的脚本生命周期
+    // 事件是真实的新事件，仍可能合法到达；历史重放才是红线。这个写法消除了
+    // Windows CI 上因事件仍在飞行而偶发的假失败。
+    let barrier = state.latest_seq().expect("读取订阅前的事件边界");
     let mut late = ws_connect(_addr).await;
-    match tokio::time::timeout(Duration::from_millis(500), late.next()).await {
-        Err(_) => {}
-        Ok(Some(Ok(WsMsg::Text(raw)))) => {
-            let envelope: EventEnvelope<DaemonEvent> =
-                serde_json::from_str(raw.as_str()).expect("下行事件必须是事件信封");
-            assert!(
-                pty_event_of(&envelope.payload).is_none(),
-                "未携带 after_seq 的新连接不得收到历史 M6 事件"
-            );
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, late.next()).await {
+            Err(_) => break,
+            Ok(None) | Ok(Some(Err(_))) => break,
+            Ok(Some(Ok(WsMsg::Text(raw)))) => {
+                let envelope: EventEnvelope<DaemonEvent> =
+                    serde_json::from_str(raw.as_str()).expect("下行事件必须是事件信封");
+                if pty_event_of(&envelope.payload).is_some() {
+                    assert!(
+                        envelope.seq > barrier,
+                        "未携带 after_seq 的新连接不得收到历史 M6 事件：seq={} 边界={}",
+                        envelope.seq,
+                        barrier
+                    );
+                }
+            }
+            Ok(Some(Ok(_))) => {}
         }
-        Ok(other) => panic!("后连客户端不应收到 M6 事件，实际 {other:?}"),
     }
 
     server.abort();
@@ -1338,6 +1357,454 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
 // ---------------------------------------------------------------------------
 // 受控子进程桩：仅由父测试经当前二进制重新执行（L-017）
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Git 只读预览接线（Issue #200）
+// ---------------------------------------------------------------------------
+
+use soxu_git::GitProbe;
+#[cfg(any(windows, target_os = "linux"))]
+use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope};
+use soxu_protocol::{
+    CheckpointId, CommitPreviewRequest, RewindPreviewRequest, RewindTargetAction,
+    RewindWorktreeTarget,
+};
+
+/// Checkpoint 记录编码（`soxu-git` 的 `record::encoding::Reader::id`）要求工作区与会话
+/// 标识是 **32 位十六进制**。夹具因此用 32 位十六进制 ID 登记工作区，使真实 Checkpoint
+/// 记录能落盘并被预览回读——这与本切片把协议 ID 原样交给 soxu-git 的等口径一致。
+const GIT_WORKSPACE_ID: &str = "8620b1e0d5c34f7a9e2f4b6d8c0a1e3f";
+const GIT_SESSION_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const GIT_PROJECT_ID: &str = "prj_git_preview";
+
+/// Git 预览夹具：真实仓库 + 已登记工作区（Checkpoint 记录按平台按需捕获）。
+///
+/// 与 `soxu-git` 自家夹具同源：真 git 子进程建仓，但只读命令一律带
+/// `GIT_OPTIONAL_LOCKS=0`，避免夹具自己刷新 index 把「只读证据」弄脏。
+struct GitPreviewFixture {
+    // 只靠 Drop 回收临时目录：字段本身不被读取，故以下划线起始避免无用告警。
+    _repo_dir: TempDir,
+    _data_dir: TempDir,
+    repo: std::path::PathBuf,
+    state_directory: std::path::PathBuf,
+    state: Arc<DaemonState>,
+}
+
+impl GitPreviewFixture {
+    async fn new() -> Self {
+        let repo_dir = TempDir::new().expect("建立 Git 夹具目录");
+        let data_dir = TempDir::new().expect("建立宿主数据目录");
+        let repo = repo_dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("建立夹具仓库目录");
+
+        git_ok(&repo, &["init", "--initial-branch=main"]);
+        git_ok(&repo, &["config", "user.name", "Fixture"]);
+        git_ok(&repo, &["config", "user.email", "fixture@soxu.invalid"]);
+        git_ok(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("note.txt"), b"committed baseline\n").expect("写入夹具文件");
+        git_ok(&repo, &["add", "--", "."]);
+        git_ok(&repo, &["commit", "-m", "fixture"]);
+
+        let state = open_state(Some(&data_dir));
+        register_workspace_with(&state, &repo, GIT_WORKSPACE_ID, GIT_PROJECT_ID);
+        let state_directory = data_dir.path().join(soxu_daemon::state::GIT_STATE_DIR_NAME);
+        assert!(
+            state_directory.is_dir(),
+            "守护进程启动时必须准备好 Git 操作状态目录：{}",
+            state_directory.display()
+        );
+
+        Self {
+            _repo_dir: repo_dir,
+            _data_dir: data_dir,
+            repo,
+            state_directory,
+            state,
+        }
+    }
+
+    /// 捕获真实 Checkpoint 记录并返回其 ID（捕获发生在工作树改动之前）。
+    ///
+    /// `soxu-git` 的 Checkpoint / Rewind 能力只在 linux / windows 提供稳定句柄锚定；
+    /// 其余平台 `platform_observation` 直接回 `UnsupportedPlatform`，因此本方法只在
+    /// 受支持平台编译，MAC 专用用例另行断言那条平台策略。
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn capture_checkpoint(&self) -> String {
+        let probe = GitProbe::discover().expect("定位夹具 Git");
+        let options = CheckpointOptions {
+            state_directory: self.state_directory.clone(),
+            scope: CheckpointScope::from_ids(GIT_WORKSPACE_ID, GIT_SESSION_ID)
+                .expect("受控作用域标识合法"),
+            turn_index: 1,
+            policy: CheckpointPolicy::default(),
+        };
+        probe
+            .capture_checkpoint(&self.repo, &options)
+            .await
+            .expect("捕获夹具 Checkpoint")
+            .checkpoint_id
+    }
+
+    /// 制造 Checkpoint / HEAD 之后的工作树改动，作为预览必须描述的差异。
+    fn write_note(&self, content: &[u8]) {
+        std::fs::write(self.repo.join("note.txt"), content).expect("改动夹具文件");
+    }
+
+    fn rewind_request(&self, actions: Vec<RewindTargetAction>) -> RewindPreviewRequest {
+        RewindPreviewRequest {
+            workspace_id: GIT_WORKSPACE_ID.to_owned(),
+            session_id: GIT_SESSION_ID.to_owned(),
+            actions,
+        }
+    }
+
+    fn commit_request(&self, selected: Vec<&str>) -> CommitPreviewRequest {
+        CommitPreviewRequest {
+            workspace_id: GIT_WORKSPACE_ID.to_owned(),
+            selected_paths: selected.into_iter().map(str::to_owned).collect(),
+            message: "夹具提交".to_owned(),
+        }
+    }
+
+    fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
+        repository_snapshot(&self.repo)
+    }
+
+    /// 状态目录里不得留下 Rewind 预览的占位 index。
+    fn preview_leftovers(&self) -> Vec<String> {
+        std::fs::read_dir(&self.state_directory)
+            .expect("列举 Git 操作状态目录")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("preview-"))
+            .collect()
+    }
+}
+
+fn checkpoint_action(checkpoint_id: &str) -> Vec<RewindTargetAction> {
+    vec![RewindTargetAction::RestoreWorktree {
+        target: RewindWorktreeTarget::Checkpoint {
+            checkpoint_id: CheckpointId(checkpoint_id.to_owned()),
+        },
+    }]
+}
+
+/// 夹具 Git 可执行文件：纯子进程调用，与平台能力无关，因此不参与 Checkpoint 门控。
+fn git_program() -> std::path::PathBuf {
+    GitProbe::discover()
+        .expect("夹具依赖本机 Git")
+        .program()
+        .to_path_buf()
+}
+
+fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = std::process::Command::new(git_program());
+    command.current_dir(repo);
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        // 只读快照与预览同口径：不允许重新写入 index 的 stat 缓存。
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .expect("运行夹具 Git")
+}
+
+fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
+    let output = git_output(repo, args);
+    assert!(
+        output.status.success(),
+        "{args:?} 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// 只读快照：HEAD、主 index、工作树、refs 与对象库计数。
+fn repository_snapshot(repo: &Path) -> Vec<(String, Vec<u8>)> {
+    let commands: [(&str, &[&str]); 5] = [
+        ("head_oid", &["rev-parse", "HEAD"]),
+        (
+            "refs",
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        ),
+        (
+            "status",
+            &[
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--branch",
+                "--untracked-files=all",
+            ],
+        ),
+        ("objects", &["count-objects", "-v"]),
+        ("index_listing", &["ls-files", "--stage", "-z"]),
+    ];
+    let mut snapshot: Vec<(String, Vec<u8>)> = commands
+        .into_iter()
+        .map(|(label, args)| (label.to_owned(), git_ok(repo, args)))
+        .collect();
+    for (label, path) in [
+        ("dot_git_head", ".git/HEAD"),
+        ("index_bytes", ".git/index"),
+        ("worktree_note", "note.txt"),
+    ] {
+        snapshot.push((
+            label.to_owned(),
+            std::fs::read(repo.join(path)).expect("读取只读快照字节"),
+        ));
+    }
+    snapshot
+}
+
+fn blockers_of(error: &ActionableError) -> Vec<serde_json::Value> {
+    let detail = error
+        .diagnostic_detail
+        .as_deref()
+        .expect("冲突必须保留 blockers 诊断");
+    let value: serde_json::Value = serde_json::from_str(detail).expect("blockers 诊断应为 JSON");
+    value
+        .get("blockers")
+        .and_then(|blockers| blockers.as_array())
+        .cloned()
+        .expect("blockers 诊断必须携带数组")
+}
+
+/// 结构化提交预览：真实仓库返回计划、阻断为空，仓库字节前后一致。
+#[tokio::test]
+async fn git_commit_preview_rpc_returns_plan_without_touching_repository() {
+    let fixture = GitPreviewFixture::new().await;
+    fixture.write_note(b"changed after commit\n");
+    let before = fixture.snapshot();
+
+    let commit = expect_ok(rpc(
+        &fixture.state,
+        "preview_structured_commit",
+        RpcCommand::PreviewStructuredCommit(fixture.commit_request(vec!["note.txt"])),
+    ));
+    let RpcResultData::StructuredCommitPreviewed(plan) = commit else {
+        panic!("preview_structured_commit 必须返回 StructuredCommitPreviewed，实际 {commit:?}");
+    };
+    assert!(plan.blockers.is_empty(), "干净夹具不得有阻断");
+    assert_eq!(plan.workspace_id, GIT_WORKSPACE_ID);
+    assert!(!plan.plan_digest.is_empty(), "预览必须给出可复算的计划摘要");
+    assert_eq!(plan.selected_paths, vec!["note.txt".to_owned()]);
+    assert!(
+        plan.files.iter().any(|file| file.change.path == "note.txt"),
+        "预览必须逐个列出选中文件：{plan:?}"
+    );
+    assert!(!plan.parent_oid.is_empty(), "干净夹具必须绑定父提交");
+    assert!(plan.target_branch_ref.starts_with("refs/heads/"));
+
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "只读预览不得改动 HEAD、主 index、工作树、refs 或对象库"
+    );
+    assert!(
+        fixture.preview_leftovers().is_empty(),
+        "预览不得在状态目录留下占位 index：{:?}",
+        fixture.preview_leftovers()
+    );
+}
+
+/// Rewind 预览：真实 Checkpoint 记录返回计划、阻断为空，仓库字节前后一致。
+///
+/// 只在 `soxu-git` 提供 Checkpoint / Rewind 能力的平台编译（linux / windows）。
+#[cfg(any(windows, target_os = "linux"))]
+#[tokio::test]
+async fn git_rewind_preview_rpc_returns_plan_without_touching_repository() {
+    let fixture = GitPreviewFixture::new().await;
+    let checkpoint_id = fixture.capture_checkpoint().await;
+    fixture.write_note(b"changed after checkpoint\n");
+    let before = fixture.snapshot();
+
+    let rewind = expect_ok(rpc(
+        &fixture.state,
+        "preview_rewind",
+        RpcCommand::PreviewRewind(fixture.rewind_request(checkpoint_action(&checkpoint_id))),
+    ));
+    let RpcResultData::RewindPreviewed(plan) = rewind else {
+        panic!("preview_rewind 必须返回 RewindPreviewed，实际 {rewind:?}");
+    };
+    assert!(plan.blockers.is_empty(), "干净夹具不得有阻断");
+    assert_eq!(plan.workspace_id, GIT_WORKSPACE_ID);
+    assert_eq!(plan.session_id, GIT_SESSION_ID);
+    assert!(!plan.plan_digest.is_empty(), "预览必须给出可复算的计划摘要");
+    assert_eq!(plan.actions.len(), 1);
+    assert!(
+        plan.worktree_changes
+            .iter()
+            .any(|change| change.change.path == "note.txt"),
+        "预览必须描述 Checkpoint 之后被改动的路径：{plan:?}"
+    );
+
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "只读预览不得改动 HEAD、主 index、工作树、refs 或对象库"
+    );
+    assert!(
+        fixture.preview_leftovers().is_empty(),
+        "预览不得在状态目录留下占位 index：{:?}",
+        fixture.preview_leftovers()
+    );
+}
+
+/// 平台策略：Checkpoint / Rewind 只在 linux / windows 提供稳定句柄锚定。
+///
+/// 其余平台必须显式回 `Unsupported` 三要素，而不是误导性地提示「目标不存在」。
+#[cfg(not(any(windows, target_os = "linux")))]
+#[tokio::test]
+async fn git_rewind_preview_reports_unsupported_platform() {
+    let fixture = GitPreviewFixture::new().await;
+    let error = error_of(rpc(
+        &fixture.state,
+        "preview_rewind",
+        RpcCommand::PreviewRewind(
+            fixture.rewind_request(checkpoint_action("0123456789abcdef0123456789abcdef")),
+        ),
+    ));
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.impact_scope_zh.contains("未执行"));
+}
+
+/// 未知工作区 → `NotFound`；空选中集 → `ValidationFailed`（均不触达 Git 写入面）。
+#[tokio::test]
+async fn git_preview_rpc_rejects_unknown_workspace_and_empty_selection() {
+    let fixture = GitPreviewFixture::new().await;
+
+    for (request_id, command) in [
+        (
+            "preview_rewind",
+            RpcCommand::PreviewRewind(RewindPreviewRequest {
+                workspace_id: "wks_unknown".to_owned(),
+                session_id: GIT_SESSION_ID.to_owned(),
+                actions: checkpoint_action("0123456789abcdef0123456789abcdef"),
+            }),
+        ),
+        (
+            "preview_structured_commit",
+            RpcCommand::PreviewStructuredCommit(CommitPreviewRequest {
+                workspace_id: "wks_unknown".to_owned(),
+                selected_paths: vec!["note.txt".to_owned()],
+                message: "夹具提交".to_owned(),
+            }),
+        ),
+    ] {
+        let error = error_of(rpc(&fixture.state, request_id, command));
+        assert_eq!(error.code, ErrorCode::NotFound, "{request_id}：未知工作区");
+        assert!(!error.impact_scope_zh.is_empty());
+    }
+
+    for (request_id, command) in [
+        (
+            "preview_rewind",
+            RpcCommand::PreviewRewind(fixture.rewind_request(Vec::new())),
+        ),
+        (
+            "preview_structured_commit",
+            RpcCommand::PreviewStructuredCommit(fixture.commit_request(Vec::new())),
+        ),
+    ] {
+        let error = error_of(rpc(&fixture.state, request_id, command));
+        assert_eq!(
+            error.code,
+            ErrorCode::ValidationFailed,
+            "{request_id}：空选中集属于非法请求"
+        );
+        assert!(error.impact_scope_zh.contains("未执行"));
+    }
+
+    // 非法请求不得惊扰仓库：状态目录仍无预览残留。
+    assert!(fixture.preview_leftovers().is_empty());
+}
+
+/// 仓库阻断 → `Conflict` 且 blockers 非空（detached HEAD 真相）。
+#[tokio::test]
+async fn git_preview_rpc_reports_detached_head_as_conflict() {
+    let fixture = GitPreviewFixture::new().await;
+    fixture.write_note(b"changed before detach\n");
+    git_ok(&fixture.repo, &["checkout", "--detach"]);
+
+    let error = error_of(rpc(
+        &fixture.state,
+        "preview_structured_commit",
+        RpcCommand::PreviewStructuredCommit(fixture.commit_request(vec!["note.txt"])),
+    ));
+    assert_eq!(
+        error.code,
+        ErrorCode::Conflict,
+        "detached HEAD 属于仓库阻断"
+    );
+    let blockers = blockers_of(&error);
+    assert!(!blockers.is_empty(), "冲突必须保留逐条阻断项");
+    assert!(
+        blockers
+            .iter()
+            .any(|blocker| blocker["code"] == "validation_failed"),
+        "detached HEAD 的阻断码必须保留：{blockers:?}"
+    );
+
+    // 阻断路径不得留下任何写入痕迹。
+    assert!(fixture.preview_leftovers().is_empty());
+    let head = String::from_utf8_lossy(&git_ok(&fixture.repo, &["rev-parse", "HEAD"])).into_owned();
+    assert!(
+        head.trim().len() >= 40,
+        "detached HEAD 必须仍指向原提交：{head}"
+    );
+}
+
+/// 写入口本切片不开放：`Execute*` 必须保持 `Unsupported` 三要素。
+#[test]
+fn git_execute_rpc_stays_unsupported() {
+    let state = open_state(None);
+    let rewind_ticket = serde_json::json!({
+        "operation_id": "op-1",
+        "workspace_id": GIT_WORKSPACE_ID,
+        "session_id": GIT_SESSION_ID,
+        "approved_actions": [],
+        "plan_digest": "plan-1",
+        "idempotency_key": "attempt-1",
+        "expires_at": "2026-11-26T12:00:00Z"
+    });
+    let commit_ticket = serde_json::json!({
+        "operation_id": "op-2",
+        "workspace_id": GIT_WORKSPACE_ID,
+        "selected_paths": ["note.txt"],
+        "plan_digest": "plan-2",
+        "idempotency_key": "attempt-2",
+        "expires_at": "2026-11-26T12:00:00Z"
+    });
+    for (request_id, params) in [
+        ("execute_rewind", rewind_ticket),
+        ("execute_structured_commit", commit_ticket),
+    ] {
+        let command = serde_json::from_value::<RpcCommand>(
+            serde_json::json!({"method": request_id, "params": params}),
+        )
+        .expect("解析 Git 写入口命令");
+        let error = error_of(rpc(&state, request_id, command));
+        assert_eq!(error.code, ErrorCode::Unsupported, "{request_id}");
+        assert!(error.summary_zh.contains("尚未接入"), "{request_id}");
+        assert!(!error.impact_scope_zh.is_empty());
+        assert!(!error.remediation_zh.is_empty());
+    }
+}
 
 #[test]
 #[ignore = "受控子进程桩：仅由父测试经当前二进制重新执行"]
