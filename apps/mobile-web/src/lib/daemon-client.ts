@@ -373,6 +373,16 @@ export class DaemonClient {
     return true;
   }
 
+  /**
+   * 手动追平（`catch_up_events` 分页）应用完一页后同步游标：只前移、不回退，
+   * 不触发网络（与 WS 握手路径的推进语义一致，避免下一次追平从旧位置重读）。
+   */
+  noteAppliedSeq(seq: number): void {
+    if (!Number.isFinite(seq) || seq <= this.lastAppliedSeq) return;
+    this.lastAppliedSeq = seq;
+    this.persistCursor();
+  }
+
   get currentSeq(): number {
     return this.lastAppliedSeq;
   }

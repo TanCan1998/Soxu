@@ -99,6 +99,7 @@ import {
   sessionModelKey,
 } from "@/lib/daemon-store";
 import { type EventEnvelope, type ServerHello } from "@/lib/daemon-protocol";
+import { catchUpToHead } from "@/lib/catch-up";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import {
   applyPreferencesToDom,
@@ -591,21 +592,31 @@ function MobileAppInner({
       return;
     }
     const from = client.currentSeq;
-    client
-      .rpc({ method: "catch_up_events", params: { after_seq: from, limit: 500 } })
-      .then((resp) => {
+    // 单页 limit 有服务端上限：必须按页续读到头部，不能只补一页就宣称追平
+    void catchUpToHead({
+      afterSeq: from,
+      fetchPage: async (afterSeq, limit) => {
+        const resp = await client.rpc({
+          method: "catch_up_events",
+          params: { after_seq: afterSeq, limit },
+        });
         if (!resp.ok || resp.result?.kind !== "events") {
-          flashToast("追平请求失败，请稍后重试");
-          return;
+          const error = resp.error;
+          throw new Error(error ? `${error.summary_zh}（${error.remediation_zh}）` : "追平请求失败");
         }
-        const { events, latest_seq } = resp.result.data;
-        for (const env of events) {
-          applyIncomingEvent(env);
-        }
-        setSeqCursor((prev) => Math.max(prev, latest_seq));
-        flashToast(`事件流增量追平完成：#${from} → #${latest_seq}（${events.length} 条）`);
+        return resp.result.data;
+      },
+      apply: applyIncomingEvent,
+    })
+      .then(({ applied, lastSeq }) => {
+        // 手动追平同样要同步客户端游标，否则下一次追平会从旧位置重读
+        client.noteAppliedSeq(lastSeq);
+        flashToast(`事件流增量追平完成：#${from} → #${lastSeq}（${applied} 条）`);
       })
-      .catch(() => flashToast("追平请求失败，请稍后重试"));
+      .catch((err: unknown) => {
+        // 失败时游标不前移：保留原位置，下次追平从同一处续读
+        flashToast(err instanceof Error ? `追平未完成：${err.message}` : "追平请求失败，请稍后重试");
+      });
   }
 
   function handleSelectCli(nextCliId: string, override?: { model?: string; thinking?: string }, keepSheetOpen = false) {
