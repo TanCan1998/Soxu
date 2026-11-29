@@ -11,7 +11,10 @@
     "build:preview": "tsc --noEmit && vite build --config vite.preview.config.ts",
     "preview": "vite preview",
     "preview:desktop": "node scripts/preview-desktop.mjs",
-    "verify:desktop": "node scripts/desktop-preview-verify.mjs"
+    "preview:real": "node scripts/preview-real.mjs",
+    "verify:desktop": "node scripts/desktop-preview-verify.mjs",
+    "verify:real-preview": "node scripts/real-preview-verify.mjs",
+    "test:real-preview": "node scripts/real-preview-negative-test.mjs"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",

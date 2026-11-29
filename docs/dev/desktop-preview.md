@@ -3,6 +3,10 @@
 桌面工作台（`apps/mobile-web/src/desktop/DesktopWorkbench.tsx`）的单文件静态预览，
 用于在没有 Daemon、没有真实代理 CLI 的环境下审阅桌面端布局、令牌与交互骨架。
 
+> **本文只描述静态预览（Mock 数据）。** 需要「真实 Daemon 连接」的预览请用
+> [`real-preview.md`](real-preview.md) 的 `preview:real`（默认 `127.0.0.1:4177`，真实配对 +
+> WS + 真实事件）。两者可同时运行、互不影响；静态预览不得表述为真实 Daemon 预览。
+
 ## 快速开始
 
 ```powershell
@@ -151,3 +155,21 @@ pnpm --dir apps/mobile-web run verify:desktop -- `
 | 证据 | 8 张截图与 `evidence.json` 写入系统临时目录，未入库 |
 
 未覆盖范围与上文一致：静态 Mock，不接 Daemon/WS；真实配对、认证 shell、模型回复、流式输出、工具调用、审批、真实工作树/Diff/token 统计均未验证。
+
+## 真实预览入口（`#264`）
+
+`#264` 补齐了与本文并列的**真实预览**入口，边界如下：
+
+| 维度 | 静态预览（本文） | 真实预览（[`real-preview.md`](real-preview.md)） |
+| :--- | :--- | :--- |
+| 命令 | `preview:desktop` | `preview:real` |
+| URL | `http://127.0.0.1:4176/desktop.html` | `http://127.0.0.1:4177/` |
+| 页面 | `desktop.html`（`DesktopWorkbench` 设计稿） | 真实 PWA（`src/main.tsx`） |
+| 数据 | `preview-data.ts` Mock | 真实 daemon 快照 + WS 增量事件 |
+| 前置 | `build:preview` | `pnpm run build` + 已有 `soxu-daemon` 产物 |
+| 验收 | `verify:desktop` | `verify:real-preview`（另有无残留负向回归 `test:real-preview`） |
+
+真实预览的证据口径（配对响应、WS `101` 与 `ServerHello`、真实 `preferences_changed` 事件、
+三视口 `overflowX`、工作集采样、端口释放）见 `real-preview.md` 第 6 节。静态预览的
+`build:preview` 仍会重写受版本控制的 `design-system/soxu/preview.html`（L-024），真实预览
+不构建前端、也不改写该文件。
