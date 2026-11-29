@@ -20,6 +20,9 @@
 //!   [`PTY_REAP_ENV`] 置 `off` 关闭。
 //! * **优雅关停**：[`PtyHost::shutdown`] 关闭全部活动会话并有界等待输出泵收敛，
 //!   未收敛的会话登记为「回收未确认」并写日志。
+//! * **常态终态归集**：终态回调把输出泵线程句柄**非阻塞**移交给独立回收线程（终态
+//!   路径常常就是泵线程自己，在泵线程里 join 自己会自锁）；回收线程逐个有界 join，
+//!   超时只记 [`PtyPumpReaperStats::timed_out`] 并 detach，不改变关停结论。
 
 pub mod backend;
 pub mod session;
@@ -34,7 +37,8 @@ use soxu_protocol::{
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -61,6 +65,12 @@ pub const PTY_REAP_INTERVAL: Duration = Duration::from_secs(60);
 pub const PTY_REAP_INTERVAL_ENV: &str = "SOXU_PTY_REAP_SECS";
 /// 关停时等待输出泵线程收敛的窗口。
 pub const PTY_PUMP_JOIN_GRACE: Duration = Duration::from_secs(5);
+/// 单个终态会话的输出泵回收等待窗口：超时只计数并 detach，不改关停结论。
+pub const PTY_PUMP_REAP_GRACE: Duration = Duration::from_secs(2);
+/// 输出泵回收队列容量：队列满即计数并 detach，终态路径绝不阻塞。
+const PUMP_REAP_QUEUE_CAPACITY: usize = 128;
+/// 回收器等待泵线程结束的轮询粒度。
+const PUMP_REAP_POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// 关闭周期维护任务的环境变量（`off` / `0` / `false` / `no` / `disabled`）。
 pub const PTY_REAP_ENV: &str = "SOXU_PTY_REAP";
 
@@ -178,20 +188,200 @@ impl TableState {
     }
 }
 
+/// 输出泵线程句柄回收统计（只读快照，供测试与日志）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PtyPumpReaperStats {
+    /// 累计入队的输出泵句柄数。
+    pub queued: usize,
+    /// 在窗口内已 `join` 完成并回收的句柄数。
+    pub reaped: usize,
+    /// 窗口内未收敛、已计数并 detach 的句柄数。
+    pub timed_out: usize,
+    /// 因队列满或回收器已关闭而直接 detach 的句柄数。
+    pub dropped: usize,
+    /// 仍在队列中或正在 `join` 的句柄数。
+    pub pending: usize,
+}
+
+/// 回收器计数器：回收线程与宿主可能跨线程读写。
+#[derive(Debug, Default)]
+struct ReaperCounters {
+    queued: AtomicUsize,
+    reaped: AtomicUsize,
+    timed_out: AtomicUsize,
+    dropped: AtomicUsize,
+    pending: AtomicUsize,
+}
+
+impl ReaperCounters {
+    fn snapshot(&self) -> PtyPumpReaperStats {
+        PtyPumpReaperStats {
+            queued: self.queued.load(Ordering::Acquire),
+            reaped: self.reaped.load(Ordering::Acquire),
+            timed_out: self.timed_out.load(Ordering::Acquire),
+            dropped: self.dropped.load(Ordering::Acquire),
+            pending: self.pending.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// 输出泵句柄回收器：把终态会话的泵线程句柄从**非阻塞**路径收拢，逐个有界 `join`。
+///
+/// 为什么必须异步回收：进入终态的路径之一就是输出泵线程自己（`run_pump` →
+/// `finish_stream` → 终态回调 → 摘表），在这条路径上 `join` 自己的句柄会自锁。因此
+/// 终态路径只做 `try_send` 移交，真正的 `join` 全部落在独立回收线程上，且带
+/// [`PTY_PUMP_REAP_GRACE`] 窗口：超时只计数并 detach，绝不阻塞终态与关停路径。
+struct PtyPumpReaper {
+    sender: Mutex<Option<SyncSender<std::thread::JoinHandle<()>>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    counters: Arc<ReaperCounters>,
+    closing: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for PtyPumpReaper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtyPumpReaper")
+            .field("stats", &self.counters.snapshot())
+            .field("closing", &self.closing.load(Ordering::Acquire))
+            .finish_non_exhaustive()
+    }
+}
+
+impl PtyPumpReaper {
+    /// 启动回收线程；线程创建失败时降级为「句柄直接 detach」并记录错误。
+    fn start() -> Arc<Self> {
+        let (sender, receiver) = mpsc::sync_channel(PUMP_REAP_QUEUE_CAPACITY);
+        let counters = Arc::new(ReaperCounters::default());
+        let closing = Arc::new(AtomicBool::new(false));
+        let thread_counters = Arc::clone(&counters);
+        let thread_closing = Arc::clone(&closing);
+        let thread = std::thread::Builder::new()
+            .name("soxu-pty-reaper".to_owned())
+            .spawn(move || run_pump_reaper(receiver, &thread_counters, &thread_closing));
+        let (sender, thread) = match thread {
+            Ok(handle) => (Some(sender), Some(handle)),
+            Err(err) => {
+                tracing::error!(
+                    kind = ?err.kind(),
+                    "终端输出泵回收线程创建失败；终态句柄将直接 detach"
+                );
+                (None, None)
+            }
+        };
+        Arc::new(Self {
+            sender: Mutex::new(sender),
+            thread: Mutex::new(thread),
+            counters,
+            closing,
+        })
+    }
+
+    /// 非阻塞移交一个泵线程句柄；队列满或回收器已关闭时只计数并 detach。
+    fn enqueue(&self, handle: std::thread::JoinHandle<()>) {
+        // 先加待回收数再加队列：回收线程只可能拿到已经入队的句柄，因此 `pending`
+        // 永远大于等于真正尚未结算的项，不会因先后顺序而下溢。
+        self.counters.pending.fetch_add(1, Ordering::AcqRel);
+        let guard = lock(&self.sender);
+        let Some(sender) = guard.as_ref() else {
+            drop(guard);
+            self.counters.pending.fetch_sub(1, Ordering::AcqRel);
+            self.counters.dropped.fetch_add(1, Ordering::AcqRel);
+            tracing::debug!("终端输出泵回收队列已关闭，句柄转为 detach");
+            return;
+        };
+        match sender.try_send(handle) {
+            Ok(()) => {
+                drop(guard);
+                self.counters.queued.fetch_add(1, Ordering::AcqRel);
+            }
+            Err(TrySendError::Full(_)) => {
+                drop(guard);
+                self.counters.pending.fetch_sub(1, Ordering::AcqRel);
+                self.counters.dropped.fetch_add(1, Ordering::AcqRel);
+                tracing::warn!(
+                    capacity = PUMP_REAP_QUEUE_CAPACITY,
+                    "终端输出泵回收队列已满，句柄转为 detach"
+                );
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                drop(guard);
+                self.counters.pending.fetch_sub(1, Ordering::AcqRel);
+                self.counters.dropped.fetch_add(1, Ordering::AcqRel);
+                tracing::debug!("终端输出泵回收器已停止受理，句柄转为 detach");
+            }
+        }
+    }
+
+    fn stats(&self) -> PtyPumpReaperStats {
+        self.counters.snapshot()
+    }
+
+    /// 关闭发送端并 `join` 回收线程（有界，幂等）。
+    ///
+    /// `closing` 先置位：回收线程对在途句柄不再续等完整窗口，队列剩余项按「未确认」
+    /// 计数后 detach，关停不会卡在一个永不收敛的阻塞泵上。
+    fn shutdown(&self) {
+        self.closing.store(true, Ordering::Release);
+        let sender = lock(&self.sender).take();
+        drop(sender);
+        let thread = lock(&self.thread).take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// 回收线程主体：逐个结算入队句柄，直到发送端关闭且队列排空。
+fn run_pump_reaper(
+    receiver: Receiver<std::thread::JoinHandle<()>>,
+    counters: &ReaperCounters,
+    closing: &AtomicBool,
+) {
+    while let Ok(handle) = receiver.recv() {
+        reap_pump(handle, counters, closing);
+        counters.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// 结算单个泵线程句柄：先 `is_finished` + 短轮询有界等待，再 `join`；超时只计数并 detach。
+fn reap_pump(handle: std::thread::JoinHandle<()>, counters: &ReaperCounters, closing: &AtomicBool) {
+    let deadline = Instant::now() + PTY_PUMP_REAP_GRACE;
+    while !handle.is_finished() {
+        if closing.load(Ordering::Acquire) {
+            counters.timed_out.fetch_add(1, Ordering::AcqRel);
+            tracing::debug!("终端输出泵回收因宿主关停提前收敛，句柄转为 detach");
+            return;
+        }
+        if Instant::now() >= deadline {
+            counters.timed_out.fetch_add(1, Ordering::AcqRel);
+            tracing::warn!(
+                grace_ms = u64::try_from(PTY_PUMP_REAP_GRACE.as_millis()).unwrap_or(u64::MAX),
+                "终端输出泵回收窗口内未收敛，句柄转为 detach"
+            );
+            return;
+        }
+        std::thread::sleep(PUMP_REAP_POLL_INTERVAL);
+    }
+    let _ = handle.join();
+    counters.reaped.fetch_add(1, Ordering::AcqRel);
+}
+
 /// 会话表：容量许可 + 活动表 + 有界墓碑。
 #[derive(Debug)]
 struct PtyTable {
     gate: FeatureGate,
     permits: Arc<Semaphore>,
     state: Mutex<TableState>,
+    pump_reaper: Arc<PtyPumpReaper>,
 }
 
 impl PtyTable {
-    fn new(gate: FeatureGate) -> Arc<Self> {
+    fn new(gate: FeatureGate, pump_reaper: Arc<PtyPumpReaper>) -> Arc<Self> {
         Arc::new(Self {
             gate,
             permits: Arc::new(Semaphore::new(PTY_MAX_SESSIONS)),
             state: Mutex::new(TableState::default()),
+            pump_reaper,
         })
     }
 
@@ -224,7 +414,7 @@ impl PtyTable {
             .map(|tomb| Located::Retired(tomb.snapshot.clone()))
     }
 
-    /// 终态回调：摘除表项、登记有界墓碑并立即归还容量许可。
+    /// 终态回调：摘除表项、登记有界墓碑、立即归还容量许可，并把输出泵句柄移交给回收器。
     fn retire(&self, session: &PtySession) {
         let id = session.id().as_str().to_owned();
         let snapshot = session.snapshot();
@@ -242,6 +432,24 @@ impl PtyTable {
         // 摘表与墓碑登记在同一把锁内完成：查表方永远不会看到「既不在活动表、也
         // 没有墓碑」的空窗；随后立即归还许可，容量不再被终态会话占用。
         session.release_capacity();
+        // 终态通常由输出泵线程自身触发（`run_pump` → `finish_stream` → 本回调），因此这里
+        // 只能非阻塞移交句柄；`join` 全部交给回收线程，泵线程绝不会 join 自己。
+        self.hand_off_pump(session);
+    }
+
+    /// 把会话的输出泵句柄非阻塞移交给回收器（幂等：句柄只能被取走一次）。
+    fn hand_off_pump(&self, session: &PtySession) {
+        if let Some(handle) = session.take_pump_handle() {
+            self.pump_reaper.enqueue(handle);
+        }
+    }
+
+    fn pump_reaper_stats(&self) -> PtyPumpReaperStats {
+        self.pump_reaper.stats()
+    }
+
+    fn shutdown_pump_reaper(&self) {
+        self.pump_reaper.shutdown();
     }
 
     fn prune_tombstones(&self, now: Instant, ttl: Duration) -> usize {
@@ -307,7 +515,8 @@ impl PtyHost {
         sink: Arc<dyn PtyEventSink>,
         backend: Arc<dyn PtyBackend>,
     ) -> Self {
-        let table = PtyTable::new(gate.clone());
+        let pump_reaper = PtyPumpReaper::start();
+        let table = PtyTable::new(gate.clone(), Arc::clone(&pump_reaper));
         let maintenance = spawn_maintenance(&table, configured_reap_interval());
         Self {
             gate,
@@ -335,6 +544,12 @@ impl PtyHost {
     #[must_use]
     pub fn table_stats(&self) -> PtyTableStats {
         self.table.stats()
+    }
+
+    /// 输出泵线程归集统计（queued / reaped / timed_out / dropped / pending）。
+    #[must_use]
+    pub fn pump_reaper_stats(&self) -> PtyPumpReaperStats {
+        self.table.pump_reaper_stats()
     }
 
     /// 处理一条 PTY 域命令。
@@ -439,6 +654,12 @@ impl PtyHost {
         let snapshot = session.snapshot();
         self.table.insert(Arc::clone(&session));
         session.start_pump(pump);
+        // 极短会话（派生后立即 EOF）可能在 `start_pump` 把句柄写回会话之前就经终态
+        // 回调摘表，那时回调拿不到句柄；已 retired 时由宿主补一次交接，保证每个泵线程
+        // 句柄恰好被移交一次（`take_pump_handle` 的互斥量保证不会重复入队）。
+        if session.is_retired() {
+            self.table.hand_off_pump(&session);
+        }
         Ok(snapshot)
     }
 
@@ -555,16 +776,23 @@ impl PtyHost {
                 self.table.retire(session);
             }
         }
+        // 库内还有已移交的泵线程句柄时，关停必须把它们收口：关闭发送端并 join 回收线程，
+        // 回收线程在 `closing` 下对在途句柄不再续等完整窗口，因此关停仍然有界。
+        self.table.shutdown_pump_reaper();
+        let stats = self.table.pump_reaper_stats();
         let report = PtyShutdownReport {
             requested,
             confirmed: requested.saturating_sub(unconfirmed.len()),
             unconfirmed,
         };
-        if report.requested > 0 {
+        if report.requested > 0 || stats.queued > 0 || stats.dropped > 0 {
             tracing::info!(
                 requested = report.requested,
                 confirmed = report.confirmed,
                 unconfirmed = report.unconfirmed.len(),
+                pump_reaped = stats.reaped,
+                pump_timed_out = stats.timed_out,
+                pump_dropped = stats.dropped,
                 "PTY 宿主关停完成"
             );
         }
@@ -601,14 +829,16 @@ impl Drop for PtyHost {
     fn drop(&mut self) {
         drop(self.stop_maintenance());
         let sessions = self.table.live_sessions();
-        if sessions.is_empty() {
-            return;
+        if !sessions.is_empty() {
+            tracing::debug!(count = sessions.len(), "PTY 宿主释放：兜底关闭活动会话");
+            for session in sessions {
+                let _ = session.close(PtyCloseReason::ServerShutdown);
+                let _ = session.wait_pump(PTY_CLOSE_GRACE);
+            }
         }
-        tracing::debug!(count = sessions.len(), "PTY 宿主释放：兜底关闭活动会话");
-        for session in sessions {
-            let _ = session.close(PtyCloseReason::ServerShutdown);
-            let _ = session.wait_pump(PTY_CLOSE_GRACE);
-        }
+        // 即使没有活动会话也要收口回收线程：否则宿主释放后回收器只能依赖发送端随表
+        // 一起 drop 才自行退出，句柄与线程都不会被 join。
+        self.table.shutdown_pump_reaper();
     }
 }
 

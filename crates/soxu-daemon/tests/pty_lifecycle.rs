@@ -5,14 +5,17 @@
 //! 2. 终态即释放：自然退出的会话立即归还容量，活动表为空、墓碑有界；
 //! 3. 幂等与可诊断：重复 `close` 幂等，已回收会话的 `snapshot` 返回明确终态；
 //! 4. 关停与周期维护：`shutdown` 关闭全部会话并有界等待输出泵收敛，维护任务回收空闲
-//!    会话与过期墓碑。
+//!    会话与过期墓碑；
+//! 5. 常态终态归集：终态会话的泵线程句柄经非阻塞移交到回收器，短会话逐个 `join`
+//!    完成，阻塞泵只在窗口内等待并登记超时，宿主关停时回收线程被 join。
 //!
 //! 进程树证据边界：Windows 用例用 `taskkill /T` 之外的独立进程快照断言子孙进程已消失；
 //! Unix 侧的组信号收敛由 CI（Linux）覆盖，本文件只断言会话与直接子进程。
 
 use soxu_daemon::pty::{
-    PTY_IDLE_TIMEOUT, PTY_MAX_SESSIONS, PTY_PUMP_JOIN_GRACE, PTY_TOMBSTONE_MAX, PTY_TOMBSTONE_TTL,
-    PtyBackend, PtyChild, PtyControl, PtyEventSink, PtyHost, PtyMaintenanceReport, PtySpawnSpec,
+    PTY_IDLE_TIMEOUT, PTY_MAX_SESSIONS, PTY_PUMP_JOIN_GRACE, PTY_PUMP_REAP_GRACE,
+    PTY_TOMBSTONE_MAX, PTY_TOMBSTONE_TTL, PtyBackend, PtyChild, PtyControl, PtyEventSink, PtyHost,
+    PtyMaintenanceReport, PtySpawnSpec,
 };
 use soxu_daemon::scripts::FeatureGate;
 use soxu_protocol::{
@@ -98,14 +101,21 @@ struct HoldOpenBackend {
     spawned: AtomicUsize,
     terminated: Arc<AtomicUsize>,
     gates: Mutex<Vec<Arc<Gate>>>,
+    fail_terminate: bool,
 }
 
 impl HoldOpenBackend {
     fn new() -> Arc<Self> {
+        Self::with_failing_terminate(false)
+    }
+
+    /// 终止器报告失败的变体：会话会落 `Failed` 终态，仍必须走同一条句柄归集路径。
+    fn with_failing_terminate(fail_terminate: bool) -> Arc<Self> {
         Arc::new(Self {
             spawned: AtomicUsize::new(0),
             terminated: Arc::new(AtomicUsize::new(0)),
             gates: Mutex::new(Vec::new()),
+            fail_terminate,
         })
     }
 
@@ -132,6 +142,7 @@ impl PtyBackend for HoldOpenBackend {
             control: Arc::new(HoldControl {
                 gate,
                 terminated: Arc::clone(&self.terminated),
+                fail_terminate: self.fail_terminate,
             }),
         })
     }
@@ -179,6 +190,7 @@ impl Read for GatedReader {
 struct HoldControl {
     gate: Arc<Gate>,
     terminated: Arc<AtomicUsize>,
+    fail_terminate: bool,
 }
 
 impl PtyControl for HoldControl {
@@ -189,6 +201,14 @@ impl PtyControl for HoldControl {
     fn terminate(&self) -> Result<(), ActionableError> {
         self.terminated.fetch_add(1, Ordering::AcqRel);
         self.gate.close();
+        if self.fail_terminate {
+            return Err(ActionableError::new(
+                ErrorCode::InternalError,
+                "终端终止失败（测试夹具）",
+                "该请求未改变会话状态之外的任何东西",
+                "无需处理：本夹具只用于验证失败终态的归集路径",
+            ));
+        }
         Ok(())
     }
 
@@ -237,6 +257,58 @@ impl PtyControl for ImmediateControl {
 
 fn input(text: &str) -> PtyInputData {
     PtyInputData::try_from(text.to_owned()).expect("合法输入")
+}
+
+/// 泵永不收敛的后端：读端阻塞在永不通知的闸门上，对端既不 EOF 也不响应终止。
+///
+/// 用于验证回收器的有界性：泵线程永久阻塞时，回收必须在窗口内返回并计入
+/// `timed_out`，而不是无限期等下去。
+struct StuckPumpBackend;
+
+impl PtyBackend for StuckPumpBackend {
+    fn spawn(&self, _spec: &PtySpawnSpec) -> Result<PtyChild, ActionableError> {
+        Ok(PtyChild {
+            reader: Box::new(StuckReader {
+                gate: Arc::new((Mutex::new(()), Condvar::new())),
+            }),
+            writer: Box::new(std::io::sink()),
+            control: Arc::new(StuckControl),
+        })
+    }
+}
+
+struct StuckReader {
+    gate: Arc<(Mutex<()>, Condvar)>,
+}
+
+impl Read for StuckReader {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        let (lock, changed) = &*self.gate;
+        let mut guard = lock.lock().expect("闸门锁");
+        loop {
+            guard = changed.wait(guard).expect("闸门等待");
+        }
+    }
+}
+
+/// 控制面立即回报退出状态：本夹具只让**读端**卡住，不把关闭路径拖进退出轮询窗口。
+struct StuckControl;
+
+impl PtyControl for StuckControl {
+    fn resize(&self, _size: PtySize) -> Result<(), ActionableError> {
+        Ok(())
+    }
+
+    fn terminate(&self) -> Result<(), ActionableError> {
+        Ok(())
+    }
+
+    fn try_wait(&self) -> Result<Option<PtyExitStatus>, ActionableError> {
+        Ok(Some(PtyExitStatus {
+            exit_code: Some(0),
+            exit_signal: None,
+        }))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -502,7 +574,155 @@ fn shutdown_closes_every_session_and_reports_convergence() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. 真实后端与进程树证据（仅 Windows）
+// 6. 常态终态归集（泵线程句柄回收）
+// ---------------------------------------------------------------------------
+
+/// 100 次自然退出后，泵线程句柄必须逐个被回收，而不是随会话 drop 静默 detach。
+#[test]
+fn pump_reaper_drains_short_sessions() {
+    let host = enabled_host(Arc::new(ImmediateExitBackend));
+    let root = tempfile::tempdir().expect("临时工作区");
+    for round in 0..100u32 {
+        host.open(root.path(), open_request())
+            .unwrap_or_else(|error| panic!("第 {round} 次打开必须成功（容量应已释放）：{error:?}"));
+        wait_until("自然退出后活动表清空", || {
+            host.live_sessions() == 0
+        });
+    }
+    wait_until("泵线程句柄全部回收", || {
+        let stats = host.pump_reaper_stats();
+        stats.pending == 0 && stats.reaped == 100
+    });
+
+    let stats = host.pump_reaper_stats();
+    assert_eq!(stats.queued, 100, "每个终态会话的句柄都必须入队");
+    assert_eq!(stats.reaped, 100, "短会话的泵线程必须全部 join 完成");
+    assert_eq!(stats.timed_out, 0, "短会话不得记超时");
+    assert_eq!(stats.dropped, 0, "队列未溢出时不得有句柄被 detach");
+    assert_eq!(
+        stats.reaped + stats.timed_out + stats.dropped,
+        stats.queued,
+        "每个入队句柄必须有终局结论"
+    );
+    assert_eq!(host.live_sessions(), 0, "回收器不得复活活动表项");
+}
+
+/// 泵永久阻塞时，回收必须在有界窗口内返回并登记 `timed_out`，且不影响关闭结论。
+#[test]
+fn blocked_pump_is_bounded_and_counted() {
+    let host = enabled_host(Arc::new(StuckPumpBackend));
+    let root = tempfile::tempdir().expect("临时工作区");
+    let session = host.open(root.path(), open_request()).expect("打开会话");
+
+    let started = Instant::now();
+    host.close(&session.pty_id, PtyCloseReason::ClientRequest)
+        .expect("关闭会话");
+    assert!(
+        started.elapsed() < PTY_PUMP_REAP_GRACE,
+        "关闭路径不得等待泵线程收敛，实际耗时 {:?}",
+        started.elapsed()
+    );
+
+    wait_until("阻塞泵超时登记", || {
+        let stats = host.pump_reaper_stats();
+        stats.timed_out >= 1 && stats.pending == 0
+    });
+    assert!(
+        started.elapsed() < PTY_PUMP_REAP_GRACE + Duration::from_secs(2),
+        "回收必须在有界窗口内返回，实际耗时 {:?}",
+        started.elapsed()
+    );
+
+    let stats = host.pump_reaper_stats();
+    assert_eq!(stats.queued, 1);
+    assert_eq!(stats.timed_out, 1, "阻塞泵必须记为回收超时");
+    assert_eq!(stats.reaped, 0, "阻塞泵不得被记成成功回收");
+    assert_eq!(stats.dropped, 0, "超时与入队丢弃是不同口径");
+    assert_eq!(
+        host.snapshot(&session.pty_id).expect("墓碑快照").state,
+        PtySessionState::Closed,
+        "回收超时不得改变会话终态"
+    );
+}
+
+/// 终止失败（会话落 `Failed`）也必须走同一条句柄归集路径。
+#[test]
+fn failed_session_still_hands_off_pump_handle() {
+    let backend = HoldOpenBackend::with_failing_terminate(true);
+    let host = enabled_host(backend.clone());
+    let root = tempfile::tempdir().expect("临时工作区");
+    let session = host.open(root.path(), open_request()).expect("打开会话");
+
+    let snapshot = host
+        .close(&session.pty_id, PtyCloseReason::ClientRequest)
+        .expect("关闭会话");
+    assert_eq!(
+        snapshot.state,
+        PtySessionState::Failed,
+        "终止失败必须落 Failed 终态"
+    );
+    assert_eq!(backend.terminated(), 1);
+
+    wait_until("失败终态句柄被回收", || {
+        let stats = host.pump_reaper_stats();
+        stats.pending == 0 && stats.reaped == 1
+    });
+    let stats = host.pump_reaper_stats();
+    assert_eq!(stats.queued, 1, "失败路径与关闭路径共用同一条归集链路");
+    assert_eq!(stats.timed_out, 0);
+    assert_eq!(stats.dropped, 0);
+    assert_eq!(host.live_sessions(), 0);
+}
+
+/// 宿主关停必须关闭发送端并 join 回收线程：返回后不得残留待回收句柄。
+#[test]
+fn shutdown_joins_reaper_thread() {
+    let host = enabled_host(Arc::new(StuckPumpBackend));
+    let root = tempfile::tempdir().expect("临时工作区");
+    let retired = host.open(root.path(), open_request()).expect("打开会话");
+    host.close(&retired.pty_id, PtyCloseReason::ClientRequest)
+        .expect("关闭会话");
+    wait_until("阻塞泵超时登记", || {
+        let stats = host.pump_reaper_stats();
+        stats.timed_out >= 1 && stats.pending == 0
+    });
+
+    // 留一个仍在活动表的阻塞会话：关停需同时处理「已有超时句柄」与「关停时才入队」两条路径。
+    let live = host.open(root.path(), open_request()).expect("打开会话");
+    let started = Instant::now();
+    let report = host.shutdown(Duration::from_millis(150));
+    assert_eq!(report.requested, 1, "关停只请求仍在活动表的会话");
+    assert_eq!(
+        report.unconfirmed.len(),
+        1,
+        "阻塞泵仍按既有口径登记为回收未确认，不因回收器而改写"
+    );
+    assert_eq!(report.confirmed, 0);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "关停不得被永不收敛的泵卡住，实际耗时 {:?}",
+        started.elapsed()
+    );
+
+    let stats = host.pump_reaper_stats();
+    assert_eq!(stats.pending, 0, "shutdown 返回后不得残留待回收句柄");
+    assert_eq!(stats.queued, 2, "两个终态会话的句柄都必须入队");
+    assert_eq!(stats.timed_out, 2, "两条路径都不得把阻塞泵记成成功回收");
+    assert_eq!(
+        stats.reaped + stats.timed_out + stats.dropped,
+        stats.queued,
+        "每个入队句柄必须有终局结论"
+    );
+    assert_eq!(host.live_sessions(), 0);
+    let _ = live;
+
+    // 幂等：再次关停不得重复入队或重复 join 同一句柄。
+    host.shutdown(Duration::from_millis(50));
+    assert_eq!(host.pump_reaper_stats(), stats, "重复关停不得改变回收统计");
+}
+
+// ---------------------------------------------------------------------------
+// 7. 真实后端与进程树证据（仅 Windows）
 // ---------------------------------------------------------------------------
 
 /// Windows：daemon 关停后，PTY 直接子进程（受控 shell）不得存活。
