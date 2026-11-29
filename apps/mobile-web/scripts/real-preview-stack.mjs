@@ -382,25 +382,160 @@ export async function startStack(options = {}) {
     return out.join("\n");
   };
 
-  let exited = null;
+  const daemonState = { exited: null };
   daemon.once("exit", (code, signal) => {
-    exited = { code, signal };
+    daemonState.exited = { code, signal };
   });
+
+  // 配对码申请可注入（负向回归用它制造「守护进程已起、配对失败」），默认走真实 RPC
+  const mintPairing = options.mintPairing ?? mintPairingCode;
+  let server = null;
+  let initialPairing = null;
+  let closed = false;
+
+  /**
+   * 统一收敛：关监听 → 终止守护进程 → 复核两个端口。
+   *
+   * 正常 `close()` 与**启动失败**共用同一路径，保证任何一步失败都不会遗留守护进程、
+   * 悬挂端口或未关闭的监听（否则用户下次启动会撞端口，进程列表里也会多一个 daemon）。
+   */
+  const teardown = async () => {
+    if (closed) {
+      return {
+        previewPortReleased: true,
+        daemonPortReleased: true,
+        daemonExit: daemonState.exited,
+        daemonTerminated: daemonState.exited !== null,
+        alreadyClosed: true,
+      };
+    }
+    closed = true;
+
+    if (server) {
+      const target = server;
+      server = null;
+      await new Promise((resolveClose) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolveClose();
+        };
+        // 监听失败（EADDRINUSE）时 close 回调仍会触发；这里一并兜住
+        target.close(finish);
+        target.closeIdleConnections?.();
+        // 存活连接（keep-alive / WS 隧道）兜底断开，保证端口一定释放
+        setTimeout(() => {
+          target.closeAllConnections?.();
+          finish();
+        }, 1500).unref?.();
+      });
+    }
+
+    if (daemonState.exited === null) daemon.kill();
+    const deadline = Date.now() + 8000;
+    while (daemonState.exited === null && Date.now() < deadline) await sleep(100);
+
+    return {
+      previewPortReleased: (await probePort(host, port)).available,
+      daemonPortReleased: (await probePort("127.0.0.1", daemonPort)).available,
+      daemonExit: daemonState.exited,
+      daemonTerminated: daemonState.exited !== null,
+    };
+  };
 
   try {
     await waitForHealth(daemonEndpoint);
+    initialPairing = await mintPairing(daemonEndpoint);
+
+    // 负向回归钩子：在 listen 之前插入动作（用于制造 EADDRINUSE 竞态）。生产路径不传。
+    if (typeof options.beforeListen === "function") {
+      await options.beforeListen({
+        daemonEndpoint,
+        previewUrl: `http://${host}:${port}/`,
+        daemonPid: daemon.pid,
+      });
+    }
+
+    server = createPreviewHttpServer({
+      root,
+      host,
+      port,
+      daemonPort,
+      daemonEndpoint,
+      daemonBinary,
+      dataDir,
+      mintPairing,
+    });
+    await listenOn(server, host, port);
   } catch (error) {
-    daemon.kill();
-    throw new Error(`${error.message}\n${daemonLogTail()}`);
+    // 失败即收敛：先关监听与守护进程，再复核端口，最后把收敛结果连同原始错误抛出
+    if (server) {
+      // 监听已失败的 server 若再触发 error 事件，没有监听器会变成未捕获异常
+      server.on("error", () => {});
+    }
+    let cleanup;
+    try {
+      cleanup = await teardown();
+    } catch (cleanupError) {
+      cleanup = { cleanupError: cleanupError?.message ?? String(cleanupError) };
+    }
+    const summary = [
+      `✗ 预览栈启动失败：${error?.message ?? error}`,
+      `  收敛结果：守护进程${cleanup.daemonTerminated ? "已终止" : "未确认终止"}` +
+        `（exit=${JSON.stringify(cleanup.daemonExit ?? null)}），` +
+        `守护端口${cleanup.daemonPortReleased ? "已释放" : "仍被占用"}，` +
+        `预览端口${cleanup.previewPortReleased ? "已释放" : "仍被占用"}`,
+      cleanup.cleanupError ? `  收敛异常：${cleanup.cleanupError}` : "",
+      daemonLogTail(10),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const wrapped = new Error(summary);
+    wrapped.cause = error;
+    wrapped.cleanup = cleanup;
+    throw wrapped;
   }
 
-  const initialPairing = await mintPairingCode(daemonEndpoint);
+  return {
+    url: `http://${host}:${port}/`,
+    host,
+    port,
+    daemonPort,
+    daemonEndpoint,
+    daemonBinary,
+    daemonPid: daemon.pid,
+    nodePid: process.pid,
+    root,
+    distEntry,
+    dataDir,
+    logDir,
+    initialPairing,
+    daemonStats: () => {
+      const stat = statSync(daemonBinary);
+      return { path: daemonBinary, bytes: stat.size, mtime: stat.mtime.toISOString() };
+    },
+    daemonLogTail,
+    close: teardown,
+  };
+}
 
+/** 预览 HTTP 服务：静态产物 + `/api`、`/ws` 代理 + 两个只读辅助端点。 */
+function createPreviewHttpServer({
+  root,
+  host,
+  port,
+  daemonPort,
+  daemonEndpoint,
+  daemonBinary,
+  dataDir,
+  mintPairing,
+}) {
   const server = createServer((request, response) => {
     const url = request.url ?? "/";
     // 预览自身的辅助端点（不进入守护进程，不返回任何长期凭据）
     if (url === "/__preview/pairing" || url.startsWith("/__preview/pairing?")) {
-      mintPairingCode(daemonEndpoint)
+      mintPairing(daemonEndpoint)
         .then((pairing) => {
           const payload = JSON.stringify(pairing, null, 2);
           response.writeHead(200, {
@@ -478,7 +613,11 @@ export async function startStack(options = {}) {
     proxyWsUpgrade(request, socket, head, { host: "127.0.0.1", port: daemonPort });
   });
 
-  await new Promise((resolveListen, rejectListen) => {
+  return server;
+}
+
+function listenOn(server, host, port) {
+  return new Promise((resolveListen, rejectListen) => {
     server.once("error", (error) => {
       if (error.code === "EADDRINUSE") {
         rejectListen(new Error(portInUseMessage("预览", host, port, error.message)));
@@ -488,49 +627,4 @@ export async function startStack(options = {}) {
     });
     server.listen(port, host, resolveListen);
   });
-
-  let closed = false;
-  const close = async () => {
-    if (closed) return { previewPortReleased: true, daemonPortReleased: true, daemonExit: exited };
-    closed = true;
-    await new Promise((resolveClose) => {
-      server.close(() => resolveClose());
-      server.closeIdleConnections?.();
-      // 存活连接（keep-alive / 隧道）兜底断开，保证端口一定释放
-      setTimeout(() => {
-        server.closeAllConnections?.();
-        resolveClose();
-      }, 1500).unref?.();
-    });
-    if (exited === null) {
-      daemon.kill();
-      const deadline = Date.now() + 8000;
-      while (exited === null && Date.now() < deadline) await sleep(100);
-    }
-    const previewPortReleased = (await probePort(host, port)).available;
-    const daemonPortReleased = (await probePort("127.0.0.1", daemonPort)).available;
-    return { previewPortReleased, daemonPortReleased, daemonExit: exited };
-  };
-
-  return {
-    url: `http://${host}:${port}/`,
-    host,
-    port,
-    daemonPort,
-    daemonEndpoint,
-    daemonBinary,
-    daemonPid: daemon.pid,
-    nodePid: process.pid,
-    root,
-    distEntry,
-    dataDir,
-    logDir,
-    initialPairing,
-    daemonStats: () => {
-      const stat = statSync(daemonBinary);
-      return { path: daemonBinary, bytes: stat.size, mtime: stat.mtime.toISOString() };
-    },
-    daemonLogTail,
-    close,
-  };
 }

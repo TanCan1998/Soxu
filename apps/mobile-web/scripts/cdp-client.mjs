@@ -11,8 +11,48 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { accessSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { connect } from "node:net";
+
+export const BROWSER_CANDIDATES = [
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+  "/usr/bin/microsoft-edge",
+  "/usr/bin/microsoft-edge-stable",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+];
+
+/** 解析浏览器可执行文件：显式路径必须存在，否则返回 null（不做 exit，由调用方决定降级方式）。 */
+export function findBrowserExecutable(explicit) {
+  const isExecutable = (p) => {
+    try {
+      accessSync(p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (explicit) return isExecutable(explicit) ? explicit : null;
+  return BROWSER_CANDIDATES.find(isExecutable) ?? null;
+}
+
+/** 进程存活探测（`signal 0` 只探测不传递）。 */
+export function isProcessAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

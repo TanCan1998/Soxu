@@ -167,7 +167,7 @@ pnpm --dir apps/mobile-web run verify:desktop -- `
 | 页面 | `desktop.html`（`DesktopWorkbench` 设计稿） | 真实 PWA（`src/main.tsx`） |
 | 数据 | `preview-data.ts` Mock | 真实 daemon 快照 + WS 增量事件 |
 | 前置 | `build:preview` | `pnpm run build` + 已有 `soxu-daemon` 产物 |
-| 验收 | `verify:desktop` | `verify:real-preview` |
+| 验收 | `verify:desktop` | `verify:real-preview`（另有无残留负向回归 `test:real-preview`） |
 
 真实预览的证据口径（配对响应、WS `101` 与 `ServerHello`、真实 `preferences_changed` 事件、
 三视口 `overflowX`、工作集采样、端口释放）见 `real-preview.md` 第 6 节。静态预览的

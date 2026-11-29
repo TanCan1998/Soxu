@@ -22,10 +22,10 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CdpClient, httpJson, sleep, waitFor } from "./cdp-client.mjs";
+import { CdpClient, findBrowserExecutable, httpJson, isProcessAlive, sleep, waitFor } from "./cdp-client.mjs";
 import {
   DEFAULT_DAEMON_PORT,
   DEFAULT_PREVIEW_PORT,
@@ -33,23 +33,6 @@ import {
   probePort,
   startStack,
 } from "./real-preview-stack.mjs";
-
-const EDGE_CANDIDATES = [
-  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-  "/usr/bin/microsoft-edge",
-  "/usr/bin/microsoft-edge-stable",
-  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-];
-
-const CHROMIUM_CANDIDATES = [
-  "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-];
 
 const DEFAULT_VIEWPORTS = [
   { name: "1440x900", width: 1440, height: 900 },
@@ -59,6 +42,19 @@ const DEFAULT_VIEWPORTS = [
 
 /** `preview-data.ts` 里的演示标记：真实链路页面里绝不应出现。 */
 const MOCK_MARKERS = ["~/projects/Soxu", "gemini-4-carbon", "主工作目录：纯黑设计系统"];
+
+/**
+ * 环境不足（无浏览器 / CDP 不可用）的降级错误。
+ *
+ * 必须作为异常抛出而不是 `process.exit(2)`：`process.exit` 会**跳过 finally**，
+ * 留下未关的预览栈、守护进程、浏览器与 CDP 连接，属于真实的资源泄漏。
+ */
+class EnvironmentFailure extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "EnvironmentFailure";
+  }
+}
 
 function printUsage() {
   console.log(`用法: node scripts/real-preview-verify.mjs [选项]
@@ -134,19 +130,10 @@ function parseArgs(argv) {
 }
 
 function resolveBrowserPath(explicit) {
-  const isExecutable = (p) => {
-    try {
-      accessSync(p);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (explicit) {
-    if (!isExecutable(explicit)) failUsage(`指定的浏览器不存在或不可执行: ${explicit}`);
-    return explicit;
+  if (explicit && !findBrowserExecutable(explicit)) {
+    failUsage(`指定的浏览器不存在或不可执行: ${explicit}`);
   }
-  const found = [...EDGE_CANDIDATES, ...CHROMIUM_CANDIDATES].find(isExecutable);
+  const found = findBrowserExecutable(explicit);
   if (!found) {
     console.error(
       [
@@ -262,23 +249,7 @@ async function main() {
   };
 
   const browserProfile = mkdtempSync(join(tmpdir(), "soxu-real-preview-profile-"));
-  const browser = spawn(
-    browserPath,
-    [
-      "--headless=new",
-      `--remote-debugging-port=${options.cdpPort}`,
-      `--user-data-dir=${browserProfile}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-gpu",
-      "--force-device-scale-factor=1",
-      "--hide-crash-restore-bubble",
-      "about:blank",
-    ],
-    { stdio: "ignore" },
-  );
-  evidence.browser.pid = browser.pid;
-
+  let browser = null;
   let cdp = null;
   const failures = [];
   const check = (name, ok, detail) => {
@@ -286,7 +257,30 @@ async function main() {
     return ok;
   };
 
+  // 任何失败（含环境降级）都走统一 catch/finally：先收敛浏览器、CDP 与预览栈，再写证据
+  let thrown = null;
   try {
+    browser = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${options.cdpPort}`,
+        `--user-data-dir=${browserProfile}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "--force-device-scale-factor=1",
+        "--hide-crash-restore-bubble",
+        "about:blank",
+      ],
+      { stdio: "ignore" },
+    );
+    // 浏览器二进制损坏等场景下 spawn 会异步 emit error：吞掉并记录，交给 CDP 等待判定降级
+    browser.on("error", (error) => {
+      evidence.browser.spawnError = error?.message ?? String(error);
+    });
+    evidence.browser.pid = browser.pid;
+
     // ---------- 2. 连接 CDP ----------
     let target = null;
     try {
@@ -303,8 +297,10 @@ async function main() {
         { timeoutMs: 20000, intervalMs: 400, label: "Edge CDP 就绪" },
       );
     } catch {
-      console.error("✗ Edge CDP 未就绪（降级，不视为通过）");
-      process.exit(2);
+      // 抛错而不是 process.exit：让 finally 关掉浏览器、预览栈与守护进程
+      throw new EnvironmentFailure(
+        "Edge CDP 未就绪（降级，不视为通过）：浏览器可能启动失败或调试端口被占用",
+      );
     }
     const versionInfo = await httpJson(`http://127.0.0.1:${options.cdpPort}/json/version`);
     evidence.browser.version = versionInfo.Browser;
@@ -750,12 +746,15 @@ async function main() {
       roles: { daemon: stack.daemonPid, nodePreview: process.pid, browser: browser.pid },
       samples,
     };
+  } catch (error) {
+    // 不在这里吞掉：先统一收敛（finally），收敛完成后再对外抛出/降级
+    thrown = error;
   } finally {
-    // ---------- 11. 停栈并复核端口释放 ----------
+    // ---------- 11. 停栈并复核端口释放（成功与任何失败都必须执行） ----------
     try {
       const closeResult = await stack.close();
       cdp?.close();
-      browser.kill();
+      browser?.kill();
       await sleep(800);
       let postStopFetchFailed = false;
       try {
@@ -769,6 +768,8 @@ async function main() {
         postStopFetchFailed,
         previewPort: await probePort(stack.host, stack.port),
         daemonPort: await probePort("127.0.0.1", stack.daemonPort),
+        browserPid: browser?.pid ?? null,
+        browserAlive: isProcessAlive(browser?.pid),
       };
       check("停止后预览端口释放", closeResult.previewPortReleased && postStopFetchFailed, {
         previewPortReleased: closeResult.previewPortReleased,
@@ -776,6 +777,9 @@ async function main() {
       });
       check("停止后守护进程端口释放", closeResult.daemonPortReleased, {
         daemonPortReleased: closeResult.daemonPortReleased,
+      });
+      check("停止后浏览器进程已退出", evidence.teardown.browserAlive === false, {
+        browserAlive: evidence.teardown.browserAlive,
       });
     } catch (error) {
       evidence.teardown = { error: error?.message ?? String(error) };
@@ -788,11 +792,22 @@ async function main() {
     const pairingViewportsPass =
       evidence.pairingViewports.length === options.viewports.length &&
       evidence.pairingViewports.every((item) => item.pass);
+    // 环境降级（无浏览器 / CDP 不可用）单独记口：它是验收能力缺失，不是产品断言失败
+    const environmentFailure =
+      thrown instanceof EnvironmentFailure
+        ? thrown.message
+        : thrown
+          ? `执行中断：${thrown.message}`
+          : null;
+    if (environmentFailure) failures.push({ name: "环境降级", detail: environmentFailure });
     evidence.verdict = {
       failures,
+      environmentFailure,
+      interrupted: !!thrown,
       viewportsPass,
       pairingViewportsPass,
-      pass: failures.length === 0 && viewportsPass && pairingViewportsPass,
+      pass:
+        !thrown && failures.length === 0 && viewportsPass && pairingViewportsPass,
       checks: {
         pairing: evidence.pairing?.response?.kind === "pairing_claimed",
         wsHandshake: evidence.ws?.handshake?.status === 101,
@@ -817,7 +832,17 @@ async function main() {
         2,
       ),
     );
-    process.exitCode = evidence.verdict.pass ? 0 : 1;
+    process.exitCode = environmentFailure ? 2 : evidence.verdict.pass ? 0 : 1;
+  }
+
+  // 收敛已完成（浏览器、CDP、预览栈、守护进程均已关闭），此时再对外报错/降级
+  if (thrown) {
+    if (thrown instanceof EnvironmentFailure) {
+      console.error(`✗ ${thrown.message}`);
+    } else {
+      console.error(`✗ 真实链路验收执行失败: ${thrown?.stack ?? thrown}`);
+    }
+    process.exit(2);
   }
 }
 

@@ -116,7 +116,9 @@ PWA 产物；本工作树的 `dist/` 是刚构建的，二者资源哈希不同�
 | 预览端口 / 守护端口被占用 | 打印被占地址与显式换端口示例后退出，**不自动换端口** | 1 |
 | 端口取值非法 / 未知参数 / 缺取值 | 打印用法后退出 | 2 |
 | `--host` 非回环 | 拒绝启动（只允许 `127.0.0.1` / `localhost` / `::1`） | 1 |
-| 守护进程 20s 内未就绪 | 打印 `daemon.stderr.log` / `daemon.stdout.log` 尾部后退出 | 1 |
+| 守护进程 20s 内未就绪 | 打印 `daemon.stderr.log` / `daemon.stdout.log` 尾部后退出；**先终止已起的守护进程** | 1 |
+| 启动后任一步失败（配对码申请 / 监听 `EADDRINUSE` / 其他异常） | 统一收敛：关监听 → 终止守护进程 → 复核两个端口，再把收敛结果与原始错误一起抛出 | 1 |
+| 验收时 CDP 不可用 | 抛降级错误并**先走 finally**（关浏览器、CDP、预览栈与守护进程），再以退出码 2 结束 | 2 |
 | `Ctrl+C` / `SIGINT` / `SIGTERM` / `SIGBREAK` | 关监听、终止守护进程、复核端口释放后退出 | 0 |
 | 验收脚本无浏览器 / 浏览器路径非法 | 明确降级说明后退出（不伪装通过） | 2 |
 
@@ -145,6 +147,24 @@ pnpm --dir apps/mobile-web run verify:real-preview -- `
 
 证据只写 `--out`（默认系统临时目录）：`evidence.json` + 6 张 PNG，**不进入仓库**。
 
+### 负向回归（失败路径不残留）
+
+```powershell
+pnpm --dir apps/mobile-web run test:real-preview -- --daemon <soxu-daemon 可执行文件>
+# 退出码 0 = 全部通过；1 = 有断言失败并保留证据目录；2 = 前置不足（缺产物/缺浏览器）降级
+```
+
+覆盖三条失败路径，每条都断言「端口/进程无残留」（实测 18/18 通过）：
+
+| 用例 | 构造 | 断言 |
+| :--- | :--- | :--- |
+| 1. 配对码申请失败 | 守护进程已起，注入 `mintPairing` 抛错 | 抛出注入错误；`cleanup.daemonTerminated=true`；守护端口与预览端口均可再绑定 |
+| 2. 预览监听失败 | 在 `beforeListen` 钩子里抢占总监听端口 ↓ 触发真实 `EADDRINUSE` | 报端口占用；守护进程已终止、守护端口已释放；抢占者仍持有端口（未误伤外部监听），其释放后端口可再用 |
+| 3. 验收 CDP 不可用 | 用非 CDP 服务占用 `--cdp-port` | 退出码 2 且原因指向 CDP；**仍写出** `evidence.json`（`environmentFailure` + `pass=false`）；浏览器已退出、守护 PID 不存在、两个端口均已释放 |
+
+用例 2 是回归的重点：预探测通过、「守护进程已启动」后 `listen` 才因 `EADDRINUSE` 失败，
+是最容易遗留守护进程的时序；钩子 `beforeListen` 仅用于该回归，生产路径不传。
+
 ### 本次实测（2026-11-30，工作树 `feat/264-real-preview`）
 
 命令（`--out` 为仓库外路径）：
@@ -163,8 +183,9 @@ pnpm --dir apps/mobile-web run verify:real-preview -- `
 | 三视口（配对页） | `overflowX=0`；6 位码输入框与提交按钮均在视口内 |
 | 三视口（已认证页） | `overflowX=0`；零会话引导态与「游标 #N」可见 |
 | 复核 | 每次导航都重新握手（`reconnectCount` = 1 + 视口数），不是静态页 |
-| 工作集（三次采样） | daemon `13.5 MiB`；node（预览代理+验收同进程）`73.5–77.8 MiB`；msedge `212.8–226.9 MiB` |
-| 停栈 | 预览端口与守护端口均释放；停后请求失败；守护进程被终止（`SIGTERM`，Windows 下无 `Ctrl+C` 语义） |
+| 工作集（三次采样） | daemon `13.3 MiB`；node（预览代理+验收同进程）`73.2–77.7 MiB`；msedge `212.3–224.5 MiB` |
+| 停栈 | 预览端口与守护端口均释放；`daemonTerminated=true`；浏览器 `browserAlive=false`；停后请求失败 |
+| 负向回归（`test:real-preview`） | 18/18 通过：配对失败、监听失败、CDP 失败三条路径均无端口/进程残留 |
 
 ## 7. 已知边界（如实声明）
 
