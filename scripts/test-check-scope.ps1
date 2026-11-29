@@ -103,6 +103,63 @@ try {
   $metricsScript = Invoke-Detect @("scripts/collect-runtime-metrics.ps1")
   Assert-Condition ($metricsScript.governance -and (-not $metricsScript.rust) -and $metricsScript.rustScope -eq "none" -and (-not $metricsScript.mobileWeb) -and (-not $metricsScript.paseoOrchestration) -and ($metricsScript.fallbackReasons.Count -eq 0)) "运行时采集脚本变更只跑治理与隐私门禁且不回退全量"
 
+  # 1c. 治理级只读运维脚本与其回归测试只跑治理与隐私门禁（#255 引入的两份文件）
+  $baselineScope = Invoke-Detect @("scripts/fixed-load-baseline.ps1", "scripts/tests/test-fixed-load-baseline.ps1")
+  Assert-Condition (
+    $baselineScope.governance -and
+    (-not $baselineScope.full) -and
+    (-not $baselineScope.rust) -and
+    $baselineScope.rustScope -eq "none" -and
+    (-not $baselineScope.mobileWeb) -and
+    (-not $baselineScope.paseoOrchestration) -and
+    $baselineScope.fallbackReasons.Count -eq 0 -and
+    ($baselineScope.reasons -contains "governance_script:scripts/fixed-load-baseline.ps1") -and
+    ($baselineScope.reasons -contains "governance_script:scripts/tests/test-fixed-load-baseline.ps1")
+  ) "基线脚本与其治理回归测试只跑治理与隐私门禁，不再回退 Rust 全量"
+
+  $futureGovernanceTest = Invoke-Detect @("scripts/tests/test-future-governance-tool.ps1")
+  Assert-Condition (
+    $futureGovernanceTest.governance -and
+    (-not $futureGovernanceTest.full) -and
+    (-not $futureGovernanceTest.rust) -and
+    $futureGovernanceTest.rustScope -eq "none" -and
+    (-not $futureGovernanceTest.mobileWeb) -and
+    $futureGovernanceTest.fallbackReasons.Count -eq 0
+  ) "未来新增的 scripts/tests 治理回归测试按同一规则归入治理，不需要逐次登记"
+
+  # 1d. 窄范围的负例：scripts/tests 下的非 test- 前缀、嵌套子目录与非 .ps1 不得被放行
+  foreach ($unrouted in @(
+      "scripts/tests/helper.ps1",
+      "scripts/tests/nested/test-deep.ps1",
+      "scripts/tests/test-notes.md"
+    )) {
+    $unroutedScope = Invoke-Detect @($unrouted)
+    Assert-Condition (
+      $unroutedScope.full -and
+      $unroutedScope.rust -and
+      $unroutedScope.rustScope -eq "workspace" -and
+      @($unroutedScope.fallbackReasons | Where-Object { $_ -eq "unattributed_path:$unrouted" }).Count -eq 1
+    ) "$unrouted 不在治理脚本窄范围内，仍保守回退全量"
+  }
+
+  # 1e. scripts/paseo-*.ps1 必须继续命中 Paseo 编排，不被治理脚本分类吞掉
+  $futurePaseo = Invoke-Detect @("scripts/paseo-future.ps1")
+  Assert-Condition (
+    (-not $futurePaseo.full) -and
+    (-not $futurePaseo.rust) -and
+    $futurePaseo.paseoOrchestration -and
+    (-not $futurePaseo.fallbackReasons.Contains("unattributed_path:scripts/paseo-future.ps1"))
+  ) "scripts/paseo-* 仍命中 Paseo 编排，不被治理脚本分类取代"
+
+  # 1f. 未知 scripts/** 脚本必须仍保守回退全量并保留 unattributed_path
+  $unclassifiedScript = Invoke-Detect @("scripts/unclassified-tool.ps1")
+  Assert-Condition (
+    $unclassifiedScript.full -and
+    $unclassifiedScript.rust -and
+    $unclassifiedScript.rustScope -eq "workspace" -and
+    @($unclassifiedScript.fallbackReasons | Where-Object { $_ -eq "unattributed_path:scripts/unclassified-tool.ps1" }).Count -eq 1
+  ) "未知 scripts/** 脚本仍保守回退全量并保留 unattributed_path"
+
   # 2. 单改 soxu-git 应展开反向依赖闭包至 soxu-daemon，且不触发 PWA
   $git = Invoke-Detect @("crates/soxu-git/src/diff.rs")
   Assert-Condition ($git.rust -and $git.rustScope -eq "crates" -and ($git.rustPackages -contains "soxu-git") -and ($git.rustPackages -contains "soxu-daemon") -and (-not $git.mobileWeb) -and ($git.rustPackageArgs -eq "-p soxu-daemon -p soxu-git")) "soxu-git 变更自动覆盖反向依赖 soxu-daemon 且跳过 PWA"
