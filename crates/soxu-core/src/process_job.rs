@@ -17,9 +17,15 @@
 //!   也绝不因为快照失败而额外发送终止信号。
 //! - 快照只抓一次（终止前）与一次（计数归零后复核），不逐 PID 轮询全表。
 //!
-//! 平台边界：`win32job` 与 `sysinfo` 只挂在 `[target.'cfg(windows)'.dependencies]` 下，
-//! Linux/macOS 目标既不编译 Job 分支也不编译快照 Windows 实现；身份比对等纯逻辑仍跨平台
-//! 可测。
+//! 平台边界：`win32job` 只挂在 `[target.'cfg(windows)'.dependencies]` 下，Linux/macOS
+//! 目标不编译 Job 分支。`sysinfo` 在 Windows 与 Unix 都启用：Windows 提供父链快照，Unix
+//! 提供 `(pid, start_time, parent, session_id, state)`；进程组 id（`pgrp`）在 Linux 上直接
+//! 读 `/proc/<pid>/stat`——**`sysinfo` 的 `group_id()` 是用户主组 GID，不是进程组 id**，
+//! 用它判定组成员会误判，故不做此用途。身份比对、成员筛选等纯逻辑仍跨平台可测。
+//!
+//! P3（#265）在快照之上新增 Unix 会话/进程组成员枚举（[`ProcessSnapshot::session_members`]）：
+//! 成员 = `session_id == root_pid || group_id == root_pid`（排除 root 自身），`Z` 状态视为已终止，
+//! `D` 状态单列为不可中断。快照仍只承载观测事实，不发任何信号。
 
 use crate::process_tree::SnapshotVerdict;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +43,14 @@ pub const SNAPSHOT_IDENTITY_UNVERIFIED: &str = "snapshot_identity_unverified";
 pub const SNAPSHOT_OUTSIDE_JOB: &str = "snapshot_outside_job";
 /// 当前平台没有受支持的快照实现的稳定原因记号。
 pub const SNAPSHOT_UNSUPPORTED: &str = "snapshot_unsupported";
+/// 复核时仍有成员处于 `D`（不可中断睡眠）状态的稳定原因记号。
+pub const SNAPSHOT_UNINTERRUPTIBLE: &str = "uninterruptible";
+/// 进程表不可读（Unix）：此时**不得发送任何信号**，只如实报未核实。
+pub const PROCESS_TABLE_UNREADABLE: &str = "process_table_unreadable";
+/// root 不是进程组组长（Unix 降级路径的稳定原因记号）。
+pub const NOT_GROUP_LEADER: &str = "not_group_leader";
+/// 复核只观测到僵尸成员的稳定原因记号（僵尸已终止，仅等待父进程回收）。
+pub const ZOMBIE_ONLY: &str = "zombie_only";
 
 /// 进程成员身份：`(pid, 出生时间)`。
 ///
@@ -64,23 +78,53 @@ impl ProcessIdentity {
     }
 }
 
+/// Unix 快照的输入记录：`(pid, start_time, parent, session, group, state)`。
+///
+/// 单独命名以避开超长元组类型，并让三平台回归夹具读得懂。
+pub type UnixSnapshotRecord = (
+    u32,
+    u64,
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+    Option<SnapshotState>,
+);
+
+/// 进程在快照中的状态（Unix 口径；Windows 快照恒为 `None`）。
+///
+/// 只区分与本议题判据相关的两种特殊状态：`Z` 已终止、`D` 不可中断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotState {
+    /// `Z`：已终止，仅等待父进程 `wait`。**不计入存活**。
+    Zombie,
+    /// `D`：不可中断睡眠，`SIGKILL` 不会立即生效。
+    Uninterruptible,
+    /// 其余可运行 / 可中断状态。
+    Runnable,
+}
+
 /// 快照复核结论：身份核实后仍可观测的成员，与身份无法核对的成员分开。
 ///
 /// 两者语义不同：「仍可观测」是残留证据；「无法核对」只能得出未核实，不能算残留，
-/// 也不能算消失。
+/// 也不能算消失。僵尸成员（`Z`）已终止，单列在 [`Self::zombies`]，既不进残留也不进未核实。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SnapshotCheck {
     /// 身份完全匹配、仍在进程表中可观测的 PID。
     pub alive: Vec<u32>,
     /// PID 仍在进程表中但身份无法核对的 PID（`start_time` 缺失）。
     pub unverified: Vec<u32>,
+    /// 身份匹配但状态为 `Z` 的 PID（已终止，仅等待父进程回收）。
+    pub zombies: Vec<u32>,
+    /// 身份匹配且状态为 `D` 的 PID（不可中断睡眠，`SIGKILL` 不立即生效）。
+    /// 这些 PID 同时计入 [`Self::alive`]：它们确实还活着。
+    pub uninterruptible: Vec<u32>,
 }
 
 impl SnapshotCheck {
     /// 既无残留也无需核对的空结论。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.alive.is_empty() && self.unverified.is_empty()
+        self.alive.is_empty() && self.unverified.is_empty() && self.zombies.is_empty()
     }
 
     /// 转换成证明层可消费的快照复核结论。
@@ -110,10 +154,16 @@ pub struct ProcessSnapshot {
 struct SnapshotEntry {
     identity: ProcessIdentity,
     parent: Option<u32>,
+    /// Unix：会话 id（`getsid`）；Windows 或不可读时为 `None`。
+    session: Option<u32>,
+    /// Unix/Linux：进程组 id（`/proc/<pid>/stat` 字段 5）；不可读时为 `None`。
+    group: Option<u32>,
+    /// Unix：进程状态；Windows 为 `None`。
+    state: Option<SnapshotState>,
 }
 
 impl ProcessSnapshot {
-    /// 按 `(pid, start_time, parent_pid)` 记录构造快照（回归与合成证据用）。
+    /// 按 `(pid, start_time, parent_pid)` 记录构造快照（Windows 父链回归用）。
     #[must_use]
     pub fn from_records<I>(records: I) -> Self
     where
@@ -124,13 +174,45 @@ impl ProcessSnapshot {
             .map(|(pid, start_time, parent)| SnapshotEntry {
                 identity: ProcessIdentity::new(pid, start_time),
                 parent,
+                session: None,
+                group: None,
+                state: None,
             })
             .collect();
         entries.sort_by_key(|entry| entry.identity);
         Self { entries }
     }
 
-    /// 抓一次进程表快照（仅在 Windows 上实现；其余平台返回不支持）。
+    /// 按 Unix 观测记录 `(pid, start_time, parent, session, group, state)` 构造快照。
+    ///
+    /// 纯逻辑，三平台可测：Unix 会话/组成员筛选与僵尸、`D` 状态判据都由它驱动，
+    /// 不依赖本机真实 `/proc`。
+    #[must_use]
+    pub fn from_unix_records<I>(records: I) -> Self
+    where
+        I: IntoIterator<Item = UnixSnapshotRecord>,
+    {
+        let mut entries: Vec<SnapshotEntry> = records
+            .into_iter()
+            .map(
+                |(pid, start_time, parent, session, group, state)| SnapshotEntry {
+                    identity: ProcessIdentity::new(pid, start_time),
+                    parent,
+                    session,
+                    group,
+                    state,
+                },
+            )
+            .collect();
+        entries.sort_by_key(|entry| entry.identity);
+        Self { entries }
+    }
+
+    /// 抓一次进程表快照。
+    ///
+    /// Windows：`sysinfo` 全表快照，供 Job 双判据的父链复核使用。
+    /// Unix：`sysinfo` 全表快照 + Linux `/proc/<pid>/stat` 的进程组 id，供会话/组成员枚举使用。
+    /// 其余平台返回 [`SnapshotUnavailable::Unsupported`]。
     pub fn capture() -> Result<Self, SnapshotUnavailable> {
         #[cfg(windows)]
         {
@@ -151,12 +233,48 @@ impl ProcessSnapshot {
                     )
                 })
                 .collect();
+            if records.is_empty() {
+                // 本机至少包含当前进程：空表只可能是读取失败，不得当作「没有成员」。
+                return Err(SnapshotUnavailable::Unreadable);
+            }
             Ok(Self::from_records(records))
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            Self::capture_unix()
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             Err(SnapshotUnavailable::Unsupported)
         }
+    }
+
+    /// Unix 快照：会话 id 来自 `getsid`，进程组 id 在 Linux 上读 `/proc/<pid>/stat`。
+    #[cfg(unix)]
+    fn capture_unix() -> Result<Self, SnapshotUnavailable> {
+        let mut system = sysinfo::System::new().map_err(|_| SnapshotUnavailable::Unreadable)?;
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        let mut entries = Vec::with_capacity(system.processes().len());
+        for (pid, process) in system.processes() {
+            let pid = pid.as_u32();
+            entries.push(SnapshotEntry {
+                identity: ProcessIdentity::new(pid, process.start_time()),
+                parent: process.parent().map(sysinfo::Pid::as_u32),
+                session: process.session_id().map(sysinfo::Pid::as_u32),
+                group: process_group_id(pid),
+                state: Some(process_state(process.status())),
+            });
+        }
+        if entries.is_empty() {
+            // 本机至少包含当前进程：空表只可能是读取失败（例如 /proc 不可见）。
+            return Err(SnapshotUnavailable::Unreadable);
+        }
+        entries.sort_by_key(|entry| entry.identity);
+        Ok(Self { entries })
     }
 
     /// 快照中的条目数（诊断用）。
@@ -235,35 +353,147 @@ impl ProcessSnapshot {
 
     /// 核对给定身份在当前快照中的可观测性。
     ///
-    /// - 身份完全匹配 → [`SnapshotCheck::alive`]；
+    /// - 身份完全匹配且状态不是 `Z` → [`SnapshotCheck::alive`]（`D` 同时进
+    ///   [`SnapshotCheck::uninterruptible`]）；
+    /// - 身份完全匹配但状态为 `Z` → [`SnapshotCheck::zombies`]：已终止，不计存活；
     /// - 同 PID 但出生时间不同 → PID 已被复用，**不算**残留；
     /// - 同 PID 但任一方出生时间缺失 → [`SnapshotCheck::unverified`]；
     /// - PID 不在进程表中 → 已不可观测。
     #[must_use]
     pub fn check(&self, known: &[ProcessIdentity]) -> SnapshotCheck {
-        let by_pid: BTreeMap<u32, ProcessIdentity> = self
+        let by_pid: BTreeMap<u32, &SnapshotEntry> = self
             .entries
             .iter()
-            .map(|entry| (entry.identity.pid, entry.identity))
+            .map(|entry| (entry.identity.pid, entry))
             .collect();
         let mut check = SnapshotCheck::default();
         for identity in known {
             let Some(observed) = by_pid.get(&identity.pid) else {
                 continue;
             };
+            let observed = observed.identity;
             if !identity.verified() || observed.start_time == 0 {
                 // 任一方出生时间缺失：无法区分「同一进程」与「复用了同 PID」。
                 check.unverified.push(identity.pid);
             } else if observed.start_time == identity.start_time {
-                check.alive.push(identity.pid);
+                match by_pid.get(&identity.pid).and_then(|entry| entry.state) {
+                    Some(SnapshotState::Zombie) => check.zombies.push(identity.pid),
+                    Some(SnapshotState::Uninterruptible) => {
+                        check.alive.push(identity.pid);
+                        check.uninterruptible.push(identity.pid);
+                    }
+                    Some(SnapshotState::Runnable) | None => check.alive.push(identity.pid),
+                }
             }
             // 出生时间不同 → PID 已复用，不算残留。
         }
-        check.alive.sort_unstable();
-        check.alive.dedup();
-        check.unverified.sort_unstable();
-        check.unverified.dedup();
+        for list in [
+            &mut check.alive,
+            &mut check.unverified,
+            &mut check.zombies,
+            &mut check.uninterruptible,
+        ] {
+            list.sort_unstable();
+            list.dedup();
+        }
         check
+    }
+
+    /// 枚举 `root_pid` 的会话/进程组成员（Unix 判据，纯逻辑）。
+    ///
+    /// 成员判据：`session_id == root_pid`（setsid 会话）**或** `group_id == root_pid`
+    /// （进程组）。两个字段都不可用的平台只能给出空集合——**绝不猜归属**。
+    ///
+    /// 僵尸成员（`Z`）已终止，单列在 [`SessionMembers::zombies`]，既不参与终止也不参与复核。
+    #[must_use]
+    pub fn session_members(&self, root_pid: u32) -> SessionMembers {
+        let mut observed = SessionMembers::default();
+        if let Some(root) = self
+            .entries
+            .iter()
+            .find(|entry| entry.identity.pid == root_pid)
+        {
+            observed.group_id = root.group;
+            observed.session_id = root.session;
+            observed.group_leader = root.group == Some(root_pid);
+            observed.session_leader = root.session == Some(root_pid);
+            if root.group.is_none() && observed.session_leader {
+                // 读不到 pgid 的平台（macOS）：会话组长必然也是组长（`setsid` 语义
+                // 使 `sid == pgid == pid`），该推断是充分的，不是猜测。
+                observed.group_leader = true;
+            }
+            if root.state == Some(SnapshotState::Zombie) {
+                observed.root_zombie = true;
+            } else {
+                observed.root = Some(root.identity);
+            }
+        }
+        for entry in &self.entries {
+            if entry.identity.pid == root_pid {
+                continue;
+            }
+            if entry.session != Some(root_pid) && entry.group != Some(root_pid) {
+                continue;
+            }
+            match entry.state {
+                Some(SnapshotState::Zombie) => observed.zombies.push(entry.identity.pid),
+                _ => observed.members.push(entry.identity),
+            }
+        }
+        observed.members.sort_unstable();
+        observed.zombies.sort_unstable();
+        observed.zombies.dedup();
+        observed
+    }
+}
+
+/// 一次会话/进程组成员枚举的观测结果（纯事实，不含任何终止动作）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionMembers {
+    /// root 自身（在表中且不是僵尸时为 `Some`）。
+    pub root: Option<ProcessIdentity>,
+    /// root 是否已是僵尸（已终止，等待回收）。
+    pub root_zombie: bool,
+    /// 会话或进程组内、除 root 外的成员身份（已排除僵尸）。
+    pub members: Vec<ProcessIdentity>,
+    /// 被排除的僵尸成员 PID（已终止，不计存活）。
+    pub zombies: Vec<u32>,
+    /// root 是否为进程组组长（`pgid == root_pid`）。
+    pub group_leader: bool,
+    /// root 是否为会话组长（`sid == root_pid`）。
+    pub session_leader: bool,
+    /// root 的进程组 id（不可读时 `None`）。
+    pub group_id: Option<u32>,
+    /// root 的会话 id（不可读时 `None`）。
+    pub session_id: Option<u32>,
+}
+
+impl SessionMembers {
+    /// 终止前记录、终止后需要复核的身份：root + 非僵尸成员。
+    #[must_use]
+    pub fn recorded(&self) -> Vec<ProcessIdentity> {
+        let mut recorded: Vec<ProcessIdentity> = self.members.clone();
+        if let Some(root) = self.root {
+            recorded.push(root);
+        }
+        recorded.sort_unstable();
+        recorded.dedup();
+        recorded
+    }
+
+    /// 本次终止需要下发的 PID（root + 非僵尸成员）。
+    #[must_use]
+    pub fn targets(&self) -> Vec<u32> {
+        self.recorded()
+            .into_iter()
+            .map(|identity| identity.pid)
+            .collect()
+    }
+
+    /// 枚举时已经是僵尸的成员数。
+    #[must_use]
+    pub fn zombie_count(&self) -> usize {
+        self.zombies.len()
     }
 }
 
@@ -278,12 +508,57 @@ pub enum SnapshotUnavailable {
 
 impl SnapshotUnavailable {
     /// 稳定小写记号（结构化日志与 `degraded_reason` 用）。
+    ///
+    /// 「表不可读」在 Unix 终止路径上映射为 [`PROCESS_TABLE_UNREADABLE`]：该情形下不得
+    /// 发送任何信号，只报未核实。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Unreadable => SNAPSHOT_UNAVAILABLE,
+            Self::Unreadable => PROCESS_TABLE_UNREADABLE,
             Self::Unsupported => SNAPSHOT_UNSUPPORTED,
         }
+    }
+}
+
+/// Linux：读 `/proc/<pid>/stat` 的进程组 id（字段 5）。
+///
+/// **不使用 `sysinfo::Process::group_id()`**：该值是用户主组 GID，不是进程组 id（0.40.4
+/// 实测），拿它判定组成员会把同用户的无关进程误判为树成员。
+#[cfg(target_os = "linux")]
+fn process_group_id(pid: u32) -> Option<u32> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_pgrp(&raw)
+}
+
+/// 无 `/proc` 的平台（macOS）：进程组 id 不可读，返回 `None`（不得伪造）。
+///
+/// 此时 [`ProcessSnapshot::session_members`] 只剩会话维度，且只在 root 是会话组长时
+/// 才能推断其为组长；其余场景显式降级为 `not_group_leader`。
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_group_id(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// 从 `/proc/<pid>/stat` 原文取进程组 id（字段 5）。
+///
+/// `comm`（字段 2）可含空格与括号，因此以**最后一个** `)` 为界切分，避免被进程名误导。
+/// 纯字符串逻辑，三平台可测。
+#[must_use]
+pub fn parse_proc_stat_pgrp(raw: &str) -> Option<u32> {
+    let rest = &raw[raw.rfind(')')? + 1..];
+    let mut fields = rest.split_ascii_whitespace();
+    let _state = fields.next()?;
+    let _ppid = fields.next()?;
+    fields.next()?.parse::<u32>().ok()
+}
+
+/// `sysinfo` 状态映射到本议题判据需要的三值语义。
+#[cfg(unix)]
+fn process_state(status: sysinfo::ProcessStatus) -> SnapshotState {
+    match status {
+        sysinfo::ProcessStatus::Zombie => SnapshotState::Zombie,
+        sysinfo::ProcessStatus::UninterruptibleDiskSleep => SnapshotState::Uninterruptible,
+        _ => SnapshotState::Runnable,
     }
 }
 
@@ -962,7 +1237,7 @@ mod tests {
     fn process_snapshot_reason_tokens_are_stable() {
         assert_eq!(
             SnapshotUnavailable::Unreadable.as_str(),
-            "snapshot_unavailable"
+            "process_table_unreadable"
         );
         assert_eq!(
             SnapshotUnavailable::Unsupported.as_str(),
@@ -973,9 +1248,244 @@ mod tests {
             SNAPSHOT_RESIDUAL,
             SNAPSHOT_IDENTITY_UNVERIFIED,
             SNAPSHOT_OUTSIDE_JOB,
+            SNAPSHOT_UNINTERRUPTIBLE,
+            PROCESS_TABLE_UNREADABLE,
+            NOT_GROUP_LEADER,
+            ZOMBIE_ONLY,
         ] {
             assert!(!token.is_empty());
         }
+    }
+
+    /// Unix 快照记录：`(pid, start_time, parent, session, group, state)`。
+    fn unix_records() -> Vec<UnixSnapshotRecord> {
+        vec![
+            // root：setsid 会话组长，`sid == pgid == pid`。
+            (
+                100,
+                1000,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Runnable),
+            ),
+            // 同会话同组的孙进程。
+            (
+                101,
+                1001,
+                Some(100),
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Runnable),
+            ),
+            // 同会话但自建进程组的成员（`setpgid` 未逃出会话）。
+            (
+                102,
+                1002,
+                Some(100),
+                Some(100),
+                Some(101),
+                Some(SnapshotState::Runnable),
+            ),
+            // 无关进程：同用户的普通进程，`sid`/`pgid` 都不是 root。
+            (
+                200,
+                1200,
+                None,
+                Some(200),
+                Some(200),
+                Some(SnapshotState::Runnable),
+            ),
+            (
+                201,
+                1201,
+                None,
+                Some(201),
+                Some(1),
+                Some(SnapshotState::Runnable),
+            ),
+        ]
+    }
+
+    #[test]
+    fn unix_session_members_select_by_session_or_group_only() {
+        let snapshot = ProcessSnapshot::from_unix_records(unix_records());
+        let members = snapshot.session_members(100);
+        assert!(members.group_leader, "setsid 后 pgid == pid");
+        assert!(members.session_leader);
+        assert_eq!(members.session_id, Some(100));
+        assert_eq!(members.group_id, Some(100));
+        assert_eq!(
+            members.members,
+            vec![
+                ProcessIdentity::new(101, 1001),
+                ProcessIdentity::new(102, 1002),
+            ],
+            "只按 session/pgid 归属，不把同用户的其他进程算进来"
+        );
+        assert_eq!(members.recorded().len(), 3, "root 自身也参与复核");
+        assert_eq!(members.targets(), vec![100, 101, 102]);
+        assert!(members.zombies.is_empty());
+        // 无关 root 的会话不得被牽连。
+        assert!(snapshot.session_members(999).recorded().is_empty());
+    }
+
+    #[test]
+    fn unix_group_leader_detection_degrades_without_pgrp() {
+        // macOS 类：读不到 pgid，但 root 是会话组长 → 充分推断为组长。
+        let session_leader = ProcessSnapshot::from_unix_records([(
+            100,
+            1000,
+            None,
+            Some(100),
+            None,
+            Some(SnapshotState::Runnable),
+        )]);
+        assert!(session_leader.session_members(100).group_leader);
+
+        // 读不到 pgid 且不是会话组长（`setpgid` 建组）：只能降级。
+        let unknown = ProcessSnapshot::from_unix_records([(
+            100,
+            1000,
+            None,
+            Some(7),
+            None,
+            Some(SnapshotState::Runnable),
+        )]);
+        let members = unknown.session_members(100);
+        assert!(!members.group_leader);
+        assert!(!members.session_leader);
+
+        // 明确读到 pgid != pid：不是组长。
+        let follower = ProcessSnapshot::from_unix_records([(
+            100,
+            1000,
+            None,
+            Some(7),
+            Some(7),
+            Some(SnapshotState::Runnable),
+        )]);
+        assert!(!follower.session_members(100).group_leader);
+    }
+
+    #[test]
+    fn unix_session_members_treat_zombies_as_terminated() {
+        let snapshot = ProcessSnapshot::from_unix_records([
+            // root 自己已是僵尸：会话/组 id 仍可读，但不得计入待复核身份。
+            (
+                100,
+                1000,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Zombie),
+            ),
+            (
+                101,
+                1001,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Zombie),
+            ),
+            (
+                102,
+                1002,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Runnable),
+            ),
+        ]);
+        let members = snapshot.session_members(100);
+        assert!(members.root_zombie);
+        assert_eq!(members.root, None, "僵尸不得计入存活身份");
+        assert_eq!(members.zombies, vec![101]);
+        assert_eq!(members.members, vec![ProcessIdentity::new(102, 1002)]);
+        assert_eq!(members.recorded(), vec![ProcessIdentity::new(102, 1002)]);
+        assert_eq!(members.zombie_count(), 1);
+    }
+
+    #[test]
+    fn unix_check_splits_zombie_uninterruptible_and_reused_pid() {
+        let known = vec![
+            ProcessIdentity::new(101, 1001),
+            ProcessIdentity::new(102, 1002),
+            ProcessIdentity::new(103, 1003),
+            ProcessIdentity::new(104, 1004),
+        ];
+        let snapshot = ProcessSnapshot::from_unix_records([
+            (
+                101,
+                1001,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Zombie),
+            ),
+            (
+                102,
+                1002,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Uninterruptible),
+            ),
+            (
+                103,
+                1003,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Runnable),
+            ),
+            // 同 PID、不同出生时间 → PID 已复用，不算残留。
+            (
+                104,
+                9999,
+                None,
+                Some(100),
+                Some(100),
+                Some(SnapshotState::Runnable),
+            ),
+        ]);
+        let check = snapshot.check(&known);
+        assert_eq!(check.zombies, vec![101], "Z 已终止，不计存活");
+        assert_eq!(check.alive, vec![102, 103]);
+        assert_eq!(check.uninterruptible, vec![102], "D 必须单列");
+        assert!(check.unverified.is_empty());
+        assert!(!check.is_empty());
+    }
+
+    #[test]
+    fn unix_check_with_only_zombies_counts_as_gone() {
+        let known = vec![ProcessIdentity::new(101, 1001)];
+        let snapshot = ProcessSnapshot::from_unix_records([(
+            101,
+            1001,
+            None,
+            Some(100),
+            Some(100),
+            Some(SnapshotState::Zombie),
+        )]);
+        let check = snapshot.check(&known);
+        assert!(check.alive.is_empty());
+        assert_eq!(check.zombies, vec![101]);
+        assert!(!check.is_empty(), "僵尸仍需被记录");
+        assert_eq!(check.into_verdict(), SnapshotVerdict::AllGone);
+    }
+
+    #[test]
+    fn proc_stat_pgrp_parses_the_field_after_the_last_paren() {
+        // `comm` 可包含空格与括号：必须以最后一个 `)` 为界。
+        assert_eq!(
+            parse_proc_stat_pgrp("4242 (bash (tmux)) S 1 4242 4242 0 -1 4194304"),
+            Some(4242)
+        );
+        assert_eq!(parse_proc_stat_pgrp("7 (sh) R 1 55 66"), Some(55));
+        assert_eq!(parse_proc_stat_pgrp("garbage"), None);
+        assert_eq!(parse_proc_stat_pgrp("7 (sh) S 1"), None);
+        assert_eq!(parse_proc_stat_pgrp("7 (sh) S 1 x y"), None);
     }
 
     #[cfg(windows)]

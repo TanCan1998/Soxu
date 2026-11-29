@@ -1660,3 +1660,122 @@ fn stub_child_spawns_grandchild() {
 fn stub_child_sleeps_briefly() {
     std::thread::sleep(Duration::from_millis(400));
 }
+
+/// 受控子进程桩（Unix）：派生长时间运行的孙进程并自报其 pid。
+///
+/// Linux 用绝对路径的 `/bin/sleep`：脚本默认清空环境，裸程序名无法解析。
+/// 孙进程继承桩的进程组（`process_group(0)`），由组信号连带回收。
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "受控子进程桩：仅由父测试经当前二进制重新执行"]
+fn stub_child_spawns_grandchild_unix() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("300")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("派生孙进程");
+    println!("SOXU-SCRIPT-GRANDCHILD={}", child.id());
+    std::io::Write::flush(&mut std::io::stdout()).expect("刷新自报 pid");
+    std::thread::sleep(Duration::from_secs(120));
+    let _ = child.wait();
+}
+
+/// Linux：脚本域 stop 必须给出成员级 E2，且孙进程确实消失。
+///
+/// 这是脚本路径接入共享 Unix 会话终止器后的真实回归；Windows 的 Job 双判据
+/// （`windows_script_job_proves_empty_container_and_reaps_grandchild`）保持不变。
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn unix_script_stop_proves_members_observed_gone() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let entry = script_entry("tree-stub-unix", "stub_child_spawns_grandchild_unix");
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(RecordingScriptSink::default());
+    let service = ScriptService::new(enabled_scripts(), sink);
+
+    let accepted = accepted_snapshot(
+        service
+            .handle(Some(root.path()), run_request("tree-stub-unix"))
+            .expect("脚本应可执行"),
+    );
+    let grandchild = wait_script_grandchild_unix(&service, &accepted.run_id).await;
+    assert!(unix_process_alive(grandchild), "孙进程应当存活");
+
+    service
+        .runner()
+        .stop(&accepted.run_id, true)
+        .expect("停止运行");
+    let final_snapshot = wait_terminal(&service, &accepted.run_id).await;
+    assert_eq!(final_snapshot.state, ScriptRunState::Cancelled);
+    assert_eq!(
+        service
+            .runner()
+            .reap_outcome(&accepted.run_id)
+            .expect("回收结论"),
+        Some(ReapOutcome::ExitedAfterStop)
+    );
+
+    let report = service
+        .runner()
+        .termination_report(&accepted.run_id)
+        .expect("查询证明报告")
+        .expect("终止必须留下证明报告");
+    assert_eq!(report.mechanism.as_str(), "unix_group_signal", "{report:?}");
+    assert_eq!(
+        report.evidence,
+        soxu_core::TerminationEvidence::MembersObservedGone,
+        "脚本域停止必须是成员级 E2：{report:?}"
+    );
+    assert!(report.residual_pids.is_empty(), "{report:?}");
+    // 孙进程被组信号终止后可能短暂处于 `Z`（等待父进程/init 回收）：这属方案 §10 的
+    // 「僵尸 → `members_observed_gone` / `zombie_only`」，不是未收敛。真正不得出现的是
+    // `not_group_leader` / `snapshot_residual` / `uninterruptible` / `snapshot_identity_unverified`。
+    assert!(
+        matches!(
+            report.degraded_reason.as_deref(),
+            None | Some("zombie_only")
+        ),
+        "脚本域不得把收敛结论降级为其他原因：{report:?}"
+    );
+    // 独立探针：不依赖被测代码的回收结论。
+    wait_unix_process_gone(grandchild, "脚本域终止后孙进程仍存活");
+    wait_drains_idle(service.runner()).await;
+}
+
+/// 有界等待桩自报的孙进程 pid（Linux）。
+#[cfg(target_os = "linux")]
+async fn wait_script_grandchild_unix(service: &ScriptService, run_id: &str) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let output = service.runner().output(run_id).expect("查询输出");
+        let text = String::from_utf8_lossy(output.as_bytes()).into_owned();
+        if let Some(rest) = text.split("SOXU-SCRIPT-GRANDCHILD=").nth(1) {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(pid) = digits.parse::<u32>() {
+                return pid;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "未在 30s 内拿到桩自报的孙进程 pid；当前输出：{text}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// 独立存活探针（`/proc`），不依赖被测代码的回收结论。
+#[cfg(target_os = "linux")]
+fn unix_process_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_unix_process_gone(pid: u32, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while unix_process_alive(pid) {
+        assert!(Instant::now() < deadline, "{what}（pid {pid}）");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

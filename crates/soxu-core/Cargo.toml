@@ -23,3 +23,9 @@ win32job = "2.1.0"
 # 进程表快照（成员身份 = `(pid, 出生时间)`）；只启用 `system`，避免拉入磁盘/网络特性。
 # 版本经 `cargo info -q --registry crates-io sysinfo` 核实为最新稳定版 0.40.4。
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+
+# Unix 会话/进程组成员枚举（#265）同样基于 `sysinfo`：`start_time`/`parent`/状态/`getsid`
+# 都由它提供；进程组 id（`pgrp`）另读 `/proc/<pid>/stat`——`sysinfo` 的 `group_id()` 是
+# **用户主组 GID** 而非进程组 id（0.40.4 实测）。版本与 Windows 侧保持一致。
+[target.'cfg(unix)'.dependencies]
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }

@@ -18,6 +18,17 @@
 
 use std::time::Duration;
 
+use crate::process_job::{
+    NOT_GROUP_LEADER, SNAPSHOT_IDENTITY_UNVERIFIED, SNAPSHOT_RESIDUAL, SNAPSHOT_UNINTERRUPTIBLE,
+    ZOMBIE_ONLY,
+};
+#[cfg(unix)]
+use crate::process_job::{ProcessIdentity, ProcessSnapshot, SnapshotCheck};
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Instant;
+
 /// 一次树终止实际使用的机制。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessTreeMechanism {
@@ -215,7 +226,114 @@ pub struct TreeTerminationReport {
     pub elapsed_ms: u64,
 }
 
+/// Unix 会话/组成员复核的观测事实（纯数据，三平台可构造与断言）。
+///
+/// 与 [`WindowsJobObservation`] 平行：只承载观测，不承载判据。判据由
+/// [`TreeTerminationReport::from_unix_members`] 统一执行。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnixMemberObservation {
+    /// root 是否为进程组组长（否则是 `not_group_leader` 降级路径）。
+    pub group_leader: bool,
+    /// 终止后复核：身份核实且仍存活的成员 PID（含 `D` 状态）。
+    pub residual_pids: Vec<u32>,
+    /// 其中处于 `D`（不可中断睡眠）的成员 PID：`SIGKILL` 不会立即生效。
+    pub uninterruptible_pids: Vec<u32>,
+    /// 复核时身份无法核对（出生时间缺失）的成员 PID。
+    pub unverified_pids: Vec<u32>,
+    /// 以僵尸状态观测到的成员数（已终止，不计存活）。
+    pub zombie_members: usize,
+    /// 本次所有必需终止命令是否都以成功状态结束（只描述退出码）。
+    pub commands_ok: bool,
+}
+
 impl TreeTerminationReport {
+    /// 按 Unix 会话/组成员复核构造证明。
+    ///
+    /// 判定顺序固定（符合方案 §10）：
+    ///
+    /// 1. 有成员身份无法核对 → `unverified` + `snapshot_identity_unverified`；
+    /// 2. 否则仍有身份核实的存活成员 → `unverified` + `snapshot_residual`
+    ///    （命中 `D` 状态时改记为 `uninterruptible`）；
+    /// 3. 否则 → E2 [`TerminationEvidence::MembersObservedGone`]，降级原因依次为
+    ///    `not_group_leader`（非组长）、`zombie_only`（只剩僵尸）。
+    ///
+    /// `command_succeeded` 只取 `commands_ok`（命令退出码），绝不会因观测到成员消失而
+    /// 反向修改命令结论，也不会把 E0 升级为 E2。
+    #[must_use]
+    pub fn from_unix_members(
+        root_pid: u32,
+        requested_signal: Option<String>,
+        observation: UnixMemberObservation,
+        elapsed: Duration,
+    ) -> Self {
+        let mut residual_pids = observation.residual_pids;
+        residual_pids.sort_unstable();
+        residual_pids.dedup();
+        let mechanism = if observation.group_leader {
+            ProcessTreeMechanism::UnixGroupSignal
+        } else {
+            ProcessTreeMechanism::DirectChild
+        };
+        let identity_unverified = !observation.unverified_pids.is_empty();
+        let evidence = if identity_unverified || !residual_pids.is_empty() {
+            TerminationEvidence::Unverified
+        } else {
+            TerminationEvidence::MembersObservedGone
+        };
+        let degraded_reason = if identity_unverified {
+            Some(SNAPSHOT_IDENTITY_UNVERIFIED)
+        } else if !residual_pids.is_empty() {
+            Some(if observation.uninterruptible_pids.is_empty() {
+                SNAPSHOT_RESIDUAL
+            } else {
+                SNAPSHOT_UNINTERRUPTIBLE
+            })
+        } else if !observation.group_leader {
+            Some(NOT_GROUP_LEADER)
+        } else if observation.zombie_members > 0 {
+            Some(ZOMBIE_ONLY)
+        } else {
+            None
+        };
+        Self {
+            root_pid,
+            mechanism,
+            evidence,
+            command_succeeded: observation.commands_ok,
+            requested_signal,
+            // Unix 没有内核容器计数：绝不虚构 Job 证据。
+            active_processes: None,
+            outside_job_pids: Vec::new(),
+            residual_pids,
+            degraded_reason: degraded_reason.map(str::to_owned),
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// 通用未核实结论（Unix 进程表不可读、平台降级等）。
+    #[must_use]
+    pub fn unverified_with(
+        root_pid: u32,
+        mechanism: ProcessTreeMechanism,
+        requested_signal: Option<String>,
+        reason: impl Into<String>,
+        residual_pids: Vec<u32>,
+        elapsed: Duration,
+    ) -> Self {
+        Self {
+            root_pid,
+            mechanism,
+            evidence: TerminationEvidence::Unverified,
+            command_succeeded: false,
+            requested_signal,
+            active_processes: None,
+            outside_job_pids: Vec::new(),
+            residual_pids,
+            degraded_reason: Some(reason.into()),
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
     /// 按 Windows Job 的**双判据**构造证明。
     ///
     /// 只有同时满足以下两条才产生 E3：
@@ -335,6 +453,9 @@ impl TreeTerminationReport {
         }
     }
 
+    /// Unix 会话/组成员终止的稳定原因：系统缺少 `kill` 程序。
+    pub const KILL_PROGRAM_MISSING: &str = "kill_program_missing";
+
     /// 把「命令结果」按兼容的 P1 规则映射为证明结论。
     ///
     /// - [`TreeTerminationOutcome::Succeeded`] → [`TerminationEvidence::CommandSuccess`]，
@@ -401,6 +522,7 @@ impl TreeTerminationReport {
     /// 与旧 `bool` 返回值逐位一致的判据：只看终止命令是否报告成功。
     ///
     /// 刻意不叫 `converged()`：P1 的成功只到 E0，不得描述为「进程树已收敛」。
+    /// Unix 会话路径下该值仍只取命令退出码，残留判定看 [`Self::evidence`]。
     #[must_use]
     pub fn is_success(&self) -> bool {
         self.command_succeeded
@@ -414,6 +536,191 @@ impl TreeTerminationReport {
         self.degraded_reason = Some(reason.into());
         self
     }
+}
+
+/// Unix：系统 `kill` 程序的绝对路径（找不到时返回 `None`，调用方不得盲发信号）。
+#[cfg(unix)]
+#[must_use]
+pub fn unix_kill_program() -> Option<PathBuf> {
+    ["/bin/kill", "/usr/bin/kill"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+/// Unix 会话/组成员复核的轮询间隔（不逐 PID 轮询全表，一次一个全表快照）。
+#[cfg(unix)]
+const SESSION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 向一个目标（PID 或 `-pgid`）发一个信号，返回命令是否正常完成。
+///
+/// ESRCH（目标已不存在）视为「命令跑完、只是没有可杀的对象」，不是终止失败：终止前先抓
+/// 全表快照，从快照到发信号之间的毫秒级时差足以让已自然退出的目标消失；若把 ESRCH 记成
+/// 失败，`command_succeeded` 会随竞态跳动，并把正常取消误报成失败。其余非零退出（如 `EPERM`）
+/// 仍记为失败。`LC_ALL=C` 只用于让错误文案可比，不涉及用户可见输出。
+#[cfg(unix)]
+fn send_unix_signal(program: &Path, signal: &str, target: &str) -> bool {
+    let output = std::process::Command::new(program)
+        .args(["-s", signal, "--", target])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => true,
+        Ok(output) => String::from_utf8_lossy(&output.stderr).contains("No such process"),
+        Err(_) => false,
+    }
+}
+
+/// 有界轮询复核：全员不可观测就立即返回；窗口用尽返回最后一次观测。
+///
+/// 进程表读不到时返回 `None`：调用方必须报未核实，绝不把「读不到」当作「已消失」。
+#[cfg(unix)]
+fn poll_unix_members(recorded: &[ProcessIdentity], deadline: Instant) -> Option<SnapshotCheck> {
+    loop {
+        let snapshot = ProcessSnapshot::capture().ok()?;
+        let check = snapshot.check(recorded);
+        if (check.alive.is_empty() && check.unverified.is_empty()) || Instant::now() >= deadline {
+            return Some(check);
+        }
+        std::thread::sleep(SESSION_POLL_INTERVAL);
+    }
+}
+
+/// Unix：会话/组成员级终止 + 成员级复核（PTY、脚本、驱动三处共用）。
+///
+/// 顺序固定，不得调换：
+///
+/// 1. 抓一次快照，枚举 `session_id == root_pid || group_id == root_pid` 的成员，并把身份
+///    `(pid, start_time)` 固定在终止**之前**；`Z` 状态成员已终止，不参与信号与复核；
+/// 2. 组长：先向进程组发 `TERM`；非组长：只对枚举到的成员（含 root）逐个发 `TERM`，
+///    并在报告里留下 `not_group_leader`，**不得静默当作成功**；
+/// 3. 有界等待（不强制升级时最多用一半预算）；
+/// 4. 仍有身份核实的存活成员时升级：组长补一次组 `KILL`（覆盖枚举后才 fork 出来的成员），
+///    并对每个仍存活的成员按 PID 定向 `KILL`——只发给身份已核对的 PID，不误杀复用后的无关进程；
+/// 5. 用剩余预算再复核一次：全部不可观测 → E2；仍有残留 → `unverified` + `residual_pids`；
+///    身份无法核对 → `unverified` + `snapshot_identity_unverified`。
+///
+/// 进程表不可读时**不发送任何信号**（避免失去后续可达性），直接报
+/// `process_table_unreadable`。总耗时受 `grace` 约束，不因枚举而线性放大。
+///
+/// 能力边界：本函数只覆盖用 `setpgid`/`setsid` 建组的进程树，**不**识别已 `setsid`
+/// 逃逸且无环境标记的成员（cgroup v2 与 `SOXU_PTY_ID` 归因不在本切片范围内）。
+#[cfg(unix)]
+#[must_use]
+pub fn terminate_unix_session_report(
+    root_pid: u32,
+    force: bool,
+    grace: Duration,
+) -> TreeTerminationReport {
+    let started = Instant::now();
+    let mechanism = ProcessTreeMechanism::UnixGroupSignal;
+    let Some(program) = unix_kill_program() else {
+        return TreeTerminationReport::unverified_with(
+            root_pid,
+            ProcessTreeMechanism::Unsupported,
+            None,
+            TreeTerminationReport::KILL_PROGRAM_MISSING,
+            Vec::new(),
+            started.elapsed(),
+        );
+    };
+    // ① 先记身份，后发信号：不先枚举就无法区分「已消失」与「从未见过」。
+    let snapshot = match ProcessSnapshot::capture() {
+        Ok(snapshot) => snapshot,
+        Err(failure) => {
+            return TreeTerminationReport::unverified_with(
+                root_pid,
+                mechanism,
+                None,
+                failure.as_str(),
+                Vec::new(),
+                started.elapsed(),
+            );
+        }
+    };
+    let observed = snapshot.session_members(root_pid);
+    let recorded = observed.recorded();
+    let targets = observed.targets();
+    let mut commands_ok = true;
+    let mut escalated = false;
+    let mut check = SnapshotCheck::default();
+    if !targets.is_empty() {
+        // ② TERM：组长发组信号，非组长逐成员（含 root）单发。
+        if observed.group_leader {
+            commands_ok &= send_unix_signal(&program, "TERM", &format!("-{root_pid}"));
+        } else {
+            for pid in &targets {
+                commands_ok &= send_unix_signal(&program, "TERM", &pid.to_string());
+            }
+        }
+        // ③ 有界等待：硬终止请求不在此停留。
+        let term_deadline = if force {
+            Instant::now()
+        } else {
+            started + grace / 2
+        };
+        check = match poll_unix_members(&recorded, term_deadline) {
+            Some(check) => check,
+            None => {
+                return TreeTerminationReport::unverified_with(
+                    root_pid,
+                    mechanism,
+                    Some("TERM".to_owned()),
+                    crate::process_job::PROCESS_TABLE_UNREADABLE,
+                    Vec::new(),
+                    started.elapsed(),
+                );
+            }
+        };
+        // ④ 升级：只对仍存活的已核对身份发 KILL。
+        if force || !check.alive.is_empty() {
+            escalated = true;
+            if observed.group_leader {
+                // 组级兜底：覆盖记录之后才 fork 的成员；其退出码不作判据。
+                let _ = send_unix_signal(&program, "KILL", &format!("-{root_pid}"));
+            }
+            for pid in check.alive.clone() {
+                commands_ok &= send_unix_signal(&program, "KILL", &pid.to_string());
+            }
+            check = match poll_unix_members(&recorded, started + grace) {
+                Some(check) => check,
+                None => {
+                    return TreeTerminationReport::unverified_with(
+                        root_pid,
+                        mechanism,
+                        Some("TERM_KILL".to_owned()),
+                        crate::process_job::PROCESS_TABLE_UNREADABLE,
+                        Vec::new(),
+                        started.elapsed(),
+                    );
+                }
+            };
+        }
+    }
+    let observation = UnixMemberObservation {
+        group_leader: observed.group_leader,
+        residual_pids: check.alive.clone(),
+        uninterruptible_pids: check.uninterruptible.clone(),
+        unverified_pids: check.unverified.clone(),
+        zombie_members: observed.zombie_count().max(check.zombies.len()),
+        commands_ok,
+    };
+    let requested_signal = if escalated {
+        "TERM_KILL"
+    } else if targets.is_empty() {
+        "NONE"
+    } else {
+        "TERM"
+    };
+    TreeTerminationReport::from_unix_members(
+        root_pid,
+        Some(requested_signal.to_owned()),
+        observation,
+        started.elapsed(),
+    )
 }
 
 #[cfg(test)]
@@ -686,5 +993,141 @@ mod tests {
         assert_eq!(report.degraded_reason.as_deref(), Some("not_group_leader"));
         assert_eq!(report.evidence, TerminationEvidence::CommandSuccess);
         assert!(report.is_success());
+    }
+
+    fn unix_observation(
+        group_leader: bool,
+        residual: Vec<u32>,
+        uninterruptible: Vec<u32>,
+        unverified: Vec<u32>,
+        zombies: usize,
+        commands_ok: bool,
+    ) -> UnixMemberObservation {
+        UnixMemberObservation {
+            group_leader,
+            residual_pids: residual,
+            uninterruptible_pids: uninterruptible,
+            unverified_pids: unverified,
+            zombie_members: zombies,
+            commands_ok,
+        }
+    }
+
+    #[test]
+    fn unix_members_all_gone_is_explicit_e2() {
+        let report = TreeTerminationReport::from_unix_members(
+            5151,
+            Some("TERM_KILL".to_owned()),
+            unix_observation(true, Vec::new(), Vec::new(), Vec::new(), 0, true),
+            Duration::from_millis(21),
+        );
+        assert_eq!(report.mechanism, ProcessTreeMechanism::UnixGroupSignal);
+        assert_eq!(report.evidence, TerminationEvidence::MembersObservedGone);
+        assert!(report.command_succeeded);
+        assert!(report.is_success());
+        assert!(report.residual_pids.is_empty());
+        assert_eq!(report.degraded_reason, None);
+        // Unix 没有内核容器：绝不伪造 Job 计数。
+        assert_eq!(report.active_processes, None);
+        assert_eq!(report.root_pid, 5151);
+        assert_eq!(report.elapsed_ms, 21);
+    }
+
+    #[test]
+    fn unix_non_leader_degrades_to_direct_child() {
+        let report = TreeTerminationReport::from_unix_members(
+            5151,
+            Some("TERM".to_owned()),
+            unix_observation(false, Vec::new(), Vec::new(), Vec::new(), 0, true),
+            Duration::from_millis(9),
+        );
+        // 非组长不得组信号，也不得静默当作与组长同等证明。
+        assert_eq!(report.mechanism, ProcessTreeMechanism::DirectChild);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some(NOT_GROUP_LEADER),
+            "非组长必须留下降级痕迹"
+        );
+        assert_eq!(report.evidence, TerminationEvidence::MembersObservedGone);
+    }
+
+    #[test]
+    fn unix_residual_members_stay_unverified_with_pids() {
+        let report = TreeTerminationReport::from_unix_members(
+            5151,
+            Some("TERM_KILL".to_owned()),
+            unix_observation(true, vec![77, 66, 77], Vec::new(), Vec::new(), 0, true),
+            Duration::from_millis(4300),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert_eq!(report.residual_pids, vec![66, 77], "残留必须去重并排好序");
+        assert_eq!(report.degraded_reason.as_deref(), Some(SNAPSHOT_RESIDUAL));
+        // 命令退出码与观测结论分开：`kill` 成功不等于成员已消失。
+        assert!(report.command_succeeded);
+        assert_ne!(report.evidence, TerminationEvidence::MembersObservedGone);
+    }
+
+    #[test]
+    fn unix_uninterruptible_member_is_residual_and_named() {
+        let report = TreeTerminationReport::from_unix_members(
+            5151,
+            Some("TERM_KILL".to_owned()),
+            unix_observation(true, vec![88], vec![88], Vec::new(), 0, true),
+            Duration::from_millis(5000),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert_eq!(report.residual_pids, vec![88]);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some(SNAPSHOT_UNINTERRUPTIBLE),
+            "D 状态必须单列为不可中断，而不是普通残留"
+        );
+    }
+
+    #[test]
+    fn unix_unverified_identity_never_claims_convergence() {
+        let report = TreeTerminationReport::from_unix_members(
+            5151,
+            Some("TERM_KILL".to_owned()),
+            unix_observation(true, Vec::new(), Vec::new(), vec![91], 0, true),
+            Duration::from_millis(30),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some(SNAPSHOT_IDENTITY_UNVERIFIED)
+        );
+        assert!(report.residual_pids.is_empty(), "身份不可核对不得伪报残留");
+    }
+
+    #[test]
+    fn unix_zombie_only_members_are_gone_with_reason() {
+        let report = TreeTerminationReport::from_unix_members(
+            5151,
+            Some("TERM_KILL".to_owned()),
+            unix_observation(true, Vec::new(), Vec::new(), Vec::new(), 2, true),
+            Duration::from_millis(64),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::MembersObservedGone);
+        assert_eq!(report.degraded_reason.as_deref(), Some(ZOMBIE_ONLY));
+    }
+
+    #[test]
+    fn unix_unreadable_table_reports_stable_reason() {
+        let report = TreeTerminationReport::unverified_with(
+            5151,
+            ProcessTreeMechanism::UnixGroupSignal,
+            None,
+            crate::process_job::PROCESS_TABLE_UNREADABLE,
+            Vec::new(),
+            Duration::from_millis(2),
+        );
+        assert_eq!(report.evidence, TerminationEvidence::Unverified);
+        assert!(!report.command_succeeded);
+        assert_eq!(
+            report.degraded_reason.as_deref(),
+            Some("process_table_unreadable")
+        );
+        assert!(report.residual_pids.is_empty());
     }
 }
