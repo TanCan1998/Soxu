@@ -1417,6 +1417,151 @@ async fn wait_state(
 // ---------------------------------------------------------------------------
 // 受控子进程桩（由父测试经 current_exe 重新执行，不依赖宿主任何第三方工具）
 // ---------------------------------------------------------------------------
+/// Windows：脚本域每次 run 一个匿名 Job；stop 后必须「Job 计数 0 + 快照无后代」双成立。
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_script_job_proves_empty_container_and_reaps_grandchild() {
+    let root = tempfile::tempdir().expect("临时工作区");
+    let mut entry = script_entry("tree-stub", "stub_child_spawns_grandchild");
+    // 继承父环境：`cmd.exe /c ping` 需要 PATH 才能解析孙进程程序。
+    entry.env_policy = ScriptEnvPolicy {
+        allow_keys: Vec::new(),
+        inherits_parent_env: true,
+    };
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(RecordingScriptSink::default());
+    let service = ScriptService::new(enabled_scripts(), sink.clone());
+
+    let accepted = accepted_snapshot(
+        service
+            .handle(Some(root.path()), run_request("tree-stub"))
+            .expect("脚本应可执行"),
+    );
+    // 孙进程 pid 必须由桩自报：否则无法用独立探针核对它是否真的消失。
+    let grandchild = wait_script_grandchild(&service, &accepted.run_id).await;
+    assert!(script_process_alive(grandchild), "孙进程应当存活");
+
+    service
+        .runner()
+        .stop(&accepted.run_id, true)
+        .expect("停止运行");
+    let final_snapshot = wait_terminal(&service, &accepted.run_id).await;
+    assert_eq!(final_snapshot.state, ScriptRunState::Cancelled);
+    assert_eq!(
+        service
+            .runner()
+            .reap_outcome(&accepted.run_id)
+            .expect("回收结论"),
+        Some(ReapOutcome::ExitedAfterStop)
+    );
+
+    let report = service
+        .runner()
+        .termination_report(&accepted.run_id)
+        .expect("查询证明报告")
+        .expect("终止必须留下证明报告");
+    assert_eq!(
+        report.mechanism.as_str(),
+        "windows_job_object",
+        "{report:?}"
+    );
+    assert_eq!(
+        report.evidence,
+        soxu_core::TerminationEvidence::KernelContainerEmpty,
+        "只有 Job 计数 0 且快照无后代才能报 E3：{report:?}"
+    );
+    assert_eq!(report.active_processes, Some(0));
+    assert!(report.residual_pids.is_empty(), "{report:?}");
+    // 独立探针：不依赖被测代码的回收结论。
+    wait_script_process_gone(grandchild, "脚本域终止后孙进程仍存活");
+    wait_drains_idle(service.runner()).await;
+}
+
+/// Windows：`SOXU_TREE_JOB=off` 时脚本域跳过 Job，走旧 `taskkill` 路径并只报 E0。
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_script_job_off_reports_command_success_only() {
+    let disabled = std::env::var("SOXU_TREE_JOB")
+        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"));
+    if !disabled {
+        eprintln!("跳过：请在 SOXU_TREE_JOB=off 环境下单独运行本用例");
+        return;
+    }
+    let root = tempfile::tempdir().expect("临时工作区");
+    let entry = script_entry("idle-stub", "stub_child_idles");
+    write_manifest(root.path(), &[&entry]);
+    let sink = Arc::new(RecordingScriptSink::default());
+    let service = ScriptService::new(enabled_scripts(), sink);
+
+    let accepted = accepted_snapshot(
+        service
+            .handle(Some(root.path()), run_request("idle-stub"))
+            .expect("脚本应可执行"),
+    );
+    wait_state(&service, &accepted.run_id, ScriptRunState::Running).await;
+    service
+        .runner()
+        .stop(&accepted.run_id, true)
+        .expect("停止运行");
+    wait_terminal(&service, &accepted.run_id).await;
+    let report = service
+        .runner()
+        .termination_report(&accepted.run_id)
+        .expect("查询证明报告")
+        .expect("终止必须留下证明报告");
+    assert_eq!(report.mechanism.as_str(), "windows_taskkill");
+    assert_eq!(
+        report.evidence,
+        soxu_core::TerminationEvidence::CommandSuccess
+    );
+    assert_eq!(report.degraded_reason.as_deref(), Some("job_disabled"));
+    wait_drains_idle(service.runner()).await;
+}
+
+/// 有界等待桩自报的孙进程 pid（禁止无界等待）。
+#[cfg(windows)]
+async fn wait_script_grandchild(service: &ScriptService, run_id: &str) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let output = service.runner().output(run_id).expect("查询输出");
+        let text = String::from_utf8_lossy(output.as_bytes()).into_owned();
+        if let Some(rest) = text.split("SOXU-SCRIPT-GRANDCHILD=").nth(1) {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(pid) = digits.parse::<u32>() {
+                return pid;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "未在 30s 内拿到桩自报的孙进程 pid；当前输出：{text}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// 独立存活探针（`tasklist`），不依赖被测代码的回收结论。
+#[cfg(windows)]
+fn script_process_alive(pid: u32) -> bool {
+    let output = std::process::Command::new("tasklist.exe")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&format!(",\"{pid}\",")),
+        Err(error) => panic!("无法通过 tasklist 核对进程 {pid}：{error}"),
+    }
+}
+
+#[cfg(windows)]
+fn wait_script_process_gone(pid: u32, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while script_process_alive(pid) {
+        assert!(Instant::now() < deadline, "{what}（pid {pid}）");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// 受控子进程桩：正常退出。
 #[test]
 #[ignore = "受控子进程桩：仅由父测试经当前二进制重新执行"]
@@ -1481,6 +1626,32 @@ fn stub_child_reports_environment() {
     println!("SOXU-STUB-ENV-COUNT={}", keys.len());
     println!("SOXU-STUB-ENV-KEYS={}", keys.join(","));
     println!("SOXU-STUB-PATH={path}");
+}
+
+/// 受控子进程桩：派生长时间运行的孙进程并自报其 pid（验证脚本域进程树收敛）。
+#[cfg(windows)]
+#[test]
+#[ignore = "受控子进程桩：仅由父测试经当前二进制重新执行"]
+fn stub_child_spawns_grandchild() {
+    // 用绝对路径的系统 `cmd.exe`：脚本默认清空环境，裸程序名将解析失败。
+    let cmd = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .map(|root| root.join("System32").join("cmd.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("cmd.exe"));
+    let mut child = std::process::Command::new(cmd)
+        .args(["/c", "ping", "-n", "300", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("派生孙进程");
+    println!("SOXU-SCRIPT-GRANDCHILD={}", child.id());
+    std::io::Write::flush(&mut std::io::stdout()).expect("刷新自报 pid");
+    std::thread::sleep(Duration::from_secs(60));
+    // 正常情况下本桩会被父用例的进程树终止提前杀掉，这里的 wait 只是让句柄
+    // 在「未被外部终止」的路径上也能被回收（属稳安，不是正确性依赖）。
+    let _ = child.wait();
 }
 
 /// 受控子进程桩：短暂存活，用于验证幂等键不重复派生。

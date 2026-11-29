@@ -8,6 +8,8 @@
 use crate::scripts::gate::FeatureGate;
 use crate::scripts::manifest::{child_facing_path, resolve_workdir};
 use chrono::Utc;
+#[cfg(windows)]
+use soxu_core::{ProcessJob, SnapshotVerdict, SnapshotWitness, WindowsJobObservation};
 use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
 use soxu_protocol::{
     ActionableError, DaemonFeature, ErrorCode, IdempotencyKey, ManagedScriptEntry,
@@ -16,6 +18,8 @@ use soxu_protocol::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+#[cfg(windows)]
+use std::os::windows::io::RawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -254,6 +258,8 @@ pub struct ScriptRun {
     drains: Mutex<Option<JoinSet<()>>>,
     /// 直接子进程标识（关停兜底收敛进程树用；0 表示尚未派生）。
     pid: AtomicU32,
+    /// 最近一次终止的证明报告（daemon 内部字段，不进入协议）。
+    termination: Mutex<Option<TreeTerminationReport>>,
 }
 
 impl ScriptRun {
@@ -282,6 +288,14 @@ impl ScriptRun {
             0 => None,
             pid => Some(pid),
         }
+    }
+
+    /// 最近一次终止的证明报告；未发生终止时为 `None`。
+    ///
+    /// 这是 daemon 内部证据，不进入协议：`PtyExitStatus` 与 `ScriptRunSnapshot` 均不变。
+    #[must_use]
+    pub fn termination_report(&self) -> Option<TreeTerminationReport> {
+        lock(&self.termination).clone()
     }
 
     /// 归还并发许可；重复调用无副作用。
@@ -528,6 +542,7 @@ impl ScriptRunner {
             task: Mutex::new(None),
             drains: Mutex::new(None),
             pid: AtomicU32::new(0),
+            termination: Mutex::new(None),
         });
 
         {
@@ -603,6 +618,19 @@ impl ScriptRunner {
             .runs
             .get(run_id)
             .map(|run| run.reap_outcome())
+            .ok_or_else(|| unknown_run(run_id))
+    }
+
+    /// 查询最近一次终止的证明报告（daemon 内部证据，不进入协议）。
+    pub fn termination_report(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<TreeTerminationReport>, ActionableError> {
+        let guard = lock(&self.state);
+        guard
+            .runs
+            .get(run_id)
+            .map(|run| run.termination_report())
             .ok_or_else(|| unknown_run(run_id))
     }
 
@@ -800,6 +828,11 @@ async fn execute(
         }
     };
 
+    // Job 指派必须在派生之后、对外可见（`Running` 与输出现身）之前完成：
+    // 这样会话生命周期事件描述的就是已纳管进程树，而不是「可能已逃逸」的进程。
+    #[cfg(windows)]
+    let reaper = reaper.map(|reaper| reaper.assign_child(&child));
+
     let pid = child.id();
     // 进程标识必须落库：关停超时取消任务后，只能靠它兜底收敛残留进程树。
     run.pid.store(pid.unwrap_or(0), Ordering::Release);
@@ -876,7 +909,8 @@ async fn execute(
         Trigger::Stop { force } => {
             stopped = true;
             let _ = run.transition(ScriptRunState::Stopping, None);
-            waited = terminate_and_reap(
+            let attempt = terminate_and_reap(
+                started.run_id.as_str(),
                 &mut child,
                 pid,
                 reaper.as_ref(),
@@ -885,11 +919,14 @@ async fn execute(
                 &mut stop_rx,
             )
             .await;
+            waited = attempt.status;
+            record_termination(&run, attempt.report);
         }
         Trigger::Timeout => {
             stopped = true;
             let _ = run.transition(ScriptRunState::Stopping, None);
-            waited = terminate_and_reap(
+            let attempt = terminate_and_reap(
+                started.run_id.as_str(),
                 &mut child,
                 pid,
                 reaper.as_ref(),
@@ -898,6 +935,8 @@ async fn execute(
                 &mut stop_rx,
             )
             .await;
+            waited = attempt.status;
+            record_termination(&run, attempt.report);
         }
     }
 
@@ -932,15 +971,22 @@ async fn execute(
     release_terminal(&state);
 }
 
+/// 一次终止尝试的结果：退出状态与证明报告。
+struct TerminationAttempt {
+    status: Option<ExitStatus>,
+    report: Option<TreeTerminationReport>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn terminate_and_reap(
+    run_id: &str,
     child: &mut tokio::process::Child,
     pid: Option<u32>,
     reaper: Option<&ProcessTreeReaper>,
     force: bool,
     reap: &mut ReapOutcome,
     stop_rx: &mut mpsc::Receiver<bool>,
-) -> Option<ExitStatus> {
+) -> TerminationAttempt {
     // 强制终止途中若客户端再次要求强制，就地升级为硬终止。
     let escalate = stop_rx.try_recv().unwrap_or(false);
     let termination = match (reaper, pid) {
@@ -961,26 +1007,38 @@ async fn terminate_and_reap(
             )
         }
     };
-    // 证据仍是 E0：只有命令报告成功时不补发硬终止（与旧 bool 行为一致）。
+    // 证明报告与 `run_id` 绑定后才写入日志：证据必须能回挂到具体运行。
+    log_script_termination(run_id, &termination);
+    // 证据仍仅作诊断：未报告成功时补一次硬终止（与旧 bool 行为一致）。
     if !termination.is_success() {
         let _ = child.start_kill();
     }
     // 第一段：有界等待确认退出。
     if let Some(status) = poll_exit(child, SCRIPT_REAP_WINDOW).await {
         *reap = ReapOutcome::ExitedAfterStop;
-        return Some(status);
+        return TerminationAttempt {
+            status: Some(status),
+            report: Some(termination),
+        };
     }
     // 回收窗口内未确认退出：补一次硬终止，仍有界等待，绝不无限期阻塞。
     let _ = child.start_kill();
-    match poll_exit(child, SCRIPT_REAP_WINDOW).await {
-        Some(status) => {
-            *reap = ReapOutcome::ExitedAfterStop;
-            Some(status)
-        }
-        None => {
-            *reap = ReapOutcome::ReapUnconfirmed;
-            None
-        }
+    let status = poll_exit(child, SCRIPT_REAP_WINDOW).await;
+    *reap = if status.is_some() {
+        ReapOutcome::ExitedAfterStop
+    } else {
+        ReapOutcome::ReapUnconfirmed
+    };
+    TerminationAttempt {
+        status,
+        report: Some(termination),
+    }
+}
+
+/// 保存本次终止的证明报告（daemon 内部证据，不进入协议）。
+fn record_termination(run: &ScriptRun, report: Option<TreeTerminationReport>) {
+    if let Some(report) = report {
+        *lock(&run.termination) = Some(report);
     }
 }
 
@@ -1057,11 +1115,17 @@ fn abort_drains(drains: &Mutex<Option<JoinSet<()>>>) {
 
 /// 进程树终止器。
 ///
-/// 与 `soxu-drivers` 的原生 CLI 回收保持同一策略：Unix 让子进程自成进程组后
-/// 以系统 `kill` 终止整个组；Windows 用 `taskkill /T` 连带子孙进程。
-/// 两条路径都带**有界等待**，绝不无限期阻塞在回收上。
+/// Windows：每个 run 一个匿名 Job Object（`KILL_ON_JOB_CLOSE`）+ 「Job 计数 + 最近快照」
+/// 双判据；Job 不可用（开关关闭、创建失败、指派被拒）时如实降级为 `taskkill /T` 并只报 E0。
+/// Unix：让子进程自成进程组后以系统 `kill` 终止整个组。两条路径都带**有界等待**。
 struct ProcessTreeReaper {
     program: PathBuf,
+    /// Windows：本 run 的匿名 Job（未启用/创建失败时为 `None`）。
+    #[cfg(windows)]
+    job: Option<ProcessJob>,
+    /// Windows：Job 不可用的稳定原因（`job_disabled` / `job_create_failed` / `assign_denied`）。
+    #[cfg(windows)]
+    degraded_reason: Option<String>,
 }
 
 impl ProcessTreeReaper {
@@ -1078,12 +1142,30 @@ impl ProcessTreeReaper {
         #[cfg(windows)]
         {
             let _ = command;
-            std::env::var_os("SystemRoot")
+            let program = std::env::var_os("SystemRoot")
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join("System32").join("taskkill.exe"))
                 .filter(|path| path.is_file())
-                .map(|program| Self { program })
+                .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+            // Job 必须在 spawn 之前创建，才能在派生后立即指派。
+            let state = ProcessJob::create();
+            let degraded_reason = state.degraded_reason().map(str::to_owned);
+            if let Some(reason) = degraded_reason.as_deref() {
+                tracing::warn!(
+                    mechanism = "windows_taskkill",
+                    evidence = "unverified",
+                    active_processes = Option::<u32>::None,
+                    elapsed_ms = 0u64,
+                    degraded_reason = reason,
+                    "脚本域 Job Object 不可用，降级至 taskkill"
+                );
+            }
+            Some(Self {
+                program,
+                job: state.into_job(),
+                degraded_reason,
+            })
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -1092,7 +1174,135 @@ impl ProcessTreeReaper {
         }
     }
 
+    /// spawn 之后、对外可见之前把子进程指派进 Job。
+    ///
+    /// 指派失败如实降级：后续终止走 `taskkill`，并在报告里留下 `assign_denied`。
+    #[cfg(windows)]
+    fn assign_child(mut self, child: &tokio::process::Child) -> Self {
+        let Some(job) = self.job.take() else {
+            return self;
+        };
+        // `tokio::process::Child` 只在 Windows 暴露原始句柄：取到即指派，取不到就降级。
+        let assigned: Option<bool> = child
+            .raw_handle()
+            .map(|handle: RawHandle| job.assign(handle as isize));
+        if assigned == Some(true) {
+            self.job = Some(job);
+        } else {
+            self.degraded_reason = Some("assign_denied".to_owned());
+            tracing::warn!(
+                mechanism = "windows_taskkill",
+                evidence = "unverified",
+                active_processes = Option::<u32>::None,
+                elapsed_ms = 0u64,
+                degraded_reason = "assign_denied",
+                "脚本域 Job Object 指派失败，降级至 taskkill"
+            );
+        }
+        self
+    }
+
     async fn terminate(&self, pid: u32, force: bool) -> TreeTerminationReport {
+        #[cfg(windows)]
+        {
+            if let Some(job) = self.job.as_ref() {
+                return self.terminate_with_job(job, pid, force).await;
+            }
+            let report = self.terminate_with_taskkill(pid, force).await;
+            match self.degraded_reason.as_deref() {
+                Some(reason) => report.with_degraded_reason(reason),
+                None => report,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.terminate_with_taskkill(pid, force).await
+        }
+    }
+
+    /// Windows 双判据终止：`taskkill /T` + Job 计数 + 最近快照复核。
+    ///
+    /// 快照只抓两次（终止前记录、计数归零后复核），不逐 PID 轮询全表；
+    /// 总时长仍受既有 5 秒宽限约束。
+    #[cfg(windows)]
+    async fn terminate_with_job(
+        &self,
+        job: &ProcessJob,
+        pid: u32,
+        force: bool,
+    ) -> TreeTerminationReport {
+        let started = Instant::now();
+        // ① 终止开始前抓一次快照：后代身份固定在终止之前；成员列表同时取一次，
+        //    用与区分「容器内」与「建时竞态漏在容器外」。
+        let before_members = job.members();
+        let witness = SnapshotWitness::capture(
+            pid,
+            before_members
+                .as_ref()
+                .map(|members| members.pids.as_slice()),
+        );
+        let outside_job: Vec<u32> = witness
+            .outside_job()
+            .iter()
+            .map(|identity| identity.pid)
+            .collect();
+        // ② 建时竞态遗漏在 Job 之外的成员：只对**身份已核实**的后代逐个直接终止；
+        //    未核实者不得 `taskkill`（可能误杀陈旧 ppid 命中的系统进程）。
+        for outside in witness.terminable_outside_job() {
+            let _ = self.terminate_with_taskkill(outside.pid, true).await;
+        }
+        // ③ 既有 taskkill /T（退出码本身不构成 E3）。
+        let _ = self.terminate_with_taskkill(pid, force).await;
+
+        // ④ 有界轮询内核活动成员计数。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut active_processes = None;
+        let mut query_failed = false;
+        loop {
+            match job.active_processes() {
+                Some(count) => {
+                    active_processes = Some(count);
+                    if count == 0 {
+                        break;
+                    }
+                }
+                None => {
+                    query_failed = true;
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(WAIT_POLL_INTERVAL).await;
+        }
+
+        // ⑤ 计数归零后再抓一次快照复核（容器外的后代）。
+        let snapshot = if active_processes == Some(0) && !query_failed {
+            witness.verify()
+        } else {
+            SnapshotVerdict::NotChecked
+        };
+        // 残留诊断必须在终止动作之后取，否则会把已被内核终止的成员当成残留。
+        let members = job.members();
+        TreeTerminationReport::from_windows_job_and_snapshot(
+            pid,
+            WindowsJobObservation {
+                active_processes,
+                member_pids: members
+                    .as_ref()
+                    .map(|members| members.pids.clone())
+                    .unwrap_or_default(),
+                members_truncated: members.as_ref().is_some_and(|members| members.truncated),
+            },
+            snapshot,
+            &outside_job,
+            started.elapsed(),
+        )
+    }
+
+    /// 只下发一次树终止命令（Windows `taskkill /T`，Unix 进程组信号），有界等待。
+    async fn terminate_with_taskkill(&self, pid: u32, force: bool) -> TreeTerminationReport {
         let started = Instant::now();
         let requested_signal = ProcessTreeMechanism::native_signal(force);
         #[cfg(any(unix, windows))]
@@ -1122,33 +1332,13 @@ impl ProcessTreeReaper {
                 Ok(Err(_)) => TreeTerminationOutcome::SpawnFailed,
                 Err(_) => TreeTerminationOutcome::TimedOut,
             };
-            let report = TreeTerminationReport::from_outcome(
+            TreeTerminationReport::from_outcome(
                 pid,
                 ProcessTreeMechanism::native(),
                 requested_signal,
                 started.elapsed(),
                 outcome,
-            );
-            // 成功只到 E0；未收敛必须带 evidence 与原因出来，不得静默当作已回收。
-            if report.is_success() {
-                tracing::debug!(
-                    root_pid = pid,
-                    mechanism = report.mechanism.as_str(),
-                    evidence = report.evidence.as_str(),
-                    elapsed_ms = report.elapsed_ms,
-                    "脚本域进程树终止结论"
-                );
-            } else {
-                tracing::warn!(
-                    root_pid = pid,
-                    mechanism = report.mechanism.as_str(),
-                    evidence = report.evidence.as_str(),
-                    elapsed_ms = report.elapsed_ms,
-                    degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
-                    "脚本域进程树终止未能确认收敛"
-                );
-            }
-            report
+            )
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -1161,6 +1351,35 @@ impl ProcessTreeReaper {
                 TreeTerminationOutcome::Unsupported,
             )
         }
+    }
+}
+
+/// 把脚本域证明报告写入结构化日志（带 `run_id`，可回挂到具体运行）。
+fn log_script_termination(run_id: &str, report: &TreeTerminationReport) {
+    if report.is_success() {
+        tracing::debug!(
+            run_id,
+            root_pid = report.root_pid,
+            mechanism = report.mechanism.as_str(),
+            evidence = report.evidence.as_str(),
+            active_processes = report.active_processes,
+            residual_pids = ?report.residual_pids,
+            elapsed_ms = report.elapsed_ms,
+            degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+            "脚本域进程树终止结论"
+        );
+    } else {
+        tracing::warn!(
+            run_id,
+            root_pid = report.root_pid,
+            mechanism = report.mechanism.as_str(),
+            evidence = report.evidence.as_str(),
+            active_processes = report.active_processes,
+            residual_pids = ?report.residual_pids,
+            elapsed_ms = report.elapsed_ms,
+            degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+            "脚本域进程树终止未能确认收敛"
+        );
     }
 }
 

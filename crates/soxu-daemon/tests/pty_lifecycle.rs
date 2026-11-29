@@ -795,8 +795,20 @@ fn assert_job_empty(child: &PtyChild) {
     );
     assert_eq!(report.mechanism.as_str(), "windows_job_object");
     assert!(report.command_succeeded);
+    assert_eq!(report.active_processes, Some(0), "E3 必须有内核计数为 0");
     assert!(report.residual_pids.is_empty());
-    assert_eq!(report.degraded_reason, None);
+    // 建时竞态（快照里不在 Job 内的后代）不得被静默忽略：要么没有，要么必须带稳定
+    // 原因 `snapshot_outside_job` 并把那些 PID 列出来（它们已被逐个直接终止）。
+    match report.degraded_reason.as_deref() {
+        None => assert!(report.outside_job_pids.is_empty(), "{report:?}"),
+        Some("snapshot_outside_job") => {
+            assert!(!report.outside_job_pids.is_empty(), "{report:?}");
+            for pid in &report.outside_job_pids {
+                wait_process_gone(*pid, "快照中不在 Job 内的后代仍存活");
+            }
+        }
+        Some(other) => panic!("双判据成立时不得报未收敛原因 `{other}`：{report:?}"),
+    }
 }
 
 #[cfg(windows)]
@@ -858,6 +870,66 @@ fn windows_job_t7_repeated_real_open_close_reaches_empty_container() {
     }
 }
 
+/// Windows：真实进程表快照必须记录后代身份 `(pid, start_time)`，且不把 PID 复用当残留。
+///
+/// 这是双判据里「最近快照」半场的真实路径回归（合成快照与失败注入由
+/// `cargo test -p soxu-core process_` 覆盖）。
+#[cfg(windows)]
+#[test]
+fn windows_snapshot_records_real_descendant_identity() {
+    use soxu_core::ProcessSnapshot;
+
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/c", "ping", "-n", "60", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("派生受控子进程");
+    let self_pid = std::process::id();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let descendant = loop {
+        let snapshot = ProcessSnapshot::capture().expect("进程表快照必须可读");
+        let found = snapshot
+            .descendants(self_pid)
+            .into_iter()
+            .find(|identity| identity.pid == child.id());
+        if let Some(identity) = found {
+            break identity;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "快照未在 10s 内按父链记录到子进程 {}",
+            child.id()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        descendant.verified(),
+        "快照必须给出出生时间，否则身份不可核对：{descendant:?}"
+    );
+
+    // 同 PID + 同出生时间 → 仍可观测；身份必须来自出生时间而非 PID。
+    let snapshot = ProcessSnapshot::capture().expect("进程表快照必须可读");
+    let check = snapshot.check(&[descendant]);
+    assert_eq!(check.alive, vec![descendant.pid], "存活子进程必须被识别");
+    assert!(check.unverified.is_empty(), "身份必须可核对：{check:?}");
+
+    // 合成快照：同 PID、不同出生时间 → PID 已复用，不得报成残留。
+    let reused = ProcessSnapshot::from_records([(
+        descendant.pid,
+        descendant.start_time.wrapping_add(1),
+        None,
+    )]);
+    assert!(
+        reused.check(&[descendant]).is_empty(),
+        "PID 复用不得被当成残留成员"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_job_off_uses_legacy_taskkill_path() {
@@ -911,11 +983,43 @@ fn windows_shutdown_leaves_no_pty_child_process() {
         "终端 shell 应当存活（pid {shell_pid}）"
     );
 
+    let shutdown_started = Instant::now();
     let report = host.shutdown(PTY_PUMP_JOIN_GRACE);
-    assert_eq!(report.requested, 1);
-    assert!(report.unconfirmed.is_empty(), "真实终端必须在窗口内收敛");
+    let shutdown_elapsed = shutdown_started.elapsed();
+    let stats = host.pump_reaper_stats();
 
+    // 契约边界（ADR-013 / docs/dev/process-tree-convergence-plan.md §8.3）：
+    // 进程树证明与输出泵收敛是两层证据。Windows ConPTY 不保证子进程退出后读端
+    // 一定返回 EOF，所以本用例**不**把「泵必然收敛」当作断言，而是要求：
+    // 1) 直接 shell 进程在窗口内确实消失（进程树已终止）；
+    // 2) 会话已摘表，关停结论可相加核对；
+    // 3) 若泵未收敛，必须在 `unconfirmed` 或回收器 `timed_out` 里留下确切证据，
+    //    不得把「没法确认」当成「已回收干净」。
+    assert_eq!(report.requested, 1);
+    assert_eq!(
+        report.confirmed + report.unconfirmed.len(),
+        report.requested,
+        "关停结论必须可相加核对：{report:?}"
+    );
     wait_process_gone(shell_pid, "关停后终端 shell 仍存活");
+    assert_eq!(host.live_sessions(), 0, "关停后不得有存活会话");
+    assert!(
+        shutdown_elapsed <= PTY_PUMP_JOIN_GRACE + Duration::from_secs(5),
+        "关停必须有界，实际耗时 {shutdown_elapsed:?}"
+    );
+    if !report.unconfirmed.is_empty() {
+        assert_eq!(report.unconfirmed, vec![session.pty_id.as_str().to_owned()]);
+        // 未收敛必须有可判别的下游证据（回收器超时计数或仍在 _pending）。
+        assert!(
+            stats.timed_out > 0 || stats.pending > 0 || stats.reaped > 0,
+            "泵未收敛时必须能看到回收器证据：{stats:?}"
+        );
+        eprintln!(
+            "ConPTY 读端未收敛（已知边界）：{report:?}，实际耗时 {shutdown_elapsed:?}，回收器 {stats:?}"
+        );
+    } else {
+        assert_eq!(report.confirmed, 1, "已收敛必须记入 confirmed：{report:?}");
+    }
 }
 
 /// Windows：进程树终止器（PTY 关闭与脚本关停共用）必须连带回收孙进程。

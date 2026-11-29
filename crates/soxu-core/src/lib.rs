@@ -4,6 +4,7 @@ pub mod buckets;
 pub mod capabilities;
 pub mod drafts;
 pub mod orchestrator;
+pub mod process_job;
 pub mod process_tree;
 pub mod queue;
 pub mod redline;
@@ -18,8 +19,18 @@ pub use capabilities::{
 };
 pub use drafts::{DraftSaveOutcome, DraftStore};
 pub use orchestrator::CoreOrchestrator;
+#[cfg(windows)]
+pub use process_job::{
+    JOB_MEMBER_LIST_LIMIT, JobMembers, ProcessJob, ProcessJobState, tree_job_enabled,
+};
+pub use process_job::{
+    ProcessIdentity, ProcessSnapshot, SNAPSHOT_IDENTITY_UNVERIFIED, SNAPSHOT_OUTSIDE_JOB,
+    SNAPSHOT_RESIDUAL, SNAPSHOT_UNAVAILABLE, SNAPSHOT_UNSUPPORTED, SnapshotCheck,
+    SnapshotUnavailable, SnapshotWitness, TREE_JOB_ENV,
+};
 pub use process_tree::{
-    ProcessTreeMechanism, TerminationEvidence, TreeTerminationOutcome, TreeTerminationReport,
+    ProcessTreeMechanism, SnapshotVerdict, TerminationEvidence, TreeTerminationOutcome,
+    TreeTerminationReport, WindowsJobObservation,
 };
 pub use queue::{QueuePromotion, TurnQueueManager};
 pub use redline::{RedlineAssessment, assess_command_safety, validate_approval_resolution};
