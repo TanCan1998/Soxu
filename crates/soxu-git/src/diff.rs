@@ -15,8 +15,8 @@ mod format;
 mod repository;
 
 pub use fixed::{
-    FixedDiffChange, FixedDiffCoverage, FixedDiffEndpoint, FixedDiffError, FixedDiffIdentity,
-    FixedDiffIncomplete, FixedDiffKind, FixedDiffRequest, FixedDiffResult,
+    FixedDiffChange, FixedDiffCoverage, FixedDiffEndpoint, FixedDiffError, FixedDiffHunk,
+    FixedDiffIdentity, FixedDiffIncomplete, FixedDiffKind, FixedDiffRequest, FixedDiffResult,
 };
 
 const MAX_PATHS: usize = 128;

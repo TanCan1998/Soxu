@@ -43,8 +43,8 @@ pub use commit::{
 pub use diff::{
     DiffBaseline, DiffChange, DiffError, DiffFileMode, DiffKind, DiffObservation, DiffOutput,
     DiffRequest, DiffResult, DiffReview, FixedDiffChange, FixedDiffCoverage, FixedDiffEndpoint,
-    FixedDiffError, FixedDiffIdentity, FixedDiffIncomplete, FixedDiffKind, FixedDiffRequest,
-    FixedDiffResult,
+    FixedDiffError, FixedDiffHunk, FixedDiffIdentity, FixedDiffIncomplete, FixedDiffKind,
+    FixedDiffRequest, FixedDiffResult,
 };
 pub use probe::{GitError, GitProbe, HeadState, RepositorySnapshot};
 pub use project::{LocalProject, ProjectOpenError, WorktreeIdentity};
