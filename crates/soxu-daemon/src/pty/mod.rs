@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
 
 pub use backend::{
     PortablePtyBackend, UnavailablePtyBackend, discover_or_unavailable, terminate_process_tree,
@@ -54,8 +55,10 @@ pub const PTY_CLOSE_GRACE: Duration = Duration::from_secs(2);
 pub const PTY_TOMBSTONE_MAX: usize = 64;
 /// 墓碑保留时长。
 pub const PTY_TOMBSTONE_TTL: Duration = Duration::from_secs(300);
-/// 周期维护间隔。
+/// 周期维护默认间隔。
 pub const PTY_REAP_INTERVAL: Duration = Duration::from_secs(60);
+/// 覆盖周期维护间隔的环境变量（秒，必须为正整数）。
+pub const PTY_REAP_INTERVAL_ENV: &str = "SOXU_PTY_REAP_SECS";
 /// 关停时等待输出泵线程收敛的窗口。
 pub const PTY_PUMP_JOIN_GRACE: Duration = Duration::from_secs(5);
 /// 关闭周期维护任务的环境变量（`off` / `0` / `false` / `no` / `disabled`）。
@@ -283,6 +286,7 @@ pub struct PtyHost {
     sink: Arc<dyn PtyEventSink>,
     backend: Arc<dyn PtyBackend>,
     table: Arc<PtyTable>,
+    maintenance: Mutex<Option<JoinHandle<()>>>,
     next_id: AtomicU64,
 }
 
@@ -304,12 +308,13 @@ impl PtyHost {
         backend: Arc<dyn PtyBackend>,
     ) -> Self {
         let table = PtyTable::new(gate.clone());
-        spawn_maintenance(&table);
+        let maintenance = spawn_maintenance(&table, configured_reap_interval());
         Self {
             gate,
             sink,
             backend,
             table,
+            maintenance: Mutex::new(maintenance),
             next_id: AtomicU64::new(1),
         }
     }
@@ -510,6 +515,7 @@ impl PtyHost {
     /// 未在窗口内收敛的会话会被登记进 [`PtyShutdownReport::unconfirmed`] 并写警告日志，
     /// 绝不把「没法确认」当成「已经回收干净」。
     pub fn shutdown(&self, grace: Duration) -> PtyShutdownReport {
+        drop(self.stop_maintenance());
         let sessions = self.table.live_sessions();
         let requested = sessions.len();
         // 并发关闭：任何一个 shell 的终止等待不得串行放大整个关停时长。
@@ -570,6 +576,12 @@ impl PtyHost {
     /// 终态判定与摘表不是同一时刻（会话先落 `Exited` 并下发事件，再经终态回调摘表），
     /// 只看活动表会让这个窗口内的写入落到已退出的 shell 上并回执成功；因此这里额外
     /// 用 [`PtySession::is_terminal`] 把窗口收敛到与 `Located::Retired` 相同的结论。
+    fn stop_maintenance(&self) -> Option<JoinHandle<()>> {
+        let task = lock(&self.maintenance).take()?;
+        task.abort();
+        Some(task)
+    }
+
     fn live_session(&self, pty_id: &PtySessionId) -> Result<Arc<PtySession>, ActionableError> {
         match self.table.locate(pty_id) {
             Some(Located::Live(session)) => {
@@ -587,6 +599,7 @@ impl PtyHost {
 impl Drop for PtyHost {
     /// 宿主释放时兜底关闭仍活动的会话，避免把 shell 进程遗留到守护进程生命周期之外。
     fn drop(&mut self) {
+        drop(self.stop_maintenance());
         let sessions = self.table.live_sessions();
         if sessions.is_empty() {
             return;
@@ -602,21 +615,21 @@ impl Drop for PtyHost {
 /// 周期维护任务：只在 tokio 运行时内且未显式关闭时启动。
 ///
 /// 任务持有会话表的弱引用：宿主释放后任务自行退出，不会把宿主（及其会话）续命。
-fn spawn_maintenance(table: &Arc<PtyTable>) {
+fn spawn_maintenance(table: &Arc<PtyTable>, interval: Duration) -> Option<JoinHandle<()>> {
     if !pty_reap_enabled() {
         tracing::debug!(env = PTY_REAP_ENV, "终端周期维护已被环境变量关闭");
-        return;
+        return None;
     }
     if !table.gate.is_enabled(DaemonFeature::ControlledPty) {
-        return;
+        return None;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         // 无异步运行时（例如纯同步测试）时不启动维护任务，调用方可显式 `maintain`。
-        return;
+        return None;
     };
     let weak = Arc::downgrade(table);
-    handle.spawn(async move {
-        let mut ticker = tokio::time::interval(PTY_REAP_INTERVAL);
+    Some(handle.spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // 第一次 tick 立即返回：跳过，避免启动瞬间做一次无意义扫描。
         ticker.tick().await;
@@ -638,7 +651,24 @@ fn spawn_maintenance(table: &Arc<PtyTable>) {
             }
             drop(table);
         }
-    });
+    }))
+}
+
+fn configured_reap_interval() -> Duration {
+    let configured = std::env::var(PTY_REAP_INTERVAL_ENV).ok();
+    reap_interval_or_default(configured.as_deref())
+}
+
+fn reap_interval_or_default(raw: Option<&str>) -> Duration {
+    raw.and_then(parse_reap_interval)
+        .unwrap_or(PTY_REAP_INTERVAL)
+}
+
+fn parse_reap_interval(raw: &str) -> Option<Duration> {
+    raw.parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
 }
 
 fn reap_idle_sessions(table: &Arc<PtyTable>, now: Instant) -> usize {
@@ -758,4 +788,51 @@ pub fn is_terminal_state(state: PtySessionState) -> bool {
         state,
         PtySessionState::Exited | PtySessionState::Closed | PtySessionState::Failed
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        NullPtyEventSink, PTY_REAP_INTERVAL, PtyHost, UnavailablePtyBackend, parse_reap_interval,
+        reap_interval_or_default,
+    };
+    use crate::scripts::FeatureGate;
+    use soxu_protocol::{ActionableError, ErrorCode};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn reap_interval_requires_positive_integer_seconds() {
+        assert_eq!(parse_reap_interval("15"), Some(Duration::from_secs(15)));
+        assert_eq!(parse_reap_interval("0"), None);
+        assert_eq!(parse_reap_interval("-1"), None);
+        assert_eq!(parse_reap_interval("15s"), None);
+        assert_eq!(parse_reap_interval(""), None);
+        assert_eq!(reap_interval_or_default(None), PTY_REAP_INTERVAL);
+        assert_eq!(reap_interval_or_default(Some("invalid")), PTY_REAP_INTERVAL);
+        assert_eq!(PTY_REAP_INTERVAL, Duration::from_secs(60));
+    }
+
+    #[tokio::test]
+    async fn stopping_maintenance_cancels_the_task() {
+        let backend = UnavailablePtyBackend::new(ActionableError::new(
+            ErrorCode::DriverUnavailable,
+            "测试后端不可用",
+            "测试不派生进程",
+            "无需处理",
+        ));
+        let host = PtyHost::new(
+            FeatureGate::from_features([]),
+            Arc::new(NullPtyEventSink),
+            Arc::new(backend),
+        );
+        *super::lock(&host.maintenance) = Some(tokio::spawn(async {
+            std::future::pending::<()>().await;
+        }));
+
+        let task = host.stop_maintenance().expect("维护任务句柄必须可取得");
+        let result = task.await;
+        assert!(result.is_err_and(|error| error.is_cancelled()));
+        assert!(host.stop_maintenance().is_none(), "重复停止必须幂等");
+    }
 }
