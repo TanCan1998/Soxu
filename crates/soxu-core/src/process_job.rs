@@ -221,6 +221,18 @@ impl ProcessSnapshot {
         collected
     }
 
+    /// 取指定 PID 在当前快照里的成员身份。
+    ///
+    /// 返回 `start_time == 0` 的身份表示「PID 存在但出生时间不可读」：调用方不得据此
+    /// 判断已消失，也不得对其下发终止请求。PID 不在表中时返回 `None`。
+    #[must_use]
+    pub fn identity(&self, pid: u32) -> Option<ProcessIdentity> {
+        self.entries
+            .iter()
+            .find(|entry| entry.identity.pid == pid)
+            .map(|entry| entry.identity)
+    }
+
     /// 核对给定身份在当前快照中的可观测性。
     ///
     /// - 身份完全匹配 → [`SnapshotCheck::alive`]；
@@ -416,6 +428,44 @@ impl SnapshotWitness {
     }
 }
 
+/// 守护进程兜底 Job 的开关：`SOXU_TREE_DAEMON_JOB=off|0|false` 时关闭。
+pub const TREE_DAEMON_JOB_ENV: &str = "SOXU_TREE_DAEMON_JOB";
+
+/// 兜底 Job 不可用的稳定原因：开关关闭（只降级，不阻断启动）。
+pub const DAEMON_JOB_DISABLED: &str = "job_disabled";
+/// 兜底 Job 不可用的稳定原因：匿名 Job 创建失败。
+pub const DAEMON_JOB_CREATE_FAILED: &str = "job_create_failed";
+/// 兜底 Job 不可用的稳定原因：指派当前进程被拒（嵌套层级、权限或目标 Job 的 UI 限制）。
+pub const DAEMON_JOB_ASSIGN_DENIED: &str = "assign_denied";
+
+/// 当前平台是否存在内核级兜底容器（只有 Windows 有 Job Object）。
+///
+/// 该事实只说明**容器机制是否存在**，不说明任何后代已经收敛。
+#[must_use]
+pub const fn daemon_job_supported() -> bool {
+    cfg!(windows)
+}
+
+/// 兜底 Job 开关取值判定（与进程环境解耦，便于三平台回归）。
+///
+/// 默认打开；只有 `off` / `0` / `false`（大小写与首尾空白不敏感）才关闭。
+#[must_use]
+pub fn daemon_job_enabled_value(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false"
+        )
+    })
+}
+
+/// 按进程环境读取兜底 Job 开关。
+#[cfg(windows)]
+#[must_use]
+pub fn daemon_job_enabled() -> bool {
+    daemon_job_enabled_value(std::env::var(TREE_DAEMON_JOB_ENV).ok().as_deref())
+}
+
 /// 终止机制开关是否打开（默认打开，只有 `off`/`0`/`false` 关闭）。
 #[cfg(windows)]
 #[must_use]
@@ -530,6 +580,111 @@ impl ProcessJob {
                 .collect(),
             truncated,
         })
+    }
+}
+
+/// 守护进程自身的兜底匿名 Job（`KILL_ON_JOB_CLOSE`）。
+///
+/// 与每会话 / 每 run 的 Job 是**不同的容器**：本类型只承载「守护进程整体被强杀或退出」
+/// 这一种语义，绝不用于单会话终止（`docs/dev/process-tree-convergence-plan.md` §8.1）。
+///
+/// 证明边界（不得越过）：
+///
+/// - 句柄**不可继承**：`win32job` 以空安全属性调用 `CreateJobObjectW`，子进程不会继承；
+///   否则守护进程死亡后句柄仍在，`KILL_ON_JOB_CLOSE` 不会触发。
+/// - 句柄必须在守护进程整个生命周期内保活（调用方持有本对象即可），进程退出或被强杀时
+///   由内核关闭句柄并终止成员。
+/// - 「Job 创建成功 + 指派成功」只证明容器存在且本进程在容器内，**不证明**任何后代已经
+///   收敛；后代是否收敛必须另有成员级证据。
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct DaemonJob {
+    job: win32job::Job,
+}
+
+/// 兜底 Job 的装配结论：绝不把「被开关关闭」或「指派被拒」伪装成可用容器。
+#[cfg(windows)]
+#[derive(Debug)]
+pub enum DaemonJobState {
+    /// 容器已创建，且当前进程已指派进去。
+    Ready(DaemonJob),
+    /// `SOXU_TREE_DAEMON_JOB` 关闭：不建立兜底容器，只记录稳定原因。
+    Disabled,
+    /// 匿名 Job 创建失败：降级继续运行。
+    CreateFailed,
+    /// 指派当前进程被拒：降级继续运行（嵌套层级或权限不满足）。
+    AssignDenied,
+}
+
+#[cfg(windows)]
+impl DaemonJobState {
+    /// 降级原因记号（`job_disabled` / `job_create_failed` / `assign_denied`）；可用容器为 `None`。
+    #[must_use]
+    pub fn degraded_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Ready(_) => None,
+            Self::Disabled => Some(DAEMON_JOB_DISABLED),
+            Self::CreateFailed => Some(DAEMON_JOB_CREATE_FAILED),
+            Self::AssignDenied => Some(DAEMON_JOB_ASSIGN_DENIED),
+        }
+    }
+
+    /// 取出可用容器（`Disabled` / `CreateFailed` / `AssignDenied` 均为 `None`）。
+    #[must_use]
+    pub fn into_job(self) -> Option<DaemonJob> {
+        match self {
+            Self::Ready(job) => Some(job),
+            Self::Disabled | Self::CreateFailed | Self::AssignDenied => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl DaemonJob {
+    /// 按 `SOXU_TREE_DAEMON_JOB` 开关创建匿名 Job 并指派当前进程。
+    #[must_use]
+    pub fn attach_current_process() -> DaemonJobState {
+        Self::attach_with(daemon_job_enabled())
+    }
+
+    /// 以显式开关装配（回归用）。创建与指派分两步判定，失败原因不合并、不上推为致命错误。
+    #[must_use]
+    pub fn attach_with(enabled: bool) -> DaemonJobState {
+        if !enabled {
+            return DaemonJobState::Disabled;
+        }
+        let mut limits = win32job::ExtendedLimitInfo::new();
+        limits.limit_kill_on_job_close();
+        let Ok(job) = win32job::Job::create_with_limit_info(&limits) else {
+            return DaemonJobState::CreateFailed;
+        };
+        let job = Self { job };
+        if job.assign_current_process() {
+            DaemonJobState::Ready(job)
+        } else {
+            // 容器随 `job` 一起丢弃：不留半装配的容器，也不改变守护进程的可运行性。
+            DaemonJobState::AssignDenied
+        }
+    }
+
+    /// 把**当前进程**指派进容器。
+    ///
+    /// 复用 `win32job` 的安全封装（`AssignProcessToJobObject` + `GetCurrentProcess`），
+    /// 本项目 `unsafe_code = "forbid"` 因此不自行调用系统 API。
+    #[must_use]
+    pub fn assign_current_process(&self) -> bool {
+        self.job.assign_current_process().is_ok()
+    }
+
+    /// 容器内的内核活动成员计数；查询失败返回 `None`。
+    ///
+    /// 只作诊断：该值非零不代表后代未收敛，为零也不单独构成成员级收敛证据。
+    #[must_use]
+    pub fn active_processes(&self) -> Option<u32> {
+        self.job
+            .query_basic_and_io_accounting_info()
+            .ok()
+            .map(|info| info.active_processes)
     }
 }
 
@@ -835,6 +990,60 @@ mod tests {
         let disabled = ProcessJob::create_with(false);
         assert_eq!(disabled.degraded_reason(), Some("job_disabled"));
         assert!(disabled.into_job().is_none());
+    }
+
+    #[test]
+    fn daemon_job_switch_only_recognizes_disable_values() {
+        assert!(daemon_job_enabled_value(None));
+        assert!(daemon_job_enabled_value(Some("on")));
+        assert!(daemon_job_enabled_value(Some("true")));
+        for value in ["off", "OFF", " off ", "0", "false", "FaLsE"] {
+            assert!(
+                !daemon_job_enabled_value(Some(value)),
+                "{value} 必须关闭兜底 Job"
+            );
+        }
+        // 开关关闭时不得创建任何容器，且降级原因固定。
+        #[cfg(windows)]
+        {
+            let state = DaemonJob::attach_with(false);
+            assert_eq!(state.degraded_reason(), Some(DAEMON_JOB_DISABLED));
+            assert!(state.into_job().is_none());
+        }
+        assert_eq!(DAEMON_JOB_CREATE_FAILED, "job_create_failed");
+        assert_eq!(DAEMON_JOB_ASSIGN_DENIED, "assign_denied");
+    }
+
+    #[test]
+    fn daemon_job_platform_support_is_windows_only() {
+        // 非 Windows 平台没有内核级兜底容器：不得把「无容器」说成「成员已收敛」。
+        assert_eq!(daemon_job_supported(), cfg!(windows));
+        assert_eq!(TREE_DAEMON_JOB_ENV, "SOXU_TREE_DAEMON_JOB");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn daemon_job_attaches_current_process_and_keeps_container_alive() {
+        match DaemonJob::attach_with(true) {
+            DaemonJobState::Ready(job) => {
+                // 容器的成员至少包含当前进程；该计数只是诊断，不是收敛证据。
+                let count = job.active_processes();
+                assert!(
+                    count.is_none_or(|count| count >= 1),
+                    "当前进程必须已在容器内：{count:?}"
+                );
+                // 本测试把**自己和**测试进程指派进了容器：直接 `drop` 会关掉最后一个
+                // 句柄，由 `KILL_ON_JOB_CLOSE` 立刻终止测试进程自身。这里刻意泄漏句柄，
+                // 让它随测试进程退出而由内核关闭（与守护进程的实际生命周期一致）。
+                std::mem::forget(job);
+            }
+            DaemonJobState::AssignDenied => {
+                // 嵌套层级或权限受限的宿主（例如已被某不允许嵌套的 Job 框住）只能如实
+                // 降级；这不是失败，而是本测试不声称该环境具备兜底 Job。
+                eprintln!("当前宿主拒绝指派兜底 Job，按设计降级至无容器");
+            }
+            other => panic!("不得出现开关关闭或创建失败的结论：{other:?}"),
+        }
     }
 
     #[cfg(windows)]

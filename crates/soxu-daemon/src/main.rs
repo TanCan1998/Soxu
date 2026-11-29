@@ -241,6 +241,51 @@ async fn configure_opencode(config_dir: PathBuf) -> Result<NativeDriver, DriverE
         .with_env("OPENCODE_DISABLE_MODELS_FETCH", Some("1".into())))
 }
 
+/// 装配守护进程兜底 Job（Windows）；其他平台为空操作。
+///
+/// 句柄只存活于 [`main`] 的局部变量：守护进程退出或被强杀时由内核关闭句柄并触发
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`。创建或指派失败只降级并记录稳定原因，
+/// 绝不阻断启动；`SOXU_TREE_DAEMON_JOB=off` 可关闭。
+///
+/// 证据边界：建立并指派成功只说明**容器存在且本进程在容器内**，不代表任何后代已经
+/// 收敛；不得把本日志当成成员级证据，也不与每会话/每 run 的 Job 混为同一容器。
+#[cfg(windows)]
+fn attach_daemon_job() -> Option<soxu_core::process_job::DaemonJob> {
+    use soxu_core::process_job::{DaemonJob, DaemonJobState};
+    match DaemonJob::attach_current_process() {
+        DaemonJobState::Ready(job) => {
+            tracing::info!(
+                mechanism = "windows_job_object",
+                evidence = "unverified",
+                active_processes = job.active_processes(),
+                "守护进程兜底 Job 已就绪（只说明容器存在，不证明后代已收敛）"
+            );
+            Some(job)
+        }
+        DaemonJobState::Disabled => {
+            tracing::info!(degraded_reason = "job_disabled", "守护进程兜底 Job 已关闭");
+            None
+        }
+        DaemonJobState::CreateFailed => {
+            tracing::warn!(
+                degraded_reason = "job_create_failed",
+                "守护进程兜底 Job 创建失败，降级继续运行"
+            );
+            None
+        }
+        DaemonJobState::AssignDenied => {
+            tracing::warn!(
+                degraded_reason = "assign_denied",
+                "守护进程兜底 Job 指派被拒（嵌套或权限），降级继续运行"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_daemon_job() {}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -249,6 +294,13 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+
+    // 兜底 Job 必须在任何子进程派生（PTY shell、脚本、原生 CLI、探针）**之前**装配：
+    // 晚于首次派生就会让那些子进程不在容器内。它只覆盖整树弱杀，不替代每会话/每 run Job。
+    #[cfg(windows)]
+    let _daemon_job = attach_daemon_job();
+    #[cfg(not(windows))]
+    attach_daemon_job();
 
     let bind_addr = std::env::var("SOXU_LISTEN").unwrap_or_else(|_| "127.0.0.1:7698".to_owned());
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;

@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **M0** | 现状与缺口取证 | 本文件 | 每条缺口带 `file:line`；区分命令成功/成员枚举/内核保证 | ✅ 本次完成 |
 | **M1** | 证明层（无新依赖、跨平台） | 统一 `TreeTermination` 证明类型 + 三处回收路径（PTY/脚本/驱动）收敛到同一报告；`unconfirmed` 语义显式化 | 现有行为不变（机制未换）下，报告能区分 `leader_exited` 与 `unverified`；既有 5 秒窗口与终态语义不回归 | ⚪ 待实施（P0，单独可合入） |
-| **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | 🟡 P2 PTY 切片（`#234`）与 P2b 双判据 + 脚本域（`#237`）已实现；daemon 强杀、驱动域接线与 Unix 成员枚举仍未纳入 |
+| **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | 🟡 P2 PTY 切片（`#234`）、P2b 双判据 + 脚本域（`#237`）与 P2c 驱动域全覆盖 + daemon 兜底 Job + T8（`#240`）已实现；Unix 成员枚举（M3）仍未纳入 |
 | **M3** | Unix 会话/组成员级收敛 | 于 setsid 会话（Linux `sid`/`pgid`、macOS `group_id`）枚举成员、TERM→KILL 升级、逃逸成员识别 | Linux：`setsid` 逃逸子进程被单列为残留而非谎报收敛；非组长场景不再静默降级；macOS 证明等级显式降为会话级 | ⚪ 待实施（P1） |
 | **M4** | 观测与回归 | §11 字段落地 + §12 测试矩阵 + CI 分平台覆盖 | `proof_kind` 覆盖率指标；100 次开关无残留；PID 复用用例不误杀 | ⚪ 待实施（P1） |
 | **M5** | 收口 | 本文修订、`docs/ops/PROGRESS.md`/`LESSONS.md` 更新、AOCI 维护 | 门禁 `scripts/check-all.ps1` 全绿；AOCI aligned | ⚪ 待派发（不在本任务） |
@@ -35,8 +35,8 @@
 | `crates/soxu-daemon/src/pty/backend.rs:226-257` | Windows `taskkill /PID <pid> /T [/F]`；Unix `kill -s <SIG> -- -<pid>`，非组长退化为直接子进程 | 平台命令自身语义 | Unix 侧「子进程不是组长时退化为直接子进程终止」（`backend.rs:250-252`） |
 | `crates/soxu-daemon/src/scripts/runner.rs:935-968` | `terminate_and_reap`：reaper 终止 → 有界 `poll_exit` → 补硬终止 | 只证明**直接子进程**退出；`ReapOutcome::ReapUnconfirmed`（`runner.rs:82-89`） | 已有五态判别雏形（`runner.rs:35`、`:82`） |
 | `crates/soxu-daemon/src/scripts/runner.rs:1047-1097` | 脚本域 `ProcessTreeReaper` | Unix `process_group(0)` + 组信号；Windows `taskkill /T` | 与 PTY 同构，未共享实现 |
-| `crates/soxu-drivers/src/process.rs:140-141` | 只有 `NativeCliKind::Antigravity` 装配 `ProcessTreeReaper` | 其余驱动仅 `kill_on_drop(true)`（`process.rs:159`）+ `start_kill()`（`process.rs:196-199`） | **驱动域覆盖不全**：6 类原生 CLI 没有树收敛路径 |
-| `crates/soxu-drivers/src/process.rs:225-271` | 驱动域 `ProcessTreeReaper`（Unix `process_group(0)`，Windows `taskkill /T /F`） | 同上，命令退出码 | `terminate` 在 `process.rs:259` |
+| `crates/soxu-drivers/src/process.rs:140-141` | ~~只有 `NativeCliKind::Antigravity` 装配 `ProcessTreeReaper`~~ | 其余驱动仅 `kill_on_drop(true)` + `start_kill()` | **`#240` 已修复**：7 类 `NativeCliKind` 在 Windows 上共用同一段 Job 接线（见 §8.6） |
+| `crates/soxu-drivers/src/process.rs:225-271` | 驱动域 `ProcessTreeReaper`（Unix `process_group(0)`，Windows `taskkill /T /F`） | 同上，命令退出码 | `#240` 起 Windows 分支改为双判据（见 §8.6）；Unix 分支行为不变 |
 
 ### 3.2 缺口清单
 
@@ -46,7 +46,7 @@
 | G2 | 无成员枚举 | 三处 reaper 均不读进程表、不读 Job 成员列表 | 无法产出「残留 PID」证据，事后只能靠日志猜 |
 | G3 | PTY 会话无内核容器 | `pty/mod.rs:105-118` 控制面只有 `terminate/try_wait/pid`；`soxu-protocol/src/pty.rs:231-241` 快照无证明字段 | 关停只靠启发式，宿主强杀后子孙全留 |
 | G4 | Unix 非组长静默降级 | `backend.rs:250-252` | 非 portable-pty 派生的 shell（未来扩展/脚本域）只杀直接子进程，且返回「成功」 |
-| G5 | 驱动域覆盖不全 | `process.rs:140-141` | 只有 Antigravity 有树收敛；`claude`/`codex`/`pi` 等被 `kill_on_drop` 处理，后代无保证 |
+| G5 | 驱动域覆盖不全 | `process.rs:140-141` | 只有 Antigravity 有树收敛；`claude`/`codex`/`pi` 等被 `kill_on_drop` 处理，后代无保证 —— **`#240` 已修复**（7 类全覆盖，见 §8.6） |
 | G6 | 关停报告的「未确认」只到会话级 | `pty/mod.rs:738-770`（`unconfirmed` 为 `pty_id` 列表）、`runner.rs:82-89` | 无 PID、无机制、无降级原因，排障信息不足 |
 | G7 | 无 PID 复用防护 | 所有路径仅用 `pid: u32` | 极端情况下对已复用 PID 的新进程发信号 |
 | G8 | 无逃逸识别 | 无环境标记、无创建时间比对 | `setsid`/`CREATE_BREAKAWAY_FROM_JOB` 逃逸成员不可见 |
@@ -226,8 +226,53 @@ P2b 在 `#234` 的 PTY Job 切片上补齐 ADR-013 要求的**双判据**，并�
 
 ---
 
-## 9. Unix 详细设计
+### 8.6 已实现：驱动域全覆盖与 daemon 兜底 Job（`#240`）
 
+P2c 在 `#237` 的双判据上补齐驱动域与 daemon 自身的容器覆盖。
+
+**驱动域（7 类 `NativeCliKind` 全覆盖）**
+
+1. **接入点唯一**：`crates/soxu-drivers/src/process.rs` 的 `start_with_assets`。Windows 上无论哪一类适配器都走同一段 `ProcessTreeReaper::configure`，不存在「只覆盖 Antigravity」的分支。
+2. **时序**：Job 在 `command.spawn()` **之前**创建，句柄拿到后**立即**指派，早于任何输入写入与回合事件对外可见。指派前派生的后代属于建时竞态，由快照判据覆盖。
+3. **降级稳定原因**：`job_disabled`（`SOXU_TREE_JOB=off`）/ `job_create_failed` / `assign_denied`。三种情况都不阻断用户会话，终止退回 `taskkill /T /F`，只报告 E0。
+4. **终止双判据**：与 PTY / 脚本域同一套——终止前快照 → 只对 `terminable_outside_job()`（身份已核实）逐个直接终止 → `taskkill /T /F` → 有界轮询 `active_processes` → 计数归零后再抓快照复核。只有「计数 0 且复核 `AllGone`」才产出 `KernelContainerEmpty`；其余保留 `Unverified`/`Residual` 与稳定原因。`start_time == 0` 的身份绝不 `taskkill`。
+5. **回合结论不受牵连**：只有 Antigravity 保持 P1 契约（回收未确认时本轮判 `IoFailed`）；其余 6 类只把报告写入结构化日志，**不**把已取消的会话误报成 IO 失败。
+6. **Unix 边界**：其余 6 类仍只用 `kill_on_drop` + `start_kill()`，本轮不改变 Unix 终止机制（M3 负责）。
+
+**daemon 兜底 Job**
+
+1. 位置：`crates/soxu-daemon/src/main.rs` 的 `main` 开头，早于监听、数据目录锁与任何子进程派生。
+2. 句柄生命周期：绑定在 `main` 的局部变量上，只活到 `main` 返回；守护进程退出或被强杀时由内核关闭句柄并触发 `KILL_ON_JOB_CLOSE`。
+3. 不可继承：`win32job::Job::create_with_limit_info` 以空安全属性调用 `CreateJobObjectW`（句柄默认不可继承）；若句柄可被子进程继承，守护进程死亡后句柄仍在，`KILL_ON_JOB_CLOSE` 不会触发。`DaemonJob::attach_with` 还把「创建失败」与「指派被拒」分开报告，并丢弃半装配的容器。
+4. 安全封装：`soxu-core` 新增 `DaemonJob::assign_current_process()`，复用 `win32job` 的 `AssignProcessToJobObject(GetCurrentProcess())`，**不引入任何 `unsafe`**（工作区 `unsafe_code = "forbid"`）。
+5. 降级：`SOXU_TREE_DAEMON_JOB=off` → `job_disabled`；创建失败 → `job_create_failed`；嵌套层级/权限不满足 → `assign_denied`。三者都只记录稳定原因并继续运行。
+6. 嵌套顺序：兜底 Job 是根，每会话/每 run Job 是子。必须先建根再建子（Windows 8+ Nested Jobs）；`#240` 的 T8 在真机上实测该顺序下 `assign_denied` 未出现。
+7. 不得混用：兜底 Job 只表达「关停整个守护进程」，绝不用于单会话终止；也不把「容器创建成功」说成「后代已收敛」（就绪日志带 `evidence="unverified"`）。
+
+**T8：真实二进制强杀验证（Windows 真机）**
+
+- 用例：`crates/soxu-daemon/tests/daemon_job.rs`。启动真实 `soxu-daemon` 二进制（`CARGO_BIN_EXE_soxu-daemon`）→ 通过 `/api/rpc` 打开**真实 PTY**（`SOXU_DAEMON_FEATURES=controlled_pty`）→ 在受控 shell 里派生一个长命后代 → 用 `TerminateProcess`（`std::process::Child::kill` 在 Windows 上直调它，不经关停信号）强杀守护进程 → 有界等待该后代的**身份** `(pid, start_time)` 不再可观测。
+- 实测细节（`#240`）：
+  - 交互式 PowerShell 在 ConPTY 里先发 DSR（`ESC[6n]`）并等位置回报，等不到就不处理后续输入；用例先回 `ESC[1;1R` 再敲命令（与 `pty_lifecycle` 真机经验一致）。
+  - 受控 PTY 环境已 `env_clear`（只留 `SystemRoot`/`WINDIR`），所以命令必须用绝对路径；也不能依赖 `PATH`。
+  - 夹具孙进程必须 `detached`：Node 会把非 `detached` 的子进程在父进程退出时一并回收，那样就无法区分「有无容器」。同时实测：本项目的 Job 未开 breakaway，`detached` 子进程仍然留在容器内。
+- **归属边界（不得夸大）**：T8 证明的是「守护进程被强杀后其后代不再可观测」。该结论由兜底 Job 与每会话 Job 的句柄同时随进程消失共同保证，用例**不**把结果单独归因于兜底 Job；就绪日志只报容器存在与 `active_processes`。
+- **平台边界**：`SOXU_TREE_DAEMON_JOB=off` 用例只断言 `job_disabled` 稳定原因与 PTY 仍可用，并明确**不**断言收敛；Linux/macOS 由独立用例断言 `daemon_job_supported() == false`，即「不承诺成员级收敛」。
+
+**驱动域回归用例与证据边界（`#240`）**
+
+| 用例 | 覆盖路径 | 可观测断言 | 证据边界 |
+| :--- | :--- | :--- | :--- |
+| 7 类 × 正常结束 | 回合正常结束 → 容器句柄释放 | 回合为 `Succeeded`；`detached` 孙进程 10s 内不可观测 | 不观测内部报告 |
+| 7 类 × `cancel()` | `TurnControl::cancel()` → `terminate`（双判据 + `taskkill`） | 取消前后代父子都存活；终态为 `Cancelled`；孙进程 10s 内不可观测 | **不**声称「Job 计数 0 + 快照 `AllGone`」：该报告只写 `tracing::debug!`，未向调用方/测试暴露；也不注入 tracing 订阅器（需新增 dev-dependency） |
+| 7 类 × `SOXU_TREE_JOB=off` | 无容器分支 | 回合仍 `Succeeded`；孙进程仍存活（随后由用例自行 `taskkill` 收尾） | 只证明「未建立容器且会话不受影响」，不声称任何成员级结论 |
+| 真实 CLI 冒烟（`#[ignore]`） | 真实二进制在同一 spawn 路径下完成回合 | 至少 2 类安装时至少 2 类在 Job 内 `Succeeded` | 本轮实测：`codex`/`agy` 通过，`claude` 退出码 1（未鉴权/环境限制），其余为 `.ps1` shim 或无安装 |
+
+夹具事实（用于避免自证式断言）：Node 会在父进程退出时回收**非 `detached`** 的子进程，因此孙进程必须 `detached`：否则「孙进程消失」在有无容器时都成立，判据无效。同时实测本项目的 Job 未开 breakaway，`detached` 子进程仍留在容器内（`SOXU_TREE_JOB=off` 时则存活）。
+
+---
+
+## 9. Unix 详细设计
 ### 9.1 事实基线
 
 - `portable-pty` 0.9.0 在 `pre_exec` 中调用 `libc::setsid()`（`src/unix.rs:257`，注释 `Establish ourselves as a session leader.`）。`setsid()` 语义：调用者成为新会话 leader，**其 `sid` 与 `pgid` 均等于自身 `pid`**（[setsid(2)](https://man7.org/linux/man-pages/man2/setsid.2.html)）。因此 PTY shell 的 `pgid == pid == sid`，对 `-pid` 发信号即可覆盖整个会话的初始成员。
