@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **M0** | 现状与缺口取证 | 本文件 | 每条缺口带 `file:line`；区分命令成功/成员枚举/内核保证 | ✅ 本次完成 |
 | **M1** | 证明层（无新依赖、跨平台） | 统一 `TreeTermination` 证明类型 + 三处回收路径（PTY/脚本/驱动）收敛到同一报告；`unconfirmed` 语义显式化 | 现有行为不变（机制未换）下，报告能区分 `leader_exited` 与 `unverified`；既有 5 秒窗口与终态语义不回归 | ⚪ 待实施（P0，单独可合入） |
-| **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | ⚪ 待实施（P1） |
+| **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | 🟡 P2 PTY 切片（`#234`）已实现；daemon 强杀、最近快照双判据和 P2b 进程域接线未纳入本次验收 |
 | **M3** | Unix 会话/组成员级收敛 | 于 setsid 会话（Linux `sid`/`pgid`、macOS `group_id`）枚举成员、TERM→KILL 升级、逃逸成员识别 | Linux：`setsid` 逃逸子进程被单列为残留而非谎报收敛；非组长场景不再静默降级；macOS 证明等级显式降为会话级 | ⚪ 待实施（P1） |
 | **M4** | 观测与回归 | §11 字段落地 + §12 测试矩阵 + CI 分平台覆盖 | `proof_kind` 覆盖率指标；100 次开关无残留；PID 复用用例不误杀 | ⚪ 待实施（P1） |
 | **M5** | 收口 | 本文修订、`docs/ops/PROGRESS.md`/`LESSONS.md` 更新、AOCI 维护 | 门禁 `scripts/check-all.ps1` 全绿；AOCI aligned | ⚪ 待派发（不在本任务） |
