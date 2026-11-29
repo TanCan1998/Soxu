@@ -91,3 +91,47 @@ pnpm --dir apps/mobile-web run verify:desktop
   `soxu-desktop-preview-evidence/`，可用 `--out` 覆盖，**不会写入仓库**。
 - 它**不是** `preview:desktop` 的依赖：没有浏览器或没有桌面环境时，预览仍可正常使用。
 - 找不到浏览器时以退出码 2 明确降级并提示如何指定路径，不会伪装成通过。
+- 证据里的 `servedHtmlBytes` 是**真实 UTF-8 字节数**（`Buffer.byteLength`）。中文页面下
+  `String#length` 是 UTF-16 码元数、会低报（实测 743,023 码元 vs 759,931 字节），
+  该值另记为 `servedHtmlChars`，不可互相冒充。
+
+## 可用性巡检结论（`#246`）
+
+在独立工作树 `docs/246-preview-audit`（基线 `f7ca52a`）内复核，工具链取 `mise.toml` 锁定值
+（Rust 1.99.1 / Node 26.13.1 / pnpm 12.21.0）。使用 4177 端口巡检，避免与主控常驻的 4176 冲突。
+
+| 验收项 | 实测结果 |
+|---|---|
+| `build:preview` | 成功，`dist-preview/desktop.html` = 759,931 字节（gzip 209.26 kB） |
+| `preview:desktop -- --port 4177` | HTTP 200，759,931 字节，`content-type: text/html; charset=utf-8`，`cache-control: no-store`，`<title>Soxu</title>` |
+| 回环绑定 | 仅监听 `127.0.0.1:4177`；经本机非回环地址访问被拒绝 |
+| `verify:desktop` 三视口 | 1440×900 / 1024×768 / 390×844 全部通过，`overflowX = 0`；1440 展示左栏 + 时间线 + 输入舱 + 右栏，1024 收起右栏，390 只留时间线 + 输入舱 |
+| 交互验收 | 主题切换（dark↔light）、设置弹窗点击打开 / Esc 关闭、Diff 页签「变更对比 → 产物 → 变更对比」往返、输入舱真实键入并发送回显清空，5 项全部通过；截图 8 张 |
+| 错误路径 | 缺产物 → 退出码 1；端口占用 → 退出码 1；端口越界 / 未知参数 / 缺取值 → 退出码 2；预览未启动时 `verify:desktop` → 退出码 2 并给出启服指引；目录穿越 → 403；缺失资源 → 404；非 GET/HEAD → 405 |
+| 中断退出 | 优雅关闭监听、连接被拒绝、端口释放，退出码 0 |
+
+证据（`evidence.json` 与 8 张 PNG）**写在仓库外**，例如：
+
+```powershell
+pnpm --dir apps/mobile-web run verify:desktop -- `
+  --url http://127.0.0.1:4177/desktop.html `
+  --out <仓库外目录>/soxu-246/evidence
+```
+
+任何 `dist-preview/`、截图、`evidence.json` 都不得进入提交。
+
+### Windows 下自动化投递中断信号的限制
+
+`CTRL_C_EVENT` **无法程序化投递**给同控制台的子进程（实测调用
+`GenerateConsoleCtrlEvent(0, 0)` 返回成功，连调用方自身的处理器都收不到）。
+因此自动化回归用可可靠投递的 `CTRL_BREAK_EVENT` 验证 shutdown 路径——脚本同时注册了
+`SIGINT` / `SIGTERM` / `SIGBREAK`，三者共用同一 `shutdown()`，人工 `Ctrl+C` 与自动化
+`Ctrl+Break` 走的是同一条关闭逻辑。
+
+### 本次巡检明确未覆盖
+
+- 真实 Daemon 配对后的已认证 shell、真实流式增量、工具调用与权限审批链路；
+- 真实模型回复（输入舱回显是前端本地模拟文本）；
+- 真实工作树扫描、真实 Diff 计算、真实 token / 成本统计。
+
+上述内容均为演示态，不能作为 Daemon 功能可用性证据。
