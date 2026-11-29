@@ -388,9 +388,28 @@ async function main() {
   const edge = resolveBrowserPath(options.edge);
   evidence.edgePath = edge;
 
-  // 预览服务需由 `pnpm --dir apps/mobile-web run preview:desktop` 单独启动，本脚本不自启
-  const probe = await (await fetch(TARGET_URL)).text();
-  evidence.servedHtmlBytes = probe.length;
+  // 预览服务需由 `pnpm --dir apps/mobile-web run preview:desktop` 单独启动，本脚本不自启。
+  // 取不到页面时给出可执行指引，而不是抛出裸 `TypeError: fetch failed`。
+  let probe;
+  try {
+    probe = await (await fetch(TARGET_URL)).text();
+  } catch (error) {
+    console.error(
+      [
+        `✗ 无法访问预览地址：${TARGET_URL}`,
+        `    原因: ${error?.cause?.code ?? error?.message ?? error}`,
+        "  本脚本不自动启服，请先在另一个终端启动静态预览：",
+        "    pnpm --dir apps/mobile-web run preview:desktop",
+        "  若预览已在其他端口运行，显式指定地址：",
+        "    node scripts/desktop-preview-verify.mjs --url http://127.0.0.1:<端口>/desktop.html",
+      ].join("\n"),
+    );
+    process.exit(2);
+  }
+  // 证据里的字节数必须是真实 UTF-8 字节：String#length 是 UTF-16 码元数，
+  // 中文页面会低报（实测 743023 码元 vs 759931 字节），不可当作字节数上报。
+  evidence.servedHtmlBytes = Buffer.byteLength(probe, "utf8");
+  evidence.servedHtmlChars = probe.length;
   evidence.servedHasAppRoot = /id="?app"?/.test(probe);
 
   const browser = spawn(

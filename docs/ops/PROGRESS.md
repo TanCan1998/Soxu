@@ -27,7 +27,7 @@
 - **主线基线**：`main` = `2b607f1`（`#242` 预览入口已合入）；`#237` 工作树仍以 `be71b28` 为基线，合入前需先同步或解决看板冲突。
 - **最近合入**：`#243` 桌面静态预览一键入口与浏览器验收脚本；`#236` Windows PTY 会话级 Job；`#239` t3code 参考裁决；`#233` P1 进程树证明层；`#232` 运行时指标 schema v3。
 - **进行中**：`#237` Windows PTY 最近快照双判据 + 脚本域 Job（`pi/magpie/group/jev-adaptive`，`max`）。进程终止本身稳定（Job 计数归零、快照 `AllGone`），当前阻塞是 Windows ConPTY 读泵在 Job 指派路径下可能长期阻塞于 `read`，关闭 HPCON/master 后仍不保证 EOF；正在按 Job 开关逐项二分，禁止调大 `PTY_PUMP_JOIN_GRACE` 掩盖。`#240` 驱动域 Job 全覆盖与 daemon 兜底 Job 仍待派发。
-- **预览能力**：`#242` 已提供 `pnpm --dir apps/mobile-web run preview:desktop`（默认 `127.0.0.1:4176`）与 `verify:desktop` 真浏览器验收；静态预览消费 `preview-data.ts` Mock 数据，不接 Daemon/WS，状态栏与助手回复为演示态。
+- **预览能力**：`#242` 已提供 `pnpm --dir apps/mobile-web run preview:desktop`（默认 `127.0.0.1:4176`）与 `verify:desktop` 真浏览器验收；静态预览消费 `preview-data.ts` Mock 数据，不接 Daemon/WS，状态栏与助手回复为演示态。`#246` 独立工作树复测（4177 端口）：构建 759,931 字节、HTTP 200 + `no-store`、仅绑回环、三视口与 5 项交互全通过、错误路径与中断退出符合预期；巡检结论与未覆盖范围见 `docs/dev/desktop-preview.md`。
 - **已接线**：`PreviewRewind`、`PreviewStructuredCommit`、`ListCheckpoints`、`CompareCheckpoints` 均走真实 `soxu-git` 只读路径。
 - **仍未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 仍为 `Unsupported`，等待写入口授权模型的三项裁决（开关、hooks 适配、`prune` 立项）。
 - **已知缺口**：`ClientHello` 无能力字段；M6 门控是守护进程级（`SOXU_DAEMON_FEATURES`，缺省全关）；调度节拍需宿主驱动，独立入口尚未起定时器。
