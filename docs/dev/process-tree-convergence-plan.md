@@ -16,7 +16,7 @@
 | **M0** | 现状与缺口取证 | 本文件 | 每条缺口带 `file:line`；区分命令成功/成员枚举/内核保证 | ✅ 本次完成 |
 | **M1** | 证明层（无新依赖、跨平台） | 统一 `TreeTermination` 证明类型 + 三处回收路径（PTY/脚本/驱动）收敛到同一报告；`unconfirmed` 语义显式化 | 现有行为不变（机制未换）下，报告能区分 `leader_exited` 与 `unverified`；既有 5 秒窗口与终态语义不回归 | ⚪ 待实施（P0，单独可合入） |
 | **M2** | Windows 内核级收敛 | 每会话 Job Object（`win32job`）+ `KILL_ON_JOB_CLOSE` + 成员枚举/计数证明；`taskkill /T` 降级为兜底 | 派生孙进程后 close/shutdown，Job 计数证明为 0；daemon 被强杀后无残留后代；`ERROR_ACCESS_DENIED` 走降级且有 `degraded_reason` | 🟡 P2 PTY 切片（`#234`）、P2b 双判据 + 脚本域（`#237`）与 P2c 驱动域全覆盖 + daemon 兜底 Job + T8（`#240`）已实现；Unix 成员枚举（M3）仍未纳入 |
-| **M3** | Unix 会话/组成员级收敛 | 于 setsid 会话（Linux `sid`/`pgid`、macOS `group_id`）枚举成员、TERM→KILL 升级、逃逸成员识别 | Linux：`setsid` 逃逸子进程被单列为残留而非谎报收敛；非组长场景不再静默降级；macOS 证明等级显式降为会话级 | ⚪ 待实施（P1） |
+| **M3** | Unix 会话/组成员级收敛 | 于 setsid 会话（Linux `sid`/`pgid`、macOS `group_id`）枚举成员、TERM→KILL 升级、逃逸成员识别 | Linux：`setsid` 逃逸子进程被单列为残留而非谎报收敛；非组长场景不再静默降级；macOS 证明等级显式降为会话级 | 🟡 P3 第一切片（`#265`）已实现：`soxu-core` 统一成员枚举 + TERM→KILL + 身份复核，PTY/脚本/驱动三处接入，Linux 真机 E2 已实测；**未纳入**：cgroup v2（E3）、`SOXU_PTY_ID` 逃逸归因、macOS 真机验证 |
 | **M4** | 观测与回归 | §11 字段落地 + §12 测试矩阵 + CI 分平台覆盖 | `proof_kind` 覆盖率指标；100 次开关无残留；PID 复用用例不误杀 | ⚪ 待实施（P1） |
 | **M5** | 收口 | 本文修订、`docs/ops/PROGRESS.md`/`LESSONS.md` 更新、AOCI 维护 | 门禁 `scripts/check-all.ps1` 全绿；AOCI aligned | ⚪ 待派发（不在本任务） |
 
@@ -140,7 +140,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | P1（M1） | 新增 `TreeTerminationReport` 类型与三处路径统一（`proof_kind`、`mechanism`、`residual_pids`、`degraded_reason`、`elapsed_ms`）；`terminate()` 返回值语义从 `bool` 改为证明结构；日志与关停报告扩展 | `crates/soxu-daemon/src/pty/{backend,mod,session}.rs`、`crates/soxu-daemon/src/scripts/runner.rs`、`crates/soxu-drivers/src/process.rs`、`crates/soxu-protocol/src/pty.rs`（仅在需要透出时） | 不改机制、不改时序，只改「如何描述结论」；既有 `unconfirmed` 语义不变，向后兼容 | 低；需避免把 `unconfirmed` 从「会话级」改成「成员级」时破坏 `PtyShutdownReport` 契约（建议新增字段而非改既有字段） |
 | P2（M2） | Windows：每会话 Job（`win32job`）+ daemon 自身入兜底 Job + `TerminateJobObject`/计数证明 + D 降级 | `pty/backend.rs`（Windows 分支）、`scripts/runner.rs`、`drivers/process.rs`、`crates/soxu-daemon/Cargo.toml`（`[target.'cfg(windows)'.dependencies]`） | 平台条件依赖，Linux/macOS 构建零影响；开关 `SOXU_TREE_PROOF` 可关 | 中；嵌套 Job/权限/`CREATE_BREAKAWAY` 兼容需真机矩阵（§12） |
-| P3（M3） | Unix：会话/组成员枚举（`sysinfo`）、TERM→KILL 升级、逃逸识别（Linux `/proc/<pid>/environ` 标记）、macOS 降级为会话级 | `pty/backend.rs`、`scripts/runner.rs`、`drivers/process.rs`、`Cargo.toml`（`sysinfo`） | 与 P2 无耦合，可并行；`sysinfo` 已在锁文件中以 0.31.4 传递存在 | 中；`sysinfo` 版本决策（§14-D3）与 macOS 能力上限 |
+| P3（M3） | Unix：会话/组成员枚举（`sysinfo` + Linux `/proc/<pid>/stat`）、TERM→KILL 升级、逃逸识别（Linux `/proc/<pid>/environ` 标记）、macOS 降级为会话级 | `pty/backend.rs`、`scripts/runner.rs`、`drivers/process.rs`、`crates/soxu-core/{process_job,process_tree}.rs`、`crates/soxu-core/Cargo.toml`（`sysinfo`） | 与 P2 无耦合，可并行；`sysinfo` 已在锁文件中以 0.31.4 传递存在 | 中；`sysinfo` 版本决策（§14-D3）与 macOS 能力上限。**实测修正**：`sysinfo` 的 `group_id()` 是用户主组 GID、不是进程组 id，`pgrp` 必须直读 `/proc/<pid>/stat`（§9.2） |
 | P4（M4） | 观测字段落地 + 指标 + §12 矩阵用例 | 测试与 `scripts/`（若做指标脚本） | 纯增量 | 低 |
 | P5（M5） | 文档/看板/LESSONS/AOCI 收口 | `docs/ops/*`、`aoci*.txt`、`.aoci/**` | 收口 | 低 |
 
@@ -284,17 +284,38 @@ P2c 在 `#237` 的双判据上补齐驱动域与 daemon 自身的容器覆盖。
 
 1. **组信号 + 成员枚举**：signature `(root_pid)`；`pgid = root_pid`（setsid 保证）。先 `SIGTERM`，有界等待；升级 `SIGKILL`。
 2. **成员集合定义**（三档，取可用者）：
-   - `sysinfo::System::processes()` 过滤 `session_id() == root_pid || group_id() == root_pid`（Linux/macOS 可用；Windows 侧 `group_id()` 恒 `None`，与 §8 无关）。
-   - Linux 直读 `/proc/<pid>/stat` 的 `session`/`pgrp` 字段（不依赖 crate，可作 `sysinfo` 不可用时的回退）。
+   - **实测修正（#265）**：`sysinfo` 的 `Process::group_id()` 返回的是**用户主组 GID**（`refresh_user_group_ids` 取 `getgrgid` 结果），**不是进程组 id**；拿它做 `group_id() == root_pid` 判定会把同用户无关进程误判为成员。因此**不用**它做成员归属。
+   - 会话维度：`sysinfo::Process::session_id()`（内部 `getsid(pid)`，Linux/macOS 可用）。
+   - 进程组维度：Linux 直读 `/proc/<pid>/stat` 第 5 字段 `pgrp`（纯文件 I/O，无 `unsafe`）；以**最后一个** `)` 为界切分，`comm` 含空格或括号时不会被误导。macOS 的 `sysinfo` 同样不公开 `pgrp`，改用一条只读 `/bin/ps -axo pid=,pgid=` 全表查询；若不可用则字段留空，成员归属显式降级为 `not_group_leader`，不得伪造。
+   - 成员 =（`session_id == root_pid`）∨（`pgrp == root_pid`），排除 root 自身；`Z` 状态已终止、不计存活；`D` 状态单列为不可中断。
    - 逃逸识别（仅 Linux）：读取 `/proc/<pid>/environ`（同用户可读）中 daemon 注入的 `SOXU_PTY_ID=<pty_id>`；有标记但 `sid` 不匹配 → `escape`（成员已 `setsid`），无标记 → `unknown`（不臆判归属，参照 paseo `proveTerminalMember` 的三值判定）。
 3. **身份与 PID 复用**：成员身份 = `(pid, start_time)`（`sysinfo::Process::start_time()`）。签名前复核身份，不匹配则视为「旧成员已消失、PID 已复用」，不对其发信号。
 4. **非组长场景**：驱动/脚本路径已用 `process_group(0)`（`crates/soxu-drivers/src/process.rs:233`、`crates/soxu-daemon/src/scripts/runner.rs:1052-1070`）建立自有组，可直接 `-pgid`；若未知 pgid（外部代管），**不再静默降级为「杀直接子进程并报成功」**，而是 `mechanism = direct_child_only` + `proof_kind = leader_exited` 并标记 `degraded_reason = not_group_leader`。
 5. **不可杀成员**：`D` 状态（不可中断睡眠）下 `SIGKILL` 不会立即生效；僵尸（`Z`）已经终止、只需父进程 `wait`。判定规则：`Z` → 视为已消失（E2 成立，注释说明「僵尸不计存活」）；`D`/存活 → `residual_pids` 记录并 `unverified`。
-6. **macOS**：无 `/proc`，无 cgroup。可用 `sysinfo` 的 `group_id()`/`parent()` 得到组与父子关系，`session_id()` 可用性依平台实现（sysinfo 文档称「computed each time it is called」，未提供 cfg 细节，本设计标为**待实测**）。**能力上限：macOS 只承诺 E2 的组/父子维度证明**，不能承诺「会话内逃逸成员」证明。
+6. **macOS**：无 `/proc`，无 cgroup；`sysinfo::Process::group_id()` 是用户主组 GID，不用于进程组归属。通过只读 `/bin/ps -axo pid=,pgid=` 获取真实进程组 id；查询失败时保持 `None` 并显式降级。**本切片不承诺 macOS E3，也未做 macOS 真机专项验收**；cgroup 与会话逃逸识别仍不在范围内。
 
 ### 9.3 可选强化：Linux cgroup v2
 
 若检测到可写的 cgroup2 委派子树（`/sys/fs/cgroup` 下当前用户可创建子目录，且 `cgroup.kill`/`cgroup.events` 可读写），则可按 t3code 语义取得 E3：写 `cgroup.kill=1`，读 `cgroup.events` 的 `populated 0` 作为内核级收敛证据。**纯文件 I/O，无 unsafe**，与 `forbid(unsafe_code)` 兼容。默认关闭，`SOXU_TREE_CGROUP=on` 开启；不可用时 `degraded_reason = cgroup_unavailable`（与 t3code 的「租约创建失败即回退」一致）。
+
+### 9.4 已实现（#265 第一切片）
+
+本切片把「成员级证据」落到 `soxu-core` 一处，PTY / 脚本 / 驱动只调用，不各写一套：
+
+| 组成 | 位置 | 语义 |
+| :--- | :--- | :--- |
+| 快照与成员枚举 | `crates/soxu-core/src/process_job.rs`（`ProcessSnapshot::capture`、`session_members`） | Unix 记录 `(pid, start_time, parent, session, pgrp, state)`；身份仍为 `(pid, start_time)`；`Z` 排除、`D` 单列；表读不到 → `Unreadable` |
+| 证明裁决 | `crates/soxu-core/src/process_tree.rs`（`from_unix_members`） | 全部不可观测 → E2；残留 → `unverified` + `residual_pids`；身份无法核对 → `identity_unverified`；`D` → `uninterruptible`；非组长 → `not_group_leader`；只剩僵尸 → `zombie_only` |
+| 终止驱动 | `terminate_unix_session_report` | 抓快照→定身份→`TERM`（组长发组、非组长逐成员）→ 有界等待→ 对仍存活身份 `KILL`（组长补组 KILL 兜底）→ 再复核；总预算 5s，不因枚举线性放大；表不可读**不发任何信号** |
+| 三处接入 | `pty/backend.rs`、`scripts/runner.rs`、`drivers/process.rs` | 共用同一实现；异步两处在 `spawn_blocking` 中调用，不做阻塞轮询 |
+
+已实测事实：
+
+- **Unix 平台能力**：Linux 从 `/proc/<pid>/stat` 读 `pgrp`；macOS 通过只读 `ps -axo pid=,pgid=` 获取真实 `pgid`（`sysinfo::group_id()` 仍是用户 GID，绝不用于成员筛选）。若 `ps` 查询失败，`pgid` 保持不可用并按 `not_group_leader` 降级。该修复没有增加 macOS E3 承诺，也没有 macOS 真机专项验收。
+- `kill -s TERM -- -<pgid>` 在目标组已空时返回非零（ESRCH）：若把 ESRCH 记成「终止失败」，`command_succeeded` 会随「先快照、后发信号」的毫秒级时差跳动，把正常取消误报为失败。实现把 `LC_ALL=C` 下的 `No such process` 视为「命令跑完、无对象可杀」，其余非零仍记失败。
+- Linux 真机：组长树（`sh` + 后台 `sleep`）停止后得到 `evidence = members_observed_gone`、`residual_pids` 为空；非组长得到 `mechanism = direct_child` + `degraded_reason = not_group_leader`；PTY 反复 20 轮开关无残留；脚本域停止得到 E2（孙进程可能是短暂僵尸 → `zombie_only`）。
+
+本切片明确不包含（后续独立 PR）：macOS 真机与 E3 承诺、cgroup v2（§9.3）、`SOXU_PTY_ID` 逃逸归因（§9.2-2）、`PTY_PUMP_JOIN_GRACE` 调优。
 
 ---
 

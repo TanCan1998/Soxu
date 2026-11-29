@@ -24,14 +24,18 @@ pub use process_job::{
     JOB_MEMBER_LIST_LIMIT, JobMembers, ProcessJob, ProcessJobState, tree_job_enabled,
 };
 pub use process_job::{
-    ProcessIdentity, ProcessSnapshot, SNAPSHOT_IDENTITY_UNVERIFIED, SNAPSHOT_OUTSIDE_JOB,
-    SNAPSHOT_RESIDUAL, SNAPSHOT_UNAVAILABLE, SNAPSHOT_UNSUPPORTED, SnapshotCheck,
-    SnapshotUnavailable, SnapshotWitness, TREE_JOB_ENV,
+    NOT_GROUP_LEADER, PROCESS_TABLE_UNREADABLE, ProcessIdentity, ProcessSnapshot,
+    SNAPSHOT_IDENTITY_UNVERIFIED, SNAPSHOT_OUTSIDE_JOB, SNAPSHOT_RESIDUAL, SNAPSHOT_UNAVAILABLE,
+    SNAPSHOT_UNINTERRUPTIBLE, SNAPSHOT_UNSUPPORTED, SessionMembers, SnapshotCheck, SnapshotState,
+    SnapshotUnavailable, SnapshotWitness, TREE_JOB_ENV, ZOMBIE_ONLY, parse_proc_stat_pgrp,
+    parse_ps_pgid_table,
 };
 pub use process_tree::{
     ProcessTreeMechanism, SnapshotVerdict, TerminationEvidence, TreeTerminationOutcome,
-    TreeTerminationReport, WindowsJobObservation,
+    TreeTerminationReport, UnixMemberObservation, WindowsJobObservation,
 };
+#[cfg(unix)]
+pub use process_tree::{terminate_unix_session_report, unix_kill_program};
 pub use queue::{QueuePromotion, TurnQueueManager};
 pub use redline::{RedlineAssessment, assess_command_safety, validate_approval_resolution};
 pub use soxu_protocol::WorkspaceIsolation;

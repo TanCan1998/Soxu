@@ -2,10 +2,16 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use serde_json::{Value, json};
-use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
+#[cfg(not(unix))]
+use soxu_core::TreeTerminationOutcome;
+#[cfg(unix)]
+use soxu_core::terminate_unix_session_report;
+use soxu_core::{ProcessTreeMechanism, TreeTerminationReport};
 // 双判据只在 Windows 分支使用；Linux/macOS 目标既不建容器也不抓快照，因此不引入这些符号，
 // 否则 `-D warnings` 会因未使用导入失败。
 #[cfg(windows)]
@@ -239,6 +245,8 @@ impl NativeDriver {
 }
 
 struct ProcessTreeReaper {
+    /// Windows：`taskkill.exe` 的绝对路径（Unix 走共享会话终止器）。
+    #[cfg(windows)]
     program: PathBuf,
     /// Windows：本轮的匿名 Job（未启用/创建失败/指派被拒时为 `None`）。
     #[cfg(windows)]
@@ -251,7 +259,7 @@ struct ProcessTreeReaper {
 }
 
 /// 计数归零的有界轮询总预算（与 PTY / 脚本域同一口径）。
-#[cfg(windows)]
+#[cfg(any(unix, windows))]
 const TREE_TERMINATE_GRACE: Duration = Duration::from_secs(5);
 /// 计数轮询间隔（不逐 PID 轮询全表）。
 #[cfg(windows)]
@@ -263,12 +271,9 @@ impl ProcessTreeReaper {
         #[cfg(unix)]
         {
             command.process_group(0);
-            ["/bin/kill", "/usr/bin/kill"]
-                .into_iter()
-                .map(PathBuf::from)
-                .find(|path| path.is_file())
-                .map(|program| Self {
-                    program,
+            // Unix 的终止与复核统一由 `soxu-core` 的会话/组成员实现负责（与 PTY / 脚本同源）。
+            soxu_core::unix_kill_program()
+                .map(|_| Self {
                     escalate_on_unverified,
                 })
                 .ok_or(DriverError::Unsupported("系统缺少进程组终止程序"))
@@ -362,9 +367,36 @@ impl ProcessTreeReaper {
                 None => report,
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
-            self.terminate_with_taskkill(pid).await
+            let _ = self.escalate_on_unverified;
+            // 共享 Unix 实现是阻塞的（全表快照 + 有界轮询）：放到阻塞线程池，不占用异步执行器。
+            match tokio::task::spawn_blocking(move || {
+                terminate_unix_session_report(pid, true, TREE_TERMINATE_GRACE)
+            })
+            .await
+            {
+                Ok(report) => report,
+                Err(_) => TreeTerminationReport::unverified_with(
+                    pid,
+                    ProcessTreeMechanism::UnixGroupSignal,
+                    None,
+                    "termination_task_failed",
+                    Vec::new(),
+                    Duration::ZERO,
+                ),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = self.escalate_on_unverified;
+            TreeTerminationReport::from_outcome(
+                pid,
+                ProcessTreeMechanism::Unsupported,
+                None,
+                Duration::ZERO,
+                TreeTerminationOutcome::Unsupported,
+            )
         }
     }
 
@@ -461,58 +493,41 @@ impl ProcessTreeReaper {
         report
     }
 
+    #[cfg(windows)]
     async fn terminate_with_taskkill(&self, pid: u32) -> TreeTerminationReport {
         let started = Instant::now();
         let requested_signal = ProcessTreeMechanism::native_signal(true);
-        #[cfg(any(unix, windows))]
-        {
-            let mut command = Command::new(&self.program);
-            #[cfg(unix)]
-            command.args(["-s", "KILL", "--", &format!("-{pid}")]);
-            #[cfg(windows)]
-            command.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            let outcome = match tokio::time::timeout(Duration::from_secs(5), command.status()).await
-            {
-                Ok(Ok(status)) if status.success() => TreeTerminationOutcome::Succeeded,
-                Ok(Ok(_)) => TreeTerminationOutcome::Failed,
-                Ok(Err(_)) => TreeTerminationOutcome::SpawnFailed,
-                Err(_) => TreeTerminationOutcome::TimedOut,
-            };
-            let report = TreeTerminationReport::from_outcome(
-                pid,
-                ProcessTreeMechanism::native(),
-                requested_signal,
-                started.elapsed(),
-                outcome,
-            );
-            // 只记录机制与证据等级，不新增用户可见文案。
-            tracing::debug!(
-                root_pid = pid,
-                mechanism = report.mechanism.as_str(),
-                evidence = report.evidence.as_str(),
-                command_succeeded = report.is_success(),
-                elapsed_ms = report.elapsed_ms,
-                degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
-                "驱动域进程树终止结论"
-            );
-            report
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = pid;
-            TreeTerminationReport::from_outcome(
-                pid,
-                ProcessTreeMechanism::Unsupported,
-                requested_signal,
-                started.elapsed(),
-                TreeTerminationOutcome::Unsupported,
-            )
-        }
+        let mut command = Command::new(&self.program);
+        command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let outcome = match tokio::time::timeout(Duration::from_secs(5), command.status()).await {
+            Ok(Ok(status)) if status.success() => TreeTerminationOutcome::Succeeded,
+            Ok(Ok(_)) => TreeTerminationOutcome::Failed,
+            Ok(Err(_)) => TreeTerminationOutcome::SpawnFailed,
+            Err(_) => TreeTerminationOutcome::TimedOut,
+        };
+        let report = TreeTerminationReport::from_outcome(
+            pid,
+            ProcessTreeMechanism::native(),
+            requested_signal,
+            started.elapsed(),
+            outcome,
+        );
+        // 只记录机制与证据等级，不新增用户可见文案。
+        tracing::debug!(
+            root_pid = pid,
+            mechanism = report.mechanism.as_str(),
+            evidence = report.evidence.as_str(),
+            command_succeeded = report.is_success(),
+            elapsed_ms = report.elapsed_ms,
+            degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+            "驱动域进程树终止结论"
+        );
+        report
     }
 }
 

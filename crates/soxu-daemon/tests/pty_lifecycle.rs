@@ -12,7 +12,7 @@
 //! 进程树证据边界：Windows 专项用例同时断言 Job `active_processes == 0` 的 E3 报告；
 //! Job 关闭开关用旧 taskkill 路径作对照。Unix 侧的组信号收敛由 CI（Linux）覆盖。
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use soxu_core::TerminationEvidence;
 use soxu_daemon::pty::{
     PTY_IDLE_TIMEOUT, PTY_MAX_SESSIONS, PTY_PUMP_JOIN_GRACE, PTY_PUMP_REAP_GRACE,
@@ -1123,6 +1123,205 @@ fn process_alive(pid: u32) -> bool {
     match output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&format!(",\"{pid}\",")),
         Err(error) => panic!("无法通过 tasklist 核对进程 {pid}：{error}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7b. Unix 会话/组成员级收敛（仅 Linux）
+//
+// 证据边界：Linux 的 `pgrp` 直读 `/proc/<pid>/stat`（`sysinfo` 的 `group_id()` 是用户主组
+// GID，不是进程组 id），会话由 `getsid` 给出；macOS 没有 `/proc`，只剩会话维度，
+// 因此本文件的成员级用例只在 Linux 上跑，不得当成 macOS 承诺。
+// ---------------------------------------------------------------------------
+
+/// Linux：组长进程树终止后，共享实现必须给出成员级 E2，且孙进程确实消失。
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_group_leader_termination_reports_member_level_e2() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = tempfile::tempdir().expect("临时目录");
+    let pid_file = dir.path().join("sleeper.pid");
+    // `process_group(0)` 让 shell 自成进程组（与脚本/驱动域同一机制），
+    // 后台 `sleep` 留在同一进程组，但没有交互式作业控制，不会被单独分组。
+    let mut root = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!(
+            "sleep 300 & echo $! > {}; wait",
+            pid_file.display()
+        ))
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("派生受控父进程");
+    let root_pid = root.id();
+    let sleeper = read_pid_file(&pid_file);
+    assert!(proc_exists(root_pid), "父进程应当存活");
+    assert!(proc_exists(sleeper), "孙进程应当存活");
+
+    let report = soxu_core::terminate_unix_session_report(root_pid, true, Duration::from_secs(5));
+    assert_eq!(
+        report.mechanism,
+        soxu_core::ProcessTreeMechanism::UnixGroupSignal,
+        "自建进程组的 root 必须走组信号而不是降级：{report:?}"
+    );
+    assert_eq!(
+        report.evidence,
+        soxu_core::TerminationEvidence::MembersObservedGone,
+        "成员都必须被观测到消失才是 E2：{report:?}"
+    );
+    assert!(report.residual_pids.is_empty(), "不得残留：{report:?}");
+    assert!(report.command_succeeded, "终止命令必须报告成功：{report:?}");
+    wait_proc_terminated(sleeper, "组长路径：孙进程未终止");
+    let _ = root.wait();
+}
+
+/// Linux：非组长（未建立自有进程组）只能降级，且不得静默当作成功。
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_non_leader_termination_degrades_explicitly() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("300")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("派生受控子进程");
+    let pid = child.id();
+    let report = soxu_core::terminate_unix_session_report(pid, true, Duration::from_secs(5));
+    assert_eq!(
+        report.mechanism,
+        soxu_core::ProcessTreeMechanism::DirectChild,
+        "不是组长时不得声称组信号：{report:?}"
+    );
+    assert_eq!(
+        report.degraded_reason.as_deref(),
+        Some("not_group_leader"),
+        "降级必须留痕迹：{report:?}"
+    );
+    assert_eq!(
+        report.evidence,
+        soxu_core::TerminationEvidence::MembersObservedGone,
+        "直接子进程消失仍属成员级证据：{report:?}"
+    );
+    wait_proc_terminated(pid, "非组长路径：直接子进程未终止");
+    let _ = child.wait();
+}
+
+/// Linux：真实 PTY 会话反复开关后，会话内成员（含后台孙进程）不得残留。
+///
+/// 轮数取 20（需求下限）：每轮含两次全表快照，100 轮在 CI 上收益不抵时长，
+/// 20 轮已能覆盖「同秒 PID 复用」与「组成员已存在」两种情形。
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_pty_repeated_open_close_leaves_no_session_members() {
+    use soxu_daemon::pty::PortablePtyBackend;
+    use std::io::Write as _;
+
+    let root = tempfile::tempdir().expect("临时工作区");
+    let backend =
+        PortablePtyBackend::with_shell(std::path::PathBuf::from("/bin/sh")).expect("/bin/sh 可用");
+    for round in 0..20 {
+        let mut child = backend
+            .spawn(&PtySpawnSpec {
+                workspace_root: root.path().to_path_buf(),
+                workdir: root.path().to_path_buf(),
+                size: PtySize::new(100, 30).expect("合法尺寸"),
+                environment: Vec::new(),
+            })
+            .expect("PTY shell 启动");
+        let shell_pid = child.control.pid().expect("PTY shell pid");
+        child
+            .writer
+            .write_all(b"sleep 300 &\n")
+            .expect("写入受控命令");
+        child.writer.flush().expect("刷新 PTY 输入");
+        // 交互 shell 需要一拍才能执行后台命令：有界等成员出现。
+        let member = wait_session_member(shell_pid, &format!("第 {round} 轮"));
+        child
+            .control
+            .terminate()
+            .unwrap_or_else(|error| panic!("第 {round} 轮关闭失败：{error}"));
+        let report = child.control.termination_report().expect("终止报告");
+        assert_eq!(
+            report.evidence,
+            TerminationEvidence::MembersObservedGone,
+            "第 {round} 轮 PTY 关闭必须是成员级 E2：{report:?}"
+        );
+        assert!(
+            report.residual_pids.is_empty(),
+            "第 {round} 轮不得残留成员：{report:?}"
+        );
+        wait_proc_terminated(member, &format!("第 {round} 轮成员未终止"));
+    }
+}
+
+/// 进程是否仍在 `/proc` 中可见（不经被测代码）。
+#[cfg(target_os = "linux")]
+fn proc_exists(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// 进程是否已终止（不经被测代码）：`/proc` 缺失，或状态为 `Z`（已退出、等待父进程 `wait`）。
+///
+/// 直接用 `/proc/<pid>` 是否存在作探针会把「僵尸」误判为存活：本测试进程派生的直接子进程
+/// 在 `wait` 之前就是僵尸，而僵尸恰恰是本议题判定为「已终止」的情形。
+#[cfg(target_os = "linux")]
+fn proc_terminated(pid: u32) -> bool {
+    let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    let Some(rest) = raw.rfind(')').map(|index| &raw[index + 1..]) else {
+        return false;
+    };
+    matches!(rest.split_ascii_whitespace().next(), Some("Z"))
+}
+
+/// 有界等待进程真正终止（终止后不得残留）。
+#[cfg(target_os = "linux")]
+fn wait_proc_terminated(pid: u32, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !proc_terminated(pid) {
+        assert!(Instant::now() < deadline, "{what}（pid {pid}）");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 从文件读出 pid（有界等待写入完成）。
+#[cfg(target_os = "linux")]
+fn read_pid_file(path: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "未在 10s 内读到孙进程 pid：{}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 有界等待 PTY 会话里出现一个非 shell 的存活成员（后台命令已被执行）。
+#[cfg(target_os = "linux")]
+fn wait_session_member(shell_pid: u32, what: &str) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let snapshot = soxu_core::ProcessSnapshot::capture().expect("进程表快照必须可读");
+        if let Some(member) = snapshot.session_members(shell_pid).members.first() {
+            return member.pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}：PTY 会话 {shell_pid} 未在 15s 内出现成员"
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

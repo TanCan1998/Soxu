@@ -8,6 +8,8 @@
 use crate::scripts::gate::FeatureGate;
 use crate::scripts::manifest::{child_facing_path, resolve_workdir};
 use chrono::Utc;
+#[cfg(unix)]
+use soxu_core::terminate_unix_session_report;
 #[cfg(windows)]
 use soxu_core::{ProcessJob, SnapshotVerdict, SnapshotWitness, WindowsJobObservation};
 use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
@@ -1117,8 +1119,11 @@ fn abort_drains(drains: &Mutex<Option<JoinSet<()>>>) {
 ///
 /// Windows：每个 run 一个匿名 Job Object（`KILL_ON_JOB_CLOSE`）+ 「Job 计数 + 最近快照」
 /// 双判据；Job 不可用（开关关闭、创建失败、指派被拒）时如实降级为 `taskkill /T` 并只报 E0。
-/// Unix：让子进程自成进程组后以系统 `kill` 终止整个组。两条路径都带**有界等待**。
+/// Unix：子进程自成进程组后交由 `soxu-core` 的会话/组成员枚举 + `TERM`→`KILL` + 身份复核
+/// 共享实现（PTY / 脚本 / 驱动三处同一套判据）。两条路径都带**有界等待**。
 struct ProcessTreeReaper {
+    /// Windows：`taskkill.exe` 的绝对路径（Unix 走共享实现，不需要它）。
+    #[cfg(windows)]
     program: PathBuf,
     /// Windows：本 run 的匿名 Job（未启用/创建失败时为 `None`）。
     #[cfg(windows)]
@@ -1133,11 +1138,9 @@ impl ProcessTreeReaper {
         #[cfg(unix)]
         {
             command.process_group(0);
-            ["/bin/kill", "/usr/bin/kill"]
-                .into_iter()
-                .map(PathBuf::from)
-                .find(|path| path.is_file())
-                .map(|program| Self { program })
+            // 进程组已建立；系统缺少 `kill` 时共享实现会如实报 `kill_program_missing`，
+            // 但那时仍应保留既有直接子进程终止语义，因此这里不阻断派生。
+            Some(Self {})
         }
         #[cfg(windows)]
         {
@@ -1214,9 +1217,36 @@ impl ProcessTreeReaper {
                 None => report,
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
-            self.terminate_with_taskkill(pid, force).await
+            // 共享 Unix 实现是阻塞的（全表快照 + 有界轮询）：放到阻塞线程池，不占用运行任务。
+            // 总预算沿用脚本回收窗口，不因成员枚举而放大。
+            match tokio::task::spawn_blocking(move || {
+                terminate_unix_session_report(pid, force, SCRIPT_REAP_WINDOW)
+            })
+            .await
+            {
+                Ok(report) => report,
+                Err(_) => TreeTerminationReport::unverified_with(
+                    pid,
+                    ProcessTreeMechanism::UnixGroupSignal,
+                    None,
+                    "termination_task_failed",
+                    Vec::new(),
+                    Duration::ZERO,
+                ),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (self, force);
+            TreeTerminationReport::from_outcome(
+                pid,
+                ProcessTreeMechanism::Unsupported,
+                None,
+                Duration::ZERO,
+                TreeTerminationOutcome::Unsupported,
+            )
         }
     }
 
@@ -1301,56 +1331,34 @@ impl ProcessTreeReaper {
         )
     }
 
-    /// 只下发一次树终止命令（Windows `taskkill /T`，Unix 进程组信号），有界等待。
+    /// 只下发一次树终止命令（Windows `taskkill /T`），有界等待。
+    #[cfg(windows)]
     async fn terminate_with_taskkill(&self, pid: u32, force: bool) -> TreeTerminationReport {
         let started = Instant::now();
         let requested_signal = ProcessTreeMechanism::native_signal(force);
-        #[cfg(any(unix, windows))]
-        {
-            let mut command = Command::new(&self.program);
-            #[cfg(unix)]
-            {
-                let signal = if force { "KILL" } else { "TERM" };
-                command.args(["-s", signal, "--", &format!("-{pid}")]);
-            }
-            #[cfg(windows)]
-            {
-                command.args(["/PID", &pid.to_string(), "/T"]);
-                if force {
-                    command.arg("/F");
-                }
-            }
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            let outcome = match tokio::time::timeout(Duration::from_secs(5), command.status()).await
-            {
-                Ok(Ok(status)) if status.success() => TreeTerminationOutcome::Succeeded,
-                Ok(Ok(_)) => TreeTerminationOutcome::Failed,
-                Ok(Err(_)) => TreeTerminationOutcome::SpawnFailed,
-                Err(_) => TreeTerminationOutcome::TimedOut,
-            };
-            TreeTerminationReport::from_outcome(
-                pid,
-                ProcessTreeMechanism::native(),
-                requested_signal,
-                started.elapsed(),
-                outcome,
-            )
+        let mut command = Command::new(&self.program);
+        command.args(["/PID", &pid.to_string(), "/T"]);
+        if force {
+            command.arg("/F");
         }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (pid, force);
-            TreeTerminationReport::from_outcome(
-                pid,
-                ProcessTreeMechanism::Unsupported,
-                requested_signal,
-                started.elapsed(),
-                TreeTerminationOutcome::Unsupported,
-            )
-        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let outcome = match tokio::time::timeout(Duration::from_secs(5), command.status()).await {
+            Ok(Ok(status)) if status.success() => TreeTerminationOutcome::Succeeded,
+            Ok(Ok(_)) => TreeTerminationOutcome::Failed,
+            Ok(Err(_)) => TreeTerminationOutcome::SpawnFailed,
+            Err(_) => TreeTerminationOutcome::TimedOut,
+        };
+        TreeTerminationReport::from_outcome(
+            pid,
+            ProcessTreeMechanism::native(),
+            requested_signal,
+            started.elapsed(),
+            outcome,
+        )
     }
 }
 

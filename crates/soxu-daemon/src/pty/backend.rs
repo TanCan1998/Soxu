@@ -13,18 +13,26 @@ use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyProcessStatus, MasterPty, PtyPair,
     PtySize as RawPtySize, native_pty_system,
 };
+use soxu_core::TreeTerminationReport;
+#[cfg(unix)]
+use soxu_core::terminate_unix_session_report;
 #[cfg(windows)]
 use soxu_core::{ProcessJob, SnapshotVerdict, SnapshotWitness, WindowsJobObservation};
-use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
+#[cfg(not(unix))]
+use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome};
 use soxu_protocol::{ActionableError, ErrorCode, PtyExitStatus, PtySize};
 use std::path::{Path, PathBuf};
+#[cfg(not(unix))]
 use std::process::{Command as StdCommand, Stdio as StdStdio};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(unix))]
+use std::time::Instant;
 
 /// 进程树终止的有界等待窗口（`taskkill` / `kill` 本身是短命令，绝不无限期阻塞）。
 pub const TREE_TERMINATE_GRACE: Duration = Duration::from_secs(5);
-/// 有界等待的轮询粒度。
+/// 有界等待的轮询粒度（Unix 会话路径的轮询粒度在 `soxu-core` 内）。
+#[cfg(not(unix))]
 const TREE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// 受控 shell 无法发现时的降级后端。
@@ -361,7 +369,6 @@ impl PortablePtyControl {
     }
 }
 
-#[cfg(windows)]
 fn log_termination_report(report: &TreeTerminationReport) {
     tracing::debug!(
         root_pid = report.root_pid,
@@ -379,48 +386,60 @@ fn log_termination_report(report: &TreeTerminationReport) {
 
 /// 有界终止一个进程树（PTY 关闭与脚本关停共用，不引入新依赖）。
 ///
-/// 证据边界：Windows 用 `taskkill /T`（系统枚举子孙进程）；Unix 先尝试向以该 pid
-/// 为组长的进程组发信号，仅当该子进程确实是组长时才能连带回收子孙，否则只能证明
-/// 直接子进程已终止。两条路径都带超时窗口；布尔返回值只表示「命令报告成功」，
-/// 不代表已经逐个核对过进程树成员，因此只是 E0 证据。完整证明走
-/// [`terminate_process_tree_report`]。
+/// 证据边界：Windows 用 `taskkill /T`（系统枚举子孙进程）；Unix 走共享的会话/组成员
+/// 枚举 + `TERM`→`KILL` 升级 + 身份复核（见 [`terminate_process_tree_report`]）。
+/// 布尔返回值只表示「命令报告成功」，不代表已经逐个核对过进程树成员；成员级证据
+/// 看 [`terminate_process_tree_report`] 的 `evidence`。
 pub fn terminate_process_tree(pid: u32, force: bool) -> bool {
     terminate_process_tree_report(pid, force).is_success()
 }
 
-/// 有界终止一个进程树，返回证明结论（P1：只统一结论表达，不改机制与时序）。
+/// 有界终止一个进程树，返回证明结论。
 ///
-/// 证据等级：成功只到 E0（`command_success`，命令退出码 0）；
-/// 失败、超时、无法启动与平台无机制一律为 `unverified`，并带稳定 `degraded_reason`。
-/// P1 不做成员枚举，`residual_pids` 恒为空。
+/// - Windows：`taskkill` 成功只到 E0；Job 双判据由 `terminate_with_job` 产出 E3。
+/// - Unix：共享实现枚举 `session_id == pid || group_id == pid` 的成员，终止前固定身份、
+///   `TERM`→`KILL` 升级、终止后复核；全部不可观测才是 E2，否则 `unverified` 带稳定原因。
+///   非组长只对枚举成员逐个发信号，并留下 `not_group_leader`；进程表不可读时不发任何信号。
+/// - `command_succeeded` 始终只表示命令退出码，绝不把 E0 升级为 E2/E3。
 pub fn terminate_process_tree_report(pid: u32, force: bool) -> TreeTerminationReport {
-    let started = Instant::now();
-    let mechanism = ProcessTreeMechanism::native();
-    let requested_signal = ProcessTreeMechanism::native_signal(force);
-    let outcome = run_tree_termination(pid, force);
-    let report = TreeTerminationReport::from_outcome(
-        pid,
-        mechanism,
-        requested_signal,
-        started.elapsed(),
-        outcome,
-    );
-    // 只如实播报证据等级：`Unverified` 不得被读成「已收敛」。
-    tracing::debug!(
-        root_pid = pid,
-        mechanism = report.mechanism.as_str(),
-        evidence = report.evidence.as_str(),
-        command_succeeded = report.command_succeeded,
-        forced = force,
-        active_processes = Option::<u32>::None,
-        elapsed_ms = report.elapsed_ms,
-        degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
-        "PTY 进程树终止结论"
-    );
-    report
+    #[cfg(unix)]
+    {
+        let report = terminate_unix_session_report(pid, force, TREE_TERMINATE_GRACE);
+        // 证据等级、残留与降级原因由共享实现裁决；这里只如实上报。
+        log_termination_report(&report);
+        report
+    }
+    #[cfg(not(unix))]
+    {
+        let started = Instant::now();
+        let mechanism = ProcessTreeMechanism::native();
+        let requested_signal = ProcessTreeMechanism::native_signal(force);
+        let outcome = run_tree_termination(pid, force);
+        let report = TreeTerminationReport::from_outcome(
+            pid,
+            mechanism,
+            requested_signal,
+            started.elapsed(),
+            outcome,
+        );
+        // 只如实播报证据等级：`Unverified` 不得被读成「已收敛」。
+        tracing::debug!(
+            root_pid = pid,
+            mechanism = report.mechanism.as_str(),
+            evidence = report.evidence.as_str(),
+            command_succeeded = report.command_succeeded,
+            forced = force,
+            active_processes = Option::<u32>::None,
+            elapsed_ms = report.elapsed_ms,
+            degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+            "PTY 进程树终止结论"
+        );
+        report
+    }
 }
 
 /// 执行一次树终止命令，并在 5 秒窗口内有界等待它结束。
+#[cfg(not(unix))]
 fn run_tree_termination(pid: u32, force: bool) -> TreeTerminationOutcome {
     let mut command = command_for_tree(pid, force);
     let Ok(mut child) = command.spawn() else {
@@ -447,6 +466,7 @@ fn run_tree_termination(pid: u32, force: bool) -> TreeTerminationOutcome {
     }
 }
 
+#[cfg(not(unix))]
 fn command_for_tree(pid: u32, force: bool) -> StdCommand {
     #[cfg(windows)]
     {
@@ -461,23 +481,6 @@ fn command_for_tree(pid: u32, force: bool) -> StdCommand {
         if force {
             command.arg("/F");
         }
-        command
-            .stdin(StdStdio::null())
-            .stdout(StdStdio::null())
-            .stderr(StdStdio::null());
-        command
-    }
-    #[cfg(unix)]
-    {
-        let program = ["/bin/kill", "/usr/bin/kill"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|path| path.is_file())
-            .unwrap_or_else(|| PathBuf::from("kill"));
-        let mut command = StdCommand::new(program);
-        let signal = if force { "KILL" } else { "TERM" };
-        // 先按进程组（负 pid）终止；子进程不是组长时退化为直接子进程终止。
-        command.args(["-s", signal, "--", &format!("-{pid}")]);
         command
             .stdin(StdStdio::null())
             .stdout(StdStdio::null())
