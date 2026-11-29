@@ -24,15 +24,17 @@
 
 ## 2. 当前阶段（2026-11-30）
 
-- **主线基线**：`main` = `890c7d8`（`#268` P3 Unix 成员枚举 + `#270` 可预览构建包已合入）。
-- **最近合入**：`#270` 可预览构建与三视口验收（关闭 `#269`）、`#268` Unix 会话组成员枚举与 TERM→KILL 身份复核（关闭 `#265`）、`#266` 真实 Daemon 预览入口（关闭 `#264`）、`#262` `#255` 基线收口、`#261` 门禁归因修复、`#259` 固定负载基线、`#258` ConPTY 上游接口裁决、`#253` `#240` 收口。
+- **主线基线**：`main` = `3544991`（`#267` AOCI 302 条收敛；`#271` 文档收口；`#268` P3 Unix 成员枚举；`#270` 可预览构建包）。
+- **最近合入**：`#267` AOCI 认知收敛（关闭 `#263`）、`#271` 波次文档与看板收口、`#270` 可预览构建与三视口验收（关闭 `#269`）、`#268` Unix 会话组成员枚举与 TERM→KILL 身份复核（关闭 `#265`）、`#266` 真实 Daemon 预览入口（关闭 `#264`）、`#262` `#255` 基线收口、`#261` 门禁归因修复、`#259` 固定负载基线、`#258` ConPTY 上游接口裁决、`#253` `#240` 收口。
 - **已完成（`#265`，PR `#268`，合入 `890c7d8`）**：Linux 从 `/proc/<pid>/stat` 读取真实进程组，macOS 用只读 `/bin/ps -axo pid=,pgid=` 全表查询并在失败时显式降级；`sysinfo::group_id()` 明确不作为进程组 ID。macOS 孙进程 12531 残留由真实 pgid 枚举修复，新增 `parse_ps_pgid_table` 回归；Windows/Linux/macOS + `CI Gate` 全绿。
 - **已完成（`#269`，PR `#270`，合入 `f3dd604`）**：真实构建 `apps/mobile-web/dist`（756,975 B），独立端口 4181 / Daemon 7699 / CDP 9234 验收；真实配对 `200 pairing_claimed`、WS 101、`ServerHello`、真实 `preferences_changed`（seq=15，注入到收帧 4 ms）；三视口 `1440×900 / 1024×768 / 390×844` 全部 `overflowX=0`、`regionMode=session`。修复空态误判与伪造遥测（`$31.49 / 94.4 tok/s / 86.4%` 及假文件 chip 已移除）。
 - **预览现状（已交付，可直接打开）**：
   - 真实 PWA：<http://127.0.0.1:4177/>（daemon `127.0.0.1:7698`，配对码 `/__preview/pairing`）。
   - 静态设计稿：<http://127.0.0.1:4176/desktop.html>（约 760 KB，Mock 数据，不接 Daemon）。
-  - 预览复核代理 `68a5179e-b359-477b-aee0-98be2aea3e71` 正在做合入后三视口、WS 事件与资源复测，证据写入仓库外临时目录。
-- **进行中（`#263`，PR `#267`）**：AOCI 认知收敛已从 `285 → 302` 条，`code_missing/stale/unbaselined/observed_pending/e_scale` 归零；代理 `9e3ac601-5f0e-4159-af67-8b3bc30e3b39` 正在以 `890c7d8` rebase，重跑 `aoci check` 后回传新 head。
+  - 4177 曾继续伺服 #270 合入前的旧 `dist`，页面仍显示伪造遥测；已从 `main` 重建为 `/assets/index-fnjI8B6R.js`（677,338 B），bundle 内 `$31.49 / 94.4 / 172800 / 1048e5` 等字面量均为 `False`，服务无需重启即可加载新产物。
+  - 预览复核代理 `68a5179e-b359-477b-aee0-98be2aea3e71` 正基于新 bundle 重跑三视口、WS 事件、资源采样与负向断言。
+- **已完成（`#263`，PR `#267`，合入 `3544991`）**：AOCI 认知 `285 → 302` 条，`code_missing/stale/unbaselined/observed_pending/e_scale` 归零；rebase 到 `7c30105` 后重跑 `aoci check` 为 aligned，PR 全绿合入并归档工作树。
+- **进行中（`#210` 扩展负载）**：工作树 `wks_eb0fd767a49b4cd3`（`feat/210-extended-load-soak`，代理 `5df92ebe-5a25-4959-a4cf-88bbe0403bdc`）执行 PTY 满载 5 分钟、8 脚本并发、留存触发、分钟级 soak 与 release 对照；只做单路 Rust 构建，阈值 3 GB 可用内存 / 1.5 GB daemon 树工作集。
 - **`#240` 回收记录**：Issue 已于 2026-11-29 关闭，功能经 PR `#251` 合入、PR `#253` 完成收口与经验登记；`feat-240-driver-job` 与 `feat-237-snapshot-script-job` 已是空目录，`19r49pwc/.cargo-target` 仍有 25,668 文件 / 14.51 GB，清理命令已交付用户，待明确同意后执行。
 - **上游等待（`#245`）**：保持 OPEN；安全可取消 reader 接口提案已提交为 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)。仅在「上游明确拒绝」「维护者确认 overlapped 方案不可行」「等待期结束且决定并行推进隔离路径」三类触发之一出现时才拆 helper Issue；期间保持 `unconfirmed` / `timed_out` 可见，不放宽 `PTY_PUMP_JOIN_GRACE`。
 - **已接线**：`PreviewRewind`、`PreviewStructuredCommit`、`ListCheckpoints`、`CompareCheckpoints` 均走真实 `soxu-git` 只读路径。
@@ -118,9 +120,9 @@
 
 ## 5. 下一步行动队列
 
-1. **AOCI 收敛（`#263`，PR `#267`）**：等待 rebase 后 `aoci check` 结果；预期约 302 条、`next_action=none`，全绿后按已审 SHA 合入并回收工作树。
-2. **预览复核**：等待代理回报三视口、真实 WS 事件与资源采样；若发现回归，另开最小修复 PR，不阻塞主线。
-3. **内存治理（`#210`/`#155`）**：按 `docs/dev/memory-safety-plan-2026-11-29.md` 推进剩余 P1，并以 `#255` 同口径复测 PTY 满载吞吐、8 脚本并发、脚本输出预算打满、留存触发、分钟级 soak、release。
+1. **内存治理（`#210`/`#155`）**：等待扩展负载长跑回报；若发现单调增长或正确性缺陷，先裁决再开最小修复 PR，不用调大阈值或缩短窗口换通过。
+2. **预览复核**：等待代理基于新 bundle 回报三视口、真实 WS 事件与资源采样；若仍有回归，另开最小修复 PR。
+3. **AOCI 收尾**：`#263` 已合入；后续业务 PR 只维护自身受影响 Entry，不再为历史漂移重复背书。
 4. **过期工作树清理（待用户同意）**：`19r49pwc/.cargo-target` 25,668 文件 / 14.51 GB；`feat-237-snapshot-script-job`、`feat-240-driver-job` 空目录。清理命令已交付，执行前复核无活动进程。
 5. **ConPTY 上游接口（`#245`）**：保持 OPEN 等待 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)；三类触发条件出现其一才拆 helper Issue，禁止调大 grace。
 6. **M3 写入口**：hooks/签名适配器与崩溃恢复执行；`Execute*` 仍需用户授权模型；整仓 `prune`/`repair` 写入口待范围与数据保全证据，`finish_schedule_run` 待宿主执行器接线。
