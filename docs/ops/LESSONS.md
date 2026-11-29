@@ -21,7 +21,6 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `L-001` | 并行构建 | 禁用 `mise run`，须注入 `mise env --json`（`MISE_DISABLE_TOOLS=java,maven`）再覆写独立 `$env:CARGO_TARGET_DIR` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
 | `L-002` | WSL/Linux 复验 | 前置真实 Rust/Node `bin` 绕开 `mise` shims 并独立 cache；不在 WSL 内跑 `git` | `L3 · Seen 2×` | `SKILL.md` / 本文 |
-| `L-003` | Pi 子代理选型 | 先用 `pi --list-models` 核实；本项目统一 `pi` agent + `magpie/group/jev-adaptive`（用户另行指定除外），禁止新派发 `codex`/`claude`/`antigravity` | `L3 · Seen 3×` | 派发默认预设 / 本文 |
 | `L-004` | AOCI stdio MCP | `$env:TEMP` 独立 `.mjs` 首包发 `id: 1` `initialize`；**Overview 截断即停该链**（禁读落地溢出/Search/Entry/scope/源码补 Challenge），source-bound 续做与完整认知验证严格区分 | `L3 · Seen 3×` | `SKILL.md` / 本文 |
 | `L-005` | AOCI 审查署名 | `scope acknowledge --reviewed-by` 统一用 `soxu-agent-<issue>`，严禁个人用户名 | `L2 · Seen 2×` | `SKILL.md` / 本文 |
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
@@ -44,6 +43,7 @@
 | `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force` | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
 | `L-027` | ConPTY 读泵与取消证据 | Windows ConPTY 读端不保证 EOF；进程树证明与输出泵收敛必须分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据。取消路径必用读终态判据：`CancelSynchronousIo` 成功 ≠ 读被中止，`ERROR_OPERATION_ABORTED(995)` 才算中止，`ERROR_BROKEN_PIPE(109)` 是 EOF；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台，`CreateProcess` 期间须临时清空并恢复 std 句柄 | `L3 · Seen 2×` | `pty/backend.rs` / 本文 / 波次验收 |
+| `L-028` | 门禁退出判据 | 本地 `check-all` 被外层超时终止时，日志可能停在某个 `running N tests`，既无通过标记也非测试失败：先跑 `detect-check-scope.ps1 -IncludeWorkingTree -Json` 看计划与 `fallbackReasons`、确认无活动 `cargo`/`rustc`、读完整日志尾部与退出证据；新增只读脚本先修归因（`#260` 已于 `1c64da6` 把只读运维脚本登记为治理级门禁范围），确有全量需求则后台运行并捕获真实退出码，禁止用截断日志或末尾 `running` 冒充全绿/失败 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 
 ---
 
@@ -63,7 +63,8 @@
 ### `L-003` Pi 子代理模型路由选型以 `pi --list-models` 实测为准且优先自动路由组
 - **场景与根因**（`Seen 2× (2026-11-26)`）：单点上游长上下文可能发生 SSE JSON 畸形或连接中断，且不得凭记忆拼写模型名。
 - **预防动作**：派发前先以 `pi --list-models` 核对真实 ID，当前默认采用 `magpie/auto/deepseek-v4.1-flash-1017`（思考强度 `high`）。
-- **验证方式**：长程 AOCI 与双平台构建连续稳定完成；**状态**：活跃。
+- **验证方式**：长程 AOCI 与双平台构建连续稳定完成；**状态**：已归档。
+- **2026-11-30 归档说明**：本条已被 `AGENTS.md` 第三章第 4 条的硬规则接管——后续 Paseo 派发**仅用 `pi` agent**（`magpie/group/jev-adaptive`，思考强度按 Issue 指定），**禁止**新派发或续派 `codex`/`claude`/`antigravity`；上文「默认采用 `magpie/auto/deepseek-v4.1-flash-1017`」的路由建议已过时，仅作历史留存（仍保留「以 `pi --list-models` 实测为准、不得凭记忆拼写模型名」的一般教训）。
 
 ### `L-004` AOCI stdio MCP 稳定初始化握手与宿主截断降级协议
 - **场景与根因**（`Seen 3× (2026-11-26)`）：内联 `node -e` 易引文冲突且缺少首包 `id: 1` `initialize` 会挂起；宿主插件下 `aoci_overview` 可能被截断。
@@ -187,10 +188,16 @@
 - **验证方式**：`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；Windows/Linux/macOS CI + CI Gate 全绿；**状态**：活跃。
 - **补充（`Seen 1× (2026-11-30)`，`#252` / PR `#254`）**：匿名管道 C3 12 轮中 10 轮读被 `ERROR_OPERATION_ABORTED(995)` 中止、2 轮数据胜出；其中 1 轮 `CancelSynchronousIo` 返回成功但读仍取得 15 字节，证明 API 成功不能作为中止判据。真实 ConPTY 三组各 5 轮 marker 全命中并 join，旧同步读本轮未复现 `#248` 的挂起。父进程 std 句柄被重定向时，ConPTY 子进程会继承父句柄而绕开伪控制台；`CreateProcess` 期间临时 `SetStdHandle(NULL)` 三件套后恢复，三组 marker 全部恢复。`filedescriptor 0.8.3` 将 `ERROR_BROKEN_PIPE(109)` 映射为 `Ok(0)`。结论：暂不接入，优先上游安全接口。
 
+### `L-028` 本地门禁被外层超时终止不等于测试失败，判定前先看作用域计划
+- **场景与根因**（`Seen 1× (2026-11-30)`）：本地 `check-all` 被外层 900 秒超时终止时，日志可能停在某个 `running N tests`，既没有最终通过标记，也不是测试失败。本次根因是新增的只读脚本被 `detect-check-scope.ps1` 判为 `unattributed_path`，门禁因此回退到全 workspace Rust，编译与测试耗时远超外层窗口。
+- **预防动作**：遇到「日志停在 `running`」时按顺序取证，不得跳步：① 跑 `pwsh -NoProfile -File scripts/detect-check-scope.ps1 -IncludeWorkingTree -Json`，看增量计划与 `fallbackReasons`，确认是否发生全量回退及具体回退原因；② 确认是否还有活动的 `cargo`/`rustc` 进程（超时通常只终止父进程，编译子进程可能继续跑）；③ 读完整日志尾部与真实退出码/退出证据，而不是只看最后几行。新增只读脚本先修归因（`#260` 已合入 `1c64da6`，PR `#261`）再跑门禁；确需全量时改为后台运行并捕获真实退出码。禁止用截断日志、末尾 `running` 或「没看到红色」冒充全绿，也禁止据此判定测试失败或反复重跑同一条命令。
+- **验证方式**：`detect-check-scope.ps1` 输出显示该脚本已归因、`fallbackReasons` 为空，增量门禁在窗口内跑完并留下 `exit 0` 证据；**状态**：活跃（`L2`，待复现或脚本防呆后归档）。
+
 ## 四、已自动化防呆归档区
 
 > 当「活跃规则速查表」中的经验已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发后，将其迁入本区归档，以保持主控日常上下文精干。
 
+- `L-003` Pi 子代理模型路由选型以 `pi --list-models` 实测为准并优先自动路由组：已被 `AGENTS.md` 第三章第 4 条的硬规则取代（后续派发**仅用 `pi` agent** + `magpie/group/jev-adaptive`，禁止新派发 `codex`/`claude`/`antigravity`），其「默认 `magpie/auto/deepseek-v4.1-flash-1017`」的结论已过时，历史文字与归档说明保留在第三节。
 - `L-021` GitHub Actions 并发块 `queue: max` 与动态取消不可共存：已由 `scripts/verify-ci-gate.ps1` 的静态契约与负向回归机器防呆，详情保留在第三节。
 - `L-022` 工具链版本只从 `mise.toml` 读一次并实测比对：已由 `scripts/read-mise-versions.ps1`、`test-read-mise-versions.ps1` 与 `test-ci-gate.ps1` 机器防呆，详情保留在第三节。
-- 当前活跃表为 `L-001` ~ `L-016`、`L-018` ~ `L-020`、`L-023` ~ `L-027`；`L-017` 由 `#88` 冻结候选占用，合流后补齐。
+- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-020`、`L-023` ~ `L-028`（共 25 条，已达上限；再加新条目前须先归档一条）；`L-003` 已按上述理由归档；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。
