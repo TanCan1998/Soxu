@@ -1323,18 +1323,32 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
     assert!(!observed.is_empty(), "订阅客户端必须收到 PTY 输出分片");
 
     // 事件都发生在订阅之后：此时再连的客户端不会被回放历史 M6 事件。
+    //
+    // 断言按 `seq` 边界而不是「500ms 内事件静默」：PTY 输出结束后的脚本生命周期
+    // 事件是真实的新事件，仍可能合法到达；历史重放才是红线。这个写法消除了
+    // Windows CI 上因事件仍在飞行而偶发的假失败。
+    let barrier = state.latest_seq().expect("读取订阅前的事件边界");
     let mut late = ws_connect(_addr).await;
-    match tokio::time::timeout(Duration::from_millis(500), late.next()).await {
-        Err(_) => {}
-        Ok(Some(Ok(WsMsg::Text(raw)))) => {
-            let envelope: EventEnvelope<DaemonEvent> =
-                serde_json::from_str(raw.as_str()).expect("下行事件必须是事件信封");
-            assert!(
-                pty_event_of(&envelope.payload).is_none(),
-                "未携带 after_seq 的新连接不得收到历史 M6 事件"
-            );
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, late.next()).await {
+            Err(_) => break,
+            Ok(None) | Ok(Some(Err(_))) => break,
+            Ok(Some(Ok(WsMsg::Text(raw)))) => {
+                let envelope: EventEnvelope<DaemonEvent> =
+                    serde_json::from_str(raw.as_str()).expect("下行事件必须是事件信封");
+                if pty_event_of(&envelope.payload).is_some() {
+                    assert!(
+                        envelope.seq > barrier,
+                        "未携带 after_seq 的新连接不得收到历史 M6 事件：seq={} 边界={}",
+                        envelope.seq,
+                        barrier
+                    );
+                }
+            }
+            Ok(Some(Ok(_))) => {}
         }
-        Ok(other) => panic!("后连客户端不应收到 M6 事件，实际 {other:?}"),
     }
 
     server.abort();
@@ -1348,9 +1362,9 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
 // Git 只读预览接线（Issue #200）
 // ---------------------------------------------------------------------------
 
+use soxu_git::GitProbe;
 #[cfg(any(windows, target_os = "linux"))]
-use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope, GitProbe};
-#[cfg(any(windows, target_os = "linux"))]
+use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope};
 use soxu_protocol::{
     CheckpointId, CommitPreviewRequest, RewindPreviewRequest, RewindTargetAction,
     RewindWorktreeTarget,
@@ -1359,18 +1373,14 @@ use soxu_protocol::{
 /// Checkpoint 记录编码（`soxu-git` 的 `record::encoding::Reader::id`）要求工作区与会话
 /// 标识是 **32 位十六进制**。夹具因此用 32 位十六进制 ID 登记工作区，使真实 Checkpoint
 /// 记录能落盘并被预览回读——这与本切片把协议 ID 原样交给 soxu-git 的等口径一致。
-#[cfg(any(windows, target_os = "linux"))]
 const GIT_WORKSPACE_ID: &str = "8620b1e0d5c34f7a9e2f4b6d8c0a1e3f";
-#[cfg(any(windows, target_os = "linux"))]
 const GIT_SESSION_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-#[cfg(any(windows, target_os = "linux"))]
 const GIT_PROJECT_ID: &str = "prj_git_preview";
 
-/// Git 预览夹具：真实仓库 + 真实 Checkpoint 记录 + 已登记工作区。
+/// Git 预览夹具：真实仓库 + 已登记工作区（Checkpoint 记录按平台按需捕获）。
 ///
 /// 与 `soxu-git` 自家夹具同源：真 git 子进程建仓，但只读命令一律带
 /// `GIT_OPTIONAL_LOCKS=0`，避免夹具自己刷新 index 把「只读证据」弄脏。
-#[cfg(any(windows, target_os = "linux"))]
 struct GitPreviewFixture {
     // 只靠 Drop 回收临时目录：字段本身不被读取，故以下划线起始避免无用告警。
     _repo_dir: TempDir,
@@ -1378,10 +1388,8 @@ struct GitPreviewFixture {
     repo: std::path::PathBuf,
     state_directory: std::path::PathBuf,
     state: Arc<DaemonState>,
-    checkpoint_id: String,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 impl GitPreviewFixture {
     async fn new() -> Self {
         let repo_dir = TempDir::new().expect("建立 Git 夹具目录");
@@ -1393,7 +1401,7 @@ impl GitPreviewFixture {
         git_ok(&repo, &["config", "user.name", "Fixture"]);
         git_ok(&repo, &["config", "user.email", "fixture@soxu.invalid"]);
         git_ok(&repo, &["config", "core.autocrlf", "false"]);
-        std::fs::write(repo.join("note.txt"), b"checkpoint baseline\n").expect("写入夹具文件");
+        std::fs::write(repo.join("note.txt"), b"committed baseline\n").expect("写入夹具文件");
         git_ok(&repo, &["add", "--", "."]);
         git_ok(&repo, &["commit", "-m", "fixture"]);
 
@@ -1406,29 +1414,40 @@ impl GitPreviewFixture {
             state_directory.display()
         );
 
-        let probe = GitProbe::discover().expect("定位夹具 Git");
-        let options = CheckpointOptions {
-            state_directory: state_directory.clone(),
-            scope: CheckpointScope::from_ids(GIT_WORKSPACE_ID, GIT_SESSION_ID)
-                .expect("受控作用域标识合法"),
-            turn_index: 1,
-            policy: CheckpointPolicy::default(),
-        };
-        let record = probe
-            .capture_checkpoint(&repo, &options)
-            .await
-            .expect("捕获夹具 Checkpoint");
-        // 预览必须描述的差异：Checkpoint 之后的工作树改动。
-        std::fs::write(repo.join("note.txt"), b"changed after checkpoint\n").expect("改动夹具文件");
-
         Self {
             _repo_dir: repo_dir,
             _data_dir: data_dir,
             repo,
             state_directory,
             state,
-            checkpoint_id: record.checkpoint_id,
         }
+    }
+
+    /// 捕获真实 Checkpoint 记录并返回其 ID（捕获发生在工作树改动之前）。
+    ///
+    /// `soxu-git` 的 Checkpoint / Rewind 能力只在 linux / windows 提供稳定句柄锚定；
+    /// 其余平台 `platform_observation` 直接回 `UnsupportedPlatform`，因此本方法只在
+    /// 受支持平台编译，MAC 专用用例另行断言那条平台策略。
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn capture_checkpoint(&self) -> String {
+        let probe = GitProbe::discover().expect("定位夹具 Git");
+        let options = CheckpointOptions {
+            state_directory: self.state_directory.clone(),
+            scope: CheckpointScope::from_ids(GIT_WORKSPACE_ID, GIT_SESSION_ID)
+                .expect("受控作用域标识合法"),
+            turn_index: 1,
+            policy: CheckpointPolicy::default(),
+        };
+        probe
+            .capture_checkpoint(&self.repo, &options)
+            .await
+            .expect("捕获夹具 Checkpoint")
+            .checkpoint_id
+    }
+
+    /// 制造 Checkpoint / HEAD 之后的工作树改动，作为预览必须描述的差异。
+    fn write_note(&self, content: &[u8]) {
+        std::fs::write(self.repo.join("note.txt"), content).expect("改动夹具文件");
     }
 
     fn rewind_request(&self, actions: Vec<RewindTargetAction>) -> RewindPreviewRequest {
@@ -1437,14 +1456,6 @@ impl GitPreviewFixture {
             session_id: GIT_SESSION_ID.to_owned(),
             actions,
         }
-    }
-
-    fn checkpoint_action(&self) -> Vec<RewindTargetAction> {
-        vec![RewindTargetAction::RestoreWorktree {
-            target: RewindWorktreeTarget::Checkpoint {
-                checkpoint_id: CheckpointId(self.checkpoint_id.clone()),
-            },
-        }]
     }
 
     fn commit_request(&self, selected: Vec<&str>) -> CommitPreviewRequest {
@@ -1468,6 +1479,14 @@ impl GitPreviewFixture {
             .filter(|name| name.starts_with("preview-"))
             .collect()
     }
+}
+
+fn checkpoint_action(checkpoint_id: &str) -> Vec<RewindTargetAction> {
+    vec![RewindTargetAction::RestoreWorktree {
+        target: RewindWorktreeTarget::Checkpoint {
+            checkpoint_id: CheckpointId(checkpoint_id.to_owned()),
+        },
+    }]
 }
 
 fn git_program() -> std::path::PathBuf {
@@ -1503,7 +1522,6 @@ fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
         .expect("运行夹具 Git")
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
     let output = git_output(repo, args);
     assert!(
@@ -1515,7 +1533,6 @@ fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 /// 只读快照：HEAD、主 index、工作树、refs 与对象库计数。
-#[cfg(any(windows, target_os = "linux"))]
 fn repository_snapshot(repo: &Path) -> Vec<(String, Vec<u8>)> {
     let commands: [(&str, &[&str]); 5] = [
         ("head_oid", &["rev-parse", "HEAD"]),
@@ -1553,7 +1570,6 @@ fn repository_snapshot(repo: &Path) -> Vec<(String, Vec<u8>)> {
     snapshot
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn blockers_of(error: &ActionableError) -> Vec<serde_json::Value> {
     let detail = error
         .diagnostic_detail
@@ -1567,32 +1583,12 @@ fn blockers_of(error: &ActionableError) -> Vec<serde_json::Value> {
         .expect("blockers 诊断必须携带数组")
 }
 
-/// 真实夹具：两个预览均接通、返回计划且阻断为空，仓库字节前后一致。
-#[cfg(any(windows, target_os = "linux"))]
+/// 结构化提交预览：真实仓库返回计划、阻断为空，仓库字节前后一致。
 #[tokio::test]
-async fn git_preview_rpc_returns_plan_without_touching_repository() {
+async fn git_commit_preview_rpc_returns_plan_without_touching_repository() {
     let fixture = GitPreviewFixture::new().await;
+    fixture.write_note(b"changed after commit\n");
     let before = fixture.snapshot();
-
-    let rewind = expect_ok(rpc(
-        &fixture.state,
-        "preview_rewind",
-        RpcCommand::PreviewRewind(fixture.rewind_request(fixture.checkpoint_action())),
-    ));
-    let RpcResultData::RewindPreviewed(plan) = rewind else {
-        panic!("preview_rewind 必须返回 RewindPreviewed，实际 {rewind:?}");
-    };
-    assert!(plan.blockers.is_empty(), "干净夹具不得有阻断");
-    assert_eq!(plan.workspace_id, GIT_WORKSPACE_ID);
-    assert_eq!(plan.session_id, GIT_SESSION_ID);
-    assert!(!plan.plan_digest.is_empty(), "预览必须给出可复算的计划摘要");
-    assert_eq!(plan.actions.len(), 1);
-    assert!(
-        plan.worktree_changes
-            .iter()
-            .any(|change| change.change.path == "note.txt"),
-        "预览必须描述 Checkpoint 之后被改动的路径：{plan:?}"
-    );
 
     let commit = expect_ok(rpc(
         &fixture.state,
@@ -1625,8 +1621,68 @@ async fn git_preview_rpc_returns_plan_without_touching_repository() {
     );
 }
 
-/// 未知工作区 → `NotFound`；空选中集 → `ValidationFailed`（均不触达 Git 写入面）。
+/// Rewind 预览：真实 Checkpoint 记录返回计划、阻断为空，仓库字节前后一致。
+///
+/// 只在 `soxu-git` 提供 Checkpoint / Rewind 能力的平台编译（linux / windows）。
 #[cfg(any(windows, target_os = "linux"))]
+#[tokio::test]
+async fn git_rewind_preview_rpc_returns_plan_without_touching_repository() {
+    let fixture = GitPreviewFixture::new().await;
+    let checkpoint_id = fixture.capture_checkpoint().await;
+    fixture.write_note(b"changed after checkpoint\n");
+    let before = fixture.snapshot();
+
+    let rewind = expect_ok(rpc(
+        &fixture.state,
+        "preview_rewind",
+        RpcCommand::PreviewRewind(fixture.rewind_request(checkpoint_action(&checkpoint_id))),
+    ));
+    let RpcResultData::RewindPreviewed(plan) = rewind else {
+        panic!("preview_rewind 必须返回 RewindPreviewed，实际 {rewind:?}");
+    };
+    assert!(plan.blockers.is_empty(), "干净夹具不得有阻断");
+    assert_eq!(plan.workspace_id, GIT_WORKSPACE_ID);
+    assert_eq!(plan.session_id, GIT_SESSION_ID);
+    assert!(!plan.plan_digest.is_empty(), "预览必须给出可复算的计划摘要");
+    assert_eq!(plan.actions.len(), 1);
+    assert!(
+        plan.worktree_changes
+            .iter()
+            .any(|change| change.change.path == "note.txt"),
+        "预览必须描述 Checkpoint 之后被改动的路径：{plan:?}"
+    );
+
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "只读预览不得改动 HEAD、主 index、工作树、refs 或对象库"
+    );
+    assert!(
+        fixture.preview_leftovers().is_empty(),
+        "预览不得在状态目录留下占位 index：{:?}",
+        fixture.preview_leftovers()
+    );
+}
+
+/// 平台策略：Checkpoint / Rewind 只在 linux / windows 提供稳定句柄锚定。
+///
+/// 其余平台必须显式回 `Unsupported` 三要素，而不是误导性地提示「目标不存在」。
+#[cfg(not(any(windows, target_os = "linux")))]
+#[tokio::test]
+async fn git_rewind_preview_reports_unsupported_platform() {
+    let fixture = GitPreviewFixture::new().await;
+    let error = error_of(rpc(
+        &fixture.state,
+        "preview_rewind",
+        RpcCommand::PreviewRewind(
+            fixture.rewind_request(checkpoint_action("0123456789abcdef0123456789abcdef")),
+        ),
+    ));
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.impact_scope_zh.contains("未执行"));
+}
+
+/// 未知工作区 → `NotFound`；空选中集 → `ValidationFailed`（均不触达 Git 写入面）。
 #[tokio::test]
 async fn git_preview_rpc_rejects_unknown_workspace_and_empty_selection() {
     let fixture = GitPreviewFixture::new().await;
@@ -1637,7 +1693,7 @@ async fn git_preview_rpc_rejects_unknown_workspace_and_empty_selection() {
             RpcCommand::PreviewRewind(RewindPreviewRequest {
                 workspace_id: "wks_unknown".to_owned(),
                 session_id: GIT_SESSION_ID.to_owned(),
-                actions: fixture.checkpoint_action(),
+                actions: checkpoint_action("0123456789abcdef0123456789abcdef"),
             }),
         ),
         (
@@ -1678,10 +1734,10 @@ async fn git_preview_rpc_rejects_unknown_workspace_and_empty_selection() {
 }
 
 /// 仓库阻断 → `Conflict` 且 blockers 非空（detached HEAD 真相）。
-#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn git_preview_rpc_reports_detached_head_as_conflict() {
     let fixture = GitPreviewFixture::new().await;
+    fixture.write_note(b"changed before detach\n");
     git_ok(&fixture.repo, &["checkout", "--detach"]);
 
     let error = error_of(rpc(
