@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use soxu_core::{ProcessTreeMechanism, TreeTerminationOutcome, TreeTerminationReport};
+// 双判据只在 Windows 分支使用；Linux/macOS 目标既不建容器也不抓快照，因此不引入这些符号，
+// 否则 `-D warnings` 会因未使用导入失败。
+#[cfg(windows)]
+use soxu_core::{SnapshotVerdict, SnapshotWitness, WindowsJobObservation};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, watch};
@@ -138,8 +142,11 @@ impl NativeDriver {
         if !self.inherit_environment {
             command.env_clear();
         }
-        let tree_reaper = if self.kind == NativeCliKind::Antigravity {
-            Some(ProcessTreeReaper::configure(&mut command)?)
+        // Windows：每一次 spawn 都建独立匿名 Job（7 类 `NativeCliKind` 全覆盖），
+        // 容器必须在派生**之前**建好，才能在拿到子进程句柄后立刻指派。
+        // Unix：仍只在 Antigravity 上建立自有进程组（其余类别保持既有直接子进程语义）。
+        let tree_reaper = if cfg!(windows) || self.kind == NativeCliKind::Antigravity {
+            Some(ProcessTreeReaper::configure(&mut command, self.kind)?)
         } else {
             None
         };
@@ -170,6 +177,9 @@ impl NativeDriver {
         let mut child = command
             .spawn()
             .map_err(|err| DriverError::Spawn(err.kind()))?;
+        // 指派必须在派生后**立即**完成，且早于任何输入写入：越晚指派，建时竞态
+        // （从 `CreateProcess` 返回到 `assign_process` 之间派生的后代）窗口越大。
+        let tree_reaper = tree_reaper.map(|reaper| reaper.assign_child(&child));
         let Some(stdout) = child.stdout.take() else {
             return Err(DriverError::Spawn(io::ErrorKind::BrokenPipe));
         };
@@ -199,8 +209,12 @@ impl NativeDriver {
             active.send_replace(false);
             if matches!(outcome, Outcome::Cancelled | Outcome::IoFailed) {
                 if let (Some(reaper), Some(pid)) = (tree_reaper, child.id()) {
-                    // 树终止证明在 P1 只到 E0：报告 `unverified` 时仍把本轮判为 IO 失败。
-                    if !reaper.terminate(pid).await.is_success() {
+                    // 报告只在双判据成立时才是 E3；其余情况一律 `unverified` 并带稳定原因。
+                    // 只有 Antigravity 保持 P1 契约（回收未确认时本轮判 IO 失败），其余 6 类
+                    // 只记录诊断，避免把已经取消的会话误报成 IO 失败。
+                    let escalate = reaper.escalates_outcome();
+                    let report = reaper.terminate(pid).await;
+                    if escalate && !report.is_success() {
                         outcome = Outcome::IoFailed;
                     }
                 }
@@ -226,10 +240,26 @@ impl NativeDriver {
 
 struct ProcessTreeReaper {
     program: PathBuf,
+    /// Windows：本轮的匿名 Job（未启用/创建失败/指派被拒时为 `None`）。
+    #[cfg(windows)]
+    job: Option<soxu_core::process_job::ProcessJob>,
+    /// Windows：Job 不可用的稳定原因（`job_disabled` / `job_create_failed` / `assign_denied`）。
+    #[cfg(windows)]
+    degraded_reason: Option<String>,
+    /// 回收未确认时是否把本轮判为 IO 失败（只有 Antigravity 保持既有契约）。
+    escalate_on_unverified: bool,
 }
 
+/// 计数归零的有界轮询总预算（与 PTY / 脚本域同一口径）。
+#[cfg(windows)]
+const TREE_TERMINATE_GRACE: Duration = Duration::from_secs(5);
+/// 计数轮询间隔（不逐 PID 轮询全表）。
+#[cfg(windows)]
+const TREE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 impl ProcessTreeReaper {
-    fn configure(command: &mut Command) -> Result<Self, DriverError> {
+    fn configure(command: &mut Command, kind: NativeCliKind) -> Result<Self, DriverError> {
+        let escalate_on_unverified = kind == NativeCliKind::Antigravity;
         #[cfg(unix)]
         {
             command.process_group(0);
@@ -237,7 +267,10 @@ impl ProcessTreeReaper {
                 .into_iter()
                 .map(PathBuf::from)
                 .find(|path| path.is_file())
-                .map(|program| Self { program })
+                .map(|program| Self {
+                    program,
+                    escalate_on_unverified,
+                })
                 .ok_or(DriverError::Unsupported("系统缺少进程组终止程序"))
         }
         #[cfg(windows)]
@@ -248,22 +281,192 @@ impl ProcessTreeReaper {
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join("System32").join("taskkill.exe"))
                 .filter(|path| path.is_file())
-                .ok_or(DriverError::Unsupported("系统缺少进程树终止程序"))?;
-            Ok(Self { program })
+                .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+            // Job 必须在 spawn 之前创建，才能在派生后立即指派。
+            let state = soxu_core::process_job::ProcessJob::create();
+            let degraded_reason = state.degraded_reason().map(str::to_owned);
+            if let Some(reason) = degraded_reason.as_deref() {
+                tracing::warn!(
+                    kind = kind.binary_name(),
+                    mechanism = "windows_taskkill",
+                    evidence = "unverified",
+                    active_processes = Option::<u32>::None,
+                    elapsed_ms = 0u64,
+                    degraded_reason = reason,
+                    "驱动域 Job Object 不可用，降级至 taskkill"
+                );
+            }
+            Ok(Self {
+                program,
+                job: state.into_job(),
+                degraded_reason,
+                escalate_on_unverified,
+            })
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = command;
+            let _ = (command, escalate_on_unverified);
             Err(DriverError::Unsupported("当前系统无法回收原生进程树"))
         }
     }
 
+    /// 回收结论是否影响本轮结果（只对 Antigravity 保持既有语义）。
+    #[must_use]
+    fn escalates_outcome(&self) -> bool {
+        self.escalate_on_unverified
+    }
+
+    /// spawn 之后、写入任何输入之前把子进程指派进 Job。
+    ///
+    /// 指派失败必须如实降级：继续用 `taskkill /T` 回收并在报告里留下 `assign_denied`；
+    /// 绝不因为 Job 不可用而拒绝启动用户会话。
+    fn assign_child(self, child: &tokio::process::Child) -> Self {
+        #[cfg(windows)]
+        {
+            let mut this = self;
+            let Some(job) = this.job.take() else {
+                return this;
+            };
+            let assigned = child.raw_handle().map(|handle| job.assign(handle as isize));
+            if assigned == Some(true) {
+                this.job = Some(job);
+            } else {
+                this.degraded_reason = Some("assign_denied".to_owned());
+                tracing::warn!(
+                    mechanism = "windows_taskkill",
+                    evidence = "unverified",
+                    active_processes = Option::<u32>::None,
+                    elapsed_ms = 0u64,
+                    degraded_reason = "assign_denied",
+                    "驱动域 Job Object 指派失败，降级至 taskkill"
+                );
+            }
+            this
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = child;
+            self
+        }
+    }
+
     async fn terminate(self, pid: u32) -> TreeTerminationReport {
+        #[cfg(windows)]
+        {
+            if let Some(job) = self.job.as_ref() {
+                return self.terminate_with_job(job, pid).await;
+            }
+            let report = self.terminate_with_taskkill(pid).await;
+            match self.degraded_reason.as_deref() {
+                Some(reason) => report.with_degraded_reason(reason),
+                None => report,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.terminate_with_taskkill(pid).await
+        }
+    }
+
+    /// Windows 双判据终止：`taskkill /T /F` + 「Job 计数 + 最近快照」。
+    ///
+    /// 顺序固定，不得调换（与 PTY / 脚本域同一套）：
+    /// 1. 终止开始前抓一次快照，按父链记录 root 的后代身份 `(pid, start_time)`；
+    /// 2. 快照中不在 Job 内的后代是建时竞态遗漏，只对**身份已核实**者逐个直接终止；
+    /// 3. 下发既有 `taskkill /T /F`（其退出码本身不构成 E3）；
+    /// 4. 有界轮询 Job `active_processes`；
+    /// 5. 计数归零后再抓一次快照，复核容器外后代是否全部不可观测；
+    /// 6. 两条都成立才产出 E3，否则保留 `Unverified` / `Residual` 与稳定原因。
+    #[cfg(windows)]
+    async fn terminate_with_job(
+        &self,
+        job: &soxu_core::process_job::ProcessJob,
+        pid: u32,
+    ) -> TreeTerminationReport {
+        let started = Instant::now();
+        let before_members = job.members();
+        let witness = SnapshotWitness::capture(
+            pid,
+            before_members
+                .as_ref()
+                .map(|members| members.pids.as_slice()),
+        );
+        let outside_job: Vec<u32> = witness
+            .outside_job()
+            .iter()
+            .map(|identity| identity.pid)
+            .collect();
+        // 只终止身份已核实的容器外后代：`start_time == 0` 的身份可能来自陈旧 `ppid`
+        // 命中的无关系统进程，`taskkill` 会误杀，因此只保留在诊断与复核范围里。
+        for outside in witness.terminable_outside_job() {
+            let _ = self.terminate_with_taskkill(outside.pid).await;
+        }
+        let _ = self.terminate_with_taskkill(pid).await;
+
+        let deadline = Instant::now() + TREE_TERMINATE_GRACE;
+        let mut active_processes = None;
+        let mut query_failed = false;
+        loop {
+            match job.active_processes() {
+                Some(count) => {
+                    active_processes = Some(count);
+                    if count == 0 {
+                        break;
+                    }
+                }
+                None => {
+                    query_failed = true;
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(TREE_POLL_INTERVAL).await;
+        }
+
+        let snapshot = if active_processes == Some(0) && !query_failed {
+            witness.verify()
+        } else {
+            SnapshotVerdict::NotChecked
+        };
+        // 残留诊断必须在终止动作之后取，否则会把已被内核终止的成员当成残留。
+        let members = job.members();
+        let report = TreeTerminationReport::from_windows_job_and_snapshot(
+            pid,
+            WindowsJobObservation {
+                active_processes,
+                member_pids: members
+                    .as_ref()
+                    .map(|members| members.pids.clone())
+                    .unwrap_or_default(),
+                members_truncated: members.as_ref().is_some_and(|members| members.truncated),
+            },
+            snapshot,
+            &outside_job,
+            started.elapsed(),
+        );
+        tracing::debug!(
+            root_pid = pid,
+            mechanism = report.mechanism.as_str(),
+            evidence = report.evidence.as_str(),
+            command_succeeded = report.command_succeeded,
+            active_processes = report.active_processes,
+            outside_job_pids = ?report.outside_job_pids,
+            residual_pids = ?report.residual_pids,
+            elapsed_ms = report.elapsed_ms,
+            degraded_reason = report.degraded_reason.as_deref().unwrap_or(""),
+            "驱动域进程树终止结论"
+        );
+        report
+    }
+
+    async fn terminate_with_taskkill(&self, pid: u32) -> TreeTerminationReport {
         let started = Instant::now();
         let requested_signal = ProcessTreeMechanism::native_signal(true);
         #[cfg(any(unix, windows))]
         {
-            let mut command = Command::new(self.program);
+            let mut command = Command::new(&self.program);
             #[cfg(unix)]
             command.args(["-s", "KILL", "--", &format!("-{pid}")]);
             #[cfg(windows)]
