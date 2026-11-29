@@ -13,13 +13,15 @@ use chrono::Utc;
 use soxu_core::{CoreOrchestrator, DraftSaveOutcome, ReconcileRequest};
 use soxu_magpie::{EnvironmentMode, discover_environment};
 use soxu_protocol::{
-    ActionableError, ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, CheckpointId,
-    CommitContentSource, CommitHook, CommitIndexSyncPlan, CommitPathPreview, CommitPathRisk,
-    CommitPlanPreview, CommitPreviewRequest, CommitVerificationRequirements, DaemonEvent,
-    DaemonFeature, ErrorCode, EventEnvelope, GitOperationId, GitPathChange, GitPathChangeKind,
-    GitPlanBlocker, HandoffAnchorCard, HealthSnapshot, PROTOCOL_VERSION, PairedDeviceSummary,
-    PendingUserInputRequest, ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem,
-    QuickChatSummary, RewindActionScope, RewindPathPreview, RewindPlanPreview,
+    ActionableError, ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot,
+    CheckpointCoverageSummary, CheckpointId, CheckpointOmissionReason, CheckpointOmissionRecord,
+    CheckpointRecordSummary, CheckpointState, CommitContentSource, CommitHook, CommitIndexSyncPlan,
+    CommitPathPreview, CommitPathRisk, CommitPlanPreview, CommitPreviewRequest,
+    CommitVerificationRequirements, DaemonEvent, DaemonFeature, ErrorCode, EventEnvelope,
+    GitOperationId, GitPathChange, GitPathChangeKind, GitPlanBlocker, HandoffAnchorCard,
+    HealthSnapshot, ListCheckpointsRequest, ListCheckpointsResult, PROTOCOL_VERSION,
+    PairedDeviceSummary, PendingUserInputRequest, ProjectSummary, PtyCommand, PtyEvent,
+    QueuedMessageItem, QuickChatSummary, RewindActionScope, RewindPathPreview, RewindPlanPreview,
     RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcDomainCommand,
     RpcRequest, RpcResponse, RpcResultData, SafetyId, ScheduleEvent, ScheduleRunResult,
     ScriptCommand, ScriptLifecycleEvent, SessionSummary, SessionTarget, StateSnapshot,
@@ -1032,12 +1034,13 @@ impl DaemonState {
 
     fn dispatch_command(&self, cmd: RpcCommand) -> Result<RpcResultData, ActionableError> {
         match cmd {
-            // 只读 Git 预览：本切片只接线两个预览命令（Issue #200）。
+            // 只读 Git 预览与 Checkpoint 列表：本切片接线两个预览命令（Issue #200）
+            // 与 Checkpoint 列表（Issue #207）。
             // 写入口与其余 Git 动作仍显式回 `Unsupported` 三要素，不靠“没分支”静默失败。
             RpcCommand::PreviewRewind(request) => self.preview_rewind(request),
             RpcCommand::PreviewStructuredCommit(request) => self.preview_structured_commit(request),
-            RpcCommand::ListCheckpoints(_)
-            | RpcCommand::CompareCheckpoints(_)
+            RpcCommand::ListCheckpoints(request) => self.list_checkpoints(request),
+            RpcCommand::CompareCheckpoints(_)
             | RpcCommand::ExecuteRewind(_)
             | RpcCommand::ExecuteStructuredCommit(_)
             | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
@@ -1770,6 +1773,39 @@ impl DaemonState {
         ))
     }
 
+    /// `list_checkpoints`：协议请求 → 已发布记录只读枚举 → 协议摘要列表（Issue #207）。
+    ///
+    /// 只读红线：只枚举宿主数据目录下的 Git 操作状态目录并解码已发布记录；
+    /// 不打开仓库、不派生 Git 子进程、不写任何文件，因此这里不经 `run_git_plane`
+    /// （那条桥接只为同步 RPC 包一层 Git 子进程运行时，本路径不需要）。
+    ///
+    /// 顺序与预览同构：未知工作区在读状态目录之前就回 `NotFound`；空目录回空列表
+    /// （`CheckpointsListed` 零条目，不是错误）；损坏记录由 `soxu-git` 跳过计数，
+    /// 不使整次列表失败，也不污染其它记录。
+    fn list_checkpoints(
+        &self,
+        request: ListCheckpointsRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        self.resolve_workspace_root(&request.workspace_id)?;
+        let state_directory = self.git_state_dir()?;
+        let listing = soxu_git::list_checkpoints(
+            &state_directory,
+            &request.workspace_id,
+            &request.session_id,
+        )
+        .map_err(checkpoint_list_err)?;
+        let checkpoints = listing
+            .records
+            .iter()
+            .filter_map(checkpoint_record_summary)
+            .collect();
+        Ok(RpcResultData::CheckpointsListed(ListCheckpointsResult {
+            workspace_id: request.workspace_id,
+            session_id: request.session_id,
+            checkpoints,
+        }))
+    }
+
     /// 解析 Git 操作状态目录：绝对路径且已存在，否则 fail-closed。
     ///
     /// 不在这里建目录：预览路径必须零写入，目录由守护进程启动阶段负责准备。
@@ -2248,6 +2284,133 @@ fn commit_preview_err(error: soxu_git::CommitPreviewError) -> ActionableError {
     }
 }
 
+/// `CheckpointError` → 三要素错误（列表路径专用）。
+///
+/// 列表读不到的是目录本身，不是某条记录：单条损坏已由 `soxu-git` 跳过计数，
+/// 因此这里的失败一律是“状态目录不可用”，而不是“目标不存在”。
+fn checkpoint_list_err(error: soxu_git::CheckpointError) -> ActionableError {
+    use soxu_git::CheckpointError;
+    let detail = error.to_string();
+    match error {
+        CheckpointError::UnsupportedPlatform => ActionableError::new(
+            ErrorCode::Unsupported,
+            "当前平台缺少稳定句柄锚定能力，Checkpoint 列表未启用",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请在受支持平台或后续版本上重试",
+        ),
+        CheckpointError::Invalid(_) => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "Checkpoint 记录目录不满足只读枚举前提",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对守护进程数据目录的位置与权限后重试",
+        )
+        .with_diagnostic(detail),
+        CheckpointError::Io(_) => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "Checkpoint 记录目录当前不可读",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对守护进程数据目录的权限与完整性后重试",
+        )
+        .with_diagnostic(detail),
+        _ => ActionableError::new(
+            ErrorCode::InternalError,
+            "Checkpoint 记录枚举失败",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重试；若持续失败请升级守护进程",
+        )
+        .with_diagnostic(detail),
+    }
+}
+
+/// 记录 → 协议摘要。
+///
+/// 只搬运记录已声明的字段，不推导记录里没有的事实：`created_at` 不是 RFC3339 时
+/// 返回 `None`，由调用方当成损坏记录跳过，以符合“单条记录不让整次列表失败”的口径。
+fn checkpoint_record_summary(
+    record: &soxu_git::CheckpointRecord,
+) -> Option<CheckpointRecordSummary> {
+    let created_at = chrono::DateTime::parse_from_rfc3339(&record.created_at).ok()?;
+    Some(CheckpointRecordSummary {
+        workspace_id: record.workspace_id.clone(),
+        session_id: record.session_id.clone(),
+        checkpoint_id: CheckpointId(record.checkpoint_id.clone()),
+        parent_oid: record.parent_oid.clone(),
+        worktree_tree_oid: record.worktree_tree_oid.clone(),
+        commit_oid: record.commit_oid.clone(),
+        turn_index: record.turn_index,
+        changed_files: record.changed_files,
+        coverage: checkpoint_coverage(record),
+        omissions: record
+            .coverage
+            .omissions
+            .iter()
+            .map(|omission| CheckpointOmissionRecord {
+                // 协议路径字段是 `String`；原始字节无法解码时不谎报路径。
+                path: String::from_utf8(omission.path.clone()).ok(),
+                reason: checkpoint_omission_reason(omission.reason),
+            })
+            .collect(),
+        state: checkpoint_state(record),
+        created_at: created_at.with_timezone(&Utc),
+    })
+}
+
+/// 覆盖清单 → 脱敏计数。
+///
+/// `CoverageManifest` 不区分跟踪/未跟踪路径（只有 `included` 与 `omissions`），
+/// 因此 `included` 全部计入 `tracked_paths`，`untracked_paths` 恒为 0，
+/// `manifest_digest` 为 `None`：宁缺不编造记录里没有的分类与摘要。
+fn checkpoint_coverage(record: &soxu_git::CheckpointRecord) -> CheckpointCoverageSummary {
+    CheckpointCoverageSummary {
+        tracked_paths: count_u32(record.coverage.included.len()),
+        untracked_paths: 0,
+        omitted_paths: count_u32(record.coverage.omissions.len()),
+        manifest_digest: None,
+    }
+}
+
+fn count_u32(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// 覆盖完整性 → 协议状态。
+///
+/// 列表只枚举 `Published` 记录；`Intent` 分支保留为显式不可用，不默认为“完整”。
+fn checkpoint_state(record: &soxu_git::CheckpointRecord) -> CheckpointState {
+    if record.lifecycle != soxu_git::CheckpointLifecycle::Published {
+        return CheckpointState::Unavailable;
+    }
+    if record.coverage.complete {
+        CheckpointState::Complete
+    } else {
+        CheckpointState::Incomplete
+    }
+}
+
+fn checkpoint_omission_reason(reason: soxu_git::OmissionReason) -> CheckpointOmissionReason {
+    use soxu_git::OmissionReason;
+    match reason {
+        OmissionReason::Ignored => CheckpointOmissionReason::Ignored,
+        OmissionReason::SensitivePath | OmissionReason::SensitiveContent => {
+            CheckpointOmissionReason::PolicyDenied
+        }
+        OmissionReason::BinaryNotAuthorized => CheckpointOmissionReason::PolicyDenied,
+        OmissionReason::TextBudget | OmissionReason::BinaryBudget => {
+            CheckpointOmissionReason::SizeLimit
+        }
+        OmissionReason::IndividualBudget => CheckpointOmissionReason::SizeLimit,
+        OmissionReason::TotalBudget | OmissionReason::PathBudget => {
+            CheckpointOmissionReason::BudgetExceeded
+        }
+        OmissionReason::SpecialFile | OmissionReason::NestedRepository => {
+            CheckpointOmissionReason::UnsupportedEntry
+        }
+        OmissionReason::InheritedSpecial => CheckpointOmissionReason::UnsupportedEntry,
+        OmissionReason::UnsupportedFilter => CheckpointOmissionReason::UnsupportedEntry,
+        OmissionReason::UnsupportedEncoding => CheckpointOmissionReason::PathEncoding,
+    }
+}
+
 /// Git 侧阻断码 → 协议错误码。
 ///
 /// Git 侧只给稳定字符串（`RewindBlockerCode::error_code` /
@@ -2605,10 +2768,6 @@ mod git_operation_tests {
         let endpoint = json!({"kind": "checkpoint", "checkpoint_id": "cp-1"});
         let commands = [
             (
-                "list_checkpoints",
-                json!({"workspace_id": "ws-1", "session_id": "session-1"}),
-            ),
-            (
                 "compare_checkpoints",
                 json!({
                     "workspace_id": "ws-1", "session_id": "session-1", "from": endpoint, "to": endpoint
@@ -2636,6 +2795,28 @@ mod git_operation_tests {
             assert!(!error.impact_scope_zh.is_empty());
             assert!(!error.remediation_zh.is_empty());
         }
+    }
+
+    /// Checkpoint 列表不再落到 `Unsupported`：未登记工作区先命中 `NotFound`（#207）。
+    ///
+    /// 只建内存守护进程（无数据目录）也足以证明路由已接通且顺序正确：
+    /// 未知工作区必须在触碰 Git 操作状态目录之前被拒。
+    #[test]
+    fn git_checkpoint_list_rpc_requires_registered_workspace() {
+        let state = DaemonState::open(None, "http://127.0.0.1:0", false).expect("打开测试守护进程");
+        let response = rpc_response(
+            &state,
+            "list_checkpoints",
+            json!({"workspace_id": "ws-unknown", "session_id": "session-1"}),
+        );
+        assert!(
+            !response.ok,
+            "list_checkpoints 必须回 NotFound（未登记工作区）"
+        );
+        let error = response.error.expect("返回三要素错误");
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert!(!error.impact_scope_zh.is_empty());
+        assert!(!error.remediation_zh.is_empty());
     }
 
     /// 两个预览命令不再落到 `Unsupported`：未登记工作区先命中 `NotFound`。

@@ -35,16 +35,7 @@ impl Fixture {
         let root = dir.join("worktree");
         let state = dir.join("state");
         fs::create_dir(&root).expect("工作树目录");
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&state)
-                .expect("独占应用状态目录");
-        }
-        #[cfg(windows)]
-        fs::create_dir(&state).expect("独占应用状态目录");
+        exclusive_dir(&state);
         git(
             &root,
             &["init", "--initial-branch=main", "--object-format", format],
@@ -132,6 +123,43 @@ fn omitted(record: &CheckpointRecord, path: &str, reason: OmissionReason) -> boo
         .omissions
         .iter()
         .any(|entry| entry.path == path.as_bytes() && entry.reason == reason)
+}
+
+/// 应用独占状态目录：Linux 要求 0o700，其它平台普通目录即可。
+fn exclusive_dir(path: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .expect("独占应用状态目录");
+    }
+    #[cfg(not(target_os = "linux"))]
+    fs::create_dir(path).expect("独占应用状态目录");
+}
+
+/// 目录内容的确定性清单：文件名 + 长度，用来证明列举没有新增、删除或改写任何文件。
+fn tree(path: &Path) -> Vec<(String, u64)> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(path).expect("列举目录") {
+        let entry = entry.expect("目录项");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let metadata = entry.metadata().expect("目录项元数据");
+        if metadata.is_dir() {
+            for inner in fs::read_dir(entry.path()).expect("列举子目录") {
+                let inner = inner.expect("子目录项");
+                entries.push((
+                    format!("{name}/{}", inner.file_name().to_string_lossy()),
+                    inner.metadata().expect("子项元数据").len(),
+                ));
+            }
+        } else {
+            entries.push((name, metadata.len()));
+        }
+    }
+    entries.sort();
+    entries
 }
 
 #[tokio::test]
@@ -525,5 +553,143 @@ async fn real_workspace_and_session_ids_round_trip_through_record() {
             .await
             .expect("重开记录"),
         result
+    );
+}
+
+/// #207：列表只返回已发布、作用域匹配的记录，按轮次升序，损坏记录只计数不失败。
+#[tokio::test]
+async fn list_checkpoints_returns_published_records_in_turn_order() {
+    let f = Fixture::new("sha1");
+    f.write("note.txt", b"base\n");
+    f.commit();
+
+    // 捕获顺序故意打乱，用来证明返回顺序由 (turn_index, created_at) 决定。
+    let mut options = f.options();
+    options.scope = CheckpointScope::from_ids("wks_list", "sess_list").expect("受控作用域");
+    options.turn_index = 3;
+    let third = probe()
+        .capture_checkpoint(&f.root, &options)
+        .await
+        .expect("第三轮");
+    options.turn_index = 1;
+    let first = probe()
+        .capture_checkpoint(&f.root, &options)
+        .await
+        .expect("第一轮");
+    options.turn_index = 2;
+    let second = probe()
+        .capture_checkpoint(&f.root, &options)
+        .await
+        .expect("第二轮");
+    // 另一个会话的记录不得混入。
+    options.scope = CheckpointScope::from_ids("wks_list", "sess_other").expect("受控作用域");
+    options.turn_index = 9;
+    let foreign = probe()
+        .capture_checkpoint(&f.root, &options)
+        .await
+        .expect("其它会话");
+
+    // 损坏记录：目录里放一条无法解码的 record，列表必须跳过它而不是整次失败。
+    let corrupt = f.state.join("corrupt-operation");
+    fs::create_dir(&corrupt).expect("建立损坏操作目录");
+    fs::write(corrupt.join("record"), b"SOXU-CKPT\0truncated").expect("写入损坏记录");
+
+    let refs_before = git(
+        &f.root,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    );
+    let index_before = fs::read(f.root.join(".git/index")).expect("读取主 index 字节");
+    let files_before = git(&f.root, &["ls-files", "--stage", "-z"]);
+    let head_before = git(&f.root, &["rev-parse", "HEAD"]);
+    let worktree_before = fs::read(f.root.join("note.txt")).expect("读取工作树字节");
+    let state_before = tree(&f.state);
+
+    let listing = soxu_git::list_checkpoints(&f.state, "wks_list", "sess_list").expect("列举记录");
+    assert_eq!(listing.skipped, 1, "截断记录必须被计数");
+    assert_eq!(
+        listing
+            .records
+            .iter()
+            .map(|record| record.turn_index)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "必须按轮次升序，且不混入其它会话的记录"
+    );
+    for (listed, expected) in listing.records.iter().zip([&first, &second, &third]) {
+        assert_eq!(listed, expected, "列举结果必须与捕获记录逐字段一致");
+    }
+    assert!(
+        !listing
+            .records
+            .iter()
+            .any(|record| record.checkpoint_id == foreign.checkpoint_id),
+        "其它会话的记录不得混入"
+    );
+
+    // 只读证据：仓库与状态目录的字节与清单都不因列举而改变。
+    assert_eq!(
+        tree(&f.state),
+        state_before,
+        "列举不得在状态目录新建、删除或改写任何文件"
+    );
+    assert_eq!(
+        git(
+            &f.root,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        ),
+        refs_before,
+        "列举不得改动任何 ref"
+    );
+    assert_eq!(
+        git(&f.root, &["ls-files", "--stage", "-z"]),
+        files_before,
+        "列举不得改动暂存区清单"
+    );
+    assert_eq!(
+        fs::read(f.root.join(".git/index")).expect("读取主 index 字节"),
+        index_before,
+        "列举不得改动主 index 字节"
+    );
+    assert_eq!(
+        fs::read(f.root.join("note.txt")).expect("读取工作树字节"),
+        worktree_before,
+        "列举不得触碰工作树文件"
+    );
+    assert_eq!(
+        git(&f.root, &["rev-parse", "HEAD"]),
+        head_before,
+        "列举不得移动 HEAD"
+    );
+}
+
+/// #207：空状态目录返回空列表；非该工作区/会话的记录一律不出现。
+#[tokio::test]
+async fn list_checkpoints_returns_empty_listing_for_empty_directory() {
+    let f = Fixture::new("sha1");
+    let empty = f.dir.join("empty-state");
+    exclusive_dir(&empty);
+
+    let listing = soxu_git::list_checkpoints(&empty, "wks_list", "sess_list").expect("空目录");
+    assert!(listing.records.is_empty(), "空目录必须返回空列表");
+    assert_eq!(listing.skipped, 0, "空目录没有损坏记录");
+
+    // 已发布记录存在但作用域不匹配时同样返回空列表，而不是报错。
+    let mut options = f.options();
+    options.scope = CheckpointScope::from_ids("wks_list", "sess_list").expect("受控作用域");
+    probe()
+        .capture_checkpoint(&f.root, &options)
+        .await
+        .expect("捕获工作树");
+    assert!(
+        soxu_git::list_checkpoints(&f.state, "wks_other", "sess_list")
+            .expect("其它工作区")
+            .records
+            .is_empty()
+    );
+    assert!(
+        soxu_git::list_checkpoints(&f.state, "wks_list", "sess_other")
+            .expect("其它会话")
+            .records
+            .is_empty()
     );
 }
