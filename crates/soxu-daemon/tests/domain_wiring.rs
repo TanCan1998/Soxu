@@ -1366,8 +1366,8 @@ use soxu_git::GitProbe;
 #[cfg(any(windows, target_os = "linux"))]
 use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope};
 use soxu_protocol::{
-    CheckpointId, CommitPreviewRequest, RewindPreviewRequest, RewindTargetAction,
-    RewindWorktreeTarget,
+    CheckpointId, CommitPreviewRequest, ListCheckpointsRequest, RewindPreviewRequest,
+    RewindTargetAction, RewindWorktreeTarget,
 };
 
 /// Checkpoint 记录编码（`soxu-git` 的 `record::encoding::Reader::id`）要求工作区与会话
@@ -1430,24 +1430,36 @@ impl GitPreviewFixture {
     /// 受支持平台编译，MAC 专用用例另行断言那条平台策略。
     #[cfg(any(windows, target_os = "linux"))]
     async fn capture_checkpoint(&self) -> String {
+        self.capture_checkpoint_at(1).await.checkpoint_id
+    }
+
+    /// 指定轮次的抓取：列表排序证据需要真实不同的 `turn_index`。
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn capture_checkpoint_at(&self, turn_index: u32) -> soxu_git::CheckpointRecord {
         let probe = GitProbe::discover().expect("定位夹具 Git");
         let options = CheckpointOptions {
             state_directory: self.state_directory.clone(),
             scope: CheckpointScope::from_ids(GIT_WORKSPACE_ID, GIT_SESSION_ID)
                 .expect("受控作用域标识合法"),
-            turn_index: 1,
+            turn_index,
             policy: CheckpointPolicy::default(),
         };
         probe
             .capture_checkpoint(&self.repo, &options)
             .await
             .expect("捕获夹具 Checkpoint")
-            .checkpoint_id
     }
 
     /// 制造 Checkpoint / HEAD 之后的工作树改动，作为预览必须描述的差异。
     fn write_note(&self, content: &[u8]) {
         std::fs::write(self.repo.join("note.txt"), content).expect("改动夹具文件");
+    }
+
+    fn list_request(&self, session_id: &str) -> ListCheckpointsRequest {
+        ListCheckpointsRequest {
+            workspace_id: GIT_WORKSPACE_ID.to_owned(),
+            session_id: session_id.to_owned(),
+        }
     }
 
     fn rewind_request(&self, actions: Vec<RewindTargetAction>) -> RewindPreviewRequest {
@@ -1767,6 +1779,156 @@ async fn git_preview_rpc_reports_detached_head_as_conflict() {
         head.trim().len() >= 40,
         "detached HEAD 必须仍指向原提交：{head}"
     );
+}
+
+/// Checkpoint 列表（#207）：同一会话的三条记录按轮次升序返回，字段与记录一致。
+///
+/// 只读证据：列举前后 HEAD、主 index、工作树、refs 与对象库计数完全一致。
+#[cfg(any(windows, target_os = "linux"))]
+#[tokio::test]
+async fn git_checkpoint_list_rpc_returns_records_in_turn_order() {
+    let fixture = GitPreviewFixture::new().await;
+    // 捕获顺序故意打乱，升序只能由 (turn_index, created_at) 给出。
+    let third = fixture.capture_checkpoint_at(3).await;
+    let first = fixture.capture_checkpoint_at(1).await;
+    let second = fixture.capture_checkpoint_at(2).await;
+    // 损坏记录：目录里放一条无法解码的 record，列表必须跳过它而不是整次失败。
+    let corrupt = fixture.state_directory.join("corrupt-operation");
+    std::fs::create_dir(&corrupt).expect("建立损坏操作目录");
+    std::fs::write(corrupt.join("record"), b"SOXU-CKPT\0truncated").expect("写入损坏记录");
+
+    let before = fixture.snapshot();
+    let listed = expect_ok(rpc(
+        &fixture.state,
+        "list_checkpoints",
+        RpcCommand::ListCheckpoints(fixture.list_request(GIT_SESSION_ID)),
+    ));
+    let RpcResultData::CheckpointsListed(result) = listed else {
+        panic!("list_checkpoints 必须返回 CheckpointsListed，实际 {listed:?}");
+    };
+    assert_eq!(result.workspace_id, GIT_WORKSPACE_ID);
+    assert_eq!(result.session_id, GIT_SESSION_ID);
+    assert_eq!(
+        result.checkpoints.len(),
+        3,
+        "只返回已发布且作用域匹配的记录：损坏记录不得混入，也不得让整次列表失败"
+    );
+    assert_eq!(
+        result
+            .checkpoints
+            .iter()
+            .map(|checkpoint| checkpoint.turn_index)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "必须按轮次升序"
+    );
+    for (summary, record) in result.checkpoints.iter().zip([&first, &second, &third]) {
+        assert_eq!(summary.checkpoint_id.0, record.checkpoint_id, "ID 必须一致");
+        assert_eq!(summary.workspace_id, record.workspace_id);
+        assert_eq!(summary.session_id, record.session_id);
+        assert_eq!(summary.parent_oid, record.parent_oid);
+        assert_eq!(summary.worktree_tree_oid, record.worktree_tree_oid);
+        assert_eq!(summary.commit_oid, record.commit_oid);
+        assert_eq!(summary.turn_index, record.turn_index);
+        assert_eq!(summary.changed_files, record.changed_files);
+        assert_eq!(
+            summary.coverage.tracked_paths as usize,
+            record.coverage.included.len(),
+            "覆盖摘要必须与记录逐字段一致"
+        );
+        assert_eq!(
+            summary.coverage.omitted_paths as usize,
+            record.coverage.omissions.len()
+        );
+        assert_eq!(
+            summary.omissions.len(),
+            record.coverage.omissions.len(),
+            "遗漏明细条数必须与记录一致"
+        );
+        assert_eq!(
+            summary.state,
+            if record.coverage.complete {
+                soxu_protocol::CheckpointState::Complete
+            } else {
+                soxu_protocol::CheckpointState::Incomplete
+            }
+        );
+        assert_eq!(
+            summary.created_at,
+            chrono::DateTime::parse_from_rfc3339(&record.created_at)
+                .expect("记录创建时间")
+                .with_timezone(&chrono::Utc),
+            "创建时间必须与记录一致"
+        );
+    }
+
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "只读列举不得改动 HEAD、主 index、工作树、refs 或对象库"
+    );
+    assert!(
+        fixture.preview_leftovers().is_empty(),
+        "列举不得在状态目录留下占位文件"
+    );
+}
+
+/// Checkpoint 列表（#207）：空目录回空列表，未知工作区先命中 `NotFound`。
+#[tokio::test]
+async fn git_checkpoint_list_rpc_is_scoped_and_reports_unknown_workspace() {
+    let fixture = GitPreviewFixture::new().await;
+    // 尚未捕获任何记录 → 空列表（不是错误）。
+    let empty = expect_ok(rpc(
+        &fixture.state,
+        "list_checkpoints",
+        RpcCommand::ListCheckpoints(fixture.list_request(GIT_SESSION_ID)),
+    ));
+    let RpcResultData::CheckpointsListed(empty) = empty else {
+        panic!("list_checkpoints 必须返回 CheckpointsListed，实际 {empty:?}");
+    };
+    assert!(
+        empty.checkpoints.is_empty(),
+        "空状态目录必须返回空列表：{empty:?}"
+    );
+
+    let error = error_of(rpc(
+        &fixture.state,
+        "list_checkpoints",
+        RpcCommand::ListCheckpoints(ListCheckpointsRequest {
+            workspace_id: "wks_unknown".to_owned(),
+            session_id: GIT_SESSION_ID.to_owned(),
+        }),
+    ));
+    assert_eq!(error.code, ErrorCode::NotFound, "未知工作区必须回 NotFound");
+    assert!(!error.impact_scope_zh.is_empty());
+
+    // 会话隔离：只有本会话的记录出现在本会话的列表里。
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let _ = fixture.capture_checkpoint().await;
+        let other = expect_ok(rpc(
+            &fixture.state,
+            "list_checkpoints",
+            RpcCommand::ListCheckpoints(fixture.list_request("ffffffffffffffffffffffffffffffff")),
+        ));
+        let RpcResultData::CheckpointsListed(other) = other else {
+            panic!("list_checkpoints 必须返回 CheckpointsListed，实际 {other:?}");
+        };
+        assert!(
+            other.checkpoints.is_empty(),
+            "其它会话的记录不得混入：{other:?}"
+        );
+
+        let own = expect_ok(rpc(
+            &fixture.state,
+            "list_checkpoints",
+            RpcCommand::ListCheckpoints(fixture.list_request(GIT_SESSION_ID)),
+        ));
+        let RpcResultData::CheckpointsListed(own) = own else {
+            panic!("list_checkpoints 必须返回 CheckpointsListed，实际 {own:?}");
+        };
+        assert_eq!(own.checkpoints.len(), 1, "本会话必须看到自己的记录");
+    }
 }
 
 /// 写入口本切片不开放：`Execute*` 必须保持 `Unsupported` 三要素。

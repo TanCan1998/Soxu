@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -250,6 +251,98 @@ pub(super) async fn inspect(
         intent.lifecycle = CheckpointLifecycle::Published;
     }
     Ok(intent)
+}
+
+/// `list_checkpoints` 的只读结果：跳过计数让损坏记录可见，但不使整次列表失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointListing {
+    /// 已发布且作用域匹配的记录，按 `(turn_index, created_at)` 升序。
+    pub records: Vec<CheckpointRecord>,
+    /// 存在 `record` 却读不出完整记录的操作目录数量（无法解码、身份矛盾或读取失败）。
+    pub skipped: u32,
+}
+
+/// 只读枚举状态目录下已发布的 Checkpoint 记录。
+///
+/// 只读红线：只做目录枚举与记录读取，不打开仓库、不派生 Git 子进程，也不写任何文件。
+/// 枚举口径是「含 `record` 的操作目录」：只有 Intent 的在途操作目录直接略过、不计入
+/// `skipped`；已存在 `record` 却取不出完整记录的一律计入 `skipped`，不牵连其它记录，
+/// 也不让整次列表失败。调用方负责把 `skipped` 作为诊断呈现，而不是当成错误。
+pub fn list_checkpoints(
+    state_directory: &Path,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<CheckpointListing, CheckpointError> {
+    let state = self::state_directory(state_directory)?;
+    let mut names: Vec<OsString> = Vec::new();
+    for entry in fs::read_dir(state.anchored())? {
+        names.push(entry?.file_name());
+        if names.len() >= MAX_ENUMERATED_PATHS {
+            break;
+        }
+    }
+    // 目录枚举顺序由文件系统给出，先排序才能让 `skipped` 与结果顺序可复现。
+    names.sort();
+    let mut records = Vec::new();
+    let mut skipped = 0u32;
+    for name in names {
+        // 锁文件等非目录条目不是操作目录，静默略过。
+        let is_directory = platform::metadata_if_present(&state.anchored().join(&name))?
+            .is_some_and(|meta| platform::is_plain_directory(&meta));
+        if !is_directory {
+            continue;
+        }
+        let dir = match state.child(name.as_os_str()) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                skipped = skipped.saturating_add(1);
+                continue;
+            }
+        };
+        let payload = match read_payload(&dir, "record") {
+            Ok(Some(payload)) => payload,
+            Ok(None) => continue,
+            Err(_) => {
+                skipped = skipped.saturating_add(1);
+                continue;
+            }
+        };
+        let record = match encoding::decode(&payload) {
+            Ok(record) => record,
+            Err(_) => {
+                skipped = skipped.saturating_add(1);
+                continue;
+            }
+        };
+        // 记录必须与所在操作目录同名：改名或错放的记录不是一条可信记录。
+        let bound =
+            platform::git_name(&name).is_some_and(|id| id == record.checkpoint_id.as_bytes());
+        if !bound {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        if record.lifecycle != CheckpointLifecycle::Published
+            || record.workspace_id != workspace_id
+            || record.session_id != session_id
+        {
+            continue;
+        }
+        records.push(record);
+    }
+    records.sort_by(|left, right| {
+        (
+            left.turn_index,
+            left.created_at.as_str(),
+            left.checkpoint_id.as_str(),
+        )
+            .cmp(&(
+                right.turn_index,
+                right.created_at.as_str(),
+                right.checkpoint_id.as_str(),
+            ))
+    });
+    Ok(CheckpointListing { records, skipped })
 }
 
 fn read(dir: &Directory, label: &str) -> Result<Option<CheckpointRecord>, CheckpointError> {

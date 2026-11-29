@@ -19,6 +19,7 @@ pub use apply::{
     RewindActionOutcome, RewindApplyError, RewindApplyOptions, RewindApplyReport, RewindApplyStage,
     RewindApplyStatus, RewindObserved, RewindPathOutcome, RewindPathResult,
 };
+pub use record::{CheckpointListing, list_checkpoints};
 pub use rewind::{
     RewindActionScope, RewindApproval, RewindApprovalTicket, RewindBlocker, RewindBlockerCode,
     RewindChangeKind, RewindConsumption, RewindError, RewindOptions, RewindPathPreview, RewindPlan,

@@ -15,17 +15,18 @@ mod worktree_recovery;
 mod worktrees;
 
 pub use checkpoint::{
-    CheckpointError, CheckpointLifecycle, CheckpointObservation, CheckpointOptions,
-    CheckpointPolicy, CheckpointRecord, CheckpointScope, CheckpointStage, CoverageManifest,
-    CoveredPath, Omission, OmissionReason, RewindActionOutcome, RewindActionScope,
-    RewindApplyError, RewindApplyOptions, RewindApplyReport, RewindApplyStage, RewindApplyStatus,
-    RewindApproval, RewindApprovalTicket, RewindBlocker, RewindBlockerCode, RewindChangeKind,
-    RewindConsumption, RewindError, RewindObserved, RewindOptions, RewindPathOutcome,
-    RewindPathPreview, RewindPathResult, RewindPlan, RewindPlanBindings, RewindPolicy,
-    RewindPreviewRequest, RewindStage, RewindTargetAction, RewindWorktreeTarget, SafetyBlockReason,
-    SafetyDomain, SafetyError, SafetyIncomplete, SafetyLifecycle, SafetyOptions, SafetyPolicy,
-    SafetyProtectionState, SafetyRetentionPolicy, SafetySnapshotRecord, SafetyStage,
-    SafetyUntrackedPolicy, SafetyVerificationState, rewind_plan_digest, verify_rewind_approval,
+    CheckpointError, CheckpointLifecycle, CheckpointListing, CheckpointObservation,
+    CheckpointOptions, CheckpointPolicy, CheckpointRecord, CheckpointScope, CheckpointStage,
+    CoverageManifest, CoveredPath, Omission, OmissionReason, RewindActionOutcome,
+    RewindActionScope, RewindApplyError, RewindApplyOptions, RewindApplyReport, RewindApplyStage,
+    RewindApplyStatus, RewindApproval, RewindApprovalTicket, RewindBlocker, RewindBlockerCode,
+    RewindChangeKind, RewindConsumption, RewindError, RewindObserved, RewindOptions,
+    RewindPathOutcome, RewindPathPreview, RewindPathResult, RewindPlan, RewindPlanBindings,
+    RewindPolicy, RewindPreviewRequest, RewindStage, RewindTargetAction, RewindWorktreeTarget,
+    SafetyBlockReason, SafetyDomain, SafetyError, SafetyIncomplete, SafetyLifecycle, SafetyOptions,
+    SafetyPolicy, SafetyProtectionState, SafetyRetentionPolicy, SafetySnapshotRecord, SafetyStage,
+    SafetyUntrackedPolicy, SafetyVerificationState, list_checkpoints, rewind_plan_digest,
+    verify_rewind_approval,
 };
 pub use commit::{
     CommitBlocker, CommitBlockerCode, CommitChangeKind, CommitConfigSource, CommitContentSource,
