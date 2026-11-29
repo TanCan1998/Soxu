@@ -122,11 +122,13 @@ For ConPTY, please evaluate a named-pipe pair where the handle passed into ConPT
 
 参考根均为 `F:\workplace\Paseo\work\Soxu\.refs\<项目>`。本轮未初始化、重建、同步或复制任何索引/图，也没有修改参考文件。AOCI `status --json` 是只读状态盘点，不等价于完整 Overview/Attestation；CodeGraph 仅作定向查询并以参考源码复核。
 
+**版本身份口径**：本轮逐个核实了 `hasDotGit` 与 `rev-parse --show-toplevel`。`.refs/paseo`、`.refs/codeg`、`.refs/padu` 均有独立 `.git`，根分别指向自身，故可记录 commit。`.refs/t3code` **没有 `.git`**，`git -C .refs/t3code rev-parse` 会沿目录向上绑定到 `F:/workplace/Paseo/work/Soxu`，其返回值是 Soxu 的 HEAD，不能当作 T3Code 的版本。因此本文件把 T3Code 记为无 commit 身份的源码快照，不引用任何 `rev-parse` 结果，也不以其目录内文件推断上游版本。
+
 | 项目 | 本轮实际使用 | 采用点与边界 |
 |---|---|---|
 | Paseo (`7bcd598`) | AOCI `status --json`：202 entries、baseline 存在；CodeGraph `query retryUnconfirmedTerminalCleanup --path <paseo>` 命中 `packages/server/src/terminal/terminal-worker-reaper.ts:114`，并核对其重试清理语义 | 将 cleanup unconfirmed 与成功分开记录。Paseo worker 进程退出无法证明 Soxu daemon 内 Win32 同步读完成；不移植其实现。 |
 | Codeg (`028d30e`) | AOCI `status --json`：177 entries、baseline 存在；CodeGraph `query finish_terminal_reader --path <codeg>` 命中 `src-tauri/src/terminal/manager.rs:1071` | 仅借鉴按会话/reader 代次确认迟到收尾归属的检查点；其同步读路径不能作为 ConPTY 取消证据。AOCI 状态不是完整认知校验。 |
 | Padu (`fbe97a3`) | AOCI `status --json`：1086 entries、baseline 存在、Volumes v1 code/meta present/database absent；CodeGraph `query init_job_object_for_process_tree --path <padu>` 命中 `crates/padu-core/src/command_env.rs:143` | Job Object 管进程树生命周期，不取消 daemon 某个线程的同步读；不复制其 `unsafe` Win32 实现。 |
-| T3Code (`d0e0d59`) | 无 AOCI。仅在 `apps/server/src/process` 限定目录执行窄 `rg`，核对 `ProcessLauncher.ts:137`、`agentScope.ts:151,277-284`、`SpawnWorker.ts:493-510` 的进程组、cgroup `populated`、Windows `taskkill /T /F` 路径 | 不查询全量 CodeGraph，不克隆/索引。上述证据分别描述组信号、cgroup 成员事实、Windows child/tree kill；均不提供 daemon 内读线程完成证明。 |
+| T3Code（源码快照，**无独立 Git 根**） | 无 AOCI。仅在 `apps/server/src/process` 限定目录执行窄 `rg`，核对 `ProcessLauncher.ts:137`、`agentScope.ts:151,277-284`、`SpawnWorker.ts:493-510` 的进程组、cgroup `populated`、Windows `taskkill /T /F` 路径 | 不查询全量 CodeGraph，不克隆/索引。上述证据分别描述组信号、cgroup 成员事实、Windows child/tree kill；均不提供 daemon 内读线程完成证明。 |
 
 参考 AOCI/CodeGraph 查询可能追加其自身本地审计；本轮不宣称严格零写入。所有参考路径与符号定位均已按对应参考根执行；未读取 Soxu 全量 AOCI Overview，也未将局部索引状态表述为认知验证。
