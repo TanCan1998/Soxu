@@ -108,7 +108,7 @@ pnpm --dir apps/mobile-web run verify:desktop
 | `verify:desktop` 三视口 | 1440×900 / 1024×768 / 390×844 全部通过，`overflowX = 0`；1440 展示左栏 + 时间线 + 输入舱 + 右栏，1024 收起右栏，390 只留时间线 + 输入舱 |
 | 交互验收 | 主题切换（dark↔light）、设置弹窗点击打开 / Esc 关闭、Diff 页签「变更对比 → 产物 → 变更对比」往返、输入舱真实键入并发送回显清空，5 项全部通过；截图 8 张 |
 | 错误路径 | 缺产物 → 退出码 1；端口占用 → 退出码 1；端口越界 / 未知参数 / 缺取值 → 退出码 2；预览未启动时 `verify:desktop` → 退出码 2 并给出启服指引；目录穿越 → 403；缺失资源 → 404；非 GET/HEAD → 405 |
-| 中断退出 | 优雅关闭监听、连接被拒绝、端口释放，退出码 0 |
+| 中断退出（`CTRL_BREAK_EVENT`） | 优雅关闭监听、连接被拒绝、端口释放，退出码 0 |
 
 证据（`evidence.json` 与 8 张 PNG）**写在仓库外**，例如：
 
@@ -120,13 +120,15 @@ pnpm --dir apps/mobile-web run verify:desktop -- `
 
 任何 `dist-preview/`、截图、`evidence.json` 都不得进入提交。
 
-### Windows 下自动化投递中断信号的限制
+### Windows 下自动化投递中断信号的本机实测限制
 
-`CTRL_C_EVENT` **无法程序化投递**给同控制台的子进程（实测调用
-`GenerateConsoleCtrlEvent(0, 0)` 返回成功，连调用方自身的处理器都收不到）。
-因此自动化回归用可可靠投递的 `CTRL_BREAK_EVENT` 验证 shutdown 路径——脚本同时注册了
-`SIGINT` / `SIGTERM` / `SIGBREAK`，三者共用同一 `shutdown()`，人工 `Ctrl+C` 与自动化
-`Ctrl+Break` 走的是同一条关闭逻辑。
+本机该自动化子进程场景（helper `AllocConsole` 后于同一控制台启动 node）实测：
+`GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)` 返回成功，但目标子进程未收到，连调用方自身的控制台
+处理器也未触发。因此自动化回归改用可可靠投递的 `CTRL_BREAK_EVENT` 验证**同一 `shutdown()`**
+路径——脚本同时注册了 `SIGINT` / `SIGTERM` / `SIGBREAK`，三者共用同一个 `shutdown()`。
+
+这不等于「`CTRL_C_EVENT` 在任何环境都无法投递」，也**不构成人工 `Ctrl+C` 的验证证据**：
+人工键盘 `Ctrl+C` 仍未自动验证，仅由同路径的 `CTRL_BREAK_EVENT` 间接覆盖。
 
 ### 本次巡检明确未覆盖
 
