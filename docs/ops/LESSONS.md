@@ -21,7 +21,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `L-001` | 并行构建 | 禁用 `mise run`，须注入 `mise env --json`（`MISE_DISABLE_TOOLS=java,maven`）再覆写独立 `$env:CARGO_TARGET_DIR` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
 | `L-002` | WSL/Linux 复验 | 前置真实 Rust/Node `bin` 绕开 `mise` shims 并独立 cache；不在 WSL 内跑 `git` | `L3 · Seen 2×` | `SKILL.md` / 本文 |
-| `L-003` | Pi 子代理选型 | 先用 `pi --list-models` 核实，优先高稳定自动路由组 `magpie/auto/deepseek-v4.1-flash-1017` | `L2 · Seen 2×` | 派发默认预设 / 本文 |
+| `L-003` | Pi 子代理选型 | 先用 `pi --list-models` 核实；本项目统一 `pi` agent + `magpie/group/jev-adaptive`（用户另行指定除外），禁止新派发 `codex`/`claude`/`antigravity` | `L3 · Seen 3×` | 派发默认预设 / 本文 |
 | `L-004` | AOCI stdio MCP | `$env:TEMP` 独立 `.mjs` 首包发 `id: 1` `initialize`；**Overview 截断即停该链**（禁读落地溢出/Search/Entry/scope/源码补 Challenge），source-bound 续做与完整认知验证严格区分 | `L3 · Seen 3×` | `SKILL.md` / 本文 |
 | `L-005` | AOCI 审查署名 | `scope acknowledge --reviewed-by` 统一用 `soxu-agent-<issue>`，严禁个人用户名 | `L2 · Seen 2×` | `SKILL.md` / 本文 |
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
@@ -43,7 +43,7 @@
 | `L-024` | 前端预览生成物越界 | `pnpm run build:preview` / 设计门禁脚本会重写 `design-system/soxu/preview.html`（不在移动端或桌面端任务的 Owned Paths 内）。跑完前端构建后必须 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；需要变更预览页时另开设计系统任务 | `L2 · Seen 2×` | 本文 / 波次验收 |
 | `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force` | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
-| `L-027` | ConPTY 读泵收敛 | Windows ConPTY 读端不保证 EOF；必须把「进程树证明」与「输出泵收敛」分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据；可取消读路径另立 `#245` | `L3 · Seen 1×` | `pty/backend.rs` / 本文 / 波次验收 |
+| `L-027` | ConPTY 读泵与取消证据 | Windows ConPTY 读端不保证 EOF；进程树证明与输出泵收敛必须分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据。取消路径必用读终态判据：`CancelSynchronousIo` 成功 ≠ 读被中止，`ERROR_OPERATION_ABORTED(995)` 才算中止，`ERROR_BROKEN_PIPE(109)` 是 EOF；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台，`CreateProcess` 期间须临时清空并恢复 std 句柄 | `L3 · Seen 2×` | `pty/backend.rs` / 本文 / 波次验收 |
 
 ---
 
@@ -185,6 +185,7 @@
 - **场景与根因**（`Seen 1× (2026-11-30)`）：`#237` 实测 Job `active_processes == 0`、快照 `AllGone` 后，输出泵线程仍可能长期阻塞在 ConPTY `read`；手工 drop `master`/关闭 HPCON 后 30 秒仍不返回。调大 `PTY_PUMP_JOIN_GRACE` 只会掩盖阻塞，不会产生可核对证据。
 - **预防动作**：把「进程树已收敛（E3）」与「输出泵已退出」拆成两层证据；未收敛计入 `PtyShutdownReport::unconfirmed` 与回收器 `timed_out`，并要求 `confirmed + unconfirmed == requested` 可相加核对；不得断言泵必然 EOF，也不得为通过测试放宽 grace。可取消读路径由 `#245` 先做方案与风险评估。
 - **验证方式**：`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；Windows/Linux/macOS CI + CI Gate 全绿；**状态**：活跃。
+- **补充（`Seen 1× (2026-11-30)`，`#252` / PR `#254`）**：匿名管道 C3 12 轮中 10 轮读被 `ERROR_OPERATION_ABORTED(995)` 中止、2 轮数据胜出；其中 1 轮 `CancelSynchronousIo` 返回成功但读仍取得 15 字节，证明 API 成功不能作为中止判据。真实 ConPTY 三组各 5 轮 marker 全命中并 join，旧同步读本轮未复现 `#248` 的挂起。父进程 std 句柄被重定向时，ConPTY 子进程会继承父句柄而绕开伪控制台；`CreateProcess` 期间临时 `SetStdHandle(NULL)` 三件套后恢复，三组 marker 全部恢复。`filedescriptor 0.8.3` 将 `ERROR_BROKEN_PIPE(109)` 映射为 `Ok(0)`。结论：暂不接入，优先上游安全接口。
 
 ## 四、已自动化防呆归档区
 
