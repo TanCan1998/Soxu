@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-11-29T03:29:52Z",
+  "updated_at": "2026-11-29T03:34:07Z",
   "files": {
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "e46693b4e9f98d749d5f89be8dfeedd402cb4c0617875f3c212cecefffad5386",
-      "size": 161801,
-      "normalized_sha256": "e46693b4e9f98d749d5f89be8dfeedd402cb4c0617875f3c212cecefffad5386"
+      "sha256": "8750bfc9d3fb2c9e33cc5faa24981ffd8e5ec4527d2b32d49f3cf47777e1a48b",
+      "size": 162653,
+      "normalized_sha256": "8750bfc9d3fb2c9e33cc5faa24981ffd8e5ec4527d2b32d49f3cf47777e1a48b"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1709,9 +1709,9 @@
     },
     "docs/dev/git-checkpoint-rewind-commit.md": {
       "role": "index",
-      "sha256": "4869e461f24d27fb75d4dfa85b102adb7b92bea7e4504490bc27655fbfbb64cb",
-      "size": 29214,
-      "normalized_sha256": "4869e461f24d27fb75d4dfa85b102adb7b92bea7e4504490bc27655fbfbb64cb"
+      "sha256": "62b60a99adfbe63d8ef3a138dfbac0ac2c4144a3e1233451c8d8b4e023e67900",
+      "size": 29607,
+      "normalized_sha256": "62b60a99adfbe63d8ef3a138dfbac0ac2c4144a3e1233451c8d8b4e023e67900"
     },
     "docs/dev/git-init-clone-and-recovery.md": {
       "role": "index",
@@ -1730,6 +1730,12 @@
       "sha256": "cedb87964cb0cae9dc50f6f34f0049a062c4f60a2bf6e9c4591327a9558effee",
       "size": 16066,
       "normalized_sha256": "cedb87964cb0cae9dc50f6f34f0049a062c4f60a2bf6e9c4591327a9558effee"
+    },
+    "docs/dev/git-write-entry-authorization.md": {
+      "role": "index",
+      "sha256": "acfec585ebee583e11e808867b235a5268b15feb5d664acad2fd2f2d46b780d2",
+      "size": 4676,
+      "normalized_sha256": "acfec585ebee583e11e808867b235a5268b15feb5d664acad2fd2f2d46b780d2"
     },
     "docs/dev/resource-lifecycle-and-retention.md": {
       "role": "index",
@@ -1769,9 +1775,9 @@
     },
     "docs/ops/PROGRESS.md": {
       "role": "index",
-      "sha256": "41af34940fe80aa173292e506a484d052c33368a8fb845dd7b9fa646d2a64584",
-      "size": 8014,
-      "normalized_sha256": "41af34940fe80aa173292e506a484d052c33368a8fb845dd7b9fa646d2a64584"
+      "sha256": "2b65327297c8711240f249162d055fcc9e449289848c0b2f8650d7342cf9c2cd",
+      "size": 8221,
+      "normalized_sha256": "2b65327297c8711240f249162d055fcc9e449289848c0b2f8650d7342cf9c2cd"
     },
     "docs/user/getting-started.md": {
       "role": "index",

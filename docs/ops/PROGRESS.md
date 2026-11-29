@@ -29,6 +29,7 @@
 - **已知缺口（真实）**：`ClientHello` 无能力字段，M6 门控是守护进程级（`SOXU_DAEMON_FEATURES`，缺省全关）而非按连接级；调度节拍需宿主驱动，独立入口尚未起定时器。
 - **资源治理进展**：追平分页（`#164`）、PTY 生命周期与容量竞态/优雅关停（`#168`）、事件留存双序号（`#171`）、桌面/PWA 会话模型上限（`#172`）、调度 tick 宿主接线（`#176`）均已完成；M7 阶段 0–4 全部收口。
 - **进行中**：无；`ExecuteRewind`/`ExecuteStructuredCommit` 仍为 `Unsupported`，写入口待授权模型。
+- **写入口方案**：授权模型、分期与验收已写入 [`git-write-entry-authorization.md`](../dev/git-write-entry-authorization.md)，待三条裁决（开关、hooks 适配、`prune` 立项）。
 - **已接线**：`PreviewRewind` / `PreviewStructuredCommit` 走真实 `soxu-git` 预览（未知工作区 `NotFound`、阻断 `Conflict`、非法请求 `ValidationFailed`）。
 - **已修复**：脚本生命周期事件晚于终态（`#179`/`#182`）；PTY 终态与摘表窗口内写入仍成功（`#184`/`#185`）；Linux `anchored()` `/proc/self/fd` 路径被重开导致 `ENOTDIR`（`#183` 收口修正）。
 - **门禁**：三平台 Rust（windows/linux/macos-arm64）+ PWA + 格式 + 隐私 + `CI Gate`；合入统一 `--match-head-commit`，合并后归档工作树与分支。
