@@ -8,7 +8,7 @@
 
 这条路最贴合 `portable-pty` 的职责边界，避免每个 Soxu 会话增加进程和 IPC，也可将 FFI/`unsafe` 封装留在维护 PTY 后端的上游。其可行性仍须由上游确认：Microsoft 的 ConPTY 两个端点必须支持同步 I/O 的契约意味着，不能直接把当前交给 ConPTY 的端点改为 overlapped；需要重新设计一侧为同步 client、另一侧为 overlapped named-pipe server 的配对，并证明建连、继承及取消生命周期正确。若上游无法接受这类管道重构，下一步再独立建 helper Issue 评估，不提前做 helper 实现。
 
-**对 #245 的建议：保持 OPEN，等待上游对接口提案作出回应；不要现在拆 helper 实现 Issue，也不要关闭 #245。** 若上游拒绝、长期无可执行反馈，或验证证明 overlapped 端点设计不成立，再把 helper 设计与实现拆成独立 Issue，由新证据触发裁决。
+**对 #245 的建议：保持 OPEN，等待上游对接口提案作出回应；不要现在拆 helper 实现 Issue，也不要关闭 #245。** 提案已于 2026-11-30 提交为 [wezterm/wezterm#8418](https://github.com/wezterm/wezterm/issues/8418)。若上游拒绝、长期无可执行反馈，或验证证明 overlapped 端点设计不成立，再把 helper 设计与实现拆成独立 Issue，由新证据触发裁决。
 
 本地隔离实验的结论仍有效：取消 API 成功不等于读已被中止；12 轮竞态中出现 1 轮 API 成功而读仍返回 15 字节。真实 ConPTY 三组各 5 轮 marker 均命中并 join，但没有重现 #248 的卡读路径。因此当前证据支持继续保持 `unconfirmed` / `timed_out` 的真实语义，不能据这批样本宣称问题已解决。
 
@@ -114,7 +114,7 @@ For ConPTY, please evaluate a named-pipe pair where the handle passed into ConPT
 
 ## 6. #245 裁决建议
 
-**保持 OPEN，等待上游反馈；当前不创建 helper 实现 Issue。** 建议把 §4 草稿提交到 `wezterm/wezterm`，并在 #245 记录链接与待答问题。上游评估期间继续使用现有同步 reader 与既定 grace，保持 `unconfirmed` / `timed_out` 可见。
+**保持 OPEN，等待上游反馈；当前不创建 helper 实现 Issue。** §4 草稿已提交到 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)，并已在 Soxu #245 记录链接。上游评估期间继续使用现有同步 reader 与既定 grace，保持 `unconfirmed` / `timed_out` 可见。
 
 出现以下任一证据后再拆 helper Issue：上游明确拒绝安全 reader API；维护者确认 ConPTY 端点契约使 overlapped 方案不可行；或等待期结束且 #245 维护者决定需要并行推进隔离路径。helper Issue 需另行界定 IPC 契约、Job/子进程边界、背压上限、helper 崩溃收尾、打包发布、内存/线程预算和平台策略；本裁决不授权直接实现。
 
