@@ -701,13 +701,21 @@ async fn plan_digest_binds_head_index_selection_content_and_policy() {
         Err(CommitPreviewError::DigestMismatch)
     ));
 
-    // 主 index 变化
+    // 主 index 变化：先真实修改 b.txt 再暂存，否则空操作不会改变 index 条目。
+    fixture.write("b.txt", b"b2\n");
     fixture.stage("b.txt");
     let staged = fixture
         .plan(&[("a.txt", CommitContentSource::Worktree)])
         .await;
     assert_ne!(staged.plan_digest, edited.plan_digest);
     assert_ne!(staged.bindings.index_digest, edited.bindings.index_digest);
+    assert!(
+        staged
+            .staged_leftovers
+            .iter()
+            .any(|leftover| leftover.path == b"b.txt"),
+        "未选中且已暂存的变更必须单列"
+    );
 
     // 策略变化
     let policy = CommitPolicy {
