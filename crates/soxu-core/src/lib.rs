@@ -28,6 +28,7 @@ pub use process_job::{
     SNAPSHOT_IDENTITY_UNVERIFIED, SNAPSHOT_OUTSIDE_JOB, SNAPSHOT_RESIDUAL, SNAPSHOT_UNAVAILABLE,
     SNAPSHOT_UNINTERRUPTIBLE, SNAPSHOT_UNSUPPORTED, SessionMembers, SnapshotCheck, SnapshotState,
     SnapshotUnavailable, SnapshotWitness, TREE_JOB_ENV, ZOMBIE_ONLY, parse_proc_stat_pgrp,
+    parse_ps_pgid_table,
 };
 pub use process_tree::{
     ProcessTreeMechanism, SnapshotVerdict, TerminationEvidence, TreeTerminationOutcome,

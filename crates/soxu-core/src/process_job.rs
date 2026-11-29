@@ -258,6 +258,7 @@ impl ProcessSnapshot {
             true,
             sysinfo::ProcessRefreshKind::nothing(),
         );
+        let group_ids = process_group_ids(system.processes().keys().map(|pid| pid.as_u32()));
         let mut entries = Vec::with_capacity(system.processes().len());
         for (pid, process) in system.processes() {
             let pid = pid.as_u32();
@@ -265,7 +266,7 @@ impl ProcessSnapshot {
                 identity: ProcessIdentity::new(pid, process.start_time()),
                 parent: process.parent().map(sysinfo::Pid::as_u32),
                 session: process.session_id().map(sysinfo::Pid::as_u32),
-                group: process_group_id(pid),
+                group: group_ids.get(&pid).copied(),
                 state: Some(process_state(process.status())),
             });
         }
@@ -530,13 +531,51 @@ fn process_group_id(pid: u32) -> Option<u32> {
     parse_proc_stat_pgrp(&raw)
 }
 
-/// 无 `/proc` 的平台（macOS）：进程组 id 不可读，返回 `None`（不得伪造）。
+#[cfg(target_os = "linux")]
+fn process_group_ids(pids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, u32> {
+    pids.into_iter()
+        .filter_map(|pid| process_group_id(pid).map(|group| (pid, group)))
+        .collect()
+}
+
+/// macOS：`sysinfo` 没有公开 `pgrp`，用一条 `ps` 全表查询读取真实进程组 id。
 ///
-/// 此时 [`ProcessSnapshot::session_members`] 只剩会话维度，且只在 root 是会话组长时
-/// 才能推断其为组长；其余场景显式降级为 `not_group_leader`。
-#[cfg(all(unix, not(target_os = "linux")))]
-fn process_group_id(_pid: u32) -> Option<u32> {
-    None
+/// `ps -axo pid=,pgid=` 是只读系统进程表查询，不依赖 `unsafe` 或用户主组 GID。若命令
+/// 不可用、非零退出或输出格式异常，则缺失项保持 `None`，成员归属会保守降级；不猜测。
+#[cfg(target_os = "macos")]
+fn process_group_ids(_pids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, u32> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,pgid="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return BTreeMap::new();
+    };
+    if !output.status.success() {
+        return BTreeMap::new();
+    }
+    parse_ps_pgid_table(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 解析 `ps -axo pid=,pgid=` 的输出为 `pid → pgid` 映射。
+///
+/// 纯字符串逻辑，三平台可测：macOS 分支只负责调用 `ps`，解析行为由单测钉住。
+/// 字段不足、非数字或空行一律跳过（缺项即视为「读不到」，不得猜值）。
+#[must_use]
+pub fn parse_ps_pgid_table(raw: &str) -> BTreeMap<u32, u32> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// 无 `/proc` 且非 macOS 的平台：进程组 id 不可读，返回空表（不得伪造）。
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn process_group_ids(_pids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, u32> {
+    BTreeMap::new()
 }
 
 /// 从 `/proc/<pid>/stat` 原文取进程组 id（字段 5）。
@@ -1477,7 +1516,6 @@ mod tests {
 
     #[test]
     fn proc_stat_pgrp_parses_the_field_after_the_last_paren() {
-        // `comm` 可包含空格与括号：必须以最后一个 `)` 为界。
         assert_eq!(
             parse_proc_stat_pgrp("4242 (bash (tmux)) S 1 4242 4242 0 -1 4194304"),
             Some(4242)
@@ -1486,6 +1524,19 @@ mod tests {
         assert_eq!(parse_proc_stat_pgrp("garbage"), None);
         assert_eq!(parse_proc_stat_pgrp("7 (sh) S 1"), None);
         assert_eq!(parse_proc_stat_pgrp("7 (sh) S 1 x y"), None);
+    }
+
+    #[test]
+    fn ps_pgid_table_parses_macos_output_and_skips_garbage() {
+        // macOS `ps -axo pid=,pgid=` 实际输出：前导空格对齐、每行两个十进制字段。
+        let table = parse_ps_pgid_table("  1     1\n  12527 12527\n  12531 12527\n");
+        assert_eq!(table.get(&1), Some(&1));
+        assert_eq!(table.get(&12531), Some(&12527), "孙进程与 root 同组");
+        assert_eq!(table.len(), 3);
+        // 字段不足、非数字与空行必须跳过：缺项等于「读不到」，不得猜值。
+        assert!(parse_ps_pgid_table("").is_empty());
+        assert!(parse_ps_pgid_table("42\n\nnot-a-pid 7\n7 (").is_empty());
+        assert_eq!(parse_ps_pgid_table("42 42").get(&42), Some(&42));
     }
 
     #[cfg(windows)]

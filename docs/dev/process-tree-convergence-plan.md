@@ -286,13 +286,13 @@ P2c 在 `#237` 的双判据上补齐驱动域与 daemon 自身的容器覆盖。
 2. **成员集合定义**（三档，取可用者）：
    - **实测修正（#265）**：`sysinfo` 的 `Process::group_id()` 返回的是**用户主组 GID**（`refresh_user_group_ids` 取 `getgrgid` 结果），**不是进程组 id**；拿它做 `group_id() == root_pid` 判定会把同用户无关进程误判为成员。因此**不用**它做成员归属。
    - 会话维度：`sysinfo::Process::session_id()`（内部 `getsid(pid)`，Linux/macOS 可用）。
-   - 进程组维度：Linux 直读 `/proc/<pid>/stat` 第 5 字段 `pgrp`（纯文件 I/O，无 `unsafe`）；以**最后一个** `)` 为界切分，`comm` 含空格或括号时不会被误导；macOS 无 `/proc`，`pgrp` 显式不可读（`None`），不得伪造。
+   - 进程组维度：Linux 直读 `/proc/<pid>/stat` 第 5 字段 `pgrp`（纯文件 I/O，无 `unsafe`）；以**最后一个** `)` 为界切分，`comm` 含空格或括号时不会被误导。macOS 的 `sysinfo` 同样不公开 `pgrp`，改用一条只读 `/bin/ps -axo pid=,pgid=` 全表查询；若不可用则字段留空，成员归属显式降级为 `not_group_leader`，不得伪造。
    - 成员 =（`session_id == root_pid`）∨（`pgrp == root_pid`），排除 root 自身；`Z` 状态已终止、不计存活；`D` 状态单列为不可中断。
    - 逃逸识别（仅 Linux）：读取 `/proc/<pid>/environ`（同用户可读）中 daemon 注入的 `SOXU_PTY_ID=<pty_id>`；有标记但 `sid` 不匹配 → `escape`（成员已 `setsid`），无标记 → `unknown`（不臆判归属，参照 paseo `proveTerminalMember` 的三值判定）。
 3. **身份与 PID 复用**：成员身份 = `(pid, start_time)`（`sysinfo::Process::start_time()`）。签名前复核身份，不匹配则视为「旧成员已消失、PID 已复用」，不对其发信号。
 4. **非组长场景**：驱动/脚本路径已用 `process_group(0)`（`crates/soxu-drivers/src/process.rs:233`、`crates/soxu-daemon/src/scripts/runner.rs:1052-1070`）建立自有组，可直接 `-pgid`；若未知 pgid（外部代管），**不再静默降级为「杀直接子进程并报成功」**，而是 `mechanism = direct_child_only` + `proof_kind = leader_exited` 并标记 `degraded_reason = not_group_leader`。
 5. **不可杀成员**：`D` 状态（不可中断睡眠）下 `SIGKILL` 不会立即生效；僵尸（`Z`）已经终止、只需父进程 `wait`。判定规则：`Z` → 视为已消失（E2 成立，注释说明「僵尸不计存活」）；`D`/存活 → `residual_pids` 记录并 `unverified`。
-6. **macOS**：无 `/proc`，无 cgroup。可用 `sysinfo` 的 `group_id()`/`parent()` 得到组与父子关系，`session_id()` 可用性依平台实现（sysinfo 文档称「computed each time it is called」，未提供 cfg 细节，本设计标为**待实测**）。**能力上限：macOS 只承诺 E2 的组/父子维度证明**，不能承诺「会话内逃逸成员」证明。
+6. **macOS**：无 `/proc`，无 cgroup；`sysinfo::Process::group_id()` 是用户主组 GID，不用于进程组归属。通过只读 `/bin/ps -axo pid=,pgid=` 获取真实进程组 id；查询失败时保持 `None` 并显式降级。**本切片不承诺 macOS E3，也未做 macOS 真机专项验收**；cgroup 与会话逃逸识别仍不在范围内。
 
 ### 9.3 可选强化：Linux cgroup v2
 
@@ -311,7 +311,7 @@ P2c 在 `#237` 的双判据上补齐驱动域与 daemon 自身的容器覆盖。
 
 已实测事实：
 
-- `sysinfo 0.40.4` 不给进程组 id（`group_id()` = 用户主组 GID），`pgrp` 只能直读 `/proc/<pid>/stat`。
+- **Unix 平台能力**：Linux 从 `/proc/<pid>/stat` 读 `pgrp`；macOS 通过只读 `ps -axo pid=,pgid=` 获取真实 `pgid`（`sysinfo::group_id()` 仍是用户 GID，绝不用于成员筛选）。若 `ps` 查询失败，`pgid` 保持不可用并按 `not_group_leader` 降级。该修复没有增加 macOS E3 承诺，也没有 macOS 真机专项验收。
 - `kill -s TERM -- -<pgid>` 在目标组已空时返回非零（ESRCH）：若把 ESRCH 记成「终止失败」，`command_succeeded` 会随「先快照、后发信号」的毫秒级时差跳动，把正常取消误报为失败。实现把 `LC_ALL=C` 下的 `No such process` 视为「命令跑完、无对象可杀」，其余非零仍记失败。
 - Linux 真机：组长树（`sh` + 后台 `sleep`）停止后得到 `evidence = members_observed_gone`、`residual_pids` 为空；非组长得到 `mechanism = direct_child` + `degraded_reason = not_group_leader`；PTY 反复 20 轮开关无残留；脚本域停止得到 E2（孙进程可能是短暂僵尸 → `zombie_only`）。
 
