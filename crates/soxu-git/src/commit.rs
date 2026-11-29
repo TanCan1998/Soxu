@@ -9,15 +9,21 @@
 //! 选中集语义：选中一个完整文件，等于提交该文件**当前批准的完整版本**，不是它的
 //! 部分暂存内容；没有选中的 staged 内容不得进入计划，只在「未选中暂存清单」中单列。
 //!
-//! 严格只读：不写 ref、不改主 index、不动 HEAD、不创建 Git 对象。允许的 Git 命令
+//! 预检严格只读：不写 ref、不改主 index、不动 HEAD、不创建 Git 对象。允许的 Git 命令
 //! 只有 `rev-parse`、`symbolic-ref`、`config`、`ls-files`、`ls-tree`、
 //! `hash-object --stdin`（不带 `-w`）、`cat-file`、`check-attr` 与 `check-ignore`；
 //! `GIT_OPTIONAL_LOCKS=0`、`--no-optional-locks`、`core.fsmonitor=false` 由
-//! [`GitProbe`] 的命令底座统一注入。隔离构树、hooks 适配器、CAS 与主 index 安装
-//! 属于后续发布切片，本模块不提供任何执行入口。
+//! [`GitProbe`] 的命令底座统一注入。
+//!
+//! 隔离构树（C2）由 [`GitProbe::build_commit_tree`] 提供：在应用状态目录下随机独占
+//! 创建私有 index 与私有对象库，从固定父树 `H` 出发只写入授权路径，`write-tree` 得到
+//! `C` 后按树级不变量逐 entry 复核，再产出主 index 后继 `I'` 的影子模型。构树全程不写
+//! ref、不动主 index、不改工作树；私有 index 与临时对象在成功或失败后都清理。hooks
+//! 适配器、签名、CAS 与主 index 安装属于后续发布切片，本模块仍不提供任何发布入口。
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
@@ -44,6 +50,10 @@ const HARD_MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const HARD_MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
 const HARD_MAX_INDEX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_POLICY_VERSION_BYTES: usize = 160;
+/// 私有 index 构树：逐 entry 树摘要域与影子 index 摘要域。
+const TREE_MAGIC: &[u8] = b"SOXU-COMMIT-TREE\0";
+const TREE_INDEX_MAGIC: &[u8] = b"SOXU-COMMIT-INDEX-SHADOW\0";
+const TREE_SCHEMA_VERSION: u32 = 1;
 /// 与本模块相关的常规提交 hooks；`reference-transaction` 由分支更新触发。
 const HOOK_NAMES: [&str; 6] = [
     "pre-commit",
@@ -82,6 +92,11 @@ pub struct CommitPolicy {
     pub allow_binary: bool,
     /// 调用方的策略版本标识；与预算一起进入计划摘要。
     pub version: String,
+    /// 应用状态目录（绝对路径）：私有 index 与临时对象在此随机独占创建。
+    ///
+    /// 构树必须显式指定，不做隐式回退；该路径是机器本地位置，不进入
+    /// [`CommitPolicy::fingerprint`]，因此计划摘要不绑定具体目录。
+    pub state_directory: PathBuf,
 }
 
 impl Default for CommitPolicy {
@@ -97,6 +112,7 @@ impl Default for CommitPolicy {
             allow_sensitive: false,
             allow_binary: true,
             version: PLAN_POLICY_VERSION.to_owned(),
+            state_directory: PathBuf::new(),
         }
     }
 }
@@ -2155,5 +2171,909 @@ fn risk_rank(risk: CommitRisk) -> u8 {
         CommitRisk::SensitiveContent => 2,
         CommitRisk::LargeFile => 3,
         CommitRisk::IgnoredPath => 4,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C2：私有选中树
+// ---------------------------------------------------------------------------
+
+/// 一段条目集合的验证证据：条数、逐 entry 摘要与是否逐条核对通过。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitTreeScope {
+    pub entries: usize,
+    pub digest: String,
+    pub verified: bool,
+}
+
+/// `S` 内单个路径：批准内容与树中实际条目逐条对照；删除时两侧同为 `None`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitSelectedTreeEntry {
+    pub path: Vec<u8>,
+    pub expected: Option<CommitTreeEntry>,
+    pub actual: Option<CommitTreeEntry>,
+    pub verified: bool,
+}
+
+/// 重命名在树上的成对确认：源路径在 `C` 中消失，目标路径以同一 blob 出现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitRenameConfirmation {
+    pub from: Vec<u8>,
+    pub to: Vec<u8>,
+    pub blob_oid: String,
+    pub source_removed: bool,
+    pub target_added: bool,
+}
+
+/// `I'` 相对主 index `I` 的逐条差异；只覆盖 `S` 内实际变化的路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitIndexEntryChange {
+    pub path: Vec<u8>,
+    pub before: Option<CommitTreeEntry>,
+    pub after: Option<CommitTreeEntry>,
+}
+
+/// 主 index 后继 `I'` 的影子模型：不落盘，只给出摘要与逐条差异。
+///
+/// `I'` 从原 `I` 复制：`S` 内换成 `C` 的 entry，`S` 外保留原暂存条目与其受支持标志
+/// （`ls-files -v` 可见的 assume-unchanged / skip-worktree 等标记）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitIndexSuccessor {
+    pub base_index_digest: Option<String>,
+    pub base_entries_digest: String,
+    pub entries_digest: String,
+    pub changes: Vec<CommitIndexEntryChange>,
+    /// `S` 外：`I'` 与 `I` 的暂存条目和标志逐条相同。
+    pub unselected_index: CommitTreeScope,
+}
+
+/// 私有 index 构树的只读结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitTreePreview {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub plan_digest: String,
+    pub parent_oid: String,
+    /// `H`：固定父提交的树。
+    pub parent_tree_oid: String,
+    /// `C`：私有对象库中的选中树；返回时临时对象已被清理，OID 只用于本次观测。
+    pub tree_oid: String,
+    pub tree_digest: String,
+    pub parent_tree_digest: String,
+    /// `S` 外：`C` 与 `H` 逐 entry 相等。
+    pub unselected_tree: CommitTreeScope,
+    /// `S` 内：`C` 等于批准内容。
+    pub selected: Vec<CommitSelectedTreeEntry>,
+    pub renames: Vec<CommitRenameConfirmation>,
+    pub index_successor: CommitIndexSuccessor,
+    /// 私有 index 与临时对象已在返回前清理。
+    pub private_state_cleaned: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CommitTreeError {
+    #[error("提交选中树请求无效：{0}")]
+    Invalid(&'static str),
+    #[error("提交选中树超出构树预算：{0}")]
+    Budget(&'static str),
+    #[error(transparent)]
+    Preview(#[from] CommitPreviewError),
+    #[error("计划摘要与当前观察值不一致：旧批准已失效")]
+    DigestMismatch,
+    #[error("构树过程中观察值发生漂移，私有 index 已丢弃")]
+    Drift,
+    #[error("树级不变量不成立：{0}")]
+    Invariant(&'static str),
+    #[error("提交选中树构树超时，私有 index 已丢弃")]
+    Timeout,
+    #[error("Git 返回的数据不可信：{0}")]
+    Output(&'static str),
+    #[error("Git 退出码 {code:?}: {stderr:?}")]
+    Git { code: Option<i32>, stderr: Vec<u8> },
+    #[error(transparent)]
+    Probe(#[from] GitError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+impl GitProbe {
+    /// 在私有 index 中从固定父树 `H` 构造选中树 `C`，返回树级不变量证据与 `I'` 影子。
+    ///
+    /// # 步骤
+    ///
+    /// 1. 复算预检并对比 [`commit_plan_digest`]：HEAD、目标 ref、主 index、选中内容、策略与
+    ///    hooks/签名摘要任一漂移都使旧批准失效。
+    /// 2. 在应用状态目录下随机独占创建私有 index 与私有对象库；私有 index 由 `H` 初始化，
+    ///    只写入授权路径的最终版本，删除也只作用于授权路径。
+    /// 3. `write-tree` 得到 `C` 后逐 entry 复核：`S` 外与 `H` 完全相等，`S` 内等于批准内容，
+    ///    重命名按源删/目标增成对确认。
+    /// 4. 影子构造主 index 后继 `I'`：`S` 内取 `C` 的 entry，`S` 外保留原暂存与受支持标志，
+    ///    返回摘要与逐条差异。
+    /// 5. 无论成功或失败都清理私有 index 与临时对象；不写 ref、不改主 index、不建用户分支、
+    ///    不动工作树，也不调用任何常规提交 hooks。
+    pub async fn build_commit_tree(
+        &self,
+        directory: impl AsRef<Path>,
+        plan: &CommitPlanPreview,
+        policy: &CommitPolicy,
+    ) -> Result<CommitTreePreview, CommitTreeError> {
+        let directory = directory.as_ref();
+        if !directory.is_absolute() {
+            return Err(CommitTreeError::Invalid("构树入口必须是绝对路径"));
+        }
+        let root = directory.canonicalize()?;
+        if !root.is_dir() {
+            return Err(CommitTreeError::Invalid("构树入口必须是工作树根目录"));
+        }
+        validate_policy(policy)?;
+        if !plan.executable() {
+            return Err(CommitTreeError::Preview(CommitPreviewError::Blocked(
+                Box::new(plan.clone()),
+            )));
+        }
+        if !plan.digest_is_current() {
+            return Err(CommitTreeError::DigestMismatch);
+        }
+        if plan.parent_oid.is_none() || plan.target_ref.is_none() {
+            return Err(CommitTreeError::Invalid("计划缺少固定的父提交或目标 ref"));
+        }
+        let state = commit_state_directory(policy, &root, &plan.bindings)?;
+        // 复算预检：任一观察值漂移都会改变摘要，因此不必信任调用方持有的旧计划内容。
+        let request = CommitPreviewRequest::new(
+            plan.selections
+                .iter()
+                .map(|selection| CommitSelection {
+                    path: selection.path.clone(),
+                    source: selection.source,
+                })
+                .collect(),
+        );
+        let approved = self.preview_commit(&root, &request, policy).await?;
+        verify_commit_plan(plan, &approved)?;
+        let snapshot = self.probe(&root).await?;
+        if snapshot.root != root {
+            return Err(CommitTreeError::Invalid("构树入口必须是工作树根目录"));
+        }
+        if let HeadState::Attached { oid, .. } = &snapshot.head
+            && Some(oid.as_str()) == plan.parent_oid.as_deref()
+        {
+        } else {
+            return Err(CommitTreeError::Drift);
+        }
+        let main = Runner {
+            probe: self,
+            root: &root,
+            deadline: Instant::now() + policy.total_timeout,
+            max_output: policy.max_output_bytes,
+            timeout: policy.command_timeout,
+        };
+        let objects = main.git_path("objects").await?;
+        let private = CommitPrivate::create(
+            &state,
+            &root,
+            &approved.bindings.git_dir,
+            &approved.bindings.common_dir,
+            &objects,
+        )?;
+        let result = build_selected_tree(&main, &private, &approved, plan, policy).await;
+        // 无论成功或失败都清理私有 index 与临时对象；清理失败不掩盖原始错误。
+        let cleanup = private.cleanup();
+        let mut preview = result?;
+        cleanup?;
+        preview.private_state_cleaned = true;
+        Ok(preview)
+    }
+}
+
+/// 私有 index 与私有对象库：随机独占创建在应用状态目录下，返回前整体删除。
+struct CommitPrivate {
+    path: PathBuf,
+    index: PathBuf,
+    objects: PathBuf,
+    alternates: OsString,
+}
+
+impl CommitPrivate {
+    fn create(
+        state: &Path,
+        root: &Path,
+        git_dir: &Path,
+        common_dir: &Path,
+        objects: &Path,
+    ) -> Result<Self, CommitTreeError> {
+        for directory in [root, git_dir, common_dir] {
+            if state_conflicts(state, directory) {
+                return Err(CommitTreeError::Invalid(
+                    "应用状态目录不能位于工作树或 Git 元数据内",
+                ));
+            }
+        }
+        let path = state.join(format!("commit-tree-{}", operation_id()));
+        // 随机名独占创建：同名目录已存在时失败，而不是复用一个来历不明的 index。
+        fs::create_dir(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        }
+        let objects_dir = path.join("objects");
+        if let Err(error) = fs::create_dir(&objects_dir) {
+            let _ = remove_private(&path);
+            return Err(error.into());
+        }
+        let alternates = match alternate_objects(objects) {
+            Ok(alternates) => alternates,
+            Err(error) => {
+                let _ = remove_private(&path);
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            index: path.join("index"),
+            objects: objects_dir,
+            alternates,
+            path,
+        })
+    }
+
+    fn cleanup(&self) -> io::Result<()> {
+        remove_private(&self.path)
+    }
+}
+
+impl Drop for CommitPrivate {
+    fn drop(&mut self) {
+        // 显式清理失败或提前返回时仍要移除私有 index 与临时对象。
+        let _ = remove_private(&self.path);
+    }
+}
+
+/// 只作用于私有 index 与私有对象库的 Git 命令：主 index 与真实对象库都不参与写入。
+struct TreeRunner<'a> {
+    probe: &'a GitProbe,
+    root: &'a Path,
+    index: &'a Path,
+    objects: &'a Path,
+    alternates: &'a OsStr,
+    deadline: Instant,
+    max_output: u64,
+    timeout: Duration,
+}
+
+impl TreeRunner<'_> {
+    async fn run(&self, args: &[&str]) -> Result<Vec<u8>, CommitTreeError> {
+        self.run_input(args, None).await
+    }
+
+    async fn run_input(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, CommitTreeError> {
+        let output = self.output(args, input).await?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            Err(CommitTreeError::Git {
+                code: output.status.code(),
+                stderr: output.stderr,
+            })
+        }
+    }
+
+    async fn write_blob(&self, bytes: &[u8]) -> Result<Vec<u8>, CommitTreeError> {
+        self.run_input(&["hash-object", "-w", "--stdin"], Some(bytes))
+            .await
+    }
+
+    async fn output(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, CommitTreeError> {
+        let remaining = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(CommitTreeError::Timeout)?;
+        // Windows 的 `\\?\` verbatim 前缀不能可靠交给 Git 做 index/objects 路径。
+        #[cfg(windows)]
+        let index = crate::worktree_lifecycle::native_command_path(self.index)
+            .map_err(|_| CommitTreeError::Invalid("私有 index 路径无法无损传给 Git"))?;
+        #[cfg(not(windows))]
+        let index = self.index;
+        #[cfg(windows)]
+        let objects = crate::worktree_lifecycle::native_command_path(self.objects)
+            .map_err(|_| CommitTreeError::Invalid("私有对象目录无法无损传给 Git"))?;
+        #[cfg(not(windows))]
+        let objects = self.objects;
+        let mut command = self.probe.command(self.root);
+        command
+            .env("GIT_INDEX_FILE", index)
+            .env("GIT_OBJECT_DIRECTORY", &objects)
+            // 真实对象库只作为只读 alternate 参与查询；新对象一律写进私有对象库。
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", self.alternates)
+            // 与参考实现一致：临时对象库不得因 filter/hooks 发布依赖它的 ref。
+            .env("GIT_QUARANTINE_PATH", &objects)
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_LFS_SKIP_SMUDGE", "1")
+            .env("GIT_PAGER", "cat")
+            .env("GIT_EXTERNAL_DIFF", "")
+            .args([
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "index.sparse=false",
+                "-c",
+                "core.sparseCheckout=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "core.ignoreStat=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "core.hooksPath=",
+            ])
+            .args(args)
+            .stdin(Stdio::piped());
+        let mut child = command.spawn()?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or(CommitTreeError::Invalid("缺少 stdin 管道"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(CommitTreeError::Invalid("缺少 stdout 管道"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or(CommitTreeError::Invalid("缺少 stderr 管道"))?;
+        let result = tokio::time::timeout(remaining.min(self.timeout), async {
+            let write = async {
+                if let Some(bytes) = input {
+                    stdin.write_all(bytes).await?;
+                }
+                stdin.shutdown().await?;
+                drop(stdin);
+                Ok::<(), CommitTreeError>(())
+            };
+            let (_, stdout, stderr, status) = tokio::try_join!(
+                write,
+                tree_bounded(stdout, self.max_output),
+                tree_bounded(stderr, self.max_output.min(65536)),
+                async { child.wait().await.map_err(CommitTreeError::from) }
+            )?;
+            Ok::<Output, CommitTreeError>(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        })
+        .await
+        .unwrap_or(Err(CommitTreeError::Timeout));
+        if result.is_err() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        result
+    }
+}
+
+async fn tree_bounded(
+    reader: impl AsyncRead + Unpin,
+    limit: u64,
+) -> Result<Vec<u8>, CommitTreeError> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > limit {
+        return Err(CommitTreeError::Budget("Git 输出超出构树预算"));
+    }
+    Ok(bytes)
+}
+
+async fn build_selected_tree(
+    main: &Runner<'_>,
+    private: &CommitPrivate,
+    approved: &CommitPlanPreview,
+    plan: &CommitPlanPreview,
+    policy: &CommitPolicy,
+) -> Result<CommitTreePreview, CommitTreeError> {
+    let root = main.root;
+    let parent = plan
+        .parent_oid
+        .clone()
+        .ok_or(CommitTreeError::Invalid("计划缺少固定的父提交"))?;
+    let parent_tree_ref = format!("{parent}^{{tree}}");
+    let parent_tree = oid(&main
+        .run(&["rev-parse", "--verify", &parent_tree_ref])
+        .await?)
+    .map_err(CommitTreeError::Preview)?;
+    let runner = TreeRunner {
+        probe: main.probe,
+        root,
+        index: &private.index,
+        objects: &private.objects,
+        alternates: private.alternates.as_os_str(),
+        deadline: main.deadline,
+        max_output: main.max_output,
+        timeout: main.timeout,
+    };
+    runner.run(&["read-tree", &parent_tree]).await?;
+
+    // 只写入授权路径：新增/修改取批准内容，删除只作用于被授权的路径。
+    let zeros = "0".repeat(parent_tree.len());
+    let mut records = Vec::new();
+    let mut selected_bytes = 0_u64;
+    for selection in &approved.selections {
+        if Instant::now() >= main.deadline {
+            return Err(CommitTreeError::Timeout);
+        }
+        let relative = safe_path(&selection.path)?;
+        match (&selection.planned, selection.change) {
+            (Some(entry), _) => {
+                if selection.source == CommitContentSource::Worktree {
+                    match read_worktree(root, &relative, policy.max_file_bytes)? {
+                        WorktreeRead::Regular { bytes, executable } => {
+                            selected_bytes = selected_bytes.saturating_add(bytes.len() as u64);
+                            if selected_bytes > policy.max_total_bytes {
+                                return Err(CommitTreeError::Budget("选中内容超出构树预算"));
+                            }
+                            let mode = if executable { "100755" } else { "100644" };
+                            // 读取到的字节与审批时不一致，或权限位已变化，都不能进树。
+                            if mode != entry.mode {
+                                return Err(CommitTreeError::Drift);
+                            }
+                            let blob = oid(&runner.write_blob(&bytes).await?)
+                                .map_err(CommitTreeError::Preview)?;
+                            if blob != entry.blob_oid {
+                                return Err(CommitTreeError::Drift);
+                            }
+                            push_index_record(&mut records, mode, &blob, &selection.path);
+                        }
+                        WorktreeRead::Absent
+                        | WorktreeRead::Special
+                        | WorktreeRead::Oversized(_) => return Err(CommitTreeError::Drift),
+                    }
+                } else {
+                    // 暂存来源：blob 已在对象库中，其 OID 已被主 index 摘要绑定。
+                    push_index_record(&mut records, &entry.mode, &entry.blob_oid, &selection.path);
+                }
+            }
+            (None, CommitChangeKind::Deleted) => {
+                if selection.source == CommitContentSource::Worktree
+                    && !matches!(
+                        read_worktree(root, &relative, policy.max_file_bytes)?,
+                        WorktreeRead::Absent
+                    )
+                {
+                    return Err(CommitTreeError::Drift);
+                }
+                push_removal_record(&mut records, &zeros, &selection.path);
+            }
+            (None, _) => {
+                return Err(CommitTreeError::Invalid("选中路径没有可提交的批准内容"));
+            }
+        }
+    }
+    if records.len() as u64 > policy.max_output_bytes {
+        return Err(CommitTreeError::Budget("私有 index 写入清单超出预算"));
+    }
+    runner
+        .run_input(
+            &["update-index", "-z", "--add", "--index-info"],
+            Some(&records),
+        )
+        .await?;
+    let tree = oid(&runner.run(&["write-tree"]).await?).map_err(CommitTreeError::Preview)?;
+
+    // 树级不变量：用实际树对象复核，而不是只看 `write-tree` 的返回码。
+    let parent_entries = parse_tree_entries(
+        &runner
+            .run(&["ls-tree", "-r", "-z", "--full-tree", &parent_tree])
+            .await?,
+    )?;
+    let tree_entries = parse_tree_entries(
+        &runner
+            .run(&["ls-tree", "-r", "-z", "--full-tree", &tree])
+            .await?,
+    )?;
+    let selected_paths = approved
+        .selections
+        .iter()
+        .map(|selection| selection.path.clone())
+        .collect::<BTreeSet<Vec<u8>>>();
+
+    let mut selected = Vec::with_capacity(approved.selections.len());
+    for selection in &approved.selections {
+        let actual = tree_entries.get(&selection.path).cloned();
+        let verified = match (&selection.planned, &actual) {
+            (Some(expected), Some(actual)) => expected == actual,
+            (None, None) => selection.change == CommitChangeKind::Deleted,
+            _ => false,
+        };
+        if !verified {
+            return Err(CommitTreeError::Invariant(
+                "选中路径在私有树中不等于批准内容",
+            ));
+        }
+        selected.push(CommitSelectedTreeEntry {
+            path: selection.path.clone(),
+            expected: selection.planned.clone(),
+            actual,
+            verified,
+        });
+    }
+
+    let mut unselected_tree = BTreeMap::new();
+    let mut unselected_parent = BTreeMap::new();
+    for (path, entry) in &tree_entries {
+        if selected_paths.contains(path) {
+            continue;
+        }
+        let Some(head) = parent_entries.get(path) else {
+            return Err(CommitTreeError::Invariant("私有树出现 S 外新条目"));
+        };
+        if head != entry {
+            return Err(CommitTreeError::Invariant("S 外条目与父树不一致"));
+        }
+        unselected_tree.insert(path.clone(), entry.clone());
+        unselected_parent.insert(path.clone(), head.clone());
+    }
+    for (path, entry) in &parent_entries {
+        if selected_paths.contains(path) {
+            continue;
+        }
+        if tree_entries.get(path) != Some(entry) {
+            return Err(CommitTreeError::Invariant("S 外条目在私有树中缺失或被改写"));
+        }
+    }
+    let unselected_digest = tree_digest(&unselected_tree);
+    if tree_digest(&unselected_parent) != unselected_digest {
+        return Err(CommitTreeError::Invariant("S 外条目摘要不一致"));
+    }
+
+    let mut renames = Vec::with_capacity(approved.renames.len());
+    for rename in &approved.renames {
+        let source_removed = !tree_entries.contains_key(&rename.from);
+        let target_added = tree_entries
+            .get(&rename.to)
+            .is_some_and(|entry| entry.blob_oid == rename.blob_oid);
+        if !source_removed || !target_added {
+            return Err(CommitTreeError::Invariant(
+                "重命名未在树上按源删/目标增成对确认",
+            ));
+        }
+        renames.push(CommitRenameConfirmation {
+            from: rename.from.clone(),
+            to: rename.to.clone(),
+            blob_oid: rename.blob_oid.clone(),
+            source_removed,
+            target_added,
+        });
+    }
+
+    // 主 index 后继 `I'`：从原 `I` 复制，`S` 内换成 `C` 的 entry，`S` 外原样保留。
+    let index_path = main.git_path("index").await?;
+    let base_index_digest = read_index_digest(&index_path)?;
+    if base_index_digest != plan.bindings.index_digest {
+        return Err(CommitTreeError::Drift);
+    }
+    let listed = main.run(&["ls-files", "--stage", "-v", "-z"]).await?;
+    let base = parse_index_entries(&listed)?;
+    let mut before = BTreeMap::new();
+    let mut tags = BTreeMap::new();
+    for (path, (entry, tag)) in &base {
+        before.insert(path.clone(), entry.clone());
+        tags.insert(path.clone(), *tag);
+    }
+    let mut after = before.clone();
+    let mut changes = Vec::new();
+    for selection in &approved.selections {
+        match tree_entries.get(&selection.path) {
+            Some(entry) => {
+                after.insert(selection.path.clone(), entry.clone());
+            }
+            None => {
+                after.remove(&selection.path);
+            }
+        }
+        let (before_entry, after_entry) = (
+            before.get(&selection.path).cloned(),
+            after.get(&selection.path).cloned(),
+        );
+        if before_entry != after_entry {
+            changes.push(CommitIndexEntryChange {
+                path: selection.path.clone(),
+                before: before_entry,
+                after: after_entry,
+            });
+        }
+    }
+    changes.sort_by(|left, right| left.path.cmp(&right.path));
+    let (unselected_entries, unselected_digest_index) =
+        shadow_index_scope(&before, &tags, &selected_paths)?;
+    let (successor_entries, successor_digest) = shadow_index_scope(&after, &tags, &selected_paths)?;
+    if unselected_entries != successor_entries || unselected_digest_index != successor_digest {
+        return Err(CommitTreeError::Invariant(
+            "I' 没有保留 S 外的暂存内容或受支持标志",
+        ));
+    }
+
+    // 收口漂移核验：HEAD、目标 ref、父树与主 index 在构树期间都没有变化。
+    let head = oid(&main.run(&["rev-parse", "--verify", "HEAD"]).await?)
+        .map_err(CommitTreeError::Preview)?;
+    if head != parent {
+        return Err(CommitTreeError::Drift);
+    }
+    let symbolic = main
+        .accepted(&["symbolic-ref", "-q", "HEAD"], None, &[1])
+        .await?;
+    if strip_newline(&symbolic).map(<[u8]>::to_vec) != plan.target_ref.clone() {
+        return Err(CommitTreeError::Drift);
+    }
+    let parent_tree_again = oid(&main
+        .run(&["rev-parse", "--verify", &parent_tree_ref])
+        .await?)
+    .map_err(CommitTreeError::Preview)?;
+    if parent_tree_again != parent_tree {
+        return Err(CommitTreeError::Drift);
+    }
+    if read_index_digest(&index_path)? != plan.bindings.index_digest {
+        return Err(CommitTreeError::Drift);
+    }
+
+    Ok(CommitTreePreview {
+        schema_version: TREE_SCHEMA_VERSION,
+        operation_id: operation_id(),
+        plan_digest: plan.plan_digest.clone(),
+        parent_oid: parent,
+        parent_tree_oid: parent_tree,
+        tree_digest: tree_digest(&tree_entries),
+        parent_tree_digest: tree_digest(&parent_entries),
+        tree_oid: tree,
+        unselected_tree: CommitTreeScope {
+            entries: unselected_tree.len(),
+            digest: unselected_digest,
+            verified: true,
+        },
+        selected,
+        renames,
+        index_successor: CommitIndexSuccessor {
+            base_index_digest,
+            base_entries_digest: entries_digest(&before),
+            entries_digest: entries_digest(&after),
+            changes,
+            unselected_index: CommitTreeScope {
+                entries: successor_entries,
+                digest: successor_digest,
+                verified: true,
+            },
+        },
+        private_state_cleaned: false,
+        created_at: Utc::now(),
+    })
+}
+
+/// 应用状态目录必须显式、绝对、已存在，且不能落在工作树或 Git 元数据里。
+fn commit_state_directory(
+    policy: &CommitPolicy,
+    root: &Path,
+    bindings: &CommitPlanBindings,
+) -> Result<PathBuf, CommitTreeError> {
+    if policy.state_directory.as_os_str().is_empty() {
+        return Err(CommitTreeError::Invalid("必须显式指定应用状态目录"));
+    }
+    if !policy.state_directory.is_absolute() {
+        return Err(CommitTreeError::Invalid("应用状态目录必须为绝对路径"));
+    }
+    let state = policy.state_directory.canonicalize()?;
+    if !state.is_dir() {
+        return Err(CommitTreeError::Invalid("应用状态目录必须是已存在的目录"));
+    }
+    for directory in [
+        root,
+        bindings.git_dir.as_path(),
+        bindings.common_dir.as_path(),
+    ] {
+        if state_conflicts(&state, directory) {
+            return Err(CommitTreeError::Invalid(
+                "应用状态目录不能位于工作树或 Git 元数据内",
+            ));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if state.metadata()?.mode() & 0o077 != 0 {
+            return Err(CommitTreeError::Invalid("应用状态目录必须为独占权限"));
+        }
+    }
+    Ok(state)
+}
+
+fn state_conflicts(state: &Path, directory: &Path) -> bool {
+    let Ok(directory) = directory.canonicalize() else {
+        return false;
+    };
+    state.starts_with(directory)
+}
+
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` 里只有真实对象库一项。
+///
+/// 分隔符随平台不同（Windows `;`、其它 `:`），且 Git 会对双引号条目做 C 风格反转义，
+/// 因此含分隔符或引号的对象目录直接失败关闭，而不是拼一个可能被误解析的路径。
+fn alternate_objects(objects: &Path) -> Result<OsString, CommitTreeError> {
+    let text = objects
+        .to_str()
+        .ok_or(CommitTreeError::Invalid("Git 对象目录无法无损表示"))?;
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    if text.is_empty() || text.contains(separator) || text.contains('"') {
+        return Err(CommitTreeError::Invalid(
+            "Git 对象目录路径包含环境变量分隔符",
+        ));
+    }
+    Ok(OsString::from(text))
+}
+
+/// 删除私有目录；Git 的松散对象是只读文件，先解除只读再删除。
+fn remove_private(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            remove_private(&entry?.path())?;
+        }
+        make_writable(path, &metadata)?;
+        fs::remove_dir(path)
+    } else {
+        make_writable(path, &metadata)?;
+        fs::remove_file(path)
+    }
+}
+
+/// Git 在 Windows 上把松散对象标成只读；删除前必须解除该属性。
+///
+/// Unix 下只读位不影响目录项删除，所以不对文件权限做任何额外改写。
+#[allow(clippy::permissions_set_readonly_false)] // 仅 Windows 分支执行：清除 Git 设置的只读属性
+fn make_writable(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            fs::set_permissions(path, permissions)?;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, metadata);
+    }
+    Ok(())
+}
+
+fn push_index_record(records: &mut Vec<u8>, mode: &str, blob_oid: &str, path: &[u8]) {
+    records.extend_from_slice(mode.as_bytes());
+    records.push(b' ');
+    records.extend_from_slice(blob_oid.as_bytes());
+    records.push(b'\t');
+    records.extend_from_slice(path);
+    records.push(0);
+}
+
+fn push_removal_record(records: &mut Vec<u8>, zeros: &str, path: &[u8]) {
+    records.extend_from_slice(b"0 ");
+    records.extend_from_slice(zeros.as_bytes());
+    records.push(b'\t');
+    records.extend_from_slice(path);
+    records.push(0);
+}
+
+fn parse_tree_entries(
+    listed: &[u8],
+) -> Result<BTreeMap<Vec<u8>, CommitTreeEntry>, CommitTreeError> {
+    Ok(parse_tree(listed)?
+        .into_iter()
+        .map(|(path, entry)| {
+            (
+                path,
+                CommitTreeEntry {
+                    mode: entry.mode,
+                    blob_oid: entry.oid,
+                },
+            )
+        })
+        .collect())
+}
+
+/// `ls-files --stage -v -z`：`<tag> <mode> <oid> <stage>\t<path>`。
+fn parse_index_entries(
+    listed: &[u8],
+) -> Result<BTreeMap<Vec<u8>, (CommitTreeEntry, u8)>, CommitTreeError> {
+    let mut entries = BTreeMap::new();
+    for record in listed
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+    {
+        let (meta, path) = record
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .map(|at| (&record[..at], &record[at + 1..]))
+            .ok_or(CommitTreeError::Output("index 条目缺少路径分隔符"))?;
+        let fields = meta.split(|byte| *byte == b' ').collect::<Vec<_>>();
+        if fields.len() != 4 || fields[0].len() != 1 || path.is_empty() {
+            return Err(CommitTreeError::Output("index 条目字段数量错误"));
+        }
+        let tag = fields[0][0];
+        let mode = ascii(fields[1])?;
+        let blob_oid = oid(fields[2]).map_err(CommitTreeError::Preview)?;
+        if ascii(fields[3])? != "0" {
+            return Err(CommitTreeError::Output("index 存在非 stage-0 条目"));
+        }
+        if entries
+            .insert(path.to_vec(), (CommitTreeEntry { mode, blob_oid }, tag))
+            .is_some()
+        {
+            return Err(CommitTreeError::Output("index 含重复 stage-0 条目"));
+        }
+    }
+    Ok(entries)
+}
+
+/// 一段树的逐 entry 摘要：路径、模式与 blob OID 全部参与。
+fn tree_digest(entries: &BTreeMap<Vec<u8>, CommitTreeEntry>) -> String {
+    let mut bytes = Vec::with_capacity(entries.len() * 96);
+    bytes.extend_from_slice(TREE_MAGIC);
+    bytes.extend_from_slice(&(entries.len() as u64).to_be_bytes());
+    for (path, entry) in entries {
+        push_field(&mut bytes, path);
+        push_field(&mut bytes, entry.mode.as_bytes());
+        push_field(&mut bytes, entry.blob_oid.as_bytes());
+    }
+    hex(&Sha256::digest(&bytes))
+}
+
+/// `S` 外的暂存条目摘要，标志位（`ls-files -v` 标签）同样参与。
+fn shadow_index_scope(
+    entries: &BTreeMap<Vec<u8>, CommitTreeEntry>,
+    tags: &BTreeMap<Vec<u8>, u8>,
+    selected: &BTreeSet<Vec<u8>>,
+) -> Result<(usize, String), CommitTreeError> {
+    let mut bytes = Vec::with_capacity(entries.len() * 96);
+    bytes.extend_from_slice(TREE_INDEX_MAGIC);
+    let mut count = 0usize;
+    for (path, entry) in entries {
+        if selected.contains(path) {
+            continue;
+        }
+        let tag = tags
+            .get(path)
+            .ok_or(CommitTreeError::Invariant("I' 的 S 外条目不在 I 中"))?;
+        push_field(&mut bytes, path);
+        push_field(&mut bytes, entry.mode.as_bytes());
+        push_field(&mut bytes, entry.blob_oid.as_bytes());
+        bytes.push(*tag);
+        count += 1;
+    }
+    bytes.extend_from_slice(&(count as u64).to_be_bytes());
+    Ok((count, hex(&Sha256::digest(&bytes))))
+}
+
+fn read_index_digest(path: &Path) -> Result<Option<String>, CommitTreeError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            if metadata.len() > HARD_MAX_INDEX_BYTES {
+                return Err(CommitTreeError::Budget("主 index 超出构树预算"));
+            }
+            Ok(Some(hex(&Sha256::digest(fs::read(path)?))))
+        }
+        Ok(_) => Err(CommitTreeError::Invalid("主 index 不是普通文件")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
