@@ -1348,7 +1348,9 @@ async fn websocket_subscriber_receives_m6_events_while_late_client_gets_none() {
 // Git 只读预览接线（Issue #200）
 // ---------------------------------------------------------------------------
 
+#[cfg(any(windows, target_os = "linux"))]
 use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope, GitProbe};
+#[cfg(any(windows, target_os = "linux"))]
 use soxu_protocol::{
     CheckpointId, CommitPreviewRequest, RewindPreviewRequest, RewindTargetAction,
     RewindWorktreeTarget,
@@ -1357,14 +1359,18 @@ use soxu_protocol::{
 /// Checkpoint 记录编码（`soxu-git` 的 `record::encoding::Reader::id`）要求工作区与会话
 /// 标识是 **32 位十六进制**。夹具因此用 32 位十六进制 ID 登记工作区，使真实 Checkpoint
 /// 记录能落盘并被预览回读——这与本切片把协议 ID 原样交给 soxu-git 的等口径一致。
+#[cfg(any(windows, target_os = "linux"))]
 const GIT_WORKSPACE_ID: &str = "8620b1e0d5c34f7a9e2f4b6d8c0a1e3f";
+#[cfg(any(windows, target_os = "linux"))]
 const GIT_SESSION_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+#[cfg(any(windows, target_os = "linux"))]
 const GIT_PROJECT_ID: &str = "prj_git_preview";
 
 /// Git 预览夹具：真实仓库 + 真实 Checkpoint 记录 + 已登记工作区。
 ///
 /// 与 `soxu-git` 自家夹具同源：真 git 子进程建仓，但只读命令一律带
 /// `GIT_OPTIONAL_LOCKS=0`，避免夹具自己刷新 index 把「只读证据」弄脏。
+#[cfg(any(windows, target_os = "linux"))]
 struct GitPreviewFixture {
     // 只靠 Drop 回收临时目录：字段本身不被读取，故以下划线起始避免无用告警。
     _repo_dir: TempDir,
@@ -1375,6 +1381,7 @@ struct GitPreviewFixture {
     checkpoint_id: String,
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 impl GitPreviewFixture {
     async fn new() -> Self {
         let repo_dir = TempDir::new().expect("建立 Git 夹具目录");
@@ -1496,6 +1503,7 @@ fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
         .expect("运行夹具 Git")
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
     let output = git_output(repo, args);
     assert!(
@@ -1507,6 +1515,7 @@ fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 /// 只读快照：HEAD、主 index、工作树、refs 与对象库计数。
+#[cfg(any(windows, target_os = "linux"))]
 fn repository_snapshot(repo: &Path) -> Vec<(String, Vec<u8>)> {
     let commands: [(&str, &[&str]); 5] = [
         ("head_oid", &["rev-parse", "HEAD"]),
@@ -1544,6 +1553,7 @@ fn repository_snapshot(repo: &Path) -> Vec<(String, Vec<u8>)> {
     snapshot
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn blockers_of(error: &ActionableError) -> Vec<serde_json::Value> {
     let detail = error
         .diagnostic_detail
@@ -1558,6 +1568,7 @@ fn blockers_of(error: &ActionableError) -> Vec<serde_json::Value> {
 }
 
 /// 真实夹具：两个预览均接通、返回计划且阻断为空，仓库字节前后一致。
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn git_preview_rpc_returns_plan_without_touching_repository() {
     let fixture = GitPreviewFixture::new().await;
@@ -1615,6 +1626,7 @@ async fn git_preview_rpc_returns_plan_without_touching_repository() {
 }
 
 /// 未知工作区 → `NotFound`；空选中集 → `ValidationFailed`（均不触达 Git 写入面）。
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn git_preview_rpc_rejects_unknown_workspace_and_empty_selection() {
     let fixture = GitPreviewFixture::new().await;
@@ -1666,6 +1678,7 @@ async fn git_preview_rpc_rejects_unknown_workspace_and_empty_selection() {
 }
 
 /// 仓库阻断 → `Conflict` 且 blockers 非空（detached HEAD 真相）。
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn git_preview_rpc_reports_detached_head_as_conflict() {
     let fixture = GitPreviewFixture::new().await;
