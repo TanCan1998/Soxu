@@ -18,15 +18,21 @@
 //! 隔离构树（C2）由 [`GitProbe::build_commit_tree`] 提供：在应用状态目录下随机独占
 //! 创建私有 index 与私有对象库，从固定父树 `H` 出发只写入授权路径，`write-tree` 得到
 //! `C` 后按树级不变量逐 entry 复核，再产出主 index 后继 `I'` 的影子模型。构树全程不写
-//! ref、不动主 index、不改工作树；私有 index 与临时对象在成功或失败后都清理。hooks
-//! 适配器、签名、CAS 与主 index 安装属于后续发布切片，本模块仍不提供任何发布入口。
+//! ref、不动主 index、不改工作树；私有 index 与临时对象在成功或失败后都清理。
+//!
+//! 发布（C3）由 [`GitProbe::publish_commit`] 提供：先 fail-closed 拒绝存在的 hooks 与
+//! 签名要求，在真实对象库中重建选中树 `C` 并生成提交 `H'`，把 `H`、`H'` 与 `I'` 摘要
+//! 持久化为 `PublishReady` Intent，再独占原生 `index.lock`、复核全部观察值后用
+//! `update-ref <ref> H' H` 做 CAS。CAS 成功后把 `I'` 原子安装为主 index；安装失败返回
+//! [`CommitPublishError::PartialNeedsRecovery`] 并保留 Intent 与备份，**不回滚已发布的
+//! ref**。CAS 失败与任何前置拒绝都不改动 ref 与主 index。
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::BuildHasher;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -92,11 +98,16 @@ pub struct CommitPolicy {
     pub allow_binary: bool,
     /// 调用方的策略版本标识；与预算一起进入计划摘要。
     pub version: String,
-    /// 应用状态目录（绝对路径）：私有 index 与临时对象在此随机独占创建。
+    /// 应用状态目录（绝对路径）：私有 index、临时对象与发布 Intent 在此随机独占创建。
     ///
     /// 构树必须显式指定，不做隐式回退；该路径是机器本地位置，不进入
     /// [`CommitPolicy::fingerprint`]，因此计划摘要不绑定具体目录。
     pub state_directory: PathBuf,
+    /// 仅用于故障注入测试的发布阶段强制失败点。
+    ///
+    /// 不进入 [`CommitPolicy::fingerprint`]，因此不影响计划摘要：同一个策略指纹下
+    /// 注入与否只改变发布路径的可观测失败阶段，不改变任何已批准内容。
+    pub fault: CommitPublishFault,
 }
 
 impl Default for CommitPolicy {
@@ -113,6 +124,7 @@ impl Default for CommitPolicy {
             allow_binary: true,
             version: PLAN_POLICY_VERSION.to_owned(),
             state_directory: PathBuf::new(),
+            fault: CommitPublishFault::None,
         }
     }
 }
@@ -3079,4 +3091,1279 @@ fn read_index_digest(path: &Path) -> Result<Option<String>, CommitTreeError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+// ---------------------------------------------------------------------------
+// C3：发布、CAS 与主 index 同步
+// ---------------------------------------------------------------------------
+
+const PUBLISH_SCHEMA_VERSION: u32 = 1;
+const PUBLISH_INTENT_VERSION: u32 = 1;
+const MAX_PUBLISH_MESSAGE_BYTES: usize = 64 * 1024;
+const PUBLISH_TICKET_TTL_MINUTES: i64 = 15;
+
+/// 发布阶段：失败时指出卡在哪一步，成功时表示已完成的最高阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitPublishStage {
+    /// 前置检查或 CAS 之前就被拒绝；ref、主 index 与工作树均未改变。
+    Rejected,
+    /// `PublishReady` Intent 已持久化，尚未执行 CAS。
+    Prepared,
+    /// `update-ref` 的 CAS 失败，index 与工作树未改变。
+    CasConflict,
+    /// ref 已更新到 `H'`，主 index 尚未安装。
+    RefPublished,
+    /// ref、主 index 与 Intent 全部确认完成。
+    Completed,
+    /// ref 已发布但主 index 安装或核验失败；需要按 Intent 恢复。
+    PartialNeedsRecovery,
+}
+
+impl CommitPublishStage {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rejected => "rejected",
+            Self::Prepared => "prepared",
+            Self::CasConflict => "cas_conflict",
+            Self::RefPublished => "ref_published",
+            Self::Completed => "completed",
+            Self::PartialNeedsRecovery => "partial_needs_recovery",
+        }
+    }
+}
+
+/// 主 index 安装结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitIndexInstallState {
+    NotAttempted,
+    Installed,
+    Failed,
+}
+
+/// 主 index 安装证据：只含摘要与固定短语，不含机器本地路径或文件内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitIndexInstall {
+    pub state: CommitIndexInstallState,
+    /// `I'` 的 stage-0 条目摘要（由 [`CommitTreePreview`] 批准）。
+    pub expected_entries_digest: String,
+    pub installed_entries_digest: Option<String>,
+    /// 安装后的主 index 文件字节摘要。
+    pub installed_index_digest: Option<String>,
+    /// 安装前原 `I` 的字节摘要（备份文件的内容摘要）。
+    pub backup_index_digest: Option<String>,
+    /// 固定短语或 Git 原始 stderr，不含文件内容。
+    pub detail: Option<String>,
+}
+
+impl CommitIndexInstall {
+    fn not_attempted(expected: &str) -> Self {
+        Self {
+            state: CommitIndexInstallState::NotAttempted,
+            expected_entries_digest: expected.to_owned(),
+            installed_entries_digest: None,
+            installed_index_digest: None,
+            backup_index_digest: None,
+            detail: None,
+        }
+    }
+}
+
+/// `PublishReady` Intent：CAS 之前必须落盘，供崩溃后按设计表恢复。
+///
+/// 文本格式逐行 `key=value`，二进制字段（ref 名与路径）用十六进制编码，
+/// 以便在不引入额外序列化依赖的前提下稳定落盘与人工审阅。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitPublishIntent {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub stage: CommitPublishStage,
+    pub plan_digest: String,
+    pub target_ref: Vec<u8>,
+    pub branch: Vec<u8>,
+    /// `H`：CAS 期望的旧 ref 值。
+    pub old_oid: String,
+    /// `H'`：已生成并验证过的提交对象。
+    pub new_oid: String,
+    /// `C`：`H'` 的选中树。
+    pub tree_oid: String,
+    pub base_index_digest: Option<String>,
+    /// `I'` 的 stage-0 条目摘要。
+    pub successor_entries_digest: String,
+    /// `I'` 候选文件位置：安装失败时按此恢复，不重新生成未经批准的 `I'`。
+    pub successor_index_path: PathBuf,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 发布结果：含旧/新 OID、分支、index 安装结果与失败阶段。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitPublishReport {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub plan_digest: String,
+    pub stage: CommitPublishStage,
+    pub target_ref: Vec<u8>,
+    pub branch: Vec<u8>,
+    /// `H`：被替代的父提交。
+    pub old_oid: String,
+    /// `H'`：新提交；前置拒绝时为 `None`。
+    pub new_oid: Option<String>,
+    /// `C`：新提交的选中树。
+    pub tree_oid: String,
+    pub index: CommitIndexInstall,
+    /// 仅在需要恢复（CAS 冲突或部分完成）时给出 Intent 位置。
+    pub intent_path: Option<PathBuf>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 发布授权票据：绑定已批准的计划摘要、提交消息与授权期限。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitPublishTicket {
+    pub message: Vec<u8>,
+    pub approved_plan_digest: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl CommitPublishTicket {
+    /// 为已批准计划签发默认 15 分钟有效期的发布票据。
+    #[must_use]
+    pub fn approve(plan: &CommitPlanPreview, message: impl Into<Vec<u8>>) -> Self {
+        Self {
+            message: message.into(),
+            approved_plan_digest: plan.plan_digest.clone(),
+            expires_at: Utc::now() + chrono::Duration::minutes(PUBLISH_TICKET_TTL_MINUTES),
+        }
+    }
+}
+
+/// 仅用于故障注入测试的发布阶段失败点；不进入计划摘要。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CommitPublishFault {
+    #[default]
+    None,
+    /// 在持久化 Intent 之后、CAS 之前强制失败：ref、主 index 与工作树必须零改动。
+    BeforeCas,
+    /// 在锁内复核通过后、CAS 之前用一次真实 `update-ref` 模拟并发外部推进，
+    /// 使随后带 old 的 CAS 必然冲突。
+    CasConflict,
+    /// 在 CAS 成功之后强制主 index 安装失败：必须返回部分完成并保留 Intent。
+    IndexInstall,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CommitPublishError {
+    #[error("提交发布请求无效：{0}")]
+    Invalid(&'static str),
+    #[error("提交发布超出预算：{0}")]
+    Budget(&'static str),
+    #[error(transparent)]
+    Preview(#[from] CommitPreviewError),
+    #[error(transparent)]
+    Tree(#[from] CommitTreeError),
+    #[error("计划摘要或发布绑定不一致：旧批准已失效")]
+    DigestMismatch,
+    #[error("发布过程中观察值发生漂移，未写入任何 ref 或 index")]
+    Drift,
+    #[error("仓库存在 {hook} hook，首版没有受审定的 hooks 适配器")]
+    HooksUnsupported { hook: String },
+    #[error("仓库要求签名提交，首版没有受控签名器")]
+    SigningUnsupported,
+    #[error("仓库未配置可用的提交身份：{0}")]
+    IdentityMissing(&'static str),
+    #[error("提交消息被拒绝：{0}")]
+    MessageRejected(&'static str),
+    #[error("发布授权票据已过期")]
+    TicketExpired,
+    #[error("目标 ref 已被外部更新：期望 {expected}，实际 {actual:?}")]
+    CasConflict {
+        expected: String,
+        actual: Option<String>,
+    },
+    #[error("主 index.lock 已被占用，未发布任何提交")]
+    IndexLocked,
+    #[error("ref 已发布但主 index 未完成，需要按 Intent 恢复")]
+    PartialNeedsRecovery(Box<CommitPublishReport>),
+    #[error("提交发布在阶段 {0} 被注入故障")]
+    Injected(&'static str),
+    #[error("提交发布超时")]
+    Timeout,
+    #[error("Git 返回的数据不可信：{0}")]
+    Output(&'static str),
+    #[error("Git 退出码 {code:?}: {stderr:?}")]
+    Git { code: Option<i32>, stderr: Vec<u8> },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// 发布时读到的原主 index 字节与摘要。
+struct BaseIndex {
+    bytes: Vec<u8>,
+    digest: String,
+}
+
+/// 已构造并验证过的 `I'` 候选。
+struct PreparedIndex {
+    entries_digest: String,
+}
+
+impl GitProbe {
+    /// 发布已批准的结构化提交：fail-closed 检查 hooks、签名、身份与消息，在真实对象库
+    /// 中重建选中树 `C` 并生成提交 `H'`，持久化 `PublishReady` Intent，独占原生
+    /// `index.lock` 复核全部观察值后用 `update-ref <branch> H' H` 做 CAS，最后把 `I'`
+    /// 原子安装为主 index。
+    ///
+    /// # 零写入边界
+    ///
+    /// 任何前置拒绝（计划漂移、hooks、签名、身份、消息、票据过期）、`index.lock` 争用与
+    /// CAS 失败都不会改动 ref、主 index 或工作树；唯一的仓库副作用是对象库中可能留下未
+    /// 被引用的候选对象。
+    ///
+    /// # 部分完成
+    ///
+    /// CAS 成功后安装 `I'` 失败时返回 [`CommitPublishError::PartialNeedsRecovery`]，保留
+    /// Intent、`I'` 候选与原 index 备份，**不回滚已发布的 ref**。
+    pub async fn publish_commit(
+        &self,
+        directory: impl AsRef<Path>,
+        plan: &CommitPlanPreview,
+        tree: &CommitTreePreview,
+        ticket: &CommitPublishTicket,
+        policy: &CommitPolicy,
+    ) -> Result<CommitPublishReport, CommitPublishError> {
+        let directory = directory.as_ref();
+        if !directory.is_absolute() {
+            return Err(CommitPublishError::Invalid("发布入口必须是绝对路径"));
+        }
+        let root = directory.canonicalize()?;
+        if !root.is_dir() {
+            return Err(CommitPublishError::Invalid("发布入口必须是工作树根目录"));
+        }
+        validate_policy(policy)?;
+        if !plan.executable() {
+            return Err(CommitPublishError::Preview(CommitPreviewError::Blocked(
+                Box::new(plan.clone()),
+            )));
+        }
+        if !plan.digest_is_current() {
+            return Err(CommitPublishError::DigestMismatch);
+        }
+        let parent = plan
+            .parent_oid
+            .clone()
+            .ok_or(CommitPublishError::Invalid("计划缺少固定的父提交"))?;
+        let target_ref = plan
+            .target_ref
+            .clone()
+            .ok_or(CommitPublishError::Invalid("计划缺少固定的目标 ref"))?;
+        let branch = branch_of(&target_ref)?;
+        let target_ref_arg = ref_arg(&target_ref)?.to_owned();
+        if ticket.approved_plan_digest != plan.plan_digest {
+            return Err(CommitPublishError::DigestMismatch);
+        }
+        if ticket.expires_at <= Utc::now() {
+            return Err(CommitPublishError::TicketExpired);
+        }
+        // 构树结果必须属于同一个已批准计划，并绑定同一个原 index。
+        if tree.plan_digest != plan.plan_digest
+            || tree.parent_oid != parent
+            || tree.index_successor.base_index_digest != plan.bindings.index_digest
+        {
+            return Err(CommitPublishError::DigestMismatch);
+        }
+        check_message(&ticket.message)?;
+
+        let state = commit_state_directory(policy, &root, &plan.bindings)?;
+        // 复算预检：HEAD、目标 ref、主 index、选中内容、策略与 hooks 摘要必须仍产出同一计划。
+        let request = CommitPreviewRequest::new(
+            plan.selections
+                .iter()
+                .map(|selection| CommitSelection {
+                    path: selection.path.clone(),
+                    source: selection.source,
+                })
+                .collect(),
+        );
+        let approved = self.preview_commit(&root, &request, policy).await?;
+        verify_commit_plan(plan, &approved)?;
+        // 首版没有受审定的 hooks 适配器与签名器：存在即失败关闭，不发布任何东西。
+        reject_hooks(&approved.hooks)?;
+
+        let main = Runner {
+            probe: self,
+            root: &root,
+            deadline: Instant::now() + policy.total_timeout,
+            max_output: policy.max_output_bytes,
+            timeout: policy.command_timeout,
+        };
+        let (name, email) = commit_identity(&main).await?;
+
+        let index_path = main.git_path("index").await?;
+        let lock_path = sibling(&index_path, "lock")?;
+        let operation = operation_id();
+        let work = state.join(format!("commit-publish-{operation}"));
+        fs::create_dir(&work)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&work, fs::Permissions::from_mode(0o700))?;
+        }
+        let successor_path = sibling(&index_path, &format!("soxu-publish-{operation}"))?;
+        let work_index = work.join("index");
+        let backup_path = work.join("index.backup");
+        let intent_path = work.join("intent.txt");
+
+        let publish = PublishRunner {
+            read: Runner {
+                probe: self,
+                root: &root,
+                deadline: main.deadline,
+                max_output: main.max_output,
+                timeout: main.timeout,
+            },
+            index: &work_index,
+            hooks_path: &approved.hooks.hooks_path,
+        };
+
+        let base = read_base_index(&index_path)?;
+        if plan.bindings.index_digest.as_deref() != Some(base.digest.as_str()) {
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(CommitPublishError::Drift);
+        }
+        let prepared = prepare_index_successor(&publish, tree, &base, &successor_path).await?;
+        // 设计步骤 1：保存原 `I`，供安装失败时人工恢复，不覆盖用户后续暂存。
+        write_synced(&backup_path, &base.bytes)?;
+        sync_directory(&work)?;
+
+        // 在真实对象库中重建 `C` 并生成 `H'`。
+        let (tree_oid, tree_digest_value) = build_publish_tree(&publish, &approved, policy).await?;
+        if tree_oid != tree.tree_oid || tree_digest_value != tree.tree_digest {
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(CommitPublishError::Drift);
+        }
+        let commit_oid = publish
+            .commit_tree(&tree_oid, &parent, &name, &email, &ticket.message)
+            .await?;
+        // 提交对象的父与树必须是批准内容，而不是只信任 commit-tree 的退出码。
+        let commit_tree_oid = publish_oid(
+            &publish
+                .run(&["rev-parse", "--verify", &format!("{commit_oid}^{{tree}}")])
+                .await?,
+        )?;
+        let commit_parent_oid = publish_oid(
+            &publish
+                .run(&["rev-parse", "--verify", &format!("{commit_oid}^")])
+                .await?,
+        )?;
+        if commit_tree_oid != tree_oid || commit_parent_oid != parent {
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(CommitPublishError::Output(
+                "提交对象的父或树与批准内容不一致",
+            ));
+        }
+
+        let mut intent = CommitPublishIntent {
+            schema_version: PUBLISH_INTENT_VERSION,
+            operation_id: operation.clone(),
+            stage: CommitPublishStage::Prepared,
+            plan_digest: plan.plan_digest.clone(),
+            target_ref: target_ref.clone(),
+            branch: branch.clone(),
+            old_oid: parent.clone(),
+            new_oid: commit_oid.clone(),
+            tree_oid: tree_oid.clone(),
+            base_index_digest: Some(base.digest.clone()),
+            successor_entries_digest: prepared.entries_digest.clone(),
+            successor_index_path: successor_path.clone(),
+            created_at: Utc::now(),
+        };
+        write_synced(&intent_path, &encode_intent(&intent))?;
+        sync_directory(&work)?;
+
+        if policy.fault == CommitPublishFault::BeforeCas {
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(CommitPublishError::Injected("before_cas"));
+        }
+
+        // 独占原生 index.lock：没有锁时不发布。
+        let mut lock = match IndexLock::acquire(&lock_path) {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                cleanup_publish_artifacts(&work, &successor_path);
+                return Err(error);
+            }
+        };
+
+        // 锁内复核：HEAD、目标 ref、主 index 字节与选中工作树内容必须仍是批准值。
+        if let Err(error) = verify_publish_bindings(
+            &publish,
+            &approved,
+            &parent,
+            &target_ref,
+            &index_path,
+            policy,
+        )
+        .await
+        {
+            let _ = lock.take();
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(error);
+        }
+
+        let mut report = CommitPublishReport {
+            schema_version: PUBLISH_SCHEMA_VERSION,
+            operation_id: operation,
+            plan_digest: plan.plan_digest.clone(),
+            stage: CommitPublishStage::Prepared,
+            target_ref: target_ref.clone(),
+            branch,
+            old_oid: parent.clone(),
+            new_oid: Some(commit_oid.clone()),
+            tree_oid: tree_oid.clone(),
+            index: CommitIndexInstall {
+                backup_index_digest: Some(base.digest.clone()),
+                ..CommitIndexInstall::not_attempted(&prepared.entries_digest)
+            },
+            intent_path: None,
+            created_at: Utc::now(),
+        };
+
+        // CAS：`update-ref <ref> H' H` 是原子比较交换。
+        if policy.fault == CommitPublishFault::CasConflict {
+            // 真实模拟并发外部推进：让随后的带 old 的 CAS 必然冲突。
+            let decoy = publish
+                .commit_tree(&tree_oid, &parent, &name, &email, b"concurrent\n")
+                .await?;
+            let advanced = publish.update_ref(&target_ref_arg, &decoy, &parent).await?;
+            if !advanced.status.success() {
+                let _ = lock.take();
+                cleanup_publish_artifacts(&work, &successor_path);
+                return Err(CommitPublishError::Git {
+                    code: advanced.status.code(),
+                    stderr: advanced.stderr,
+                });
+            }
+        }
+        let cas = publish
+            .update_ref(&target_ref_arg, &commit_oid, &parent)
+            .await?;
+        if !cas.status.success() {
+            let actual = publish.optional_oid(&target_ref_arg).await?;
+            let _ = lock.take();
+            if actual.as_deref() != Some(parent.as_str()) {
+                // 外部已推进或删除分支：CAS 冲突，ref、主 index 与工作树保持原样，
+                // 候选对象、`I'` 候选与 Intent 均保留供审计。
+                let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::CasConflict);
+                report.stage = CommitPublishStage::CasConflict;
+                report.intent_path = Some(intent_path);
+                return Err(CommitPublishError::CasConflict {
+                    expected: parent,
+                    actual,
+                });
+            }
+            let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::CasConflict);
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(CommitPublishError::Git {
+                code: cas.status.code(),
+                stderr: cas.stderr,
+            });
+        }
+        report.stage = CommitPublishStage::RefPublished;
+        let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::RefPublished);
+
+        // 安装 `I'`：临时文件已在同目录，fsync 后用 rename 原子替换主 index。
+        let install = if policy.fault == CommitPublishFault::IndexInstall {
+            Err(io::Error::other("注入的 index 安装失败"))
+        } else {
+            install_index(&successor_path, &index_path)
+        };
+        let _ = lock.take();
+        let install = match install {
+            Ok(()) => verify_installed_index(&publish, &index_path, tree).await,
+            Err(error) => Err(CommitPublishError::Io(error)),
+        };
+        match install {
+            Ok((entries_digest, index_digest)) => {
+                report.index.state = CommitIndexInstallState::Installed;
+                report.index.installed_entries_digest = Some(entries_digest);
+                report.index.installed_index_digest = Some(index_digest);
+            }
+            Err(error) => {
+                report.stage = CommitPublishStage::PartialNeedsRecovery;
+                report.index.state = CommitIndexInstallState::Failed;
+                report.index.detail = Some(publish_error_detail(&error));
+                report.intent_path = Some(intent_path.clone());
+                let _ = persist_stage(
+                    &intent_path,
+                    &mut intent,
+                    CommitPublishStage::PartialNeedsRecovery,
+                );
+                return Err(CommitPublishError::PartialNeedsRecovery(Box::new(report)));
+            }
+        }
+
+        // 最终核验：ref 仍指向 `H'`，否则状态未知，不自动恢复也不重复提交。
+        let final_ref = publish.optional_oid(&target_ref_arg).await?;
+        if final_ref.as_deref() != Some(commit_oid.as_str()) {
+            report.stage = CommitPublishStage::PartialNeedsRecovery;
+            report.index.state = CommitIndexInstallState::Failed;
+            report.index.detail = Some("ref 在发布后被外部改写，状态未知".to_owned());
+            report.intent_path = Some(intent_path.clone());
+            let _ = persist_stage(
+                &intent_path,
+                &mut intent,
+                CommitPublishStage::PartialNeedsRecovery,
+            );
+            return Err(CommitPublishError::PartialNeedsRecovery(Box::new(report)));
+        }
+
+        report.stage = CommitPublishStage::Completed;
+        let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::Completed);
+        // 完成后 Intent 使命结束；只清理状态目录，不碰 ref、主 index 或工作树。
+        cleanup_publish_artifacts(&work, &successor_path);
+        Ok(report)
+    }
+}
+
+/// 发布侧的 Git 命令底座：私有 index（构树用）、真实对象库与真实 hooksPath。
+///
+/// 与构树的隔离底座不同，发布会把 blob/tree/commit 写入真实对象库，并且不设置空
+/// `core.hooksPath`：若探测与发布之间新增了 `reference-transaction` hook，`update-ref`
+/// 会真实执行它并可能拒绝，而不是被静默跳过。
+struct PublishRunner<'a> {
+    read: Runner<'a>,
+    index: &'a Path,
+    hooks_path: &'a Path,
+}
+
+impl PublishRunner<'_> {
+    async fn output(
+        &self,
+        index: Option<&Path>,
+        args: &[&str],
+        input: Option<&[u8]>,
+        envs: &[(&str, &OsStr)],
+    ) -> Result<Output, CommitPublishError> {
+        let remaining = self
+            .read
+            .deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(CommitPublishError::Timeout)?;
+        let mut command = self.read.probe.command(self.read.root);
+        if let Some(index) = index {
+            #[cfg(windows)]
+            let index = crate::worktree_lifecycle::native_command_path(index)
+                .map_err(|_| CommitPublishError::Invalid("index 路径无法无损传给 Git"))?;
+            #[cfg(not(windows))]
+            let index = index.to_path_buf();
+            command.env("GIT_INDEX_FILE", index);
+        }
+        let hooks_config = format!(
+            "core.hooksPath={}",
+            self.hooks_path.to_string_lossy().replace('\\', "/")
+        );
+        command
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_LFS_SKIP_SMUDGE", "1")
+            .env("GIT_PAGER", "cat")
+            .env("GIT_EXTERNAL_DIFF", "")
+            .envs(envs.iter().copied())
+            .args([
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "index.sparse=false",
+                "-c",
+                "core.sparseCheckout=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "core.ignoreStat=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                hooks_config.as_str(),
+            ])
+            .args(args)
+            .stdin(Stdio::piped());
+        let mut child = command.spawn()?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or(CommitPublishError::Invalid("缺少 stdin 管道"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(CommitPublishError::Invalid("缺少 stdout 管道"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or(CommitPublishError::Invalid("缺少 stderr 管道"))?;
+        let max_output = self.read.max_output;
+        let timeout = self.read.timeout;
+        let result = tokio::time::timeout(remaining.min(timeout), async {
+            let write = async {
+                if let Some(bytes) = input {
+                    stdin.write_all(bytes).await?;
+                }
+                stdin.shutdown().await?;
+                drop(stdin);
+                Ok::<(), CommitPublishError>(())
+            };
+            let (_, stdout, stderr, status) = tokio::try_join!(
+                write,
+                publish_bounded(stdout, max_output),
+                publish_bounded(stderr, max_output.min(65536)),
+                async { child.wait().await.map_err(CommitPublishError::from) }
+            )?;
+            Ok::<Output, CommitPublishError>(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        })
+        .await
+        .unwrap_or(Err(CommitPublishError::Timeout));
+        if result.is_err() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        result
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<Vec<u8>, CommitPublishError> {
+        self.run_input(args, None).await
+    }
+
+    async fn run_input(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, CommitPublishError> {
+        let output = self.output(Some(self.index), args, input, &[]).await?;
+        publish_success(output)
+    }
+
+    async fn run_on_index(
+        &self,
+        index: &Path,
+        args: &[&str],
+    ) -> Result<Vec<u8>, CommitPublishError> {
+        self.run_input_on_index(index, args, None).await
+    }
+
+    async fn run_input_on_index(
+        &self,
+        index: &Path,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, CommitPublishError> {
+        let output = self.output(Some(index), args, input, &[]).await?;
+        publish_success(output)
+    }
+
+    /// 只读查询：不注入 `GIT_INDEX_FILE`，读取真实主 index。
+    async fn run_repository(&self, args: &[&str]) -> Result<Vec<u8>, CommitPublishError> {
+        let output = self.output(None, args, None, &[]).await?;
+        publish_success(output)
+    }
+
+    async fn optional_oid(&self, refname: &str) -> Result<Option<String>, CommitPublishError> {
+        let output = self
+            .output(
+                None,
+                &["rev-parse", "--verify", "--quiet", refname],
+                None,
+                &[],
+            )
+            .await?;
+        if !output.status.success() {
+            if output.stderr.is_empty() {
+                return Ok(None);
+            }
+            return Err(CommitPublishError::Git {
+                code: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        Ok(Some(publish_oid(&output.stdout)?))
+    }
+
+    async fn update_ref(
+        &self,
+        refname: &str,
+        new: &str,
+        old: &str,
+    ) -> Result<Output, CommitPublishError> {
+        self.output(None, &["update-ref", refname, new, old], None, &[])
+            .await
+    }
+
+    async fn commit_tree(
+        &self,
+        tree: &str,
+        parent: &str,
+        name: &str,
+        email: &str,
+        message: &[u8],
+    ) -> Result<String, CommitPublishError> {
+        let output = self
+            .output(
+                None,
+                &["commit-tree", tree, "-p", parent],
+                Some(message),
+                &[
+                    ("GIT_AUTHOR_NAME", OsStr::new(name)),
+                    ("GIT_AUTHOR_EMAIL", OsStr::new(email)),
+                    ("GIT_COMMITTER_NAME", OsStr::new(name)),
+                    ("GIT_COMMITTER_EMAIL", OsStr::new(email)),
+                ],
+            )
+            .await?;
+        publish_oid(&publish_success(output)?)
+    }
+}
+
+async fn publish_bounded(
+    reader: impl AsyncRead + Unpin,
+    limit: u64,
+) -> Result<Vec<u8>, CommitPublishError> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > limit {
+        return Err(CommitPublishError::Budget("Git 输出超出发布预算"));
+    }
+    Ok(bytes)
+}
+
+fn publish_success(output: Output) -> Result<Vec<u8>, CommitPublishError> {
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(CommitPublishError::Git {
+            code: output.status.code(),
+            stderr: output.stderr,
+        })
+    }
+}
+
+fn publish_oid(bytes: &[u8]) -> Result<String, CommitPublishError> {
+    oid(bytes).map_err(|_| CommitPublishError::Output("Git 返回的 OID 无效"))
+}
+
+fn ref_arg(refname: &[u8]) -> Result<&str, CommitPublishError> {
+    std::str::from_utf8(refname).map_err(|_| CommitPublishError::Invalid("目标 ref 不是合法 UTF-8"))
+}
+
+fn branch_of(target_ref: &[u8]) -> Result<Vec<u8>, CommitPublishError> {
+    target_ref
+        .strip_prefix(b"refs/heads/")
+        .filter(|branch| !branch.is_empty())
+        .map(<[u8]>::to_vec)
+        .ok_or(CommitPublishError::Invalid("目标 ref 不是本地分支"))
+}
+
+/// 主 index 的兄弟路径：`index` → `index.lock`，或 `.index.soxu-publish-<op>`。
+fn sibling(index_path: &Path, suffix: &str) -> Result<PathBuf, CommitPublishError> {
+    let name = index_path
+        .file_name()
+        .ok_or(CommitPublishError::Invalid("主 index 没有文件名"))?
+        .to_string_lossy()
+        .into_owned();
+    let parent = index_path
+        .parent()
+        .ok_or(CommitPublishError::Invalid("主 index 没有父目录"))?;
+    Ok(parent.join(format!("{name}.{suffix}")))
+}
+
+fn reject_hooks(hooks: &CommitHooksSummary) -> Result<(), CommitPublishError> {
+    if let Some(hook) = hooks.hooks.iter().find(|hook| hook.present) {
+        return Err(CommitPublishError::HooksUnsupported {
+            hook: hook.name.clone(),
+        });
+    }
+    if hooks.signing.required {
+        return Err(CommitPublishError::SigningUnsupported);
+    }
+    Ok(())
+}
+
+async fn commit_identity(runner: &Runner<'_>) -> Result<(String, String), CommitPublishError> {
+    let worktree = runner
+        .boolean("--local", "extensions.worktreeConfig")
+        .await?;
+    let name = prefer_worktree(
+        worktree_value(runner, worktree, "user.name").await?,
+        runner.value("--local", "user.name").await?,
+    );
+    let email = prefer_worktree(
+        worktree_value(runner, worktree, "user.email").await?,
+        runner.value("--local", "user.email").await?,
+    );
+    Ok((
+        identity_value(name, "user.name")?,
+        identity_value(email, "user.email")?,
+    ))
+}
+
+fn identity_value(value: Option<Vec<u8>>, key: &'static str) -> Result<String, CommitPublishError> {
+    let bytes = value.ok_or(CommitPublishError::IdentityMissing(key))?;
+    let text = String::from_utf8(bytes).map_err(|_| CommitPublishError::IdentityMissing(key))?;
+    let text = text.trim().to_owned();
+    if text.is_empty()
+        || text.contains(['<', '>', '\n', '\r', '\0'])
+        || text.chars().any(char::is_control)
+    {
+        return Err(CommitPublishError::IdentityMissing(key));
+    }
+    Ok(text)
+}
+
+/// 消息检查：必填、UTF-8、无控制字符，且不命中受控隐私模式。
+fn check_message(message: &[u8]) -> Result<(), CommitPublishError> {
+    if message.is_empty() {
+        return Err(CommitPublishError::MessageRejected("提交消息不能为空"));
+    }
+    if message.len() > MAX_PUBLISH_MESSAGE_BYTES {
+        return Err(CommitPublishError::Budget("提交消息超出发布预算"));
+    }
+    let text = std::str::from_utf8(message)
+        .map_err(|_| CommitPublishError::MessageRejected("提交消息必须是 UTF-8"))?;
+    if text.trim().is_empty() {
+        return Err(CommitPublishError::MessageRejected("提交消息不能只有空白"));
+    }
+    if text
+        .chars()
+        .any(|character| character != '\n' && character != '\t' && character.is_control())
+    {
+        return Err(CommitPublishError::MessageRejected(
+            "提交消息不能包含控制字符",
+        ));
+    }
+    if sensitive_content(message) {
+        return Err(CommitPublishError::MessageRejected(
+            "提交消息疑似包含凭据或密钥",
+        ));
+    }
+    Ok(())
+}
+
+fn read_base_index(path: &Path) -> Result<BaseIndex, CommitPublishError> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(CommitPublishError::Invalid("主 index 不存在，无法构造 I'"));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_file() {
+        return Err(CommitPublishError::Invalid("主 index 不是普通文件"));
+    }
+    if metadata.len() > HARD_MAX_INDEX_BYTES {
+        return Err(CommitPublishError::Budget("主 index 超出发布预算"));
+    }
+    let bytes = fs::read(path)?;
+    let digest = hex(&Sha256::digest(&bytes));
+    Ok(BaseIndex { bytes, digest })
+}
+
+/// 从原 `I` 复制构造 `I'` 候选：`S` 内换成 `C` 的条目，`S` 外保留原暂存与标志，
+/// 再用 `ls-files` 逐条复核摘要，证明安装前的候选真的等于已批准的影子模型。
+async fn prepare_index_successor(
+    publish: &PublishRunner<'_>,
+    tree: &CommitTreePreview,
+    base: &BaseIndex,
+    successor_path: &Path,
+) -> Result<PreparedIndex, CommitPublishError> {
+    if tree.index_successor.base_index_digest.as_deref() != Some(base.digest.as_str()) {
+        return Err(CommitPublishError::Drift);
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(successor_path)?;
+    file.write_all(&base.bytes)?;
+    file.sync_all()?;
+    drop(file);
+
+    let zeros = "0".repeat(tree.parent_oid.len());
+    let mut records = Vec::with_capacity(tree.selected.len() * 96);
+    for selected in &tree.selected {
+        match &selected.actual {
+            Some(entry) => {
+                push_index_record(&mut records, &entry.mode, &entry.blob_oid, &selected.path);
+            }
+            None => push_removal_record(&mut records, &zeros, &selected.path),
+        }
+    }
+    if !records.is_empty() {
+        publish
+            .run_input_on_index(
+                successor_path,
+                &["update-index", "-z", "--add", "--index-info"],
+                Some(&records),
+            )
+            .await?;
+    }
+    let listed = publish
+        .run_on_index(successor_path, &["ls-files", "--stage", "-v", "-z"])
+        .await?;
+    let parsed = parse_index_entries(&listed)?;
+    let mut entries = BTreeMap::new();
+    let mut tags = BTreeMap::new();
+    for (path, (entry, tag)) in parsed {
+        entries.insert(path.clone(), entry);
+        tags.insert(path, tag);
+    }
+    if entries_digest(&entries) != tree.index_successor.entries_digest {
+        return Err(CommitPublishError::Tree(CommitTreeError::Invariant(
+            "I' 的选中条目与批准的 C 不一致",
+        )));
+    }
+    let selected_paths = tree
+        .selected
+        .iter()
+        .map(|selected| selected.path.clone())
+        .collect::<BTreeSet<_>>();
+    let (count, scope_digest) = shadow_index_scope(&entries, &tags, &selected_paths)?;
+    if count != tree.index_successor.unselected_index.entries
+        || scope_digest != tree.index_successor.unselected_index.digest
+    {
+        return Err(CommitPublishError::Tree(CommitTreeError::Invariant(
+            "I' 没有保留 S 外的暂存内容或受支持标志",
+        )));
+    }
+    Ok(PreparedIndex {
+        entries_digest: tree.index_successor.entries_digest.clone(),
+    })
+}
+
+/// 在真实对象库中重建 `C`：私有 index 只用于构树，对象写入主对象库。
+async fn build_publish_tree(
+    publish: &PublishRunner<'_>,
+    approved: &CommitPlanPreview,
+    policy: &CommitPolicy,
+) -> Result<(String, String), CommitPublishError> {
+    let root = publish.read.root;
+    let parent = approved
+        .parent_oid
+        .clone()
+        .ok_or(CommitPublishError::Invalid("计划缺少固定的父提交"))?;
+    let parent_tree_ref = format!("{parent}^{{tree}}");
+    let parent_tree = publish_oid(
+        &publish
+            .run(&["rev-parse", "--verify", &parent_tree_ref])
+            .await?,
+    )?;
+    publish.run(&["read-tree", &parent_tree]).await?;
+
+    let zeros = "0".repeat(parent_tree.len());
+    let mut records = Vec::new();
+    let mut selected_bytes = 0_u64;
+    for selection in &approved.selections {
+        if Instant::now() >= publish.read.deadline {
+            return Err(CommitPublishError::Timeout);
+        }
+        let relative = safe_path(&selection.path)?;
+        match (&selection.planned, selection.change) {
+            (Some(entry), _) => {
+                if selection.source == CommitContentSource::Worktree {
+                    match read_worktree(root, &relative, policy.max_file_bytes)? {
+                        WorktreeRead::Regular { bytes, executable } => {
+                            selected_bytes = selected_bytes.saturating_add(bytes.len() as u64);
+                            if selected_bytes > policy.max_total_bytes {
+                                return Err(CommitPublishError::Budget("选中内容超出发布预算"));
+                            }
+                            let mode = if executable { "100755" } else { "100644" };
+                            if mode != entry.mode {
+                                return Err(CommitPublishError::Drift);
+                            }
+                            let blob = publish_oid(
+                                &publish
+                                    .run_input(&["hash-object", "-w", "--stdin"], Some(&bytes))
+                                    .await?,
+                            )?;
+                            if blob != entry.blob_oid {
+                                return Err(CommitPublishError::Drift);
+                            }
+                            push_index_record(&mut records, mode, &blob, &selection.path);
+                        }
+                        WorktreeRead::Absent
+                        | WorktreeRead::Special
+                        | WorktreeRead::Oversized(_) => return Err(CommitPublishError::Drift),
+                    }
+                } else {
+                    push_index_record(&mut records, &entry.mode, &entry.blob_oid, &selection.path);
+                }
+            }
+            (None, CommitChangeKind::Deleted) => {
+                if selection.source == CommitContentSource::Worktree
+                    && !matches!(
+                        read_worktree(root, &relative, policy.max_file_bytes)?,
+                        WorktreeRead::Absent
+                    )
+                {
+                    return Err(CommitPublishError::Drift);
+                }
+                push_removal_record(&mut records, &zeros, &selection.path);
+            }
+            (None, _) => {
+                return Err(CommitPublishError::Invalid("选中路径没有可提交的批准内容"));
+            }
+        }
+    }
+    if !records.is_empty() {
+        publish
+            .run_input(
+                &["update-index", "-z", "--add", "--index-info"],
+                Some(&records),
+            )
+            .await?;
+    }
+    let tree = publish_oid(&publish.run(&["write-tree"]).await?)?;
+    let entries = parse_tree_entries(
+        &publish
+            .run(&["ls-tree", "-r", "-z", "--full-tree", &tree])
+            .await?,
+    )?;
+    for selection in &approved.selections {
+        let verified = match (&selection.planned, entries.get(&selection.path)) {
+            (Some(expected), Some(actual)) => expected == actual,
+            (None, None) => true,
+            _ => false,
+        };
+        if !verified {
+            return Err(CommitPublishError::Drift);
+        }
+    }
+    Ok((tree, tree_digest(&entries)))
+}
+
+/// 锁内复核：HEAD、目标 ref、主 index 字节与选中工作树内容必须仍是批准值。
+async fn verify_publish_bindings(
+    publish: &PublishRunner<'_>,
+    approved: &CommitPlanPreview,
+    parent: &str,
+    target_ref: &[u8],
+    index_path: &Path,
+    policy: &CommitPolicy,
+) -> Result<(), CommitPublishError> {
+    let head = publish_oid(&publish.run(&["rev-parse", "--verify", "HEAD"]).await?)?;
+    if head != parent {
+        return Err(CommitPublishError::Drift);
+    }
+    let symbolic = publish
+        .run_repository(&["symbolic-ref", "-q", "HEAD"])
+        .await;
+    match symbolic {
+        Ok(bytes) => {
+            if strip_newline(&bytes) != Some(target_ref) {
+                return Err(CommitPublishError::Drift);
+            }
+        }
+        Err(CommitPublishError::Git { code: Some(1), .. }) => {
+            return Err(CommitPublishError::Drift);
+        }
+        Err(error) => return Err(error),
+    }
+    if read_index_digest(index_path)? != approved.bindings.index_digest {
+        return Err(CommitPublishError::Drift);
+    }
+    for selection in &approved.selections {
+        if selection.source != CommitContentSource::Worktree {
+            continue;
+        }
+        let relative = safe_path(&selection.path)?;
+        match (
+            &selection.planned,
+            read_worktree(publish.read.root, &relative, policy.max_file_bytes)?,
+        ) {
+            (Some(entry), WorktreeRead::Regular { bytes, executable }) => {
+                let mode = if executable { "100755" } else { "100644" };
+                if mode != entry.mode {
+                    return Err(CommitPublishError::Drift);
+                }
+                let blob = publish_oid(
+                    &publish
+                        .run_input(&["hash-object", "--stdin"], Some(&bytes))
+                        .await?,
+                )?;
+                if blob != entry.blob_oid {
+                    return Err(CommitPublishError::Drift);
+                }
+            }
+            (None, WorktreeRead::Absent) => {}
+            _ => return Err(CommitPublishError::Drift),
+        }
+    }
+    Ok(())
+}
+
+/// 用 rename 原子替换主 index；候选文件已在同一目录保证同卷。
+fn install_index(successor: &Path, index: &Path) -> io::Result<()> {
+    fs::rename(successor, index)?;
+    sync_directory(
+        index
+            .parent()
+            .ok_or_else(|| io::Error::other("主 index 没有父目录"))?,
+    )
+}
+
+/// 安装后核验：主 index 的 stage-0 条目与 `S` 外暂存必须等于已批准的 `I'`。
+async fn verify_installed_index(
+    publish: &PublishRunner<'_>,
+    index_path: &Path,
+    tree: &CommitTreePreview,
+) -> Result<(String, String), CommitPublishError> {
+    let listed = publish
+        .run_repository(&["ls-files", "--stage", "-v", "-z"])
+        .await?;
+    let parsed = parse_index_entries(&listed)?;
+    let mut entries = BTreeMap::new();
+    let mut tags = BTreeMap::new();
+    for (path, (entry, tag)) in parsed {
+        entries.insert(path.clone(), entry);
+        tags.insert(path, tag);
+    }
+    let entries_digest_value = entries_digest(&entries);
+    if entries_digest_value != tree.index_successor.entries_digest {
+        return Err(CommitPublishError::Output(
+            "安装后的主 index 条目与批准的 I' 不一致",
+        ));
+    }
+    let selected_paths = tree
+        .selected
+        .iter()
+        .map(|selected| selected.path.clone())
+        .collect::<BTreeSet<_>>();
+    let (count, scope_digest) = shadow_index_scope(&entries, &tags, &selected_paths)?;
+    if count != tree.index_successor.unselected_index.entries
+        || scope_digest != tree.index_successor.unselected_index.digest
+    {
+        return Err(CommitPublishError::Output(
+            "安装后的主 index 未保留 S 外暂存内容",
+        ));
+    }
+    let index_digest = read_index_digest(index_path)?
+        .ok_or(CommitPublishError::Output("安装后的主 index 不存在"))?;
+    Ok((entries_digest_value, index_digest))
+}
+
+fn publish_error_detail(error: &CommitPublishError) -> String {
+    match error {
+        CommitPublishError::Io(error) => format!("index 安装失败：{}", error.kind()),
+        CommitPublishError::Output(detail) => (*detail).to_owned(),
+        CommitPublishError::Tree(CommitTreeError::Invariant(detail)) => (*detail).to_owned(),
+        CommitPublishError::Git { code, .. } => format!("Git 退出码 {code:?}"),
+        _ => "index 安装或核验失败".to_owned(),
+    }
+}
+
+fn cleanup_publish_artifacts(work: &Path, successor: &Path) {
+    let _ = remove_private(work);
+    let _ = fs::remove_file(successor);
+}
+
+/// 发布侧独占的原生 `index.lock`：任何返回路径都由 [`Drop`] 释放。
+struct IndexLock {
+    path: PathBuf,
+    _file: Option<fs::File>,
+}
+
+impl IndexLock {
+    fn acquire(path: &Path) -> Result<Self, CommitPublishError> {
+        let file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(CommitPublishError::IndexLocked);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            _file: Some(file),
+        })
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        self._file = None;
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(path)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+fn persist_stage(
+    path: &Path,
+    intent: &mut CommitPublishIntent,
+    stage: CommitPublishStage,
+) -> io::Result<()> {
+    intent.stage = stage;
+    write_synced(path, &encode_intent(intent))
+}
+
+/// Intent 的确定性文本编码：二进制字段用十六进制，便于人工审阅与后续恢复切片解析。
+fn encode_intent(intent: &CommitPublishIntent) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1024);
+    out.extend_from_slice(b"soxu-commit-publish-intent\n");
+    for line in [
+        format!("schema={}", intent.schema_version),
+        format!("operation={}", intent.operation_id),
+        format!("stage={}", intent.stage.as_str()),
+        format!("plan_digest={}", intent.plan_digest),
+        format!("target_ref={}", hex(&intent.target_ref)),
+        format!("branch={}", hex(&intent.branch)),
+        format!("old_oid={}", intent.old_oid),
+        format!("new_oid={}", intent.new_oid),
+        format!("tree_oid={}", intent.tree_oid),
+        format!(
+            "base_index_digest={}",
+            intent.base_index_digest.as_deref().unwrap_or("-")
+        ),
+        format!(
+            "successor_entries_digest={}",
+            intent.successor_entries_digest
+        ),
+        format!(
+            "successor_index_path={}",
+            hex(intent.successor_index_path.as_os_str().as_encoded_bytes())
+        ),
+        format!("created_at={}", intent.created_at.to_rfc3339()),
+    ] {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    out
 }

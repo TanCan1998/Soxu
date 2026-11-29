@@ -30,12 +30,14 @@ pub use checkpoint::{
 pub use commit::{
     CommitBlocker, CommitBlockerCode, CommitChangeKind, CommitConfigSource, CommitContentSource,
     CommitHookPresence, CommitHooksSummary, CommitIndexAction, CommitIndexEntryChange,
-    CommitIndexSuccessor, CommitIndexSyncPlan, CommitIndexUpdate, CommitPathPreview,
-    CommitPlanBindings, CommitPlanPreview, CommitPlanTotals, CommitPolicy, CommitPreviewError,
-    CommitPreviewRequest, CommitRenameConfirmation, CommitRenamePreview, CommitRisk,
-    CommitSelectedTreeEntry, CommitSelection, CommitSigningSummary, CommitStagedChange,
-    CommitStagedLeftover, CommitTreeEntry, CommitTreeError, CommitTreePreview, CommitTreeScope,
-    commit_plan_digest, verify_commit_plan,
+    CommitIndexInstall, CommitIndexInstallState, CommitIndexSuccessor, CommitIndexSyncPlan,
+    CommitIndexUpdate, CommitPathPreview, CommitPlanBindings, CommitPlanPreview, CommitPlanTotals,
+    CommitPolicy, CommitPreviewError, CommitPreviewRequest, CommitPublishError, CommitPublishFault,
+    CommitPublishIntent, CommitPublishReport, CommitPublishStage, CommitPublishTicket,
+    CommitRenameConfirmation, CommitRenamePreview, CommitRisk, CommitSelectedTreeEntry,
+    CommitSelection, CommitSigningSummary, CommitStagedChange, CommitStagedLeftover,
+    CommitTreeEntry, CommitTreeError, CommitTreePreview, CommitTreeScope, commit_plan_digest,
+    verify_commit_plan,
 };
 pub use diff::{
     DiffBaseline, DiffChange, DiffError, DiffFileMode, DiffKind, DiffObservation, DiffOutput,
