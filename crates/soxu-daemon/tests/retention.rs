@@ -1,13 +1,15 @@
-//! 事件日志双序号留存与磁盘回收的集成回归（Issue #167）。
+//! 事件日志双序号留存与磁盘回收的集成回归（Issue #167 / #211）。
 //!
 //! 覆盖任务书 §6 的验收项：老库升级回填、`P-1/P/H/H+1`、追平收敛（钳制而非报错）、
-//! 删空后日志头继续递增、删行中途崩溃后幂等续删、磁盘回收需显式开关、关闭开关不删行。
+//! 删空后日志头继续递增、删行中途崩溃后幂等续删、磁盘回收需显式开关、关闭开关不删行，
+//! 以及 #211 的 payload 字节预算硬上限（允许突破最短保留时长、永不动最新一行）。
 
 use chrono::Utc;
 use soxu_daemon::DaemonState;
 use soxu_daemon::store::{
-    DEFAULT_EVENT_MAX_ROWS, DEFAULT_EVENT_MIN_AGE_SECS, EVENT_MAX_ROWS_ENV, EVENT_MIN_AGE_ENV,
-    EVENT_RETENTION_ENV, EVENT_VACUUM_ENV, RetentionConfig, SqliteStore,
+    DEFAULT_EVENT_MAX_BYTES, DEFAULT_EVENT_MAX_ROWS, DEFAULT_EVENT_MIN_AGE_SECS,
+    EVENT_MAX_BYTES_ENV, EVENT_MAX_ROWS_ENV, EVENT_MIN_AGE_ENV, EVENT_RETENTION_ENV,
+    EVENT_VACUUM_ENV, RetentionConfig, SqliteStore,
 };
 use soxu_protocol::{ActionableError, DaemonEvent, ErrorCode};
 use std::path::{Path, PathBuf};
@@ -36,13 +38,27 @@ fn bulky_event(payload_bytes: usize) -> DaemonEvent {
     }
 }
 
-/// 激进留存：按行数上限裁剪，最短保留时长为 0（所有行都已「够老」）。
+/// 激进留存：按行数上限裁剪，最短保留时长为 0（所有行都已「够老」），字节预算不参与。
 fn aggressive() -> RetentionConfig {
     RetentionConfig {
         enabled: true,
         max_rows: 2,
+        max_bytes: DEFAULT_EVENT_MAX_BYTES,
         min_age: Duration::ZERO,
         batch_rows: 2,
+        vacuum: false,
+    }
+}
+
+/// 只按字节预算裁剪：行数远低于上限、`min_age` 为 7 天（所有行都「太年轻」），
+/// 因此只有字节预算这条独立上界会推进边界。
+fn byte_budget(max_bytes: u64, batch_rows: u32) -> RetentionConfig {
+    RetentionConfig {
+        enabled: true,
+        max_rows: DEFAULT_EVENT_MAX_ROWS,
+        max_bytes,
+        min_age: Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS),
+        batch_rows,
         vacuum: false,
     }
 }
@@ -78,6 +94,12 @@ fn retention_config_reads_switch_tokens() {
     let default = lookup(&[]);
     assert!(default.enabled, "缺省开启留存");
     assert_eq!(default.max_rows, DEFAULT_EVENT_MAX_ROWS);
+    assert_eq!(default.max_bytes, DEFAULT_EVENT_MAX_BYTES);
+    assert_eq!(
+        default.max_bytes,
+        1024 * 1024 * 1024,
+        "缺省字节预算为 1 GiB"
+    );
     assert_eq!(
         default.min_age,
         Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS)
@@ -91,12 +113,18 @@ fn retention_config_reads_switch_tokens() {
         (EVENT_RETENTION_ENV, "on"),
         (EVENT_MAX_ROWS_ENV, " 128 "),
         (EVENT_MIN_AGE_ENV, "60"),
+        (EVENT_MAX_BYTES_ENV, " 2048 "),
         (EVENT_VACUUM_ENV, "yes"),
     ]);
     assert!(tuned.enabled);
     assert_eq!(tuned.max_rows, 128);
     assert_eq!(tuned.min_age, Duration::from_secs(60));
+    assert_eq!(tuned.max_bytes, 2048);
     assert!(tuned.vacuum);
+
+    // `0` 是「关闭字节上限」而不是「保留 0 字节」。
+    let byte_off = lookup(&[(EVENT_MAX_BYTES_ENV, "0")]);
+    assert_eq!(byte_off.max_bytes, 0);
 }
 
 #[test]
@@ -167,6 +195,9 @@ fn head_seq_keeps_climbing_after_prune_to_empty() {
     drop(store);
     let config = RetentionConfig {
         max_rows: 0,
+        // 同时关闭字节上限：`max_rows = 0` 与 `max_bytes = 0` 的组合不得产生负数或 panic，
+        // 也不得把「字节上限关闭」误当作「保留 0 字节」。
+        max_bytes: 0,
         ..aggressive()
     };
     let store = SqliteStore::open_with_retention(&path, config).expect("重新打开数据库");
@@ -374,6 +405,7 @@ fn disabled_retention_keeps_rows_and_bookkeeping() {
     let config = RetentionConfig {
         enabled: false,
         max_rows: 0,
+        max_bytes: 0,
         min_age: Duration::ZERO,
         batch_rows: 2,
         vacuum: true,
@@ -394,6 +426,214 @@ fn disabled_retention_keeps_rows_and_bookkeeping() {
     assert_eq!(state.row_count, 5, "关闭时不得删行");
     assert_eq!(state.pruned_through, 0);
     assert_eq!(state.head_seq, 5);
+}
+
+/// #211 验收 1：字节预算允许突破 `min_age`（7 天保护期内也照删），且 `P` 前进、`H` 不变。
+#[test]
+fn byte_budget_prunes_young_rows() {
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = byte_budget(MAX_BYTES, 2_000);
+    let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
+    for _ in 0..10_000 {
+        store
+            .append_event(&bulky_event(16 * 1024))
+            .expect("追加事件");
+    }
+
+    let before = store.retention_state().expect("留存诊断");
+    assert_eq!(before.row_count, 10_000);
+    assert!(
+        before.payload_bytes > MAX_BYTES,
+        "初始 payload 必须超出预算才具备验收意义：{} <= {}",
+        before.payload_bytes,
+        MAX_BYTES
+    );
+
+    let through = store
+        .plan_retention(Utc::now())
+        .expect("计算裁剪边界")
+        .expect("行数与时长都不超限时，字节预算也必须能推进边界");
+    assert_eq!(
+        store.retention_state().expect("留存诊断").pruned_through,
+        through,
+        "P 必须先于删行落盘"
+    );
+    while store
+        .delete_events_through(through, config.batch_rows)
+        .expect("分批删行")
+        > 0
+    {}
+
+    // 断言口径与预算同源：直接查库统计 payload 字节，不做任何估算。
+    let after = store.retention_state().expect("留存诊断");
+    println!(
+        "[retention] byte budget: payload {} -> {} bytes (max {}), rows {} -> {}, P={through}, H={}",
+        before.payload_bytes,
+        after.payload_bytes,
+        MAX_BYTES,
+        before.row_count,
+        after.row_count,
+        after.head_seq
+    );
+    assert!(
+        after.payload_bytes <= MAX_BYTES,
+        "payload 必须回落到预算内：{} > {}",
+        after.payload_bytes,
+        MAX_BYTES
+    );
+    assert!(after.pruned_through > 0, "P 必须前进");
+    assert!(after.pruned_through < after.head_seq, "P 不得越过日志头");
+    assert_eq!(after.head_seq, before.head_seq, "H 不因字节裁剪变化");
+    assert!(
+        after.oldest_seq.expect("应仍有留存行") > through,
+        "现存行必须全部在边界之后"
+    );
+    assert!(after.row_count < before.row_count, "字节预算必须真的删行");
+}
+
+/// #211 验收 2：`max_bytes = 0` 关闭字节上限 ⇒ 不因字节删行。
+#[test]
+fn byte_budget_disabled() {
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = byte_budget(0, 128);
+    let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
+    for _ in 0..200 {
+        store
+            .append_event(&bulky_event(16 * 1024))
+            .expect("追加事件");
+    }
+
+    let before = store.retention_state().expect("留存诊断");
+    assert_eq!(before.max_bytes, 0, "诊断应如实反映字节上限已关闭");
+    assert!(
+        before.payload_bytes > 3 * 1024 * 1024,
+        "已写入约 3 MiB payload"
+    );
+    assert!(
+        store
+            .plan_retention(Utc::now())
+            .expect("计算裁剪边界")
+            .is_none(),
+        "关闭字节上限后不得因字节推进边界"
+    );
+
+    let after = store.retention_state().expect("留存诊断");
+    assert_eq!(after.row_count, before.row_count, "不得删行");
+    assert_eq!(
+        after.payload_bytes, before.payload_bytes,
+        "payload 不得变化"
+    );
+    assert_eq!(after.pruned_through, 0);
+    assert_eq!(after.head_seq, before.head_seq);
+}
+
+/// #211 验收 3：单行本身超预算 ⇒ 只保留最新一行并允许暂时超限，且再跑一轮不得回退。
+#[test]
+fn byte_budget_keeps_newest_row() {
+    const MAX_BYTES: u64 = 1024;
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = byte_budget(MAX_BYTES, 64);
+    let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
+    for _ in 0..3 {
+        store
+            .append_event(&bulky_event(16 * 1024))
+            .expect("追加事件");
+    }
+
+    let through = store
+        .plan_retention(Utc::now())
+        .expect("计算裁剪边界")
+        .expect("应推进边界");
+    assert_eq!(through, 2, "最新一行（seq=3）受保护，边界最多到 H-1");
+    while store
+        .delete_events_through(through, config.batch_rows)
+        .expect("分批删行")
+        > 0
+    {}
+
+    let after = store.retention_state().expect("留存诊断");
+    assert_eq!(after.row_count, 1, "只保留最新一行");
+    assert_eq!(after.oldest_seq, Some(3));
+    assert_eq!(after.pruned_through, 2);
+    assert_eq!(after.head_seq, 3, "H 不因裁剪回退");
+    assert!(
+        after.payload_bytes > MAX_BYTES,
+        "单行超预算时允许暂时超限：{} > {}",
+        after.payload_bytes,
+        MAX_BYTES
+    );
+
+    // 预算永远无法满足，但最新一行受保护：第二轮必须无事可做，且 P 不回退。
+    assert!(
+        store
+            .plan_retention(Utc::now())
+            .expect("第二轮计算裁剪边界")
+            .is_none(),
+        "只剩受保护的最新一行时不得再推进边界"
+    );
+    let settled = store.retention_state().expect("留存诊断");
+    assert_eq!(settled.pruned_through, 2, "P 不得回退");
+    assert_eq!(settled.row_count, 1, "不得把日志删空");
+}
+
+/// #211 验收 4：连续两轮维护，`H` / `P` 单调不回退且首轮即收敛进预算。
+#[test]
+fn byte_budget_never_regresses_head_or_pruned() {
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = byte_budget(MAX_BYTES, 512);
+    let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
+    for _ in 0..1_000 {
+        store
+            .append_event(&bulky_event(16 * 1024))
+            .expect("追加事件");
+    }
+
+    let mut last_head = 0_u64;
+    let mut last_pruned = 0_u64;
+    for round in 0..2 {
+        let before = store.retention_state().expect("留存诊断");
+        assert!(before.head_seq >= last_head, "第 {round} 轮 H 不得回退");
+        assert!(
+            before.pruned_through >= last_pruned,
+            "第 {round} 轮 P 不得回退"
+        );
+        if let Some(through) = store.plan_retention(Utc::now()).expect("计算裁剪边界") {
+            assert!(
+                through >= before.pruned_through,
+                "第 {round} 轮边界不得回退"
+            );
+            assert!(through <= before.head_seq, "边界不得越过日志头");
+            while store
+                .delete_events_through(through, config.batch_rows)
+                .expect("分批删行")
+                > 0
+            {}
+        }
+        let after = store.retention_state().expect("留存诊断");
+        assert!(after.head_seq >= last_head, "第 {round} 轮 H 不得回退");
+        assert!(
+            after.pruned_through >= last_pruned,
+            "第 {round} 轮 P 不得回退"
+        );
+        last_head = after.head_seq;
+        last_pruned = after.pruned_through;
+    }
+
+    let final_state = store.retention_state().expect("留存诊断");
+    assert_eq!(final_state.head_seq, 1_000, "H 恒等于最后一条事件序号");
+    assert!(
+        final_state.payload_bytes <= MAX_BYTES,
+        "收敛后 payload 必须在预算内：{} > {}",
+        final_state.payload_bytes,
+        MAX_BYTES
+    );
+    assert!(final_state.row_count > 0, "不得把日志删空");
 }
 
 #[tokio::test]
@@ -432,6 +672,7 @@ async fn daemon_pass_is_noop_when_disabled() {
     let config = RetentionConfig {
         enabled: false,
         max_rows: 0,
+        max_bytes: 0,
         min_age: Duration::ZERO,
         batch_rows: 2,
         vacuum: true,

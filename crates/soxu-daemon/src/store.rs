@@ -19,12 +19,21 @@ pub const EVENT_HEAD_SEQ_KEY: &str = "event_head_seq";
 /// 事件日志「已裁剪到」持久键（即 `P`）：该序号及之前的行已被（或正被）删除。
 pub const EVENT_PRUNED_THROUGH_KEY: &str = "event_pruned_through";
 
+/// payload 真实 UTF-8 字节数的 SQL 表达式。
+///
+/// SQLite 的 `LENGTH(text)` 返回的是**字符数**：多字节 UTF-8 会被少算（中文差 3 倍），
+/// 而字节预算必须按真实字节计，否则实际占用可达预算的数倍。因此统一先
+/// `CAST(... AS BLOB)` 再取 `LENGTH`，诊断与裁剪两侧共用本表达式，口径不会漂移。
+const PAYLOAD_BYTES_SQL: &str = "LENGTH(CAST(payload_json AS BLOB))";
+
 /// 留存开关：`off`/`0`/`false`/`no`/`disabled` 关闭，缺省开启。
 pub const EVENT_RETENTION_ENV: &str = "SOXU_EVENT_RETENTION";
 /// 行数上限覆盖（缺省 [`DEFAULT_EVENT_MAX_ROWS`]；`0` 表示不保留任何行）。
 pub const EVENT_MAX_ROWS_ENV: &str = "SOXU_EVENT_MAX_ROWS";
 /// 最短保留时长覆盖，单位秒（缺省 [`DEFAULT_EVENT_MIN_AGE_SECS`]）。
 pub const EVENT_MIN_AGE_ENV: &str = "SOXU_EVENT_MIN_AGE_SECS";
+/// payload 字节预算覆盖，单位字节（缺省 [`DEFAULT_EVENT_MAX_BYTES`]；`0` 表示关闭字节上限）。
+pub const EVENT_MAX_BYTES_ENV: &str = "SOXU_EVENT_MAX_BYTES";
 /// 磁盘回收开关：仅 `on`/`1`/`true`/`yes`/`enabled` 才执行 `VACUUM`，缺省关闭。
 pub const EVENT_VACUUM_ENV: &str = "SOXU_EVENT_VACUUM";
 /// 周期维护间隔覆盖，单位秒（缺省 [`DEFAULT_EVENT_RETENTION_INTERVAL_SECS`]）。
@@ -34,6 +43,12 @@ pub const EVENT_RETENTION_INTERVAL_ENV: &str = "SOXU_EVENT_RETENTION_INTERVAL_SE
 pub const DEFAULT_EVENT_MAX_ROWS: u64 = 50_000;
 /// 默认最短保留时长：7 天。
 pub const DEFAULT_EVENT_MIN_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+/// 默认 payload 字节预算：1 GiB。
+///
+/// 行数上限与最短保留时长都是「先拥堵、后治理」的松约束：一条 1 MiB/s 的刷屏 PTY 在
+/// 7 天保留期内就能把库推高到数百 GB，而 50 000 行的行数上限要等 7 天后才会生效。
+/// 字节预算才是磁盘增长的**硬上限**。
+pub const DEFAULT_EVENT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// 默认维护间隔：5 分钟。
 pub const DEFAULT_EVENT_RETENTION_INTERVAL_SECS: u64 = 300;
 /// 单批删除行数上限：批间让出运行时与连接锁，避免一次裁剪长时间挡住事件追加。
@@ -49,7 +64,15 @@ pub struct RetentionConfig {
     pub enabled: bool,
     /// 行数上限；`0` 表示不保留任何行（仅在同时满足最短保留时长时才真正删空）。
     pub max_rows: u64,
-    /// 最短保留时长：早于该时长的行才允许被裁剪，年轻行永不被删。
+    /// payload 字节预算；`0` 表示关闭字节上限。
+    ///
+    /// 它与 [`Self::max_rows`] / [`Self::min_age`] 的「交集」语义不同：字节预算是
+    /// **独立**上界，允许突破最短保留时长去删年轻行（见
+    /// [`SqliteStore::plan_retention`]）。
+    pub max_bytes: u64,
+    /// 最短保留时长：早于该时长的行才允许被**行数上限**裁剪，年轻行不会被行数挤掉。
+    ///
+    /// 它不是绝对硬下限：`max_bytes` 预算允许突破它（见 [`SqliteStore::plan_retention`]）。
     pub min_age: Duration,
     /// 单批删除行数。
     pub batch_rows: u32,
@@ -62,6 +85,7 @@ impl Default for RetentionConfig {
         Self {
             enabled: true,
             max_rows: DEFAULT_EVENT_MAX_ROWS,
+            max_bytes: DEFAULT_EVENT_MAX_BYTES,
             min_age: Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS),
             batch_rows: DEFAULT_EVENT_PRUNE_BATCH_ROWS,
             vacuum: false,
@@ -91,6 +115,11 @@ impl RetentionConfig {
         if let Some(secs) = read(EVENT_MIN_AGE_ENV).and_then(|raw| raw.trim().parse::<u64>().ok()) {
             config.min_age = Duration::from_secs(secs);
         }
+        if let Some(bytes) =
+            read(EVENT_MAX_BYTES_ENV).and_then(|raw| raw.trim().parse::<u64>().ok())
+        {
+            config.max_bytes = bytes;
+        }
         if let Some(raw) = read(EVENT_VACUUM_ENV) {
             config.vacuum = is_enabled_token(&raw);
         }
@@ -119,6 +148,8 @@ pub struct RetentionState {
     pub enabled: bool,
     /// 行数上限。
     pub max_rows: u64,
+    /// payload 字节预算（`0` 表示关闭字节上限）。
+    pub max_bytes: u64,
     /// 最短保留时长（秒）。
     pub min_age_secs: u64,
     /// 磁盘回收开关。
@@ -131,6 +162,8 @@ pub struct RetentionState {
     pub oldest_seq: Option<u64>,
     /// 当前事件行数。
     pub row_count: u64,
+    /// 当前 payload 总字节（真实 UTF-8 字节数，与字节预算同一口径）。
+    pub payload_bytes: u64,
 }
 
 /// SQLite 页级存储统计，用于区分「行已删」与「磁盘已归还」。
@@ -788,7 +821,7 @@ impl SqliteStore {
         read_head_seq(&conn)
     }
 
-    /// 只读留存诊断（`H` / `P` / 现存范围 / 行数），供日志与测试判定。
+    /// 只读留存诊断（`H` / `P` / 现存范围 / 行数 / payload 字节），供日志与测试判定。
     pub fn retention_state(&self) -> Result<RetentionState> {
         let conn = self.lock_conn()?;
         let head_seq = read_head_seq(&conn)?;
@@ -797,15 +830,18 @@ impl SqliteStore {
             conn.query_row("SELECT COUNT(*) FROM event_log", [], |row| row.get(0))?;
         let oldest: Option<i64> =
             conn.query_row("SELECT MIN(seq) FROM event_log", [], |row| row.get(0))?;
+        let payload_bytes = read_payload_bytes(&conn)?;
         Ok(RetentionState {
             enabled: self.retention.enabled,
             max_rows: self.retention.max_rows,
+            max_bytes: self.retention.max_bytes,
             min_age_secs: self.retention.min_age.as_secs(),
             vacuum: self.retention.vacuum,
             head_seq,
             pruned_through,
             oldest_seq: oldest.and_then(|seq| u64::try_from(seq).ok()),
             row_count: u64::try_from(row_count).unwrap_or(0),
+            payload_bytes,
         })
     }
 
@@ -815,9 +851,16 @@ impl SqliteStore {
     /// 快照重建；随后才分批删行。若在删行中途崩溃，`P` 与残留行会一起保留到重启，
     /// 下一轮按 `<= P` 幂等续删即可收敛（见 [`SqliteStore::delete_events_through`]）。
     ///
-    /// 边界取「行数上限」与「最短保留时长」两个条件的**较小者**：只有既超过行数上限、
-    /// 又早于最短保留时长的行才会被删——最短保留时长因此是一条硬下限，任何年轻行都
-    /// 不会被行数上限挤掉；`pruned_through` 只增不减，且永不越过 `H`。
+    /// 边界取「行数上限 ∩ 最短保留时长」与「payload 字节预算」的**并集**：
+    ///
+    /// - 行数上限与最短保留时长取交集——只有既超过行数上限、又早于最短保留时长的行
+    ///   才会被删，最短保留时长因此是行数上限的硬下限，任何年轻行都不会被行数上限挤掉；
+    /// - 字节预算是**独立**上界，允许突破最短保留时长——它是磁盘增长的硬上限，不能等
+    ///   7 天保护期过后才生效（那一轮刷屏 PTY 输出就能写出数百 GB）。
+    ///
+    /// 两条边界都是前缀末尾，并集因此等价于「更靠后的那一条」；`pruned_through` 只增不减，
+    /// 且永不越过 `H`；**最新一行永远不因字节预算被删**（单行超预算时保留它并允许暂时
+    /// 超限，否则会把日志删空、逼客户端无意义地全量重取）。
     pub fn plan_retention(&self, now: DateTime<Utc>) -> Result<Option<u64>> {
         if !self.retention.enabled {
             return Ok(None);
@@ -869,12 +912,47 @@ impl SqliteStore {
             |row| row.get(0),
         )?;
 
-        let target = row_cap
+        // 条件一与条件二取**交集**（既有语义）：只有既超过行数上限、又早于最短保留时长的行才会被删，
+        // 最短保留时长因此是行数上限的硬下限。两者都用 `0` 表示「无行满足该条件」的空前缀。
+        let row_age_cap = row_cap
             .min(u64::try_from(age_cap).unwrap_or(0))
             .min(head)
             .max(pruned);
+
+        // 条件三：payload 字节预算。它与前两者取**并集**（更靠后的边界），
+        // 因为字节预算是磁盘增长的硬上限，必须允许突破 `min_age` 删掉年轻行。
+        let total_bytes = read_payload_bytes(&conn)?;
+        let max_bytes = self.retention.max_bytes;
+        let byte_cap = if max_bytes == 0 || total_bytes <= max_bytes {
+            0
+        } else {
+            // 需要释放的字节数：从最旧行开始累计，累计量首次 ≥ 该值的那一行就是新边界，
+            // 删到它之后剩余 payload 必然 ≤ 预算。
+            let excess = i64::try_from(total_bytes - max_bytes).unwrap_or(i64::MAX);
+            let cap = byte_cap_seq(&conn, excess)?.unwrap_or(0);
+            // 最新一行永远不因字节预算被删：单行本身就超预算时保留它并允许暂时超限，
+            // 否则会把日志删空，逼所有客户端无谓地全量重取。
+            cap.min(head.saturating_sub(1))
+        };
+
+        let target = row_age_cap.max(byte_cap).min(head).max(pruned);
         if target <= pruned {
             return Ok(None);
+        }
+        if byte_cap > row_age_cap {
+            // 字节预算是本轮真正的驱动条件：只记聚合数字，绝不打印事件内容。
+            let rows: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM event_log WHERE seq <= ?1",
+                params![i64::try_from(target).unwrap_or(i64::MAX)],
+                |row| row.get(0),
+            )?;
+            tracing::info!(
+                total_bytes,
+                max_bytes,
+                target,
+                rows,
+                "事件日志超出 payload 字节预算，按预算裁剪"
+            );
         }
         write_meta_i64(
             &conn,
@@ -1095,6 +1173,36 @@ fn read_head_seq(conn: &Connection) -> Result<u64> {
 fn read_pruned_through(conn: &Connection) -> Result<u64> {
     Ok(read_meta_i64(conn, EVENT_PRUNED_THROUGH_KEY)?
         .map_or(0, |value| u64::try_from(value).unwrap_or(0)))
+}
+
+/// 当前 `event_log` 的 payload 总字节（真实 UTF-8 字节数，与字节预算同一口径）。
+fn read_payload_bytes(conn: &Connection) -> Result<u64> {
+    let total: i64 = conn.query_row(
+        &format!("SELECT COALESCE(SUM({PAYLOAD_BYTES_SQL}), 0) FROM event_log"),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(total).unwrap_or(0))
+}
+
+/// 字节预算边界：从最旧行开始累计 payload，返回累计量首次 ≥ `excess_bytes` 的 `seq`。
+///
+/// 一条窗口函数查询就足够，不把 payload 拉进内存，也不做逐行往返；`rusqlite` 的
+/// `bundled` SQLite 远高于窗口函数所需的 3.25，无需回退到手动累计。
+fn byte_cap_seq(conn: &Connection, excess_bytes: i64) -> Result<Option<u64>> {
+    let seq: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT seq FROM (
+                     SELECT seq, SUM({PAYLOAD_BYTES_SQL}) OVER (ORDER BY seq ASC) AS cum
+                     FROM event_log
+                 ) WHERE cum >= ?1 ORDER BY seq ASC LIMIT 1"
+            ),
+            params![excess_bytes],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(seq.and_then(|value| u64::try_from(value).ok()))
 }
 
 fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>> {
