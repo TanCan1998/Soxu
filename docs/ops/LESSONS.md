@@ -39,11 +39,11 @@
 | `L-018` | 测试夹具根与路径校验 | 断言“拒绝链接/重解析点”的夹具，其合法根必须先取自真实路径（`canonicalize`），再从该真实根派生资产、启动目录与重验目标；未规范化的系统临时目录会让正向构造先被拒绝、负向断言到不了被测分支。规范化**仅限 Unix**：Windows 的 `\\?\` 前缀会破坏 `cmd mklink /J` 与 Node `cwd` 契约。有意构造的链接/junction/逃逸路径一律原样交给被测函数 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-019` | 平台能力夹具 | 文件名含非法 UTF-8 字节的夹具只在 Linux 建立盘语义：`macos-15` Runner 对 `diff.rs` 同类夹具实测 `fs::write` 返回 `EILSEQ`，`probe.rs`/`worktrees.rs` 的 `create_dir`/`write` 属同因推断且未原生复现，不得借此推断 Darwin 或其他文件系统整体能力。此类用例一律 `#[cfg(target_os = "linux")]`，不得用 `cfg(unix)` 广域桶；测试名与 `cfg` 同口径，并一次性搜完同 crate 兄弟集测 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
-| `L-021` | Actions 并发块 | GitHub 在**运行时**求值 `concurrency`：`queue: max` 与解析为 `true` 的 `cancel-in-progress`（含动态表达式）共存会让整个 workflow 判非法并**零作业**失败。同一 workflow 必须同时服务「PR 取消」与「main 排队」时只能用 `queue: single`，并在静态契约里拦住 `max` + 动态取消；不要凭 YAML 字面量看似合法就推上去 | `L3 · Seen 1×` | `verify-ci-gate.ps1` / 本文 |
-| `L-022` | 工具链版本源 | CI 与发布链路不得写死 `toolchain:` / `node-version` / `pnpm` 版本：只在检测作业从 `mise.toml` 读一次并写成 outputs，其余作业消费输出，且装完必须实测比对（`-AssertInstalled`）。解析器对缺项/浮动/复合/重复/畸形一律非零退出，**不得回退内置默认值** | `L3 · Seen 1×` | `read-mise-versions.ps1` / `ci.yml` / 本文 |
 | `L-023` | CI 触发丢失兜底 | PR push（synchronize）/ reopen 后若远端长时间无对应 run（用 `actions/runs?head_sha=<sha>` 查 API 计数为 0 即确认事件丢失，不要反复盲推或重开 PR 空转），先等一个队列周期，再用 `gh workflow run ci.yml --ref <分支> -f mode=scope` 对同一棵树做 dispatch 复验并在 PR 说明单列该 run 证据；事件恢复后以正式 pull_request run 作为最终合并门禁 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-024` | 前端预览生成物越界 | `pnpm run build:preview` / 设计门禁脚本会重写 `design-system/soxu/preview.html`（不在移动端或桌面端任务的 Owned Paths 内）。跑完前端构建后必须 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；需要变更预览页时另开设计系统任务 | `L2 · Seen 2×` | 本文 / 波次验收 |
 | `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force` | `L2 · Seen 1×` | 本文 / 波次验收 |
+| `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
+| `L-027` | ConPTY 读泵收敛 | Windows ConPTY 读端不保证 EOF；必须把「进程树证明」与「输出泵收敛」分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据；可取消读路径另立 `#245` | `L3 · Seen 1×` | `pty/backend.rs` / 本文 / 波次验收 |
 
 ---
 
@@ -172,10 +172,23 @@
 ### `L-025` 工作树删除失败不代表合入失败，回收须按固定顺序取证
 - **场景与根因**（`Seen 1× (2026-11-28)`）：`#156` 以 `--squash --delete-branch` 合入后，`gh` 报 `Could not remove worktree ... error: failed to delete ... Permission denied`，本地分支保留。此时子代理刚结束、工作树目录被进程或 Paseo 工作树池占用，属删除阶段的权限/句柄问题，与补丁合并无关；若把它当作合并失败重跑，会得到「已合并」错误或重复尝试删除。
 - **预防动作**：先只读确认 `gh pr view <n> --json state,mergedAt` 为 `MERGED` 且 `git log -1 main` 已含该提交；再 `paseo workspace archive <wks> --json`；随后 `git worktree list` 确认目标树已不在列表（Paseo 归档可能已删目录，此时不要 `git worktree remove --force`）；最后 `git diff --stat main <branch>` 为空才 `git branch -D <branch>`。squash 合并后 `git branch -d` 会因「未合并」拒绝，属预期。
-- **验证方式**：`#156` 回收后 `git worktree list` 仅剩主检出、`git status -sb` 干净、`main` 为 `d6b2aad`；**状态**：活跃。
+- **工作树补充**：工作树内禁止 `git stash push/pop`（共享仓库的 stash ref 与 index 语义容易把其他工作树的改动卷进来）；需要临时保存时用 `git stash create` 或 `git diff > <工作树外文件>`，恢复后核对 `git status` 与文件 SHA-256。
+- **验证方式**：`#156` 回收后 `git worktree list` 仅剩主检出、`git status -sb` 干净、`main` 为 `d6b2aad`；`#237`/`#248` 同因复现：PR 报 `Permission denied` 但 `state=MERGED`、`main` 已推进到 `0fab23a`，归档工作区后目录仍可能残留，删除前必须确认无进程占用并单独授权。**状态**：活跃。
+
+### `L-026` Windows 进程身份必须绑定出生时间，未核实身份绝不终止
+- **场景与根因**（`Seen 1× (2026-11-30)`）：`#237` 真机排查发现长命系统进程 `AMDRSServ.exe` 的父进程早已退出，其陈旧 `ppid` 恰好等于当轮 shell 的 PID，被父链误判为后代；同时若出生时间读不到（`start_time == 0`），仅凭 PID 更无法区分 PID 复用，直接 `taskkill` 可能误杀受保护/系统进程。
+- **预防动作**：父链归属必须校验「父仍在同一快照」且「父出生时间不晚于子」；终止集合只取 `identity.verified()`（`start_time != 0`）的容器外后代；未核实者保留在诊断与复核范围，并使复核返回 `Unavailable(snapshot_identity_unverified)`，不得产出 E3。回归必须同时覆盖「未核实身份不进入可终止集合」与「未核实身份强制 Unavailable」。
+- **验证方式**：`soxu-core` 纯逻辑回归 27 passed；`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；**状态**：活跃。
+
+### `L-027` Windows ConPTY EOF 不保证，进程树证明与输出泵收敛必须分层
+- **场景与根因**（`Seen 1× (2026-11-30)`）：`#237` 实测 Job `active_processes == 0`、快照 `AllGone` 后，输出泵线程仍可能长期阻塞在 ConPTY `read`；手工 drop `master`/关闭 HPCON 后 30 秒仍不返回。调大 `PTY_PUMP_JOIN_GRACE` 只会掩盖阻塞，不会产生可核对证据。
+- **预防动作**：把「进程树已收敛（E3）」与「输出泵已退出」拆成两层证据；未收敛计入 `PtyShutdownReport::unconfirmed` 与回收器 `timed_out`，并要求 `confirmed + unconfirmed == requested` 可相加核对；不得断言泵必然 EOF，也不得为通过测试放宽 grace。可取消读路径由 `#245` 先做方案与风险评估。
+- **验证方式**：`pty_lifecycle` 20/20 连跑、`scripts_pty` 24 passed；Windows/Linux/macOS CI + CI Gate 全绿；**状态**：活跃。
 
 ## 四、已自动化防呆归档区
 
 > 当「活跃规则速查表」中的经验已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发后，将其迁入本区归档，以保持主控日常上下文精干。
 
-- *暂无已迁出归档项（当前 `L-001` ~ `L-016`、`L-018` ~ `L-025` 处于活跃巡检期；`L-017` 由 `#88` 冻结候选占用，合流后补齐）。*
+- `L-021` GitHub Actions 并发块 `queue: max` 与动态取消不可共存：已由 `scripts/verify-ci-gate.ps1` 的静态契约与负向回归机器防呆，详情保留在第三节。
+- `L-022` 工具链版本只从 `mise.toml` 读一次并实测比对：已由 `scripts/read-mise-versions.ps1`、`test-read-mise-versions.ps1` 与 `test-ci-gate.ps1` 机器防呆，详情保留在第三节。
+- 当前活跃表为 `L-001` ~ `L-016`、`L-018` ~ `L-020`、`L-023` ~ `L-027`；`L-017` 由 `#88` 冻结候选占用，合流后补齐。
