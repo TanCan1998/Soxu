@@ -11,7 +11,7 @@ use soxu_daemon::store::{
     EVENT_MAX_BYTES_ENV, EVENT_MAX_ROWS_ENV, EVENT_MIN_AGE_ENV, EVENT_RETENTION_ENV,
     EVENT_VACUUM_ENV, RetentionConfig, SqliteStore,
 };
-use soxu_protocol::{ActionableError, DaemonEvent, ErrorCode};
+use soxu_protocol::{ActionableError, DaemonEvent, ErrorCode, RpcResultData};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -280,6 +280,108 @@ fn stale_cursor_is_clamped_and_catch_up_converges() {
     }
     assert_eq!(cursor, 8, "追平必须覆盖到固定头部 H");
     assert_eq!(applied, vec![7, 8], "只补现存行，且每行恰好一次");
+}
+
+/// #277：追平页必须显式给出 `earliest_seq` 与钳制来源，且边界不得误报。
+#[test]
+fn catch_up_page_reports_earliest_seq_and_clamped_from() {
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let store = SqliteStore::open_with_retention(&path, aggressive()).expect("打开数据库");
+
+    // 空库：earliest = latest + 1 = 1，任何游标都不钳制。
+    let empty = store.query_events_page(0, 10).expect("空库追平页");
+    assert!(empty.events.is_empty());
+    assert_eq!(empty.earliest_seq, 1, "空库 earliest = latest + 1");
+    assert_eq!(empty.clamped_from, None);
+    assert!(!empty.truncated());
+
+    for marker in 0..8 {
+        store.append_event(&event(marker)).expect("追加事件");
+    }
+    let through = store
+        .plan_retention(Utc::now())
+        .expect("计算裁剪边界")
+        .expect("应推进边界");
+    assert_eq!(through, 6);
+    while store.delete_events_through(through, 3).expect("分批删行") > 0 {}
+
+    // 有裁剪：earliest = P + 1 = 7，after=0 精确回报原请求值。
+    let at_zero = store.query_events_page(0, 2).expect("after=0 追平页");
+    assert_eq!(at_zero.earliest_seq, 7);
+    assert_eq!(at_zero.clamped_from, Some(0));
+    assert!(at_zero.truncated());
+    assert_eq!(at_zero.events.first().map(|env| env.seq), Some(7));
+
+    // 钳制区间 [1, earliest-2]：`clamped_from` 必须精确等于请求值。
+    for cursor in 1..=5 {
+        let page = store.query_events_page(cursor, 2).expect("钳制区间追平页");
+        assert_eq!(page.clamped_from, Some(cursor), "cursor={cursor}");
+        assert!(page.truncated(), "cursor={cursor}");
+        assert_eq!(page.earliest_seq, 7, "cursor={cursor}");
+        assert_eq!(page.events.first().map(|env| env.seq), Some(7));
+    }
+
+    // earliest-1 == P：请求的下一行正好是最早保留行，不得误报钳制。
+    let before_earliest = store.query_events_page(6, 2).expect("earliest-1");
+    assert_eq!(before_earliest.clamped_from, None);
+    assert!(!before_earliest.truncated());
+    assert_eq!(
+        before_earliest
+            .events
+            .iter()
+            .map(|env| env.seq)
+            .collect::<Vec<_>>(),
+        vec![7, 8]
+    );
+
+    // earliest == P + 1：正常续读。
+    let at_earliest = store.query_events_page(7, 2).expect("earliest");
+    assert_eq!(at_earliest.clamped_from, None);
+    assert_eq!(at_earliest.events.first().map(|env| env.seq), Some(8));
+
+    // 正常连续到头部：零补读，边界事实照常下发。
+    let at_head = store.query_events_page(8, 2).expect("after=H");
+    assert!(at_head.events.is_empty());
+    assert_eq!(at_head.clamped_from, None);
+    assert_eq!(at_head.earliest_seq, 7);
+}
+
+/// #277：全部留存行被裁掉时 earliest = H + 1，且 after == P 不钳制。
+#[test]
+fn catch_up_page_handles_fully_pruned_log() {
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = RetentionConfig {
+        enabled: true,
+        max_rows: 0,
+        max_bytes: DEFAULT_EVENT_MAX_BYTES,
+        min_age: Duration::ZERO,
+        batch_rows: 2,
+        vacuum: false,
+    };
+    let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
+    for marker in 0..4 {
+        store.append_event(&event(marker)).expect("追加事件");
+    }
+    let through = store
+        .plan_retention(Utc::now())
+        .expect("计算裁剪边界")
+        .expect("应推进边界");
+    assert_eq!(through, 4);
+    while store.delete_events_through(through, 2).expect("分批删行") > 0 {}
+    assert_eq!(store.retention_state().expect("留存诊断").oldest_seq, None);
+
+    let head = store.latest_seq().expect("日志头");
+    let at_head = store.query_events_page(head, 1).expect("after=H");
+    assert!(at_head.events.is_empty());
+    assert_eq!(at_head.earliest_seq, head + 1, "全裁剪后 earliest = H + 1");
+    assert_eq!(at_head.clamped_from, None, "after=H 不得误报钳制");
+
+    let stale = store.query_events_page(head - 1, 1).expect("after=H-1");
+    assert_eq!(stale.clamped_from, Some(head - 1));
+    assert!(stale.truncated());
+    assert_eq!(stale.earliest_seq, head + 1);
 }
 
 #[test]
@@ -664,6 +766,103 @@ async fn daemon_pass_prunes_and_reports() {
     assert_eq!(idle.published, None);
     assert_eq!(idle.deleted, 0);
     assert_eq!(idle.batches, 0);
+}
+
+/// #277：`CatchUpEvents` 响应显式携带裁剪边界，且三个字段与存储事实严格一致。
+#[tokio::test]
+async fn catch_up_events_response_reports_boundary_facts() {
+    let dir = TempDir::new().expect("临时目录");
+    let config = aggressive();
+    seed(&dir.path().join("soxu-daemon.db"), config, 5);
+    let state =
+        DaemonState::open_with_retention(Some(dir.path()), "http://127.0.0.1:0", false, config)
+            .expect("打开守护进程状态");
+    state.run_event_retention_pass().await.expect("维护窗口");
+    assert_eq!(state.retention_state().expect("留存诊断").pruned_through, 3);
+
+    // after=0：真实断档，钳制到 P=3 并从最早保留行 4 续读。
+    match state.catch_up_events(0, 100).expect("追平响应") {
+        RpcResultData::Events {
+            events,
+            latest_seq,
+            earliest_seq,
+            clamped_from,
+            truncated,
+        } => {
+            assert_eq!(latest_seq, 5);
+            assert_eq!(earliest_seq, 4);
+            assert_eq!(clamped_from, Some(0), "必须回报原请求值");
+            assert!(truncated, "truncated 必须等价 clamped_from.is_some()");
+            assert_eq!(
+                events.iter().map(|env| env.seq).collect::<Vec<_>>(),
+                vec![4, 5]
+            );
+        }
+        other => panic!("必须返回 Events：{other:?}"),
+    }
+
+    // 钳制区间上界 earliest-2 = 2：仍回报原请求值。
+    match state.catch_up_events(2, 100).expect("钳制区间响应") {
+        RpcResultData::Events {
+            earliest_seq,
+            clamped_from,
+            truncated,
+            ..
+        } => {
+            assert_eq!(earliest_seq, 4);
+            assert_eq!(clamped_from, Some(2));
+            assert!(truncated);
+        }
+        other => panic!("必须返回 Events：{other:?}"),
+    }
+
+    // earliest-1 = 3 == P：请求的下一行正好是最早保留行，不得误报钳制。
+    match state.catch_up_events(3, 100).expect("earliest-1 响应") {
+        RpcResultData::Events {
+            earliest_seq,
+            clamped_from,
+            truncated,
+            ..
+        } => {
+            assert_eq!(earliest_seq, 4);
+            assert_eq!(clamped_from, None);
+            assert!(!truncated);
+        }
+        other => panic!("必须返回 Events：{other:?}"),
+    }
+
+    // earliest = 4：正常续读。
+    match state.catch_up_events(4, 100).expect("earliest 响应") {
+        RpcResultData::Events {
+            clamped_from,
+            events,
+            ..
+        } => {
+            assert_eq!(clamped_from, None);
+            assert_eq!(
+                events.iter().map(|env| env.seq).collect::<Vec<_>>(),
+                vec![5]
+            );
+        }
+        other => panic!("必须返回 Events：{other:?}"),
+    }
+
+    // 追平到头部：空页且不钳制。
+    match state.catch_up_events(5, 100).expect("after=H 响应") {
+        RpcResultData::Events {
+            events,
+            earliest_seq,
+            clamped_from,
+            truncated,
+            ..
+        } => {
+            assert!(events.is_empty());
+            assert_eq!(earliest_seq, 4);
+            assert_eq!(clamped_from, None);
+            assert!(!truncated);
+        }
+        other => panic!("必须返回 Events：{other:?}"),
+    }
 }
 
 #[tokio::test]

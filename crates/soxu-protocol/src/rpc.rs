@@ -270,7 +270,26 @@ pub enum RpcResultData {
     StateSnapshot(StateSnapshot),
     Events {
         events: Vec<EventEnvelope<DaemonEvent>>,
+        /// 持久化日志头 `H`：`seq > H` 的写入交由广播补发。
         latest_seq: u64,
+        /// 当前可返回的最早 `seq`。
+        ///
+        /// 空日志为 `latest_seq + 1`；有留存行时等于当前最早保留 `seq`。
+        /// 旧版守护进程不下发该字段时为 `0`（哨兵值「未知」，真实取值恒 `>= 1`），
+        /// 新增可选字段，保持协议 v1 线缆兼容。
+        #[serde(default)]
+        earliest_seq: u64,
+        /// 请求游标早于裁剪边界而被钳制时，返回**原请求值**；未钳制为 `null`。
+        ///
+        /// 钳制本身是既有语义（快照先行保证不丢状态），本字段只让客户端区分
+        /// 「正常连续续读」与「真实断档后需重取快照」。
+        #[serde(default)]
+        clamped_from: Option<u64>,
+        /// 便捷布尔，**严格等于** `clamped_from.is_some()`。
+        ///
+        /// 由守护进程在同一处派生，客户端不得自行推断而引入双源漂移。
+        #[serde(default)]
+        truncated: bool,
     },
     QuickChatCreated(QuickChatSummary),
     SessionCreated(SessionSummary),

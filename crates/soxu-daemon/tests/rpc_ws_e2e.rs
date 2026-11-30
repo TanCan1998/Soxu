@@ -2770,3 +2770,36 @@ async fn ws_catch_up_reports_storage_failure_without_completion() {
 
     handle.abort();
 }
+
+/// #277：HTTP `/api/events` 与 RPC 共用同一构造点，必须下发显式裁剪边界字段。
+#[tokio::test]
+async fn events_http_endpoint_reports_retention_boundary_fields() {
+    let dir = TempDir::new().expect("create test data dir");
+    let (addr, state, handle) = spawn_daemon(&dir, None).await;
+
+    let (status, body) =
+        http_request(addr, "GET", "/api/events?after_seq=0&limit=10", None, None).await;
+    assert_eq!(status, 200);
+    let page: RpcResultData = serde_json::from_str(&body).expect("decode events response");
+    match page {
+        RpcResultData::Events {
+            events,
+            latest_seq,
+            earliest_seq,
+            clamped_from,
+            truncated,
+        } => {
+            assert_eq!(latest_seq, state.latest_seq().expect("latest seq"));
+            if let Some(first) = events.first() {
+                assert_eq!(earliest_seq, first.seq, "有行时 earliest = 最早现存 seq");
+            } else {
+                assert_eq!(earliest_seq, latest_seq + 1, "空库 earliest = latest + 1");
+            }
+            assert_eq!(clamped_from, None, "空库或首条事件不构成断档");
+            assert!(!truncated);
+        }
+        other => panic!("expected events result, got {other:?}"),
+    }
+
+    handle.abort();
+}

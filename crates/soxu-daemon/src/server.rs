@@ -11,7 +11,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use soxu_protocol::{
     ActionableError, ClientHello, DaemonEvent, ErrorCode, EventEnvelope, HealthSnapshot,
-    PROTOCOL_VERSION, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
+    PROTOCOL_VERSION, RpcCommand, RpcRequest, RpcResponse, ServerHello,
 };
 use std::{net::IpAddr, sync::Arc};
 use tokio::sync::broadcast::error::RecvError;
@@ -137,12 +137,8 @@ async fn events_handler(
     }
     let after_seq = query.after_seq.unwrap_or(0);
     let limit = query.limit.unwrap_or(500);
-    match state.events_after(after_seq, limit) {
-        Ok((events, latest_seq)) => (
-            StatusCode::OK,
-            Json(RpcResultData::Events { events, latest_seq }),
-        )
-            .into_response(),
+    match state.catch_up_events(after_seq, limit) {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(err)).into_response(),
     }
 }
