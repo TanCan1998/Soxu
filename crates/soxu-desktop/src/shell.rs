@@ -155,43 +155,31 @@ impl WorkbenchShell {
         };
 
         // 输入框 → reducer：所有输入都走同一条动作通道。
+        // 事件到动作的映射集中在 [`crate::ui::keyboard`]（唯一映射点，可无窗口单测）。
         let search_sub = cx.subscribe(
             &shell.search_field,
-            |this, entity, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Changed => {
-                    let text = entity.read(cx).text().to_owned();
-                    this.dispatch_action(WorkbenchAction::SetSearchQuery(text), cx);
-                }
-                TextFieldEvent::Submitted => {
-                    this.dispatch_action(WorkbenchAction::SearchConfirm, cx);
-                }
-                TextFieldEvent::Cancelled => {
-                    this.dispatch_action(WorkbenchAction::Escape, cx);
-                }
+            |this, entity, event: &TextFieldEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::search_field_action(*event, &text);
+                this.dispatch_action(action, cx);
             },
         );
+        // 设置搜索框：`Changed` 只更新过滤词；`Cancelled` 必须进入 Esc 动作链，
+        // 否则输入框吞掉 Esc 之后覆盖层永远收不到关闭信号（返工缺陷 6）。
         let settings_sub = cx.subscribe(
             &shell.settings_field,
             |this, entity, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Changed) {
-                    let text = entity.read(cx).text().to_owned();
-                    this.dispatch_action(WorkbenchAction::SetSettingsQuery(text), cx);
-                }
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::settings_field_action(*event, &text);
+                this.dispatch_action(action, cx);
             },
         );
         let pairing_sub = cx.subscribe(
             &shell.pairing_field,
-            |this, entity, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Changed => {
-                    let text = entity.read(cx).text().to_owned();
-                    this.dispatch_action(WorkbenchAction::SetPairingInput(text), cx);
-                }
-                TextFieldEvent::Submitted => {
-                    this.dispatch_action(WorkbenchAction::PairingSubmit, cx);
-                }
-                TextFieldEvent::Cancelled => {
-                    this.dispatch_action(WorkbenchAction::CloseModal, cx);
-                }
+            |this, entity, event: &TextFieldEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::pairing_field_action(*event, &text);
+                this.dispatch_action(action, cx);
             },
         );
         shell._subscriptions = vec![search_sub, settings_sub, pairing_sub];
@@ -834,6 +822,22 @@ impl Render for WorkbenchShell {
 }
 
 impl WorkbenchShell {
+    /// 覆盖层列表导航键：只有对应覆盖层打开时才产出动作（否则放行给全局键位）。
+    ///
+    /// `composing` 取自当前持有焦点的输入框：IME 组合期的 `↑↓` 属于候选窗选词，
+    /// 不能被列表导航吞掉。
+    fn overlay_nav_action(&self, keystroke: &gpui::Keystroke, cx: &App) -> Option<WorkbenchAction> {
+        if self.state.overlay.palette().is_open() {
+            let composing = self.search_field.read(cx).is_composing();
+            return crate::ui::keyboard::palette_action(keystroke, true, composing);
+        }
+        if self.state.overlay.settings().is_open() {
+            let composing = self.settings_field.read(cx).is_composing();
+            return crate::ui::keyboard::settings_action(keystroke, true, composing);
+        }
+        None
+    }
+
     /// 全局键位：覆盖层先裁决，再走 `WorkbenchGlobal`。
     fn on_key_down(
         &mut self,
@@ -842,6 +846,14 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        // 第一优先：覆盖层列表导航（`↑↓` / `Ctrl+P` / `Ctrl+N` / `⇥` / `⇧⇥`）。
+        // 输入框只消费文本键，这些键冒泡到这里才被裁决（对照 padu 的
+        // `CommandPalette > TextInput` 键位上下文）。
+        if let Some(action) = self.overlay_nav_action(keystroke, cx) {
+            self.dispatch_workbench(action, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
         let action = match (cmd, keystroke.key.as_str()) {
             (true, "k") => Some(WorkbenchAction::OpenSearch),

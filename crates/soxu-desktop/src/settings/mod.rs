@@ -371,9 +371,33 @@ impl SettingsDialog {
         self.active = section;
     }
 
-    /// 按 `delta` 切换分区（`↑`/`↓`、`Tab` 顺序遍历）。
+    /// 按 `delta` 切换分区（`↑`/`↓`、`⇥`/`⇧⇥` 共用）。
+    ///
+    /// 有搜索词时只在**当前可见（过滤命中）分区**内移动：否则键盘会把选中推到
+    /// 导航轨上看不见的分区，再次出现「看不见的选中」。过滤结果为空时回退到 7 分区
+    /// 全序，保证导航键不会变成死键。
     pub fn navigate(&mut self, delta: i32) {
-        self.active = self.active.cycled(delta);
+        if delta == 0 {
+            return;
+        }
+        let visible = self.filtered_sections();
+        let scope: &[SettingsSection] = if visible.is_empty() {
+            &SettingsSection::ALL
+        } else {
+            visible.as_slice()
+        };
+        let Some(index) = scope.iter().position(|section| *section == self.active) else {
+            // 过滤后当前分区不在可见集合：先把选中拉回可见集合首位。
+            if let Some(first) = scope.first() {
+                self.active = *first;
+            }
+            return;
+        };
+        let len = i32::try_from(scope.len()).unwrap_or(1).max(1);
+        let next = (i32::try_from(index).unwrap_or(0) + delta).rem_euclid(len);
+        if let Some(section) = scope.get(usize::try_from(next).unwrap_or(0)) {
+            self.active = *section;
+        }
     }
 
     /// 搜索过滤：命中分区名或任一配置项名（大小写不敏感）。
@@ -755,6 +779,46 @@ mod tests {
 
         dialog.set_query("zzz");
         assert!(dialog.filtered_sections().is_empty());
+    }
+
+    /// 键盘导航只在可见分区内移动；过滤为空时回退全序（不允许导航键变死键）。
+    #[test]
+    fn keyboard_navigation_respects_filter() {
+        let mut dialog = SettingsDialog::new();
+        // 无过滤：7 分区全序循环。
+        dialog.navigate(1);
+        assert_eq!(dialog.active_section(), SettingsSection::Fonts);
+
+        // 过滤命中多分区：只在命中项之间循环，不落到看不见的分区。
+        dialog.set_query("自动");
+        let visible = dialog.filtered_sections();
+        assert!(
+            visible.len() >= 2,
+            "「自动」应同时命中字体（自动换行）与工作区（自动保存检查点），实际 {visible:?}"
+        );
+        dialog.activate(visible[0]);
+        dialog.navigate(1);
+        assert_eq!(dialog.active_section(), visible[1]);
+        dialog.navigate(-1);
+        assert_eq!(dialog.active_section(), visible[0]);
+
+        // 过滤只剩一项：不移动，但也不隐藏当前选中。
+        dialog.set_query("外观与主题");
+        dialog.activate(SettingsSection::Appearance);
+        dialog.navigate(1);
+        assert_eq!(dialog.active_section(), SettingsSection::Appearance);
+
+        // 过滤无命中：回退 7 分区全序，导航仍然生效。
+        dialog.set_query("zzz");
+        dialog.activate(SettingsSection::Appearance);
+        dialog.navigate(1);
+        assert_eq!(dialog.active_section(), SettingsSection::Fonts);
+
+        // 当前分区被过滤掉：拉回可见集合首位，而不是停在看不见的分区。
+        dialog.set_query("探测间隔");
+        dialog.activate(SettingsSection::Appearance);
+        dialog.navigate(1);
+        assert_eq!(dialog.active_section(), SettingsSection::Agents);
     }
 
     /// 几何：桌面 `820×580` + `200px` 导航；`< 640px` 降级抽屉且行高 ≥ 44px。
