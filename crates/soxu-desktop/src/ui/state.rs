@@ -1,0 +1,1260 @@
+//! 工作台壳层状态与 reducer（Soxu #306）。
+//!
+//! 分层与不变量：
+//! - [`WorkbenchState`] 只保存内存快照：面板显隐/宽度、树展开集合、页签、主题、密度、
+//!   减弱动效、当前覆盖层、Toast 队列。**不保存** `StateSnapshot` 本体，避免每帧深拷贝；
+//! - [`WorkbenchAction`] 是壳层全部动作的封闭枚举，鼠标与键盘最终都归一到这里；
+//! - [`ActionBus::dispatch`] 是唯一的迁移入口：`action + 上下文 → 状态迁移 + 副作用`，
+//!   纯逻辑、无 I/O、无时钟读取（`now_ms` 由调用方注入），因此可完整单测；
+//! - 副作用 [`Effect`] 显式返回给壳层执行（发请求、还焦、同步全局主题），reducer 自己
+//!   绝不直接触碰 `DaemonConnection` 或 `Window`。
+//!
+//! 「不得静默无反应」的实现方式：任何尚未开放的入口都必须产出
+//! [`ToastLevel::Warning`] / [`ToastLevel::Danger`] 且带 `remediation` 文案的 Toast。
+
+use std::collections::{BTreeSet, VecDeque};
+
+use soxu_protocol::{RpcCommand, StateSnapshot};
+
+use crate::modals::ModalKind;
+use crate::search::{SearchAction, SearchCatalog, SearchSection};
+use crate::settings::{SettingsDialog, SettingsSection};
+use crate::theme::theme_state::ThemeMode;
+use crate::tokens::{layout, sizing};
+
+use crate::ui::overlay::{EscOutcome, FocusReturn, OverlayHost, OverlayKind, OverlayOpen};
+use crate::ui::requests::PendingRequestKind;
+use crate::ui::tabs::{SessionTab, SessionTabs};
+
+/// 面板标识。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelId {
+    /// 左栏（快速对话与项目树）。
+    Sidebar,
+    /// 右栏（上下文与审阅）。
+    Inspector,
+}
+
+impl PanelId {
+    /// 默认宽度（令牌 `layout.sidebarDefault` / `layout.inspectorDefault`）。
+    pub fn default_width(self) -> f32 {
+        match self {
+            Self::Sidebar => layout::SIDEBAR_DEFAULT_PX,
+            Self::Inspector => layout::INSPECTOR_DEFAULT_PX,
+        }
+    }
+
+    /// 最小宽度（令牌 `layout.sidebarMin` / `layout.inspectorMin`）。
+    pub fn min_width(self) -> f32 {
+        match self {
+            Self::Sidebar => layout::SIDEBAR_MIN_PX,
+            Self::Inspector => layout::INSPECTOR_MIN_PX,
+        }
+    }
+
+    /// 最大宽度（令牌 `layout.sidebarMax` / `layout.inspectorMax`）。
+    pub fn max_width(self) -> f32 {
+        match self {
+            Self::Sidebar => layout::SIDEBAR_MAX_PX,
+            Self::Inspector => layout::INSPECTOR_MAX_PX,
+        }
+    }
+
+    /// 对应标题栏开关按钮。
+    pub fn toggle_focus(self) -> FocusReturn {
+        match self {
+            Self::Sidebar => FocusReturn::SidebarToggle,
+            Self::Inspector => FocusReturn::InspectorToggle,
+        }
+    }
+}
+
+/// 单个面板的显隐与宽度。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelState {
+    /// 是否显示。
+    pub visible: bool,
+    /// 宽度（px，恒定落在 `[min, max]`）。
+    pub width: f32,
+}
+
+impl PanelState {
+    /// 按面板契约创建。
+    pub fn new(panel: PanelId, visible: bool) -> Self {
+        Self {
+            visible,
+            width: panel.default_width(),
+        }
+    }
+
+    /// 设置宽度并钳制到极值。
+    pub fn set_width(&mut self, panel: PanelId, width: f32) {
+        self.width = width.clamp(panel.min_width(), panel.max_width());
+    }
+
+    /// 恢复默认宽度（双击分隔条语义）。
+    pub fn reset_width(&mut self, panel: PanelId) {
+        self.width = panel.default_width();
+    }
+}
+
+/// 界面密度（`pages/07` §7.2：`compact 32px` / `comfortable 38px` 行高）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    /// 紧凑。
+    Compact,
+    /// 舒适（默认）。
+    #[default]
+    Comfortable,
+}
+
+impl Density {
+    /// 全部取值。
+    pub const ALL: [Self; 2] = [Self::Compact, Self::Comfortable];
+
+    /// 左栏行高（px）。
+    pub fn row_height(self) -> f32 {
+        match self {
+            // 令牌只提供 `sizing.sidebarRowHeight = 36`；紧凑态取 32（`pages/07` 字面值）
+            // 与默认行的差值，留待 #309 统一裁决令牌（证据见 docs/dev）。
+            Self::Compact => 32.0,
+            Self::Comfortable => sizing::SIDEBAR_ROW_HEIGHT_PX,
+        }
+    }
+
+    /// 中文标签。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "紧凑",
+            Self::Comfortable => "舒适",
+        }
+    }
+
+    /// 切换下一档。
+    pub fn cycled(self) -> Self {
+        match self {
+            Self::Compact => Self::Comfortable,
+            Self::Comfortable => Self::Compact,
+        }
+    }
+}
+
+/// Toast 语义级别。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToastLevel {
+    /// 成功。
+    Success,
+    /// 警告（动作已完成但需注意）。
+    Warning,
+    /// 危险（动作失败或未开放）。
+    Danger,
+    /// 信息。
+    Info,
+}
+
+impl ToastLevel {
+    /// 中文标签（无障碍朗读与图标语义）。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Success => "成功",
+            Self::Warning => "警告",
+            Self::Danger => "错误",
+            Self::Info => "提示",
+        }
+    }
+
+    /// 自动消退时长（毫秒）。
+    pub const fn dwell_ms(self) -> u64 {
+        match self {
+            Self::Success | Self::Info => 3_200,
+            Self::Warning => 4_500,
+            Self::Danger => 6_000,
+        }
+    }
+}
+
+/// 一条 Toast。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    /// 稳定标识（手动关闭与自动消退共用）。
+    pub id: u64,
+    /// 级别。
+    pub level: ToastLevel,
+    /// 主文案。
+    pub title: String,
+    /// 详细文案（失败时放 `summary_zh` 与 `remediation_zh`）。
+    pub detail: Option<String>,
+    /// 到期时刻（毫秒）。
+    pub expires_at_ms: u64,
+}
+
+/// Toast 队列：可堆叠、可自动消退、不会被输入舱遮挡（可见数量有上限）。
+#[derive(Debug, Default)]
+pub struct ToastQueue {
+    items: VecDeque<Toast>,
+    next_id: u64,
+    /// 因超过可见上限而被折叠掉的数量（诊断：说明确实发生过堆叠）。
+    folded: u64,
+}
+
+impl ToastQueue {
+    /// 同时可见的最大条数（超过后旧的先消退，保证不遮住输入舱）。
+    pub const MAX_VISIBLE: usize = 3;
+
+    /// 空队列。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 压入一条 Toast，返回其 ID；超过可见上限时先淘汰最旧的一条。
+    pub fn push(
+        &mut self,
+        level: ToastLevel,
+        title: impl Into<String>,
+        detail: Option<String>,
+        now_ms: u64,
+    ) -> u64 {
+        self.next_id = self.next_id.saturating_add(1);
+        let id = self.next_id;
+        if self.items.len() >= Self::MAX_VISIBLE {
+            self.items.pop_front();
+            self.folded = self.folded.saturating_add(1);
+        }
+        self.items.push_back(Toast {
+            id,
+            level,
+            title: title.into(),
+            detail,
+            expires_at_ms: now_ms.saturating_add(level.dwell_ms()),
+        });
+        id
+    }
+
+    /// 手动关闭一条。
+    pub fn dismiss(&mut self, id: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|toast| toast.id != id);
+        self.items.len() != before
+    }
+
+    /// 推进时钟：移除已到期的 Toast，返回移除条数。
+    pub fn tick(&mut self, now_ms: u64) -> usize {
+        let before = self.items.len();
+        self.items.retain(|toast| toast.expires_at_ms > now_ms);
+        before - self.items.len()
+    }
+
+    /// 全部 Toast（渲染顺序：旧 → 新）。
+    pub fn iter(&self) -> impl Iterator<Item = &Toast> {
+        self.items.iter()
+    }
+
+    /// 条数。
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// 是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// 被折叠掉的历史条数。
+    pub fn folded(&self) -> u64 {
+        self.folded
+    }
+
+    /// 最近一条（测试与状态栏诊断用）。
+    pub fn latest(&self) -> Option<&Toast> {
+        self.items.back()
+    }
+}
+
+/// reducer 执行所需的只读上下文。
+#[derive(Clone, Copy, Debug)]
+pub struct ActionContext<'a> {
+    /// 当前时刻（毫秒）。
+    pub now_ms: u64,
+    /// 命令面板的纯内存目录。
+    pub catalog: &'a SearchCatalog,
+    /// 守护进程是否已连接（`Online`）。
+    pub connected: bool,
+    /// 最近一次快照（仅用于构造空态判断，不复制）。
+    pub snapshot: Option<&'a StateSnapshot>,
+}
+
+/// reducer 产出的副作用（由壳层执行，reducer 自身不做 I/O）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// 向守护进程发出一条请求。
+    Daemon {
+        /// 请求语义（决定结局回到哪个控件）。
+        kind: PendingRequestKind,
+        /// 协议命令。
+        command: RpcCommand,
+    },
+    /// 把真实焦点还给某个控件。
+    RestoreFocus(FocusReturn),
+    /// 同步全局主题偏好。
+    SyncTheme(ThemeMode),
+    /// 同步全局语言。
+    SyncLocale(String),
+    /// 执行命令面板动作。
+    SearchAction(SearchAction),
+}
+
+/// 工作台壳层的全部动作。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkbenchAction {
+    /// 切换左栏显隐。
+    ToggleSidebar,
+    /// 切换右栏显隐。
+    ToggleInspector,
+    /// 拖动分隔条设置面板宽度。
+    SetPanelWidth {
+        /// 目标面板。
+        panel: PanelId,
+        /// 新宽度（px，未钳制）。
+        width: f32,
+    },
+    /// 双击分隔条恢复默认宽度。
+    ResetPanelWidth(PanelId),
+    /// 展开/折叠某个分组或项目。
+    ToggleTreeNode(String),
+    /// 选中一个工作区行。
+    ActivateWorkspace(String),
+    /// 选中一个会话（同时切换页签）。
+    ActivateSession(String),
+    /// 打开/聚焦一个页签。
+    OpenTab(SessionTab),
+    /// 关闭一个页签。
+    CloseTab(String),
+    /// 关闭当前页签。
+    CloseActiveTab,
+    /// 在页签间循环切换。
+    CycleTab(i32),
+    /// 打开命令面板。
+    OpenSearch,
+    /// 关闭命令面板（不经过 Esc 的两段语义）。
+    CloseSearch,
+    /// 命令面板输入变化。
+    SetSearchQuery(String),
+    /// 推进命令面板防抖窗口。
+    PollSearch,
+    /// 命令面板选中移动。
+    SearchMove(i32),
+    /// 命令面板分区跳转。
+    SearchSectionJump(i32),
+    /// 命令面板执行选中项。
+    SearchConfirm,
+    /// 打开设置。
+    OpenSettings,
+    /// 关闭设置。
+    CloseSettings,
+    /// 切换设置分区。
+    SelectSettingsSection(SettingsSection),
+    /// 设置分区键盘导航。
+    SettingsNavigate(i32),
+    /// 设置搜索框输入。
+    SetSettingsQuery(String),
+    /// 打开业务模态。
+    OpenModal(ModalKind),
+    /// 关闭当前模态。
+    CloseModal,
+    /// 切换左右抽屉。
+    ToggleDrawer(OverlayKind),
+    /// 循环切换主题偏好（深色 → 浅色 → 跟随系统）。
+    CycleTheme,
+    /// 直接设置主题偏好。
+    SetTheme(ThemeMode),
+    /// 切换界面语言。
+    SetLocale(String),
+    /// 切换界面密度。
+    CycleDensity,
+    /// 切换减弱动效。
+    ToggleReduceMotion,
+    /// 左栏 `+` 新建快速对话。
+    CreateQuickChat,
+    /// 请求重取首屏快照。
+    RefreshSnapshot,
+    /// 一次性覆盖层 Esc。
+    Escape,
+    /// 压入一条 Toast（成功/提示）。
+    Notify {
+        /// 级别。
+        level: ToastLevel,
+        /// 主文案。
+        title: String,
+        /// 详细文案。
+        detail: Option<String>,
+    },
+    /// 手动关闭一条 Toast。
+    DismissToast(u64),
+    /// 推进 Toast 时钟。
+    TickToasts,
+    /// 执行一条检索动作（命令面板确认后）。
+    RunSearchAction(SearchAction),
+    /// 配对输入变化。
+    SetPairingInput(String),
+    /// 配对传输模式切换。
+    SetPairingMode(soxu_protocol::PairingTransportMode),
+    /// 提交配对请求（校验失败必须给出可执行错误）。
+    PairingSubmit,
+}
+
+/// 工作台壳层状态。
+#[derive(Debug)]
+pub struct WorkbenchState {
+    /// 左栏。
+    pub sidebar: PanelState,
+    /// 右栏。
+    pub inspector: PanelState,
+    /// 树展开集合（键与 `SidebarRow::expand_key` 同源）。
+    pub expanded: BTreeSet<String>,
+    /// 会话页签。
+    pub tabs: SessionTabs,
+    /// 覆盖层宿主（Esc 单一裁决者）。
+    pub overlay: OverlayHost,
+    /// Toast 队列。
+    pub toasts: ToastQueue,
+    /// 主题偏好（由 [`Effect::SyncTheme`] 同步到全局）。
+    pub theme: ThemeMode,
+    /// 界面密度。
+    pub density: Density,
+    /// 减弱动效。
+    pub reduce_motion: bool,
+    /// 当前界面语言。
+    pub locale: String,
+    /// 当前选中的工作区。
+    pub active_workspace: Option<String>,
+    /// 手机配对表单（输入/模式/错误状态）。
+    pub pairing: crate::modals::PairingModal,
+}
+
+impl Default for WorkbenchState {
+    fn default() -> Self {
+        Self {
+            // 宽断点默认四栏并排；窄断点由壳层按抽屉策略忽略 visible。
+            sidebar: PanelState::new(PanelId::Sidebar, true),
+            inspector: PanelState::new(PanelId::Inspector, true),
+            expanded: BTreeSet::new(),
+            tabs: SessionTabs::new(),
+            overlay: OverlayHost::new(),
+            toasts: ToastQueue::new(),
+            theme: ThemeMode::System,
+            density: Density::comfortable(),
+            reduce_motion: false,
+            locale: crate::i18n::LOCALE_DEFAULT.to_owned(),
+            active_workspace: None,
+            pairing: crate::modals::PairingModal::default(),
+        }
+    }
+}
+
+impl Density {
+    /// 默认密度（舒适）。
+    const fn comfortable() -> Self {
+        Self::Comfortable
+    }
+}
+
+impl WorkbenchState {
+    /// 初始状态（四栏并排、跟随系统主题、无页签）。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 设置弹窗只读视图。
+    pub fn settings(&self) -> &SettingsDialog {
+        self.overlay.settings()
+    }
+
+    /// 是否存在模态级覆盖层。
+    pub fn modal_open(&self) -> bool {
+        self.overlay.modal_open()
+    }
+
+    /// 是否有任何覆盖层处于打开态（决定壳层是否绘制遮罩）。
+    pub fn any_overlay_open(&self) -> bool {
+        self.overlay.modal_open()
+            || self.overlay.palette().is_open()
+            || self.overlay.left_drawer_open()
+            || self.overlay.right_drawer_open()
+    }
+
+    /// 当前选中的工作区（页签选中会话时同步回到其工作区行）。
+    pub fn active_workspace(&self) -> Option<&str> {
+        self.active_workspace.as_deref()
+    }
+
+    /// 应用一条动作，返回需要壳层执行的副作用。
+    pub fn dispatch(&mut self, action: WorkbenchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        match action {
+            WorkbenchAction::ToggleSidebar => {
+                self.sidebar.visible = !self.sidebar.visible;
+                Vec::new()
+            }
+            WorkbenchAction::ToggleInspector => {
+                self.inspector.visible = !self.inspector.visible;
+                Vec::new()
+            }
+            WorkbenchAction::SetPanelWidth { panel, width } => {
+                self.panel_mut(panel).set_width(panel, width);
+                Vec::new()
+            }
+            WorkbenchAction::ResetPanelWidth(panel) => {
+                self.panel_mut(panel).reset_width(panel);
+                Vec::new()
+            }
+            WorkbenchAction::ToggleTreeNode(key) => {
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+                Vec::new()
+            }
+            WorkbenchAction::ActivateWorkspace(workspace_id) => {
+                self.active_workspace = Some(workspace_id);
+                Vec::new()
+            }
+            WorkbenchAction::ActivateSession(session_id) => self.activate_session(&session_id),
+            WorkbenchAction::OpenTab(tab) => {
+                self.tabs.open(tab);
+                Vec::new()
+            }
+            WorkbenchAction::CloseTab(session_id) => {
+                self.tabs.close(&session_id);
+                Vec::new()
+            }
+            WorkbenchAction::CloseActiveTab => {
+                self.tabs.close_active();
+                Vec::new()
+            }
+            WorkbenchAction::CycleTab(delta) => {
+                self.tabs.cycle_active(delta);
+                Vec::new()
+            }
+            WorkbenchAction::OpenSearch => {
+                match self
+                    .overlay
+                    .open_palette(ctx.catalog, FocusReturn::SearchTrigger)
+                {
+                    OverlayOpen::Opened => Vec::new(),
+                    OverlayOpen::AlreadyOpen => Vec::new(),
+                    OverlayOpen::RejectedModalLock => {
+                        self.warn_locked("搜索面板", ctx.now_ms);
+                        Vec::new()
+                    }
+                }
+            }
+            WorkbenchAction::CloseSearch => {
+                if self.overlay.palette().is_open() {
+                    let outcome = self.overlay.escape(ctx.catalog);
+                    return focus_effect(outcome);
+                }
+                Vec::new()
+            }
+            WorkbenchAction::SetSearchQuery(query) => {
+                self.overlay.palette_mut().set_query(query, ctx.now_ms);
+                Vec::new()
+            }
+            WorkbenchAction::PollSearch => {
+                self.overlay.palette_mut().poll(ctx.now_ms, ctx.catalog);
+                Vec::new()
+            }
+            WorkbenchAction::SearchMove(delta) => {
+                self.overlay.palette_mut().move_selection(delta);
+                Vec::new()
+            }
+            WorkbenchAction::SearchSectionJump(delta) => {
+                self.overlay.palette_mut().jump_section(delta);
+                Vec::new()
+            }
+            WorkbenchAction::SearchConfirm => match self.overlay.confirm_palette() {
+                Some(action) => {
+                    let focus = self
+                        .overlay
+                        .take_focus_return()
+                        .map_or_else(Vec::new, |target| vec![Effect::RestoreFocus(target)]);
+                    let mut effects = focus;
+                    effects.extend(self.run_search_action(action, ctx));
+                    effects
+                }
+                None => {
+                    self.toasts.push(
+                        ToastLevel::Warning,
+                        "没有可执行的结果",
+                        Some("改用 ↑↓ 选择一行，或先输入关键词缩小范围".to_owned()),
+                        ctx.now_ms,
+                    );
+                    Vec::new()
+                }
+            },
+            WorkbenchAction::OpenSettings => {
+                match self.overlay.open_settings(FocusReturn::SettingsButton) {
+                    OverlayOpen::Opened => Vec::new(),
+                    OverlayOpen::AlreadyOpen => Vec::new(),
+                    OverlayOpen::RejectedModalLock => {
+                        self.warn_locked("设置", ctx.now_ms);
+                        Vec::new()
+                    }
+                }
+            }
+            WorkbenchAction::CloseSettings => {
+                if self.overlay.settings().is_open() {
+                    let outcome = self.overlay.escape(ctx.catalog);
+                    return focus_effect(outcome);
+                }
+                Vec::new()
+            }
+            WorkbenchAction::SelectSettingsSection(section) => {
+                self.overlay.activate_settings_section(section);
+                Vec::new()
+            }
+            WorkbenchAction::SettingsNavigate(delta) => {
+                self.overlay.settings_mut().navigate(delta);
+                Vec::new()
+            }
+            WorkbenchAction::SetSettingsQuery(query) => {
+                self.overlay.settings_mut().set_query(query);
+                Vec::new()
+            }
+            WorkbenchAction::OpenModal(kind) => self.open_modal(kind, ctx),
+            WorkbenchAction::CloseModal => {
+                if self.overlay.modals().is_open() {
+                    let outcome = self.overlay.escape(ctx.catalog);
+                    return focus_effect(outcome);
+                }
+                Vec::new()
+            }
+            WorkbenchAction::ToggleDrawer(kind) => {
+                let origin = match kind {
+                    OverlayKind::LeftDrawer => FocusReturn::SidebarToggle,
+                    OverlayKind::RightDrawer => FocusReturn::InspectorToggle,
+                    _ => FocusReturn::WorkspaceRow,
+                };
+                match kind {
+                    OverlayKind::LeftDrawer => {
+                        self.overlay.toggle_left_drawer(origin);
+                    }
+                    OverlayKind::RightDrawer => {
+                        self.overlay.toggle_right_drawer(origin);
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+            WorkbenchAction::CycleTheme => {
+                let next = match self.theme {
+                    ThemeMode::Dark => ThemeMode::Light,
+                    ThemeMode::Light => ThemeMode::System,
+                    ThemeMode::System => ThemeMode::Dark,
+                };
+                self.theme = next;
+                // 必须给出可辨识反馈：同域主题（System→Dark）画面可能几乎不变，
+                // 只靠色板无法向用户/验收证明按钮已生效。
+                self.toasts.push(
+                    ToastLevel::Info,
+                    format!("主题已切换为「{}」", theme_label(next)),
+                    Some("按钮保持选中态表示已显式指定主题；再点一次继续循环".to_owned()),
+                    ctx.now_ms,
+                );
+                vec![Effect::SyncTheme(next)]
+            }
+            WorkbenchAction::SetTheme(mode) => {
+                self.theme = mode;
+                vec![Effect::SyncTheme(mode)]
+            }
+            WorkbenchAction::SetLocale(locale) => {
+                self.locale = locale.clone();
+                vec![Effect::SyncLocale(locale)]
+            }
+            WorkbenchAction::CycleDensity => {
+                self.density = self.density.cycled();
+                Vec::new()
+            }
+            WorkbenchAction::ToggleReduceMotion => {
+                self.reduce_motion = !self.reduce_motion;
+                Vec::new()
+            }
+            WorkbenchAction::CreateQuickChat => self.create_quick_chat(ctx),
+            WorkbenchAction::RefreshSnapshot => {
+                vec![Effect::Daemon {
+                    kind: PendingRequestKind::GetStateSnapshot,
+                    command: RpcCommand::GetStateSnapshot,
+                }]
+            }
+            WorkbenchAction::Escape => {
+                let outcome = self.overlay.escape(ctx.catalog);
+                focus_effect(outcome)
+            }
+            WorkbenchAction::Notify {
+                level,
+                title,
+                detail,
+            } => {
+                self.toasts.push(level, title, detail, ctx.now_ms);
+                Vec::new()
+            }
+            WorkbenchAction::DismissToast(id) => {
+                self.toasts.dismiss(id);
+                Vec::new()
+            }
+            WorkbenchAction::TickToasts => {
+                self.toasts.tick(ctx.now_ms);
+                Vec::new()
+            }
+            WorkbenchAction::RunSearchAction(action) => self.run_search_action(action, ctx),
+            WorkbenchAction::SetPairingInput(text) => {
+                self.pairing.input = text;
+                self.pairing.error = None;
+                Vec::new()
+            }
+            WorkbenchAction::SetPairingMode(mode) => {
+                self.pairing.set_mode(mode);
+                Vec::new()
+            }
+            WorkbenchAction::PairingSubmit => self.pairing_submit(ctx),
+        }
+    }
+
+    /// 提交配对：校验失败必须给出可执行错误（不得静默）。
+    fn pairing_submit(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        match self.pairing.submit() {
+            Ok(request) => {
+                if !ctx.connected {
+                    self.toasts.push(
+                        ToastLevel::Danger,
+                        "配对请求未发出",
+                        Some(
+                            "守护进程未连接：等待状态栏回到「守护进程已连接」后再提交，输入内容已保留"
+                                .to_owned(),
+                        ),
+                        ctx.now_ms,
+                    );
+                    return Vec::new();
+                }
+                let transport = self.pairing.mode;
+                self.toasts.push(
+                    ToastLevel::Info,
+                    "配对请求已提交",
+                    Some(format!("传输模式：{transport:?}，等待守护进程返回配对结果")),
+                    ctx.now_ms,
+                );
+                let _ = request;
+                vec![Effect::Daemon {
+                    kind: PendingRequestKind::Other,
+                    command: RpcCommand::CreatePairingOffer { transport },
+                }]
+            }
+            Err(error) => {
+                let message = error.message().to_string();
+                self.pairing.error = Some(error);
+                self.toasts.push(
+                    ToastLevel::Danger,
+                    "配对输入无效",
+                    Some(message),
+                    ctx.now_ms,
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    fn panel_mut(&mut self, panel: PanelId) -> &mut PanelState {
+        match panel {
+            PanelId::Sidebar => &mut self.sidebar,
+            PanelId::Inspector => &mut self.inspector,
+        }
+    }
+
+    fn activate_session(&mut self, session_id: &str) -> Vec<Effect> {
+        if self.tabs.activate(session_id) {
+            return Vec::new();
+        }
+        // 会话还不在页签里（例如左栏尚未同步快照）：给出可执行反馈而不是静默。
+        self.toasts.push(
+            ToastLevel::Warning,
+            format!("会话 {session_id} 尚未打开"),
+            Some("先连接守护进程刷新工作台状态，再从命令面板重新打开".to_owned()),
+            0,
+        );
+        Vec::new()
+    }
+
+    fn warn_locked(&mut self, what: &str, now_ms: u64) {
+        self.toasts.push(
+            ToastLevel::Warning,
+            format!("{what}暂不可打开"),
+            Some("先关闭当前弹窗（Esc）再打开；同一时刻只允许一个模态".to_owned()),
+            now_ms,
+        );
+    }
+
+    fn open_modal(&mut self, kind: ModalKind, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        match self.overlay.open_modal(kind, FocusReturn::WorkspaceRow) {
+            OverlayOpen::Opened => {
+                if matches!(kind, ModalKind::Commit | ModalKind::Rewind) {
+                    // 写操作尚未开放：打开预览的同时必须给出可执行错误，不得静默。
+                    self.toasts.push(
+                        ToastLevel::Warning,
+                        format!("{}尚未开放写操作", kind.label()),
+                        Some(
+                            "本次只显示预览与门禁状态；执行能力随 #307/#308 接线后再开放，未产生任何 Git 变更"
+                                .to_owned(),
+                        ),
+                        ctx.now_ms,
+                    );
+                }
+                Vec::new()
+            }
+            OverlayOpen::AlreadyOpen => Vec::new(),
+            OverlayOpen::RejectedModalLock => {
+                self.warn_locked(kind.label(), ctx.now_ms);
+                Vec::new()
+            }
+        }
+    }
+
+    fn create_quick_chat(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        if !ctx.connected {
+            self.toasts.push(
+                ToastLevel::Danger,
+                "无法新建快速对话",
+                Some(
+                    "守护进程未连接：等待状态栏回到「守护进程已连接」后重试，或点击重连".to_owned(),
+                ),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+        vec![Effect::Daemon {
+            kind: PendingRequestKind::CreateQuickChat,
+            command: RpcCommand::CreateQuickChat {
+                title: None,
+                agent_id: "claude".to_owned(),
+                model_id: None,
+                permission: None,
+                thinking: None,
+            },
+        }]
+    }
+
+    /// 执行命令面板返回的语义动作。
+    fn run_search_action(&mut self, action: SearchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        match action {
+            SearchAction::OpenSession { session_id } => self.activate_session(&session_id),
+            SearchAction::OpenFile { path } => {
+                self.inspector.visible = true;
+                self.toasts.push(
+                    ToastLevel::Info,
+                    format!("已在右栏定位 {path}"),
+                    Some("右栏 Diff/Files 的真实数据随 #308 接入".to_owned()),
+                    ctx.now_ms,
+                );
+                Vec::new()
+            }
+            SearchAction::InsertSymbol { name, path } => {
+                self.toasts.push(
+                    ToastLevel::Warning,
+                    format!("符号 {name} 尚未可插入"),
+                    Some(format!("输入舱接线由 #307 完成；文件位置：{path}")),
+                    ctx.now_ms,
+                );
+                Vec::new()
+            }
+            SearchAction::RunCommand { command } => match command.as_str() {
+                "cmd.settings" => {
+                    self.overlay.open_settings(FocusReturn::SearchTrigger);
+                    Vec::new()
+                }
+                "cmd.toggle-theme" => {
+                    let next = match self.theme {
+                        ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::Light => ThemeMode::System,
+                        ThemeMode::System => ThemeMode::Dark,
+                    };
+                    self.theme = next;
+                    self.toasts.push(
+                        ToastLevel::Info,
+                        format!("主题已切换为「{}」", theme_label(next)),
+                        None,
+                        ctx.now_ms,
+                    );
+                    vec![Effect::SyncTheme(next)]
+                }
+                other => {
+                    self.toasts.push(
+                        ToastLevel::Warning,
+                        format!("命令「{other}」尚未实现"),
+                        Some("该入口将随 #307/#308 接线；本次没有产生任何后端变更".to_owned()),
+                        ctx.now_ms,
+                    );
+                    Vec::new()
+                }
+            },
+        }
+    }
+
+    /// 打开搜索面板时构建目录（命令与推荐动作来自 `SearchCatalog::seeded`，
+    /// 会话项由壳层按快照追加）。
+    pub fn open_search_with(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        self.dispatch(WorkbenchAction::OpenSearch, ctx)
+    }
+
+    /// 命令面板分区顺序（渲染用，来自搜索模型）。
+    pub fn palette_sections(&self) -> [SearchSection; crate::search::SECTION_COUNT] {
+        SearchSection::ALL
+    }
+}
+
+/// 主题模式中文标签（与 i18n `settings.theme.*` 同义）。
+pub fn theme_label(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::Dark => "纯黑深色",
+        ThemeMode::Light => "纯净浅色",
+        ThemeMode::System => "跟随系统",
+    }
+}
+
+fn focus_effect(outcome: EscOutcome) -> Vec<Effect> {
+    match outcome {
+        EscOutcome::ClosedModal { focus } | EscOutcome::ClosedSearch { focus } => {
+            vec![Effect::RestoreFocus(focus)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 动作总线：记录派发历史并转发给 reducer。
+///
+/// `history` 只保留最近 [`ActionBus::CAPACITY`] 条，供界面证据与回归断言使用
+/// （不是日志系统，不落盘）。
+#[derive(Debug, Default)]
+pub struct ActionBus {
+    history: VecDeque<WorkbenchAction>,
+}
+
+impl ActionBus {
+    /// 历史保留条数。
+    pub const CAPACITY: usize = 64;
+
+    /// 空总线。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 派发一条动作：执行 reducer 并记录历史。
+    pub fn dispatch(
+        &mut self,
+        state: &mut WorkbenchState,
+        action: WorkbenchAction,
+        ctx: &ActionContext<'_>,
+    ) -> Vec<Effect> {
+        if self.history.len() >= Self::CAPACITY {
+            self.history.pop_front();
+        }
+        self.history.push_back(action.clone());
+        state.dispatch(action, ctx)
+    }
+
+    /// 历史（旧 → 新）。
+    pub fn history(&self) -> impl Iterator<Item = &WorkbenchAction> {
+        self.history.iter()
+    }
+
+    /// 历史条数。
+    pub fn len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// 是否没有历史。
+    pub fn is_empty(&self) -> bool {
+        self.history.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tabs::{SessionTab, TabStatus};
+
+    fn catalog() -> SearchCatalog {
+        SearchCatalog::seeded()
+    }
+
+    fn ctx<'a>(now_ms: u64, catalog: &'a SearchCatalog) -> ActionContext<'a> {
+        ActionContext {
+            now_ms,
+            catalog,
+            connected: true,
+            snapshot: None,
+        }
+    }
+
+    #[test]
+    fn panel_width_is_clamped_and_resettable() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+
+        state.dispatch(
+            WorkbenchAction::SetPanelWidth {
+                panel: PanelId::Sidebar,
+                width: 10.0,
+            },
+            &context,
+        );
+        assert_eq!(state.sidebar.width, PanelId::Sidebar.min_width());
+
+        state.dispatch(
+            WorkbenchAction::SetPanelWidth {
+                panel: PanelId::Sidebar,
+                width: 9_999.0,
+            },
+            &context,
+        );
+        assert_eq!(state.sidebar.width, PanelId::Sidebar.max_width());
+
+        state.dispatch(WorkbenchAction::ResetPanelWidth(PanelId::Sidebar), &context);
+        assert_eq!(state.sidebar.width, layout::SIDEBAR_DEFAULT_PX);
+    }
+
+    #[test]
+    fn toggles_flip_visibility_without_touching_width() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        assert!(state.sidebar.visible && state.inspector.visible);
+
+        state.dispatch(WorkbenchAction::ToggleSidebar, &context);
+        state.dispatch(WorkbenchAction::ToggleInspector, &context);
+        assert!(!state.sidebar.visible && !state.inspector.visible);
+        assert_eq!(state.sidebar.width, layout::SIDEBAR_DEFAULT_PX);
+
+        state.dispatch(WorkbenchAction::ToggleSidebar, &context);
+        assert!(state.sidebar.visible);
+    }
+
+    #[test]
+    fn tree_expansion_toggles_key_once() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::ToggleTreeNode("project:p1".to_owned()),
+            &context,
+        );
+        assert!(state.expanded.contains("project:p1"));
+        state.dispatch(
+            WorkbenchAction::ToggleTreeNode("project:p1".to_owned()),
+            &context,
+        );
+        assert!(!state.expanded.contains("project:p1"));
+    }
+
+    #[test]
+    fn closing_last_tab_keeps_state_consistent() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::OpenTab(SessionTab::new("s1", "一", "codex", TabStatus::Idle)),
+            &context,
+        );
+        assert_eq!(state.tabs.len(), 1);
+        state.dispatch(WorkbenchAction::CloseActiveTab, &context);
+        assert!(state.tabs.is_empty());
+        assert_eq!(state.tabs.active_id(), None);
+    }
+
+    #[test]
+    fn search_palette_opens_and_esc_clears_then_closes() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+
+        state.dispatch(WorkbenchAction::OpenSearch, &context);
+        assert!(state.overlay.palette().is_open());
+
+        state.dispatch(WorkbenchAction::SetSearchQuery("设置".to_owned()), &context);
+        state.dispatch(WorkbenchAction::PollSearch, &context);
+        assert!(state.overlay.palette().has_query());
+
+        let effects = state.dispatch(WorkbenchAction::Escape, &context);
+        assert!(effects.is_empty(), "第一段 Esc 只清空，不还焦");
+        assert!(!state.overlay.palette().has_query());
+
+        let effects = state.dispatch(WorkbenchAction::Escape, &context);
+        assert_eq!(
+            effects,
+            vec![Effect::RestoreFocus(FocusReturn::SearchTrigger)],
+            "第二段 Esc 关闭并还焦到触发条"
+        );
+        assert!(!state.overlay.palette().is_open());
+    }
+
+    #[test]
+    fn search_confirm_maps_known_commands_and_reports_unknown() {
+        let catalog = catalog();
+        let context = ctx(100, &catalog);
+        let mut state = WorkbenchState::new();
+
+        state.dispatch(WorkbenchAction::OpenSearch, &context);
+        assert!(state.overlay.palette_mut().select("cmd.settings"));
+        let effects = state.dispatch(WorkbenchAction::SearchConfirm, &context);
+        assert!(effects.contains(&Effect::RestoreFocus(FocusReturn::SearchTrigger)));
+        assert!(state.overlay.settings().is_open(), "命令必须真的打开设置");
+
+        // 未知命令：必须给出「尚未实现」的可操作反馈，不得静默。
+        state.dispatch(WorkbenchAction::CloseSettings, &context);
+        let effects = state.dispatch(
+            WorkbenchAction::RunSearchAction(SearchAction::RunCommand {
+                command: "cmd.not-implemented".to_owned(),
+            }),
+            &context,
+        );
+        assert!(effects.is_empty());
+        let toast = state.toasts.latest().expect("必须产出 Toast");
+        assert_eq!(toast.level, ToastLevel::Warning);
+        assert!(toast.title.contains("尚未实现"));
+        assert!(toast.detail.as_deref().is_some_and(|d| !d.is_empty()));
+    }
+
+    #[test]
+    fn command_palette_toggle_theme_syncs_global_preference() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        let before = state.theme;
+        let effects = state.dispatch(
+            WorkbenchAction::RunSearchAction(SearchAction::RunCommand {
+                command: "cmd.toggle-theme".to_owned(),
+            }),
+            &context,
+        );
+        assert_ne!(state.theme, before);
+        assert_eq!(effects, vec![Effect::SyncTheme(state.theme)]);
+        assert!(state.toasts.latest().is_some());
+    }
+
+    #[test]
+    fn commit_and_rewind_modal_report_unavailable_write_ops() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        for kind in [ModalKind::Commit, ModalKind::Rewind] {
+            let mut state = WorkbenchState::new();
+            state.dispatch(WorkbenchAction::OpenModal(kind), &context);
+            assert_eq!(state.overlay.modals().kind(), Some(kind));
+            let toast = state.toasts.latest().expect("必须给出可执行错误");
+            assert_eq!(toast.level, ToastLevel::Warning);
+            assert!(toast.title.contains("尚未开放写操作"));
+            assert!(toast.detail.as_deref().is_some_and(|d| d.contains("#307")));
+        }
+    }
+
+    #[test]
+    fn single_modal_at_a_time_reports_lock() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.dispatch(WorkbenchAction::OpenModal(ModalKind::Inspector), &context);
+        state.dispatch(WorkbenchAction::OpenModal(ModalKind::Pairing), &context);
+        assert_eq!(state.overlay.modals().kind(), Some(ModalKind::Inspector));
+
+        state.dispatch(WorkbenchAction::OpenSearch, &context);
+        assert!(!state.overlay.palette().is_open(), "模态锁定必须拒绝面板");
+        assert!(state.toasts.latest().is_some(), "拒绝必须有可执行反馈");
+    }
+
+    #[test]
+    fn create_quick_chat_requires_connection_and_reports_offline() {
+        let catalog = catalog();
+        let offline = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: false,
+            snapshot: None,
+        };
+        let mut state = WorkbenchState::new();
+        assert!(
+            state
+                .dispatch(WorkbenchAction::CreateQuickChat, &offline)
+                .is_empty()
+        );
+        let toast = state.toasts.latest().expect("离线必须给错误");
+        assert_eq!(toast.level, ToastLevel::Danger);
+        assert!(toast.detail.as_deref().is_some_and(|d| d.contains("重连")));
+
+        let online = ctx(0, &catalog);
+        let effects = state.dispatch(WorkbenchAction::CreateQuickChat, &online);
+        assert_eq!(effects.len(), 1);
+        match &effects[0] {
+            Effect::Daemon { kind, command } => {
+                assert_eq!(*kind, PendingRequestKind::CreateQuickChat);
+                assert!(matches!(command, RpcCommand::CreateQuickChat { .. }));
+            }
+            other => panic!("期望守护进程请求，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn toast_queue_stacks_caps_and_expires() {
+        let mut toasts = ToastQueue::new();
+        let first = toasts.push(ToastLevel::Success, "一", None, 0);
+        let _second = toasts.push(ToastLevel::Info, "二", None, 0);
+        let _third = toasts.push(ToastLevel::Warning, "三", None, 0);
+        assert_eq!(toasts.len(), ToastQueue::MAX_VISIBLE);
+
+        // 第四条挤掉最旧的一条（不遮住输入舱）。
+        toasts.push(ToastLevel::Danger, "四", None, 0);
+        assert_eq!(toasts.len(), ToastQueue::MAX_VISIBLE);
+        assert_eq!(toasts.folded(), 1);
+        assert!(!toasts.dismiss(first), "已折叠的条目不可再关闭");
+
+        // 自动消退按级别时长。
+        let danger_id = toasts.latest().map(|t| t.id).expect("最新条目");
+        assert_eq!(toasts.tick(3_199), 0, "危险级 6s 未到期");
+        assert!(toasts.dismiss(danger_id));
+        // 剩余 [info(3200), warning(4500)]：3200ms 时只有 info 到期。
+        assert_eq!(toasts.tick(3_200), 1, "提示级 3.2s 到期");
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts.tick(4_500), 1, "警告级 4.5s 到期");
+        assert_eq!(toasts.len(), 0);
+        assert!(toasts.is_empty());
+    }
+
+    #[test]
+    fn density_and_motion_toggles_are_deterministic() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        assert_eq!(state.density, Density::Comfortable);
+        state.dispatch(WorkbenchAction::CycleDensity, &context);
+        assert_eq!(state.density, Density::Compact);
+        assert!(state.density.row_height() < Density::Comfortable.row_height());
+
+        assert!(!state.reduce_motion);
+        state.dispatch(WorkbenchAction::ToggleReduceMotion, &context);
+        assert!(state.reduce_motion);
+    }
+
+    #[test]
+    fn action_bus_records_bounded_history() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        let mut bus = ActionBus::new();
+        for _ in 0..(ActionBus::CAPACITY + 5) {
+            bus.dispatch(&mut state, WorkbenchAction::ToggleSidebar, &context);
+        }
+        assert_eq!(bus.len(), ActionBus::CAPACITY);
+        assert!(!bus.is_empty());
+    }
+
+    #[test]
+    fn theme_labels_cover_all_modes() {
+        for mode in ThemeMode::ALL {
+            assert!(!theme_label(mode).is_empty());
+        }
+    }
+}

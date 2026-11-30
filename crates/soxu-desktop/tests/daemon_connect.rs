@@ -139,6 +139,10 @@ async fn handshake_snapshot_events_then_reconnect() {
                     saw_reconnecting |=
                         matches!(status.state, ConnectionState::Reconnecting { .. });
                 }
+                // #306 新增：UI 请求结局（本用例不发请求，不应出现）。
+                DaemonUpdate::Response { .. } | DaemonUpdate::RequestsFailed { .. } => {
+                    panic!("未发出任何 UI 请求，不应收到请求结局帧");
+                }
             }
             if snapshots.len() >= 2 && event_seqs.contains(&21) {
                 break;
@@ -192,6 +196,7 @@ async fn unauthorized_handshake_maps_to_needs_pairing_without_retry_storm() {
                 DaemonUpdate::Snapshot { status, .. }
                 | DaemonUpdate::Events { status, .. }
                 | DaemonUpdate::Status(status) => status,
+                DaemonUpdate::Response { .. } | DaemonUpdate::RequestsFailed { .. } => continue,
             };
             if matches!(status.state, ConnectionState::NeedsPairing) {
                 state = Some(status);
@@ -284,6 +289,8 @@ async fn event_gap_triggers_catch_up_paging() {
                 DaemonUpdate::Snapshot { status, .. } | DaemonUpdate::Status(status) => {
                     last_applied = status.last_applied;
                 }
+                // #306：UI 请求结局（本用例不发请求）。
+                DaemonUpdate::Response { .. } | DaemonUpdate::RequestsFailed { .. } => {}
             }
             if event_seqs.contains(&13) {
                 break;
@@ -314,6 +321,10 @@ enum Step {
 
 fn flatten(update: DaemonUpdate) -> (Vec<Step>, DaemonStatus) {
     match update {
+        // #306：请求结局不参与事件序列断言。
+        DaemonUpdate::Response { .. } | DaemonUpdate::RequestsFailed { .. } => {
+            (Vec::new(), DaemonStatus::default())
+        }
         DaemonUpdate::Snapshot { status, .. } => (
             vec![Step::Snapshot(status.last_applied.unwrap_or(0))],
             status,
