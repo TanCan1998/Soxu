@@ -18,7 +18,7 @@
 | 必要授权 ② | 在主仓配置 `SOXU_RELEASES_TOKEN` | 主仓 `gh secret list` 为空；缺失时 dispatch 步骤硬失败（§9.2） |
 | 当前阻塞 | 上述两项授权均未完成，故本 PR 只交付文档 | Issue #295 记录 |
 | 候选资产来源 | 本地 Windows release dry-run 两个 exe（**非发布资产**） | 主检出 `target/release/`，构建时间 2026-11-30 13:04 (+08:00)，本 PR 复核一致（§5.2） |
-| 候选预览证据 | 程序版预览包 r2（见 §5.3） | 仅供界面/资源结论，**不是发布资产** |
+| 候选预览证据 | 程序版预览包 r3（见 §5.3） | 仅供界面/资源结论，**不是发布资产** |
 | 本轮交付口径 | 程序版 / CLI / daemon；PWA 只列既有能力，不作发版卖点 | Issue #295 交付口径 |
 
 > 本文件不包含任何凭据值、不生成下载直链、不声称任何 CI run、四平台资产或包管理器清单已完成。
@@ -47,7 +47,7 @@
 
 ## 2. 变更范围（0.1.0）
 
-首发版本没有上一个 tag，范围即 `main` 至基线提交的全部内容（本次基线 `d18dfa3`，= `origin/main`）。
+首发版本没有上一个 tag，范围即 `main` 至基线提交的全部内容（本次基线 `2b795d0`，= `origin/main`）。
 按里程碑归类（状态取自 `docs/ops/PROGRESS.md` §1，本文件不重复其明细）：
 
 | 里程碑 | 状态 | 进入 0.1.0 的内容（概述） |
@@ -145,13 +145,21 @@
 
 ### 5.3 本轮候选预览证据（**不是发布资产**）
 
+**当前：r3**（源码提交 `b1ca332`，= 交付时 `main`；`b1ca332..2b795d0` 对 `crates/**` 零差异）
+
 | 产物 | 字节 | SHA-256 | 说明 |
 | :--- | ---: | :--- | :--- |
-| `soxu-gpui-preview-20261130-r2.zip` | 4,957,346 | `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430` | 24 个条目，包内 23 个普通文件逐项通过字节与 SHA 校验 |
-| 包内 `soxu-desktop-preview.exe` | 11,517,440 | `1FB60BE0E9C0473DB7AEC885DCE5D8EDB69E9A0FD06B6AC8F9873D350A0AE7F3` | 原生 GPUI，双击 `启动预览.cmd` / `启动空态.cmd` 即起窗，不依赖 Daemon / Web / PWA |
+| `soxu-gpui-preview-20261130-r3.zip` | 6,315,700 | `140520F5E367418522EBDCBD6ED7F913A4791C95B7EDFCE51D07DB0F0D581251` | 24 个条目；包内 23 个普通文件逐项通过字节与 SHA 校验，维护清单合计 16,422,146 B |
+| 包内 `soxu-desktop-preview.exe` | 15,791,104 | `497A366C874D2890C63AF8018728544143444DAB05BC1A362FFF0FE00F576273` | 原生 GPUI；双击 `启动预览.cmd` / `启动空态.cmd` 即起窗，不依赖 Daemon / Web / PWA |
+| 包内 `session-preview.json` | 2,192 | `67B742927D1AB0FE614B3128C0B874BFBC30A4EA872D788130B18FBFDF25E648` | 版本化只读夹具 |
+| 包内 `README.md` | 9,212 | `1F97B29D672391071E70401BB79AD92C7154EF033F001811AFE3FA75DCC0034D` | 包内说明与边界声明 |
 
-- 以上只是**本轮候选预览证据**，用于支撑界面与资源结论；**不是四平台发布资产**，不进入 §5.1 的镜像白名单（`mirror-release` 只接受四项平台归档 + `SHA256SUMS`）。
-- 该二进制构建于 `e4d5f68`；`#299`（`d18dfa3`）已改动 `crates/soxu-desktop` 连接层，因此它**不再对应当前主线源码**，正式发布前必须重建并重新取证。
+- 证据目录：主检出 `target/preview-evidence/package-20261130-r3/`（24 文件；目录含 `manifest.json` 共 16,426,557 B），一键包 `target/preview-evidence/soxu-gpui-preview-20261130-r3.zip`。构建方式 `cargo build --release -p soxu-desktop --bin soxu-desktop`（exit 0 / 416.1 s / `CARGO_BUILD_JOBS=4`）；`clippy -p soxu-desktop --all-targets -- -D warnings` 0 warning；`preview_fixture` 2 passed、`daemon_connect` 8 passed。
+- 界面与只读边界：形状仍为四栏壳层 + 空态 + 静态夹具 + `#299` 只读 Daemon 连接；静态夹具路径 TCP 恒 0，空态 TCP 恒 2（`127.0.0.1:<port> -> 127.0.0.1:7698`），两次均退出码 0、残留 0。**不得把只读连接表述为完整会话能力。**
+- 短窗资源结论（release，32 点/组）：静态夹具 318 s 工作集 38.40→38.70 MB（峰 38.70）、私有 36.20→28.58 MB、句柄 367→357、线程 26→25、TCP 0；空态 317.7 s 工作集 41.86→39.69 MB、私有 38.37→28.82 MB、句柄 381→370、线程 28→26、TCP 2。**均为短窗，不宣称无泄漏或已完全回收**；真实非空会话、工具卡展开与长会话裁剪仍未验证。
+- 复现性：同场景两次独立启动截图 SHA-256 完全一致；静态夹具默认窗口截图与 r2 同场景逐字节一致（client `53E8C006…`、window `811A45A3…`），r2→r3 渲染零回归。关闭期控制台的 `gpui-pre-windows 0.3.14` 无效句柄日志属上游关闭顺序噪声（exit 0 + 无残留 + 句柄/线程回落），不是泄漏，不升级依赖掩盖。
+- **历史：r2**（仅保留入口，不再对应当前主线源码）`soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430`，包内二进制 11,517,440 B / `1FB60BE0…7F3`（构建于 `e4d5f68`，`#299` 已改动 `crates/soxu-desktop`）。
+- 以上只是**本轮候选预览证据**，用于支撑界面与资源结论；**不是四平台发布资产**，不进入 §5.1 的镜像白名单（`mirror-release` 只接受四项平台归档 + `SHA256SUMS`），也不意味着 `v0.1.0` 已发布：仓库仍为 **0 tag / 0 Release**，`0.1.0` 仍需用户授权（§9）。
 
 ---
 
@@ -207,7 +215,7 @@ gh attestation verify soxu-windows-amd64.zip -R TanCan1998/soxu-releases
 | 限制 | 现状 | 影响 |
 | :--- | :--- | :--- |
 | GPUI 桌面端仅只读连接 | `#299`（`d18dfa3`）已合入**只读** Daemon 链路：可显示连接状态、首屏快照、事件游标与计数；会话内容仍为夹具或内存投影 | SubmitTurn、审批决策、PTY、脚本、调度与配对持久化均未实现，桌面端不能驱动会话，仅能观察 |
-| 真实非空 GPUI 会话长时观测缺失 | 只有 6 分钟静态夹具采样、126.2 s DPI-aware 独立复核与 `#299` 只读连接 10 分钟采样；工具卡展开与长会话裁剪未验证 | 短窗结论不得外推为无泄漏或已完全回收 |
+| 真实非空 GPUI 会话长时观测缺失 | 只有 6 分钟静态夹具采样、126.2 s DPI-aware 独立复核、r3 两组 5 分钟采样与 `#299` 只读连接 10 分钟采样；工具卡展开与长会话裁剪未验证 | 短窗结论不得外推为无泄漏或已完全回收 |
 | M2 剩余项 | `direct` MCP 挂载、Antigravity 项目入口、非 Windows 真机、七代理全验收未完成 | 部分平台/Provider 组合未验证 |
 | M3 写入口未接线 | `ExecuteRewind` / `ExecuteStructuredCommit` 返回 `Unsupported` | 回退与结构化提交只可预览，不可执行 |
 | PWA | 具备真实 WS、配对、时间线、追平分页等既有能力，但**未做长时观测** | 本轮不作发版卖点 |
@@ -326,6 +334,7 @@ gh attestation verify soxu-windows-amd64.zip -R TanCan1998/soxu-releases
 | `soxu.exe` / `soxu-daemon.exe` 字节与 SHA-256 | 主检出 `target/release/` 本地 `Get-FileHash`，与本文件 §5.2 逐项一致 | 2026-11-30 |
 | `soxu 0.1.0` 与 CLI 子命令表 | 本地运行 `soxu.exe --version` / `--help` | 2026-11-30 |
 | 里程碑状态与资源基线 | `docs/ops/PROGRESS.md` §1/§2/§3 | 2026-11-30 |
+| r3 预览包字节、SHA 与 23 项维护清单 | 主检出 `target/preview-evidence/package-20261130-r3/manifest.json` + `Get-FileHash` 逐项复核（zip 6,315,700 B / `140520F5…`） | 2026-11-30 |
 | 联动仓三条安装命令与溯源校验命令 | 联动仓 `README.md` | 2026-11-30 |
 
 **参考项目采用情况**（只读复用其既有索引与源码，未初始化、重建或复制）：
