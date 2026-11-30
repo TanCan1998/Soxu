@@ -36,7 +36,6 @@
 | `L-018` | 测试夹具根与路径校验 | 断言“拒绝链接/重解析点”的夹具，其合法根必须先取自真实路径（`canonicalize`），再从该真实根派生资产、启动目录与重验目标；未规范化的系统临时目录会让正向构造先被拒绝、负向断言到不了被测分支。规范化**仅限 Unix**：Windows 的 `\\?\` 前缀会破坏 `cmd mklink /J` 与 Node `cwd` 契约。有意构造的链接/junction/逃逸路径一律原样交给被测函数 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-019` | 平台能力夹具 | 文件名含非法 UTF-8 字节的夹具只在 Linux 建立盘语义：`macos-15` Runner 对 `diff.rs` 同类夹具实测 `fs::write` 返回 `EILSEQ`，`probe.rs`/`worktrees.rs` 的 `create_dir`/`write` 属同因推断且未原生复现，不得借此推断 Darwin 或其他文件系统整体能力。此类用例一律 `#[cfg(target_os = "linux")]`，不得用 `cfg(unix)` 广域桶；测试名与 `cfg` 同口径，并一次性搜完同 crate 兄弟集测 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
-| `L-023` | CI 触发丢失兜底 | PR push（synchronize）/ reopen 后若远端长时间无对应 run（用 `actions/runs?head_sha=<sha>` 查 API 计数为 0 即确认事件丢失，不要反复盲推或重开 PR 空转），先等一个队列周期，再用 `gh workflow run ci.yml --ref <分支> -f mode=scope` 对同一棵树做 dispatch 复验并在 PR 说明单列该 run 证据；事件恢复后以正式 pull_request run 作为最终合并门禁 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-024` | 前端预览生成物越界 | `build:preview` / 设计门禁会重写 `design-system/soxu/preview.html`（常不在任务的 Owned Paths 内）：跑完必 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；确需更新预览页另开设计系统任务 | `L3 · Seen 3×` | 本文 / 波次验收（`CODE_STANDARDS.md` 与防呆脚本待主控落地） |
 | `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 3×` | 本文 / 波次验收 |
 | `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
@@ -44,6 +43,7 @@
 | `L-028` | 门禁退出判据 | 本地 `check-all` 被外层超时终止时，日志可能停在某个 `running N tests`，既无通过标记也非测试失败：先跑 `detect-check-scope.ps1 -IncludeWorkingTree -Json` 看计划与 `fallbackReasons`、确认无活动 `cargo`/`rustc`、读完整日志尾部与退出证据；新增只读脚本先修归因（`#260` 已于 `1c64da6` 把只读运维脚本登记为治理级门禁范围），确有全量需求则后台运行并捕获真实退出码，禁止用截断日志或末尾 `running` 冒充全绿/失败 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 | `L-029` | 预览伺服旧产物 | `dist/` 与 `dist-preview/` 是**两条独立产物**：4176 只读 `dist-preview/desktop.html`、4177 只读 `dist/`，改完前端必须重建**被伺服的那一条**；只看「页面能打开」会连续伺服旧构建。验收前必比对伺服产物与当前基线的字节/SHA，差异要写清是「无可见影响」还是「视觉已变」 | `L3 · Seen 3× (2026-11-30，#270/#276/#279)` | 本文 / 波次验收 / 预览验收文档 |
 | `L-030` | PR 正文与最终 diff | 向已开 PR 追加提交后，正文里的范围/文件清单/证据会与最终 diff 脱节：每次追加提交都要重写正文的「改动范围/证据/已知边界」，合入前以 `gh pr diff --name-only` 对照正文自检，禁止沿用首版描述 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
+| `L-031` | GPUI 程序预览取证 | 三点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸 | `L2 · Seen 1× (2026-11-30)` | 本文 / 程序预览验收 |
 
 ---
 
@@ -71,6 +71,7 @@
 - **预防动作**：`$env:TEMP` 独立 `.mjs`/Python 脚本严格发 `id: 1` `initialize` → `notifications/initialized` → `tools/call`；`aoci_overview` 出现 `continuation_required=false` 以外的截断信号（Host 截断、缺块、乱序、cursor 失败、Index/chunk 变化）时，**立即停止本次认知链**：禁止读取落地溢出文件，禁止用 `aoci_search` / `aoci_get_entries` / 改 `scope` / 读源码回补 Challenge，也禁止自行调小 `overview_delivery.chunk_tokens` 后自动重开（只提示用户）。截断后可继续 source-bound 调查与工程，但不得声称已具备完整系统认知；完整认知验证必须由一次干净的完整传输重新完成。严禁改 `.aoci/config.json`。
 - **验证方式**：`aoci_maintain`、`aoci_update_entry` 与 `aoci verify`/`check` 可重复通过；**状态**：活跃。
 - **补充（`Seen 1× (2026-11-29)`）**：`.refs/t3code` 这类**非 Git 根**在运行 `codegraph explore --path <该目录>` 时，工具可能向上找到父仓库（Soxu）的 `.git` 并把查询绑定到本仓索引——表现为「返回的符号全是 Soxu 自己的」，而不是参考项目内容。判定方式：先看返回路径是否落在 `<该目录>` 之下；不满足就按任务书回退到直接读参考源码，不能把父仓的命中当作参考证据。
+- **补充（`Seen 1× (2026-11-30)`）**：`overview_delivery.chunk_tokens` 是仓库 `.aoci/config.json` 的配置，不是 `aoci_overview` 的 MCP 请求参数；`.aoci/config.local.json` 不会覆盖它。宿主单块约 7k tokens 发生截断时，按本条停止该链并报告，不得为「过链」临时改仓库配置或自动重开；本次桌面子任务曾临时改小后还原，仍应视为反例，不作为标准处置。
 
 ### `L-005` AOCI `scope acknowledge` 审查署名脱敏规范
 - **场景与根因**（`Seen 2× (2026-11-26)`）：白名单文档/测试触发 `observe` 确认时填写个人用户名既不合规又易泄露隐私。
@@ -208,13 +209,19 @@
 - **预防动作**：每次追加提交后重写正文的「改动范围、证据、已知边界」三节，并以 `gh pr diff --name-only` 对照正文自检；不得沿用首版描述向后合入。文案仍要区分「已验证」「待验证」「不属本 PR」。
 - **验证方式**：合入后正文文件清单与 squash 提交 `--stat` 一致；**状态**：活跃（`L2`，待复现或脚本防呆）。
 
-## 四、已自动化防呆归档区
+### `L-031` GPUI 程序版预览必须以同一帧逻辑视口与 DPI 感知截图取证
+- **场景与根因**（`Seen 1× (2026-11-30，#286/PR #288)`）：首次桌面截图由 DPI-unaware 线程调用 Win32 几何接口，窗口尺寸被虚拟化，脚本又把换算值当作物理客户区传给 `SetWindowPos` 与 `PrintWindow`，于是同一张图里请求尺寸、GPUI 布局尺寸和截图位图不同口径，误判为「输入舱/Statusbar 被顶出、右栏缺失」。源码与同帧日志进一步确认 gpui-pre-windows 0.3.14 已在 `handle_size_change` 中把设备像素换算为逻辑 `Pixels`，再次按 `scale_factor` 相除会引入反向错误。
+- **预防动作**：取证进程先设 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`，将物理客户区、DPI、逻辑客户区分别记录，并使用 `PrintWindow(hWnd, hdc, PW_RENDERFULLCONTENT)`；GPUI 内部只消费一次逻辑视口快照。壳层把 `titlebar + body + statusbar` 固定为逻辑窗口高度，三段显式高度且 `flex_shrink_0`；屏幕不可达的断点尺寸用纯逻辑不变量测试覆盖，不靠改系统分辨率或缩放「制造」证据。
+- **验证方式**：DPI 144 / scale 1.5 下，`1138×640` 四栏与输入舱/Statusbar 全可见，`1023×640` 右栏按断点收起，`800×600` 与 `800×480` 无纵向裁切；`cargo fmt`、`clippy -D warnings`、桌面包 289 tests 与真实窗口截图同时留证。**状态**：活跃（`L2`，待第二次复现或脚本防呆）。
 
-> 当「活跃规则速查表」中的经验已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发后，将其迁入本区归档，以保持主控日常上下文精干。
+## 四、已自动化防呆与低频归档区
+
+> 已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发的规则迁入本区；单次出现、处置口径已固定且长期低频的规则也在此归档，以遵守活跃表 25 条上限并保持主控日常上下文精干。
 
 - `L-003` Pi 子代理模型路由选型以 `pi --list-models` 实测为准并优先自动路由组：已被 `AGENTS.md` 第三章第 4 条的硬规则取代（后续派发**仅用 `pi` agent** + `magpie/group/jev-adaptive`，禁止新派发 `codex`/`claude`/`antigravity`），其「默认 `magpie/auto/deepseek-v4.1-flash-1017`」的结论已过时，历史文字与归档说明保留在第三节。
+- `L-023` GitHub `pull_request` 触发丢失时的 dispatch 兜底：`Seen 1×` 且低频，处置口径已固定为「确认 head SHA 零 run → 等队列周期 → workflow dispatch 同树复验」，为给 `L-031` 腾出活跃位而归档，详情保留在第三节。
 - `L-021` GitHub Actions 并发块 `queue: max` 与动态取消不可共存：已由 `scripts/verify-ci-gate.ps1` 的静态契约与负向回归机器防呆，详情保留在第三节。
 - `L-022` 工具链版本只从 `mise.toml` 读一次并实测比对：已由 `scripts/read-mise-versions.ps1`、`test-read-mise-versions.ps1` 与 `test-ci-gate.ps1` 机器防呆，详情保留在第三节。
 - `L-011` `.ps1` UTF-8 防乱码：已由 `scripts/check-all.ps1` 与 `scripts/verify-commits-and-privacy.ps1` 在脚本开头内置 `Console/OutputEncoding = UTF8` 与 `git -c i18n.logOutputEncoding=utf-8 -c core.quotepath=false` 机器防呆，新增门禁脚本沿用同一模板，连续两波无复发，详情保留在第三节。
 - `L-012` Pi 项目级隔离 `context-mode` 与 worktree 祖先信任兜底：已由仓库内 `.pi/settings.json`（`autoload: false` + 禁 `context-mode`）、`.gitignore` 的 `/.pi/npm/` 与 `scripts/setup-worktree.ps1` 的 `mise trust` 流程固化，属配置防呆而非人工记忆，连续两波无复发，详情保留在第三节。
-- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-010`、`L-013` ~ `L-020`、`L-023` ~ `L-030`（共 25 条，已达上限；再加新条目前须先归档一条）：`L-011`、`L-012` 本次归档，`L-024` 晋升为 `L3`，新增 `L-029`（预览伺服旧产物）、`L-030`（PR 正文与最终 diff）；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。
+- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-010`、`L-013` ~ `L-020`、`L-024` ~ `L-031`（共 25 条，已达上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-023` 本次归档，`L-024` 晋升为 `L3`，新增 `L-029`（预览伺服旧产物）、`L-030`（PR 正文与最终 diff）、`L-031`（GPUI 预览同帧逻辑视口与 DPI 取证）；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。

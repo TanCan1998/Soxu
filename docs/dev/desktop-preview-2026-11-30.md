@@ -42,6 +42,24 @@ debug 二进制：14,467,072 bytes；SHA-256 `398f03578ae0180a5ce8cc2cd4a4288afd
 
 所有截图和 stderr 临时日志留在 `%TEMP%\soxu-286\`，不加入仓库。
 
+## Release 程序版交付
+
+`cargo build -p soxu-desktop --release --locked --offline` 在 `main = 11555d9` 上完成：415 个 crate，耗时 4 分 59 秒，Rust 1.99.1。
+
+| 产物 | 字节 | SHA-256 | 相对 debug |
+| :--- | ---: | :--- | :--- |
+| `target/release/soxu-desktop.exe` | 11,443,200 | `80C6BAD3E09C0C924D7352156A4C9555722F1909AC2A435034107F3C291E69B1` | −20.9% |
+
+启动方式：
+
+```powershell
+.\target\release\soxu-desktop.exe
+```
+
+release 在 DPI 144 / scale 1.5、`1138×640` 逻辑客户区下重新取证：`PrintWindow` 成功，四栏、输入舱与 Statusbar 全部可见；截图保存在 `%TEMP%\soxu-286\release-1138x640.png`，不提交仓库。该次尺寸调整与截图完成后的工作集为 61.6 MiB、私有提交 45.3 MiB、26 线程。
+
+另起默认窗口做空闲长时采样：61 次、间隔 10 秒（约 10 分钟）。根进程工作集 40.82 → 41.21 MiB（均值 41.02，最大样本 41.21，区间 +384 KiB）；私有提交 29.83 → 29.68 MiB（区间 29.63–29.83）；句柄 375 → 364（峰值 375）；线程 28 → 24（峰值 28）。进程树恒为 2 个成员（`soxu-desktop.exe` + `conhost.exe`），树工作集 51.92 → 52.58 MiB（+648 KiB）。样本没有单调增长或按时间累积的会话/连接数据，末值已回落，符合空闲自动回收而非泄漏；`WM_CLOSE` 后进程在 15 秒内退出，句柄与 conhost 一并消失。证据：`%TEMP%\soxu-286\release-ui-idle-10m.json`（132,927 B，SHA-256 `311BC39A1C62F6283BD2DBD4024F38ABEC4C9E89341798897361530A86F611D2`），不提交仓库。
+
 ## 回归约束与验证边界
 
 `WorkbenchGeometry` 的纯逻辑测试覆盖 1280×720、1023×720、800×600、800×480 与最小宽高 360×480，并断言：
