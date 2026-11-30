@@ -1,0 +1,69 @@
+# Soxu #286 桌面空态预览与 DPI 取证
+
+日期：2026-11-30
+工作树：`fix/286-desktop-preview`
+范围：仅 GPUI 桌面壳层布局和回归约束；未扩展 M6 功能。
+
+## 结论与根因
+
+本机复核没有复现 GPUI 将 144 DPI 窗口按物理像素布局的缺陷。gpui-pre-windows 0.3.14 的 `handle_size_change` 把 Win32 `DevicePixels` 通过 `to_pixels(scale_factor)` 换为逻辑 `Pixels`，并将换算后的尺寸传给窗口 resize 回调。主窗口同帧诊断显示 `scale_factor=1.5`，`viewport_size` 与 `bounds().size` 一致；在 per-monitor-aware 的 Win32 客户区读数下，三者也都与物理客户区除以 DPI 比例后的逻辑尺寸一致。
+
+先前“输入舱与 Statusbar 被顶出视口、右栏缺失”的截图来自 DPI unaware 的取证进程。该进程线程的 Win32 几何接口受到 DPI 虚拟化；脚本又把换算后的值作为物理客户区尺寸传给 `SetWindowPos` 和 `PrintWindow`，造成请求尺寸、GPUI 收到的尺寸和截图位图不在同一口径。该轮截图已作废，不作为产品缺陷证据。修正取证进程为 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` 后，GPUI 尺寸转换正常，空态输入舱、Statusbar 和断点行为均符合布局预期。
+
+代码增加了 `WorkbenchGeometry`，把已是逻辑像素的窗口尺寸统一换算成 Titlebar、主体与 Statusbar 的精确高度预算；壳层给三段显式高度并禁止它们 shrink，避免后续视图内容改变时挤压外层区域。未对视口再除 DPI，也未修改右栏宽度或断点。
+
+## DPI、客户区与截图证据
+
+Win32 取证进程显式设为 per-monitor-aware V2；DPI=`144`，scale=`1.5`。脚本以物理外框增量推导目标客户区，并调用 `PrintWindow(PW_RENDERFULLCONTENT)`。尺寸栏将物理像素与逻辑像素分开记录。
+
+| 请求逻辑客户区 | 实测物理客户区 | 实测逻辑客户区 | 截图（仅本机临时目录） | 结果 |
+|---|---:|---:|---|---|
+| 1138×640 | 1707×960 | 1138×640 | `%TEMP%\soxu-286\final-1138x640.png` | Wide；左栏、中栏、右栏、输入舱和 Statusbar 全部可见 |
+| 1023×640 | 1534×960 | 1022.7×640 | `%TEMP%\soxu-286\final-1023x640.png` | 宽度受物理像素取整；落在 1024 断点以下，右栏收起；中栏、输入舱和 Statusbar 可见 |
+| 800×600 | 1200×900 | 800×600 | `%TEMP%\soxu-286\final-800x600.png` | 输入舱和 Statusbar 完整可见 |
+| 800×480 | 1200×720 | 800×480 | `%TEMP%\soxu-286\final-800x480.png` | 最小窗口高度下 Titlebar、画布、输入舱和 Statusbar 均在位 |
+
+显示器可用显示面积约为 1707×960 物理像素（DPI 144，对应约 1138×640 逻辑像素），因此 1280×720 与 1023×720 逻辑客户区无法实机打开。本机没有更改分辨率或系统缩放。1280×720、1023×720 的断点和高度预算由纯逻辑测试覆盖；实机以可达的 1138×640、1023×640、800×600 和 800×480 补证。
+
+截图中 Composer placeholder 文案及控件属于空态壳层占位内容；启动壳没有载入真实会话或非空时间线。本次没有伪造模型对话数据。纯逻辑不变量覆盖不同窗口尺寸，不依赖时间线行数。
+
+## 资源与退出
+
+每次均启动本工作树新构建的 `soxu-desktop.exe`，取样时进程存活；脚本向该窗口发送 `WM_CLOSE`，正常退出均在 15 秒内确认。下列数值是单次 debug 空态采样，不代表 release 资源基线。
+
+| 实测逻辑客户区 | 工作集 MB | 峰值工作集 MB | 私有提交 MB | 线程 |
+|---|---:|---:|---:|---:|
+| 1138×640 | 62.8 | 75.1 | 36.7 | 27 |
+| 1022.7×640 | 62.9 | 73.7 | 36.6 | 27 |
+| 800×600 | 68.3 | 77.9 | 42.0 | 27 |
+| 800×480 | 58.8 | 67.4 | 40.3 | 27 |
+
+debug 二进制：14,467,072 bytes；SHA-256 `398f03578ae0180a5ce8cc2cd4a4288afd38948e7b765f55a864f66c99c73e98`。
+
+所有截图和 stderr 临时日志留在 `%TEMP%\soxu-286\`，不加入仓库。
+
+## 回归约束与验证边界
+
+`WorkbenchGeometry` 的纯逻辑测试覆盖 1280×720、1023×720、800×600、800×480 与最小宽高 360×480，并断言：
+
+- Titlebar + 主体 + Statusbar 高度等于逻辑客户区高度；
+- 并排面板和中栏宽度之和等于逻辑客户区宽度；
+- 1280 宽右栏 Docked，1023 宽右栏按断点收起；
+- 480 高扣除固定栏后仍有主体与 Composer 占位空间。
+
+纯逻辑测试不能证明 Win32 实际裁切；因此结合上表真实窗口截图。测试边界是当前启动壳没有公开的非空会话装载入口，实机截图只覆盖空态画布和 Composer placeholder；未声称验证了真实模型回复或完整非空时间线的 UI 内容。
+
+执行结果：
+
+- `cargo fmt --all --check`：通过。
+- `cargo clippy -p soxu-desktop --all-targets --locked -- -D warnings`：通过。
+- `cargo test -p soxu-desktop --locked`：289 passed，0 failed。
+- `cargo build -p soxu-desktop --locked --offline`：通过。
+
+## 参考索引与采用范围
+
+- **padu**（HEAD `fbe97a38e0a1fea8a9a386bda5f969f1f0bc6d02`）：显式绑定根读取 AOCI Meta 与布局/最小宽度条目；AOCI 状态为 1086 Entries。CodeGraph 显式绑定该根查询 GPUI desktop panel allocation，发现侧栏、右栏在可见时保留各自最小宽度并优先从右栏回收超额宽度，再保护主栏最小宽度。参考采用点是先定义可用几何预算、保护主工作区，再布局固定面板；其具体 panel 类型与拖拽状态没有移植到 Soxu。
+- **paseo**（HEAD `7bcd598f09315334b8ae72a7da927b43ba70d809`）：显式绑定根读取 Legacy AOCI Header（202 Entries）。CodeGraph 显式绑定根查询 workspace pane、terminal resize 与 flex 布局；索引报告解析缺口，查询结果以 React Native/TypeScript 终端和侧栏实现为主。对本任务的 GPUI 空态根因没有直接实现可复用；按仓库源码 `rg` 回退核对 `flex:1`、`minHeight:0`、`flexShrink:0` 约束，仅采用“内容区可 shrink、固定壳层不 shrink”的概念，并按 GPUI/Rust 自己的布局树实现。
+- 参考仓库索引只读复用；没有复制、重建、同步或维护参考索引。目标 Soxu AOCI 收尾另行执行。
+
+目标 Soxu 本次完整 AOCI 正文交付 309/309 条，Challenge 为 8/10，Attestation `partial`；本记录不声称完整系统认知可靠。布局判断绑定于本 Issue 源码、gpui-pre-windows 0.3.14 的尺寸转换源码、上述运行时同帧读数及实机截图。

@@ -22,7 +22,7 @@ use gpui::{
 use crate::composer::render_for_window;
 use crate::focus::FocusStack;
 use crate::i18n::I18n;
-use crate::layout::{LayoutPlan, PanelVisibility};
+use crate::layout::PanelVisibility;
 use crate::right_panel;
 use crate::search;
 use crate::theme::theme_state;
@@ -78,7 +78,14 @@ fn placeholder_panel(label: &'static str, background: Hsla, text: Hsla, width: P
 impl Render for WorkbenchShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
-        let plan = LayoutPlan::for_width(_window.viewport_size().width.as_f32());
+        // gpui-pre-windows 已按 scale_factor 把设备客户区换成逻辑尺寸；断点、栏宽与高度
+        // 统一消费这一逻辑视口快照。WorkbenchGeometry 固化上下栏与主体的精确分配。
+        let viewport = _window.viewport_size();
+        let geometry = crate::layout::WorkbenchGeometry::for_logical_size(
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+        );
+        let plan = geometry.plan;
         let i18n = &self.i18n;
 
         // 三段纵向：Titlebar / 主体四栏 / Statusbar。
@@ -96,6 +103,7 @@ impl Render for WorkbenchShell {
                     .items_center()
                     .px(px(12.0))
                     .h(px(sizing::TITLEBAR_HEIGHT_PX))
+                    .flex_shrink_0()
                     .bg(palette.surface_sidebar)
                     .border_b_1()
                     .border_color(palette.border_hairline)
@@ -116,7 +124,8 @@ impl Render for WorkbenchShell {
                 div()
                     .flex()
                     .flex_row()
-                    .flex_1()
+                    .h(px(geometry.body_height))
+                    .flex_shrink_0()
                     .min_h_0()
                     .when(rendered(plan.sidebar), |row| {
                         row.child(placeholder_panel(
@@ -154,6 +163,7 @@ impl Render for WorkbenchShell {
                     .items_center()
                     .px(px(12.0))
                     .h(px(sizing::STATUSBAR_HEIGHT_PX))
+                    .flex_shrink_0()
                     .bg(palette.surface_sidebar)
                     .border_t_1()
                     .border_color(palette.border_hairline)
@@ -180,7 +190,7 @@ impl<E: Styled> StyledExt for E {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Breakpoint;
+    use crate::layout::{Breakpoint, LayoutPlan};
 
     /// 壳层的纯逻辑切片：默认焦点上下文为 WorkbenchGlobal。
     #[test]
