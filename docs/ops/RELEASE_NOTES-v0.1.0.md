@@ -18,6 +18,7 @@
 | 必要授权 ② | 在主仓配置 `SOXU_RELEASES_TOKEN` | 主仓 `gh secret list` 为空；缺失时 dispatch 步骤硬失败（§9.2） |
 | 当前阻塞 | 上述两项授权均未完成，故本 PR 只交付文档 | Issue #295 记录 |
 | 候选资产来源 | 本地 Windows release dry-run 两个 exe（**非发布资产**） | 主检出 `target/release/`，构建时间 2026-11-30 13:04 (+08:00)，本 PR 复核一致（§5.2） |
+| 候选预览证据 | 程序版预览包 r2（见 §5.3） | 仅供界面/资源结论，**不是发布资产** |
 | 本轮交付口径 | 程序版 / CLI / daemon；PWA 只列既有能力，不作发版卖点 | Issue #295 交付口径 |
 
 > 本文件不包含任何凭据值、不生成下载直链、不声称任何 CI run、四平台资产或包管理器清单已完成。
@@ -38,7 +39,7 @@
 **为什么是 `0.1.0` 而不是 `1.0.0`：**
 
 1. 代码内所有版本常量已经是 `0.1.0`，首发直接对齐无需改版本号，也避免"tag 与源码版本不一致"。
-2. 产品仍有明确未闭合边界（M2/M3/M8 剩余项、GPUI 端尚未接真实 Daemon，见 §7），
+2. 产品仍有明确未闭合边界（M2/M3/M8 剩余项、GPUI 端仅有只读 Daemon 连接，见 §7），
    按 SemVer 惯例在未达成稳定契约前保持 `0.x`。
 3. 首次发版不存在"相对上一版本"的兼容承诺，`0.1.0` 同时表达"可用但不保证 API/协议冻结"。
 
@@ -46,7 +47,7 @@
 
 ## 2. 变更范围（0.1.0）
 
-首发版本没有上一个 tag，范围即 `main` 至基线提交的全部内容（本次基线 `1b52f86`，= `origin/main`）。
+首发版本没有上一个 tag，范围即 `main` 至基线提交的全部内容（本次基线 `d18dfa3`，= `origin/main`）。
 按里程碑归类（状态取自 `docs/ops/PROGRESS.md` §1，本文件不重复其明细）：
 
 | 里程碑 | 状态 | 进入 0.1.0 的内容（概述） |
@@ -57,7 +58,7 @@
 | M2 Magpie 与 7 驱动 | 🟡 主体完成 | 双态发现与原生降级；7 类原生 CLI 驱动；Pi Queue/Steer/Stop |
 | M3 Worktree 与提交引擎 | 🟡 主体完成 | 只读身份/清单/Diff、Worktree 注册与检出、Checkpoint、Rewind 预览、CompareCheckpoints |
 | M4 移动 PWA 与桌面底座 | ✅ | 真实 WS、内嵌静态伺服、配对、多视口验收；GPUI 四栏壳层 |
-| M5 GPUI 核心视图 | ✅ | 时间线/输入舱/右栏/设置与模态（纯内存视图） |
+| M5 GPUI 核心视图 | ✅ | 时间线/输入舱/右栏/设置与模态（视图为内存投影）；`#299` 已合入只读 Daemon 连接 |
 | M6 脚本/PTY/检索/调度 | 🟡 收尾 | Daemon 侧脚本、受控 PTY、检索、调度契约齐备；**远端发版即本文件主题** |
 | M7 资源生命周期与留存 | ✅ | 采集与门控、追平分页、PTY/脚本生命周期、事件留存双序号、字节预算 |
 | M8 内存与进程硬收敛 | 🟡 收尾 | 运行时指标、PTY 泵有界回收、进程树证明层、Windows Job 全覆盖、固定/扩展负载基线 |
@@ -73,6 +74,8 @@
 - 全新 Rust + GPUI 原生桌面工作台，四栏布局（导航 / 时间线 / 输入舱 / 右栏），单进程启动即可开窗。
 - 设备像素比自适应与逻辑视口高度预算：Titlebar 与 Statusbar 不挤压主体区域，窄视口自动切换 Drawer 导航。
 - 静态夹具预览入口 `--preview-fixture <path>`：以版本化只读 JSON 装载非空会话，用于界面回归取证。
+- 只读 Daemon 连接（`#299`，随 `d18dfa3` 合入）：endpoint 探测与断线重连退避、首屏快照、事件游标、有界 UI 通道，Statusbar 可按连接状态显示五态与计数。
+  **边界**：这是**只读**链路——SubmitTurn、审批决策、PTY、脚本、调度与配对持久化均未实现，桌面端当前只能观察连接与已持久事件，不能驱动会话。
 
 ### 3.2 CLI（`soxu`）
 
@@ -140,6 +143,16 @@
 0 项目 / 0 工作区 / 0 会话，DB 4,096 B + WAL + SHM；未触碰常驻 daemon。
 **这些字节与散列只证明"本机能构建出可跑的 Windows 二进制"，不构成四平台发布证据。**
 
+### 5.3 本轮候选预览证据（**不是发布资产**）
+
+| 产物 | 字节 | SHA-256 | 说明 |
+| :--- | ---: | :--- | :--- |
+| `soxu-gpui-preview-20261130-r2.zip` | 4,957,346 | `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430` | 24 个条目，包内 23 个普通文件逐项通过字节与 SHA 校验 |
+| 包内 `soxu-desktop-preview.exe` | 11,517,440 | `1FB60BE0E9C0473DB7AEC885DCE5D8EDB69E9A0FD06B6AC8F9873D350A0AE7F3` | 原生 GPUI，双击 `启动预览.cmd` / `启动空态.cmd` 即起窗，不依赖 Daemon / Web / PWA |
+
+- 以上只是**本轮候选预览证据**，用于支撑界面与资源结论；**不是四平台发布资产**，不进入 §5.1 的镜像白名单（`mirror-release` 只接受四项平台归档 + `SHA256SUMS`）。
+- 该二进制构建于 `e4d5f68`；`#299`（`d18dfa3`）已改动 `crates/soxu-desktop` 连接层，因此它**不再对应当前主线源码**，正式发布前必须重建并重新取证。
+
 ---
 
 ## 6. 安装 / 升级
@@ -193,12 +206,12 @@ gh attestation verify soxu-windows-amd64.zip -R TanCan1998/soxu-releases
 
 | 限制 | 现状 | 影响 |
 | :--- | :--- | :--- |
-| GPUI 桌面端未接真实 Daemon | 当前形态为四栏壳层 + 空态 + 只读夹具预览，渲染路径只读内存，Statusbar 恒为「Daemon 未连接」 | 桌面端目前不展示真实会话数据；只读连接能力在 `#293` 分支推进中，未合入本基线 |
-| 真实非空 GPUI 会话长时观测缺失 | 只有 6 分钟静态夹具采样 | 不宣称无泄漏或已完全回收 |
+| GPUI 桌面端仅只读连接 | `#299`（`d18dfa3`）已合入**只读** Daemon 链路：可显示连接状态、首屏快照、事件游标与计数；会话内容仍为夹具或内存投影 | SubmitTurn、审批决策、PTY、脚本、调度与配对持久化均未实现，桌面端不能驱动会话，仅能观察 |
+| 真实非空 GPUI 会话长时观测缺失 | 只有 6 分钟静态夹具采样、126.2 s DPI-aware 独立复核与 `#299` 只读连接 10 分钟采样；工具卡展开与长会话裁剪未验证 | 短窗结论不得外推为无泄漏或已完全回收 |
 | M2 剩余项 | `direct` MCP 挂载、Antigravity 项目入口、非 Windows 真机、七代理全验收未完成 | 部分平台/Provider 组合未验证 |
 | M3 写入口未接线 | `ExecuteRewind` / `ExecuteStructuredCommit` 返回 `Unsupported` | 回退与结构化提交只可预览，不可执行 |
 | PWA | 具备真实 WS、配对、时间线、追平分页等既有能力，但**未做长时观测** | 本轮不作发版卖点 |
-| 数据库容量 | 空闲页与 VACUUM 策略待裁决 | 长期运行后 DB 文件不会被自动压缩 |
+| 数据库容量 | 空闲页与 `VACUUM` 策略待裁决；debug 实测 1.4 GB 文件中约 113 MB 为空闲页 | 长期运行后 DB 文件不会被自动压缩；属容量治理项，不属内存泄漏 |
 | 桌面端平台覆盖 | 本地 dry-run 仅 Windows x64；macOS/Linux 桌面端从未在真实发布 run 中构建 | 首发对外提供的四平台资产均为 CLI + daemon 归档，不含桌面安装包 |
 | 包管理器清单 | 从未产出（仅 `.gitkeep`） | 首个发布 run 才能证明 Scoop/Homebrew/Winget 通道可用 |
 | 许可与公开分发 | `LicenseRef-Proprietary` vs 公开联动仓 | 发布前需确认口径（§4） |
@@ -283,7 +296,7 @@ gh attestation verify soxu-windows-amd64.zip -R TanCan1998/soxu-releases
 | 4 | 主仓 `mirror-release` 的 `GH_TOKEN` 取 `secrets.SOXU_RELEASES_TOKEN \|\| secrets.GITHUB_TOKEN` | 未配置 PAT 时镜像走 `GITHUB_TOKEN`；跨仓下载公开归档可行，但私有化后将失效 | 保持联动仓公开，或统一配置 PAT |
 | 5 | 联动仓 `publish` 作业仅在 `should_publish == 'true'` 时运行 | `publish=false` 的演练**不会**产出 `SHA256SUMS`/溯源/清单，无法用其检验 §5.1 的资产集合 | 首次真实验证仍需一次正式发布 |
 | 6 | 联动仓清单更新需 `steps.latest.outputs.make == 'true'` 且 ref 以 `refs/tags/v` 开头 | 若旧版本语义更高（正常不会发生），首发不会写清单 | 首发后核验 `bucket/`、`Formula/`、`winget/` 是否出现清单 |
-| 7 | 联动仓 `resolve` 要求被 tag 提交含 `scripts/read-mise-versions.ps1` | 打在缺该脚本的历史提交上会直接失败 | tag 前确认文件存在（`1b52f86` 已包含） |
+| 7 | 联动仓 `resolve` 要求被 tag 提交含 `scripts/read-mise-versions.ps1` | 打在缺该脚本的历史提交上会直接失败 | tag 前确认文件存在（`d18dfa3` 已包含） |
 | 8 | 主仓 Release 中 `publish` 的默认值为 `true` | `workflow_dispatch` 若忘记改 `publish`，会走完整发布流程 | 演练时必须显式传 `publish=false` |
 | 9 | 联动仓四个平台作业与 `macos-15-intel` 原生 Runner **从未真实执行**（`docs/ops/DECISIONS.md` ADR-011 未验证边界） | 四平台资产是否存在、macOS Intel 冒烟是否通过均无实证 | 首个正式 run 视为首次真机验证 |
 
