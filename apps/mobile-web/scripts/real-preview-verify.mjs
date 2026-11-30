@@ -44,7 +44,7 @@ const DEFAULT_VIEWPORTS = [
 ];
 
 /** `preview-data.ts` 里的演示标记：真实链路页面里绝不应出现。 */
-const MOCK_MARKERS = ["~/projects/Soxu", "gemini-4-carbon", "主工作目录：纯黑设计系统"];
+const MOCK_MARKERS = ["~/projects/Soxu", "gemini-4-carbon", "主工作目录：纯黑设计系统", "Mock 设计预览"];
 
 /**
  * 遥测与编辑器标签的旧硬编码 demo 常量：

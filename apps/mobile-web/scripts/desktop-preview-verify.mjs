@@ -306,6 +306,7 @@ function makeCdp(ws, onEvent = () => {}) {
 }
 
 /** 逐视口布局与关键区域探针。 */
+const MOCK_TELEMETRY_MARKERS = ["$31.49", "94.4 tok/s", "86.4%"];
 const EVAL_LAYOUT = `(() => {
   const q = (sel) => document.querySelector(sel);
   const rectOf = (el) => {
@@ -349,6 +350,13 @@ const EVAL_LAYOUT = `(() => {
       themeButton: !!q('button[aria-label="切换至日光浅色主题"], button[aria-label="切换至 Pure Black 纯黑主题"]'),
       settingsButton: !!q('button[aria-label="系统设置"]'),
       sendButton: !!q('button[aria-label="发送指令"]'),
+      mockBanner: !!q('[role="status"][aria-label="Mock 设计预览，非真实 Daemon"]'),
+    },
+    mockIdentity: {
+      bannerText: (q('[role="status"][aria-label="Mock 设计预览，非真实 Daemon"]')?.textContent ?? "").trim(),
+      // Mock 设计预览不得出现可被误读为真实计费/性能的数值
+      fabricatedMarkers: ${JSON.stringify(MOCK_TELEMETRY_MARKERS)}.filter((m) => document.body.innerText.includes(m)),
+      hasNeutralTelemetry: document.body.innerText.includes("上下文 —") && document.body.innerText.includes("费用 — 速度 —"),
     },
     rects: {
       leftSidebar: rectOf(left),
@@ -611,12 +619,18 @@ async function main() {
       const rightOk = rightExpected ? !!regions.rightInspector?.visible && !!regions.rightInspector?.inViewport : true;
       const timelineOk = !!regions.timeline?.visible && !!regions.timeline?.inViewport;
       const composerOk = !!regions.composer?.visible && !!regions.composer?.inViewport;
+      // Mock 身份：页顶常驻 Mock 标识可见，且无伪造计费/性能数值
+      const mockIdentityOk =
+        !!layout.present.mockBanner &&
+        layout.mockIdentity.bannerText.includes("Mock") &&
+        layout.mockIdentity.bannerText.includes("非真实 Daemon") &&
+        layout.mockIdentity.fabricatedMarkers.length === 0;
       evidence.viewports.push({
         viewport: vp,
         mounted,
         layout,
-        checks: { noOverflow, leftOk, rightOk, timelineOk, composerOk, leftExpected, rightExpected },
-        pass: mounted && noOverflow && leftOk && rightOk && timelineOk && composerOk,
+        checks: { noOverflow, leftOk, rightOk, timelineOk, composerOk, leftExpected, rightExpected, mockIdentityOk },
+        pass: mounted && noOverflow && leftOk && rightOk && timelineOk && composerOk && mockIdentityOk,
         screenshot: image,
       });
     }
