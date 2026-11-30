@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, Div, Hsla, Render, ScrollDelta, ScrollEvent, Window, div, px};
 
-use crate::layout::LayoutPlan;
+use crate::layout::WorkbenchGeometry;
 use crate::theme::gpui_colors::{self, Palette};
 use crate::theme::theme_state;
 use crate::theme::tokens::{radius, sizing, spacing};
@@ -73,9 +73,13 @@ pub struct TimelineView {
 
 impl TimelineView {
     /// 创建空时间线视图（壳层挂载用）。
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let snapshot = cx
+            .try_global::<crate::preview::PreviewTimeline>()
+            .map(|preview| preview.0.clone())
+            .unwrap_or_default();
         Self {
-            snapshot: TimelineSnapshot::default(),
+            snapshot,
             cadence: StreamCadence::new(),
             scroll_offset: 0.0,
             viewport_height: 0.0,
@@ -390,8 +394,15 @@ impl Render for TimelineView {
         let width = size.width.as_f32();
         let available = canvas_viewport_height(size.height.as_f32());
         self.set_viewport_height(available);
-        let plan = LayoutPlan::for_width(width);
-        let measure = plan.canvas_max_width(width).max(0.0);
+        let rail_layout = rail::layout(self.snapshot.turns().len(), available);
+        // 导航轨与阅读列同排占宽，先扣除再钳制，避免 760px 固定宽度在中栏变窄时两侧溢出被裁。
+        let rail_gutter = if rail_layout.visible {
+            rail::RAIL_WIDTH_PX
+        } else {
+            0.0
+        };
+        let measure = WorkbenchGeometry::for_logical_size(width, size.height.as_f32())
+            .canvas_content_width(rail_gutter);
 
         let (virtual_window, at_bottom) = {
             let metrics = self.snapshot.metrics();
@@ -405,7 +416,6 @@ impl Render for TimelineView {
         self.scroll_offset = virtual_window.offset;
         self.active_turn =
             rail::active_turn_index(self.snapshot.turn_tops(), self.scroll_offset, at_bottom);
-        let rail_layout = rail::layout(self.snapshot.turns().len(), available);
 
         // 空态：与 M4 壳层保持一致的中栏引导页。
         if self.snapshot.rows().is_empty() {

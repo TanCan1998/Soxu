@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "live_steps": "正在检查渲染状态 · 2/3",
+  "pins": {
+    "live_turn": 8,
+    "selected_turn": 4
+  },
+  "turns": [
+    { "id": 1, "index": 0, "prompt_preview": "展示工作台的主要区域", "first_row": 0 },
+    { "id": 2, "index": 1, "prompt_preview": "整理虚拟列表的行项目", "first_row": 1 },
+    { "id": 3, "index": 2, "prompt_preview": "检查工具卡的展开状态", "first_row": 2 },
+    { "id": 4, "index": 3, "prompt_preview": "展示需要确认的操作", "first_row": 3, "needs_input": true },
+    { "id": 5, "index": 4, "prompt_preview": "准备一个澄清问题", "first_row": 4 },
+    { "id": 6, "index": 5, "prompt_preview": "标记一处检查点", "first_row": 5, "checkpoint": 1 },
+    { "id": 7, "index": 6, "prompt_preview": "展示实时步骤摘要", "first_row": 6 },
+    { "id": 8, "index": 7, "prompt_preview": "继续检查窄窗口布局", "first_row": 7 }
+  ],
+  "rows": [
+    { "id": 1, "kind": "user_message", "title": "请展示会话时间线的预览内容。", "body_lines": 1 },
+    { "id": 2, "kind": "assistant_message", "title": "助手", "subtitle": "这里是简短的中性示例回复。", "body_lines": 2 },
+    { "id": 3, "kind": "tool_card", "title": "读取示例配置 · 已完成", "subtitle": "已检查 3 个示例字段\n未读取工作区文件", "body_lines": 2, "expanded": true, "tone": "running" },
+    { "id": 4, "kind": "approval_gate", "title": "等待确认：应用演示变更", "subtitle": "示例操作只展示卡片，不会执行。", "body_lines": 2, "tone": "needs_input" },
+    { "id": 5, "kind": "ask_question", "title": "选择下一步预览内容", "subtitle": "继续检查布局\n查看检查点", "body_lines": 2, "tone": "needs_input" },
+    { "id": 6, "kind": "checkpoint", "title": "检查点 1 · 布局状态已记录", "body_lines": 0, "tone": "handoff" },
+    { "id": 7, "kind": "live_steps", "title": "正在读取内存中的预览快照", "subtitle": "加载 → 校验 → 构建时间线", "body_lines": 3, "tone": "running" },
+    { "id": 8, "kind": "assistant_message", "title": "助手", "subtitle": "夹具预览展示完成。", "body_lines": 1 }
+  ]
+}

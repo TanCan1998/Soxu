@@ -28,6 +28,7 @@ pub mod i18n;
 pub mod layout;
 pub mod modals;
 pub mod onboarding;
+pub mod preview;
 pub mod right_panel;
 pub mod schedules;
 pub mod search;

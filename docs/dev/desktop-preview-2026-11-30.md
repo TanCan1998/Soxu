@@ -85,3 +85,25 @@ release 在 DPI 144 / scale 1.5、`1138×640` 逻辑客户区下重新取证：`
 - 参考仓库索引只读复用；没有复制、重建、同步或维护参考索引。目标 Soxu AOCI 收尾另行执行。
 
 目标 Soxu 本次完整 AOCI 正文交付 309/309 条，Challenge 为 8/10，Attestation `partial`；本记录不声称完整系统认知可靠。布局判断绑定于本 Issue 源码、gpui-pre-windows 0.3.14 的尺寸转换源码、上述运行时同帧读数及实机截图。
+
+## #210 非空夹具预览（2026-11-30）
+
+本节记录 `feat/210-gpui-session-fixture` 新增的只读夹具入口。**这是夹具预览，不替代真实 Daemon 会话**：启动时仅读取用户指定的 JSON 文件，不连接 Daemon、不访问网络、SQLite 或 Git；文件读取、反序列化和保留裁剪都在 GPUI 启动前完成，渲染只消费内存快照。
+
+启动方式（从仓库根目录执行）：
+
+```powershell
+.\target\release\soxu-desktop.exe --preview-fixture .\crates\soxu-desktop\tests\fixtures\session-preview.json
+```
+
+夹具 schema 版本为 1，包含 `turns`、`rows`、可选 `live_steps` 和 `pins`。行类别覆盖用户消息、助手消息、工具卡、审批卡、提问卡、检查点与实时步骤；示例内容为中性中文。装载器校验版本、行/轮次 ID、行序和钉住轮次引用，然后通过既有 `TimelineSnapshot::new_with_retention` 应用默认 500 轮 / 8 MiB 保留策略。600 轮回归覆盖活跃、待审批和选中轮次的钉住语义。
+
+程序版证据：release 构建命令为 `cargo build -p soxu-desktop --release --locked --offline`，使用 Rust 1.99.1、Node 26.13.1 与 pnpm 12.21.0。二进制留在 `target/release/soxu-desktop.exe`，大小 11,517,440 bytes，SHA-256 `1fb60be0e9c0473db7aec885dce5d8edb69e9a0fd06b6ac8f9873d350a0ae7f3`。单元与集成测试共 296 项通过（294 单元 + 2 集成），clippy、格式检查与增量 `check-all` 均通过。
+
+布局缺陷与修复：非空夹具在逻辑 `1138×640`（DPI 144 / scale 1.5、右栏并排）时，时间线以整窗宽度取 760px 阅读列，超过实际中栏（498px）后两侧溢出并被裁切。修复在 `crates/soxu-desktop/src/layout.rs` 新增 `WorkbenchGeometry::canvas_content_width(reserved_width)`，对「760px 阅读上限」「实际中栏宽度」「导航轨保留宽度」三者取小；`timeline/view.rs::render` 改用该值，并扣除导航轨实际占宽（20px）。`1023×720` 与 `800×600` 右栏收起时仍为 760px，无行为回退，新增纯逻辑单测覆盖 1280×720、1138×640、1023×720、800×600、360×480 与零宽/超大保留宽度。
+
+修复后实机取证（不经 Anode，直接启动 release 二进制）：DPI 144 / scale 1.5，逻辑 `1138×640`，`PrintWindow` 成功，截图为 1707×960 物理像素、55,857 B、SHA-256 `0dc07579c459ae006a1f215bdfaccd28a8543595c5cc99b4845c5159f5ee94eb`，仅存 `%TEMP%`，不提交仓库。像素复核：内容区为物理 401–1118，导航轨占 1118–1148 并在内容区右侧独立占位；助手标题「助手」、正文首字「这」、工具卡左右描边与用户气泡右侧圆角均完整，左右无裁切（修复前同一夹具下助手首字与左侧描边被切）。
+
+仍未闭合：`800×600` 修复后夹具截图与至少 5 分钟非空会话资源采样未取得（Anode 独立桌面启动仍因 Windows 登录 `disconnect reason 2055` 失败）。上述数值与截图只属于当前 release 二进制，不得用旧二进制（`E129DCA5…`）的截图或采样冒充。测试证明的是夹具解析、保留模型与布局纯逻辑，不代表 800×600 真实窗口或长时资源结论。后续采集使用 `scripts/collect-runtime-metrics.ps1 -ProcessId <PID> -SampleCount 31 -IntervalMilliseconds 10000 -IncludeDescendants -Json` 采样约 5 分钟；截图与日志仅保存在系统临时目录或 `target/`。
+
+AOCI 状态：目标 Soxu 完整 Overview 首块被宿主截断，已按任务书停止认知链；未读取溢出内容或以旁路补答。收尾 Maintain 发现仓库既有全局漂移并签发 15 个候选，响应同样被宿主截断，未提交候选、未声称治理对齐。当前 AOCI 认知未验证，维护批次待输出链可完整传输后由主控续办。参考索引状态只证明 padu 与 paseo 的索引资产可用；padu CodeGraph 查询支持“活跃轮次/后台工作阻止回收”这一参考原则，t3code CodeGraph 查询限定在 contracts/client-runtime；没有把参考索引状态表述为完整认知校验。
