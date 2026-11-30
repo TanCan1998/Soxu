@@ -49,7 +49,7 @@
 
 ### 2.3 进行中
 
-- **`#210` 内存治理（OPEN，伞形）**：三场景已由 `#278` 交付（结论见 §3.2）。剩余 release 构建长跑、UI 侧长时观测与容量治理（DB 空闲页）未做。
+- **`#210` 内存治理（OPEN，伞形）**：debug 三场景由 `#278` 交付，**release 构建三场景已由 `#285` 补齐**（结论见 §3.2）。剩余 UI 侧长时观测与容量治理（DB 空闲页）未做。
 - **`#155` 事件留存与定时回收（OPEN）**：行数/年龄/字节三道闸与追平边界语义已到位；容量侧（VACUUM 策略）仍待裁决。
 - **`#245` ConPTY 可取消读（OPEN，上游等待）**：保持 `unconfirmed`/`timed_out` 可见，不放宽 `PTY_PUMP_JOIN_GRACE`；安全可取消 reader 提案见 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)。仅在「上游明确拒绝」「维护者确认 overlapped 不可行」「等待期结束且决定并行推进」之一出现时拆 helper Issue。
 - **`#281` AOCI 跨 PR 欠账（OPEN）**：一次性收口认知欠账与机器基线。当前机器事实：`code` 源 318 / Entry 309，`code_missing 9`、`code_stale 12`（共 21 个 target，跨 `#278`/`#279`/`#280` 与本波文档 PR），`orphan 0`、`unbaselined 9`、`observed_pending_review 4`。
@@ -60,7 +60,7 @@
 
 1. **预览产物与伺服基线对齐**：合并前端改动后必须重建对应产物（`build` → `dist/`、`build:preview` → `dist-preview/`），避免继续伺服旧构建（`L-029`）。
 2. **`#282` 重建设计系统预览页**：`design-system/soxu/preview.html` 提交版本落后一个提交（759,834 B → 当前基线 750,562 B），已派子代理 `fix-282-refresh-design-preview` 单开重建 PR；本波文档 PR 不带该生成物（`L-024`）。
-3. **内存与容量治理（`#210`/`#155`）**：补 release 构建长跑；DB 空闲页（1.4 GB 文件中约 113 MB）与 VACUUM 策略单独立项，不混入「内存泄漏」结论。
+3. **内存与容量治理（`#210`/`#155`）**：release 长跑已由 `#285` 补齐；剩余 UI 侧长时观测，以及 DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 VACUUM 策略单独立项，不混入「内存泄漏」结论。
 4. **AOCI 收尾（`#281`）**：本波 `aoci_maintain` 实测返回 **21 个 target 的跨 PR 批次**（`code_missing` 9 个：`favicon.svg`、`catchup-boundary`、`memory-soak` 三份证据与文档、`preview-release`、`preview-verification`、`extended-load-soak.ps1` 等；`code_stale` 12 个：`desktop.html`、`index.html`、`manifest.webmanifest`、两个预览验收脚本、`DesktopWorkbench.tsx`、`server/state/store/rpc`、`LESSONS.md`、`PROGRESS.md`），跨越 `#278`/`#279`/`#280` 与本 PR，且需 `scope acknowledge` 授权。该批次按「不跨 PR 背书」原则**未在本 PR 写入**，`.aoci/baseline.json` 已 `git restore`，统一交 `#281` 一次性收口。
 5. **过期缓存与空目录清理（待用户同意）**：`19r49pwc/.cargo-target` 14.51 GiB、`feat-240-driver-job` 与 `feat-237-snapshot-script-job` 空目录；执行前复核无活动进程。
 6. **ConPTY 上游（`#245`）**：保持 OPEN 等待上游，禁止调大 grace。
@@ -107,6 +107,18 @@
 
 **1 GiB 预算结论**：8 PTY 满载场景顺带把事件 payload 精确压在 1 GiB 上界（偏差 **+0.01%**），文件比 payload 多出约 113 MB 已删行空闲页，符合「VACUUM 默认关闭」的既定取舍；DB 文件达 1.4 GB。**判定**：磁盘侧属容量治理，不是内存泄漏。详见 [`memory-soak-2026-11-30.md`](../dev/memory-soak-2026-11-30.md)。
 
+#### 扩展负载三场景（release 构建，`#285`，2026-11-30）
+
+| 场景 | debug 末值工作集 → release | 峰值（payload / 树） | 回收与判定 |
+| :--- | :--- | :--- | :--- |
+| `pty-throughput` | 31.19 → **24.51 MB（−21.4%）**；私有 18.34 → 14.93 MB | 树 873.4 MB | 句柄 277→266、线程 29→27、树成员恒 18；`write_pty` 失败 0 |
+| `script-8` | 19.31 → **15.03 MB（−22.2%）**；私有 5.85 → 4.81 MB | 树 69.6 MB（运行中） | 三轮线程/句柄/树成员全部回落至 18 / 169–173 / 2 |
+| `retention` | 19.94 → **16.50 MB（−17.2%）**；私有 6.49 → 6.09 MB | payload 18,825,515 B（2.24× 预算） | 末次 payload 8,388,545 B = 预算 **−0.001%**；`freelist` 2,992 页待 VACUUM |
+
+- 二进制：`target/release/soxu-daemon.exe`，12,957,696 B，SHA-256 `094EB9BB…FF3786`，`cargo build -p soxu-daemon --release --locked --offline`（115.8 s，Rust 1.99.1）。
+- 口径：与 `#278` 完全同参数（8 PTY、16 KiB/周期、300 s + 300 s、8 脚本 × 3 轮、8 MiB 预算、10 s 采样、默认安全阈值），安全阈值全程未触发。
+- 差异归因：PTY 吞吐 1.365 → 1.169 MiB/s 与写入次数同比 −14.5%（客户端发包节奏决定，非 daemon 回归）；1 GiB 预算末值 −5.44% 与 `freelist` 0 页属维护相位差异；事件行粒度与 `script-8` 运行中句柄差列为待核验。详见 [`release-soak-2026-11-30.md`](../dev/release-soak-2026-11-30.md)。
+
 #### 进程级实测
 
 | 项目 | 占用 | 性质 |
@@ -116,6 +128,7 @@
 | 真实预览守护进程（7698，debug） | 13.9 MiB / 3.5 MiB | 实测（2026-11-30 验收） |
 | 真实预览浏览器（Edge headless） | 209.4–211.4 MiB 工作集 | 实测（验收工具开销） |
 | 8 PTY 满载 10 分钟（debug，输入 823.2 MiB） | daemon 29.6→31.2 MB；私有 17.7→18.3 MB；树 830–881 MB | 实测（`#210`/`#278`） |
+| 8 PTY 满载 10 分钟（release，输入 703.6 MiB） | daemon 22.9→24.5 MB；私有 14.4→14.9 MB；树 824–872 MB | 实测（`#210`/`#285`） |
 | 事件库字节上限 | 1 GiB（`SOXU_EVENT_MAX_BYTES`，`0` 关闭） | 已实现（`#213`），实测命中 |
 | 本机 Paseo 调度面（非产品进程） | daemon RSS 约 345 MB；17 个 idle agent 约 2.5 GB | 实测，仅作并发预算 |
 | 两路 Rust 并行编译 | 可用内存下限约 6.4 GB，未触发 OOM | 实测（`CARGO_BUILD_JOBS=4`） |
