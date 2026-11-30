@@ -73,9 +73,13 @@ pub struct TimelineView {
 
 impl TimelineView {
     /// 创建空时间线视图（壳层挂载用）。
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let snapshot = cx
+            .try_global::<crate::preview::PreviewTimeline>()
+            .map(|preview| preview.0.clone())
+            .unwrap_or_default();
         Self {
-            snapshot: TimelineSnapshot::default(),
+            snapshot,
             cadence: StreamCadence::new(),
             scroll_offset: 0.0,
             viewport_height: 0.0,

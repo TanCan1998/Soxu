@@ -14,6 +14,7 @@ use gpui::{
 };
 use soxu_protocol::PROTOCOL_VERSION;
 
+use soxu_desktop::preview::{PreviewTimeline, load_fixture, parse_preview_fixture_args};
 use soxu_desktop::shell::WorkbenchShell;
 use soxu_desktop::theme::theme_state::{ThemeMode, ThemeState};
 
@@ -33,6 +34,25 @@ const MIN_WINDOW_HEIGHT: f32 = 480.0;
 const WINDOW_TITLE: &str = "Soxu";
 
 fn main() {
+    let fixture_path = match parse_preview_fixture_args(std::env::args_os().skip(1)) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("soxu-desktop: {error}");
+            std::process::exit(2);
+        }
+    };
+    let preview = match fixture_path.map(|path| load_fixture(&path).map(PreviewTimeline)) {
+        Some(Ok(preview)) => Some(preview),
+        Some(Err(error)) => {
+            eprintln!("soxu-desktop: {error}");
+            std::process::exit(2);
+        }
+        None => None,
+    };
+    run(preview);
+}
+
+fn run(preview: Option<PreviewTimeline>) {
     // 日志行为与 CLI 侧一致：env-filter 由 `SOXU_LOG`/RUST_LOG 控制，缺省 info。
     // 初始化失败不 panic——桌面壳层的日志缺失不应破坏 doctor 等用例的退出码语义。
     let _ = tracing_subscriber::fmt()
@@ -48,7 +68,10 @@ fn main() {
         "Soxu 桌面工作台启动"
     );
 
-    gpui_platform::application().run(|cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
+        if let Some(preview) = preview.clone() {
+            cx.set_global(preview);
+        }
         // 初始主题：跟随系统（读系统 app appearance）。默认深色是
         // `tokens.json` 的 defaultMode，但跟随系统优先——与设置页「外观与主题」一致。
         cx.set_global(ThemeState::with_preference(

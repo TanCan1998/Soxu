@@ -85,3 +85,23 @@ release 在 DPI 144 / scale 1.5、`1138×640` 逻辑客户区下重新取证：`
 - 参考仓库索引只读复用；没有复制、重建、同步或维护参考索引。目标 Soxu AOCI 收尾另行执行。
 
 目标 Soxu 本次完整 AOCI 正文交付 309/309 条，Challenge 为 8/10，Attestation `partial`；本记录不声称完整系统认知可靠。布局判断绑定于本 Issue 源码、gpui-pre-windows 0.3.14 的尺寸转换源码、上述运行时同帧读数及实机截图。
+
+## #210 非空夹具预览（2026-11-30）
+
+本节记录 `feat/210-gpui-session-fixture` 新增的只读夹具入口。**这是夹具预览，不替代真实 Daemon 会话**：启动时仅读取用户指定的 JSON 文件，不连接 Daemon、不访问网络、SQLite 或 Git；文件读取、反序列化和保留裁剪都在 GPUI 启动前完成，渲染只消费内存快照。
+
+启动方式（从仓库根目录执行）：
+
+```powershell
+.\target\release\soxu-desktop.exe --preview-fixture .\crates\soxu-desktop\tests\fixtures\session-preview.json
+```
+
+夹具 schema 版本为 1，包含 `turns`、`rows`、可选 `live_steps` 和 `pins`。行类别覆盖用户消息、助手消息、工具卡、审批卡、提问卡、检查点与实时步骤；示例内容为中性中文。装载器校验版本、行/轮次 ID、行序和钉住轮次引用，然后通过既有 `TimelineSnapshot::new_with_retention` 应用默认 500 轮 / 8 MiB 保留策略。600 轮回归覆盖活跃、待审批和选中轮次的钉住语义。
+
+程序版证据：release 构建命令为 `cargo build -p soxu-desktop --release --locked --offline`，使用 Rust 1.99.1、Node 26.13.1 与 pnpm 12.21.0；构建通过，耗时约 5 分钟。二进制留在 `target/release/soxu-desktop.exe`，大小 11,517,440 bytes，SHA-256 `e129dca5d0e814678432f122f60c27373dcaabdb0267d58fec7fc003b1eec7e8`。单元与集成测试共 295 项通过，clippy 与格式检查通过。
+
+任务书要求的 `1138×640`、`800×600` 截图和至少 5 分钟空闲资源采样未能完成：Anode 独立桌面在启动时因 Windows 登录 `disconnect reason 2055` 失败，状态检查确认 seat 未就绪。为避免触及用户前台桌面，没有改用前台窗口捕获。故本次没有截图路径，也没有非空会话运行期资源数据；上面的测试证明的是夹具解析与保留模型，不代表实机渲染或长时资源结论。待独立桌面可用后，使用上述命令运行夹具，并以 `scripts/collect-runtime-metrics.ps1 -ProcessId <PID> -SampleCount 31 -IntervalMilliseconds 10000 -IncludeDescendants -Json` 采样约 5 分钟；截图与日志仅保存在系统临时目录或 `target/`。
+
+构建产物 SHA-256 与 GUI 运行证据应在桌面采集成功后补录；本次构建只写入被忽略的 `target/`。
+
+AOCI 状态：目标 Soxu 完整 Overview 首块被宿主截断，已按任务书停止认知链；未读取溢出内容或以旁路补答。收尾 Maintain 发现仓库既有全局漂移并签发 15 个候选，响应同样被宿主截断，未提交候选、未声称治理对齐。当前 AOCI 认知未验证，维护批次待输出链可完整传输后由主控续办。参考索引状态只证明 padu 与 paseo 的索引资产可用；padu CodeGraph 查询支持“活跃轮次/后台工作阻止回收”这一参考原则，t3code CodeGraph 查询限定在 contracts/client-runtime；没有把参考索引状态表述为完整认知校验。
