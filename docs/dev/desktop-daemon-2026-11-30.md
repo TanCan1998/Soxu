@@ -116,12 +116,16 @@ Connecting ──握手+快照──> Online ──缺口/断线/裁剪/溢出�
 截图与采样原始文件保留在仓库外（遵守本 Issue 的 Owned Paths 白名单，不新增二进制资产）：
 
 ```text
-%TEMP%\soxu-293\scene1-online.png           # 场景 1（PrintWindow 帧）
+%TEMP%\soxu-293\scene1-printwindow.png    # 场景 1 有效应用帧（PrintWindow，53 KB）
 %TEMP%\soxu-293\scene2-unreachable.png      # 场景 2「正在连接守护进程…」
 %TEMP%\soxu-293\scene2-unreachable-2.png    # 场景 2「守护进程重连中 · 16s」
 %TEMP%\soxu-293\scene4-preview-fixture.png  # 场景 4（夹具预览）
 %TEMP%\soxu-293\soak2.jsonl                 # 10 分钟采样原始 JSON Lines
 ```
+
+**不得引用的文件**：`%TEMP%\soxu-293\scene1-online.png`（1.7 MB）是锁屏状态下
+`Graphics.CopyFromScreen` 的屏幕捕获，只有壁纸/锁屏界面，**不是应用证据**，仅作「CopyFromScreen
+在锁屏会话下失效」的失败对照保留；场景 1 的唯一有效证据是 `scene1-printwindow.png`。
 
 发布二进制按 L-031 复制到 `%TEMP%\soxu-293\soxu-desktop.exe` 后启动；**未**终止 PID 34376/53692，
 未另起 target 目录。
