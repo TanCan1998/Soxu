@@ -32,6 +32,16 @@ fn zh_cn() -> Messages {
         ("shell.panel.canvas_empty", "要做点什么？"),
         ("shell.panel.inspector", "变更对比"),
         ("shell.statusbar.daemon_offline", "Daemon 未连接"),
+        (
+            "shell.statusbar.daemon_online",
+            "守护进程已连接 · v{version} · 项目 {projects} / 工作区 {workspaces} / 会话 {sessions} / 待审批 {approvals}",
+        ),
+        ("shell.statusbar.daemon_connecting", "正在连接守护进程…"),
+        (
+            "shell.statusbar.daemon_reconnecting",
+            "守护进程重连中 · {secs}s",
+        ),
+        ("shell.statusbar.daemon_needs_pairing", "需要配对"),
         ("settings.theme.dark", "纯黑深色"),
         ("settings.theme.light", "纯净浅色"),
         ("settings.theme.system", "跟随系统"),
@@ -51,6 +61,16 @@ fn en_us() -> Messages {
         ("shell.panel.canvas_empty", "What do you want to do?"),
         ("shell.panel.inspector", "Changes"),
         ("shell.statusbar.daemon_offline", "Daemon offline"),
+        (
+            "shell.statusbar.daemon_online",
+            "Daemon connected · v{version} · {projects} projects / {workspaces} workspaces / {sessions} sessions / {approvals} approvals",
+        ),
+        ("shell.statusbar.daemon_connecting", "Connecting to daemon…"),
+        (
+            "shell.statusbar.daemon_reconnecting",
+            "Reconnecting to daemon · {secs}s",
+        ),
+        ("shell.statusbar.daemon_needs_pairing", "Pairing required"),
         ("settings.theme.dark", "Pure Black Dark"),
         ("settings.theme.light", "Clean Light"),
         ("settings.theme.system", "Follow System"),

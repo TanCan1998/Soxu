@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures-util.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 # GPUI 官方应用入口（Application::with_platform 的宿主平台实现），与 gpui-pre 0.3.14
@@ -20,5 +21,12 @@ serde.workspace = true
 serde_json.workspace = true
 soxu-core.workspace = true
 soxu-protocol.workspace = true
+# 只读守护进程连接层（#293）：专用后台线程 + current-thread 运行时。
+tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# 投影单测需要构造带时间戳的协议快照结构。
+chrono.workspace = true
