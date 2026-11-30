@@ -41,6 +41,11 @@ pub enum FixedDiffEndpoint<'a> {
     },
     /// 完整 40/64 位十六进制提交 OID；缩写、ref 名称与私有 refs/soxu 提交一律拒绝。
     AuthorizedBaseCommit(&'a str),
+    /// 当前 `HEAD` 提交；仅用于「未提交改动」基准，unborn 仓库显式拒绝。
+    Head,
+    /// 本地 ref：只接受 `HEAD`、完整 OID 或 `refs/heads|tags|remotes/` 前缀的完整 ref，
+    /// 并在 Git 层经 `check-ref-format` 与解析双重校验；缩写与私有 ref 一律拒绝。
+    AuthorizedBaseRef(&'a str),
 }
 
 /// paths 为空时在两端已跟踪集合内枚举；非空时精确限定本次审阅范围。
@@ -157,6 +162,12 @@ pub enum FixedDiffError {
     InvalidCommit,
     #[error("提交不在本地分支、标签、远端跟踪分支或 HEAD 可达历史中")]
     UnreachableCommit,
+    #[error("基准 ref 必须是 HEAD、完整提交 OID 或完整本地 ref")]
+    InvalidBaseRef,
+    #[error("基准 ref 在当前仓库无法解析")]
+    MissingBaseRef,
+    #[error("当前工作树没有 HEAD 提交")]
+    UnbornHead,
     #[error("Checkpoint 未发布，或工作树、会话、目录记录/私有 ref 不匹配")]
     UnauthorizedCheckpoint,
     #[error(transparent)]
@@ -240,8 +251,33 @@ impl GitProbe {
             .await
     }
 
-    /// 两个已发布 Checkpoint 之间的只读固定端点比较。
+    /// `HEAD` / 本地 ref / 完整提交到当前工作树的只读比较。
     ///
+    /// 把原本私有的「固定提交 → 工作树」能力显式开放给协议层：
+    /// - `FixedDiffEndpoint::Head`：未提交改动基准；
+    /// - `FixedDiffEndpoint::AuthorizedBaseRef`：ref 白名单与 `check-ref-format` 在 Git 层校验；
+    /// - `FixedDiffEndpoint::AuthorizedBaseCommit`：完整 OID 且必须本地公开可达。
+    ///
+    /// 工作树端没有固定提交，结果 `head` 只有可变观察身份；未跟踪与被忽略路径以遗漏记录返回。
+    /// Checkpoint 基准请用 [`Self::readonly_checkpoint_diff`]，两者形态不混用。
+    ///
+    /// # Errors
+    /// 端点形态不符、ref 不合法或不可解析、unborn 仓库或请求预算耗尽时返回错误。
+    pub async fn readonly_worktree_fixed_diff(
+        &self,
+        worktree_root: impl AsRef<Path>,
+        base: FixedDiffEndpoint<'_>,
+        paths: &[&[u8]],
+        output: DiffOutput<'_>,
+    ) -> Result<FixedDiffResult, FixedDiffError> {
+        if matches!(base, FixedDiffEndpoint::AuthorizedCheckpoint { .. }) {
+            return Err(FixedDiffError::UnauthorizedCheckpoint);
+        }
+        self.fixed_compare(worktree_root.as_ref(), &base, None, paths, output)
+            .await
+    }
+
+    /// 两个已发布 Checkpoint 之间的只读固定端点比较。    ///
     /// `request.base` 与 `request.head` 都必须是 [`FixedDiffEndpoint::AuthorizedCheckpoint`]：
     /// 两端各自解析目录记录并固定 tree/commit OID，比较结束后再二次核验同一批 OID，
     /// 因此不接受可变工作树端点，也不把它伪装成历史身份。
@@ -369,6 +405,10 @@ async fn resolve(
 ) -> Result<Resolved, FixedDiffError> {
     let (commit, record) = match endpoint {
         FixedDiffEndpoint::AuthorizedBaseCommit(oid) => (public_commit(runner, oid).await?, None),
+        FixedDiffEndpoint::Head => (head_commit(runner).await?, None),
+        FixedDiffEndpoint::AuthorizedBaseRef(reference) => {
+            (base_ref_commit(runner, reference).await?, None)
+        }
         FixedDiffEndpoint::AuthorizedCheckpoint {
             state_directory,
             scope,
@@ -434,6 +474,75 @@ async fn public_commit(runner: &mut Runner<'_>, oid: &str) -> Result<String, Fix
     {
         return Err(FixedDiffError::UnreachableCommit);
     }
+    Ok(commit)
+}
+
+/// 解析 `HEAD`：unborn 仓库显式拒绝，不把空树当成基准提交。
+async fn head_commit(runner: &mut Runner<'_>) -> Result<String, FixedDiffError> {
+    let output = runner
+        .run(
+            "rev-parse",
+            ["--verify", "--end-of-options", "HEAD^{commit}"],
+        )
+        .await?;
+    if !output.status.success() {
+        return if super::unborn(runner).await? {
+            Err(FixedDiffError::UnbornHead)
+        } else {
+            Err(FixedDiffError::MissingBaseRef)
+        };
+    }
+    Ok(super::format::commit_oid(&super::readable(
+        output,
+        "rev-parse",
+    )?)?)
+}
+
+/// 解析本地 ref：白名单与 `check-ref-format` 与既有 `BaseToWorktree` 同源。
+///
+/// 只接受三种形态：`HEAD`、完整 40/64 位 OID、`refs/heads|tags|remotes/` 前缀的完整 ref。
+/// 拒绝缩写、`refs/soxu/*` 私有 ref、控制字符与空串；完整 OID 仍要求本地公开可达。
+async fn base_ref_commit(
+    runner: &mut Runner<'_>,
+    reference: &str,
+) -> Result<String, FixedDiffError> {
+    if reference.is_empty() || reference.len() > 1024 {
+        return Err(FixedDiffError::InvalidBaseRef);
+    }
+    if reference == "HEAD" {
+        return head_commit(runner).await;
+    }
+    if super::format::is_oid(reference.as_bytes()) {
+        return public_commit(runner, reference).await;
+    }
+    if !["refs/heads/", "refs/tags/", "refs/remotes/"]
+        .iter()
+        .any(|prefix| reference.starts_with(prefix))
+        || reference.bytes().any(|byte| byte.is_ascii_control())
+    {
+        return Err(FixedDiffError::InvalidBaseRef);
+    }
+    let checked = runner.run("check-ref-format", [reference]).await?;
+    if !checked.status.success() || !checked.stdout.is_empty() || !checked.stderr.is_empty() {
+        return Err(FixedDiffError::InvalidBaseRef);
+    }
+    let query = format!("{reference}^{{commit}}");
+    let output = runner
+        .run(
+            "rev-parse",
+            ["--verify", "--end-of-options", query.as_str()],
+        )
+        .await?;
+    if !output.status.success() {
+        // ref 形态合法但当前解析不到（删除/未抓取）：回 NotFound 口径，不伪造成空基准。
+        return Err(FixedDiffError::MissingBaseRef);
+    }
+    let commit = super::format::commit_oid(&super::readable(output, "rev-parse")?)?;
+    // 该提交必须真实存在且是（可解引用为）提交对象；统一 Runner 已禁止懒拉取与 replace。
+    let object_query = format!("{commit}^{{commit}}");
+    runner
+        .read("cat-file", ["-e", object_query.as_str()])
+        .await?;
     Ok(commit)
 }
 

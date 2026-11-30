@@ -97,6 +97,8 @@ pub const fn feature_label(feature: DaemonFeature) -> &'static str {
         DaemonFeature::Schedules => "定时调度",
         DaemonFeature::Heartbeats => "心跳续跑",
         DaemonFeature::ControlledPty => "受控终端",
+        DaemonFeature::WorkspaceDiff => "工作区 Diff",
+        DaemonFeature::WorkspaceFileTree => "工作区文件清单",
     }
 }
 

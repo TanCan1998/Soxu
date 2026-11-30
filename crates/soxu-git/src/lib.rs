@@ -9,6 +9,7 @@ mod probe;
 mod project;
 mod repository_create;
 mod status;
+mod tree;
 mod worktree_checkout;
 mod worktree_lifecycle;
 mod worktree_recovery;
@@ -44,7 +45,7 @@ pub use diff::{
     DiffBaseline, DiffChange, DiffError, DiffFileMode, DiffKind, DiffObservation, DiffOutput,
     DiffRequest, DiffResult, DiffReview, FixedDiffChange, FixedDiffCoverage, FixedDiffEndpoint,
     FixedDiffError, FixedDiffHunk, FixedDiffIdentity, FixedDiffIncomplete, FixedDiffKind,
-    FixedDiffRequest, FixedDiffResult,
+    FixedDiffRequest, FixedDiffResult, MAX_DIFF_PATH_BYTES, MAX_DIFF_PATHS,
 };
 pub use probe::{GitError, GitProbe, HeadState, RepositorySnapshot};
 pub use project::{LocalProject, ProjectOpenError, WorktreeIdentity};
@@ -57,6 +58,10 @@ pub use repository_create::{
 pub use status::{
     ChangeStatus, GitPath, OrdinaryChange, ParseError, RenameChange, StatusEntry, StatusHeader,
     StatusSnapshot, SubmoduleStatus, UnmergedChange, parse_status,
+};
+pub use tree::{
+    MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_SINGLE_PATH_BYTES, TreeEntry,
+    TreeEntryKind, TreeError, TreeIncomplete, TreeRequest, TreeResult,
 };
 
 pub use worktree_checkout::{CheckoutError, CheckoutStage, CheckoutStatus};

@@ -13,9 +13,10 @@ use crate::error::ActionableError;
 use crate::events::{DaemonEvent, EventEnvelope};
 use crate::git_ops::{
     CheckpointDiffCompareRequest, CheckpointDiffCompareResult, CommitApprovalTicket,
-    CommitPlanPreview, CommitPreviewRequest, GitOperationRecord, GitOperationStatusQuery,
-    ListCheckpointsRequest, ListCheckpointsResult, RewindApprovalTicket, RewindPlanPreview,
-    RewindPreviewRequest,
+    CommitPlanPreview, CommitPreviewRequest, DiffReviewPayload, GitOperationRecord,
+    GitOperationStatusQuery, ListCheckpointsRequest, ListCheckpointsResult, ReadDiffReviewRequest,
+    RewindApprovalTicket, RewindPlanPreview, RewindPreviewRequest, WorkspaceDiffRequest,
+    WorkspaceDiffResult, WorkspaceFileTreeRequest, WorkspaceFileTreeResult,
 };
 use crate::pairing::{
     ClaimPairingRequest, ClaimPairingResponse, PairedDeviceSummary, PairingCodeSnapshot,
@@ -180,6 +181,11 @@ pub enum RpcCommand {
     PreviewStructuredCommit(CommitPreviewRequest),
     ExecuteStructuredCommit(CommitApprovalTicket),
     GetGitOperationStatus(GitOperationStatusQuery),
+    // 右栏工作区 Diff / 文件树（#311）：三个只读加法命令，由 `workspace_diff`
+    // 与 `workspace_file_tree` 能力位门控，未声明时 fail-closed 回 `Unsupported`。
+    GetWorkspaceDiff(WorkspaceDiffRequest),
+    ReadDiffReview(ReadDiffReviewRequest),
+    ListWorkspaceFiles(WorkspaceFileTreeRequest),
     // M6 传输层：受管脚本、Schedules & Heartbeats、受控 PTY。
     // 载荷一律直接复用 `scripts` / `schedules` / `pty` 域类型，本层不新增字段。
     ListScripts(ListScriptsRequest),
@@ -317,6 +323,12 @@ pub enum RpcResultData {
     StructuredCommitPreviewed(CommitPlanPreview),
     StructuredCommitExecuted(GitOperationRecord),
     GitOperationStatus(GitOperationRecord),
+    /// 工作区 Diff 文件清单；需客户端已协商 `workspace_diff` 能力。
+    WorkspaceDiff(WorkspaceDiffResult),
+    /// 单文件 unified patch；需客户端已协商 `workspace_diff` 能力。
+    DiffReview(DiffReviewPayload),
+    /// 工作区文件清单；需客户端已协商 `workspace_file_tree` 能力。
+    WorkspaceFileTree(WorkspaceFileTreeResult),
     /// 脚本域结果；需客户端已协商 `managed_scripts` 能力。
     ManagedScript(ScriptCommandResult),
     /// 调度域结果；需客户端已协商 `schedules` 或 `heartbeats` 能力。
