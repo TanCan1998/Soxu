@@ -19,16 +19,20 @@ use soxu_protocol::{
     CheckpointDiffIncompleteReason, CheckpointId, CheckpointOmissionReason,
     CheckpointOmissionRecord, CheckpointRecordSummary, CheckpointState, CommitContentSource,
     CommitHook, CommitIndexSyncPlan, CommitPathPreview, CommitPathRisk, CommitPlanPreview,
-    CommitPreviewRequest, CommitVerificationRequirements, DaemonEvent, DaemonFeature, ErrorCode,
-    EventEnvelope, FixedDiffEndpoint, GitOperationId, GitPathChange, GitPathChangeKind,
+    CommitPreviewRequest, CommitVerificationRequirements, DaemonEvent, DaemonFeature,
+    DiffReviewPayload, DiffReviewSkipReason, ErrorCode, EventEnvelope, FileTreeEntryKind,
+    FileTreeIncomplete, FixedDiffEndpoint, GitOperationId, GitPathChange, GitPathChangeKind,
     GitPlanBlocker, HandoffAnchorCard, HealthSnapshot, ListCheckpointsRequest,
     ListCheckpointsResult, PROTOCOL_VERSION, PairedDeviceSummary, PendingUserInputRequest,
-    ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary, RewindActionScope,
-    RewindPathPreview, RewindPlanPreview, RewindPreviewRequest, RewindTargetAction,
-    RewindWorktreeTarget, RpcCommand, RpcDomainCommand, RpcRequest, RpcResponse, RpcResultData,
-    SafetyId, ScheduleEvent, ScheduleRunResult, ScriptCommand, ScriptLifecycleEvent,
-    SessionSummary, SessionTarget, StateSnapshot, SubagentSummary, TurnLifecycleState,
-    TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+    ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary,
+    ReadDiffReviewRequest, RewindActionScope, RewindPathPreview, RewindPlanPreview,
+    RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcDomainCommand,
+    RpcRequest, RpcResponse, RpcResultData, SafetyId, ScheduleEvent, ScheduleRunResult,
+    ScriptCommand, ScriptLifecycleEvent, SessionSummary, SessionTarget, StateSnapshot,
+    SubagentSummary, TurnLifecycleState, TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket,
+    WorkspaceDiffBase, WorkspaceDiffEndpoint, WorkspaceDiffRequest, WorkspaceDiffResult,
+    WorkspaceFileEntry, WorkspaceFileTreeRequest, WorkspaceFileTreeResult, WorkspaceIsolation,
+    WorkspaceSummary,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1067,6 +1071,10 @@ impl DaemonState {
             RpcCommand::PreviewStructuredCommit(request) => self.preview_structured_commit(request),
             RpcCommand::ListCheckpoints(request) => self.list_checkpoints(request),
             RpcCommand::CompareCheckpoints(request) => self.compare_checkpoints(request),
+            // 右栏工作区数据面（#311）：三个只读加法命令，各自由能力位门控。
+            RpcCommand::GetWorkspaceDiff(request) => self.get_workspace_diff(request),
+            RpcCommand::ReadDiffReview(request) => self.read_diff_review(request),
+            RpcCommand::ListWorkspaceFiles(request) => self.list_workspace_files(request),
             RpcCommand::ExecuteRewind(_)
             | RpcCommand::ExecuteStructuredCommit(_)
             | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
@@ -1880,6 +1888,137 @@ impl DaemonState {
         ))
     }
 
+    // -----------------------------------------------------------------------
+    // 右栏工作区数据面（Issue #311）
+    //
+    // 三个命令都是**只读、单次、有界**：单文件 patch ≤ 1 MiB、授权路径 ≤ 128 条且
+    // 总字节 ≤ 8 KiB、文件清单 ≤ 20 000 条 / 2 MiB / 深度 32。顺序与既有只读预览同构：
+    // 能力位门控 → 参数预检 → 解析受控工作区根 → 才派生 Git 子进程。
+    //
+    // 已知阻塞边界（调研结论 §2.3）：`run_git_plane` 是同步阻塞调用，一次 Git 只读查询
+    // 会把该 WS 连接的事件下发推后最多 45 s。因此这里坚持单次有界请求，
+    // 不提供「全仓库一次取完 patch」或长驻订阅。
+    // -----------------------------------------------------------------------
+
+    /// `get_workspace_diff`：三种基准 → 工作树的文件清单。
+    ///
+    /// 结果只搬运 Git 侧已固定的事实：文件类型、行计数、区段范围，**不携带行文本**
+    /// （行文本走 `read_diff_review`）；端点身份、覆盖与遗漏复用既有比较形状，
+    /// 但可变工作树端不得带固定提交/树 OID。
+    fn get_workspace_diff(
+        &self,
+        request: WorkspaceDiffRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        self.feature_gate.require(DaemonFeature::WorkspaceDiff)?;
+        let root = self.resolve_workspace_root(&request.workspace_id)?;
+        require_session_id(&request.session_id)?;
+        let paths = workspace_diff_paths(&request.paths)?;
+        let base = request.base.clone();
+        let (state_directory, scope) =
+            self.workspace_diff_scope(&base, &request.workspace_id, &request.session_id)?;
+        let result = run_git_plane(move |runtime| {
+            let probe = discover_git_probe()?;
+            let path_refs: Vec<&[u8]> = paths.iter().map(Vec::as_slice).collect();
+            workspace_diff_compare(
+                runtime,
+                &probe,
+                &root,
+                &base,
+                state_directory.as_deref().zip(scope.as_ref()),
+                &path_refs,
+                soxu_git::DiffOutput::Metadata,
+            )
+        })?;
+        Ok(RpcResultData::WorkspaceDiff(workspace_diff_result(
+            &request, &result,
+        )?))
+    }
+
+    /// `read_diff_review`：单文件统一 patch（真实行文本，≤ 1 MiB）。
+    ///
+    /// 一行不伪造：补丁要么完整返回，要么带 `skip_reason` 显式不返回（预算 / 二进制 /
+    /// 未变更 / 非 UTF-8），绝不用统计或空串冒充行文本。
+    fn read_diff_review(
+        &self,
+        request: ReadDiffReviewRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        self.feature_gate.require(DaemonFeature::WorkspaceDiff)?;
+        let root = self.resolve_workspace_root(&request.workspace_id)?;
+        require_session_id(&request.session_id)?;
+        let path = review_request_path(&request.path)?;
+        let base = request.base.clone();
+        let (state_directory, scope) =
+            self.workspace_diff_scope(&base, &request.workspace_id, &request.session_id)?;
+        let result = run_git_plane(move |runtime| {
+            let probe = discover_git_probe()?;
+            let paths: [&[u8]; 1] = [path.as_slice()];
+            workspace_diff_compare(
+                runtime,
+                &probe,
+                &root,
+                &base,
+                state_directory.as_deref().zip(scope.as_ref()),
+                &paths,
+                soxu_git::DiffOutput::Review(&path),
+            )
+        })?;
+        Ok(RpcResultData::DiffReview(diff_review_payload(
+            &request, &result,
+        )?))
+    }
+
+    /// `list_workspace_files`：基于 Git 索引的有界文件清单。
+    ///
+    /// 绝不遍历文件系统：tracked 来自 `ls-files --stage`，untracked / ignored 来自
+    /// `ls-files --others`。符号链接与子模块只标记不展开；被忽略项默认关闭。
+    fn list_workspace_files(
+        &self,
+        request: WorkspaceFileTreeRequest,
+    ) -> Result<RpcResultData, ActionableError> {
+        self.feature_gate
+            .require(DaemonFeature::WorkspaceFileTree)?;
+        let root = self.resolve_workspace_root(&request.workspace_id)?;
+        let max_entries = tree_entry_cap(request.max_entries)?;
+        let max_depth = tree_depth_cap(request.max_depth)?;
+        let prefix = request.directory_prefix.clone();
+        let include_untracked = request.include_untracked;
+        let include_ignored = request.include_ignored;
+        let workspace_id = request.workspace_id.clone();
+        let result = run_git_plane(move |runtime| {
+            let probe = discover_git_probe()?;
+            let tree_request = soxu_git::TreeRequest {
+                directory_prefix: prefix.as_deref(),
+                include_untracked,
+                include_ignored,
+                max_entries,
+                max_depth,
+                max_path_bytes: soxu_git::MAX_TREE_PATH_BYTES,
+            };
+            runtime
+                .block_on(probe.readonly_workspace_tree(&root, &tree_request))
+                .map_err(workspace_tree_err)
+        })?;
+        Ok(RpcResultData::WorkspaceFileTree(
+            workspace_file_tree_result(&workspace_id, &result),
+        ))
+    }
+
+    /// Checkpoint 基准需要宿主状态目录与受控作用域；其余基准不需要也不应触碰它。
+    fn workspace_diff_scope(
+        &self,
+        base: &WorkspaceDiffBase,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<(Option<PathBuf>, Option<soxu_git::CheckpointScope>), ActionableError> {
+        if !matches!(base, WorkspaceDiffBase::Checkpoint { .. }) {
+            return Ok((None, None));
+        }
+        let scope =
+            soxu_git::CheckpointScope::from_ids(workspace_id.to_owned(), session_id.to_owned())
+                .map_err(|error| compare_scope_err(&error))?;
+        Ok((Some(self.git_state_dir()?), Some(scope)))
+    }
+
     /// 解析 Git 操作状态目录：绝对路径且已存在，否则 fail-closed。
     ///
     /// 不在这里建目录：预览路径必须零写入，目录由守护进程启动阶段负责准备。
@@ -2408,6 +2547,14 @@ fn compare_endpoint_err(error: soxu_git::FixedDiffError) -> ActionableError {
             "Checkpoint 比较端点不是完整的本地提交",
             "固定端点只接受完整的 40/64 位本地可达提交 OID",
         ),
+        // 三种可变基准端点只服务 #311 的 `GetWorkspaceDiff` / `ReadDiffReview`；
+        // `CompareCheckpoints` 的调用点从不构造它们，这里显式拒绝而不是默默归类。
+        FixedDiffError::InvalidBaseRef
+        | FixedDiffError::MissingBaseRef
+        | FixedDiffError::UnbornHead => git_validation_err(
+            "Checkpoint 比较不接受 ref 或工作树基准",
+            "两个端点都必须是已发布的 Checkpoint 记录",
+        ),
         // 不存在、未发布、跨工作区/会话、私有 ref 与记录不一致共用同一口径：
         // 一律回 NotFound，避免通过错误差异探测其它作用域的记录。
         FixedDiffError::UnauthorizedCheckpoint => ActionableError::new(
@@ -2494,6 +2641,415 @@ fn compare_diff_err(error: soxu_git::DiffError) -> ActionableError {
         )
         .with_diagnostic(detail.to_owned()),
         error => git_internal_err("Checkpoint 比较的 Git 只读查询失败", &error),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 右栏工作区数据面（Issue #311）：基准映射、错误分类与协议搬运
+// ---------------------------------------------------------------------------
+
+/// 基准 → Git 端点的唯一映射。
+///
+/// Checkpoint 基准走固定端点比较（`readonly_checkpoint_diff`），其余三种走
+/// 「固定提交 → 工作树」（`readonly_worktree_fixed_diff`）：两条入口各自拒绝对方的
+/// 形态，不存在把可变工作树伪装成已发布 Checkpoint 的路径。
+fn workspace_diff_compare(
+    runtime: &tokio::runtime::Runtime,
+    probe: &soxu_git::GitProbe,
+    root: &Path,
+    base: &WorkspaceDiffBase,
+    checkpoint: Option<(&Path, &soxu_git::CheckpointScope)>,
+    paths: &[&[u8]],
+    output: soxu_git::DiffOutput<'_>,
+) -> Result<soxu_git::FixedDiffResult, ActionableError> {
+    match (base, checkpoint) {
+        (WorkspaceDiffBase::Checkpoint { checkpoint_id }, Some((state_directory, scope))) => {
+            runtime
+                .block_on(probe.readonly_checkpoint_diff(
+                    root,
+                    soxu_git::FixedDiffEndpoint::AuthorizedCheckpoint {
+                        state_directory,
+                        scope,
+                        checkpoint_id: checkpoint_id.0.as_str(),
+                    },
+                    paths,
+                    output,
+                ))
+                .map_err(workspace_diff_err)
+        }
+        (WorkspaceDiffBase::Checkpoint { .. }, None) => Err(internal_preview_invariant(
+            "Checkpoint 基准缺少宿主状态目录或作用域",
+        )),
+        (WorkspaceDiffBase::Uncommitted, _) => runtime
+            .block_on(probe.readonly_worktree_fixed_diff(
+                root,
+                soxu_git::FixedDiffEndpoint::Head,
+                paths,
+                output,
+            ))
+            .map_err(workspace_diff_err),
+        (WorkspaceDiffBase::BaseRef { reference }, _) => runtime
+            .block_on(probe.readonly_worktree_fixed_diff(
+                root,
+                soxu_git::FixedDiffEndpoint::AuthorizedBaseRef(reference),
+                paths,
+                output,
+            ))
+            .map_err(workspace_diff_err),
+    }
+}
+
+/// 工作区 Diff 的 Git 错误 → 三要素错误。
+///
+/// 与 `compare_endpoint_err`（Checkpoint ↔ Checkpoint）刻意分开：那条路径的摘要
+/// 与既有测试绑定在本 Issue 之前，本节点不重写它的文案；本路径需要额外区分
+/// ref 形态、unborn HEAD 与可变工作树端点形态。
+fn workspace_diff_err(error: soxu_git::FixedDiffError) -> ActionableError {
+    use soxu_git::FixedDiffError;
+    match error {
+        FixedDiffError::InvalidCommit | FixedDiffError::UnreachableCommit => git_validation_err(
+            "基准不是完整的本地可达提交",
+            "提交基准只接受完整的 40/64 位本地可达提交 OID",
+        ),
+        FixedDiffError::InvalidBaseRef => git_validation_err(
+            "基准 ref 不合法",
+            "只接受 HEAD、完整提交 OID 或 refs/heads|tags|remotes 前缀的完整 ref；不接受缩写与 refs/soxu 私有 ref",
+        ),
+        FixedDiffError::MissingBaseRef => ActionableError::new(
+            ErrorCode::NotFound,
+            "找不到该工作区下的基准 ref",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请刷新分支与 Checkpoint 列表后重试",
+        ),
+        FixedDiffError::UnbornHead => git_validation_err(
+            "当前工作树还没有 HEAD 提交",
+            "unborn 仓库无法表达「未提交改动」基准，请先创建首次提交",
+        ),
+        // 不存在、未发布、跨工作区/会话、私有 ref 不一致共用同一口径。
+        FixedDiffError::UnauthorizedCheckpoint => ActionableError::new(
+            ErrorCode::NotFound,
+            "找不到该工作区与会话下的已发布 Checkpoint",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请刷新 Checkpoint 列表后重试",
+        ),
+        FixedDiffError::Checkpoint(error) => compare_checkpoint_record_err(error),
+        FixedDiffError::Diff(error) => workspace_diff_diff_err(error),
+    }
+}
+
+/// Diff 层错误：只读查询不返回半份结果，分类与两个预览同构。
+fn workspace_diff_diff_err(error: soxu_git::DiffError) -> ActionableError {
+    use soxu_git::DiffError;
+    match error {
+        DiffError::Changed => ActionableError::new(
+            ErrorCode::Conflict,
+            "工作区 Diff 期间仓库或记录发生漂移",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新发起请求以取到新的观测身份",
+        ),
+        DiffError::InvalidWorktree => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "该工作区根目录不满足只读前提",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对项目绑定目录后重试",
+        ),
+        DiffError::Unsupported(detail) => ActionableError::new(
+            ErrorCode::Unsupported,
+            "工作区 Diff 无法按只读口径完成",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请改用不含该特殊条目的基准后重试",
+        )
+        .with_diagnostic(detail.to_owned()),
+        DiffError::UntrackedPath => git_validation_err(
+            "路径不在本次可比较集合内",
+            "只接受在基准端或工作树已跟踪的仓库相对路径",
+        ),
+        DiffError::InvalidPath => git_validation_err(
+            "路径不是受支持的仓库相对文件路径",
+            "路径必须为 / 分隔的仓库相对路径，不接受绝对路径、反斜杠、盘符冒号或 ..",
+        ),
+        DiffError::UnauthorizedReview => git_validation_err(
+            "审阅路径不在本次精确授权集合内",
+            "单文件审阅路径必须与本次请求路径完全一致",
+        ),
+        DiffError::Limit(reason) => git_internal_err("工作区 Diff 未在只读预算内完成", &reason),
+        error => git_internal_err("工作区 Diff 的 Git 只读查询失败", &error),
+    }
+}
+
+/// 文件清单错误：预算与前缀属于请求问题，漂移属于 `Conflict`。
+fn workspace_tree_err(error: soxu_git::TreeError) -> ActionableError {
+    use soxu_git::TreeError;
+    match error {
+        TreeError::InvalidPrefix => git_validation_err(
+            "目录前缀不合法",
+            "前缀必须是 / 分隔的仓库相对目录，且以 / 结尾",
+        ),
+        TreeError::InvalidBudget => git_validation_err(
+            "文件清单预算参数不合法",
+            "上限只能收紧服务端硬上限：20 000 条 / 2 MiB / 深度 32",
+        ),
+        TreeError::Diff(soxu_git::DiffError::Changed) => ActionableError::new(
+            ErrorCode::Conflict,
+            "文件清单枚举期间仓库发生漂移",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请重新发起请求",
+        ),
+        TreeError::Diff(soxu_git::DiffError::InvalidWorktree) => ActionableError::new(
+            ErrorCode::WorkspaceDamaged,
+            "该工作区根目录不满足只读前提",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请核对项目绑定目录后重试",
+        ),
+        TreeError::Diff(soxu_git::DiffError::Unsupported(detail)) => ActionableError::new(
+            ErrorCode::Unsupported,
+            "该仓库无法按只读口径枚举文件清单",
+            "该请求未执行，ref、主 index、工作树与对象库均未修改",
+            "请改用受支持的仓库形态后重试",
+        )
+        .with_diagnostic(detail.to_owned()),
+        TreeError::Diff(error) => git_internal_err("文件清单枚举的 Git 只读查询失败", &error),
+    }
+}
+
+/// 会话标识参与陈旧响应身份，必须在派生 Git 之前就挡掉畸形值。
+fn require_session_id(session_id: &str) -> Result<(), ActionableError> {
+    if session_id.is_empty()
+        || session_id.len() > 256
+        || session_id.bytes().any(|byte| byte.is_ascii_control())
+    {
+        return Err(git_validation_err(
+            "会话标识不合法",
+            "会话标识必须是非空单段文本",
+        ));
+    }
+    Ok(())
+}
+
+/// 协议路径集 → Git 层路径字节；越界预算在派生 Git 之前就拒。
+fn workspace_diff_paths(paths: &[String]) -> Result<Vec<Vec<u8>>, ActionableError> {
+    if paths.len() > soxu_git::MAX_DIFF_PATHS {
+        return Err(git_validation_err(
+            "授权路径过多",
+            "单次最多授权 128 条路径",
+        ));
+    }
+    let mut total = 0usize;
+    let mut selected = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path.is_empty() || path.len() > soxu_git::MAX_DIFF_PATH_BYTES {
+            return Err(git_validation_err(
+                "路径为空或过长",
+                "单条路径必须非空且不超过 8 KiB",
+            ));
+        }
+        total = total.saturating_add(path.len());
+        selected.push(path.as_bytes().to_vec());
+    }
+    if total > soxu_git::MAX_DIFF_PATH_BYTES {
+        return Err(git_validation_err(
+            "授权路径总字节越界",
+            "单次路径总字节不超过 8 KiB",
+        ));
+    }
+    Ok(selected)
+}
+
+/// 单文件审阅路径：只做空/NUL/长度预检；仓库相对路径的完整校验由 Git 层同源防线负责。
+fn review_request_path(path: &str) -> Result<Vec<u8>, ActionableError> {
+    if path.is_empty() || path.len() > soxu_git::MAX_DIFF_PATH_BYTES || path.contains('\0') {
+        return Err(git_validation_err(
+            "审阅路径不合法",
+            "路径必须非空、不含 NUL，且不超过 8 KiB",
+        ));
+    }
+    Ok(path.as_bytes().to_vec())
+}
+
+/// 条目上限：请求值只能收紧硬上限，`0` 是无效请求而不是“不返回条目”。
+fn tree_entry_cap(max_entries: Option<u32>) -> Result<usize, ActionableError> {
+    match max_entries {
+        None => Ok(soxu_git::MAX_TREE_ENTRIES),
+        Some(0) => Err(git_validation_err(
+            "文件清单条目上限不合法",
+            "max_entries 必须 ≥ 1",
+        )),
+        Some(value) => Ok(usize::try_from(value)
+            .unwrap_or(soxu_git::MAX_TREE_ENTRIES)
+            .min(soxu_git::MAX_TREE_ENTRIES)),
+    }
+}
+
+/// 深度上限：同上，只能在 1..=32 内收紧。
+fn tree_depth_cap(max_depth: Option<u32>) -> Result<u32, ActionableError> {
+    match max_depth {
+        None => Ok(soxu_git::MAX_TREE_DEPTH),
+        Some(0) => Err(git_validation_err(
+            "文件清单深度上限不合法",
+            "max_depth 必须 ≥ 1",
+        )),
+        Some(value) => Ok(value.min(soxu_git::MAX_TREE_DEPTH)),
+    }
+}
+
+/// `FixedDiffResult` → 工作区 Diff 结果。
+///
+/// 文件清单、覆盖、遗漏与不完整原因全部复用既有搬运口；只有端点身份换成
+/// [`WorkspaceDiffEndpoint`]，因为工作树端没有可验的固定提交与覆盖清单。
+fn workspace_diff_result(
+    request: &WorkspaceDiffRequest,
+    result: &soxu_git::FixedDiffResult,
+) -> Result<WorkspaceDiffResult, ActionableError> {
+    let omissions = merge_checkpoint_omissions(&result.base_coverage, &result.head_coverage);
+    Ok(WorkspaceDiffResult {
+        workspace_id: request.workspace_id.clone(),
+        session_id: request.session_id.clone(),
+        base: request.base.clone(),
+        from: workspace_diff_endpoint(&result.base, &result.base_coverage),
+        to: workspace_diff_endpoint(&result.head, &result.head_coverage),
+        coverage: workspace_diff_coverage(result, &omissions),
+        omissions,
+        incomplete_reason: checkpoint_compare_incomplete(&result.incomplete_reason),
+        files: result.changes.iter().map(checkpoint_diff_file).collect(),
+    })
+}
+
+/// 单侧端点：Checkpoint 端带固定身份与覆盖清单；工作树端一律为可变观察。
+fn workspace_diff_endpoint(
+    identity: &soxu_git::FixedDiffIdentity,
+    coverage: &soxu_git::FixedDiffCoverage,
+) -> WorkspaceDiffEndpoint {
+    let manifest = coverage.checkpoint.as_ref();
+    WorkspaceDiffEndpoint {
+        baseline: identity.checkpoint_id.as_ref().map(|checkpoint_id| {
+            CheckpointBaseline::Checkpoint {
+                checkpoint_id: CheckpointId(checkpoint_id.clone()),
+            }
+        }),
+        tree_oid: identity.tree_oid.clone(),
+        commit_oid: identity.commit_oid.clone(),
+        coverage: manifest.map(checkpoint_coverage_manifest),
+        omissions: manifest
+            .map(|manifest| manifest.omissions.iter().map(checkpoint_omission).collect())
+            .unwrap_or_default(),
+        // 工作树端没有捕获清单，因此恒为 unavailable：完整性只看 results 的 incomplete_reason。
+        state: manifest.map_or(CheckpointState::Unavailable, |manifest| {
+            coverage_state(manifest.complete)
+        }),
+        untracked_paths: count_u32(coverage.untracked_paths.len()),
+    }
+}
+
+/// 结果级覆盖汇总：`tracked_paths` 严格等于本次参与比较的路径数，
+/// `untracked_paths` 取工作树端未纳入比较的路径数，不虚报完整。
+fn workspace_diff_coverage(
+    result: &soxu_git::FixedDiffResult,
+    omissions: &[CheckpointOmissionRecord],
+) -> CheckpointCoverageSummary {
+    let untracked = count_u32(result.head_coverage.untracked_paths.len());
+    CheckpointCoverageSummary {
+        tracked_paths: count_u32(result.selected_paths.len()),
+        untracked_paths: untracked,
+        omitted_paths: count_u32(omissions.len()).saturating_add(untracked),
+        manifest_digest: None,
+    }
+}
+
+/// 单文件审阅结果：真实行文本 + 端点身份；一行不伪造。
+fn diff_review_payload(
+    request: &ReadDiffReviewRequest,
+    result: &soxu_git::FixedDiffResult,
+) -> Result<DiffReviewPayload, ActionableError> {
+    let path = request.path.as_bytes();
+    let change = result
+        .changes
+        .iter()
+        .find(|change| change.path == path || change.old_path.as_deref() == Some(path));
+    let (patch, skip_reason) = match &result.review {
+        Some(soxu_git::DiffReview::Text(bytes)) => match std::str::from_utf8(bytes) {
+            Ok(text) => (Some(text.to_owned()), None),
+            Err(_) => (None, Some(DiffReviewSkipReason::UnsupportedEncoding)),
+        },
+        Some(soxu_git::DiffReview::Binary) => (None, Some(DiffReviewSkipReason::BinaryContent)),
+        Some(soxu_git::DiffReview::Unchanged) => (None, Some(DiffReviewSkipReason::Unchanged)),
+        // 累计输出预算耗尽会清空 review：那是内部预算，不是“文件太大”。
+        None if result
+            .incomplete_reason
+            .contains(&soxu_git::FixedDiffIncomplete::OutputBudget) =>
+        {
+            return Err(git_internal_err(
+                "Diff 审阅未在只读预算内完成",
+                &"请求累计输出预算耗尽，已放弃半份结果",
+            ));
+        }
+        None => (None, Some(DiffReviewSkipReason::ReviewBudget)),
+    };
+    let patch_bytes = patch
+        .as_ref()
+        .map_or(0, |text| u64::try_from(text.len()).unwrap_or(u64::MAX));
+    Ok(DiffReviewPayload {
+        workspace_id: request.workspace_id.clone(),
+        session_id: request.session_id.clone(),
+        base: request.base.clone(),
+        path: display_path(path),
+        previous_path: change
+            .and_then(|change| change.old_path.as_deref())
+            .map(display_path),
+        kind: change.map_or(GitPathChangeKind::Unchanged, |change| {
+            fixed_diff_change_kind(change.kind)
+        }),
+        binary: change.is_some_and(|change| change.binary),
+        patch,
+        patch_bytes,
+        truncated: skip_reason.is_some_and(DiffReviewSkipReason::withholds_content),
+        skip_reason,
+        base_commit_oid: result.base.commit_oid.clone(),
+        base_tree_oid: result.base.tree_oid.clone(),
+        head_commit_oid: result.head.commit_oid.clone(),
+        head_tree_oid: result.head.tree_oid.clone(),
+        observed_at: result.head.observed_at.into(),
+    })
+}
+
+/// 索引枚举结果 → 协议文件清单：不携带内容，`truncated` 严格由不完整原因派生。
+fn workspace_file_tree_result(
+    workspace_id: &str,
+    result: &soxu_git::TreeResult,
+) -> WorkspaceFileTreeResult {
+    WorkspaceFileTreeResult {
+        workspace_id: workspace_id.to_owned(),
+        entries: result
+            .entries
+            .iter()
+            .map(|entry| WorkspaceFileEntry {
+                path: display_path(&entry.path),
+                kind: match entry.kind {
+                    soxu_git::TreeEntryKind::File => FileTreeEntryKind::File,
+                    soxu_git::TreeEntryKind::Symlink => FileTreeEntryKind::Symlink,
+                    soxu_git::TreeEntryKind::Submodule => FileTreeEntryKind::Submodule,
+                },
+                tracked: entry.tracked,
+                ignored: entry.ignored,
+                depth: entry.depth,
+            })
+            .collect(),
+        total_tracked: count_u32(result.total_tracked),
+        total_untracked: count_u32(result.total_untracked),
+        total_ignored: count_u32(result.total_ignored),
+        truncated: !result.incomplete_reason.is_empty(),
+        incomplete_reason: result
+            .incomplete_reason
+            .iter()
+            .map(|reason| match reason {
+                soxu_git::TreeIncomplete::EntryBudget => FileTreeIncomplete::EntryBudget,
+                soxu_git::TreeIncomplete::DepthBudget => FileTreeIncomplete::DepthBudget,
+                soxu_git::TreeIncomplete::ByteBudget => FileTreeIncomplete::ByteBudget,
+                soxu_git::TreeIncomplete::PathNotRepresentable => {
+                    FileTreeIncomplete::PathNotRepresentable
+                }
+            })
+            .collect(),
+        observed_at: result.observed_at.into(),
     }
 }
 
@@ -3385,5 +3941,127 @@ mod checkpoint_compare_tests {
         );
         assert!(error.remediation_zh.contains("checkpoint id"));
         assert!(error.impact_scope_zh.contains("未执行"));
+    }
+
+    /// #311：工作区 Diff 的错误分类必须把漂移归为 `Conflict`、把预算归为内部错误，
+    /// 把路径/ref 形态问题归为 `ValidationFailed`，不得混成同一类。
+    #[test]
+    fn workspace_diff_errors_keep_stable_classification() {
+        use soxu_git::{DiffError, FixedDiffError};
+
+        let drifted = workspace_diff_err(FixedDiffError::Diff(DiffError::Changed));
+        assert_eq!(drifted.code, ErrorCode::Conflict);
+        assert!(drifted.summary_zh.contains("漂移"));
+        assert!(drifted.impact_scope_zh.contains("未执行"));
+
+        let budget = workspace_diff_err(FixedDiffError::Diff(DiffError::Limit("请求耗时")));
+        assert_eq!(budget.code, ErrorCode::InternalError);
+        assert_eq!(budget.diagnostic_detail.as_deref(), Some("请求耗时"));
+
+        let invalid_ref = workspace_diff_err(FixedDiffError::InvalidBaseRef);
+        assert_eq!(invalid_ref.code, ErrorCode::ValidationFailed);
+        assert!(invalid_ref.impact_scope_zh.contains("未执行"));
+
+        let missing_ref = workspace_diff_err(FixedDiffError::MissingBaseRef);
+        assert_eq!(missing_ref.code, ErrorCode::NotFound);
+
+        let unborn = workspace_diff_err(FixedDiffError::UnbornHead);
+        assert_eq!(unborn.code, ErrorCode::ValidationFailed);
+
+        let untracked = workspace_diff_err(FixedDiffError::Diff(DiffError::UntrackedPath));
+        assert_eq!(untracked.code, ErrorCode::ValidationFailed);
+
+        let unsupported =
+            workspace_diff_err(FixedDiffError::Diff(DiffError::Unsupported("子模块")));
+        assert_eq!(unsupported.code, ErrorCode::Unsupported);
+        assert_eq!(unsupported.diagnostic_detail.as_deref(), Some("子模块"));
+
+        let damaged = workspace_diff_err(FixedDiffError::Diff(DiffError::InvalidWorktree));
+        assert_eq!(damaged.code, ErrorCode::WorkspaceDamaged);
+    }
+
+    /// #311：文件清单的错误分类与前缀/预算/漂移三类一一对应。
+    #[test]
+    fn workspace_tree_errors_keep_stable_classification() {
+        use soxu_git::{DiffError, TreeError};
+
+        let prefix = workspace_tree_err(TreeError::InvalidPrefix);
+        assert_eq!(prefix.code, ErrorCode::ValidationFailed);
+
+        let budget = workspace_tree_err(TreeError::InvalidBudget);
+        assert_eq!(budget.code, ErrorCode::ValidationFailed);
+
+        let drift = workspace_tree_err(TreeError::Diff(DiffError::Changed));
+        assert_eq!(drift.code, ErrorCode::Conflict);
+        assert!(drift.impact_scope_zh.contains("未执行"));
+
+        let limited = workspace_tree_err(TreeError::Diff(DiffError::Limit("请求累计输出")));
+        assert_eq!(limited.code, ErrorCode::InternalError);
+    }
+
+    /// #311：请求前预检必须把越界预算挡在 Git 之前，且不把 `0` 当成「不限制」。
+    #[test]
+    fn workspace_data_request_preflight_rejects_out_of_bounds() {
+        assert!(workspace_diff_paths(&[]).expect("空集表示全集").is_empty());
+        assert_eq!(
+            workspace_diff_paths(&["a.txt".to_owned()])
+                .expect("单路径合法")
+                .len(),
+            1
+        );
+        let too_many: Vec<String> = (0..=soxu_git::MAX_DIFF_PATHS)
+            .map(|index| format!("f{index}.txt"))
+            .collect();
+        assert_eq!(
+            workspace_diff_paths(&too_many).expect_err("超量路径").code,
+            ErrorCode::ValidationFailed
+        );
+        assert_eq!(
+            workspace_diff_paths(&[String::new()])
+                .expect_err("空路径")
+                .code,
+            ErrorCode::ValidationFailed
+        );
+
+        assert_eq!(
+            tree_entry_cap(None).expect("缺省值"),
+            soxu_git::MAX_TREE_ENTRIES
+        );
+        assert_eq!(
+            tree_entry_cap(Some(u32::MAX)).expect("超上限只能收紧"),
+            soxu_git::MAX_TREE_ENTRIES
+        );
+        assert_eq!(
+            tree_entry_cap(Some(0)).expect_err("0 不是不限制").code,
+            ErrorCode::ValidationFailed
+        );
+        assert_eq!(
+            tree_depth_cap(None).expect("缺省值"),
+            soxu_git::MAX_TREE_DEPTH
+        );
+        assert_eq!(
+            tree_depth_cap(Some(u32::MAX)).expect("超上限只能收紧"),
+            soxu_git::MAX_TREE_DEPTH
+        );
+        assert_eq!(
+            tree_depth_cap(Some(0)).expect_err("0 不是不限制").code,
+            ErrorCode::ValidationFailed
+        );
+
+        assert!(require_session_id("sess-1").is_ok());
+        for invalid in ["", "a\nb"] {
+            assert_eq!(
+                require_session_id(invalid).expect_err("非法会话标识").code,
+                ErrorCode::ValidationFailed
+            );
+        }
+        assert_eq!(
+            review_request_path("").expect_err("空审阅路径").code,
+            ErrorCode::ValidationFailed
+        );
+        assert_eq!(
+            review_request_path("src/main.rs").expect("合法路径"),
+            b"src/main.rs".to_vec()
+        );
     }
 }
