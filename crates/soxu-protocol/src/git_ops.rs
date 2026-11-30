@@ -205,6 +205,192 @@ pub struct CheckpointDiffCompareResult {
     pub files: Vec<CheckpointDiffFileSummary>,
 }
 
+/// 工作区 Diff 的基准：一端是固定提交树或已发布 Checkpoint，另一端恒为当前工作树。
+///
+/// 与 [`CheckpointBaseline`] 分开维护：后者的语义是「服务端已发布的固定端点」，
+/// 把可变工作树混进去会破坏固定端点不变式，因此本枚举只服务新增的只读 RPC。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkspaceDiffBase {
+    /// `HEAD` 提交 → 工作树（未提交改动，含已暂存内容）。
+    Uncommitted,
+    /// 指定本地 ref → 工作树；ref 白名单与 `check-ref-format` 在 Git 层校验。
+    BaseRef { reference: String },
+    /// 已发布 Checkpoint → 工作树。
+    Checkpoint { checkpoint_id: CheckpointId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDiffRequest {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub base: WorkspaceDiffBase,
+    /// 空集表示两端已跟踪集合的全集；非空时精确限定本次范围（≤128 条、总字节 ≤8 KiB）。
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// 单侧端点身份。工作树端没有固定提交与树，`commit_oid` / `tree_oid` 为 `None`，
+/// 绝不伪造历史身份；`baseline` 仅在固定端点侧有值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDiffEndpoint {
+    pub baseline: Option<CheckpointBaseline>,
+    pub tree_oid: Option<String>,
+    pub commit_oid: Option<String>,
+    /// `None` 表示该端点根本没有覆盖清单（可变工作树）；完整性只看结果的 `incomplete_reason`。
+    pub coverage: Option<CheckpointCoverageSummary>,
+    pub omissions: Vec<CheckpointOmissionRecord>,
+    pub state: CheckpointState,
+    /// 未纳入比较的工作树路径数（未跟踪 + 被忽略）；只在工作树端非零。
+    pub untracked_paths: u32,
+}
+
+/// `GetWorkspaceDiff` 结果：文件清单与覆盖/遗漏复用既有 Checkpoint 比较形状，
+/// 但端点身份用 [`WorkspaceDiffEndpoint`]，从而不把可变工作树伪装成固定端点。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDiffResult {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub base: WorkspaceDiffBase,
+    pub from: WorkspaceDiffEndpoint,
+    pub to: WorkspaceDiffEndpoint,
+    pub coverage: CheckpointCoverageSummary,
+    pub omissions: Vec<CheckpointOmissionRecord>,
+    pub incomplete_reason: Option<CheckpointDiffIncompleteReason>,
+    pub files: Vec<CheckpointDiffFileSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadDiffReviewRequest {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub base: WorkspaceDiffBase,
+    /// 仓库相对路径形态始终是 `/` 分隔的仓库相对路径，不接受绝对路径与 `..`。
+    pub path: String,
+}
+
+/// `patch` 为 `None` 的稳定原因。行文本要么完整返回，要么显式说明为何不返回。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffReviewSkipReason {
+    /// 补丁触及单文件 1 MiB 硬上限，整体不返回（不返回半份补丁）。
+    ReviewBudget,
+    /// 该文件在 Git 侧被判为二进制，行文本无意义。
+    BinaryContent,
+    /// 该路径在两端之间没有差异。
+    Unchanged,
+    /// 补丁含非 UTF-8 字节，无法作为行文本安全搬运。
+    UnsupportedEncoding,
+}
+
+impl DiffReviewSkipReason {
+    /// 服务端已持有内容但因预算或编码未能完整返回。
+    #[must_use]
+    pub const fn withholds_content(self) -> bool {
+        matches!(self, Self::ReviewBudget | Self::UnsupportedEncoding)
+    }
+}
+
+/// 单文件审阅结果：真实行文本 + 端点身份（供客户端丢弃陈旧响应）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffReviewPayload {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub base: WorkspaceDiffBase,
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub kind: GitPathChangeKind,
+    pub binary: bool,
+    /// `None` 时必须同时给出 `skip_reason`，不得用统计或空串冒充行文本。
+    pub patch: Option<String>,
+    /// 实际返回的补丁字节数；`patch` 为 `None` 时为 0。
+    pub patch_bytes: u64,
+    /// 严格等于 `skip_reason.is_some_and(withholds_content)`。
+    pub truncated: bool,
+    pub skip_reason: Option<DiffReviewSkipReason>,
+    pub base_commit_oid: Option<String>,
+    pub base_tree_oid: Option<String>,
+    /// 工作树端没有固定提交，恒为 `None`。
+    pub head_commit_oid: Option<String>,
+    pub head_tree_oid: Option<String>,
+    pub observed_at: DateTime<Utc>,
+}
+
+/// 文件树枚举请求。所有上限只能收紧：服务端硬上限为 20 000 条 / 2 MiB / 深度 32。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileTreeRequest {
+    pub workspace_id: String,
+    /// 仓库相对目录前缀；`None` 或空串表示根，非空时必须以 `/` 结尾。
+    #[serde(default)]
+    pub directory_prefix: Option<String>,
+    #[serde(default)]
+    pub max_entries: Option<u32>,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// 被忽略项默认关闭：`ignored` 可能含密钥，需客户端显式开启。
+    #[serde(default)]
+    pub include_ignored: bool,
+    /// 未跟踪项默认包含（设计稿要求未跟踪可见）。
+    #[serde(default = "include_untracked_default")]
+    pub include_untracked: bool,
+}
+
+const fn include_untracked_default() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileTreeEntryKind {
+    File,
+    /// 符号链接只标记，不跟随、不展开。
+    Symlink,
+    /// 子模块（gitlink）只标记，不递归。
+    Submodule,
+}
+
+/// 单个条目只描述身份与位置，不携带文件内容。
+///
+/// 刻意不含 `has_children`：本协议的枚举单位是 Git 索引中的**文件**，目录是客户端按 `/`
+/// 派生的结果，逐条 `has_children` 对于文件恒为 false。惰性展开由请求的
+/// `directory_prefix` 承担，详见 `docs/dev/desktop-inspector-data-contract-2026-12-01.md`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileEntry {
+    pub path: String,
+    pub kind: FileTreeEntryKind,
+    pub tracked: bool,
+    pub ignored: bool,
+    /// 仓库相对深度：顶层文件为 1。
+    pub depth: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileTreeIncomplete {
+    /// 条目数触及本次上限。
+    EntryBudget,
+    /// 深度上限裁掉了更深条目。
+    DepthBudget,
+    /// 路径总字节触及本次上限。
+    ByteBudget,
+    /// 存在无法安全表示为目标平台原生路径的条目，已跳过并计数。
+    PathNotRepresentable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileTreeResult {
+    pub workspace_id: String,
+    pub entries: Vec<WorkspaceFileEntry>,
+    /// 目录前缀过滤后、预算裁剪前的匹配条目计数。
+    pub total_tracked: u32,
+    pub total_untracked: u32,
+    pub total_ignored: u32,
+    /// 严格等于 `incomplete_reason` 非空。
+    pub truncated: bool,
+    pub incomplete_reason: Vec<FileTreeIncomplete>,
+    pub observed_at: DateTime<Utc>,
+}
+
 /// 恢复 Safety 的工作树也须创建新计划及新的独立授权。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

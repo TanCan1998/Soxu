@@ -626,7 +626,10 @@ fn daemon_features_default_off_and_tolerate_unknown_tokens() {
             "managed_scripts",
             "schedules",
             "heartbeats",
-            "controlled_pty"
+            "controlled_pty",
+            // #311 新增两个只读数据面能力位（v1 加法，不升 PROTOCOL_VERSION）。
+            "workspace_diff",
+            "workspace_file_tree"
         ]
     );
 }

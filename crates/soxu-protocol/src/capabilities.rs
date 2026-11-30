@@ -86,15 +86,21 @@ pub enum DaemonFeature {
     Heartbeats,
     /// 受控 PTY（有界分片输出）。
     ControlledPty,
+    /// 工作区只读 Diff（未提交 / baseRef / Checkpoint → 工作树）。
+    WorkspaceDiff,
+    /// 工作区文件清单（基于 Git 索引的有界枚举）。
+    WorkspaceFileTree,
 }
 
 impl DaemonFeature {
     /// 全部已知能力位，用于生成声明快照与回归测试。
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::ManagedScripts,
         Self::Schedules,
         Self::Heartbeats,
         Self::ControlledPty,
+        Self::WorkspaceDiff,
+        Self::WorkspaceFileTree,
     ];
 
     /// 稳定线缆令牌，跨版本不得改名。
@@ -105,6 +111,8 @@ impl DaemonFeature {
             Self::Schedules => "schedules",
             Self::Heartbeats => "heartbeats",
             Self::ControlledPty => "controlled_pty",
+            Self::WorkspaceDiff => "workspace_diff",
+            Self::WorkspaceFileTree => "workspace_file_tree",
         }
     }
 

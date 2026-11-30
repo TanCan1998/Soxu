@@ -5,7 +5,8 @@ Soxu 跨端（GPUI 桌面端、移动端 PWA 与 CLI）统一版本化通信协�
 - HTTP/WebSocket RPC 信封：`RpcRequest` / `RpcResponse` / `RpcCommand` / `RpcResultData`；
 - 实时事件流：`EventEnvelope<DaemonEvent>`，单调 `seq` 支持熄屏/断网后按 `after_seq` 追平；
 - 领域契约：会话与轮次、审批与提问、配对与偏好、M3 Git 操作（`git_ops`）、
-  以及 M6 三组契约（`scripts` / `schedules` / `pty`）及其 `RpcCommand` 传输变体；
+  M6 三组契约（`scripts` / `schedules` / `pty`）及其 `RpcCommand` 传输变体，
+  以及右栏工作区数据面三命令（`get_workspace_diff` / `read_diff_review` / `list_workspace_files`）；
 - `PROTOCOL_VERSION` 为握手主版本，客户端与守护进程启动时必须核对。
 
 ## 命名与校验约定
@@ -78,13 +79,13 @@ Soxu 跨端（GPUI 桌面端、移动端 PWA 与 CLI）统一版本化通信协�
 
 ### 能力协商（`capabilities.rs`）
 
-- `DaemonFeature`：`managed_scripts` / `schedules` / `heartbeats` / `controlled_pty`，
-  令牌跨版本稳定；
+- `DaemonFeature`：`managed_scripts` / `schedules` / `heartbeats` / `controlled_pty` /
+  `workspace_diff` / `workspace_file_tree`，令牌跨版本稳定；
 - `DaemonFeatureSet`：以 `declared: Vec<String>` 保存**原始令牌**，缺省为空即全部关闭；
 - 未知令牌既不报错也不丢弃（`unknown_tokens()` 可诊断），旧客户端遇到新能力只忽略；
 - 服务端只有在客户端声明对应能力后，才可下发
-  `RpcResultData::{ManagedScript, Schedule, ControlledPty}` 与
-  `DaemonEvent::{ScriptLifecycleChanged, ScheduleActivity, PtyActivity}`。
+  `RpcResultData::{ManagedScript, Schedule, ControlledPty, WorkspaceDiff, DiffReview, WorkspaceFileTree}`
+  与 `DaemonEvent::{ScriptLifecycleChanged, ScheduleActivity, PtyActivity}`。
 
 ## 兼容策略（M6 传输层）
 
@@ -144,4 +145,30 @@ cargo clippy -p soxu-protocol --all-targets --locked -- -D warnings
 - `tests/m6_transport.rs`：14 个 `RpcCommand` 变体的线缆往返与域命令 1:1 折叠、
   未知变体不 panic、载荷沿用域校验、能力关闭的类型表达、三类事件共用信封与追平批量；
 - `tests/git_ops_wire.rs`：M3 Git 契约线缆形状回归；
+- `tests/workspace_wire.rs`：右栏工作区数据面（#311）三命令的线缆形状、
+  三种基准的判别联合、`skip_reason` 与 `truncated` 的一致性、能力位与版本不变；
 - `src/**` 内联单测覆盖标量校验（路径越级、环境变量名、幂等键）与分片切分/尺寸边界。
+
+## 右栏工作区数据面（#311，`git_ops.rs` 增量）
+
+三项**只读、单次、有界**的 v1 加法 RPC，不改 `CheckpointBaseline`、不改既有
+`CompareCheckpoints` 语义、不提升 `PROTOCOL_VERSION`：
+
+| `RpcCommand` | 线缆 `method` | 结果 `kind` | 能力位 |
+| :--- | :--- | :--- | :--- |
+| `GetWorkspaceDiff` | `get_workspace_diff` | `workspace_diff` | `workspace_diff` |
+| `ReadDiffReview` | `read_diff_review` | `diff_review` | `workspace_diff` |
+| `ListWorkspaceFiles` | `list_workspace_files` | `workspace_file_tree` | `workspace_file_tree` |
+
+- `WorkspaceDiffBase`：`uncommitted` / `base_ref{reference}` / `checkpoint{checkpoint_id}`，
+  基准端恒为固定提交树或已发布 Checkpoint，另一端恒为当前工作树；
+- `WorkspaceDiffEndpoint`：`commit_oid` / `tree_oid` 在工作树端**恒为 `null`**，
+  `coverage` 同样为 `null`（可变端没有捕获清单），`state` 恒为 `unavailable`；
+  完整性只看结果的 `incomplete_reason`；
+- `DiffReviewPayload`：`patch` 为 `null` 时必须给出 `skip_reason`
+  （`review_budget` / `binary_content` / `unchanged` / `unsupported_encoding`），
+  `truncated` 严格等于 `skip_reason` 属于“服务端持有内容但未完整返回”；
+- 硬预算：单文件补丁 1 MiB、授权路径 ≤128 条且总字节 ≤8 KiB、
+  文件清单 ≤20 000 条 / 2 MiB / 深度 32（请求值只能收紧，`0` 是非法请求）。
+
+详细契约、错误码与安全边界见 `docs/dev/desktop-inspector-data-contract-2026-12-01.md`。
