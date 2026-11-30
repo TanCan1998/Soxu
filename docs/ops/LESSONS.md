@@ -43,7 +43,7 @@
 | `L-028` | 门禁退出判据 | 本地 `check-all` 被外层超时终止时，日志可能停在某个 `running N tests`，既无通过标记也非测试失败：先跑 `detect-check-scope.ps1 -IncludeWorkingTree -Json` 看计划与 `fallbackReasons`、确认无活动 `cargo`/`rustc`、读完整日志尾部与退出证据；新增只读脚本先修归因（`#260` 已于 `1c64da6` 把只读运维脚本登记为治理级门禁范围），确有全量需求则后台运行并捕获真实退出码，禁止用截断日志或末尾 `running` 冒充全绿/失败 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 | `L-029` | 预览伺服旧产物 | `dist/` 与 `dist-preview/` 是**两条独立产物**：4176 只读 `dist-preview/desktop.html`、4177 只读 `dist/`，改完前端必须重建**被伺服的那一条**；只看「页面能打开」会连续伺服旧构建。验收前必比对伺服产物与当前基线的字节/SHA，差异要写清是「无可见影响」还是「视觉已变」 | `L3 · Seen 3× (2026-11-30，#270/#276/#279)` | 本文 / 波次验收 / 预览验收文档 |
 | `L-030` | PR 正文与最终 diff | 向已开 PR 追加提交后，正文里的范围/文件清单/证据会与最终 diff 脱节：每次追加提交都要重写正文的「改动范围/证据/已知边界」，合入前以 `gh pr diff --name-only` 对照正文自检，禁止沿用首版描述 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
-| `L-031` | GPUI 程序预览取证 | 三点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸 | `L2 · Seen 1× (2026-11-30)` | 本文 / 程序预览验收 |
+| `L-031` | GPUI 程序预览取证与并发锁 | 五点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸；④ 阅读列宽必须是 `min(760, 实际中栏宽 − 导航轨占宽)`，空态不能暴露裁切，必须用非空夹具在右栏 Docked 验证；⑤ Windows GUI 采样会锁住 `target\release\*.exe`：先复制到 `%TEMP%` 再启动，禁止为解锁杀对端进程或另起 target 重编 | `L2 · Seen 2× (2026-11-30，#288/#290)` | 本文 / 程序预览验收 |
 
 ---
 
@@ -209,10 +209,12 @@
 - **预防动作**：每次追加提交后重写正文的「改动范围、证据、已知边界」三节，并以 `gh pr diff --name-only` 对照正文自检；不得沿用首版描述向后合入。文案仍要区分「已验证」「待验证」「不属本 PR」。
 - **验证方式**：合入后正文文件清单与 squash 提交 `--stat` 一致；**状态**：活跃（`L2`，待复现或脚本防呆）。
 
-### `L-031` GPUI 程序版预览必须以同一帧逻辑视口与 DPI 感知截图取证
-- **场景与根因**（`Seen 1× (2026-11-30，#286/PR #288)`）：首次桌面截图由 DPI-unaware 线程调用 Win32 几何接口，窗口尺寸被虚拟化，脚本又把换算值当作物理客户区传给 `SetWindowPos` 与 `PrintWindow`，于是同一张图里请求尺寸、GPUI 布局尺寸和截图位图不同口径，误判为「输入舱/Statusbar 被顶出、右栏缺失」。源码与同帧日志进一步确认 gpui-pre-windows 0.3.14 已在 `handle_size_change` 中把设备像素换算为逻辑 `Pixels`，再次按 `scale_factor` 相除会引入反向错误。
-- **预防动作**：取证进程先设 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`，将物理客户区、DPI、逻辑客户区分别记录，并使用 `PrintWindow(hWnd, hdc, PW_RENDERFULLCONTENT)`；GPUI 内部只消费一次逻辑视口快照。壳层把 `titlebar + body + statusbar` 固定为逻辑窗口高度，三段显式高度且 `flex_shrink_0`；屏幕不可达的断点尺寸用纯逻辑不变量测试覆盖，不靠改系统分辨率或缩放「制造」证据。
-- **验证方式**：DPI 144 / scale 1.5 下，`1138×640` 四栏与输入舱/Statusbar 全可见，`1023×640` 右栏按断点收起，`800×600` 与 `800×480` 无纵向裁切；`cargo fmt`、`clippy -D warnings`、桌面包 289 tests 与真实窗口截图同时留证。**状态**：活跃（`L2`，待第二次复现或脚本防呆）。
+### `L-031` GPUI 程序版预览必须以同一帧逻辑视口、DPI 感知截图与实际中栏宽度取证
+- **场景与根因一**（`Seen 1× (2026-11-30，#286/PR #288)`）：首次桌面截图由 DPI-unaware 线程调用 Win32 几何接口，窗口尺寸被虚拟化，脚本又把换算值当作物理客户区传给 `SetWindowPos` 与 `PrintWindow`，于是同一张图里请求尺寸、GPUI 布局尺寸和截图位图不同口径，误判为「输入舱/Statusbar 被顶出、右栏缺失」。源码与同帧日志进一步确认 gpui-pre-windows 0.3.14 已在 `handle_size_change` 中把设备像素换算为逻辑 `Pixels`，再次按 `scale_factor` 相除会引入反向错误。
+- **场景与根因二**（`Seen 2× (2026-11-30，#288/#290)`）：壳层与非空时间线的「阅读列宽」曾按整窗宽度固定取 760px 上限，右栏 Docked 并排后真实中栏只剩约 498px，内容溢出被裁切；而空态没有长文本，不暴露该缺陷，只看空态截图会漏判。取证实务上还会撞到第二类摩擦：Windows 上只要 `target\release\*.exe` 还在运行，采样/截图进程就会长期持有该文件句柄，随后的构建报 `Access is denied`。
+- **预防动作**：① 取证进程先设 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`，将物理客户区、DPI、逻辑客户区分别记录，并使用 `PrintWindow(hWnd, hdc, PW_RENDERFULLCONTENT)`；GPUI 内部只消费一次逻辑视口快照。② 壳层把 `titlebar + body + statusbar` 固定为逻辑窗口高度，三段显式高度且 `flex_shrink_0`；屏幕不可达的断点尺寸用纯逻辑不变量测试覆盖，不靠改系统分辨率或缩放「制造」证据。③ 阅读列宽一律取 `min(760, 实际中栏宽 − 导航轨占宽)`（`WorkbenchGeometry::canvas_content_width(reserved_width)`），禁止按整窗宽度取上限；**空态截图通过不等于布局无裁切**，必须用非空夹具在右栏 Docked 下复验。④ GUI 取证与采样前先把 release 二进制复制到 `%TEMP%` 并从副本启动；构建/重编前确认该进程已按 `WM_CLOSE` 退出，**禁止**为解锁杀对端进程、也禁止另起 target 目录重编（会与并行任务抢 target 并污染基线产物）。
+- **验证方式**（一）：DPI 144 / scale 1.5 下，`1138×640` 四栏与输入舱/Statusbar 全可见，`1023×640` 右栏按断点收起，`800×600` 与 `800×480` 无纵向裁切；`cargo fmt`、`clippy -D warnings`、桌面包 289 tests 与真实窗口截图同时留证。
+- **验证方式**（二）：#290 的 `canvas_content_width(reserved_width)` 修复配合 `layout::tests::canvas_content_width_never_exceeds_actual_canvas`（覆盖 1280×720 / 1138×640 / 1023×720 / 800×600 / 360×480 与零宽、超大保留宽度），`soxu-desktop` 296 项测试通过（294 单元 + 2 集成）；同夹具同 DPI 下 `1138×640` 从 `B2CC58E2…`（43,471 B，助手首字与气泡左右被切断）变为 `0DC07579…`（55,857 B，描边闭合、无跨列切断），`800×600` 保持 `FAAFAA99…`（37,268 B）不变，证明修复只作用于 Docked 并排路径；空态两张（`4E71D561…` / `1143F793…`）与修复前同 SHA，证明未触及空态渲染。**状态**：活跃（`L2`，`Seen 2×`，待脚本防呆）。
 
 ## 四、已自动化防呆与低频归档区
 
@@ -224,4 +226,4 @@
 - `L-022` 工具链版本只从 `mise.toml` 读一次并实测比对：已由 `scripts/read-mise-versions.ps1`、`test-read-mise-versions.ps1` 与 `test-ci-gate.ps1` 机器防呆，详情保留在第三节。
 - `L-011` `.ps1` UTF-8 防乱码：已由 `scripts/check-all.ps1` 与 `scripts/verify-commits-and-privacy.ps1` 在脚本开头内置 `Console/OutputEncoding = UTF8` 与 `git -c i18n.logOutputEncoding=utf-8 -c core.quotepath=false` 机器防呆，新增门禁脚本沿用同一模板，连续两波无复发，详情保留在第三节。
 - `L-012` Pi 项目级隔离 `context-mode` 与 worktree 祖先信任兜底：已由仓库内 `.pi/settings.json`（`autoload: false` + 禁 `context-mode`）、`.gitignore` 的 `/.pi/npm/` 与 `scripts/setup-worktree.ps1` 的 `mise trust` 流程固化，属配置防呆而非人工记忆，连续两波无复发，详情保留在第三节。
-- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-010`、`L-013` ~ `L-020`、`L-024` ~ `L-031`（共 25 条，已达上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-023` 本次归档，`L-024` 晋升为 `L3`，新增 `L-029`（预览伺服旧产物）、`L-030`（PR 正文与最终 diff）、`L-031`（GPUI 预览同帧逻辑视口与 DPI 取证）；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。
+- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-010`、`L-013` ~ `L-020`、`L-024` ~ `L-031`（共 25 条，已达上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-023` 已归档，`L-024` 晋升为 `L3`；`L-031` 本次扩为「GPUI 程序预览取证与并发锁」（`Seen 2×`，#288/#290，并入阅读列宽实测与非空夹具 Docked 验证、`%TEMP%` 副本取样与禁止为解锁杀进程），未新增 ID；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。
