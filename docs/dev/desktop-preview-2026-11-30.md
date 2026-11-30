@@ -98,10 +98,12 @@ release 在 DPI 144 / scale 1.5、`1138×640` 逻辑客户区下重新取证：`
 
 夹具 schema 版本为 1，包含 `turns`、`rows`、可选 `live_steps` 和 `pins`。行类别覆盖用户消息、助手消息、工具卡、审批卡、提问卡、检查点与实时步骤；示例内容为中性中文。装载器校验版本、行/轮次 ID、行序和钉住轮次引用，然后通过既有 `TimelineSnapshot::new_with_retention` 应用默认 500 轮 / 8 MiB 保留策略。600 轮回归覆盖活跃、待审批和选中轮次的钉住语义。
 
-程序版证据：release 构建命令为 `cargo build -p soxu-desktop --release --locked --offline`，使用 Rust 1.99.1、Node 26.13.1 与 pnpm 12.21.0；构建通过，耗时约 5 分钟。二进制留在 `target/release/soxu-desktop.exe`，大小 11,517,440 bytes，SHA-256 `e129dca5d0e814678432f122f60c27373dcaabdb0267d58fec7fc003b1eec7e8`。单元与集成测试共 295 项通过，clippy 与格式检查通过。
+程序版证据：release 构建命令为 `cargo build -p soxu-desktop --release --locked --offline`，使用 Rust 1.99.1、Node 26.13.1 与 pnpm 12.21.0。二进制留在 `target/release/soxu-desktop.exe`，大小 11,517,440 bytes，SHA-256 `1fb60be0e9c0473db7aec885dce5d8edb69e9a0fd06b6ac8f9873d350a0ae7f3`。单元与集成测试共 296 项通过（294 单元 + 2 集成），clippy、格式检查与增量 `check-all` 均通过。
 
-任务书要求的 `1138×640`、`800×600` 截图和至少 5 分钟空闲资源采样未能完成：Anode 独立桌面在启动时因 Windows 登录 `disconnect reason 2055` 失败，状态检查确认 seat 未就绪。为避免触及用户前台桌面，没有改用前台窗口捕获。故本次没有截图路径，也没有非空会话运行期资源数据；上面的测试证明的是夹具解析与保留模型，不代表实机渲染或长时资源结论。待独立桌面可用后，使用上述命令运行夹具，并以 `scripts/collect-runtime-metrics.ps1 -ProcessId <PID> -SampleCount 31 -IntervalMilliseconds 10000 -IncludeDescendants -Json` 采样约 5 分钟；截图与日志仅保存在系统临时目录或 `target/`。
+布局缺陷与修复：非空夹具在逻辑 `1138×640`（DPI 144 / scale 1.5、右栏并排）时，时间线以整窗宽度取 760px 阅读列，超过实际中栏（498px）后两侧溢出并被裁切。修复在 `crates/soxu-desktop/src/layout.rs` 新增 `WorkbenchGeometry::canvas_content_width(reserved_width)`，对「760px 阅读上限」「实际中栏宽度」「导航轨保留宽度」三者取小；`timeline/view.rs::render` 改用该值，并扣除导航轨实际占宽（20px）。`1023×720` 与 `800×600` 右栏收起时仍为 760px，无行为回退，新增纯逻辑单测覆盖 1280×720、1138×640、1023×720、800×600、360×480 与零宽/超大保留宽度。
 
-构建产物 SHA-256 与 GUI 运行证据应在桌面采集成功后补录；本次构建只写入被忽略的 `target/`。
+修复后实机取证（不经 Anode，直接启动 release 二进制）：DPI 144 / scale 1.5，逻辑 `1138×640`，`PrintWindow` 成功，截图为 1707×960 物理像素、55,857 B、SHA-256 `0dc07579c459ae006a1f215bdfaccd28a8543595c5cc99b4845c5159f5ee94eb`，仅存 `%TEMP%`，不提交仓库。像素复核：内容区为物理 401–1118，导航轨占 1118–1148 并在内容区右侧独立占位；助手标题「助手」、正文首字「这」、工具卡左右描边与用户气泡右侧圆角均完整，左右无裁切（修复前同一夹具下助手首字与左侧描边被切）。
+
+仍未闭合：`800×600` 修复后夹具截图与至少 5 分钟非空会话资源采样未取得（Anode 独立桌面启动仍因 Windows 登录 `disconnect reason 2055` 失败）。上述数值与截图只属于当前 release 二进制，不得用旧二进制（`E129DCA5…`）的截图或采样冒充。测试证明的是夹具解析、保留模型与布局纯逻辑，不代表 800×600 真实窗口或长时资源结论。后续采集使用 `scripts/collect-runtime-metrics.ps1 -ProcessId <PID> -SampleCount 31 -IntervalMilliseconds 10000 -IncludeDescendants -Json` 采样约 5 分钟；截图与日志仅保存在系统临时目录或 `target/`。
 
 AOCI 状态：目标 Soxu 完整 Overview 首块被宿主截断，已按任务书停止认知链；未读取溢出内容或以旁路补答。收尾 Maintain 发现仓库既有全局漂移并签发 15 个候选，响应同样被宿主截断，未提交候选、未声称治理对齐。当前 AOCI 认知未验证，维护批次待输出链可完整传输后由主控续办。参考索引状态只证明 padu 与 paseo 的索引资产可用；padu CodeGraph 查询支持“活跃轮次/后台工作阻止回收”这一参考原则，t3code CodeGraph 查询限定在 contracts/client-runtime；没有把参考索引状态表述为完整认知校验。

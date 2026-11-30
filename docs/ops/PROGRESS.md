@@ -57,7 +57,7 @@
 ### 2.3 进行中
 
 - **`#286` 程序版预览（已合入 `11555d9`）**：`WorkbenchGeometry` 固化 Titlebar/主体/Statusbar 与并排栏宽预算，三门禁与 DPI 感知实机截图已过；release 程序版构建与长时采样由主控继续收口。先前“输入舱/Statusbar 被顶出”的首轮取证已判定为 DPI-unaware 夹具伪影，不作为产品缺陷证据。
-- **`#210` 内存治理（OPEN，伞形）**：debug 三场景由 `#278` 交付，**release daemon 三场景已由 `#285` 补齐**（结论见 §3.2）；GPUI release 空态 10 分钟空闲采样已由 `#286` 跟进完成（61 次采样，无单调增长、末值回落）。本子项新增 GPUI `--preview-fixture <path>` 非空快照入口与七类行夹具，`soxu-desktop` 测试 295 项通过，release 离线构建和 clippy 通过；Anode seat 登录返回 disconnect reason 2055，故本轮未取得 `1138×640` / `800×600` 截图及 5 分钟非空运行采样。剩余真实 Daemon 会话长时观测、PWA 观测与容量治理（DB 空闲页）未做。详细证据见 [`desktop-preview-2026-11-30.md`](../dev/desktop-preview-2026-11-30.md) 的 #210 小节。
+- **`#210` 内存治理（OPEN，伞形）**：debug 三场景由 `#278` 交付，**release daemon 三场景已由 `#285` 补齐**（结论见 §3.2）；GPUI release 空态 10 分钟空闲采样已由 `#286` 跟进完成（61 次采样，无单调增长、末值回落）。本子项新增 GPUI `--preview-fixture <path>` 非空快照入口与七类行夹具，`soxu-desktop` 测试 296 项通过（294 单元 + 2 集成），release 离线构建、clippy 与增量门禁通过；修复了右栏并排时时间线阅读列溢出被裁切的布局缺陷（阅读列改为对 760px 上限、实际中栏宽度与导航轨占宽取小），修复后 `1138×640`（DPI 144 / scale 1.5）截图已取得且左右无裁切。`800×600` 修复后夹具截图与至少 5 分钟非空采样待补。剩余真实 Daemon 会话长时观测、PWA 观测与容量治理（DB 空闲页）未做。详细证据见 [`desktop-preview-2026-11-30.md`](../dev/desktop-preview-2026-11-30.md) 的 #210 小节。
 - **`#155` 事件留存与定时回收（OPEN）**：行数/年龄/字节三道闸与追平边界语义已到位；容量侧（VACUUM 策略）仍待裁决。
 - **`#245` ConPTY 可取消读（OPEN，上游等待）**：保持 `unconfirmed`/`timed_out` 可见，不放宽 `PTY_PUMP_JOIN_GRACE`；安全可取消 reader 提案见 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)。仅在「上游明确拒绝」「维护者确认 overlapped 不可行」「等待期结束且决定并行推进」之一出现时拆 helper Issue。
 - **`#281` AOCI 跨 PR 欠账（OPEN）**：一次性收口认知欠账与机器基线。`11555d9` 实测：`code` 源 323 / Entry 309，`code_missing 14`、`code_stale 15`、`unbaselined 14`、`orphan 0`、`observed_pending_review 4`；本文档 PR 还会新增/更新两份 ops 文档，最终清单由 `#281` 在文档合入后重新实测。
