@@ -166,6 +166,26 @@ pub struct RetentionState {
     pub payload_bytes: u64,
 }
 
+/// 单页追平读取结果：事件与裁剪边界事实。
+///
+/// `earliest_seq` 与 `clamped_from` 由同一次加锁查询给出，避免调用方二次猜测。
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventsPage {
+    /// 本次返回的事件（按 `seq` 升序）。
+    pub events: Vec<EventEnvelope<DaemonEvent>>,
+    /// 当前可返回的最早序号；空日志为 `head_seq + 1`。
+    pub earliest_seq: u64,
+    /// 请求游标被钳制时返回原请求值；未钳制为 `None`。
+    pub clamped_from: Option<u64>,
+}
+
+impl EventsPage {
+    /// 便捷布尔，**严格等价** `clamped_from.is_some()`。
+    pub fn truncated(&self) -> bool {
+        self.clamped_from.is_some()
+    }
+}
+
 /// SQLite 页级存储统计，用于区分「行已删」与「磁盘已归还」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageStats {
@@ -1028,8 +1048,46 @@ impl SqliteStore {
     ) -> Result<Vec<EventEnvelope<DaemonEvent>>> {
         let conn = self.lock_conn()?;
         let pruned = read_pruned_through(&conn)?;
+        let (events, _clamped_from) = Self::fetch_event_page(&conn, after_seq, limit, pruned)?;
+        Ok(events)
+    }
+
+    /// 追平单页 + 裁剪边界事实（#277）。
+    ///
+    /// 与 [`Self::query_events_after`] 共用同一取页逻辑，额外给出 `earliest_seq`
+    /// 与是否发生钳制，供 `CatchUpEvents` 响应显式下发，避免调用方二次猜测。
+    pub fn query_events_page(&self, after_seq: u64, limit: u32) -> Result<EventsPage> {
+        let conn = self.lock_conn()?;
+        let pruned = read_pruned_through(&conn)?;
+        let head = read_head_seq(&conn)?;
+        let oldest: Option<i64> =
+            conn.query_row("SELECT MIN(seq) FROM event_log", [], |row| row.get(0))?;
+        let oldest_seq = oldest.and_then(|seq| u64::try_from(seq).ok());
+        // `pruned + 1` 下界覆盖「`P` 已落盘但删行中途崩溃、仍残留 `seq <= P` 的行」：
+        // 那些行不会再被返回，`earliest_seq` 不能因此回退到已裁剪区间。
+        let earliest_seq = oldest_seq
+            .unwrap_or_else(|| head.saturating_add(1))
+            .max(pruned.saturating_add(1));
+        let (events, clamped_from) = Self::fetch_event_page(&conn, after_seq, limit, pruned)?;
+        Ok(EventsPage {
+            events,
+            earliest_seq,
+            clamped_from,
+        })
+    }
+
+    /// 取一页事件：`after_seq < pruned_through` 时钳制到 `pruned_through` 续读。
+    ///
+    /// 返回实际发生钳制时的原请求值，交由调用方显式下发给客户端。
+    fn fetch_event_page(
+        conn: &Connection,
+        after_seq: u64,
+        limit: u32,
+        pruned: u64,
+    ) -> Result<(Vec<EventEnvelope<DaemonEvent>>, Option<u64>)> {
         let mut effective_seq = after_seq;
-        if effective_seq < pruned {
+        let clamped_from = (after_seq < pruned).then_some(after_seq);
+        if let Some(requested) = clamped_from {
             // 「快照先行 ⇒ 钳制安全」：握手固定顺序是「先读全量快照，后取头部 `H`」
             // （`DaemonState::snapshot_with_head`），所以 `seq <= H` 的一切状态写入要么
             // 已落在快照里、要么会被 `[after, H]` 的追平重放覆盖；`after < P` 只说明
@@ -1037,10 +1095,12 @@ impl SqliteStore {
             //
             // 因此这里钳制到 `P` 而不是报错：报错会让客户端拿着同一个旧游标反复重连，
             // 形成不可收敛的补读循环；钳制则保证追平仍能逐页推进到 `H` 并正常完成。
+            // 响应里通过 `clamped_from` 显式告知客户端「本次确实发生了断档」，
+            // 由客户端自行决定是否重取全量快照。
             tracing::debug!(
-                after_seq,
+                after_seq = requested,
                 pruned_through = pruned,
-                head_seq = read_head_seq(&conn)?,
+                head_seq = read_head_seq(conn)?,
                 "追平游标早于已裁剪边界，钳制到 pruned_through 续读"
             );
             effective_seq = pruned;
@@ -1076,7 +1136,7 @@ impl SqliteStore {
                 payload,
             });
         }
-        Ok(out)
+        Ok((out, clamped_from))
     }
 
     /// 组装无阻塞全量内存快照供桌面与移动客户端首屏渲染。

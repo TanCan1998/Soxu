@@ -742,6 +742,30 @@ impl DaemonState {
         Ok((events, latest))
     }
 
+    /// 构造 `CatchUpEvents` 的协议响应：事件 + 显式裁剪边界事实（#277）。
+    ///
+    /// 这是 `RpcResultData::Events` 的**唯一**生产构造点：RPC 分发与 HTTP
+    /// `/api/events` 都转调它，避免新字段在多处重复派生而出现双源漂移。
+    pub fn catch_up_events(
+        &self,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<RpcResultData, ActionableError> {
+        let page = self
+            .store
+            .query_events_page(after_seq, limit)
+            .map_err(internal_err)?;
+        let latest_seq = self.store.latest_seq().map_err(internal_err)?;
+        let truncated = page.truncated();
+        Ok(RpcResultData::Events {
+            events: page.events,
+            latest_seq,
+            earliest_seq: page.earliest_seq,
+            clamped_from: page.clamped_from,
+            truncated,
+        })
+    }
+
     /// 单页追平读取：只返回一页事件，不再附带头部（头部由握手时固定的 `H` 决定）。
     ///
     /// 追平循环必须逐页调用它，从而保证进程内任何时刻只持有一页事件。
@@ -1077,8 +1101,7 @@ impl DaemonState {
             },
             RpcCommand::GetStateSnapshot => Ok(RpcResultData::StateSnapshot(self.snapshot()?)),
             RpcCommand::CatchUpEvents { after_seq, limit } => {
-                let (events, latest_seq) = self.events_after(after_seq, limit.unwrap_or(500))?;
-                Ok(RpcResultData::Events { events, latest_seq })
+                self.catch_up_events(after_seq, limit.unwrap_or(500))
             }
             RpcCommand::CreateQuickChat {
                 title,

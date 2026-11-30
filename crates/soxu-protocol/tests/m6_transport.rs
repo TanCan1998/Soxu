@@ -625,6 +625,9 @@ fn m6_events_share_the_existing_envelope_and_catch_up_batch() {
     let batch = RpcResultData::Events {
         events: vec![script_event, pty_event, schedule_trigger, schedule_result],
         latest_seq: 34,
+        earliest_seq: 31,
+        clamped_from: None,
+        truncated: false,
     };
     let raw = serde_json::to_value(&batch).expect("序列化追平批量");
     let events = raw["data"]["events"].as_array().expect("events 必须是数组");
@@ -654,4 +657,50 @@ fn m6_events_share_the_existing_envelope_and_catch_up_batch() {
     let roundtrip: RpcResultData = serde_json::from_value(raw).expect("反序列化追平批量");
     assert_eq!(roundtrip, batch);
     assert!(chunks[0].data.byte_len() <= soxu_protocol::PTY_OUTPUT_CHUNK_MAX_BYTES);
+}
+
+/// #277：追平响应必须显式携带裁剪边界，并保持新旧守护进程双向线缆兼容。
+#[test]
+fn catch_up_events_carries_retention_boundary_fields() {
+    let unclamped = RpcResultData::Events {
+        events: Vec::new(),
+        latest_seq: 34,
+        earliest_seq: 31,
+        clamped_from: None,
+        truncated: false,
+    };
+    let raw = serde_json::to_value(&unclamped).expect("序列化未钳制追平响应");
+    let data = raw["data"].as_object().expect("data 必须是对象");
+    assert_eq!(raw["kind"], "events");
+    assert_eq!(data["earliest_seq"].as_u64(), Some(31));
+    assert!(data["clamped_from"].is_null(), "未钳制必须下发 null");
+    assert_eq!(data["truncated"].as_bool(), Some(false));
+
+    let clamped = RpcResultData::Events {
+        events: Vec::new(),
+        latest_seq: 34,
+        earliest_seq: 31,
+        clamped_from: Some(2),
+        truncated: true,
+    };
+    let raw = serde_json::to_value(&clamped).expect("序列化钳制追平响应");
+    assert_eq!(raw["data"]["clamped_from"].as_u64(), Some(2));
+    assert_eq!(raw["data"]["truncated"].as_bool(), Some(true));
+
+    // 新客户端 × 旧守护进程：缺三个新字段时必须降级而不是拒绝解码。
+    let legacy: RpcResultData = serde_json::from_value(serde_json::json!({
+        "kind": "events",
+        "data": { "events": [], "latest_seq": 34 }
+    }))
+    .expect("旧守护进程响应必须仍可解码");
+    assert_eq!(
+        legacy,
+        RpcResultData::Events {
+            events: Vec::new(),
+            latest_seq: 34,
+            earliest_seq: 0,
+            clamped_from: None,
+            truncated: false,
+        }
+    );
 }
