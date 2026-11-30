@@ -45,12 +45,10 @@ import {
   ComposerPlusMenu,
   ComposerTurnBehaviorGroup,
 } from "@/components/ComposerActionMenus";
-import { ContextUsageRing } from "@/components/ContextUsageRing";
 import { HoverExpandDock } from "@/components/HoverExpandDock";
 import { InboxTriageView } from "@/components/InboxTriageView";
 import { MultiQueueBar } from "@/components/MultiQueueBar";
 import { QuoteSelectionPopover } from "@/components/QuoteSelectionPopover";
-import { SessionStatsPopover } from "@/components/SessionStatsPopover";
 import { SettingsDialog, type SettingsSectionId } from "@/components/SettingsDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { ToolCallCard } from "@/components/ToolCallCard";
@@ -100,7 +98,6 @@ import type {
   PermissionLevel,
   QueuedPromptItem,
   QuickChatItem,
-  SessionTelemetryStats,
   TurnBehavior,
   TurnMessage,
   WorkspaceBucket,
@@ -270,60 +267,10 @@ function DesktopWorkbenchInner({
   ]);
   const [queuePaused, setQueuePaused] = useState(false);
   const [lostControlToast, setLostControlToast] = useState<string | null>(null);
-  const [contextTokens, setContextTokens] = useState<Record<string, number>>({
-    "tab-wks-m2": 172800,
-    "tab-chat-arch": 24800,
-    "tab-wks-m1": 182000,
-  });
   const [composerChipsByTab, setComposerChipsByTab] = useState<Record<string, ComposerChip[]>>({
     "tab-wks-m2": [{ id: "chip-init-lib", kind: "file", label: "crates/soxu-drivers/src/lib.rs:22-27" }],
     "tab-wks-m1": [{ id: "chip-init-proto", kind: "file", label: "crates/soxu-protocol/src/lib.rs" }],
   });
-  const [sessionStatsByTab, setSessionStatsByTab] = useState<Record<string, SessionTelemetryStats>>({
-    "tab-wks-m2": {
-      turns: 24,
-      steps: 1439,
-      totalTokens: 104800000,
-      apiCostUsd: 31.49,
-      avgSpeed: 77.2,
-      peakSpeed: 313.9,
-      recentSpeed: 94.4,
-      cacheHitPct: 91.9,
-      cacheNote: "待确认",
-      modelDurationSec: 182 * 60 + 13,
-      toolDurationSec: 143 * 60 + 34,
-      ttftSec: 11,
-    },
-    "tab-chat-arch": {
-      turns: 6,
-      steps: 18,
-      totalTokens: 38400,
-      apiCostUsd: 0.42,
-      avgSpeed: 88.6,
-      peakSpeed: 142.0,
-      recentSpeed: 96.2,
-      cacheHitPct: 84.5,
-      cacheNote: "稳定命中",
-      modelDurationSec: 94,
-      toolDurationSec: 18,
-      ttftSec: 2,
-    },
-    "tab-wks-m1": {
-      turns: 14,
-      steps: 412,
-      totalTokens: 19600000,
-      apiCostUsd: 9.84,
-      avgSpeed: 71.4,
-      peakSpeed: 218.5,
-      recentSpeed: 85.1,
-      cacheHitPct: 88.2,
-      cacheNote: "稳定命中",
-      modelDurationSec: 46 * 60 + 12,
-      toolDurationSec: 29 * 60 + 48,
-      ttftSec: 6,
-    },
-  });
-
   const [scripts, setScripts] = useState(INITIAL_SCRIPTS);
   const [schedules, setSchedules] = useState(INITIAL_SCHEDULES);
   const [modal, setModal] = useState<WorkbenchModalKind>(null);
@@ -598,7 +545,6 @@ function DesktopWorkbenchInner({
       { id: tabId, targetKind: "quick", targetId: id, cli, title: newChat.title, status: "done", draft: !initialPrompt },
     ]);
     setActiveTabId(tabId);
-    setContextTokens((p) => ({ ...p, [tabId]: 6200 }));
   }
 
   useEffect(() => {
@@ -656,43 +602,6 @@ function DesktopWorkbenchInner({
       ...prev,
       [key]: (prev[key] ?? []).filter((c) => c.id !== chipId),
     }));
-  }
-
-  function bumpTabTelemetry(tabId: string, promptLen: number) {
-    setContextTokens((prev) => ({
-      ...prev,
-      [tabId]: (prev[tabId] ?? 52000) + Math.max(1800, promptLen * 45),
-    }));
-    setSessionStatsByTab((prev) => {
-      const base = prev[tabId] ?? {
-        turns: 1,
-        steps: 3,
-        totalTokens: 12400,
-        apiCostUsd: 0.14,
-        avgSpeed: 82.0,
-        peakSpeed: 128.4,
-        recentSpeed: 91.8,
-        cacheHitPct: 86.0,
-        cacheNote: "正常",
-        modelDurationSec: 32,
-        toolDurationSec: 11,
-        ttftSec: 3,
-      };
-      const deltaTokens = Math.max(2400, promptLen * 60);
-      return {
-        ...prev,
-        [tabId]: {
-          ...base,
-          turns: base.turns + 1,
-          steps: base.steps + 4,
-          totalTokens: base.totalTokens + deltaTokens,
-          apiCostUsd: Number((base.apiCostUsd + 0.08).toFixed(2)),
-          recentSpeed: Number((88 + (promptLen % 15)).toFixed(1)),
-          modelDurationSec: base.modelDurationSec + 14,
-          toolDurationSec: base.toolDurationSec + 6,
-        },
-      };
-    });
   }
 
   function sendPrompt(overrideMode?: TurnBehavior) {
@@ -770,7 +679,6 @@ function DesktopWorkbenchInner({
       );
       setComposerChipsByTab((p) => ({ ...p, [key]: [] }));
       setComposerText("");
-      bumpTabTelemetry(activeTab.id, finalPrompt.length);
       return;
     }
 
@@ -814,7 +722,6 @@ function DesktopWorkbenchInner({
           : `已按「${getPermissionMeta(effectiveCli, effectivePerm).label}」策略执行当前指令，仅调整工作树内受控改动。`,
       },
     ]);
-    bumpTabTelemetry(activeTab.id, finalPrompt.length);
     setComposerChipsByTab((p) => ({ ...p, [key]: [] }));
     setComposerText("");
   }
@@ -980,22 +887,6 @@ function DesktopWorkbenchInner({
         targetThinking: handoffChip.targetThinking,
       }
     : undefined;
-  const currentContextUsed = activeTab ? (contextTokens[activeTab.id] ?? 42800) : 6400;
-  const currentSessionStats: SessionTelemetryStats = (activeTab && sessionStatsByTab[activeTab.id]) || {
-    turns: 3,
-    steps: 19,
-    totalTokens: 28400,
-    apiCostUsd: 0.28,
-    avgSpeed: 84.5,
-    peakSpeed: 162.3,
-    recentSpeed: 92.4,
-    cacheHitPct: 87.6,
-    cacheNote: "正常",
-    modelDurationSec: 54,
-    toolDurationSec: 21,
-    ttftSec: 4,
-  };
-
   const activeQuickChats = quickChats.filter((q) => !q.archived);
   const activeWorkspaces = workspaces.filter((w) => !w.archived);
   const pinnedWorkspaces = activeWorkspaces.filter((w) => w.pinned);
@@ -1758,6 +1649,19 @@ function DesktopWorkbenchInner({
   return (
     <TooltipProvider delayDuration={220}>
       <div className="h-screen w-screen flex flex-col bg-[var(--soxu-surface-canvas)] text-[var(--soxu-text-primary)] overflow-hidden">
+        {/* Mock 设计预览标识：本页消费 preview-data.ts 演示数据，不连接守护进程。
+            真实 PWA（src/main.tsx）不渲染本组件，因此不会出现该标识。 */}
+        <div
+          role="status"
+          aria-label="Mock 设计预览，非真实 Daemon"
+          title="本页为 Mock 设计预览：会话、审批、Diff、成本与速率均为演示数据，不连接守护进程"
+          className="shrink-0 h-[26px] min-h-[26px] bg-[var(--soxu-surface-card-muted)] border-b border-[var(--soxu-border-hairline)] px-2.5 sm:px-3 flex items-center gap-2 text-[11px] text-[var(--soxu-text-secondary)] select-none"
+        >
+          <span className="shrink-0 rounded-full border border-[var(--soxu-semantic-warning)] px-1.5 py-px text-[10px] leading-4 text-[var(--soxu-semantic-warning)]">
+            Mock
+          </span>
+          <span className="min-w-0 truncate">Mock 设计预览 · 非真实 Daemon</span>
+        </div>
         {/* 顶部标题栏：支持 macOS 红绿灯安全留白与跨平台快捷键提示，三栏对称 Grid 保证搜索框恒定居中 */}
         <header
           className={cn(
@@ -2956,18 +2860,15 @@ function DesktopWorkbenchInner({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <ContextUsageRing
-                              model={model}
-                              usedTokens={currentContextUsed}
-                              onCompact={() => {
-                                if (activeTab) {
-                                  setContextTokens((p) => ({ ...p, [activeTab.id]: Math.round(currentContextUsed * 0.42) }));
-                                }
-                                flashToast("已完成上下文无损摘要压缩");
-                              }}
-                            />
-                            <SessionStatsPopover stats={currentSessionStats} showCost />
+                          <div className="flex items-center gap-2 shrink-0 text-[11px] text-[var(--soxu-text-tertiary)] soxu-tabular">
+                            {/* Mock 设计预览：上下文占用、费用与速率一律中性占位，
+                                禁止显示可被误读为真实计费或真实性能的数值。 */}
+                            <span className="truncate" title="上下文占用：Mock 设计预览不提供真实用量">
+                              上下文 —
+                            </span>
+                            <span className="truncate" title="费用与速率：Mock 设计预览不提供真实遥测">
+                              费用 — 速度 —
+                            </span>
                           </div>
                         </div>
                       </div>

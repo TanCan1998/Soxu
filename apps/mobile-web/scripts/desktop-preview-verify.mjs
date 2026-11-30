@@ -6,7 +6,10 @@
  * 1. 目标桌面静态预览（无 Daemon）；
  * 2. 任意视口（默认 1440x900 / 1024x768 / 390x844）；
  * 3. Page.captureScreenshot 真实像素截图；
- * 4. 主题切换、设置弹窗、Diff 页签、输入舱发送 四类真实点击/键盘交互。
+ * 4. 主题切换、设置弹窗、Diff 页签、输入舱发送 四类真实点击/键盘交互；
+ * 5. 全程 Network + Runtime 观测：HTTP >=400、资源加载失败、控制台 error
+ *    与未捕获异常都写进 `evidence.network` 并参与 `verdict.networkPass`；
+ *    任一出现即判定失败，不以「布局看起来对」放行。
  *
  * 选择器一律用 aria-label / role / 文本，不依赖 data-testid。
  *
@@ -284,7 +287,7 @@ async function openWs(wsUrl) {
   return ws;
 }
 
-function makeCdp(ws) {
+function makeCdp(ws, onEvent = () => {}) {
   let id = 0;
   return async function call(method, params = {}) {
     id += 1;
@@ -293,6 +296,7 @@ function makeCdp(ws) {
       const msg = await ws.nextMessage();
       if (msg.text === null) throw new Error("CDP 连接关闭");
       const parsed = JSON.parse(msg.text);
+      if (parsed.method) onEvent(parsed);
       if (parsed.id === id) {
         if (parsed.error) throw new Error(`${method}: ${parsed.error.message}`);
         return parsed.result ?? {};
@@ -302,6 +306,7 @@ function makeCdp(ws) {
 }
 
 /** 逐视口布局与关键区域探针。 */
+const MOCK_TELEMETRY_MARKERS = ["$31.49", "94.4 tok/s", "86.4%"];
 const EVAL_LAYOUT = `(() => {
   const q = (sel) => document.querySelector(sel);
   const rectOf = (el) => {
@@ -345,6 +350,13 @@ const EVAL_LAYOUT = `(() => {
       themeButton: !!q('button[aria-label="切换至日光浅色主题"], button[aria-label="切换至 Pure Black 纯黑主题"]'),
       settingsButton: !!q('button[aria-label="系统设置"]'),
       sendButton: !!q('button[aria-label="发送指令"]'),
+      mockBanner: !!q('[role="status"][aria-label="Mock 设计预览，非真实 Daemon"]'),
+    },
+    mockIdentity: {
+      bannerText: (q('[role="status"][aria-label="Mock 设计预览，非真实 Daemon"]')?.textContent ?? "").trim(),
+      // Mock 设计预览不得出现可被误读为真实计费/性能的数值
+      fabricatedMarkers: ${JSON.stringify(MOCK_TELEMETRY_MARKERS)}.filter((m) => document.body.innerText.includes(m)),
+      hasNeutralTelemetry: document.body.innerText.includes("上下文 —") && document.body.innerText.includes("费用 — 速度 —"),
     },
     rects: {
       leftSidebar: rectOf(left),
@@ -382,6 +394,7 @@ async function main() {
     viewports: [],
     interactions: [],
     screenshots: [],
+    network: null,
     verdict: null,
   };
 
@@ -450,9 +463,80 @@ async function main() {
     evidence.userAgent = versionInfo["User-Agent"];
 
     const ws = await openWs(target.webSocketDebuggerUrl);
-    cdp = makeCdp(ws);
+    const network = {
+      requests: new Map(),
+      responses: [],
+      failedResponses: [],
+      loadFailures: [],
+      webSocketCreated: [],
+      webSocketHandshakes: [],
+      consoleErrors: [],
+      uncaughtExceptions: [],
+    };
+    cdp = makeCdp(ws, (event) => {
+      const params = event.params ?? {};
+      switch (event.method) {
+        case "Network.requestWillBeSent":
+          network.requests.set(params.requestId, params.request.url);
+          break;
+        case "Network.responseReceived": {
+          const response = {
+            url: params.response.url,
+            status: params.response.status,
+            mimeType: params.response.mimeType,
+            resourceType: params.type ?? null,
+          };
+          network.responses.push(response);
+          if (response.status >= 400) network.failedResponses.push(response);
+          break;
+        }
+        case "Network.loadingFailed":
+          network.loadFailures.push({
+            url: network.requests.get(params.requestId) ?? "",
+            errorText: params.errorText,
+            canceled: params.canceled ?? false,
+          });
+          break;
+        case "Network.webSocketCreated":
+          network.webSocketCreated.push({ url: params.url });
+          break;
+        case "Network.webSocketHandshakeResponseReceived":
+          network.webSocketHandshakes.push({
+            url: params.response?.url ?? "",
+            status: params.response?.status ?? null,
+          });
+          break;
+        case "Network.webSocketFrameError":
+          network.loadFailures.push({
+            url: params.url ?? "",
+            errorText: params.errorMessage ?? "WebSocket frame error",
+            canceled: false,
+          });
+          break;
+        case "Runtime.consoleAPICalled":
+          if (params.type === "error") {
+            network.consoleErrors.push({
+              type: params.type,
+              text: (params.args ?? [])
+                .map((arg) => arg.value ?? arg.description ?? "")
+                .join(" ")
+                .slice(0, 500),
+            });
+          }
+          break;
+        case "Runtime.exceptionThrown":
+          network.uncaughtExceptions.push({
+            text: params.exceptionDetails?.text ?? "uncaught exception",
+            description: params.exceptionDetails?.exception?.description?.slice(0, 500) ?? null,
+          });
+          break;
+        default:
+          break;
+      }
+    });
     await cdp("Page.enable");
     await cdp("Runtime.enable");
+    await cdp("Network.enable");
 
     const evaluate = async (expression) => {
       const { result, exceptionDetails } = await cdp("Runtime.evaluate", {
@@ -535,12 +619,18 @@ async function main() {
       const rightOk = rightExpected ? !!regions.rightInspector?.visible && !!regions.rightInspector?.inViewport : true;
       const timelineOk = !!regions.timeline?.visible && !!regions.timeline?.inViewport;
       const composerOk = !!regions.composer?.visible && !!regions.composer?.inViewport;
+      // Mock 身份：页顶常驻 Mock 标识可见，且无伪造计费/性能数值
+      const mockIdentityOk =
+        !!layout.present.mockBanner &&
+        layout.mockIdentity.bannerText.includes("Mock") &&
+        layout.mockIdentity.bannerText.includes("非真实 Daemon") &&
+        layout.mockIdentity.fabricatedMarkers.length === 0;
       evidence.viewports.push({
         viewport: vp,
         mounted,
         layout,
-        checks: { noOverflow, leftOk, rightOk, timelineOk, composerOk, leftExpected, rightExpected },
-        pass: mounted && noOverflow && leftOk && rightOk && timelineOk && composerOk,
+        checks: { noOverflow, leftOk, rightOk, timelineOk, composerOk, leftExpected, rightExpected, mockIdentityOk },
+        pass: mounted && noOverflow && leftOk && rightOk && timelineOk && composerOk && mockIdentityOk,
         screenshot: image,
       });
     }
@@ -708,12 +798,36 @@ async function main() {
       screenshot: sendImage,
     });
 
+    evidence.network = {
+      responses: network.responses,
+      failedResponses: network.failedResponses,
+      loadFailures: network.loadFailures,
+      webSocketCreated: network.webSocketCreated,
+      webSocketHandshakes: network.webSocketHandshakes,
+      consoleErrors: network.consoleErrors,
+      uncaughtExceptions: network.uncaughtExceptions,
+      counts: {
+        responses: network.responses.length,
+        failedResponses: network.failedResponses.length,
+        loadFailures: network.loadFailures.length,
+        webSocketCreated: network.webSocketCreated.length,
+        webSocketHandshakes: network.webSocketHandshakes.length,
+        consoleErrors: network.consoleErrors.length,
+        uncaughtExceptions: network.uncaughtExceptions.length,
+      },
+    };
     const allVpPass = evidence.viewports.every((v) => v.pass);
     const allInteractPass = evidence.interactions.filter((i) => "pass" in i).every((i) => i.pass);
+    const networkPass =
+      network.failedResponses.length === 0 &&
+      network.loadFailures.length === 0 &&
+      network.consoleErrors.length === 0 &&
+      network.uncaughtExceptions.length === 0;
     evidence.verdict = {
       viewportsPass: allVpPass,
       interactionsPass: allInteractPass,
-      pass: allVpPass && allInteractPass,
+      networkPass,
+      pass: allVpPass && allInteractPass && networkPass,
     };
     evidence.finishedAt = new Date().toISOString();
 
