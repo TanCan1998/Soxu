@@ -18,10 +18,13 @@
 //! - [`onboarding`]：M6-B 按需三步首次引导（Magpie/CLI 自检、项目绑定、遥控与快捷键；
 //!   可跳过可完成，完成后不再自动弹出）。
 //! - [`shell`]：四栏自适应工作台骨架视图（中栏：时间线在上、输入舱在下；右栏：审阅检视器）。
+//! - [`daemon`]：只读守护进程连接层（WS 握手、首屏快照、事件游标、断线重连；
+//!   不含提交/审批/PTY/脚本/调度等写操作）。
 //!
 //! 二进制入口见 `main.rs`。
 
 pub mod composer;
+pub mod daemon;
 pub mod focus;
 pub mod font;
 pub mod i18n;

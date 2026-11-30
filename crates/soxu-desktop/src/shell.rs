@@ -20,9 +20,13 @@ use gpui::{
 };
 
 use crate::composer::render_for_window;
+use crate::daemon::{
+    DaemonConnection, DaemonEndpoint, DaemonProjection, DaemonStatus, DaemonUpdate, RetryPolicy,
+};
 use crate::focus::FocusStack;
 use crate::i18n::I18n;
 use crate::layout::PanelVisibility;
+use crate::preview::PreviewTimeline;
 use crate::right_panel;
 use crate::search;
 use crate::theme::theme_state;
@@ -37,15 +41,121 @@ pub struct WorkbenchShell {
     i18n: I18n,
     /// 中栏主对话时间线（M5-A）。
     timeline: Entity<TimelineView>,
+    /// 只读守护进程连接投影（状态栏与后续首屏视图共用）。
+    daemon: DaemonViewState,
+    /// 连接句柄；夹具预览路径为 `None`（不启动连接线程）。
+    connection: Option<DaemonConnection>,
+}
+
+/// 守护进程连接的 UI 侧只读状态。
+#[derive(Default)]
+struct DaemonViewState {
+    status: DaemonStatus,
+    projection: DaemonProjection,
+    /// 已应用到投影的事件总数（诊断/证据用）。
+    applied_events: u64,
 }
 
 impl WorkbenchShell {
     /// 创建壳层状态。
+    ///
+    /// `--preview-fixture` 路径（#290）保持原样：带夹具启动时不启动连接线程，
+    /// 状态栏继续显示「Daemon 未连接」，绝不访问真实守护进程。
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut daemon = DaemonViewState::default();
+        let connection = if cx.try_global::<PreviewTimeline>().is_some() {
+            None
+        } else {
+            Self::start_daemon(&mut daemon, cx)
+        };
+
         Self {
             focus_stack: FocusStack::new(),
             i18n: I18n::new(),
             timeline: cx.new(TimelineView::new),
+            daemon,
+            connection,
+        }
+    }
+
+    /// 启动后台连接线程并把更新泵入 UI。
+    ///
+    /// UI 侧只 `recv().await`（非阻塞），每批更新后 `cx.notify()`；
+    /// 实体释放时 `DaemonConnection` 的 `Drop` 负责发 shutdown。
+    fn start_daemon(
+        daemon: &mut DaemonViewState,
+        cx: &mut Context<Self>,
+    ) -> Option<DaemonConnection> {
+        let endpoint = match DaemonEndpoint::from_env() {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                daemon.status.last_error = Some(error.to_string());
+                return None;
+            }
+        };
+        let (connection, mut updates) =
+            match DaemonConnection::start(endpoint, RetryPolicy::default()) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    daemon.status.last_error = Some(error.to_string());
+                    return None;
+                }
+            };
+
+        cx.spawn(async move |this, cx| {
+            while let Some(update) = updates.recv().await {
+                let alive = this
+                    .update(cx, |shell: &mut Self, cx| {
+                        shell.apply_daemon_update(update);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Some(connection)
+    }
+
+    /// 应用一批后台更新（纯内存，无阻塞调用）。
+    fn apply_daemon_update(&mut self, update: DaemonUpdate) {
+        match update {
+            DaemonUpdate::Snapshot { snapshot, status } => {
+                self.daemon.projection.apply_snapshot(snapshot);
+                self.daemon.status = status;
+            }
+            DaemonUpdate::Events { events, status } => {
+                for event in &events {
+                    self.daemon.projection.apply_event(&event.payload);
+                }
+                self.daemon.applied_events = self
+                    .daemon
+                    .applied_events
+                    .saturating_add(u64::try_from(events.len()).unwrap_or(u64::MAX));
+                self.daemon.status = status;
+            }
+            DaemonUpdate::Status(status) => {
+                self.daemon.status = status;
+            }
+        }
+        // 计数以投影为准：快照建立基线，增量事件在基线之上增减。
+        if self.daemon.projection.has_snapshot() {
+            self.daemon.status.counts = self.daemon.projection.counts();
+        }
+    }
+
+    /// 纯逻辑切片：当前连接状态（供测试与后续视图消费）。
+    pub fn daemon_status(&self) -> &DaemonStatus {
+        &self.daemon.status
+    }
+
+    /// 请求立即重连（用户显式重试或完成配对后调用）。
+    pub fn retry_daemon_connection(&self) {
+        if let Some(connection) = &self.connection {
+            connection.request_reconnect();
         }
     }
 
@@ -87,6 +197,7 @@ impl Render for WorkbenchShell {
         );
         let plan = geometry.plan;
         let i18n = &self.i18n;
+        let daemon_status = self.daemon.status.status_text(i18n);
 
         // 三段纵向：Titlebar / 主体四栏 / Statusbar。
         div()
@@ -169,7 +280,7 @@ impl Render for WorkbenchShell {
                     .border_color(palette.border_hairline)
                     .text_size(px(11.0))
                     .text_color(palette.text_tertiary)
-                    .child(i18n.t("shell.statusbar.daemon_offline").to_string()),
+                    .child(daemon_status),
             )
     }
 }

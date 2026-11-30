@@ -6124,6 +6124,8 @@ name = "soxu-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
+ "futures-util",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
@@ -6131,6 +6133,8 @@ dependencies = [
  "serde_json",
  "soxu-core",
  "soxu-protocol",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
 ]
