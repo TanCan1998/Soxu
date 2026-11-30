@@ -19,10 +19,15 @@ pub use fixed::{
     FixedDiffIdentity, FixedDiffIncomplete, FixedDiffKind, FixedDiffRequest, FixedDiffResult,
 };
 
-const MAX_PATHS: usize = 128;
-const MAX_PATH_BYTES: usize = 8 * 1024;
+/// 单次请求可授权的最大路径数（协议层预检与 Git 层预算共用同一数值）。
+pub const MAX_DIFF_PATHS: usize = 128;
+/// 单次请求可授权的路径总字节数。
+pub const MAX_DIFF_PATH_BYTES: usize = 8 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const REQUEST_OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+const MAX_PATHS: usize = MAX_DIFF_PATHS;
+const MAX_PATH_BYTES: usize = MAX_DIFF_PATH_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffBaseline<'a> {
@@ -252,6 +257,91 @@ fn readable(output: Output, operation: &'static str) -> Result<Vec<u8>, DiffErro
 struct Endpoints {
     cached: bool,
     commit: Option<String>,
+}
+
+/// 工作区文件清单与只读 Diff 共用的仓库会话。
+///
+/// `tree` 模块不属于 Diff 语义，但必须与 Diff 共用同一套防线（配置里的
+/// `include` / 外部 filter / sparse / split index / 外部对象库拒绝、Git 元数据与
+/// 待授权路径的符号链接与 reparse 拒绝、对象格式限制、布局二次核验），
+/// 因此这里只对外暴露三个能力：带预算执行只读 Git 命令、取已校验仓库身份、收尾复核。
+pub(crate) struct RepositorySession<'a> {
+    git: &'a GitProbe,
+    root: PathBuf,
+    identity: WorktreeIdentity,
+    layout: repository::Layout,
+    deadline: Instant,
+    remaining: u64,
+}
+
+impl<'a> RepositorySession<'a> {
+    pub(crate) async fn open(git: &'a GitProbe, worktree_root: &Path) -> Result<Self, DiffError> {
+        if !worktree_root.is_absolute() {
+            return Err(DiffError::InvalidWorktree);
+        }
+        let root = worktree_root.canonicalize()?;
+        let layout = repository::Layout::read(&root)?;
+        let (deadline, remaining) = {
+            let mut runner = Runner {
+                git,
+                root: &root,
+                deadline: Instant::now() + REQUEST_TIMEOUT,
+                remaining: REQUEST_OUTPUT_LIMIT,
+            };
+            layout.preflight(&mut runner).await?;
+            (runner.deadline, runner.remaining)
+        };
+        Ok(Self {
+            git,
+            identity: layout.identity.clone(),
+            root,
+            layout,
+            deadline,
+            remaining,
+        })
+    }
+
+    pub(crate) fn identity(&self) -> &WorktreeIdentity {
+        &self.identity
+    }
+
+    /// 按请求级时间与累计输出预算执行一次只读 Git 命令。
+    pub(crate) async fn read(
+        &mut self,
+        operation: &'static str,
+        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Result<Vec<u8>, DiffError> {
+        let mut runner = Runner {
+            git: self.git,
+            root: &self.root,
+            deadline: self.deadline,
+            remaining: self.remaining,
+        };
+        let result = runner.read(operation, arguments).await;
+        self.remaining = runner.remaining;
+        result
+    }
+
+    pub(crate) fn check_deadline(&self) -> Result<(), DiffError> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .map(|_| ())
+            .ok_or(DiffError::Limit("请求耗时"))
+    }
+
+    /// 收尾复核：观察期间仓库布局或元数据变化即判定漂移。
+    pub(crate) fn verify_unchanged(&self) -> Result<(), DiffError> {
+        if repository::Layout::read(&self.root)? != self.layout {
+            return Err(DiffError::Changed);
+        }
+        Ok(())
+    }
+
+    /// 与 Diff 同源的原生路径校验：拒绝绝对路径、`..`、`.git` 段、
+    /// 盘符冒号、反斜杠与平台保留名。
+    pub(crate) fn native_file_path(path: &[u8]) -> Result<PathBuf, DiffError> {
+        repository::native_file_path(path)
+    }
 }
 
 impl GitProbe {
