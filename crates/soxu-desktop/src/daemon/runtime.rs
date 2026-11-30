@@ -7,10 +7,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use soxu_protocol::{DaemonEvent, EventEnvelope, StateSnapshot};
+use soxu_protocol::{DaemonEvent, EventEnvelope, RpcCommand, StateSnapshot};
 use tokio::sync::mpsc;
 
 use super::endpoint::DaemonEndpoint;
+use super::requests::{
+    REQUEST_TIMEOUT, RequestError, RequestIdGenerator, RequestOutcome, not_connected_error,
+};
 use super::retry::RetryPolicy;
 use super::status::DaemonStatus;
 use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig};
@@ -18,8 +21,20 @@ use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig};
 /// 后台 → UI 更新通道容量（任务书要求 64–256 的有界通道）。
 pub const UI_CHANNEL_CAPACITY: usize = 128;
 
-/// UI → 后台命令通道容量（命令极少，取小值即可）。
-const COMMAND_CHANNEL_CAPACITY: usize = 8;
+/// UI → 后台命令通道容量。
+///
+/// 命令是极小体积的枚举，但壳层一次交互可能连续投递新建会话、取快照等两三条请求，
+/// 因此留出 32 个槽位，避免连接繁忙时把用户操作误判为「通道已满」。
+const COMMAND_CHANNEL_CAPACITY: usize = 32;
+
+/// UI 提交的一次 RPC 请求。
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiRequest {
+    /// 由 [`DaemonConnection::request`] 生成并立即返回给调用方的关联 ID。
+    pub request_id: String,
+    /// 待发送的协议命令。
+    pub command: RpcCommand,
+}
 
 /// 后台线程投递给 UI 的更新。
 #[derive(Debug)]
@@ -36,6 +51,16 @@ pub enum DaemonUpdate {
     },
     /// 仅状态变化（连接态/计数/游标/丢弃计数）。
     Status(DaemonStatus),
+    /// 单个 UI 请求的最终结局（成功/守护进程拒绝/传输失败）。
+    Response {
+        request_id: String,
+        outcome: RequestOutcome,
+    },
+    /// 断线等原因一次性失败的一批在途请求（不允许静默悬空）。
+    RequestsFailed {
+        request_ids: Vec<String>,
+        outcome: RequestOutcome,
+    },
 }
 
 /// 后台线程创建失败。
@@ -57,6 +82,7 @@ impl std::error::Error for DaemonConnectionError {}
 pub struct DaemonConnection {
     commands: mpsc::Sender<WorkerCommand>,
     thread: Option<JoinHandle<()>>,
+    request_ids: RequestIdGenerator,
 }
 
 impl DaemonConnection {
@@ -65,6 +91,15 @@ impl DaemonConnection {
         endpoint: DaemonEndpoint,
         retry: RetryPolicy,
     ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
+        Self::start_with_request_timeout(endpoint, retry, REQUEST_TIMEOUT)
+    }
+
+    /// 以指定的单请求等待上限启动（集成测试注入毫秒级预算，生产走 [`Self::start`]）。
+    pub fn start_with_request_timeout(
+        endpoint: DaemonEndpoint,
+        retry: RetryPolicy,
+        request_timeout: std::time::Duration,
+    ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
         let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (update_tx, update_rx) = mpsc::channel(UI_CHANNEL_CAPACITY);
         let config = WorkerConfig {
@@ -72,6 +107,7 @@ impl DaemonConnection {
             retry,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
+            request_timeout,
         };
         let thread = std::thread::Builder::new()
             .name("soxu-daemon".to_owned())
@@ -83,9 +119,33 @@ impl DaemonConnection {
             Self {
                 commands: command_tx,
                 thread: Some(thread),
+                request_ids: RequestIdGenerator::default(),
             },
             update_rx,
         ))
+    }
+
+    /// 非阻塞提交一条 RPC 命令，返回请求 ID。
+    ///
+    /// 请求的真实结局只从 [`DaemonUpdate::Response`] / [`DaemonUpdate::RequestsFailed`] 回来，
+    /// 与事件、追平响应共用后台同一条读循环；本方法不等待、不阻塞渲染线程。
+    /// 命令通道已满或后台线程已退出时立即返回可执行错误（绝不假装已发出）。
+    pub fn request(&self, command: RpcCommand) -> Result<String, RequestError> {
+        let request_id = self.request_ids.next_id();
+        match self
+            .commands
+            .try_send(WorkerCommand::Request(Box::new(UiRequest {
+                request_id: request_id.clone(),
+                command,
+            }))) {
+            Ok(()) => Ok(request_id),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(RequestError::new("命令通道已满，请稍后重试"))
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(RequestError::new(not_connected_error().summary_zh))
+            }
+        }
     }
 
     /// 请求立即重连（清空退避阶梯）；用于用户显式重试。

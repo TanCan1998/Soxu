@@ -39,6 +39,7 @@ pub mod settings;
 pub mod shell;
 pub mod theme;
 pub mod timeline;
+pub mod ui;
 
 /// 设计令牌直通再导出：视图代码统一从 crate 根取布局/尺寸常量。
 pub use theme::tokens;

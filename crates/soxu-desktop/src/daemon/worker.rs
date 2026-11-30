@@ -14,6 +14,7 @@
 //! - padu `crates/padu-client/src/client.rs`：握手有独立读超时；未应用事件队列有硬上限，
 //!   溢出丢最旧而不是无界增长。
 
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -32,8 +33,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use super::cursor::{CursorDecision, EventBuffer, EventCursor};
 use super::endpoint::DaemonEndpoint;
 use super::projection::SnapshotCounts;
+use super::requests::{
+    REQUEST_SEND_TIMEOUT, RequestOutcome, busy_error, disconnected_error, not_connected_error,
+    timeout_error, transport_error,
+};
 use super::retry::{RetryLadder, RetryPolicy};
-use super::runtime::DaemonUpdate;
+use super::runtime::{DaemonUpdate, UiRequest};
 use super::status::{ConnectionState, DaemonStatus};
 
 /// 握手（连接 + ClientHello + ServerHello）**总**超时（绝对截止时间，不按帧重置）。
@@ -52,12 +57,14 @@ const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// UI → 后台命令（有界通道，UI 只 `try_send`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WorkerCommand {
     /// 立即重连（清空退避阶梯）。
     ReconnectNow,
     /// 退出后台线程。
     Shutdown,
+    /// UI 提交的一次 RPC 请求（`request_id` 已由 UI 侧生成）。
+    Request(Box<UiRequest>),
 }
 
 /// 后台线程配置。
@@ -67,6 +74,8 @@ pub(crate) struct WorkerConfig {
     pub client_version: String,
     /// 握手绝对截止时间（测试可注入短预算，不污染公开 API）。
     pub handshake_timeout: Duration,
+    /// 单个 UI 请求的绝对等待上限（测试可注入短预算）。
+    pub request_timeout: Duration,
 }
 
 /// 后台线程入口（阻塞直到收到 shutdown 或 UI 通道关闭）。
@@ -112,6 +121,41 @@ async fn connect_loop(
                 let outcome = session.run(commands, updates).await;
                 ladder.note_connection_closed(connected_at.elapsed());
                 status = session.take_status();
+                // 会话结束：先交付已排队但未投递的结局，再把剩余在途请求收口为断线失败。
+                let reason = match &outcome {
+                    SessionOutcome::Shutdown => "应用已关闭守护进程连接",
+                    SessionOutcome::Reconnect => "已按用户请求重新连接",
+                    SessionOutcome::Disconnect(reason) => reason.as_str(),
+                };
+                let flushed = session.take_outcomes();
+                let mut reconnect_requested = false;
+                if !flushed.is_empty() {
+                    match deliver_outcomes(updates, commands, flushed).await {
+                        FailureDelivery::Delivered { reconnect } => {
+                            reconnect_requested |= reconnect;
+                        }
+                        FailureDelivery::Stop => return,
+                    }
+                }
+                let pending = session.take_inflight();
+                match deliver_failures(
+                    updates,
+                    commands,
+                    pending,
+                    RequestOutcome::Transport(Box::new(disconnected_error(reason))),
+                )
+                .await
+                {
+                    FailureDelivery::Delivered { reconnect } => {
+                        reconnect_requested |= reconnect;
+                    }
+                    FailureDelivery::Stop => return,
+                }
+                if reconnect_requested {
+                    ladder.reset();
+                    status.last_error = None;
+                    continue;
+                }
                 match outcome {
                     SessionOutcome::Shutdown => {
                         let _ = send_status(updates, &status, &mut last_sent);
@@ -145,7 +189,7 @@ async fn connect_loop(
                     }
                     StatusDelivery::Delivered => {}
                 }
-                if !park(commands).await {
+                if !park(commands, updates).await {
                     return;
                 }
                 ladder.reset();
@@ -163,7 +207,7 @@ async fn connect_loop(
                     }
                     StatusDelivery::Delivered => {}
                 }
-                if !park(commands).await {
+                if !park(commands, updates).await {
                     return;
                 }
                 ladder.reset();
@@ -182,21 +226,137 @@ async fn connect_loop(
         if !send_status(updates, &status, &mut last_sent) {
             return;
         }
-        tokio::select! {
-            command = commands.recv() => match command {
-                Some(WorkerCommand::Shutdown) | None => return,
-                Some(WorkerCommand::ReconnectNow) => ladder.reset(),
-            },
-            () = sleep(delay) => {}
+        // 退避等待期间到达的请求无法被服务：逐个立即失败，不排队等到下一轮。
+        let deadline = Instant::now() + delay;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(WorkerCommand::Shutdown) | None => return,
+                    Some(WorkerCommand::ReconnectNow) => {
+                        ladder.reset();
+                        break;
+                    }
+                    Some(WorkerCommand::Request(request)) => {
+                        let _ = deliver_failures(
+                            updates,
+                            commands,
+                            vec![request.request_id],
+                            RequestOutcome::Transport(Box::new(not_connected_error())),
+                        )
+                        .await;
+                    }
+                },
+                () = sleep(remaining) => break,
+            }
         }
     }
 }
 
 /// 停等显式唤醒：返回 `true` 表示收到重连请求，`false` 表示应退出。
-async fn park(commands: &mut mpsc::Receiver<WorkerCommand>) -> bool {
-    match commands.recv().await {
-        Some(WorkerCommand::ReconnectNow) => true,
-        Some(WorkerCommand::Shutdown) | None => false,
+async fn park(
+    commands: &mut mpsc::Receiver<WorkerCommand>,
+    updates: &mpsc::Sender<DaemonUpdate>,
+) -> bool {
+    loop {
+        match commands.recv().await {
+            Some(WorkerCommand::ReconnectNow) => return true,
+            Some(WorkerCommand::Shutdown) | None => return false,
+            Some(WorkerCommand::Request(request)) => {
+                let _ = deliver_failures(
+                    updates,
+                    commands,
+                    vec![request.request_id],
+                    RequestOutcome::Transport(Box::new(not_connected_error())),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+/// 失败/结局交付的结果。
+enum FailureDelivery {
+    /// 已交付；`reconnect` 表示交付期间收到显式重连请求。
+    Delivered { reconnect: bool },
+    /// UI 已释放或收到 shutdown：调用方应结束后台线程。
+    Stop,
+}
+
+/// 把一批请求以同一结局交付 UI。
+///
+/// **不静默丢弃**：等待的是通道许可（UI 排空即唤醒），不设固定超时；
+/// 只有 UI 释放（接收端关闭）或应用显式 shutdown 才会终止交付——此时已无界面
+/// 可通知，不存在「界面仍在运行但请求永远没有结局」的状态。
+/// 交付期间新到的 `Request` 同样无法服务，并入本批次一起失败。
+async fn deliver_failures(
+    updates: &mpsc::Sender<DaemonUpdate>,
+    commands: &mut mpsc::Receiver<WorkerCommand>,
+    mut request_ids: Vec<String>,
+    outcome: RequestOutcome,
+) -> FailureDelivery {
+    let mut reconnect = false;
+    loop {
+        if request_ids.is_empty() {
+            return FailureDelivery::Delivered { reconnect };
+        }
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                Some(WorkerCommand::ReconnectNow) => reconnect = true,
+                Some(WorkerCommand::Shutdown) | None => return FailureDelivery::Stop,
+                Some(WorkerCommand::Request(request)) => request_ids.push(request.request_id),
+            },
+            permit = updates.reserve() => match permit {
+                Ok(permit) => {
+                    permit.send(DaemonUpdate::RequestsFailed {
+                        request_ids: std::mem::take(&mut request_ids),
+                        outcome: outcome.clone(),
+                    });
+                    return FailureDelivery::Delivered { reconnect };
+                }
+                Err(_) => return FailureDelivery::Stop,
+            },
+        }
+    }
+}
+
+/// 把会话里已排队但尚未投递的请求结局逐个交付 UI。
+async fn deliver_outcomes(
+    updates: &mpsc::Sender<DaemonUpdate>,
+    commands: &mut mpsc::Receiver<WorkerCommand>,
+    outcomes: Vec<(String, RequestOutcome)>,
+) -> FailureDelivery {
+    let mut reconnect = false;
+    let mut queue = VecDeque::from(outcomes);
+    loop {
+        if queue.is_empty() {
+            return FailureDelivery::Delivered { reconnect };
+        }
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                Some(WorkerCommand::ReconnectNow) => reconnect = true,
+                Some(WorkerCommand::Shutdown) | None => return FailureDelivery::Stop,
+                Some(WorkerCommand::Request(request)) => queue.push_back((
+                    request.request_id,
+                    RequestOutcome::Transport(Box::new(not_connected_error())),
+                )),
+            },
+            permit = updates.reserve() => match permit {
+                Ok(permit) => match queue.pop_front() {
+                    Some((request_id, outcome)) => permit.send(DaemonUpdate::Response {
+                        request_id,
+                        outcome,
+                    }),
+                    None => return FailureDelivery::Delivered { reconnect },
+                },
+                Err(_) => return FailureDelivery::Stop,
+            },
+        }
     }
 }
 
@@ -242,20 +402,32 @@ async fn send_status_reliable(
     if last_sent.as_ref() == Some(status) {
         return StatusDelivery::Delivered;
     }
-    tokio::select! {
-        biased;
-        command = commands.recv() => match command {
-            Some(WorkerCommand::ReconnectNow) => StatusDelivery::ReconnectRequested,
-            Some(WorkerCommand::Shutdown) | None => StatusDelivery::Closed,
-        },
-        permit = updates.reserve() => match permit {
-            Ok(permit) => {
-                permit.send(DaemonUpdate::Status(status.clone()));
-                *last_sent = Some(status.clone());
-                StatusDelivery::Delivered
-            }
-            Err(_) => StatusDelivery::Closed,
-        },
+    loop {
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                Some(WorkerCommand::ReconnectNow) => return StatusDelivery::ReconnectRequested,
+                Some(WorkerCommand::Shutdown) | None => return StatusDelivery::Closed,
+                Some(WorkerCommand::Request(request)) => {
+                    // 终态不再服务新请求：立即给出可执行失败，不挂起。
+                    let _ = deliver_failures(
+                        updates,
+                        commands,
+                        vec![request.request_id],
+                        RequestOutcome::Transport(Box::new(not_connected_error())),
+                    )
+                    .await;
+                }
+            },
+            permit = updates.reserve() => return match permit {
+                Ok(permit) => {
+                    permit.send(DaemonUpdate::Status(status.clone()));
+                    *last_sent = Some(status.clone());
+                    StatusDelivery::Delivered
+                }
+                Err(_) => StatusDelivery::Closed,
+            },
+        }
     }
 }
 
@@ -301,6 +473,7 @@ impl HandshakeDeadline {
 /// `Shutdown`/命令通道关闭立即使后台线程退出，`ReconnectNow` 则放弃本次尝试。
 async fn handshake_step<F, T>(
     commands: &mut mpsc::Receiver<WorkerCommand>,
+    updates: &mpsc::Sender<DaemonUpdate>,
     deadline: &HandshakeDeadline,
     cap: Option<Duration>,
     stage: &'static str,
@@ -315,18 +488,48 @@ where
         )));
     };
     let budget = cap.map_or(remaining, |cap| remaining.min(cap));
-    tokio::select! {
-        biased;
-        command = commands.recv() => match command {
-            Some(WorkerCommand::ReconnectNow) => Err(ConnectFailure::ReconnectRequested),
-            Some(WorkerCommand::Shutdown) | None => Err(ConnectFailure::Closed),
-        },
-        result = timeout(budget, future) => match result {
-            Ok(value) => Ok(value),
-            Err(_) => Err(ConnectFailure::Transient(format!(
+    let step_deadline = Instant::now() + budget;
+    tokio::pin!(future);
+    loop {
+        let Some(total_left) = deadline.remaining() else {
+            return Err(ConnectFailure::Transient(format!(
+                "握手总预算耗尽（阶段 {stage}）"
+            )));
+        };
+        let step_left = step_deadline.saturating_duration_since(Instant::now());
+        if step_left.is_zero() {
+            return Err(ConnectFailure::Transient(format!(
                 "握手阶段 {stage} 超出截止时间"
-            ))),
-        },
+            )));
+        }
+        let step_budget = step_left.min(total_left);
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                Some(WorkerCommand::ReconnectNow) => {
+                    return Err(ConnectFailure::ReconnectRequested);
+                }
+                Some(WorkerCommand::Shutdown) | None => return Err(ConnectFailure::Closed),
+                Some(WorkerCommand::Request(request)) => {
+                    // 握手尚未完成，无法为该请求建立响应通道：立即失败而不是挂起等待。
+                    let _ = deliver_failures(
+                        updates,
+                        commands,
+                        vec![request.request_id],
+                        RequestOutcome::Transport(Box::new(not_connected_error())),
+                    )
+                    .await;
+                }
+            },
+            result = timeout(step_budget, &mut future) => {
+                return match result {
+                    Ok(value) => Ok(value),
+                    Err(_) => Err(ConnectFailure::Transient(format!(
+                        "握手阶段 {stage} 超出截止时间"
+                    ))),
+                };
+            }
+        }
     }
 }
 
@@ -341,10 +544,12 @@ enum CatchUpError {
     Reconnect(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FrameEffect {
+/// 单个文本帧对会话的影响。
+enum TextEffect {
     Continue,
     Reconnect,
+    /// 收到了一个 RPC 响应（可能是 UI 请求，也可能是追平请求）。
+    Response(Box<RpcResponse>),
 }
 
 enum ParsedFrame {
@@ -399,6 +604,7 @@ async fn open_session(
 
     let socket = match handshake_step(
         commands,
+        updates,
         &deadline,
         None,
         "connect",
@@ -424,6 +630,7 @@ async fn open_session(
         .map_err(|error| ConnectFailure::Rejected(format!("握手帧序列化失败：{error}")))?;
     match handshake_step(
         commands,
+        updates,
         &deadline,
         None,
         "client_hello",
@@ -441,18 +648,26 @@ async fn open_session(
 
     let server_hello = loop {
         // 每一轮只消耗剩余预算：持续滴发未知帧的守护进程无法无限延长握手。
-        let frame =
-            match handshake_step(commands, &deadline, None, "server_hello", stream.next()).await? {
-                Some(Ok(frame)) => frame,
-                Some(Err(error)) => {
-                    return Err(ConnectFailure::Transient(format!("握手读取失败：{error}")));
-                }
-                None => {
-                    return Err(ConnectFailure::Transient(
-                        "守护进程在握手阶段关闭连接".to_owned(),
-                    ));
-                }
-            };
+        let frame = match handshake_step(
+            commands,
+            updates,
+            &deadline,
+            None,
+            "server_hello",
+            stream.next(),
+        )
+        .await?
+        {
+            Some(Ok(frame)) => frame,
+            Some(Err(error)) => {
+                return Err(ConnectFailure::Transient(format!("握手读取失败：{error}")));
+            }
+            None => {
+                return Err(ConnectFailure::Transient(
+                    "守护进程在握手阶段关闭连接".to_owned(),
+                ));
+            }
+        };
         match frame {
             Message::Text(raw) => match parse_frame(raw.as_str()) {
                 ParsedFrame::Hello(hello) => break hello,
@@ -497,6 +712,7 @@ async fn open_session(
     // 绝不在「UI 没有基线」的状态下进入事件循环；同时受握手绝对截止时间约束。
     match handshake_step(
         commands,
+        updates,
         &deadline,
         Some(SNAPSHOT_SEND_TIMEOUT),
         "snapshot",
@@ -521,6 +737,9 @@ async fn open_session(
             status: status.clone(),
             last_sent: None,
             request_seq: 0,
+            inflight: BTreeMap::new(),
+            outcomes: VecDeque::new(),
+            request_timeout: config.request_timeout,
         },
         Instant::now(),
     ))
@@ -537,11 +756,98 @@ struct Session {
     status: DaemonStatus,
     last_sent: Option<DaemonStatus>,
     request_seq: u64,
+    /// 已发出、尚未等到响应的 UI 请求：`request_id → 绝对截止时间`。
+    inflight: BTreeMap<String, Instant>,
+    /// 待交付 UI 的请求结局（有界，与事件共用投递许可）。
+    outcomes: VecDeque<(String, RequestOutcome)>,
+    /// 单个请求的绝对等待上限（默认 [`REQUEST_TIMEOUT`]，测试可注入短预算）。
+    request_timeout: Duration,
 }
 
 impl Session {
     fn take_status(&mut self) -> DaemonStatus {
         std::mem::take(&mut self.status)
+    }
+
+    /// 取走所有在途请求 ID（会话结束时由上层统一失败）。
+    fn take_inflight(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self.inflight.keys().cloned().collect();
+        self.inflight.clear();
+        ids
+    }
+
+    /// 取走已排队但尚未投递 UI 的请求结局。
+    ///
+    /// 会话结束时这些结局必须由上层继续交付，否则「响应刚到就断线」的请求会
+    /// 随着 Session 一起被丢弃，UI 永远等不到结局。
+    fn take_outcomes(&mut self) -> Vec<(String, RequestOutcome)> {
+        self.outcomes.drain(..).collect()
+    }
+
+    /// 把已超时的在途请求转成明确的传输失败（不无限等待）。
+    fn expire_requests(&mut self) {
+        if self.inflight.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let expired: Vec<String> = self
+            .inflight
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for request_id in expired {
+            self.inflight.remove(&request_id);
+            self.outcomes.push_back((
+                request_id,
+                RequestOutcome::Transport(Box::new(timeout_error())),
+            ));
+        }
+    }
+
+    /// 发出一条 UI 请求帧，并登记截止时间。
+    ///
+    /// 返回 `false` 表示写入失败（连接已坏），调用方应走断线重连。
+    async fn dispatch_request(&mut self, request: UiRequest) -> bool {
+        let request_id = request.request_id.clone();
+        let frame = RpcRequest {
+            request_id: request_id.clone(),
+            command: request.command,
+        };
+        let raw = match serde_json::to_string(&frame) {
+            Ok(raw) => raw,
+            Err(error) => {
+                // 本地序列化失败：立即给出可执行失败，不占用连接。
+                self.outcomes.push_back((
+                    request_id,
+                    RequestOutcome::Transport(Box::new(transport_error(
+                        format!("请求序列化失败：{error}"),
+                        "这是客户端本地错误，请把该 request_id 报告给开发者",
+                    ))),
+                ));
+                return true;
+            }
+        };
+        match timeout(
+            REQUEST_SEND_TIMEOUT,
+            self.sink.send(Message::Text(raw.into())),
+        )
+        .await
+        {
+            Ok(Ok(())) => {
+                self.inflight
+                    .insert(request_id, Instant::now() + self.request_timeout);
+                true
+            }
+            Ok(Err(error)) => {
+                self.status.last_error = Some(format!("请求发送失败：{error}"));
+                false
+            }
+            Err(_) => {
+                self.status.last_error = Some("请求发送超时".to_owned());
+                false
+            }
+        }
     }
 
     async fn run(
@@ -550,10 +856,22 @@ impl Session {
         updates: &mpsc::Sender<DaemonUpdate>,
     ) -> SessionOutcome {
         loop {
+            self.expire_requests();
             self.refresh_status();
-            let deliverable = !self.pending.is_empty() || self.status_dirty();
+            let deliverable =
+                !self.pending.is_empty() || !self.outcomes.is_empty() || self.status_dirty();
+            // 连接安静时也必须有定时器唤醒：否则在途请求的截止时间永远不会被检查。
+            let next_deadline = self.inflight.values().copied().min();
+            let request_timer = next_deadline
+                .map(|deadline| tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)));
             tokio::select! {
                 biased;
+                // 定时器分支只负责唤醒：真正的过期判定在循环开头的 expire_requests。
+                () = async { match request_timer {
+                    Some(timer) => timer.await,
+                    // 没有任何在途请求时永不就绪（`biased` 下不阻住其他分支）。
+                    None => std::future::pending::<()>().await,
+                } } => {}
                 command = commands.recv() => match command {
                     Some(WorkerCommand::ReconnectNow) => {
                         self.close().await;
@@ -563,6 +881,14 @@ impl Session {
                         self.close().await;
                         return SessionOutcome::Shutdown;
                     }
+                    Some(WorkerCommand::Request(request)) => {
+                        if !self.dispatch_request(*request).await {
+                            self.close().await;
+                            return SessionOutcome::Disconnect(
+                                "请求写入失败，连接已重建".to_owned(),
+                            );
+                        }
+                    }
                 },
                 // 守护进程不再来帧时，UI 排空通道也必须能唤醒投递。
                 permit = updates.reserve(), if deliverable => match permit {
@@ -571,11 +897,25 @@ impl Session {
                 },
                 frame = self.stream.next() => match frame {
                     Some(Ok(Message::Text(raw))) => {
-                        if self.on_text(raw.as_str()) == FrameEffect::Reconnect {
-                            self.close().await;
-                            return SessionOutcome::Disconnect(
-                                "事件缓冲溢出或游标缺口，已重新握手取快照".to_owned(),
-                            );
+                        match self.on_text(raw.as_str()) {
+                            TextEffect::Continue => {}
+                            TextEffect::Reconnect => {
+                                self.close().await;
+                                return SessionOutcome::Disconnect(
+                                    "事件缓冲溢出或游标缺口，已重新握手取快照".to_owned(),
+                                );
+                            }
+                            TextEffect::Response(response) => {
+                                let response = *response;
+                                // 只交付 UI 自己发出的请求；追平内部响应由 await_response 消费。
+                                let request_id = response.request_id.clone();
+                                if self.inflight.remove(&request_id).is_some() {
+                                    self.outcomes.push_back((
+                                        request_id,
+                                        RequestOutcome::from_response(response),
+                                    ));
+                                }
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
@@ -604,19 +944,23 @@ impl Session {
         }
     }
 
-    fn on_text(&mut self, raw: &str) -> FrameEffect {
-        let ParsedFrame::Event(event) = parse_frame(raw) else {
-            return FrameEffect::Continue;
-        };
-        if self.inbox.push(event) {
-            // 未应用队列溢出：宁可重连重取快照，也不静默丢事件。
-            return FrameEffect::Reconnect;
+    fn on_text(&mut self, raw: &str) -> TextEffect {
+        match parse_frame(raw) {
+            ParsedFrame::Event(event) => {
+                if self.inbox.push(event) {
+                    // 未应用队列溢出：宁可重连重取快照，也不静默丢事件。
+                    return TextEffect::Reconnect;
+                }
+                if self.pump() {
+                    // 已应用事件缓冲溢出：UI 投影会永久缺事件，必须重同步。
+                    return TextEffect::Reconnect;
+                }
+                TextEffect::Continue
+            }
+            ParsedFrame::Response(response) => TextEffect::Response(Box::new(response)),
+            // 握手前不应再出现 Hello；未知帧一律忽略（不打断连接）。
+            ParsedFrame::Hello(_) | ParsedFrame::Unknown => TextEffect::Continue,
         }
-        if self.pump() {
-            // 已应用事件缓冲溢出：UI 投影会永久缺事件，必须重同步。
-            return FrameEffect::Reconnect;
-        }
-        FrameEffect::Continue
     }
 
     /// 把 inbox 中连续的事件推进游标并转入 pending；遇到缺口即停。
@@ -759,12 +1103,29 @@ impl Session {
                             CatchUpError::Reconnect("已请求重连".to_owned())
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
+                        Some(WorkerCommand::Request(request)) => {
+                            // 追平期间不插入写帧（会与分页响应交错），也不为此重连：
+                            // 以明确的「不可服务」错误结案，下一次交互可正常重试。
+                            self.outcomes.push_back((
+                                request.request_id,
+                                RequestOutcome::Transport(Box::new(busy_error())),
+                            ));
+                            continue;
+                        }
                     });
                 }
                 frame = self.stream.next() => match frame {
                     Some(Ok(Message::Text(raw))) => match parse_frame(raw.as_str()) {
                         ParsedFrame::Response(response) if response.request_id == request_id => {
                             return Ok(response);
+                        }
+                        ParsedFrame::Response(response) => {
+                            // 追平期间到达的 UI 请求响应也必须交付，不能当未知帧丢掉。
+                            let id = response.request_id.clone();
+                            if self.inflight.remove(&id).is_some() {
+                                self.outcomes
+                                    .push_back((id, RequestOutcome::from_response(response)));
+                            }
                         }
                         ParsedFrame::Event(event) => {
                             if self.inbox.push(event) {
@@ -802,6 +1163,13 @@ impl Session {
     /// 用已预留的通道许可投递一批（事件优先，无事件时投递状态）。
     fn deliver(&mut self, permit: mpsc::Permit<'_, DaemonUpdate>) {
         self.refresh_status();
+        if let Some((request_id, outcome)) = self.outcomes.pop_front() {
+            permit.send(DaemonUpdate::Response {
+                request_id,
+                outcome,
+            });
+            return;
+        }
         if self.pending.is_empty() {
             permit.send(DaemonUpdate::Status(self.status.clone()));
         } else {
@@ -825,7 +1193,7 @@ impl Session {
     ) -> Result<(), CatchUpError> {
         loop {
             self.refresh_status();
-            if self.pending.is_empty() && !self.status_dirty() {
+            if self.pending.is_empty() && self.outcomes.is_empty() && !self.status_dirty() {
                 return Ok(());
             }
             tokio::select! {
@@ -836,6 +1204,14 @@ impl Session {
                             CatchUpError::Reconnect("已请求重连".to_owned())
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
+                        Some(WorkerCommand::Request(request)) => {
+                            // 同上：追平期间不插入写帧，也不为单个 UI 请求重启连接。
+                            self.outcomes.push_back((
+                                request.request_id,
+                                RequestOutcome::Transport(Box::new(busy_error())),
+                            ));
+                            continue;
+                        }
                     });
                 }
                 permit = updates.reserve() => match permit {
@@ -859,6 +1235,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::requests::REQUEST_TIMEOUT;
     use std::net::TcpListener as StdTcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -915,6 +1292,7 @@ mod tests {
             retry: RetryPolicy::for_tests(),
             client_version: "test".to_owned(),
             handshake_timeout,
+            request_timeout: REQUEST_TIMEOUT,
         }
     }
 

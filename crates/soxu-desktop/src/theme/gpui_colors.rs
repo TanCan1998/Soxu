@@ -232,6 +232,88 @@ impl Palette {
             semantic_code_wash: translucent_hsla(light::SEMANTIC_CODE_WASH),
         }
     }
+
+    /// 两套色板的逐通道插值（主题短过渡用，`pages/07` §7.1 的 `blend` 语义）。
+    ///
+    /// `t` 已由调用方按 `ease_out_expo` 归一化到 `0..=1`；减弱动效时调用方直接传 `1.0`
+    /// （不改变主题本身是否生效，只跳过中间帧）。
+    pub fn lerp(from: &Palette, to: &Palette, t: f32) -> Palette {
+        let t = t.clamp(0.0, 1.0);
+        macro_rules! palette_lerp {
+            ($($field:ident),* $(,)?) => {
+                Palette {
+                    // 明暗标记取目标值，避免中间帧被判成“半暗”而触发断言。
+                    is_dark: to.is_dark,
+                    $( $field: lerp_hsla(from.$field, to.$field, t), )*
+                }
+            };
+        }
+        palette_lerp!(
+            surface_inset,
+            surface_canvas,
+            surface_sidebar,
+            surface_card,
+            surface_card_muted,
+            surface_raised,
+            surface_composer,
+            surface_floating,
+            surface_control,
+            surface_terminal,
+            surface_scrim,
+            surface_header_glass,
+            interaction_hover,
+            interaction_selected,
+            interaction_pressed,
+            interaction_selection,
+            interaction_scrollbar_thumb,
+            interaction_scrollbar_thumb_hover,
+            text_primary,
+            text_secondary,
+            text_tertiary,
+            text_ghost,
+            text_code,
+            border_hairline,
+            border_subtle,
+            border_strong,
+            border_focus_ring,
+            action_inverse,
+            action_inverse_hover,
+            action_on_inverse,
+            action_disabled_bg,
+            action_disabled_fg,
+            semantic_accent,
+            semantic_accent_soft,
+            semantic_accent_border,
+            semantic_running,
+            semantic_success,
+            semantic_warning,
+            semantic_danger,
+            semantic_handoff,
+            semantic_code_wash,
+        )
+    }
+}
+
+/// 单个颜色的 HSLA 插值：色相走最短弧，其余通道线性插值。
+fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let mut delta_hue = to.h - from.h;
+    if delta_hue > 0.5 {
+        delta_hue -= 1.0;
+    } else if delta_hue < -0.5 {
+        delta_hue += 1.0;
+    }
+    let mut hue = from.h + delta_hue * t;
+    if hue < 0.0 {
+        hue += 1.0;
+    } else if hue >= 1.0 {
+        hue -= 1.0;
+    }
+    Hsla {
+        h: hue,
+        s: from.s + (to.s - from.s) * t,
+        l: from.l + (to.l - from.l) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
 }
 
 /// 强调色预设（`accentPresets.*`），每枚预设提供深/浅两种不透明色。

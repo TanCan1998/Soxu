@@ -16,6 +16,7 @@
 pub mod cursor;
 pub mod endpoint;
 pub mod projection;
+pub mod requests;
 pub mod retry;
 pub mod runtime;
 pub mod status;
@@ -24,6 +25,12 @@ mod worker;
 pub use cursor::{CursorDecision, EVENT_BUFFER_CAPACITY, EventBuffer, EventCursor};
 pub use endpoint::{DAEMON_ADDR_ENV, DEFAULT_DAEMON_ADDR, DaemonEndpoint, EndpointError};
 pub use projection::{DaemonProjection, SnapshotCounts};
+pub use requests::{
+    DESKTOP_REQUEST_PREFIX, REQUEST_TIMEOUT, RequestError, RequestIdGenerator, RequestOutcome,
+    busy_error, not_connected_error, timeout_error, transport_error,
+};
 pub use retry::{RetryLadder, RetryPolicy};
-pub use runtime::{DaemonConnection, DaemonConnectionError, DaemonUpdate, UI_CHANNEL_CAPACITY};
+pub use runtime::{
+    DaemonConnection, DaemonConnectionError, DaemonUpdate, UI_CHANNEL_CAPACITY, UiRequest,
+};
 pub use status::{ConnectionState, DaemonStatus};
