@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-11-30T09:05:03Z",
+  "updated_at": "2026-11-30T09:49:43Z",
   "files": {
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "aa7056a239013d9fcfdec99a3de4d45dc4343584f12fe559974b7b7d2bc304d8",
-      "size": 204762,
-      "normalized_sha256": "aa7056a239013d9fcfdec99a3de4d45dc4343584f12fe559974b7b7d2bc304d8"
+      "sha256": "cb991cdb62afdb5ebcbe8a9569c148833e8a913a213ce09a6b1f3662f41a8775",
+      "size": 204945,
+      "normalized_sha256": "cb991cdb62afdb5ebcbe8a9569c148833e8a913a213ce09a6b1f3662f41a8775"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2057,9 +2057,9 @@
     },
     "docs/ops/LESSONS.md": {
       "role": "index",
-      "sha256": "b79e8dd7a9eb5160d0472d74b1bb5b4b86f413af5ed5343e1b41f183e8cf02a9",
-      "size": 69149,
-      "normalized_sha256": "b79e8dd7a9eb5160d0472d74b1bb5b4b86f413af5ed5343e1b41f183e8cf02a9"
+      "sha256": "5e0c88cdada21bb2cd3970d9dcd7a78d92e24916b8ae8a2e4b3520a39b5e1873",
+      "size": 72180,
+      "normalized_sha256": "5e0c88cdada21bb2cd3970d9dcd7a78d92e24916b8ae8a2e4b3520a39b5e1873"
     },
     "docs/ops/PROGRESS-ARCHIVE.md": {
       "role": "index",
@@ -2069,15 +2069,15 @@
     },
     "docs/ops/PROGRESS.md": {
       "role": "index",
-      "sha256": "1a4a04eb3bc868e38a7effe77d69bcc21f6fdad086f5c7f5ea22a194e7bcec6e",
-      "size": 25983,
-      "normalized_sha256": "1a4a04eb3bc868e38a7effe77d69bcc21f6fdad086f5c7f5ea22a194e7bcec6e"
+      "sha256": "a0990e42b49600f0b9eb9af28035a4912da36982006e66224cefe4c31d17b88b",
+      "size": 29823,
+      "normalized_sha256": "a0990e42b49600f0b9eb9af28035a4912da36982006e66224cefe4c31d17b88b"
     },
     "docs/ops/RELEASE_NOTES-v0.1.0.md": {
       "role": "index",
-      "sha256": "85f34ec37abbdbd7ffa05ffa8df504f4ebb697210db4049be77f7a1d7ceb891d",
-      "size": 23957,
-      "normalized_sha256": "85f34ec37abbdbd7ffa05ffa8df504f4ebb697210db4049be77f7a1d7ceb891d"
+      "sha256": "507aef410721e0db1f24e78291863910703f4d00b5410b0ed3eb85c2ee7acf2f",
+      "size": 26382,
+      "normalized_sha256": "507aef410721e0db1f24e78291863910703f4d00b5410b0ed3eb85c2ee7acf2f"
     },
     "docs/user/getting-started.md": {
       "role": "index",
