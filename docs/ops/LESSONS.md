@@ -28,8 +28,6 @@
 | `L-008` | 系统盘与缓存治理 | 禁止把大型 target/长留产物堆在系统盘 `%TEMP%`；禁止给 `%TEMP%` 根建 Junction；波次收口巡检残留 | `L3 · Seen 1×` | 波次微复盘检查表 / 本文 |
 | `L-009` | `.ps1` 测试退出码 | PowerShell 测试脚本调完负向外部子进程后末尾必写 `exit 0`，防 CI `shell: pwsh` 继承非零 `$LASTEXITCODE` | `L3 · Seen 1×` | `test-*.ps1` / 本文 |
 | `L-010` | PR 关联与防竞态合入 | PR 正文裸写 `Closes #<num>` 不套反引号；合入强制带 `--match-head-commit <reviewed_sha>` | `L3 · Seen 1×` | `CODE_STANDARDS.md` / `SKILL.md` / 本文 |
-| `L-011` | `.ps1` UTF-8 防乱码 | 中文 Windows 无终端宿主默认 CP936；读写 `git` 输出的门禁脚本开头必设 `Console/OutputEncoding = UTF8` | `L3 · Seen 1×` | `check-all.ps1` / `verify-commits-and-privacy.ps1` |
-| `L-012` | Pi 上下文与缓存 | 项目级 `.pi/settings.json` 必设 `autoload: false` + `["!**"]` 禁 `context-mode` 防 `.pi/npm/` 漂移，且 `trust.json` 覆 worktrees | `L3 · Seen 1×` | `.pi/settings.json` / `.gitignore` / `SKILL.md` |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
 | `L-015` | 管道退出码 | `cargo ... \| tail` 拿到的是 `tail` 的 0；WSL/Linux 验证脚本必 `set -euo pipefail` 或查 `${PIPESTATUS[0]}`，重跑前 `--no-run` 重建并核对二进制 SHA/mtime | `L2 · Seen 1×` | 本文 / 波次验收 |
@@ -39,11 +37,13 @@
 | `L-019` | 平台能力夹具 | 文件名含非法 UTF-8 字节的夹具只在 Linux 建立盘语义：`macos-15` Runner 对 `diff.rs` 同类夹具实测 `fs::write` 返回 `EILSEQ`，`probe.rs`/`worktrees.rs` 的 `create_dir`/`write` 属同因推断且未原生复现，不得借此推断 Darwin 或其他文件系统整体能力。此类用例一律 `#[cfg(target_os = "linux")]`，不得用 `cfg(unix)` 广域桶；测试名与 `cfg` 同口径，并一次性搜完同 crate 兄弟集测 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 | `L-023` | CI 触发丢失兜底 | PR push（synchronize）/ reopen 后若远端长时间无对应 run（用 `actions/runs?head_sha=<sha>` 查 API 计数为 0 即确认事件丢失，不要反复盲推或重开 PR 空转），先等一个队列周期，再用 `gh workflow run ci.yml --ref <分支> -f mode=scope` 对同一棵树做 dispatch 复验并在 PR 说明单列该 run 证据；事件恢复后以正式 pull_request run 作为最终合并门禁 | `L2 · Seen 1×` | 本文 / 波次验收 |
-| `L-024` | 前端预览生成物越界 | `pnpm run build:preview` / 设计门禁脚本会重写 `design-system/soxu/preview.html`（不在移动端或桌面端任务的 Owned Paths 内）。跑完前端构建后必须 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；需要变更预览页时另开设计系统任务 | `L2 · Seen 2×` | 本文 / 波次验收 |
+| `L-024` | 前端预览生成物越界 | `build:preview` / 设计门禁会重写 `design-system/soxu/preview.html`（常不在任务的 Owned Paths 内）：跑完必 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；确需更新预览页另开设计系统任务 | `L3 · Seen 3×` | 本文 / 波次验收（`CODE_STANDARDS.md` 与防呆脚本待主控落地） |
 | `L-025` | 工作树回收与合入判定 | `gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 3×` | 本文 / 波次验收 |
 | `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
 | `L-027` | ConPTY 读泵与取消证据 | Windows ConPTY 读端不保证 EOF；进程树证明与输出泵收敛必须分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据。取消路径必用读终态判据：`CancelSynchronousIo` 成功 ≠ 读被中止，`ERROR_OPERATION_ABORTED(995)` 才算中止，`ERROR_BROKEN_PIPE(109)` 是 EOF；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台，`CreateProcess` 期间须临时清空并恢复 std 句柄 | `L3 · Seen 2×` | `pty/backend.rs` / 本文 / 波次验收 |
 | `L-028` | 门禁退出判据 | 本地 `check-all` 被外层超时终止时，日志可能停在某个 `running N tests`，既无通过标记也非测试失败：先跑 `detect-check-scope.ps1 -IncludeWorkingTree -Json` 看计划与 `fallbackReasons`、确认无活动 `cargo`/`rustc`、读完整日志尾部与退出证据；新增只读脚本先修归因（`#260` 已于 `1c64da6` 把只读运维脚本登记为治理级门禁范围），确有全量需求则后台运行并捕获真实退出码，禁止用截断日志或末尾 `running` 冒充全绿/失败 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
+| `L-029` | 预览伺服旧产物 | `dist/` 与 `dist-preview/` 是**两条独立产物**：4176 只读 `dist-preview/desktop.html`、4177 只读 `dist/`，改完前端必须重建**被伺服的那一条**；只看「页面能打开」会连续伺服旧构建。验收前必比对伺服产物与当前基线的字节/SHA，差异要写清是「无可见影响」还是「视觉已变」 | `L3 · Seen 3× (2026-11-30，#270/#276/#279)` | 本文 / 波次验收 / 预览验收文档 |
+| `L-030` | PR 正文与最终 diff | 向已开 PR 追加提交后，正文里的范围/文件清单/证据会与最终 diff 脱节：每次追加提交都要重写正文的「改动范围/证据/已知边界」，合入前以 `gh pr diff --name-only` 对照正文自检，禁止沿用首版描述 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 
 ---
 
@@ -166,9 +166,11 @@
 - **验证方式**：dispatch run `46063223938`（Darwin Clippy 通过）与 pull_request run `46065749309`（全绿）双证据落档；**状态**：活跃。
 
 ### `L-024` 前端构建会重写设计系统预览页，必须按白名单恢复
-- **场景与根因**（`Seen 2× (2026-11-28)`）：`#123` 的 PWA 任务执行 `pnpm run build:preview` 后，`design-system/soxu/preview.html` 被重新生成并出现在 `git status`，超出该任务 Owned Paths；若随 PR 提交会把构建副作用混入业务 PR。
+- **场景与根因**（`Seen 3× (2026-11-28, 2026-11-30)`）：`#123` 的 PWA 任务执行 `pnpm run build:preview` 后，`design-system/soxu/preview.html` 被重新生成并出现在 `git status`，超出该任务 Owned Paths；若随 PR 提交会把构建副作用混入业务 PR。第三次同类：`#278`、`#276`、`#279` 三个连续 PR 均在跑完前端构建后重写了该文件，均由执行代理手工 `git restore` 撤销——同一动作第三次靠人记得，说明只靠纪律已经不够。
 - **预防动作**：前端/移动端任务在构建验证后统一 `git restore -- design-system/soxu/preview.html`（或按任务书指定路径恢复），并在 PR 的「已知边界」注明该生成物未纳入本 PR；确需更新预览页时交由设计系统专门任务。
-- **验证方式**：`#123` 最终 PR 文件清单不含该文件、`git status` 干净；**状态**：活跃。
+- **早日晋升评估（Seen 3× 已触发 `L3`）**：应把「构建后自动 `git restore` 受控生成物」固化进 `scripts/check-all.ps1` 前端分支（构建结束即检查并对白名单外生成物执行恢复，或直接失败提示），并写入 `CODE_STANDARDS.md` 的前端构建条款。本文件与 `PROGRESS.md` 所在的文档 PR 无权修改 `check-all.ps1` 与 `CODE_STANDARDS.md`，**防呆落地需主控单开治理 PR**；落地后可将本条移入归档区。
+- **验证方式**：`#123`、`#278`、`#276`、`#279` 最终 PR 文件清单均不含该文件、`git status` 干净；**状态**：活跃（`L3`，防呆待落地）。
+- **生成物陈旧提醒**：`git restore` 只保住提交洁净，不刷新产物——随后的本地验收仍可能读到上一个基线的 `preview.html`，详见 `L-029`。
 
 ### `L-025` 工作树删除失败不代表合入失败，回收须按固定顺序取证
 - **场景与根因**（`Seen 1× (2026-11-28)`）：`#156` 以 `--squash --delete-branch` 合入后，`gh` 报 `Could not remove worktree ... error: failed to delete ... Permission denied`，本地分支保留。此时子代理刚结束、工作树目录被进程或 Paseo 工作树池占用，属删除阶段的权限/句柄问题，与补丁合并无关；若把它当作合并失败重跑，会得到「已合并」错误或重复尝试删除。
@@ -196,6 +198,16 @@
 - **验证方式**：`detect-check-scope.ps1` 输出显示该脚本已归因、`fallbackReasons` 为空，增量门禁在窗口内跑完并留下 `exit 0` 证据；**状态**：活跃（`L2`，待复现或脚本防呆后归档）。
 - **补充（`Seen 1× (2026-11-30)`，`#264`/`#265`）**：两类“假成功”必须单独防呆：① Paseo 包装脚本 `logs` / `inspect` 可能静默返回空且 exit 0，不能据此判断代理空闲或结束，改用 `ls --all --format json`、代理元数据与 Pi 会话 JSONL（`user_message.text` / 最后 assistant 文本）交叉核对；② WSL/Linux 命令接 `| tail` 后看到 `EXIT=0` 只代表 `tail`，必须 `set -euo pipefail` 或无管道保留真实退出码。预览/验收脚本的失败路径必须统一 `await teardown()` 并在 `finally` 收敛 daemon、浏览器、CDP 与端口，禁止用 `process.exit()` 绕过清理；负向回归要断言失败后进程/端口无残留。
 
+### `L-029` 预览伺服的是构建产物，`dist` 与 `dist-preview` 是两条产物线
+- **场景与根因**（`Seen 3× (2026-11-30，#270/#276/#279)`）：`#270` 后 4177 继续伺服合入前的旧 `dist`，页面仍显示已删除的伪造遥测；`#276` 与 `#279` 又各自改动前端源码，而常驻 4176/4177 读的是**已经构建好的产物目录**，不随源码自动更新。两个入口读的还不是同一条产物：4176 读 `dist-preview/desktop.html`（单文件静态稿），4177 读 `dist/`（PWA 多文件）。本轮实测再次命中：4177 伺服的 `dist` 构建于 `07:31`，早于 `f7311fc`（`08:57`），CSS 因而缺 `.leading-4`、`.py-px`；而受版本控制的 `design-system/soxu/preview.html` 则是更早一个提交的产物（缺 `f7311fc` 新增的 favicon 链接）。
+- **预防动作**：① 合入或验收前先比对「伺服产物字节/SHA」与「当前基线重新构建的产物字节/SHA」，不一致就不能写「预览为当前版本」；② 改完前端后按被伺服的那一条重建（静态稿 `build:preview`，真实 PWA `build`），不要用同一条命令代捐；③ 写验收报告时把差异分类：JS 字节相同仅 CSS 差工具类、差集工具类是否进入运行时、提交版产物与构建产物的差异。本轮 `leading-4`/`py-px` 只出现于 `DesktopWorkbench.tsx`（桌面静态稿专用），因此对移动 PWA 无可见影响，但该判定必须靠源码检索取证，不靠目测。
+- **验证方式**：本工作树在 `f7311fc` 重建 `dist-preview/desktop.html` 得到 750,562 B / `1ce253e7…`，与主检出产物逐字节一致（可复现）；重建 `dist` 的主 JS 与伺服版 SHA-256 相同，CSS 差集只有两个桌面专用工具类；4176 实际伺服版与基线产物同指纹。证据见 [`docs/dev/preview-verification-2026-11-30.md`](../dev/preview-verification-2026-11-30.md) §7。**状态**：活跃（`L3`，防呆脚本待主控排期）。
+
+### `L-030` 追加提交后 PR 正文必须随最终 diff 重写
+- **场景与根因**（`Seen 1× (2026-11-30)`）：向已开 PR 追加提交（新证据、拆出范围、去掉越界文件）后，正文仍停在首版的「改动范围 / 验收证据 / 已知边界」，评审看到的是不存在的 diff；尤其当追加提交把某些文件移出范围时，正文会谎报包含项，而门禁与合入以实际 diff 为准。
+- **预防动作**：每次追加提交后重写正文的「改动范围、证据、已知边界」三节，并以 `gh pr diff --name-only` 对照正文自检；不得沿用首版描述向后合入。文案仍要区分「已验证」「待验证」「不属本 PR」。
+- **验证方式**：合入后正文文件清单与 squash 提交 `--stat` 一致；**状态**：活跃（`L2`，待复现或脚本防呆）。
+
 ## 四、已自动化防呆归档区
 
 > 当「活跃规则速查表」中的经验已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发后，将其迁入本区归档，以保持主控日常上下文精干。
@@ -203,4 +215,6 @@
 - `L-003` Pi 子代理模型路由选型以 `pi --list-models` 实测为准并优先自动路由组：已被 `AGENTS.md` 第三章第 4 条的硬规则取代（后续派发**仅用 `pi` agent** + `magpie/group/jev-adaptive`，禁止新派发 `codex`/`claude`/`antigravity`），其「默认 `magpie/auto/deepseek-v4.1-flash-1017`」的结论已过时，历史文字与归档说明保留在第三节。
 - `L-021` GitHub Actions 并发块 `queue: max` 与动态取消不可共存：已由 `scripts/verify-ci-gate.ps1` 的静态契约与负向回归机器防呆，详情保留在第三节。
 - `L-022` 工具链版本只从 `mise.toml` 读一次并实测比对：已由 `scripts/read-mise-versions.ps1`、`test-read-mise-versions.ps1` 与 `test-ci-gate.ps1` 机器防呆，详情保留在第三节。
-- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-020`、`L-023` ~ `L-028`（共 25 条，已达上限；再加新条目前须先归档一条）；`L-003` 已按上述理由归档；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。
+- `L-011` `.ps1` UTF-8 防乱码：已由 `scripts/check-all.ps1` 与 `scripts/verify-commits-and-privacy.ps1` 在脚本开头内置 `Console/OutputEncoding = UTF8` 与 `git -c i18n.logOutputEncoding=utf-8 -c core.quotepath=false` 机器防呆，新增门禁脚本沿用同一模板，连续两波无复发，详情保留在第三节。
+- `L-012` Pi 项目级隔离 `context-mode` 与 worktree 祖先信任兜底：已由仓库内 `.pi/settings.json`（`autoload: false` + 禁 `context-mode`）、`.gitignore` 的 `/.pi/npm/` 与 `scripts/setup-worktree.ps1` 的 `mise trust` 流程固化，属配置防呆而非人工记忆，连续两波无复发，详情保留在第三节。
+- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-010`、`L-013` ~ `L-020`、`L-023` ~ `L-030`（共 25 条，已达上限；再加新条目前须先归档一条）：`L-011`、`L-012` 本次归档，`L-024` 晋升为 `L3`，新增 `L-029`（预览伺服旧产物）、`L-030`（PR 正文与最终 diff）；`L-017` 仅在活跃表登记，第三节明细待 `#88` 合流后补齐。
