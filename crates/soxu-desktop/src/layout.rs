@@ -184,6 +184,18 @@ impl WorkbenchGeometry {
     pub fn canvas_available_height(&self, composer_height: f32) -> f32 {
         (self.body_height - composer_height.max(0.0)).max(0.0)
     }
+
+    /// 中栏阅读列宽度（px）：阅读上限、实际中栏宽度扣除额外保留宽度（如轮次导航轨）后取小，永不为负。
+    ///
+    /// 宽屏（`Wide`）时 [`LayoutPlan::canvas_max_width`] 固定返回 760px，
+    /// 但并排左/右栏后真实中栏可能窄于 760；若仍按整窗宽度取 760，
+    /// 固定宽度内容列会在 `items_center` 容器里两侧溢出并被裁切。
+    /// `reserved_width` 扣除同排的其他占宽元素（导航轨），避免阅读列再次溢出。
+    pub fn canvas_content_width(&self, reserved_width: f32) -> f32 {
+        self.plan
+            .canvas_max_width(self.logical_width)
+            .min((self.canvas_width - reserved_width.max(0.0)).max(0.0))
+    }
 }
 
 /// 面板在给定可见性下实际占用的像素宽度。
@@ -287,5 +299,48 @@ mod tests {
 
         // 极小窗口不出负值。
         assert_eq!(LayoutPlan::for_width(10.0).canvas_max_width(10.0), 0.0);
+    }
+
+    /// 阅读列宽度必须同时受「阅读上限」「实际中栏宽度」与「导航轨保留宽度」约束。
+    #[test]
+    fn canvas_content_width_never_exceeds_actual_canvas() {
+        const RAIL: f32 = 20.0;
+
+        // 1280×720：右栏并排，中栏 640px（1280 − 260 − 380），阅读列不得超过中栏。
+        let wide = WorkbenchGeometry::for_logical_size(1280.0, 720.0);
+        assert_eq!(wide.plan.inspector, PanelVisibility::Docked);
+        assert_eq!(wide.canvas_width, 640.0);
+        assert_eq!(wide.canvas_content_width(0.0), 640.0);
+        assert_eq!(wide.canvas_content_width(RAIL), 620.0);
+        assert!(wide.canvas_content_width(RAIL) <= wide.canvas_width - RAIL);
+
+        // 1138×640：右栏仍并排，中栏 498px；修复前这里会错误地返回 760px。
+        let docked = WorkbenchGeometry::for_logical_size(1138.0, 640.0);
+        assert_eq!(docked.plan.inspector, PanelVisibility::Docked);
+        assert_eq!(docked.canvas_width, 498.0);
+        assert_eq!(docked.canvas_content_width(0.0), docked.canvas_width);
+        assert_eq!(docked.canvas_content_width(RAIL), 478.0);
+        assert!(docked.canvas_content_width(RAIL) <= 760.0);
+
+        // 1023×720 / 800×600：右栏收起，中栏足够宽时仍保留 760px 阅读上限。
+        for (width, height) in [(1023.0, 720.0), (800.0, 600.0)] {
+            let geometry = WorkbenchGeometry::for_logical_size(width, height);
+            assert_eq!(geometry.plan.inspector, PanelVisibility::Drawer);
+            assert!(geometry.canvas_width > 760.0);
+            assert_eq!(geometry.canvas_content_width(RAIL), 760.0);
+        }
+
+        // 360×480：极小窗口保留 16px 双侧页边距且不为负。
+        let tiny = WorkbenchGeometry::for_logical_size(360.0, 480.0);
+        assert_eq!(tiny.canvas_content_width(0.0), 328.0);
+        assert_eq!(tiny.canvas_content_width(RAIL), 328.0);
+        assert!(tiny.canvas_content_width(RAIL) <= tiny.canvas_width);
+        assert!(tiny.canvas_content_width(RAIL) > 0.0);
+
+        // 零宽与超大保留宽度都收敛到 0，不出负数。
+        let zero = WorkbenchGeometry::for_logical_size(0.0, 480.0);
+        assert_eq!(zero.canvas_content_width(0.0), 0.0);
+        assert_eq!(zero.canvas_content_width(RAIL), 0.0);
+        assert_eq!(tiny.canvas_content_width(tiny.canvas_width + 100.0), 0.0);
     }
 }
