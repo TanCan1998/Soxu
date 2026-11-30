@@ -13,7 +13,10 @@
  *    真的收到 `preferences_changed` 增量事件（真实事件，不是本地模拟）；
  * 5. 三视口（1440x900 / 1024x768 / 390x844）截图 + `overflowX` + 关键区域可见性；
  * 6. daemon / node / 浏览器工作集三次采样（附采样命令与时间点）；
- * 7. 停栈并复核两个端口均已释放。
+ * 7. 停栈并复核两个端口均已释放；
+ * 8. 全程 Network + Runtime 观测：HTTP >=400、资源加载失败、WebSocket 帧错误、
+ *    控制台 error 与未捕获异常均写入 `evidence.network` 并参与 verdict；
+ *    任一出现即失败，不以「主链路通了」放行。
  *
  * 前置：`pnpm --dir apps/mobile-web run build`（本脚本不代为构建，也不触发 Rust 编译）。
  * 证据（截图与 evidence.json）只写 `--out`，默认系统临时目录，绝不写入仓库。
@@ -305,6 +308,7 @@ async function main() {
 
   // 任何失败（含环境降级）都走统一 catch/finally：先收敛浏览器、CDP 与预览栈，再写证据
   let thrown = null;
+  let net = null;
   try {
     browser = spawn(
       browserPath,
@@ -355,14 +359,17 @@ async function main() {
     cdp = await CdpClient.attach(target.webSocketDebuggerUrl);
 
     // ---------- 3. 网络观测：请求/响应/WS 帧全部记录 ----------
-    const net = {
+    net = {
       requests: new Map(),
       claimResponses: [],
       wsCreated: [],
       wsHandshakes: [],
       wsFrames: [],
+      responses: [],
       failed: [],
       loadFailures: [],
+      consoleErrors: [],
+      exceptions: [],
     };
     cdp.on((event) => {
       const params = event.params ?? {};
@@ -376,6 +383,12 @@ async function main() {
           break;
         case "Network.responseReceived": {
           const request = net.requests.get(params.requestId);
+          net.responses.push({
+            url: redactWsUrl(params.response.url),
+            status: params.response.status,
+            mimeType: params.response.mimeType,
+            resourceType: params.type ?? null,
+          });
           if (request && /\/api\/rpc(\?|$)/.test(request.url) && request.method === "POST") {
             net.claimResponses.push({
               requestId: params.requestId,
@@ -385,7 +398,7 @@ async function main() {
             });
           }
           if (params.response.status >= 400) {
-            net.failed.push({ url: params.response.url, status: params.response.status });
+            net.failed.push({ url: redactWsUrl(params.response.url), status: params.response.status });
           }
           break;
         }
@@ -402,8 +415,29 @@ async function main() {
           net.wsFrames.push({ at: Date.now(), payload });
           break;
         }
+        case "Network.webSocketFrameError":
+          net.loadFailures.push({ url: redactWsUrl(params.url ?? ""), errorText: params.errorMessage ?? "WebSocket frame error", canceled: false });
+          break;
         case "Network.loadingFailed":
-          net.loadFailures.push({ errorText: params.errorText, requestId: params.requestId });
+          net.loadFailures.push({
+            url: redactWsUrl(net.requests.get(params.requestId)?.url ?? ""),
+            errorText: params.errorText,
+            canceled: params.canceled ?? false,
+          });
+          break;
+        case "Runtime.consoleAPICalled":
+          if (params.type === "error") {
+            net.consoleErrors.push({
+              type: params.type,
+              text: (params.args ?? []).map((arg) => arg.value ?? arg.description ?? "").join(" ").slice(0, 500),
+            });
+          }
+          break;
+        case "Runtime.exceptionThrown":
+          net.exceptions.push({
+            text: params.exceptionDetails?.text ?? "uncaught exception",
+            description: params.exceptionDetails?.exception?.description?.slice(0, 500) ?? null,
+          });
           break;
         default:
           break;
@@ -908,6 +942,25 @@ async function main() {
       evidence.teardown = { error: error?.message ?? String(error) };
       failures.push({ name: "停栈失败", detail: evidence.teardown });
     }
+
+    net ??= { responses: [], failed: [], loadFailures: [], wsCreated: [], wsHandshakes: [], consoleErrors: [], exceptions: [] };
+    evidence.network = {
+      responses: net.responses,
+      failedResponses: net.failed,
+      loadFailures: net.loadFailures,
+      webSocketCreated: net.wsCreated.map((item) => ({ url: item.url })),
+      webSocketHandshakes: net.wsHandshakes.map((item) => ({ url: item.url, status: item.status })),
+      consoleErrors: net.consoleErrors,
+      uncaughtExceptions: net.exceptions,
+      counts: {
+        responses: net.responses.length,
+        failedResponses: net.failed.length,
+        loadFailures: net.loadFailures.length,
+        consoleErrors: net.consoleErrors.length,
+        uncaughtExceptions: net.exceptions.length,
+      },
+    };
+    check("HTTP 资源与浏览器控制台无错误", net.failed.length === 0 && net.loadFailures.length === 0 && net.consoleErrors.length === 0 && net.exceptions.length === 0, evidence.network.counts);
 
     const viewportsPass =
       evidence.viewports.length === options.viewports.length &&
