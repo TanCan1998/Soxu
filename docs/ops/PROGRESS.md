@@ -16,9 +16,9 @@
 | **M3** Worktree 与提交引擎 | 🟡 主体完成 | 只读身份/清单/Diff、受控注册/检出、Checkpoint、Rewind 预览、结构化提交 C1–C3、`CompareCheckpoints`（`#226`）；剩余 hooks/签名适配、`prune`/`repair` 写入口、`Execute*` 授权 |
 | **M4** 移动 PWA 与桌面底座 | ✅ | PWA 真实 WS、`rust-embed`、配对、13 组视口（`#126`）；GPUI 壳层（`#125`）；静态与真实预览入口（`#241`/`#242`/`#264`/`#269`/`#276`） |
 | **M5** GPUI 核心视图 | ✅ | 时间线合批与工具/审批卡；输入舱 6 档权限与统计；右栏 Diff/Files；7 分区设置与模态（`#131`/`#132`/`#134`） |
-| **M6** 脚本/PTY/检索/调度 | ✅ 功能完成 | 契约（`#137`）、脚本 + 受控 PTY（`#142`）、检索/Onboarding（`#141`）、调度与 50k Diff（`#146`）、传输契约（`#149`）、26 项端到端冒烟（`#152`）；剩余发版级打包 dry-run |
+| **M6** 脚本/PTY/检索/调度 | ✅ 功能完成 | 契约（`#137`）、脚本 + 受控 PTY（`#142`）、检索/Onboarding（`#141`）、调度与 50k Diff（`#146`）、传输契约（`#149`）、26 项端到端冒烟（`#152`）、GPUI 程序版可预览（`#286`）；剩余发版级打包 dry-run（需版本号） |
 | **M7** 资源生命周期与留存 | ✅ | 采集/门禁、追平分页、PTY/脚本生命周期、事件留存双序号、端侧上限、1 GiB 字节预算（`#213`）；追平裁剪边界显式化（`#277`） |
-| **M8** 内存与进程硬收敛 | 🟡 收尾 | 运行时指标 v2/v3、PTY 泵有界回收、进程树证明层 E0–E3、Windows Job 全覆盖、Unix 成员枚举（`#265`）、固定负载七场景与扩展负载三场景（`#255`/`#259`/`#278`）；剩余 release 长跑与 UI 侧长时观测 |
+| **M8** 内存与进程硬收敛 | 🟡 收尾 | 运行时指标 v2/v3、PTY 泵有界回收、进程树证明层 E0–E3、Windows Job 全覆盖、Unix 成员枚举（`#265`）、固定负载七场景、debug/release 扩展负载三场景（`#255`/`#259`/`#278`/`#285`）；剩余 GPUI/PWA 长时观测 |
 
 ---
 
@@ -26,7 +26,8 @@
 
 ### 2.1 主线与预览入口
 
-- **主线基线**：`main` = `9de11d3`（`#277` 经 PR `#280` 合入）。
+- **主线基线**：`main` = `11555d9`（`#286` 经 PR `#288` 合入）。
+- **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
 - **可预览入口（常驻，可直接打开）**：
   - **静态 Mock 设计稿**：<http://127.0.0.1:4176/desktop.html> —— `dist-preview/desktop.html`（750,562 B），Mock 数据、不接 Daemon。
   - **真实 PWA**：<http://127.0.0.1:4177/> —— 同源代理 `/api`、`/ws`，真实 daemon `127.0.0.1:7698`；配对码 `/__preview/pairing`。
@@ -37,6 +38,9 @@
 
 | PR / Issue | 合入 | 内容 |
 | :--- | :--- | :--- |
+| `#288` / `#286` | `11555d9` | GPUI 程序版空态预览：`WorkbenchGeometry` 固化逻辑视口高度预算，Titlebar/主体/Statusbar 禁止挤压；DPI 感知实机截图与纯逻辑断点测试补齐 |
+| `#287` / `#285` | `48f2d2b` | release 构建扩展负载与内存长跑：8 PTY 满载、8 脚本并发、留存触发三场景；daemon 工作集较 debug 下降 17.2%–22.2%，安全阈值未触发 |
+| `#284` / `#282` | `28d14f3` | 重建并提交 `design-system/soxu/preview.html` 到当前基线 |
 | `#280` / `#277` | `9de11d3` | 追平事件显式返回裁剪边界：`RpcResultData::Events` 新增 `earliest_seq` / `clamped_from` / `truncated`（保留钳制语义，只把「被钳制」与「最早可用 seq」下发）；`store`/`state`/`server` 与 `retention`、`rpc_ws_e2e`、`m6_transport` 回归 |
 | `#279` / `#276` | `f7311fc` | 可复现界面预览交付与零错误观测：`desktop-preview-verify.mjs` 增网络/控制台断言、`real-preview-verify.mjs` 增空态与伪造遥测断言、`DesktopWorkbench.tsx` 精简；`#276` 已人工关闭 |
 | `#278` / `#210` | `4343c7e` | 扩展负载与内存长跑取证：`scripts/extended-load-soak.ps1` + 三场景证据（8 PTY 10 分钟、8 脚本并发、留存触发）与 [`memory-soak-2026-11-30.md`](../dev/memory-soak-2026-11-30.md) |
@@ -49,19 +53,20 @@
 
 ### 2.3 进行中
 
+- **`#286` 程序版预览（已合入 `11555d9`）**：`WorkbenchGeometry` 固化 Titlebar/主体/Statusbar 与并排栏宽预算，三门禁与 DPI 感知实机截图已过；release 程序版构建与长时采样由主控继续收口。先前“输入舱/Statusbar 被顶出”的首轮取证已判定为 DPI-unaware 夹具伪影，不作为产品缺陷证据。
 - **`#210` 内存治理（OPEN，伞形）**：debug 三场景由 `#278` 交付，**release 构建三场景已由 `#285` 补齐**（结论见 §3.2）。剩余 UI 侧长时观测与容量治理（DB 空闲页）未做。
 - **`#155` 事件留存与定时回收（OPEN）**：行数/年龄/字节三道闸与追平边界语义已到位；容量侧（VACUUM 策略）仍待裁决。
 - **`#245` ConPTY 可取消读（OPEN，上游等待）**：保持 `unconfirmed`/`timed_out` 可见，不放宽 `PTY_PUMP_JOIN_GRACE`；安全可取消 reader 提案见 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)。仅在「上游明确拒绝」「维护者确认 overlapped 不可行」「等待期结束且决定并行推进」之一出现时拆 helper Issue。
-- **`#281` AOCI 跨 PR 欠账（OPEN）**：一次性收口认知欠账与机器基线。当前机器事实：`code` 源 318 / Entry 309，`code_missing 9`、`code_stale 12`（共 21 个 target，跨 `#278`/`#279`/`#280` 与本波文档 PR），`orphan 0`、`unbaselined 9`、`observed_pending_review 4`。
+- **`#281` AOCI 跨 PR 欠账（OPEN）**：一次性收口认知欠账与机器基线。`11555d9` 实测：`code` 源 323 / Entry 309，`code_missing 14`、`code_stale 15`、`unbaselined 14`、`orphan 0`、`observed_pending_review 4`；本文档 PR 还会新增/更新两份 ops 文档，最终清单由 `#281` 在文档合入后重新实测。
 - **`#240` 已收口（Issue 已关闭，2026-11-29）**：功能经 PR `#251` 合入、PR `#253` 完成文档与经验登记。**残留目录未清理**：`19r49pwc/feat-240-driver-job`、`19r49pwc/feat-237-snapshot-script-job` 仍是 0 文件的空目录；`19r49pwc/.cargo-target` 仍有 25,668 文件 / **14.51 GiB**，清理需用户明确同意后执行。
 - **仍未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 为 `Unsupported`，等待写入口授权模型三项裁决（开关、hooks 适配、`prune` 立项）；`ClientHello` 无能力字段（M6 门控是守护进程级）；调度节拍需宿主驱动。
 
 ### 2.4 下一步队列
 
 1. **预览产物与伺服基线对齐**：合并前端改动后必须重建对应产物（`build` → `dist/`、`build:preview` → `dist-preview/`），避免继续伺服旧构建（`L-029`）。
-2. **`#282` 重建设计系统预览页**：`design-system/soxu/preview.html` 提交版本落后一个提交（759,834 B → 当前基线 750,562 B），已派子代理 `fix-282-refresh-design-preview` 单开重建 PR；本波文档 PR 不带该生成物（`L-024`）。
+2. **程序版 release 交付（进行中）**：由主控构建 `soxu-desktop --release --locked --offline`，复核三档 DPI 感知尺寸、二进制摘要、空闲长时资源与正常退出，并把 release 段补入 `docs/dev/desktop-preview-2026-11-30.md`；不构建或交付 Web 预览。
 3. **内存与容量治理（`#210`/`#155`）**：release 长跑已由 `#285` 补齐；剩余 UI 侧长时观测，以及 DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 VACUUM 策略单独立项，不混入「内存泄漏」结论。
-4. **AOCI 收尾（`#281`）**：本波 `aoci_maintain` 实测返回 **21 个 target 的跨 PR 批次**（`code_missing` 9 个：`favicon.svg`、`catchup-boundary`、`memory-soak` 三份证据与文档、`preview-release`、`preview-verification`、`extended-load-soak.ps1` 等；`code_stale` 12 个：`desktop.html`、`index.html`、`manifest.webmanifest`、两个预览验收脚本、`DesktopWorkbench.tsx`、`server/state/store/rpc`、`LESSONS.md`、`PROGRESS.md`），跨越 `#278`/`#279`/`#280` 与本 PR，且需 `scope acknowledge` 授权。该批次按「不跨 PR 背书」原则**未在本 PR 写入**，`.aoci/baseline.json` 已 `git restore`，统一交 `#281` 一次性收口。
+4. **AOCI 收尾（`#281`）**：`11555d9` 实测为 14 个 `missing`、15 个 `stale`、14 个 `unbaselined`、4 个 `observed_pending`；文档 PR 合入后再次刷新，统一在独立治理 PR 收口，不夹带业务源码；`.aoci/baseline.json` 仅按 AOCI Guide 在治理 PR 内更新。
 5. **过期缓存与空目录清理（待用户同意）**：`19r49pwc/.cargo-target` 14.51 GiB、`feat-240-driver-job` 与 `feat-237-snapshot-script-job` 空目录；执行前复核无活动进程。
 6. **ConPTY 上游（`#245`）**：保持 OPEN 等待上游，禁止调大 grace。
 7. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
@@ -74,7 +79,7 @@
 
 ### 3.1 已实现界面与能力
 
-- **GPUI 桌面端**：四栏工作台、时间线（工具/审批/提问卡）、输入舱（权限档位、移交、统计）、右栏 Diff/Files、7 分区设置、核心模态；脚本、PTY 终端、检索与调度中心已接真实 Daemon。
+- **GPUI 桌面端（程序版可预览）**：四栏工作台、时间线（工具/审批/提问卡）、输入舱（权限档位、移交、统计）、右栏 Diff/Files、7 分区设置、核心模态；脚本、PTY 终端、检索与调度中心已接真实 Daemon。`#286` 后空态在 `1138×640`、`1023×640`、`800×600`、`800×480` 均完整可见，不依赖 Web/PWA 预览。
 - **移动 PWA**：真实 Daemon WS、`#offer=`/6 位码配对、会话时间线、追平分页、审批与终端只读/受控操作；13 组窄宽视口渲染验收。
 - **真实 Daemon 预览**：`pnpm --dir apps/mobile-web run preview:real`，同源伺服构建产物并代理 `/api`、`/ws`；缺产物、端口占用、CDP 降级均显式失败并清理。
 - **静态桌面预览**：单文件 `desktop.html`（约 760 KB），三视口 + 主题、设置、Diff、输入舱交互验收；始终为 Mock，不得表述为真实 Daemon。
@@ -129,6 +134,7 @@
 | 真实预览浏览器（Edge headless） | 209.4–211.4 MiB 工作集 | 实测（验收工具开销） |
 | 8 PTY 满载 10 分钟（debug，输入 823.2 MiB） | daemon 29.6→31.2 MB；私有 17.7→18.3 MB；树 830–881 MB | 实测（`#210`/`#278`） |
 | 8 PTY 满载 10 分钟（release，输入 703.6 MiB） | daemon 22.9→24.5 MB；私有 14.4→14.9 MB；树 824–872 MB | 实测（`#210`/`#285`） |
+| GPUI 程序版空态静置 60 秒（debug，6 次采样） | 70.3 MiB 工作集 / 37.9 MiB 私有提交 / 500 句柄 / 33 线程；树 84.97 MiB / 2 成员 | 实测（2026-11-30，零增长；短窗口，不替代长时观测） |
 | 事件库字节上限 | 1 GiB（`SOXU_EVENT_MAX_BYTES`，`0` 关闭） | 已实现（`#213`），实测命中 |
 | 本机 Paseo 调度面（非产品进程） | daemon RSS 约 345 MB；17 个 idle agent 约 2.5 GB | 实测，仅作并发预算 |
 | 两路 Rust 并行编译 | 可用内存下限约 6.4 GB，未触发 OOM | 实测（`CARGO_BUILD_JOBS=4`） |
@@ -145,7 +151,7 @@
 | Daemon + 1 万事件 | ≈ 32 MiB 树合计 / 62 MiB 主库 | **预估**，`events-10k` 实测外推 |
 | 真实预览（Node + Daemon + 1 标签） | ≈ 295–310 MiB | **预估**，§3.2 进程级实测相加 |
 | PWA 单标签页（已配对） | ≈ 60–150 MiB | **预估**，浏览器口径 |
-| GPUI 桌面端常驻 | ≈ 80–150 MiB | **预估**，待独立采样 |
+| GPUI 桌面端常驻 | 70–150 MiB | 空态 70.3 MiB **实测**；加载长会话/工具卡后的上界仍为**预估** |
 
 > 预估值不作为验收证据；精确数字用 `scripts/collect-runtime-metrics.ps1`、`scripts/fixed-load-baseline.ps1` 与 `scripts/extended-load-soak.ps1` 复测。
 
@@ -153,7 +159,7 @@
 
 - **已自动回收**：PTY 空闲会话 60 秒回收、终态墓碑 64 条/300 秒、脚本终态保留 64 条、事件留存每 5 分钟一轮、广播慢消费者背压后从持久日志补读、桌面/PWA 各 500 轮且 8 MB 上限。
 - **已修复**：PTY 维护任务可停止（`#212`）、脚本 drain 句柄纳管（`#219`）、PTY 泵线程非阻塞交接 + 2 秒有界 join（`#225`）、Unix 成员枚举补齐（`#265`）、**追平事件 `earliest_seq`/`truncated` 缺口**（`#277`：客户端不再靠猜测区分「连续续读」与「游标早于裁剪边界被钳制」）。
-- **剩余风险**：Windows `taskkill /T` 成功不等于成员级退出；Unix 非组长只能证明直接子进程，孙进程自行 `setsid`/breakaway 可逃逸；事件库删除后空闲页不自动归还（需显式 `VACUUM`，`retention` 场景 `freelist` 2,694 页 = 文件 48%）；`script-8` 已证 8 并发脚本无 drain/子进程滞留，但 release、GPUI/PWA 长时观测仍缺。
+- **剩余风险**：Windows `taskkill /T` 成功不等于成员级退出；Unix 非组长只能证明直接子进程，孙进程自行 `setsid`/breakaway 可逃逸；事件库删除后空闲页不自动归还（需显式 `VACUUM`，`retention` 场景 `freelist` 2,694 页 = 文件 48%）；`script-8` 已证 8 并发脚本无 drain/子进程滞留，但 GPUI/PWA 长时观测仍缺；当前 GPUI 只有 60 秒静置样本，不能据此排除长会话模型增长或渲染资源泄漏。
 - **结论**：8 PTY 10 分钟与 8 脚本并发均未发现 daemon 本体无界内存增长（工作集缓慢上移 + 增速衰减 + 句柄/线程/成员持平，更像分配器抖动）；主要增长来自 PowerShell 子进程（每约 86.8 MB）与 conhost（每约 12 MB）。磁盘侧 payload 由 1 GiB 预算钉住，但 DB 文件因空闲页可达 1.4 GB。
 
 ---
@@ -185,4 +191,4 @@
 
 - [`PROGRESS-ARCHIVE.md`](PROGRESS-ARCHIVE.md)：2026-11-28 前的波次记录、验收证据与旧行动队列。
 - [`LESSONS.md`](LESSONS.md)：活跃规则速查表（25 条上限）与已自动化防呆归档区。
-- [`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-013。
+- [`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-014。
