@@ -14,7 +14,7 @@
 | **M2** Magpie 与 7 驱动 | 🟡 主体完成 | 双态发现；7 驱动；6 家只读对话；Pi Queue/Steer/Stop；剩 `direct` MCP、Antigravity 项目入口、非 Windows 真机、七代理全验收 |
 | **M3** Worktree 与提交引擎 | 🟡 主体完成 | 只读身份/清单/Diff、受控注册/检出、Checkpoint、Rewind 预览、结构化提交 C1–C3、`CompareCheckpoints`（`#226`）；剩 hooks/签名适配、`prune`/`repair` 写入口、`Execute*` 授权 |
 | **M4** 移动 PWA 与桌面底座 | ✅ | PWA 真实 WS、`rust-embed`、配对、13 组视口（`#126`）；GPUI 四栏壳层（`#125`）；静态/真实预览入口（`#241`/`#242`/`#264`/`#269`/`#276`） |
-| **M5** GPUI 核心视图 | ✅ | 时间线合批与工具/审批卡、输入舱 6 档权限与统计、右栏 Diff/Files、7 分区设置与模态（`#131`/`#132`/`#134`）；视图仍是内存投影，`#299` 已接入真实 Daemon **只读**连接（见 §3.1） |
+| **M5** GPUI 核心视图 | 🟡 交互未闭环 | 时间线合批与工具/审批卡、输入舱 6 档权限与统计、右栏 Diff/Files、7 分区设置与模态的状态模型已存在（`#131`/`#132`/`#134`），`#299` 已接入真实 Daemon **只读**连接；但左栏、搜索、设置、模态、输入提交、审批决策与右栏大量控件尚未挂载真实回调，当前仍是“壳层可渲染、交互未闭环”（`#305`–`#309`） |
 | **M6** 脚本/PTY/检索/调度 | 🟡 收尾/外部授权阻塞 | Daemon 侧契约与实现齐备（`#137`/`#142`/`#141`/`#146`/`#149`/`#152`）；本地发版 dry-run 已完成（§2.4）；**远端 0 tag / 0 Release、主仓 Secret 未配置，仍被 `#295` 的版本号/tag 与 `SOXU_RELEASES_TOKEN` 外部授权阻塞，不得写成已发布** |
 | **M7** 资源生命周期与留存 | ✅ | 采集/门禁、追平分页、PTY/脚本生命周期、事件留存双序号、端侧上限、1 GiB 字节预算（`#213`）；追平裁剪边界显式化（`#277`） |
 | **M8** 内存与进程硬收敛 | 🟡 收尾 | 运行时指标 v2/v3、PTY 泵有界回收、进程树证明层 E0–E3、Windows Job 全覆盖、Unix 成员枚举（`#265`）、固定负载七场景、debug/release 扩展负载三场景、GPUI 空态 10 分钟与夹具 5/6 分钟采样、`#299` 真实只读连接 10 分钟采样、r3 程序预览两组 5 分钟采样、Anode seat 内 10 分钟真实只读连接与工具卡折叠/展开实测；**剩真实非空长会话、长会话裁剪与 PWA 长时观测** |
@@ -25,11 +25,11 @@
 
 ### 2.1 主线与交付口径
 
-- **主线基线**：`main` = `1aec66a`（= `origin/main`）。`#299`（GPUI 只读 Daemon 连接，`Part of #293`）已合入；`#300`（`b1ca332`）收口 `#299` 合入、预览复核与资源边界，`#301`（`2b795d0`）收口 AOCI 跨 PR 认知欠账与机器基线，`#302`（`6755ce5`）收口 r3 程序预览、M6 边界与 AOCI 看板，`#303`（`1aec66a`）刷新合入后看板并登记 Anode 与工作树纪律。Issue `#293` 已关闭，其工作树与本地分支均已回收；`#294` 已确认是 `PrintWindow` 取证伪影并关闭，更正文档由 `#296` 合入。当前没有已合入后仍保留的业务工作树；本轮看板收口分支 `docs/210-observe-closeout` 与已完成的预览复核临时 Worktree 在收口后归档。PR #302 的 CI run `46394494554`、main push run `46394805891` 与 #303 的 main push run `46400090946` 均为 `success`，Rust/PWA 按 docs-only 范围跳过。
+- **主线基线**：`main` = `0c19d50`（= `origin/main`），对应 `#304` 的 Anode 预览复核与资源基线收口；当前 0 个 open PR。`#299`（GPUI 只读 Daemon 连接）由 `#300` 收口；`#301` 收口 AOCI 跨 PR 认知欠账与机器基线；`#302` 收口 r3 程序预览、M6 边界与 AOCI 看板；`#303` 刷新合入后看板并登记 Anode 与工作树纪律。Issue `#293` 已关闭；`#294` 已确认是 `PrintWindow` 取证伪影并关闭，更正文档由 `#296` 合入。UI 产品化波次在 `#305` 下重新开工，工作树与角色见 §2.5；除该波次外没有已合入后仍保留的业务工作树。
 - **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
 - **可交付程序版 r3（当前）**：`target/preview-evidence/package-20261130-r3/`，24 文件；维护清单 23 项合计 16,422,146 B，目录含 `manifest.json` 共 16,426,557 B。一键包 `target/preview-evidence/soxu-gpui-preview-20261130-r3.zip`，6,315,700 B，SHA-256 `140520F5E367418522EBDCBD6ED7F913A4791C95B7EDFCE51D07DB0F0D581251`；包内 `soxu-desktop-preview.exe` 15,791,104 B，SHA-256 `497A366C874D2890C63AF8018728544143444DAB05BC1A362FFF0FE00F576273`，夹具 `session-preview.json` 2,192 B / `67B74292…E648`，`README.md` 9,212 B / `1F97B29D…034D`。源码提交 `b1ca332`（交付时 `main`），且 `b1ca332..6755ce5` 对 `crates/**`/`apps/**` 零差异，故该二进制对应当前主线源码。双击 `启动预览.cmd` / `启动空态.cmd` 即起窗；静态夹具不依赖 Daemon，空态入口只建立 `127.0.0.1:7698` 只读连接，不依赖 4176/4177 或任何 Web 产物。
 - **历史预览包 r2 / r1（仅保留入口）**：r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430`（包内二进制 `1FB60BE0…7F3` 构建于 `e4d5f68`，`#299` 已改动 `crates/soxu-desktop`，**不再对应当前主线源码**）；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。两者只作历史入口，不再是当前交付。
-- **边界**：r3 与 r2/r1 都是**本地预览证据，不是发布资产**，不进入 `mirror-release` 的四平台归档白名单，也不代表 `v0.1.0` 已发布（§2.4）。
+- **边界**：r3 与 r2/r1 都是**本地预览证据，不是发布资产**，不进入 `mirror-release` 的四平台归档白名单，也不代表 `v0.1.0` 已发布（§2.4）。r3 只证明静态壳层与只读连接的历史可渲染性，**不得作为输入提交、审批、搜索、设置、右栏写操作或完整交互闭环的完成证据**。
 - **进程盘点（2026-11-30 复核）**：主检出只保留 PID `53692` 的 `soxu-daemon.exe`（监听 `7698`）；旧 `soxu-desktop.exe` 已不在运行，不再作为对照基准。任何预览采样都不得停止或重启该 daemon。
 - **旁路预览入口（非本轮交付物）**：静态 Mock <http://127.0.0.1:4176/desktop.html>（`dist-preview/desktop.html`，750,562 B，Mock 数据、不接 Daemon）；真实 PWA <http://127.0.0.1:4177/>（同源代理 `/api`、`/ws`，真实 daemon `127.0.0.1:7698`，配对码 `/__preview/pairing`）。
 - **门禁**：Windows/Linux/macOS ARM64 Rust + PWA + 格式 + 隐私 + `CI Gate`；合入统一 `gh pr merge --squash --delete-branch --match-head-commit <reviewed_sha>`。
@@ -51,10 +51,11 @@
 - **工具卡交互与证据 SHA**：`PostMessage` 合成鼠标消息两轮无变化；改用 Anode seat 真实输入，按像素边界取卡头中心 `seat(1174,541)`，完成展开 → 折叠 → 展开三态往返。折叠态 client `222CE09B…4582C`（60,156 B），恢复展开态回到 `53E8C006…98DDB`（60,378 B）；静态夹具与真实连接 client/window 截图分别与 r3 包内证据逐字节一致。**不得把合成消息失败写成产品不可交互。**
 - **窗口边界候选缺陷**：`crates/soxu-desktop/src/main.rs:84-89` 使用固定 `Bounds::centered(None, size(1120,720), cx)`，没有按显示器可见区钳制；在座位 `1280×720 @150%` 下外框 1702×1091 物理 px，纵向溢出。参考 padu 的 `apps/desktop/src/app.rs:527 default_window_bounds` → `compute_default_window_bounds(display.visible_bounds())`（可见区 90%/88% + MIN 下限）可作为后续修复参照；本轮未改业务源码，单列候选，不与内存泄漏混同。
 
-### 2.3 最近合入（`#286`–`#303`）
+### 2.3 最近合入（`#286`–`#304`）
 
 | PR / Issue | 合入 | 内容 |
 | :--- | :--- | :--- |
+| `#304` / `#210` | `0c19d50` | 收口 Anode 预览复核、真实只读连接采样、资源边界与工作树纪律 |
 | `#303` / `#210`/`#281` | `1aec66a` | 刷新合入后看板并登记 Anode seat、工作树唯一性与清理纪律；main push CI `46400090946` success |
 | `#302` / `#210` | `6755ce5` | r3 程序预览、M6 发版边界与 AOCI 看板收口；PR CI `46394494554` 与 main push CI `46394805891` 均成功，docs-only 跳过 Rust/PWA |
 | `#301` / `#281` | `2b795d0` | AOCI 跨 PR 认知欠账与机器基线收口：`aoci.code.txt` 47 个对象 Entry + 基线指纹；`code_source=335`/`code_entry=335`、`missing/stale/unbaselined/orphan=0`、`findings=0`、`governance_aligned=true`；**完整 Overview/Attestation 仍受 `L-004` 阻塞** |
@@ -88,6 +89,8 @@
 
 ### 2.5 进行中与未闭合
 
+- **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306` → `#307` → `#308` → `#309` 严格串行，父 Issue 已登记依赖评论。`#306` 由 Paseo `pi` 开发代理 `c1374b94-c08d-4a2b-8ceb-30e66d323700` 在 `wks_4fb2bafff9683de8` / 分支 `feat/306-desktop-shell-interaction` 实施；只读调研代理 `e289812a-fe4a-431f-ad2c-3c2e52028f05`、只读监督代理 `e65e35ef-e9c8-474f-8f85-89c64e250c4b` 并行工作；看板工作树为 `wks_e289eaab63b34842`。统一模型 `magpie/auto/deepseek-v4.1-flash-1017`、思考 `high`。审核代理将在 `#306` PR 出现后独立创建，只读审查、可裁决一般性问题，并以 SHA-256 + `file:line` 向主控报告；主控负责大方向裁决与最终合入。
+- **`#306` 当前真实缺口**：`crates/soxu-desktop/src/shell.rs` 左栏仍为占位、标题栏搜索不可点击；`composer/mod.rs` 文本区为静态视图且发送无回调；`timeline/view.rs` 审批/提问卡无决策入口；`right_panel/mod.rs`、`search/view.rs`、`settings/mod.rs`、`modals/mod.rs` 多数状态模型未挂载；`daemon/worker.rs` 只有 `CatchUpEvents`，尚无通用请求关联、断线在途失败与 Toast/hover/pressed/focus/loading/error 闭环。所有 GUI 启动、点击、输入、截图与调试必须使用 Anode 后台 seat，禁止抢前台；不得停止或重启 PID `53692` 的 Daemon（`127.0.0.1:7698`）。
 - **`#293` 已随 `#299` 合入 `d18dfa3` 并关闭**：GPUI 只读 Daemon 连接（endpoint/retry/cursor/status/projection/runtime/worker、有界 UI 通道、3 个 WS 集成测试）进入主线；`feat/293-gpui-daemon-connect` 工作树与本地分支已回收，不再有进行中的连接层改动。只读能力边界见 §3.1。
 - **`#210` 内存治理（OPEN，伞形）**：debug 三场景（`#278`）、release daemon 三场景（`#285`）、GPUI release 空态 10 分钟（`#286`）、非空夹具入口 + Docked 裁切修复（`#290`）、6 分钟夹具采样与 r2 预览包（`#210` 评论）、`#299` 合入后真实只读连接 10 分钟采样、r3 程序预览包（`b1ca332`，§2.1）与两组 5 分钟采样（§3.2）已完成；独立 Anode 复核已交付评论 [issuecomment-7275693986](https://github.com/TanCan1998/Soxu/issues/210#issuecomment-7275693986)，r3 包 23/23、工具卡三态交互、真实只读连接 10 分钟采样均完成。**剩余**真实非空长会话与长会话裁剪、PWA 长时观测、DB 空闲页/`VACUUM` 容量治理（`#155` 的 VACUUM 策略待裁决）；窗口显示区未钳制的候选缺陷单列记录，不混入内存结论。
 - **`#281` AOCI 跨 PR 欠账（OPEN）**：`#301`（`2b795d0`）已完成 source-bound 收口；`#302` 合入后主检出复跑 `aoci check --json` 仍为 `code_source=335`、`code_entry=335`、`missing/stale/unbaselined/orphan=0`、`observed_pending=0`、`findings=0`、`governance_aligned=true`；本轮 docs 收口后 `whole_index_tokens=69,128`。**机器基线已 aligned**。但**完整 Overview/Attestation 仍被宿主单条工具结果上限截断**（`L-004`），Issue 保持 OPEN；**不得把机器对齐写成完整认知通过**。禁止改 `.aoci/config.json`。
@@ -98,12 +101,13 @@
 
 ### 2.6 下一步队列（按可执行性排序）
 
-1. **真实非空 GPUI 长会话观测（剩余）**：真实 Daemon 只读连接 10 分钟与工具卡三态交互已完成；仍需真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证，未完成前不把短/中窗上修为会话级结论。
-2. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
-3. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
-4. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
-5. **`#245` ConPTY 上游**：保持 OPEN 等待上游，禁止调大 grace。
-6. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
+1. **UI 产品化串行波次（`#305`）**：先完成 `#306` 可交互壳层、全局状态、搜索/设置/模态与 Daemon 请求通道；再依次推进 `#307` 输入舱/时间线审批/写命令闭环、`#308` 右栏真实数据、`#309` 设计还原/动效/无障碍与 Anode 四视口端到端验收，最终重建 r4 可交互预览包。r3 不得作为该波次完成证据。
+2. **真实非空 GPUI 长会话观测（剩余）**：真实 Daemon 只读连接 10 分钟与工具卡三态交互已完成；仍需真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证，未完成前不把短/中窗上修为会话级结论。
+3. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
+4. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
+5. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
+6. **`#245` ConPTY 上游**：保持 OPEN 等待上游，禁止调大 grace。
+7. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
 
 > `#281` 的 source-bound 收口已随 `#301` 完成并在 `#302` 后复验仍 aligned（§2.5），队列不再单列；完整 Overview/Attestation 需先解决宿主单条工具结果上限（`L-004`），不属本波可执行项。
 
@@ -115,7 +119,7 @@
 
 ### 3.1 已实现界面与能力（按真实接线状态分列）
 
-- **GPUI 桌面端（当前形态：四栏壳层 + 空态 + 静态夹具预览 + 只读 Daemon 连接）**：四栏工作台、时间线/输入舱/右栏/搜索/设置/模态仍是**内存投影视图**；`#299`（`d18dfa3`）已接入真实 Daemon **只读**链路——endpoint 探测与重连退避、首屏快照、事件游标、有界 UI 通道，状态栏按连接状态分五态并显示计数。**明确未实现**：SubmitTurn、审批决策、PTY、脚本、调度与配对持久化；视图侧唯一本地外部输入仍是 `--preview-fixture <path>` 指定的只读 JSON 夹具。**不得把只读连接表述为完整会话能力。**
+- **GPUI 桌面端（当前形态：可渲染但不可完整交互的四栏壳层 + 只读 Daemon 连接）**：四栏工作台、时间线/输入舱/右栏/搜索/设置/模态已有状态模型与静态落图；`#299`（`d18dfa3`）已接入真实 Daemon **只读**链路——endpoint 探测与重连退避、首屏快照、事件游标、有界 UI 通道，状态栏按连接状态分五态并显示计数。但左栏、标题栏搜索、设置、模态与多数右栏控件尚未挂载，输入舱发送、审批/提问决策和 Daemon 写命令仍未闭环。**明确未实现**：SubmitTurn、审批决策、PTY、脚本、调度与配对持久化；视图侧唯一本地外部输入仍是 `--preview-fixture <path>` 指定的只读 JSON 夹具。**不得把只读连接或静态截图表述为完整会话能力或交互完成。**
 - **Daemon 与 PWA（真实能力所在侧）**：脚本、受控 PTY 终端、检索、调度、审批、追平分页、事件留存等真实能力由 daemon 提供，经 CLI 与移动 PWA 消费。PWA 具备真实 WS、6 位码配对、会话时间线、追平分页、审批与终端只读/受控操作，13 组窄宽视口渲染验收。
 - **Daemon 后端与驱动层**：SQLite WAL、`afterSeq` 追平（含 `earliest_seq`/`truncated` 边界）、PTY 容量 8、脚本并发 8、事件留存三道闸、幂等关闭与墓碑；驱动覆盖 Codex、Pi、Claude、Qwen、Copilot、OpenCode、Antigravity 七类原生 CLI，Magpie 未安装时降级原生目录扫描，Windows 下统一接入独立 Job + daemon 兜底 Job。
 - **静态桌面预览**：单文件 `desktop.html`（750,562 B），三视口 + 主题、设置、Diff、输入舱交互验收；始终为 Mock，不得表述为真实 Daemon。
