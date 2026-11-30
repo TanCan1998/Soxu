@@ -1,0 +1,1115 @@
+{
+  "schemaVersion": 1,
+  "mode": "measure",
+  "startedAt": "2026-11-30T08:06:14.420+08:00",
+  "finishedAt": "2026-11-30T08:09:08.051+08:00",
+  "host": {
+    "os": "Microsoft Windows 10.0.26300",
+    "platform": "windows",
+    "psVersion": "7.6.9",
+    "cpuCount": 16
+  },
+  "guards": {
+    "freeMemoryThresholdGB": 6.4,
+    "freeMemoryGB": 9.81,
+    "stopFreeMemoryGB": 3.0,
+    "stopTreeWorkingSetBytes": 1610612736,
+    "stopFreeDiskGB": 5.0,
+    "competingBuildChecked": true
+  },
+  "daemon": {
+    "relativePath": "target/debug/soxu-daemon.exe",
+    "sha256": "30678721F8CC0296F79832DDB8C1B2FAD229E8AC3534CF676EA6667DBCB91E28",
+    "sizeBytes": 19439104,
+    "lastWriteTime": "2026-11-29T23:28:18.906+00:00"
+  },
+  "collector": {
+    "relativePath": "scripts/collect-runtime-metrics.ps1"
+  },
+  "scenarios": [
+    {
+      "id": "retention",
+      "status": "measured",
+      "startedAt": "2026-11-30T08:06:16.186+08:00",
+      "finishedAt": "2026-11-30T08:09:08.035+08:00",
+      "durationMilliseconds": 171847,
+      "config": {
+        "maxBytes": 8388608,
+        "minAgeSeconds": 0,
+        "intervalSeconds": 15,
+        "vacuum": false,
+        "lineChars": 8180,
+        "lineCount": 1600,
+        "producedEstimate": 13088000
+      },
+      "daemon": {
+        "processId": 25268
+      },
+      "samples": [
+        {
+          "offsetSeconds": 1.435,
+          "file": "sample-001.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19525632,
+            "daemon.peakWorkingSetBytes": 19525632,
+            "daemon.privateMemorySizeBytes": 6279168,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 130437120,
+            "tree.privateMemorySizeBytes": 83193856,
+            "tree.memberCount": 4,
+            "data.dbBytes": 12713984,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 12713984,
+            "database.pageCount": 3501,
+            "database.freelistCount": 0,
+            "retention.eventRows": 6131,
+            "retention.payloadBytes": 11326783
+          }
+        },
+        {
+          "offsetSeconds": 5.638,
+          "file": "sample-002.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19566592,
+            "daemon.peakWorkingSetBytes": 19566592,
+            "daemon.privateMemorySizeBytes": 6332416,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133287936,
+            "tree.privateMemorySizeBytes": 85864448,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22454272,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22454272,
+            "database.pageCount": 5608,
+            "database.freelistCount": 0,
+            "retention.eventRows": 8831,
+            "retention.payloadBytes": 16309554
+          }
+        },
+        {
+          "offsetSeconds": 9.17,
+          "file": "sample-003.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19566592,
+            "daemon.peakWorkingSetBytes": 19566592,
+            "daemon.privateMemorySizeBytes": 6332416,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133287936,
+            "tree.privateMemorySizeBytes": 85864448,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22454272,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22454272,
+            "database.pageCount": 5608,
+            "database.freelistCount": 0,
+            "retention.eventRows": 8831,
+            "retention.payloadBytes": 16309554
+          }
+        },
+        {
+          "offsetSeconds": 12.679,
+          "file": "sample-004.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19566592,
+            "daemon.peakWorkingSetBytes": 19566592,
+            "daemon.privateMemorySizeBytes": 6332416,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133304320,
+            "tree.privateMemorySizeBytes": 85823488,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22454272,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22454272,
+            "database.pageCount": 5608,
+            "database.freelistCount": 0,
+            "retention.eventRows": 8831,
+            "retention.payloadBytes": 16309554
+          }
+        },
+        {
+          "offsetSeconds": 16.75,
+          "file": "sample-005.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19927040,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6582272,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133664768,
+            "tree.privateMemorySizeBytes": 86073344,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 20.212,
+          "file": "sample-006.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19927040,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6582272,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133664768,
+            "tree.privateMemorySizeBytes": 86073344,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 23.739,
+          "file": "sample-007.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19927040,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6582272,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133398528,
+            "tree.privateMemorySizeBytes": 85606400,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 27.202,
+          "file": "sample-008.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19927040,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6582272,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 22,
+            "tree.workingSetBytes": 133398528,
+            "tree.privateMemorySizeBytes": 85606400,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 30.685,
+          "file": "sample-009.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 34.245,
+          "file": "sample-010.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 38.15,
+          "file": "sample-011.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 41.611,
+          "file": "sample-012.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 45.188,
+          "file": "sample-013.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 48.656,
+          "file": "sample-014.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 52.217,
+          "file": "sample-015.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 55.803,
+          "file": "sample-016.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 59.275,
+          "file": "sample-017.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19918848,
+            "daemon.peakWorkingSetBytes": 19927040,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132726784,
+            "tree.privateMemorySizeBytes": 85123072,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 62.773,
+          "file": "sample-018.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 66.267,
+          "file": "sample-019.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 69.808,
+          "file": "sample-020.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 73.287,
+          "file": "sample-021.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 76.891,
+          "file": "sample-022.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 80.36,
+          "file": "sample-023.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 83.827,
+          "file": "sample-024.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 87.302,
+          "file": "sample-025.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 90.916,
+          "file": "sample-026.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 94.412,
+          "file": "sample-027.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 98.083,
+          "file": "sample-028.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 101.608,
+          "file": "sample-029.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 105.323,
+          "file": "sample-030.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 108.784,
+          "file": "sample-031.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 112.451,
+          "file": "sample-032.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 115.976,
+          "file": "sample-033.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 119.46,
+          "file": "sample-034.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132694016,
+            "tree.privateMemorySizeBytes": 85028864,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 152.975,
+          "file": "sample-035.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132665344,
+            "tree.privateMemorySizeBytes": 84959232,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        },
+        {
+          "offsetSeconds": 169.509,
+          "file": "sample-036.json",
+          "metrics": {
+            "daemon.workingSetBytes": 19939328,
+            "daemon.peakWorkingSetBytes": 19939328,
+            "daemon.privateMemorySizeBytes": 6488064,
+            "daemon.handleCount": 175,
+            "daemon.threadCount": 19,
+            "tree.workingSetBytes": 132706304,
+            "tree.privateMemorySizeBytes": 85024768,
+            "tree.memberCount": 4,
+            "data.dbBytes": 22970368,
+            "data.walBytes": 4132392,
+            "database.lengthBytes": 22970368,
+            "database.pageCount": 5608,
+            "database.freelistCount": 2694,
+            "retention.eventRows": 4470,
+            "retention.payloadBytes": 8387779
+          }
+        }
+      ],
+      "sampleFiles": [
+        "sample-001.json",
+        "sample-002.json",
+        "sample-003.json",
+        "sample-004.json",
+        "sample-005.json",
+        "sample-006.json",
+        "sample-007.json",
+        "sample-008.json",
+        "sample-009.json",
+        "sample-010.json",
+        "sample-011.json",
+        "sample-012.json",
+        "sample-013.json",
+        "sample-014.json",
+        "sample-015.json",
+        "sample-016.json",
+        "sample-017.json",
+        "sample-018.json",
+        "sample-019.json",
+        "sample-020.json",
+        "sample-021.json",
+        "sample-022.json",
+        "sample-023.json",
+        "sample-024.json",
+        "sample-025.json",
+        "sample-026.json",
+        "sample-027.json",
+        "sample-028.json",
+        "sample-029.json",
+        "sample-030.json",
+        "sample-031.json",
+        "sample-032.json",
+        "sample-033.json",
+        "sample-034.json",
+        "sample-035.json",
+        "sample-036.json"
+      ],
+      "sampleSummary": {
+        "metrics": {
+          "daemon.workingSetBytes": {
+            "min": 19525632.0,
+            "max": 19939328.0,
+            "mean": 19890289.778,
+            "delta": 413696.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 1606.090014,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.021187,
+              "first": 19525632.0,
+              "last": 19939328.0
+            }
+          },
+          "daemon.peakWorkingSetBytes": {
+            "min": 19525632.0,
+            "max": 19939328.0,
+            "mean": 19892337.778,
+            "delta": 413696.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 1580.028719,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.021187,
+              "first": 19525632.0,
+              "last": 19939328.0
+            }
+          },
+          "daemon.privateMemorySizeBytes": {
+            "min": 6279168.0,
+            "max": 6582272.0,
+            "mean": 6479758.222,
+            "delta": 303104.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 389.955523,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.033268,
+              "first": 6279168.0,
+              "last": 6488064.0
+            }
+          },
+          "daemon.handleCount": {
+            "min": 175.0,
+            "max": 175.0,
+            "mean": 175.0,
+            "delta": 0.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 0.0,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 0,
+              "relativeGrowth": 0.0,
+              "first": 175.0,
+              "last": 175.0
+            }
+          },
+          "daemon.threadCount": {
+            "min": 19.0,
+            "max": 22.0,
+            "mean": 19.667,
+            "delta": 3.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": -0.020587,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 0,
+              "relativeGrowth": -0.136364,
+              "first": 22.0,
+              "last": 19.0
+            }
+          },
+          "tree.workingSetBytes": {
+            "min": 130437120.0,
+            "max": 133664768.0,
+            "mean": 132782080.0,
+            "delta": 3227648.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": -1896.332469,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 2,
+              "relativeGrowth": 0.017397,
+              "first": 130437120.0,
+              "last": 132706304.0
+            }
+          },
+          "tree.privateMemorySizeBytes": {
+            "min": 83193856.0,
+            "max": 86073344.0,
+            "mean": 85158001.778,
+            "delta": 2879488.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": -3213.056595,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.022008,
+              "first": 83193856.0,
+              "last": 85024768.0
+            }
+          },
+          "tree.memberCount": {
+            "min": 4.0,
+            "max": 4.0,
+            "mean": 4.0,
+            "delta": 0.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 0.0,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 0,
+              "relativeGrowth": 0.0,
+              "first": 4.0,
+              "last": 4.0
+            }
+          },
+          "data.dbBytes": {
+            "min": 12713984.0,
+            "max": 22970368.0,
+            "mean": 22642460.444,
+            "delta": 10256384.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 12499.015614,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.806701,
+              "first": 12713984.0,
+              "last": 22970368.0
+            }
+          },
+          "data.walBytes": {
+            "min": 4132392.0,
+            "max": 4132392.0,
+            "mean": 4132392.0,
+            "delta": 0.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 0.0,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 0,
+              "relativeGrowth": 0.0,
+              "first": 4132392.0,
+              "last": 4132392.0
+            }
+          },
+          "database.lengthBytes": {
+            "min": 12713984.0,
+            "max": 22970368.0,
+            "mean": 22642460.444,
+            "delta": 10256384.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 12499.015614,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.806701,
+              "first": 12713984.0,
+              "last": 22970368.0
+            }
+          },
+          "database.pageCount": {
+            "min": 3501.0,
+            "max": 5608.0,
+            "mean": 5549.472,
+            "delta": 2107.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 2.266254,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": 0.601828,
+              "first": 3501.0,
+              "last": 5608.0
+            }
+          },
+          "database.freelistCount": {
+            "min": 0.0,
+            "max": 2694.0,
+            "mean": 2394.667,
+            "delta": 2694.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": 10.557503,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": null,
+              "first": 0.0,
+              "last": 2694.0
+            }
+          },
+          "retention.eventRows": {
+            "min": 4470.0,
+            "max": 8831.0,
+            "mean": 4879.556,
+            "delta": 4361.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": -14.186227,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": -0.270918,
+              "first": 6131.0,
+              "last": 4470.0
+            }
+          },
+          "retention.payloadBytes": {
+            "min": 8387779.0,
+            "max": 16309554.0,
+            "mean": 9129565.917,
+            "delta": 7921775.0,
+            "observations": 36,
+            "missing": 0,
+            "slopePerSecond": -25685.219877,
+            "growth": {
+              "verdict": "no-sustained-growth",
+              "consecutiveIncreases": 1,
+              "relativeGrowth": -0.259474,
+              "first": 11326783.0,
+              "last": 8387779.0
+            }
+          }
+        },
+        "plateau": {
+          "enabled": false,
+          "windowSeconds": 60,
+          "metrics": {}
+        }
+      },
+      "probes": {
+        "afterSeqZeroFirstSeq": 4362,
+        "afterSeqTwoFirstSeq": 4362,
+        "latestSeq": 8831,
+        "tailSeqs": [
+          4362,
+          4363,
+          4364,
+          4365,
+          4366
+        ]
+      },
+      "safety": {
+        "stopped": false,
+        "reasons": []
+      },
+      "residualProcessIds": [],
+      "warnings": [],
+      "message": null
+    }
+  ],
+  "warnings": []
+}
