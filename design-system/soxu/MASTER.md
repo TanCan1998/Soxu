@@ -77,6 +77,13 @@ Soxu 服务于高频并行操控多个本地编码 Agent（`claude`、`codex`、
 - 全端统一采用 **Lucide / 1.75px 线性描边 SVG 图标**，尺寸锁定三档：`14px`（胶囊内联/微标）、`16px`（桌面常规工具栏/树节点）、`20px`（移动端导航与主操作）。
 - **无障碍语义**：伴随可见文字的装饰图标必须标记 `aria-hidden="true"`；纯图标按钮必须具备动态准确的 `aria-label`（如 `"停止当前回合 (Esc)"`）及 `≥ 3:1` 的邻接对比度。
 - **交互反馈零位移**：悬停（`150ms`）与按压（`100ms`）仅改变背景/描边透明度（`interaction.hover` / `pressed`），**禁止使用会引起周围布局重排的尺寸改变**；全局遵守 `prefers-reduced-motion: reduce`。
+- **OS 窗口 chrome 例外（System Window Chrome Exception，完整规范见 [`pages/01` §1.2](pages/01-desktop-workbench.md#12-窗口-chrome控制簇拖拽区与三区居中)，顶栏居中规则见该页 §1.2.5「两态规则」）**：
+  - **平台度量优先于 4/8 韵律**：系统 caption 三键（最小化 / 最大化-还原 / 关闭）取 `sizing.windowControlWidth = 46px` × `sizing.windowControlHeight = 48px`、`sizing.windowControlGap = 0px`、图标 `sizing.windowControlGlyph = 12px`，与 Windows 11 caption 原生 `46×32` 同源。该组数值**不走** §3.2 的 4/8 刻度，也不得被「统一到 8 的倍数」式重构改值（令牌改值属设计合同变更）。
+  - **即时 hover / pressed（0ms，不启动动画）**：系统 caption 上的悬停与按下**瞬时切换**，不使用 `motion.hoverDuration`（`150ms`）与 `motion.pressDuration`（`100ms`），也不参与 `motion.themeTransitionDuration` 的主题短过渡。理由：① 与操作系统原生标题栏行为一致，用户对 caption 的即时性有肌肉记忆；② caption 是常驻高频命中区，任何过渡都会带来持续重绘与视觉滞后，违反「空闲零重绘」；③ 关闭键的红色底必须**瞬时**出现，延迟会让危险动作看起来不确定。这是对 §3.3 全局 `150ms` / `100ms` 的**唯一显式例外**，其余界面铬层仍必须使用令牌时长。
+  - **Windows 不入 Tab 序列**：Windows 下三键 `tab_stop(false)`，键盘用户走 `Alt + F4` / `Win + ↑` / `Win + ↓` 系统级快捷键；Linux CSD（GNOME Wayland 等）自绘装饰下三键可 `Tab` 聚焦并支持 `Enter` / `Space` 触发，与原生 GTK 标题栏行为一致。
+  - **不复用应用内危险色**：关闭键 hover / pressed 使用 `color.<mode>.interaction.windowCloseHover`（`#C42B1C`）/ `windowClosePressed`（`#B02A1B`）加纯白图标，**严禁**以 `semantic.danger`（`#EF4444`）替代——后者是应用内危险语义（拦截、打断、Diff 删除行），与 OS chrome 不是同一套语言；`#C42B1C` 对纯白图标对比度 ≥ `4.5:1`。
+  - **禁用与焦点**：禁用态 `opacity 0.45` + `cursor_default` 且不响应点击；焦点环只出现在 Linux CSD，内缩 `1px` 并使用 `color.<mode>.border.focusRing`。
+  - **悬停零位移**：仅改背景与图标色，不改变尺寸、不位移、不触发周围布局重排（与本节其他界面铬层同一条铁律）。
 
 ---
 
@@ -144,9 +151,15 @@ Soxu 服务于高频并行操控多个本地编码 Agent（`claude`、`codex`、
 | `sizing.dockPillHeight` | `40px` | 移动端上滑收起输入舱为胶囊的高度 |
 | `sizing.sinkSidebarMaxWidth` | `316px` | 移动端 `SinkLayout` 底层抽屉最大展开宽度 |
 | `sizing.touchHitMin` / `Primary` | `44px` / `48px` | 粗指针触屏最小扩展热区与主要提交/审批动作高度 |
+| `sizing.windowControlWidth` | `46px` | OS 窗口控制单键宽度（Win11 caption 原生 `46×32` 平台度量，三键相连无缝） |
+| `sizing.windowControlHeight` | `48px` | OS 窗口控制单键高度，等于 `sizing.titlebarHeight`，整格可点 |
+| `sizing.windowControlGlyph` | `12px` | 窗口控制线性图标尺寸（`1.75px` 描边，禁用 Emoji 与字符替代） |
+| `sizing.windowControlGap` | `0px` | 三键间距：`0px` 相连，贴窗口右上角，右侧无内边距 |
 | `layout.breakpointUltraCompact` | `400px` | 超窄手机与 iPad 1/3 分屏适配阈值 |
 | `layout.shortViewportMax` | `500px` | 横屏/矮视口切换左侧紧凑轨与单行输入栏阈值 |
 | `layout.macosTrafficLightsInset` | `78px` | macOS 桌面窗口左上角红绿灯安全留白宽度 |
+
+> **平台度量说明（OS 窗口 chrome 例外）**：`sizing.windowControl*` 是设计系统中**唯一按平台度量取值**的一组尺寸，不对齐 4/8 刻度。来源是 Windows 11 caption 按钮的原生 `46×32`：本设计在 `48px` 标题栏内取等高整格（`46×48`），既保持与系统 caption 同宽同高的点击节奏，又满足 `sizing.touchHitMin = 44px` 的触屏热区下限。macOS 侧则完全不绘制自有簇，沿用系统红绿灯并保留 `layout.macosTrafficLightsInset = 78px` 左上安全留白——两者同一原则：**OS 自有 chrome 的度量与留白由平台决定，设计系统只登记、不改写**。簇左侧 `1px` 分隔线复用 `color.<mode>.border.hairline`（`#1A1A1A`），不单独建令牌；关闭键 hover / pressed 走 `color.<mode>.interaction.windowCloseHover`（`#C42B1C`）/ `windowClosePressed`（`#B02A1B`），禁用态 `opacity 0.45`，hover / pressed 为 `0ms` 即时态（见 §3.3 例外条款）。
 
 ### 6.2 Z-Index 层叠秩序（`zIndex`）
 `base(0)` → `sticky(10)`（移动顶/底浮动舱） → `rail(15)`（轮次导航轨） → `header(20)`（顶栏） → `popover(40)`（内联工具坞浮层） → `drawerScrim(50)`（抽屉模糊遮罩） → `drawer(55)`（移动 Bottom Sheet 与左右侧滑抽屉） → `modalScrim(60)` → `modal(70)`（扫码配对/Checkpoint/提交弹窗） → `palette(80)`（`Cmd+K` 命令面板） → `floating(95)`（弹窗/抽屉内穿透下拉与选择器） → `toast(100)`（全局轻提示）。

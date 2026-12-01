@@ -24,6 +24,8 @@
   --soxu-interaction-selection: rgba(25, 195, 125, 0.30);
   --soxu-interaction-scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --soxu-interaction-scrollbar-thumb-hover: rgba(255, 255, 255, 0.30);
+  --soxu-interaction-window-close-hover: #C42B1C;
+  --soxu-interaction-window-close-pressed: #B02A1B;
   --soxu-text-primary: #ececec;
   --soxu-text-secondary: #b4b4b4;
   --soxu-text-tertiary: #8e8e8e;
@@ -166,6 +168,10 @@
   --soxu-size-icon-sm: 14px;
   --soxu-size-icon-md: 16px;
   --soxu-size-icon-lg: 20px;
+  --soxu-size-window-control-width: 46px;
+  --soxu-size-window-control-height: 48px;
+  --soxu-size-window-control-glyph: 12px;
+  --soxu-size-window-control-gap: 0px;
 
   /* Z-Index */
   --soxu-z-base: 0;
@@ -240,6 +246,8 @@
   --soxu-interaction-selection: rgba(16, 163, 127, 0.22);
   --soxu-interaction-scrollbar-thumb: rgba(0, 0, 0, 0.18);
   --soxu-interaction-scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
+  --soxu-interaction-window-close-hover: #C42B1C;
+  --soxu-interaction-window-close-pressed: #B02A1B;
   --soxu-text-primary: #0d0d0d;
   --soxu-text-secondary: #5d5d5d;
   --soxu-text-tertiary: #757575;
