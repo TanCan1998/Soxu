@@ -16,7 +16,7 @@ use gpui::{
 use crate::daemon::{ConnectionState, DaemonStatus};
 use crate::focus::FocusLayer;
 use crate::i18n::I18n;
-use crate::layout::PanelVisibility;
+use crate::layout::{PanelVisibility, TitlebarLayout, chrome};
 use crate::modals::ModalKind;
 use crate::search;
 use crate::settings::{self};
@@ -31,6 +31,7 @@ use crate::ui::tree::{SidebarRow, SidebarRowKind, SidebarTree, TreeStatus};
 use crate::ui::widgets::{
     ButtonLook, IconGlyph, badge, icon_button, pill_button, scrim, status_color, status_dot,
 };
+use crate::ui::window_controls::{self, WindowChromePlan, WindowControls};
 
 /// 壳层对视图暴露的最小能力（渲染函数只依赖这条接口，便于测试替身）。
 pub trait WorkbenchHost: 'static + Render {
@@ -103,37 +104,55 @@ pub fn act<V: WorkbenchHost>(
     )
 }
 
-/// 标题栏（`pages/01` §1.1 / §6）。
+/// 标题栏（`pages/01` §1.1 / §6、Issue #316 D5 两态居中 + 渐进收缩）。
+///
+/// 三区恒等式：`L + left_gap + S + right_gap + R == W`，其中
+/// `R = D + 8 + 1 + 138`。搜索只有两态：`W ≥ W_true` 真居中，否则左右等距居中。
+#[allow(clippy::too_many_arguments)]
 pub fn render_titlebar<V: WorkbenchHost>(
     state: &WorkbenchState,
     palette: &Palette,
     i18n: &I18n,
     mac_like: bool,
+    viewport_width: f32,
+    chrome_plan: WindowChromePlan,
     focus: &ShellFocusHandles,
+    window_controls: &Entity<WindowControls>,
     cx: &mut Context<V>,
 ) -> Div {
+    // macOS 交通灯安全区（令牌 `layout.macosTrafficLightsInset`）：
+    // 在计算三区几何**之前**从宽度中扣除，整行总宽仍等于视口宽。
+    let traffic_light_inset = if mac_like {
+        layout::MACOS_TRAFFIC_LIGHTS_INSET_PX
+    } else {
+        0.0
+    };
+    let titlebar = TitlebarLayout::for_width((viewport_width - traffic_light_inset).max(0.0));
+
     let mut bar = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(spacing::SPACE_1_5_PX))
         .h(px(sizing::TITLEBAR_HEIGHT_PX))
         .flex_shrink_0()
-        .px(px(spacing::SPACE_3_PX))
         .bg(palette.surface_sidebar)
         .border_b_1()
         .border_color(palette.border_hairline);
 
-    if mac_like {
-        // macOS 交通灯安全区（令牌 `layout.macosTrafficLightsInset`）。
-        bar = bar.child(
-            div()
-                .flex_shrink_0()
-                .w(px(layout::MACOS_TRAFFIC_LIGHTS_INSET_PX)),
-        );
+    if traffic_light_inset > 0.0 {
+        bar = bar.child(div().flex_shrink_0().w(px(traffic_light_inset)));
     }
 
-    bar = bar
+    // ---- 左品牌簇（宽度固定预留，内容超长省略，不得挤压搜索）----
+    let mut brand_cluster = div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .overflow_hidden()
+        .w(px(titlebar.left_width))
+        .h_full()
+        .pl(px(chrome::LEFT_INSET_PX))
         .child(
             icon_button(
                 "tb-sidebar",
@@ -148,78 +167,121 @@ pub fn render_titlebar<V: WorkbenchHost>(
             .track_focus(&focus.sidebar)
             .on_click(act(cx, WorkbenchAction::ToggleSidebar))
             .child(""),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(spacing::SPACE_1_PX))
-                .text_size(px(13.5))
-                .text_color(palette.text_primary)
-                .child(i18n.t("app.name").to_string()),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(spacing::SPACE_2_PX))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .rounded(px(radius::RADIUS_XS_PX))
-                .bg(palette.surface_control)
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_tertiary)
-                .child(
-                    state
-                        .active_workspace()
-                        .unwrap_or("未选择工作区")
-                        .to_string(),
-                ),
         );
 
-    // 中央搜索触发条：恒定水平居中，点击/`Ctrl+K` 打开命令面板。
-    bar = bar.child(
-        div()
-            .flex_1()
-            .flex()
-            .flex_row()
-            .justify_center()
-            .items_center()
+    if titlebar.show_brand {
+        brand_cluster = brand_cluster
+            .child(div().flex_shrink_0().w(px(chrome::CLUSTER_GAP_PX)))
             .child(
                 div()
-                    .id("tb-search-trigger")
-                    .track_focus(&focus.search_trigger)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(spacing::SPACE_2_PX))
-                    .h(px(search::TRIGGER_HEIGHT_PX))
-                    .w(px(search::PALETTE_WIDTH_PX * 0.5))
-                    .px(px(spacing::SPACE_3_PX))
-                    .rounded(px(radius::RADIUS_PILL_PX))
-                    .bg(palette.surface_raised)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .text_size(px(typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_tertiary)
-                    .hover(|style| style.border_color(palette.border_strong))
-                    .active(|style| style.bg(palette.interaction_pressed))
-                    .focus_visible(|style| style.border_color(palette.border_focus_ring))
-                    .on_click(act(cx, WorkbenchAction::OpenSearch))
-                    .child(search::TRIGGER_PLACEHOLDER.to_string())
-                    .child(
-                        div()
-                            .px(px(spacing::SPACE_1_PX))
-                            .rounded(px(radius::RADIUS_XS_PX))
-                            .bg(palette.surface_control)
-                            .text_size(px(typography::TEXT_MICRO_PX))
-                            .text_color(palette.text_secondary)
-                            .child(search::open_chord_label(mac_like).to_string()),
-                    ),
-            ),
-    );
+                    .flex_shrink_0()
+                    .w(px(chrome::BRAND_WIDTH_PX))
+                    .overflow_hidden()
+                    .text_size(px(13.5))
+                    .text_color(palette.text_primary)
+                    .child(i18n.t("app.name").to_string()),
+            );
+    }
 
-    // 右侧工具坞：调度 / 主题 / 设置 / 右栏开关。
+    if titlebar.show_workspace_capsule {
+        brand_cluster = brand_cluster
+            .child(div().flex_shrink_0().w(px(chrome::CLUSTER_GAP_PX)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(chrome::CAPSULE_MAX_WIDTH_PX))
+                    .overflow_hidden()
+                    .px(px(spacing::SPACE_2_PX))
+                    .py(px(2.0))
+                    .rounded(px(radius::RADIUS_XS_PX))
+                    .bg(palette.surface_control)
+                    .text_size(px(typography::TEXT_MICRO_PX))
+                    .text_color(palette.text_tertiary)
+                    .child(
+                        state
+                            .active_workspace()
+                            .unwrap_or("未选择工作区")
+                            .to_string(),
+                    ),
+            );
+    }
+
+    bar = bar
+        .child(brand_cluster)
+        // 左拖拽槽：只覆盖非交互空白（D4）。
+        .child(window_controls::drag_slot(
+            "tb-drag-left",
+            titlebar.left_gap,
+            chrome_plan,
+        ));
+
+    // ---- 中央搜索（`<640` 折为 32px 图标键）----
+    if titlebar.search_icon_only {
+        bar = bar.child(
+            icon_button(
+                "tb-search-trigger",
+                IconGlyph::Search,
+                ButtonLook::normal(),
+                palette,
+            )
+            .track_focus(&focus.search_trigger)
+            .on_click(act(cx, WorkbenchAction::OpenSearch))
+            .child(""),
+        );
+    } else {
+        bar = bar.child(
+            div()
+                .flex_shrink_0()
+                .w(px(titlebar.search_width))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("tb-search-trigger")
+                        .track_focus(&focus.search_trigger)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(spacing::SPACE_2_PX))
+                        .h(px(search::TRIGGER_HEIGHT_PX))
+                        .w(px(titlebar.search_width))
+                        .px(px(spacing::SPACE_3_PX))
+                        .rounded(px(radius::RADIUS_PILL_PX))
+                        .bg(palette.surface_raised)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .text_size(px(typography::TEXT_CAPTION_PX))
+                        .text_color(palette.text_tertiary)
+                        .hover(|style| style.border_color(palette.border_strong))
+                        .active(|style| style.bg(palette.interaction_pressed))
+                        .focus_visible(|style| style.border_color(palette.border_focus_ring))
+                        .on_click(act(cx, WorkbenchAction::OpenSearch))
+                        .child(search::TRIGGER_PLACEHOLDER.to_string())
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(spacing::SPACE_1_PX))
+                                .rounded(px(radius::RADIUS_XS_PX))
+                                .bg(palette.surface_control)
+                                .text_size(px(typography::TEXT_MICRO_PX))
+                                .text_color(palette.text_secondary)
+                                .child(search::open_chord_label(mac_like).to_string()),
+                        ),
+                ),
+        );
+    }
+
+    // 右拖拽槽。
+    bar = bar.child(window_controls::drag_slot(
+        "tb-drag-right",
+        titlebar.right_gap,
+        chrome_plan,
+    ));
+
+    // ---- 右工具坞（`<400` 折为「设置 + 右栏 + 更多」三键）----
     let theme_glyph = match state.theme {
         crate::theme::theme_state::ThemeMode::Dark => IconGlyph::Moon,
         crate::theme::theme_state::ThemeMode::Light => IconGlyph::Sun,
@@ -232,32 +294,46 @@ pub fn render_titlebar<V: WorkbenchHost>(
     } else {
         ButtonLook::selected()
     };
-    bar = bar
-        .child(
-            icon_button(
-                "tb-scheduler",
-                IconGlyph::Scheduler,
-                ButtonLook::normal(),
-                palette,
-            )
-            .on_click(act(
-                cx,
-                WorkbenchAction::Notify {
-                    level: ToastLevel::Warning,
-                    title: "自动化调度面板尚未接入".to_owned(),
-                    detail: Some(
-                        "Schedules 与 Heartbeats 的视图随 #308 接线；本次没有发起任何后端请求"
-                            .to_owned(),
-                    ),
-                },
-            ))
-            .child(""),
-        )
-        .child(
-            icon_button("tb-theme", theme_glyph, theme_look, palette)
-                .on_click(act(cx, WorkbenchAction::CycleTheme))
+
+    let mut dock = div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(chrome::CLUSTER_GAP_PX))
+        .w(px(titlebar.dock_width))
+        .h_full();
+
+    if !titlebar.dock_compact {
+        dock = dock
+            .child(
+                icon_button(
+                    "tb-scheduler",
+                    IconGlyph::Scheduler,
+                    ButtonLook::normal(),
+                    palette,
+                )
+                .on_click(act(
+                    cx,
+                    WorkbenchAction::Notify {
+                        level: ToastLevel::Warning,
+                        title: "自动化调度面板尚未接入".to_owned(),
+                        detail: Some(
+                            "Schedules 与 Heartbeats 的视图随 #308 接线；本次没有发起任何后端请求"
+                                .to_owned(),
+                        ),
+                    },
+                ))
                 .child(""),
-        )
+            )
+            .child(
+                icon_button("tb-theme", theme_glyph, theme_look, palette)
+                    .on_click(act(cx, WorkbenchAction::CycleTheme))
+                    .child(""),
+            );
+    }
+
+    dock = dock
         .child(
             icon_button(
                 "tb-settings",
@@ -285,7 +361,35 @@ pub fn render_titlebar<V: WorkbenchHost>(
             .child(""),
         );
 
-    bar
+    if titlebar.dock_compact {
+        // 超窄档第三键：打开命令面板（真实动作，不留空处理器）。
+        dock = dock.child(
+            div()
+                .id("tb-more")
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .size(px(chrome::TITLEBAR_BUTTON_PX))
+                .rounded(px(radius::RADIUS_SM_PX))
+                .text_size(px(sizing::ICON_MD_PX))
+                .text_color(palette.text_secondary)
+                .hover(|style| style.bg(palette.interaction_hover))
+                .active(|style| style.bg(palette.interaction_pressed))
+                .on_click(act(cx, WorkbenchAction::OpenSearch))
+                .child("⋯"),
+        );
+    }
+
+    bar.child(dock)
+        // 簇前 8px 拖拽槽（D4）。
+        .child(window_controls::drag_slot(
+            "tb-drag-controls",
+            chrome::DOCK_TO_CONTROLS_GAP_PX,
+            chrome_plan,
+        ))
+        // 窗口控制簇（内部首元素为 1px 分隔线），贴窗口右上角。
+        .child(window_controls.clone())
 }
 
 /// 左栏（`pages/01` §二）。

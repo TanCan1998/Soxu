@@ -52,6 +52,7 @@ use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::tree::SidebarRow;
 use crate::ui::views::{self, ShellFocusHandles, WorkbenchHost};
 use crate::ui::widgets::ease_out_expo;
+use crate::ui::window_controls::{WindowChromePlan, WindowControls, current_platform};
 
 use soxu_protocol::{
     ActiveTurnBehavior, ApprovalResolutionKind, PendingUserInputAnswer, RpcCommand, RpcResultData,
@@ -134,6 +135,8 @@ pub struct WorkbenchShell {
     root_focus: gpui::FocusHandle,
     /// 首帧是否已完成根焦点接管。
     root_focused: bool,
+    /// 窗口 chrome 三键（Issue #316）：在 `new` 内创建（已持 `&mut Window`，可读平台能力与装饰归属）。
+    window_controls: Entity<WindowControls>,
 }
 
 /// 守护进程连接的 UI 侧只读状态。
@@ -165,6 +168,7 @@ impl WorkbenchShell {
         let pairing_field = cx.new(|cx| TextField::new("6 位配对码或 #offer= 链接", cx));
         let composer = cx.new(|cx| ComposerView::new(window, cx));
         let timeline = cx.new(TimelineView::new);
+        let window_controls = cx.new(|cx| WindowControls::new(window, cx));
         let diff_focus = cx.focus_handle();
 
         let mut shell = Self {
@@ -200,6 +204,7 @@ impl WorkbenchShell {
             pending_focus: None,
             root_focus: cx.focus_handle(),
             root_focused: false,
+            window_controls,
         };
 
         // 输入框 → reducer：所有输入都走同一条动作通道。
@@ -1523,12 +1528,26 @@ impl Render for WorkbenchShell {
             .text_color(palette.text_primary)
             .font_family(crate::font::UiFontPreset::InterNoto.primary_family());
 
+        // 窗口 chrome 三键（Issue #316）：取值并在本帧重算平台计划
+        // （装饰归属可能因全屏/装饰请求变化，故每帧从 `Window` 重读）。
+        let window_controls = self.window_controls.clone();
+        let chrome_plan = WindowChromePlan::resolve(
+            current_platform(),
+            matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            ),
+        );
+
         root = root.child(views::render_titlebar(
             &self.state,
             &palette,
             &self.i18n,
             cfg!(target_os = "macos"),
+            viewport.width.as_f32(),
+            chrome_plan,
             &self.focus_handles,
+            &window_controls,
             cx,
         ));
 
