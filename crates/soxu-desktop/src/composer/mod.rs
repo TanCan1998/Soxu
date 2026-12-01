@@ -28,6 +28,7 @@ pub mod keys;
 pub mod metrics;
 pub mod permission;
 pub mod stats;
+pub mod view;
 
 use gpui::{
     Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
@@ -56,6 +57,7 @@ pub use stats::{
     EMPTY_TELEMETRY_LABEL, FooterReadout, RING_RADIUS_PX, RING_STROKE_PX, TelemetryGroup,
     TelemetryRow, TelemetryView, UsageRing, ring_arc, telemetry_view,
 };
+pub use view::{ComposerEvent, ComposerView, init_autocomplete_keys};
 
 /// 输入舱占位文案（`pages/02` §1 示意文本）。
 pub const PLACEHOLDER: &str = "输入指令、按需要选择运行中纠偏模式或移交代理...";
@@ -193,12 +195,12 @@ impl Default for ComposerState {
 }
 
 /// 携带 alpha 的颜色副本（用于柔和底色，避免新增令牌）。
-fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
+pub(crate) fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
     Hsla { a: alpha, ..color }
 }
 
 /// 权限档位语义色调 → GPUI 颜色。
-fn tone_color(tone: PermissionTone, palette: &Palette) -> Hsla {
+pub(crate) fn tone_color(tone: PermissionTone, palette: &Palette) -> Hsla {
     match tone {
         PermissionTone::Neutral => palette.text_secondary,
         PermissionTone::Accent => palette.semantic_accent,
@@ -208,7 +210,7 @@ fn tone_color(tone: PermissionTone, palette: &Palette) -> Hsla {
 }
 
 /// 三色圆环档位 → GPUI 颜色（绿 / 琥珀 / 绯红）。
-fn band_color(band: ContextUsageBand, palette: &Palette) -> Hsla {
+pub(crate) fn band_color(band: ContextUsageBand, palette: &Palette) -> Hsla {
     match band {
         ContextUsageBand::SafeGreen => palette.semantic_success,
         ContextUsageBand::WarningAmber => palette.semantic_warning,
@@ -217,7 +219,7 @@ fn band_color(band: ContextUsageBand, palette: &Palette) -> Hsla {
 }
 
 /// 三段语义圆环：12 点钟起点顺时针弧线 + 低透明度轨道（`Canvas` 直接绘制）。
-fn usage_ring_element(ring: UsageRing, palette: &Palette) -> impl IntoElement {
+pub(crate) fn usage_ring_element(ring: UsageRing, palette: &Palette) -> impl IntoElement {
     let color = band_color(ring.band, palette);
     let track = with_alpha(color, 0.24);
     let arc = ring_arc(ring.percent, RING_RADIUS_PX);
@@ -313,7 +315,7 @@ fn glyph_button(
 }
 
 /// 完全透明背景（GPUI 无 `transparent` 常量，统一在此构造）。
-fn hsla_transparent() -> Hsla {
+pub(crate) fn hsla_transparent() -> Hsla {
     Hsla {
         h: 0.0,
         s: 0.0,
@@ -548,7 +550,7 @@ fn control_row(state: &ComposerState, geometry: ComposerGeometry, palette: &Pale
 }
 
 /// 发送键三态外观：返回（字形、底色、前景色）。
-fn send_button_look(state: &ComposerState, palette: &Palette) -> (String, Hsla, Hsla) {
+pub(crate) fn send_button_look(state: &ComposerState, palette: &Palette) -> (String, Hsla, Hsla) {
     match state.phase {
         TurnLifecycleState::Preparing => (
             PREPARING_GLYPH.to_string(),
