@@ -171,8 +171,16 @@ write 后: chunks=4 total_bytes=106
   `cursor_tracker_follows_common_moves`、`cursor_tracker_counts_backspace_and_tab`。
 - 新增集成测试（`crates/soxu-daemon/tests/pty_lifecycle.rs`）：
   `windows_pump_answers_conpty_cursor_query_without_client_reply` —— 真实 ConPTY，
-  客户端一个字节都不写，断言提示符到达、回显与输出到达、分片 ≥2、`sequence` 从 0 严格递增、
-  关闭后 shell 进程消失、宿主关停无活动会话。实测耗时 ≈2s（全部 `pty_lifecycle` 21 条合计 46.8s）。
+  客户端一个字节都不写，主判据是**结构性证据**（分片数 ≥2 且总字节数大于单条 `ESC[6n`），
+  不绑定任何 shell 的提示符文本；随后用两个 shell 家族都能执行的 `echo SOXU-ECHO-323`
+  断言回显与输出到达，并校验 `sequence` 从 0 严格递增、关闭/关停无活动会话。
+  实测耗时 ≈2s（全部 `pty_lifecycle` 21 条合计 42.6s）。
+- **按实际 shell 分流（CI 教训）**：首版把 `PS ` 当硬断言，在 Windows CI runner 上
+  因 `discover()` 解析到的 shell 不同或冷启动慢而误报失败。现在：主判据只看结构；
+  提示符语义仅在 `shell_is_powershell()` 为真时追加；`windows_shutdown_leaves_no_pty_child_process`
+  需要 `$PID` 自报，非 PowerShell 时打印原因并提前返回（不 `#[ignore]`、不放宽 grace）。
+  本地已用 `SOXU_PTY_SHELL=C:\Windows\System32\cmd.exe` 实跑非 PowerShell 分支，
+  用例通过并打印 `受控 shell = C:\Windows\System32\cmd.exe（powershell=false）`。
 - 加固既有真机用例：`windows_shutdown_leaves_no_pty_child_process`（移除客户端 DSR 代答）、
   `tests/daemon_job.rs::hard_killed_daemon_leaves_no_observable_pty_descendant`（改为等提示符）。
 

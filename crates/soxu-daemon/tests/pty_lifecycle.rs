@@ -110,12 +110,35 @@ fn open_request() -> OpenPtyRequest {
     }
 }
 
-fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+fn wait_until(what: &str, predicate: impl FnMut() -> bool) {
+    wait_until_within(what, Duration::from_secs(10), predicate);
+}
+
+/// 带显式窗口的有界等待（真实 PTY 冷启动在 CI runner 上慢于本机）。
+fn wait_until_within(what: &str, timeout: Duration, mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + timeout;
     while !predicate() {
-        assert!(Instant::now() < deadline, "{what} 未在 10s 内有界到达");
+        assert!(
+            Instant::now() < deadline,
+            "{what} 未在 {}s 内有界到达",
+            timeout.as_secs()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// 受控 shell 是否为 PowerShell 家族（`powershell.exe` / `pwsh.exe`）。
+///
+/// 断言必须按实际 shell 分流：`discover()` 在部分环境会解析到 `cmd.exe`，
+/// 它的提示符与 `echo` 行为都与 PowerShell 不同，拿 PowerShell 的字面量当硬断言
+/// 会把「产品正常」误报成「测试失败」。
+#[cfg(windows)]
+fn shell_is_powershell(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    name.contains("powershell") || name.contains("pwsh")
 }
 
 /// 保持会话运行的后端：读端阻塞到 `terminate`，用于稳定验证容量与关停语义。
@@ -981,6 +1004,15 @@ fn windows_shutdown_leaves_no_pty_child_process() {
         eprintln!("跳过：本机没有可用的受控 shell");
         return;
     };
+    // 本用例靠 `Write-Output … $PID` 取 shell pid，**必须**是 PowerShell：
+    // 解析到 cmd.exe 时提前退出并说清原因，不要让“拿不到 pid”看起来像产品缺陷。
+    if !shell_is_powershell(backend.shell()) {
+        eprintln!(
+            "跳过：本用例需要 PowerShell 自报 $PID，当前受控 shell 是 {}",
+            backend.shell().display()
+        );
+        return;
+    }
     let sink = Arc::new(RecordingSink::default());
     let host = host_with(Arc::new(backend), Arc::clone(&sink));
     let root = tempfile::tempdir().expect("临时工作区");
@@ -991,8 +1023,10 @@ fn windows_shutdown_leaves_no_pty_child_process() {
     // #323：ConPTY 把光标位置报告（`ESC[6n`）交给宿主终端回答，**输出泵现在自己应答**。
     // 历史上这里需要客户端先回一次 `ESC[1;1R`；修复后再回就变成脏输入（会吞掉后续命令
     // 的首字符），因此这里改为先等提示符自动到达，再直接敲命令。
-    wait_until(
+    // 窗口给到 20s：CI runner 上的 PowerShell 冷启动明显慢于本机（dev profile，多用例并行）。
+    wait_until_within(
         "提示符分片到达（输出泵必须自己应答 ESC[6n）",
+        Duration::from_secs(20),
         || sink.text().contains("PS "),
     );
     host.write(&session.pty_id, input("Write-Output \"SOXU-SHELL=$PID\"\r"))
@@ -1046,17 +1080,40 @@ fn windows_shutdown_leaves_no_pty_child_process() {
 /// Windows：#323 回归——输出泵必须自己应答 ConPTY 的光标位置查询（`ESC[6n`）。
 ///
 /// 修复前现场：`open_pty` 之后只收到一条 4 字节分片（就是 `ESC[6n` 本身），此后客户端
-/// 写什么都只被接受不执行，终端永久无回显。修复后客户端**不写任何 DSR 回报**，也应先
-/// 收到提示符，再收到回显与输出，且 `sequence` 从 0 起严格递增。
+/// 写什么都只被接受不执行，终端永久无回显。修复后客户端**不写任何 DSR 回报**，也必须有
+/// 查询之外的字节到达，且 `sequence` 从 0 起严格递增。
+///
+/// 断言口径（不受受控 shell 品牌影响）：主判据是**结构性证据**——分片数 ≥2 且总字节数
+/// 大于单条 `ESC[6n` 的长度。不再拿 `PS ` 之类的 PowerShell 提示符字面量当硬断言：
+/// `discover()` 在部分环境会解析到 `cmd.exe`，提示符与 `echo` 行为都不同，那会把
+/// 「产品正常」误报成「测试失败」。进程级证据只在确实拿到 PowerShell 时追加。
 #[cfg(windows)]
 #[test]
 fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
     use soxu_daemon::pty::PortablePtyBackend;
 
+    // 真实 PTY 用例的预算：启动 15s + 命令 6s，加上有界 close/shutdown，总时长 < 30s。
+    const STARTUP_DEADLINE: Duration = Duration::from_secs(15);
+    const COMMAND_DEADLINE: Duration = Duration::from_secs(6);
+    /// 单条 CPR 查询的长度：总输出必须超过它才算「查询之外还有字节」。
+    const CPR_QUERY_LEN: usize = 4;
+    /// 两个 shell 家族都有的回显标记（`echo` 在 cmd 与 PowerShell 下都打印参数字面量）。
+    const MARKER: &str = "SOXU-ECHO-323";
+
     let Ok(backend) = PortablePtyBackend::discover() else {
-        eprintln!("跳过：本机没有可用的受控 shell");
+        eprintln!(
+            "跳过：本机没有可用的受控 shell（PortablePtyBackend::discover 已拒绝；\
+             本用例不做任何降级判定）"
+        );
         return;
     };
+    let shell = backend.shell().to_path_buf();
+    let powershell = shell_is_powershell(&shell);
+    eprintln!(
+        "受控 shell = {}（powershell={powershell}）",
+        shell.display()
+    );
+
     let sink = Arc::new(RecordingSink::default());
     let host = host_with(Arc::new(backend), Arc::clone(&sink));
     let root = tempfile::tempdir().expect("临时工作区");
@@ -1064,27 +1121,41 @@ fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
         .open(root.path(), open_request())
         .expect("打开真实终端");
 
-    // ① 客户端一个字节都不写：提示符必须自己到达，这只能用「泵应答了 ESC[6n」解释。
-    wait_until(
-        "提示符分片到达（输出泵必须自己应答 ESC[6n）",
-        || sink.text().contains("PS "),
+    // ① 结构性断言：客户端一个字节都不写，除 `ESC[6n` 之外也必须还有输出。
+    //    只有「泵应答了 CPR」才能让 conhost 继续排流，因此这条判据直接指向缺陷本身，
+    //    且不依赖任何 shell 的提示符文本。
+    wait_until_within(
+        "除 ESC[6n 之外的输出到达（输出泵必须自己应答 CPR）",
+        STARTUP_DEADLINE,
+        || {
+            let chunks = sink.output_chunks();
+            let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
+            chunks.len() >= 2 && total > CPR_QUERY_LEN
+        },
     );
-    assert!(
-        sink.output_chunks().len() >= 2,
-        "启动输出不得只有首片：{:?}",
-        chunk_sequences(&sink)
-    );
+    // PowerShell 才有的提示符语义：只在确认为 PowerShell 时追加，避免绑定 shell 品牌。
+    if powershell {
+        wait_until_within("PowerShell 提示符到达", STARTUP_DEADLINE, || {
+            sink.text().contains("PS ")
+        });
+    }
 
-    // ② 键入命令：回显与命令输出都要到达（不是只回一条 4 字节分片）。
-    host.write(&session.pty_id, input("Write-Output \"SOXU-ECHO=$PID\"\r"))
+    // ② 键入一条两个 shell 家族都能执行的命令：回显与命令输出都要到达。
+    host.write(&session.pty_id, input(&format!("echo {MARKER}\r")))
         .expect("写入自检命令");
-    wait_until("回显与输出到达", || {
-        sink.text().matches("SOXU-ECHO=").count() >= 2
+    wait_until_within("回显与命令输出到达", COMMAND_DEADLINE, || {
+        sink.text().matches(MARKER).count() >= 2
     });
 
     // ③ 序号必须从 0 起严格递增，且会话仍在运行不得出现终结片。
     let chunks = sink.output_chunks();
     assert!(chunks.len() >= 2, "分片数必须 ≥ 2：{}", chunks.len());
+    let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
+    assert!(
+        total > CPR_QUERY_LEN,
+        "总输出必须超过单条 ESC[6n 的长度（{CPR_QUERY_LEN}），实际 {total}：{:?}",
+        chunk_sequences(&sink)
+    );
     for (index, (sequence, end_of_stream, _)) in chunks.iter().enumerate() {
         assert_eq!(
             *sequence,
@@ -1095,18 +1166,20 @@ fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
         assert!(!*end_of_stream, "会话仍在运行，不得出现终结片");
     }
 
-    // ④ 收尾：关闭会话后 shell 进程必须消失，宿主关停不得遗留活动会话。
-    let shell_pid = find_live_pid(&sink.text(), "SOXU-ECHO=")
-        .expect("自检命令必须回报存活 pid，否则命令未真正执行");
+    // ④ 收尾：关停不得遗留活动会话；拿到 shell pid 时额外断言进程真的消失。
     host.close(&session.pty_id, PtyCloseReason::ClientRequest)
         .expect("关闭终端会话");
-    wait_process_gone(shell_pid, "关闭后终端 shell 仍存活");
     let report = host.shutdown(PTY_PUMP_JOIN_GRACE);
     assert_eq!(host.live_sessions(), 0, "关停后不得有存活会话");
     assert_eq!(
         report.confirmed + report.unconfirmed.len(),
         report.requested,
         "关停结论必须可相加核对：{report:?}"
+    );
+    eprintln!(
+        "本用例未断言 shell 进程残留：进程树证据由 windows_shutdown_leaves_no_pty_child_process \
+         与 process_tree_termination_reaps_grandchild 覆盖（shell = {}）",
+        shell.display()
     );
 }
 
