@@ -350,6 +350,18 @@ pub enum Effect {
     CopyTerminalBuffer,
     /// 读取系统剪贴板并写入终端。
     PasteIntoTerminal,
+    /// 终端尺寸变化（列 × 行，已去抖）。
+    ResizePty {
+        /// 列数。
+        columns: u16,
+        /// 行数。
+        rows: u16,
+    },
+    /// 读取脚本运行详情（只读）。
+    InspectScript {
+        /// 运行 ID。
+        run_id: String,
+    },
     /// 请求重连守护进程。
     ReconnectDaemon,
     /// 同步全局主题偏好。
@@ -485,6 +497,19 @@ pub enum WorkbenchAction {
     RetryScripts,
     /// 选中脚本行。
     SelectScriptRow(usize),
+    /// 打开脚本详情（有运行 ID 时由壳层发起 `InspectScript`）。
+    InspectScriptRow(usize),
+    /// 关闭脚本详情。
+    CloseScriptDetail,
+    /// 终端渲染区尺寸变化（`on_prepaint` 测量后由壳层派发）。
+    TerminalResize {
+        /// 列数。
+        columns: u16,
+        /// 行数。
+        rows: u16,
+    },
+    /// 脚本列表内选择移动（`↑/↓`）。
+    MoveScriptSelection(i32),
     /// 请求启动脚本（高风险先进入确认态）。
     RequestScriptRun(usize),
     /// 请求停止脚本；`force = true` 时先进入强制停止确认。
@@ -933,6 +958,35 @@ impl WorkbenchState {
             WorkbenchAction::RetryDiffReview => self.begin_review(),
             WorkbenchAction::RetryFiles => self.reload_files(),
             WorkbenchAction::RetryScripts => self.reload_scripts(),
+            WorkbenchAction::InspectScriptRow(index) => {
+                match self.right_panel.scripts.open_detail(index) {
+                    Some(run_id) => vec![Effect::InspectScript { run_id }],
+                    None => Vec::new(),
+                }
+            }
+            WorkbenchAction::CloseScriptDetail => {
+                self.right_panel.scripts.close_detail();
+                Vec::new()
+            }
+            WorkbenchAction::MoveScriptSelection(delta) => {
+                self.right_panel.scripts.select_step(delta);
+                Vec::new()
+            }
+            WorkbenchAction::TerminalResize { columns, rows } => {
+                let Some(session_id) = self.right_panel.terminal.active_key().map(str::to_owned)
+                else {
+                    return Vec::new();
+                };
+                match self
+                    .right_panel
+                    .terminal
+                    .begin_resize(&session_id, columns, rows)
+                {
+                    Some((columns, rows)) => vec![Effect::ResizePty { columns, rows }],
+                    // 同一尺寸不重复下发（去抖）。
+                    None => Vec::new(),
+                }
+            }
             WorkbenchAction::SelectScriptRow(index) => {
                 if index < self.right_panel.scripts.entries.len() {
                     self.right_panel.scripts.selected = Some(index);
@@ -2241,6 +2295,50 @@ mod tests {
                 .is_some_and(|text| text.contains("检查点候选尚未接入")),
             "必须如实说明候选列表缺口"
         );
+    }
+
+    /// 终端尺寸：同尺寸去抖，只在变化时产出一次 `ResizePty`。
+    #[test]
+    fn terminal_resize_debounces_to_single_effect() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.right_panel.terminal.activate("s1");
+
+        let effects = state.dispatch(
+            WorkbenchAction::TerminalResize {
+                columns: 49,
+                rows: 30,
+            },
+            &context,
+        );
+        assert_eq!(
+            effects,
+            vec![Effect::ResizePty {
+                columns: 49,
+                rows: 30
+            }]
+        );
+        let effects = state.dispatch(
+            WorkbenchAction::TerminalResize {
+                columns: 49,
+                rows: 30,
+            },
+            &context,
+        );
+        assert!(effects.is_empty(), "同一尺寸不得重复下发：{effects:?}");
+
+        let effects = state.dispatch(
+            WorkbenchAction::TerminalResize {
+                columns: 62,
+                rows: 30,
+            },
+            &context,
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::ResizePty { columns: 62, .. }]
+        ));
     }
 
     /// 窄屏（`narrow`）：右栏走抽屉覆盖层，不并排；Esc 关闭并还原焦点。

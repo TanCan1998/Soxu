@@ -276,6 +276,19 @@ pub enum StopDecision {
     NotRunning,
 }
 
+/// 脚本详情（只读）：清单字段 + 最近一次运行 + 可选的在途快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptDetail {
+    /// 条目下标。
+    pub index: usize,
+    /// 服务端 `InspectScript` 返回的最新快照（有运行 ID 时才请求）。
+    pub snapshot: Option<ScriptRunSnapshot>,
+    /// 在途请求代号（陈旧响应丢弃）。
+    pub token: Option<String>,
+    /// 请求失败时的可执行错误。
+    pub error: Option<(String, String)>,
+}
+
 /// 脚本页签完整状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptsState {
@@ -293,6 +306,8 @@ pub struct ScriptsState {
     pub list_token: Option<String>,
     /// 每个脚本最近一次启动/停止请求代号（`script_id → request_id`）。
     pub action_tokens: std::collections::BTreeMap<String, String>,
+    /// 当前打开的详情面板（只读）。
+    pub detail: Option<ScriptDetail>,
 }
 
 impl ScriptsState {
@@ -414,6 +429,83 @@ impl ScriptsState {
         run.finished_at = Some(Utc::now());
         entry.run = Some(run);
         entry.last_error = Some(summary);
+    }
+
+    /// 打开某条目的详情；有运行 ID 时返回它，由壳层发起 `InspectScript`。
+    pub fn open_detail(&mut self, index: usize) -> Option<String> {
+        let entry = self.entries.get(index)?;
+        let run_id = entry
+            .run
+            .as_ref()
+            .map(|run| run.run_id.clone())
+            .filter(|run_id| !run_id.is_empty());
+        self.selected = Some(index);
+        self.detail = Some(ScriptDetail {
+            index,
+            snapshot: None,
+            token: run_id.clone(),
+            error: None,
+        });
+        run_id
+    }
+
+    /// 关闭详情面板。
+    pub fn close_detail(&mut self) {
+        self.detail = None;
+    }
+
+    /// 应用 `InspectScript` 结果；`request_id` 不匹配当前详情代号时丢弃。
+    pub fn apply_inspected(&mut self, request_id: &str, snapshot: &ScriptRunSnapshot) -> bool {
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        if detail.token.as_deref() != Some(request_id) {
+            return false;
+        }
+        detail.snapshot = Some(snapshot.clone());
+        detail.error = None;
+        // 详情快照同时刷新列表里的运行态，保持两处一致。
+        self.apply_run(snapshot);
+        true
+    }
+
+    /// 详情请求失败（陈旧失败不覆盖新详情）。
+    pub fn fail_inspected(
+        &mut self,
+        request_id: Option<&str>,
+        summary: String,
+        remediation: String,
+    ) -> bool {
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        if let Some(id) = request_id
+            && detail.token.as_deref() != Some(id)
+        {
+            return false;
+        }
+        detail.error = Some((summary, remediation));
+        true
+    }
+
+    /// 详情面板当前展示的运行快照（优先在途结果，其次列表运行态）。
+    pub fn detail_run(&self) -> Option<ScriptRunSnapshot> {
+        let detail = self.detail.as_ref()?;
+        if let Some(snapshot) = &detail.snapshot {
+            return Some(snapshot.clone());
+        }
+        let entry = self.entries.get(detail.index)?;
+        let run = entry.run.as_ref()?;
+        Some(ScriptRunSnapshot {
+            run_id: run.run_id.clone(),
+            workspace_id: String::new(),
+            script_id: entry.script.script_id.clone(),
+            state: run.state,
+            exit_code: run.exit_code,
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+            idempotency_key: None,
+        })
     }
 
     /// 选中条目。
@@ -859,6 +951,67 @@ mod tests {
         let run = state.entries[0].run.clone().expect("刷新后运行态应保留");
         assert_eq!(run.state, ScriptRunState::Running);
         assert_eq!(state.entries[0].risk(), ScriptRiskLevel::Medium);
+    }
+
+    /// 详情：有运行 ID 才发起查询；结果按 token 回填并同步列表运行态。
+    #[test]
+    fn detail_requests_only_with_run_and_drops_stale_snapshot() {
+        let mut state = ready(vec![entry("dev", ScriptRiskLevel::Low)]);
+        // 尚未运行：只打开面板，不发请求。
+        assert_eq!(state.open_detail(0), None);
+        assert!(state.detail.is_some());
+        state.close_detail();
+
+        state.apply_run(&snapshot("dev", ScriptRunState::Running));
+        assert_eq!(state.open_detail(0).as_deref(), Some("run-1"));
+
+        let mut exited = snapshot("dev", ScriptRunState::Exited);
+        exited.exit_code = Some(0);
+        exited.finished_at = Some(now() + chrono::Duration::milliseconds(900));
+        assert!(
+            !state.apply_inspected("desktop-rpc-other", &exited),
+            "token 不匹配必须丢弃"
+        );
+        assert!(state.apply_inspected("run-1", &exited));
+        assert_eq!(
+            state.detail_run().and_then(|snapshot| snapshot.exit_code),
+            Some(0),
+            "详情必须使用服务端快照"
+        );
+        assert_eq!(
+            state.entries[0].run.as_ref().and_then(|run| run.exit_code),
+            Some(0),
+            "详情快照同时刷新列表运行态"
+        );
+    }
+
+    /// 详情失败：陈旧失败不覆盖新代号，且错误可见。
+    #[test]
+    fn detail_failure_is_bound_to_its_token() {
+        let mut state = ready(vec![entry("dev", ScriptRiskLevel::Low)]);
+        state.apply_run(&snapshot("dev", ScriptRunState::Running));
+        assert_eq!(state.open_detail(0).as_deref(), Some("run-1"));
+
+        assert!(!state.fail_inspected(
+            Some("desktop-rpc-old"),
+            "旧错误".to_owned(),
+            "重试".to_owned()
+        ));
+        assert!(
+            state
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.error.is_none())
+        );
+
+        assert!(state.fail_inspected(Some("run-1"), "读取失败".to_owned(), "重试一次".to_owned()));
+        assert!(
+            state
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.error.as_ref())
+                .is_some_and(|(summary, _)| summary.contains("读取失败"))
+        );
     }
 
     /// 空态区分：无脚本 / 能力缺失 / 权限不足。

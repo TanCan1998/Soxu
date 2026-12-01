@@ -53,6 +53,10 @@ pub enum PendingRequestKind {
     ScriptStop,
     /// 打开终端会话（#308）。
     PtyOpen,
+    /// 脚本详情查询（#308 只读）。
+    ScriptInspect,
+    /// 终端尺寸调整（#308）。
+    PtyResize,
     /// 写入终端输入 / 关闭会话（#308，无成功 Toast）。
     PtyWrite,
     /// 其他（保留扩展点，仍会得到明确失败）。
@@ -80,6 +84,8 @@ impl PendingRequestKind {
             Self::ScriptRun => "脚本启动请求已提交",
             Self::ScriptStop => "脚本停止请求已提交",
             Self::PtyOpen => "终端会话已建立",
+            Self::ScriptInspect => "脚本详情已读取",
+            Self::PtyResize => "终端尺寸已同步",
             Self::PtyWrite => "终端输入已投递",
             Self::Other => "请求已完成",
         }
@@ -105,6 +111,8 @@ impl PendingRequestKind {
             Self::ScriptRun => "启动脚本失败",
             Self::ScriptStop => "停止脚本失败",
             Self::PtyOpen => "打开终端失败",
+            Self::ScriptInspect => "读取脚本详情失败",
+            Self::PtyResize => "调整终端尺寸失败",
             Self::PtyWrite => "终端操作失败",
             Self::Other => "请求失败",
         }
@@ -180,6 +188,10 @@ pub enum RequestContext {
     PtyOpen { session_id: String },
     /// 终端写入/关闭：会话键（失败要落到该会话视图）。
     PtyWrite { session_id: String },
+    /// 脚本详情：运行 ID（`request_id` + run_id 构成陈旧判定）。
+    ScriptInspect { run_id: String },
+    /// 终端尺寸：会话键（失败要落回该会话视图）。
+    PtyResize { session_id: String },
 }
 
 /// 一次结局分派：把后台的 `request_id` 还原为 UI 语义。

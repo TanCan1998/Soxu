@@ -219,8 +219,10 @@ pub fn right_panel_action(
             match state.active {
                 RightPanelTab::Diff => Some(WorkbenchAction::MoveDiffSelection(delta)),
                 RightPanelTab::Files => Some(WorkbenchAction::MoveFileSelection(delta)),
-                // 脚本/终端页签的列表导航在自己的面板里，本层不猜。
-                RightPanelTab::Scripts | RightPanelTab::Terminal => None,
+                // 脚本列表与 Diff/Files 共用同一套夹紧语义（`ScriptsState::select_step`）。
+                RightPanelTab::Scripts => Some(WorkbenchAction::MoveScriptSelection(delta)),
+                // 终端里 `↑/↓` 属于 PTY，由终端键位先接管。
+                RightPanelTab::Terminal => None,
             }
         }
         _ if filter_focused => None,
@@ -585,6 +587,64 @@ mod tests {
         }
         // 其它 Ctrl 组合放行给全局键位。
         assert_eq!(terminal_action(&ks("ctrl-j"), false), None);
+    }
+
+    /// 右栏键位：页签循环、首/末、列表选择与 `/` 聚焦；脚本页签的 `↑/↓` 真的接通。
+    #[test]
+    fn right_panel_keys_cover_tabs_lists_and_slash() {
+        use crate::right_panel::{RightPanelState, RightPanelTab};
+
+        let mut state = RightPanelState::placeholder();
+        assert_eq!(
+            right_panel_action(&ks("right"), &state),
+            Some(WorkbenchAction::CycleRightPanelTab(1))
+        );
+        assert_eq!(
+            right_panel_action(&ks("left"), &state),
+            Some(WorkbenchAction::CycleRightPanelTab(-1))
+        );
+        assert_eq!(
+            right_panel_action(&ks("home"), &state),
+            Some(WorkbenchAction::RightPanelTabBoundary { last: false })
+        );
+        assert_eq!(
+            right_panel_action(&ks("end"), &state),
+            Some(WorkbenchAction::RightPanelTabBoundary { last: true })
+        );
+        assert_eq!(
+            right_panel_action(&ks("down"), &state),
+            Some(WorkbenchAction::MoveDiffSelection(1))
+        );
+        assert_eq!(
+            right_panel_action(&ks("/"), &state),
+            Some(WorkbenchAction::FocusDiffFilter)
+        );
+
+        state.activate(RightPanelTab::Files);
+        assert_eq!(
+            right_panel_action(&ks("up"), &state),
+            Some(WorkbenchAction::MoveFileSelection(-1))
+        );
+        assert_eq!(
+            right_panel_action(&ks("/"), &state),
+            Some(WorkbenchAction::FocusFileFilter)
+        );
+
+        // 脚本页签：`↑/↓` 走脚本列表（此前是死路径），`/` 不接管。
+        state.activate(RightPanelTab::Scripts);
+        assert_eq!(
+            right_panel_action(&ks("down"), &state),
+            Some(WorkbenchAction::MoveScriptSelection(1))
+        );
+        assert_eq!(
+            right_panel_action(&ks("up"), &state),
+            Some(WorkbenchAction::MoveScriptSelection(-1))
+        );
+        assert_eq!(right_panel_action(&ks("/"), &state), None);
+
+        // 终端页签：`↑/↓` 属于 PTY，本层不接管。
+        state.activate(RightPanelTab::Terminal);
+        assert_eq!(right_panel_action(&ks("down"), &state), None);
     }
 
     /// 真实链路（映射 → reducer）：设置弹窗 7 分区键盘导航与 Esc 关闭。

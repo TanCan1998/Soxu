@@ -199,11 +199,11 @@
    `ScriptsList | ScriptRun | ScriptStop | PtyOpen | PtyWrite` 纳入同一分派。实机复验：
    脚本页签正确显示「该工作区没有受管脚本」。
 
-### 12.4 终端输出链：根因在 daemon 侧（冻结区），已停手上报
+### 12.4 终端输出链：根因在 daemon 侧（冻结区，跟踪 Issue #323）
 
-客户端侧已逐项排除：`PtyActivity` 事件确实到达（临时计数日志留下 `event-output` 记录）、
-键盘焦点与右栏键位路由正常（方向键可切页签、单键press 每次产生一条 `write-send`）、
-渲染读的是同一份缓冲（无第二份 `TerminalState`）。
+客户端侧已逐项排除：`PtyActivity` 事件确实到达（临时计数日志留下 `event-output` 记录，取证后已删除）、
+键盘焦点与右栏键位路由正常（方向键可切页签、单键 press 每次产生一条写请求）、
+渲染读的是同一份缓冲（无第二份 `TerminalState`）、`pty_id` 绑定先于后续事件、`seq=0` 不去重误判。
 
 **最小复现（不依赖桌面端，纯 HTTP RPC + 事件查询）**：
 
@@ -226,55 +226,69 @@ chunks for pty_00000006: 1
 total bytes: 4
 ```
 
-结论：每个 PTY 会话只下发**一条 4 字节、`sequence=0`、`end_of_stream=false`** 的输出分片，
-写入被服务端接受（14 字节）却没有后续输出/回显，连 shell 的启动横幅与提示符都没有。
-所有会话（`pty_00000001..06`）表现一致，因此根因在 `crates/soxu-daemon/src/pty/**`
-（输出读取/转发链路），属本 Issue 的**冻结区**，按派发规则停手上报，未越界修改。
+每个会话（`pty_00000001..06`）都只有**一条 4 字节、`sequence=0`、`end_of_stream=false`** 分片；
+写入被接受却无任何后续输出或回显，连 shell 横幅/提示符都没有。根因在 `crates/soxu-daemon/src/pty/**`
+的输出读取/转发链路，属冻结区，已停手上报并单开 Issue #323（由另一代理修复）。
 
-当前终端只能作为「PTY 打开 + 状态 + 工具栏 + 按键路由」的部分证据；
-「键入命令有回显」的验收项因此**未完成**。
+**因此终端仅部分证据**：打开 / 状态 / 工具栏 / 关闭可用；**回显与「键入 exit 后退出态」不可用**
+（输入同样无法到达子进程，故 `exit` 不会产生退出事件）。
 
-### 12.5 窄屏抽屉（已修复并实机验证）
+### 12.5 尺寸、详情与滚动（本轮补齐）
 
-- `narrow` 判定与 `layout` 断点同源（`PanelVisibility::Drawer|Hidden`），不另建断点；
-- 窄屏下 `ToggleInspector` 走 `OverlayHost` 的右抽屉，不再改并排可见性；
-- 抽屉渲染在壳层：右侧覆盖 + 遮罩点击关闭，宽度取 `min(默认宽度, 视口-380)` 且不低于最小宽度，
-  保证**中栏 ≥ 380px**；
-- 焦点与 Esc 复用既有覆盖层单一裁决：`EscOutcome::ClosedDrawer` 现在携带 `focus`，
-  `focus_effect` 产出 `RestoreFocus`；每个抽屉各自记住触发控件（不再用 LIFO 栈，
-  否则左右抽屉同时开时会还错焦点）。
-- 800×480 实机验证：`Ctrl+J` 打开抽屉（中栏仍 ≥380px）→ `Esc` 关闭且标题栏开关获得焦点环。
-- **元素级动效**：`gpui-pre 0.3.14` 无元素级动画 API（只有 app 级 `animations_enabled`
-  与 `spring.rs`），180–220ms 颜色/透明度转场无法实现；主题过渡（340ms）与
-  「减弱动效直达」是唯一生效路径。
-- **行级 focus-visible**：逐行 `FocusHandle` 未建，当前是面板级焦点环。
-- **时间线文件链接**：`ToolTarget` 按协议只携带 summary/preview，不含路径；
-  `timeline::TimelineEvent` 也没有文件链接变体，因此第 7 步的「时间线文件链接 → 右栏」
-  没有入口可接。`RevealDiff { path }` 已就绪，供后续协议增加文件链接后直接复用。
-- **输入舱变更摘要**：pill 只携带聚合计数（无逐文件载荷），因此联动为「打开 Diff +
-  保留选择 + 给焦点」；「按文件选中」由 Files 行点击与 `RevealDiff{path}` 承担。
+- **`ResizePty`**：终端渲染区通过 `on_prepaint` 测量像素，`terminal::size_for_area` 按
+  代码字号换算「列 × 行」（372px 宽抽屉 ≈ 49 列，不再按 80×24 换行），
+  `TerminalState::begin_resize` 对同一尺寸去抖；结果按 `PtyResize` 上下文回填，
+  陈旧响应由 `request_id` 丢弃。单测：`size_for_area_derives_columns_from_width`、
+  `begin_resize_debounces_identical_sizes`、`terminal_resize_debounces_to_single_effect`。
+- **`InspectScript`**：脚本行标题/命令行可点开只读详情面板（名称、命令、风险、工作目录、
+  类型、超时、运行 ID、状态、退出码、耗时；缺失显示「未知」），有运行 ID 时发起
+  `InspectScript` 查询，`request_id` 与 `run_id` 双绑丢弃陈旧响应。单测：
+  `detail_requests_only_with_run_and_drops_stale_snapshot`、`detail_failure_is_bound_to_its_token`。
+- **滚动容器**：Diff 清单（`diff-file-list`，240px 上限）、补丁区（`diff-patch-scroll`）、
+  Files 树（`files-tree-scroll`）、终端输出（`terminal-output-scroll`）各自独立滚动并带稳定 `id`；
+  400 行补丁可滚动到达，切页签再切回滚动位置保持。
+- **脚本列表 `↑/↓`**：此前是死路径（`keyboard.rs` 返回 `None`、`mod.rs` 已有 `select_step`），
+  现已接通并补测试 `right_panel_keys_cover_tabs_lists_and_slash`。
 
-### 12.6 实机证据（隔离 daemon `127.0.0.1:18698`，seed 环境）
+### 12.6 实机证据（隔离 daemon `127.0.0.1:18698` + seed 环境）
 
-| 场景 | 视口 | 截图（`%TEMP%\soxu-308\shots\`） | SHA-256 |
+四视口全景各 1 张，关键交互若干（完整 64 位 SHA-256）：
+
+| 视口 | 场景 | 截图（`%TEMP%\soxu-308\shots\`） | SHA-256 |
 | --- | --- | --- | --- |
-| Diff 二进制跳过原因（真实清单 + `binary_content`） | 1280×720 | `diff-binary-1280x720.png` | `3C32A2C28916D17673AE3F4827B736DDCD8AE091B34584CBA99CAFC56FD07016` |
-| Diff 单文件真实补丁（`+4 -0`，行号槽） | 1280×720 | `diff-text-1280x720.png` | `B5693D18CBD62E2293E8FA53D334D6C46A847B62C6DD10A91F2A29BAD9495F0F` |
-| Files 真实清单（5 项，含未跟踪） | 1280×720 | `files-tree-1280x720.png` | `24DCB2AC932F86ED5FC1F110272FEB3B266267440E09BB6634B0E7ABED38E309` |
-| Files 展开 src/（lib.rs / main.rs / untracked.rs） | 1280×720 | `files-expanded-1280x720.png` | `D74CA4F3AC5B0C341C806288FFB1C9E637254CBE26E0A15229A0AF5D92610FBB` |
-| Files 点文件 → 切 Diff 并选中（步 7 联动） | 1280×720 | `files-jump-diff-1280x720.png` | `131F323A5717E358463D9538D0DF14DF82DC89D04A352011E76B4CEDCAFE8781` |
-| Scripts 无脚本空态（真实 daemon 返回 `listed: []`） | 1280×720 | `scripts-empty-1280x720.png` | `5E446B2E1E6F3AFB6270A7CD67D36C1D9FA9BFD28062B29FD416868458BA9811` |
-| Terminal PTY 已打开（状态「运行中」+ 工具栏）**部分证据** | 1280×720 | `terminal-realpty-1280x720.png` | `31B9439BA7AB0AFB3E59032173092EBCB17FFB34071EDEEF9E47E57AED691357` |
+| 1280×720 | 全景（Diff 真实清单） | `pano-1280x720.png` | `3AA72C841F9CB34DC8837CA1B592D738DCFA96AB5EFB487CEA47CEA6D06A3D86` |
+| 1280×720 | Diff 二进制 skip_reason | `diff-binary-1280x720.png` | `3C32A2C28916D17673AE3F4827B736DDCD8AE091B34584CBA99CAFC56FD07016` |
+| 1280×720 | Diff 单文件真实补丁 | `diff-text-1280x720.png` | `9D3CF219B721517C32786C13442BFA6226428E345C6B307630CA211D8D224CA5` |
+| 1280×720 | Files 真实清单 | `files-tree-1280x720.png` | `3EC1C19A38CBADD3C7AC14704CED9E452EED1484453EF16C00FA42914C34270B` |
+| 1280×720 | Files 展开 src/ | `files-expanded-1280x720.png` | `D74CA4F3AC5B0C341C806288FFB1C9E637254CBE26E0A15229A0AF5D92610FBB` |
+| 1280×720 | Files 点文件 → 切 Diff 选中 | `files-jump-diff-1280x720.png` | `131F323A5717E358463D9538D0DF14DF82DC89D04A352011E76B4CEDCAFE8781` |
+| 1280×720 | Scripts 真实清单（2 条，含高风险） | `scripts-list-1280x720.png` | `F364BE4D90EE125F6A79D3DCD53EA44621A15A3F8AF96183EBD2BA3EDBCFB6E9` |
+| 1280×720 | 脚本真实运行成功（退出码 0、耗时 82 ms） | `scripts-run-success-1280x720.png` | `2A06E3B21D4350B49482055F082F33F5304687DE8810EE69790908D433B8D4F4` |
+| 1280×720 | 脚本详情（只读面板） | `scripts-detail-1280x720.png` | `6273460242B46E926DBE9DF87D88D125C1007965B3EF45F1D75414F82E5E0539` |
+| 1280×720 | 无脚本空态 | `scripts-empty-1280x720.png` | `72C5E6DA5ABBB49CBEA0D9319DDCFD918F304AC73C3CF3EEA7E6648273186598` |
+| 1280×720 | 失败态（守护进程离线 + 重试入口） | `diff-failed-offline-1280x720.png` | `2B63757E4DA03124109CC0164CB0450F640CC8F79DD35F67B4425298AB62665A` |
+| 1280×720 | 重启客户端后恢复 | `diff-recovered-1280x720.png` | `0E25EE46E92916497FBC128CD6809C254B93214E62BEFF6CBE79525AF19FF2B7` |
+| 1280×720 | Terminal（**部分证据**：打开/状态/工具栏/关闭） | `terminal-realpty-1280x720.png` | `31B9439BA7AB0AFB3E59032173092EBCB17FFB34071EDEEF9E47E57AED691357` |
+| 1120×720 | 全景（Scripts 适配） | `pano-1120x720.png` | `15E181EF06FEF9C130A1134959773791751B49570F76CAE38B3EA299B6A1C7DA` |
+| 1120×720 | 脚本详情（该视口交互） | `scripts-detail-1120x720.png` | `5191E4D0BB78E4B4D740D9C370D5BF67CA722A1B03FF30CC6541C9EF0BBB1B1A` |
+| 800×600 | 全景（右栏折叠为抽屉） | `pano-800x600.png` | `59F4DBD6CC8BE7EC906DDA25194E60D2486C3D91F854B3300DE289D60AA078ED` |
+| 800×600 | 抽屉打开（Ctrl+J） | `drawer-open-800x600.png` | `33D2B32AF14246FFF6BEABC1BFF882A79FBF834C3DCB477A839E4934B3BC8348` |
+| 800×480 | 全景 | `pano-800x480.png` | `690D3563F8B85F253AF452872D3976CE0258C01F9D0FBC7ED632305400AAA3EA` |
+| 800×480 | 抽屉打开（中栏 ≥380px） | `drawer-open-800x480.png` | `3384CB690CE77E0FD003E9ACC810BB38F6AD21B75A3E14408E27C4B24ACF2577` |
+| 800×480 | Esc 关闭 + 还焦标题栏开关 | `drawer-closed-esc-800x480.png` | `A0C16A30DC593B5FCA08B19A406937918D84709F556618590433DE55BE848D7F` |
 
-- 端口对照：取证前后 `Get-NetTCPConnection -LocalPort 7698` 均为 **0 条监听**；
-  仅存在自起的 `18698`，取证结束已停止并回收。
-- 800×480 实测：右栏按设计折叠（`PanelVisibility::Drawer`），中栏仍可用；
-  因 12.4 的抽屉缺口，未产出抽屉内截图。
+**未取证（如实标注）**：
+- 「终端键入 `echo` 有回显」与「终端退出后状态」——由 #323 的 daemon 输出/输入链路阻塞；
+- 高风险启动的**二次确认条**：确认逻辑由单测 `high_risk_start_requires_confirmation_first`
+  与 `confirm_copy` 覆盖，实机点击未命中该小徽标（行级点击已改为打开详情），故不作「已验证」声明。
 
-## 11. 未覆盖边界
+### 12.7 运行环境与收尾计数
 
-- 列表未做虚拟滚动（当前一次性渲染，靠服务端 20 000 条上限兜底）；
-- `Split` 双栏视图只切换形态与标签，分栏渲染留给后续步骤；
-- 检查点基准（`DiffBase::Checkpoint`）的候选来源尚未接入会话检查点列表；
-- 终端为单窗格，不做分屏；不实现 `EntityInputHandler`（IME 逐字上屏），
-  全屏 TUI（`vim`/`top`）的光标定位序列被丢弃（只保证线性输出可读）。
+- seed 环境：`%TEMP%\soxu-308\repo`（含 `paseo.json` 两条脚本：`git status --short` 低风险、
+  `git clean -fd` 高风险仅用于验证确认）+ `%TEMP%\soxu-308\data`（1 project / 1 workspace）；
+  校验 `soxu --addr 127.0.0.1:18698 status` → `项目: 1 | 工作区: 1 | 活跃会话: 1`；
+- **7698 监听数**：取证前 **0**、取证后 **0**（仅自起 18698，取证结束已停止）；
+- 退出计数：App 与自起 daemon 全部停止后 `Get-Process soxu-desktop` = **0**、`soxu-daemon` = **0**；
+  Anode：每个 `seat_run` 返回 pid，最后一批 `run-desktop.cmd` pid 见本轮回报；桌面租约随会话释放；
+- 构建锁：所有 `cargo` 调用都在 `%TEMP%\soxu-build.lock` 互斥锁内执行（`-p soxu-desktop`），
+  避免与并行 PR #325 的门禁互相踩踏。

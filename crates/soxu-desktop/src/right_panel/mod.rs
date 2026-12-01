@@ -34,6 +34,7 @@ pub mod scripts;
 pub mod terminal;
 
 use gpui::{AnyElement, Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
+use gpui_component::{ElementExt, scroll::ScrollableElement};
 use soxu_protocol::GitPathChange;
 
 use crate::focus::FocusLayer;
@@ -411,11 +412,12 @@ impl DiffState {
         }
     }
 
-    /// 过滤后清单内的相对位置（当前选中不在清单内时为 `None`）。
-    /// 过滤后清单内的相对位置（当前选中不在清单内时为 `None`）。
+    /// 写入 `/` 过滤词（纯 UI 状态）。
     pub fn set_filter(&mut self, filter: impl Into<String>) {
         self.filter = filter.into();
     }
+
+    /// 过滤后清单内的相对位置（当前选中不在清单内时为 `None`）。
     pub fn filtered_position(&self) -> Option<usize> {
         let selected = self.selected?;
         self.files
@@ -1019,7 +1021,7 @@ fn notice_banner(notice: &RightPanelEmpty, palette: &Palette) -> Div {
 /// 它同时带 `aria_label`，让读屏用户知道这个控件现在不可用。
 #[allow(clippy::too_many_arguments)]
 fn toolbar_chip_state<V: WorkbenchHost>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     emphasis: bool,
     enabled: bool,
@@ -1028,6 +1030,7 @@ fn toolbar_chip_state<V: WorkbenchHost>(
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    let id: SharedString = id.into();
     let hover_bg = palette.interaction_hover;
     let pressed_bg = palette.interaction_pressed;
     let mut chip = div()
@@ -1065,7 +1068,7 @@ fn toolbar_chip_state<V: WorkbenchHost>(
 
 /// 工具栏药丸按钮：点击触发 `action`，带 hover / pressed 反馈。
 fn toolbar_chip<V: WorkbenchHost>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     emphasis: bool,
     palette: &Palette,
@@ -1509,7 +1512,13 @@ fn diff_body<V: WorkbenchHost>(
             .child(empty_card(&empty, palette, None, cx));
     }
 
-    let mut list = div().flex().flex_col().flex_none().w_full();
+    let mut list = div()
+        .id("diff-file-list")
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w_full()
+        .max_h(px(240.0));
     let selected_index = state.diff.selected;
     for (index, file) in state.diff.files.iter().enumerate() {
         if !state.diff.matches_filter(file) {
@@ -1523,13 +1532,14 @@ fn diff_body<V: WorkbenchHost>(
             cx,
         ));
     }
-    body = body.child(list);
+    body = body.child(list.overflow_y_scrollbar());
 
     // 选中文件的补丁区。
     if state.diff.patch != PatchState::Ready {
         return body.child(patch_card(&state.diff.patch, palette, cx));
     }
     let mut patch = div()
+        .id("diff-patch-scroll")
         .flex()
         .flex_col()
         .flex_1()
@@ -1550,7 +1560,7 @@ fn diff_body<V: WorkbenchHost>(
                 .child(notice),
         );
     }
-    body.child(patch)
+    body.child(patch.overflow_y_scrollbar())
 }
 
 /// `Files` 页签内容区：目录树、加载/失败/降级态、截断提示与过滤无结果态。
@@ -1635,7 +1645,13 @@ fn files_body<V: WorkbenchHost>(
             .child(empty_card(&empty, palette, None, cx));
     }
 
-    let mut list = div().flex().flex_col().w_full();
+    let mut list = div()
+        .id("files-tree-scroll")
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h_0();
     let selected = state.file_selected;
     for (index, row) in rows.iter().enumerate() {
         let is_selected = selected == Some(index);
@@ -1790,6 +1806,126 @@ fn confirm_bar<V: WorkbenchHost>(
         )
 }
 
+/// 脚本详情（只读）：清单字段 + 最近一次运行 + 在途错误。
+///
+/// 字段缺失一律显示「未知」，不补默认值；`InspectScript` 的结果按 `request_id` 回填，
+/// 陈旧响应由 `ScriptsState::apply_inspected` 丢弃。
+fn script_detail_panel<V: WorkbenchHost>(
+    state: &RightPanelState,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    let detail = state.scripts.detail.as_ref()?;
+    let entry = state.scripts.entries.get(detail.index)?;
+    let run = state.scripts.detail_run();
+    let mut rows: Vec<(String, String)> = vec![
+        ("脚本".to_owned(), entry.name().to_owned()),
+        ("命令".to_owned(), entry.command_label()),
+        ("风险".to_owned(), format!("{} 级", entry.risk_label())),
+        ("工作目录".to_owned(), entry.workdir_label()),
+        (
+            "类型".to_owned(),
+            if entry.script.service {
+                "常驻服务".to_owned()
+            } else {
+                "一次性".to_owned()
+            },
+        ),
+        (
+            "超时".to_owned(),
+            entry.script.timeout_seconds.map_or_else(
+                || "无（常驻）".to_owned(),
+                |seconds| format!("{seconds} 秒"),
+            ),
+        ),
+    ];
+    match &run {
+        Some(snapshot) => {
+            rows.push(("运行 ID".to_owned(), snapshot.run_id.clone()));
+            rows.push(("状态".to_owned(), format!("{:?}", snapshot.state)));
+            rows.push((
+                "退出码".to_owned(),
+                snapshot.exit_code.map_or_else(
+                    || "未知（未退出或未上报）".to_owned(),
+                    |code| code.to_string(),
+                ),
+            ));
+            let duration = match (snapshot.started_at, snapshot.finished_at) {
+                (Some(start), Some(end)) => {
+                    crate::right_panel::scripts::format_duration((end - start).num_milliseconds())
+                }
+                _ => "未知（未结束）".to_owned(),
+            };
+            rows.push(("耗时".to_owned(), duration));
+        }
+        None => rows.push(("运行".to_owned(), "尚未运行".to_owned())),
+    }
+    if let Some((summary, remediation)) = &detail.error {
+        rows.push((
+            "详情读取失败".to_owned(),
+            format!("{summary}；{remediation}"),
+        ));
+    }
+
+    let mut panel = div()
+        .id("script-detail-panel")
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_HALF_PX))
+        .w_full()
+        .px(px(spacing::SPACE_3_PX))
+        .py(px(spacing::SPACE_2_PX))
+        .bg(palette.surface_card)
+        .border_b_1()
+        .border_color(palette.border_hairline);
+    panel = panel.child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(typography::TEXT_CAPTION_PX))
+                    .text_color(palette.text_secondary)
+                    .child("脚本详情（只读）"),
+            )
+            .child(toolbar_chip(
+                "script-detail-close",
+                "关闭",
+                false,
+                palette,
+                WorkbenchAction::CloseScriptDetail,
+                cx,
+            )),
+    );
+    for (label, value) in rows {
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(spacing::SPACE_2_PX))
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(64.0))
+                        .text_color(palette.text_ghost)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(palette.text_secondary)
+                        .child(value),
+                ),
+        );
+    }
+    Some(panel.into_any_element())
+}
+
 /// Scripts 页签内容区：空态 / 确认栏 / 脚本行（含运行态与操作）。
 fn scripts_body<V: WorkbenchHost>(
     state: &RightPanelState,
@@ -1814,8 +1950,17 @@ fn scripts_body<V: WorkbenchHost>(
     if let Some((title, detail)) = state.scripts.confirm_copy() {
         body = body.child(confirm_bar(title, detail, palette, cx));
     }
+    if let Some(panel) = script_detail_panel(state, palette, cx) {
+        body = body.child(panel);
+    }
 
-    let mut list = div().flex().flex_col().w_full();
+    let mut list = div()
+        .id("files-tree-scroll")
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h_0();
     let selected = state.scripts.selected;
     for (index, entry) in state.scripts.entries.iter().enumerate() {
         let is_selected = selected == Some(index);
@@ -1834,10 +1979,12 @@ fn scripts_body<V: WorkbenchHost>(
             .hover(move |style| style.bg(hover_bg))
             .child(
                 div()
+                    .id(SharedString::from(format!("script-head:{index}")))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(spacing::SPACE_2_PX))
+                    .on_click(act(cx, WorkbenchAction::InspectScriptRow(index)))
                     .child(
                         div()
                             .flex_1()
@@ -1878,9 +2025,11 @@ fn scripts_body<V: WorkbenchHost>(
             )
             .child(
                 div()
+                    .id(SharedString::from(format!("script-command:{index}")))
                     .text_size(px(typography::TEXT_MICRO_PX))
                     .text_color(palette.text_ghost)
                     .truncate()
+                    .on_click(act(cx, WorkbenchAction::InspectScriptRow(index)))
                     .child(format!(
                         "{} · {}",
                         entry.command_label(),
@@ -1903,7 +2052,15 @@ fn scripts_body<V: WorkbenchHost>(
                 .flex_row()
                 .gap(px(spacing::SPACE_2_PX))
                 .child(toolbar_chip(
-                    "script-stop",
+                    SharedString::from(format!("script-detail:{index}")),
+                    "详情",
+                    false,
+                    palette,
+                    WorkbenchAction::InspectScriptRow(index),
+                    cx,
+                ))
+                .child(toolbar_chip(
+                    SharedString::from(format!("script-stop:{index}")),
                     "温和停止",
                     false,
                     palette,
@@ -1914,7 +2071,7 @@ fn scripts_body<V: WorkbenchHost>(
                     cx,
                 ))
                 .child(toolbar_chip(
-                    "script-force-stop",
+                    SharedString::from(format!("script-force-stop:{index}")),
                     "强制停止",
                     false,
                     palette,
@@ -1928,7 +2085,15 @@ fn scripts_body<V: WorkbenchHost>(
                 .flex_row()
                 .gap(px(spacing::SPACE_2_PX))
                 .child(toolbar_chip(
-                    "script-run",
+                    SharedString::from(format!("script-detail:{index}")),
+                    "详情",
+                    false,
+                    palette,
+                    WorkbenchAction::InspectScriptRow(index),
+                    cx,
+                ))
+                .child(toolbar_chip(
+                    SharedString::from(format!("script-run:{index}")),
                     "启动",
                     true,
                     palette,
@@ -1939,7 +2104,7 @@ fn scripts_body<V: WorkbenchHost>(
         row = row.child(buttons.on_click(act(cx, WorkbenchAction::SelectScriptRow(index))));
         list = list.child(row);
     }
-    body.child(list)
+    body.child(list.overflow_y_scrollbar())
 }
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。
@@ -2130,7 +2295,13 @@ fn terminal_body<V: WorkbenchHost>(
         );
     }
 
-    let mut output = div().flex().flex_col().flex_1().min_h_0().w_full();
+    let mut output = div()
+        .id("terminal-output-scroll")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full();
     for line in terminal::render_lines(view.buffer.text()) {
         let mut row = div().flex().flex_row().min_h(px(16.0)).w_full();
         for span in line {
@@ -2145,7 +2316,19 @@ fn terminal_body<V: WorkbenchHost>(
         }
         output = output.child(row);
     }
-    body.child(output)
+    // 尺寸变化即换算列×行（去抖在状态层）：372px 宽的抽屉不会被当成 80 列。
+    let weak = cx.weak_entity();
+    let measured = output.on_prepaint(move |bounds, window, cx| {
+        let width = bounds.size.width.as_f32();
+        let height = bounds.size.height.as_f32();
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let _ = weak.update(cx, |this, cx| {
+            this.terminal_measured(width, height, window, cx);
+        });
+    });
+    body.child(measured.overflow_y_scrollbar())
 }
 
 /// 渲染右栏（页签头 + 工具栏 + 内容区）。

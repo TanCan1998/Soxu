@@ -414,6 +414,8 @@ pub struct PtySessionView {
     pub rows: u16,
     /// 需要贴在缓冲上方的说明（重连分界、清屏提示等）。
     pub notice: Option<String>,
+    /// 最近一次已下发（或已在途）的栅格尺寸：同尺寸不重复发 `ResizePty`。
+    pub last_sent_size: Option<(u16, u16)>,
 }
 
 impl Default for PtySessionView {
@@ -425,6 +427,7 @@ impl Default for PtySessionView {
             columns: 80,
             rows: 24,
             notice: None,
+            last_sent_size: None,
         }
     }
 }
@@ -593,6 +596,13 @@ impl TerminalState {
         }
     }
 
+    /// 重置尺寸去抖（重连后新会话需要重新下发一次尺寸）。
+    pub fn reset_size_debounce(&mut self, session_id: &str) {
+        if let Some(view) = self.sessions.get_mut(session_id) {
+            view.last_sent_size = None;
+        }
+    }
+
     /// 重连：保留本地缓冲，插入分界线，回到 `Opening`。
     pub fn begin_reconnect(&mut self, session_id: &str) {
         if let Some(view) = self.sessions.get_mut(session_id) {
@@ -601,6 +611,7 @@ impl TerminalState {
             view.notice = Some(PtySessionView::RECONNECT_NOTICE.to_owned());
             // 序号从头开始：新会话的序号与旧会话无关。
             view.buffer.last_sequence = None;
+            view.last_sent_size = None;
         }
     }
 
@@ -611,6 +622,33 @@ impl TerminalState {
                 reason: "已按你的请求关闭".to_owned(),
             };
         }
+    }
+
+    /// 登记一次尺寸变化：同尺寸去抖，返回需要下发的新尺寸。
+    pub fn begin_resize(
+        &mut self,
+        session_id: &str,
+        columns: u16,
+        rows: u16,
+    ) -> Option<(u16, u16)> {
+        let view = self.sessions.get_mut(session_id)?;
+        if view.last_sent_size == Some((columns, rows)) {
+            return None;
+        }
+        view.last_sent_size = Some((columns, rows));
+        view.columns = columns;
+        view.rows = rows;
+        Some((columns, rows))
+    }
+
+    /// 应用服务端返回的尺寸快照（`Resized` 结果或事件）。
+    pub fn apply_resized(&mut self, session_id: &str, snapshot: &PtySessionSnapshot) -> bool {
+        let Some(view) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        view.columns = snapshot.size.columns;
+        view.rows = snapshot.size.rows;
+        true
     }
 
     /// 本地清屏（只清显示缓冲，不动服务端进程）。
@@ -688,6 +726,32 @@ pub mod keys {
 /// 供渲染使用的尺寸（列 × 行）。
 pub fn size_of(columns: u16, rows: u16) -> Option<PtySize> {
     PtySize::new(columns, rows).ok()
+}
+
+/// 等宽字形宽度与代码字号的比例（几何近似，仅用于把像素换算成列数）。
+pub const CHAR_WIDTH_RATIO: f32 = 0.6;
+
+/// 行高与代码字号的比例。
+pub const LINE_HEIGHT_RATIO: f32 = 1.35;
+
+/// 按终端渲染区的像素尺寸换算「列 × 行」，并夹紧到协议上限。
+///
+/// 372px 宽的抽屉内终端不会被算成 80×24：列数严格由实际宽度推导
+/// （例如 372px / (12.5×0.6) ≈ 49 列），避免服务端按错误的换行宽度渲染。
+pub fn size_for_area(width_px: f32, height_px: f32) -> (u16, u16) {
+    let font = crate::tokens::typography::TEXT_CODE_PX.max(1.0);
+    let columns = (width_px.max(0.0) / (font * CHAR_WIDTH_RATIO)).floor();
+    let rows = (height_px.max(0.0) / (font * LINE_HEIGHT_RATIO)).floor();
+    let clamp = |value: f32, max: u16| -> u16 {
+        let bounded = value.clamp(1.0, f32::from(max));
+        u16::try_from(bounded.round() as i64)
+            .unwrap_or(1)
+            .clamp(1, max)
+    };
+    (
+        clamp(columns, soxu_protocol::pty::PTY_MAX_COLUMNS),
+        clamp(rows, soxu_protocol::pty::PTY_MAX_ROWS),
+    )
 }
 
 #[cfg(test)]
@@ -883,6 +947,37 @@ mod tests {
                 .as_deref()
                 .is_some_and(|text| text.contains("仅清空本地"))
         );
+    }
+
+    /// 像素 → 列×行：372px 抽屉宽度不会被算成 80 列，且夹紧在协议上限内。
+    #[test]
+    fn size_for_area_derives_columns_from_width() {
+        let (columns, rows) = size_for_area(372.0, 480.0);
+        assert!(columns < 80, "372px 不应被算成 80 列，实际 {columns}");
+        assert!(columns >= 40, "也不应过度收缩，实际 {columns}");
+        assert!(rows > 10 && rows <= soxu_protocol::pty::PTY_MAX_ROWS);
+
+        let (wide, _) = size_for_area(20_000.0, 480.0);
+        assert_eq!(wide, soxu_protocol::pty::PTY_MAX_COLUMNS, "超宽夹紧到上限");
+        let (narrow, _) = size_for_area(0.0, 0.0);
+        assert_eq!(narrow, 1, "零宽度必须夹紧到 1 列");
+    }
+
+    /// 同一尺寸不重复下发（去抖）；尺寸变化才返回新值。
+    #[test]
+    fn begin_resize_debounces_identical_sizes() {
+        let mut terminal = TerminalState::default();
+        terminal.activate("s1");
+        terminal.apply_opened("s1", &snapshot("p1", PtySessionState::Running));
+        assert_eq!(terminal.begin_resize("s1", 49, 30), Some((49, 30)));
+        assert_eq!(
+            terminal.begin_resize("s1", 49, 30),
+            None,
+            "同一尺寸不得重复下发"
+        );
+        assert_eq!(terminal.begin_resize("s1", 60, 30), Some((60, 30)));
+        let view = terminal.active().expect("活动视图");
+        assert_eq!((view.columns, view.rows), (60, 30));
     }
 
     /// 传入任意文本都能构造合法输入；空输入必须被协议拒绝（不静默发送空帧）。

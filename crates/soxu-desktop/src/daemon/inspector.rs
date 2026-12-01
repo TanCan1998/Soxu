@@ -277,6 +277,23 @@ pub fn run_script_command(workspace_id: &str, script_id: &str) -> Option<RpcComm
     }))
 }
 
+/// `InspectScript`：按运行 ID 查询一次运行快照。
+pub fn inspect_script_command(run_id: &str) -> RpcCommand {
+    RpcCommand::InspectScript(soxu_protocol::InspectScriptRequest {
+        run_id: run_id.to_owned(),
+    })
+}
+
+/// `ResizePty`：列×行由渲染区像素换算而来（见 [`crate::right_panel::terminal::size_for_area`]）。
+pub fn resize_pty_command(pty_id: &str, columns: u16, rows: u16) -> Option<RpcCommand> {
+    let pty_id = soxu_protocol::PtySessionId::try_from(pty_id.to_owned()).ok()?;
+    let size = soxu_protocol::PtySize::new(columns, rows).ok()?;
+    Some(RpcCommand::ResizePty(soxu_protocol::ResizePtyRequest {
+        pty_id,
+        size,
+    }))
+}
+
 /// `StopScript`：温和 / 强制由 `force` 唯一决定。
 pub fn stop_script_command(run_id: &str, force: bool) -> RpcCommand {
     RpcCommand::StopScript(soxu_protocol::StopScriptRequest {

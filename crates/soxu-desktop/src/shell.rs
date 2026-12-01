@@ -657,7 +657,9 @@ impl WorkbenchShell {
                 | PendingRequestKind::ScriptRun
                 | PendingRequestKind::ScriptStop
                 | PendingRequestKind::PtyOpen
-                | PendingRequestKind::PtyWrite,
+                | PendingRequestKind::PtyWrite
+                | PendingRequestKind::PtyResize
+                | PendingRequestKind::ScriptInspect,
                 Some(context),
             ) => self.apply_inspector_failure(&context, request_id, error, cx),
             _ => {}
@@ -783,7 +785,9 @@ impl WorkbenchShell {
                 | PendingRequestKind::ScriptRun
                 | PendingRequestKind::ScriptStop
                 | PendingRequestKind::PtyOpen
-                | PendingRequestKind::PtyWrite,
+                | PendingRequestKind::PtyWrite
+                | PendingRequestKind::PtyResize
+                | PendingRequestKind::ScriptInspect,
                 Some(context),
             ) => {
                 // 右栏数据回填：走右栏状态机，不弹成功 Toast。
@@ -926,6 +930,10 @@ impl WorkbenchShell {
                 Effect::WritePty { data } => self.request_write_pty(data, cx),
                 Effect::CopyTerminalBuffer => self.copy_terminal_buffer(cx),
                 Effect::PasteIntoTerminal => self.paste_into_terminal(cx),
+                Effect::ResizePty { columns, rows } => {
+                    self.request_resize_pty(columns, rows, cx);
+                }
+                Effect::InspectScript { run_id } => self.request_inspect_script(run_id, cx),
                 Effect::ReconnectDaemon => {
                     self.retry_daemon_connection();
                     self.toasts_push(
@@ -998,6 +1006,10 @@ impl WorkbenchShell {
                 Effect::WritePty { data } => self.request_write_pty(data, cx),
                 Effect::CopyTerminalBuffer => self.copy_terminal_buffer(cx),
                 Effect::PasteIntoTerminal => self.paste_into_terminal(cx),
+                Effect::ResizePty { columns, rows } => {
+                    self.request_resize_pty(columns, rows, cx);
+                }
+                Effect::InspectScript { run_id } => self.request_inspect_script(run_id, cx),
                 Effect::ReconnectDaemon => {
                     self.retry_daemon_connection();
                     self.toasts_push(
@@ -1280,6 +1292,20 @@ impl WorkbenchShell {
                     .terminal
                     .fail(session_id, inspector::pty_state_from_error(error));
             }
+            RequestContext::PtyResize { session_id } => {
+                // 调整尺寸失败不改变 PTY 可用性，只把错误挂到该会话视图上。
+                self.state
+                    .right_panel
+                    .terminal
+                    .fail(session_id, inspector::pty_state_from_error(error));
+            }
+            RequestContext::ScriptInspect { .. } => {
+                self.state.right_panel.scripts.fail_inspected(
+                    request_id,
+                    error.summary_zh.clone(),
+                    error.remediation_zh.clone(),
+                );
+            }
             _ => {}
         }
         cx.notify();
@@ -1417,6 +1443,35 @@ impl WorkbenchShell {
             }
             RequestContext::PtyWrite { .. } => {
                 // 写入/关闭的 ack 不需要回填：状态由事件与响应快照驱动。
+            }
+            RequestContext::PtyResize { session_id } => {
+                if let RpcResultData::ControlledPty(soxu_protocol::PtyCommandResult::Resized(
+                    response,
+                )) = result
+                {
+                    self.state
+                        .right_panel
+                        .terminal
+                        .apply_resized(session_id, &response.session);
+                }
+            }
+            RequestContext::ScriptInspect { .. } => {
+                let RpcResultData::ManagedScript(soxu_protocol::ScriptCommandResult::Snapshot(
+                    snapshot,
+                )) = result
+                else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                self.state
+                    .right_panel
+                    .scripts
+                    .apply_inspected(request_id, snapshot);
             }
             _ => {}
         }
@@ -1676,6 +1731,53 @@ impl WorkbenchShell {
         };
         self.send_inspector_request(PendingRequestKind::PtyWrite, command, context, cx);
         cx.notify();
+    }
+
+    /// 下发终端尺寸（列×行由渲染区像素换算，状态层已去抖）。
+    fn request_resize_pty(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
+        let Some(session_id) = self
+            .state
+            .right_panel
+            .terminal
+            .active_key()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(pty_id) = self.state.right_panel.terminal.active_pty_id() else {
+            return;
+        };
+        let Some(command) = crate::daemon::inspector::resize_pty_command(&pty_id, columns, rows)
+        else {
+            return;
+        };
+        let context = RequestContext::PtyResize { session_id };
+        self.send_inspector_request(PendingRequestKind::PtyResize, command, context, cx);
+    }
+
+    /// 读取一次脚本运行详情（只读快照）。
+    fn request_inspect_script(&mut self, run_id: String, cx: &mut Context<Self>) {
+        let command = crate::daemon::inspector::inspect_script_command(&run_id);
+        let context = RequestContext::ScriptInspect {
+            run_id: run_id.clone(),
+        };
+        self.send_inspector_request(PendingRequestKind::ScriptInspect, command, context, cx);
+    }
+
+    /// 终端渲染区测量：换算列×行并派发去抖后的尺寸动作。
+    fn on_terminal_measured(
+        &mut self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (columns, rows) = crate::right_panel::terminal::size_for_area(width, height);
+        self.dispatch_workbench(
+            WorkbenchAction::TerminalResize { columns, rows },
+            window,
+            cx,
+        );
     }
 
     /// 复制终端本地缓冲（不改服务端状态）。
@@ -2380,6 +2482,16 @@ impl WorkbenchHost for WorkbenchShell {
 
     fn refresh_sidebar_rows(&mut self, _cx: &mut Context<Self>) {
         self.rebuild_rows(None);
+    }
+
+    fn terminal_measured(
+        &mut self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_terminal_measured(width, height, window, cx);
     }
 }
 
