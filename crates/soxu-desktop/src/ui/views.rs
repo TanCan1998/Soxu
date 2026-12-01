@@ -61,6 +61,9 @@ pub trait WorkbenchHost: 'static + Render {
     /// 用当前快照重建左栏行并派发刷新通知。
     fn refresh_sidebar_rows(&mut self, cx: &mut Context<Self>);
 
+    /// 把键盘焦点交给右栏（可滚动区域会吞掉点击，需要显式还焦）。
+    fn focus_right_panel(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
     /// 终端渲染区测量回调（`on_prepaint`）：壳层据此换算列×行并去抖下发 `ResizePty`。
     fn terminal_measured(
         &mut self,

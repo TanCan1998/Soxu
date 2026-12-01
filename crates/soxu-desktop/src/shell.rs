@@ -134,6 +134,12 @@ pub struct WorkbenchShell {
     now_ms: u64,
     /// 最近一帧的逻辑视口（宽, 高），供 reducer 判定窄屏与抽屉形态。
     last_viewport: (f32, f32),
+    /// 终端输出滚动句柄：输出增长时滚到底，保证新内容始终可见。
+    terminal_scroll: gpui::ScrollHandle,
+    /// 上一帧终端缓冲字节数（用于检测新输出）。
+    terminal_seen_len: usize,
+    /// 上一帧测得的终端尺寸（连续两帧一致才下发，避免布局抖动引发 resize 风暴）。
+    pending_terminal_size: Option<(u16, u16)>,
     /// 最近一次渲染用的色板（主题过渡起点）。
     last_palette: Palette,
     /// 待还焦目标（无窗口路径登记，下一帧 render 执行）。
@@ -213,6 +219,9 @@ impl WorkbenchShell {
             theme_transition: None,
             now_ms: 0,
             last_viewport: (1280.0, 720.0),
+            terminal_scroll: gpui::ScrollHandle::new(),
+            terminal_seen_len: 0,
+            pending_terminal_size: None,
             last_palette: theme_state::current(cx).palette(),
             pending_focus: None,
             pending_right_focus: None,
@@ -1804,12 +1813,15 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (columns, rows) = crate::right_panel::terminal::size_for_area(width, height);
-        self.dispatch_workbench(
-            WorkbenchAction::TerminalResize { columns, rows },
-            window,
-            cx,
-        );
+        let measured = crate::right_panel::terminal::size_for_area(width, height);
+        // 布局在同一帧内可能因滚动条/抽屉出现两种宽度交替；只接受连续两帧一致的尺寸，
+        // 否则反复 resize 会让 ConPTY 重绘当前输入行（现象类似“输入重复”）。
+        if self.pending_terminal_size != Some(measured) {
+            self.pending_terminal_size = Some(measured);
+            return;
+        }
+        let (columns, rows) = measured;
+        self.dispatch_workbench(WorkbenchAction::TerminalResize { columns, rows }, window, cx);
     }
 
     /// 复制终端本地缓冲（不改服务端状态）。
@@ -2525,6 +2537,12 @@ impl WorkbenchHost for WorkbenchShell {
     ) {
         self.on_terminal_measured(width, height, window, cx);
     }
+
+    fn focus_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.diff_focus.is_focused(window) {
+            self.diff_focus.focus(window, cx);
+        }
+    }
 }
 
 /// 把 `PanelVisibility` 收敛为「是否并排渲染该面板」。
@@ -2551,6 +2569,17 @@ impl Render for WorkbenchShell {
         let palette = self.palette_for_frame(window, cx);
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
+        // 终端输出增长即跟随到底（不依赖用户手动滚动）。
+        let terminal_len = self
+            .state
+            .right_panel
+            .terminal
+            .active()
+            .map_or(0, |view| view.buffer.len());
+        if terminal_len != self.terminal_seen_len {
+            self.terminal_seen_len = terminal_len;
+            self.terminal_scroll.scroll_to_bottom();
+        }
         let geometry =
             WorkbenchGeometry::for_logical_size(viewport.width.as_f32(), viewport.height.as_f32());
         let plan = geometry.plan;
@@ -2656,6 +2685,7 @@ impl Render for WorkbenchShell {
                         self.state.inspector.width,
                         &self.diff_filter_field,
                         &self.file_filter_field,
+                        &self.terminal_scroll,
                         cx,
                     )),
             );
@@ -2726,6 +2756,7 @@ impl Render for WorkbenchShell {
                                 width,
                                 &self.diff_filter_field,
                                 &self.file_filter_field,
+                                &self.terminal_scroll,
                                 cx,
                             )),
                     ),

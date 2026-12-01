@@ -2223,6 +2223,7 @@ fn term_color(color: terminal::TermColor) -> Hsla {
 fn terminal_body<V: WorkbenchHost>(
     state: &RightPanelState,
     palette: &Palette,
+    scroll: &gpui::ScrollHandle,
     cx: &mut Context<V>,
 ) -> Div {
     let Some(view) = state.terminal.active() else {
@@ -2301,7 +2302,16 @@ fn terminal_body<V: WorkbenchHost>(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .w_full();
+        .w_full()
+        // 自动跟随最新输出：句柄由壳层持有，输出增长时滚到底。
+        .track_scroll(scroll)
+        // 可滚动区域会吞掉点击事件，这里显式把焦点交回右栏，保证按键能进 PTY。
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_right_panel(window, cx);
+            }),
+        );
     for line in terminal::render_lines(view.buffer.text()) {
         let mut row = div().flex().flex_row().min_h(px(16.0)).w_full();
         for span in line {
@@ -2342,6 +2352,7 @@ pub fn render<V: WorkbenchHost>(
     panel_width: f32,
     diff_filter_field: &Entity<TextField>,
     file_filter_field: &Entity<TextField>,
+    terminal_scroll: &gpui::ScrollHandle,
     cx: &mut Context<V>,
 ) -> Div {
     let mut panel = div()
@@ -2372,7 +2383,7 @@ pub fn render<V: WorkbenchHost>(
         RightPanelTab::Diff => diff_body(state, palette, cx),
         RightPanelTab::Files => files_body(state, palette, cx),
         RightPanelTab::Scripts => scripts_body(state, palette, cx),
-        RightPanelTab::Terminal => terminal_body(state, palette, cx),
+        RightPanelTab::Terminal => terminal_body(state, palette, terminal_scroll, cx),
     };
     panel.child(content)
 }

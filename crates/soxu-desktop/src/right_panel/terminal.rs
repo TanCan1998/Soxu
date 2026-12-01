@@ -640,8 +640,14 @@ impl TerminalState {
         rows: u16,
     ) -> Option<(u16, u16)> {
         let view = self.sessions.get_mut(session_id)?;
-        if view.last_sent_size == Some((columns, rows)) {
-            return None;
+        // 死区：滚动条出现/消失会让测量宽度抖动 1 列左右，反复 resize 会让
+        // ConPTY 重绘当前输入行（看起来像「重复输入」），因此小幅变化直接忽略。
+        if let Some((last_columns, last_rows)) = view.last_sent_size {
+            let column_delta = i32::from(columns).abs_diff(i32::from(last_columns));
+            let row_delta = i32::from(rows).abs_diff(i32::from(last_rows));
+            if column_delta <= 1 && row_delta <= 1 {
+                return None;
+            }
         }
         view.last_sent_size = Some((columns, rows));
         view.columns = columns;
@@ -1065,7 +1071,7 @@ mod tests {
         );
     }
 
-    /// 同一尺寸不重复下发（去抖）；尺寸变化才返回新值。
+    /// 同一尺寸不重复下发；1 列/行的抖动落在死区内也不下发。
     #[test]
     fn begin_resize_debounces_identical_sizes() {
         let mut terminal = TerminalState::default();
@@ -1076,6 +1082,11 @@ mod tests {
             terminal.begin_resize("s1", 49, 30),
             None,
             "同一尺寸不得重复下发"
+        );
+        assert_eq!(
+            terminal.begin_resize("s1", 50, 30),
+            None,
+            "1 列抖动必须落在死区内（否则滚动条会让 ConPTY 反复重绘）"
         );
         assert_eq!(terminal.begin_resize("s1", 60, 30), Some((60, 30)));
         let view = terminal.active().expect("活动视图");
