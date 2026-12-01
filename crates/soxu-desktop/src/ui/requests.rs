@@ -10,6 +10,10 @@
 use std::collections::BTreeMap;
 
 use crate::daemon::{RequestOutcome, transport_error};
+use crate::ui::interrupt::InterruptRequest;
+use soxu_protocol::{
+    ActiveTurnBehavior, ApprovalResolutionKind, ComposerChip, PermissionLevel, QueuedMessageItem,
+};
 
 /// 一次 UI 请求的语义种类（决定结局回到哪个控件、Toast 用什么标题）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +24,20 @@ pub enum PendingRequestKind {
     CreateSession,
     /// 主动重取首屏快照。
     GetStateSnapshot,
+    /// 提交新回合或运行中的 Queue/Steer/Interrupt。
+    SubmitTurn,
+    /// 停止当前回合。
+    StopTurn,
+    /// 切换当前会话权限/模型能力。
+    SwitchSessionCapabilities,
+    /// 取消队列条目（可回填为草稿）。
+    CancelQueuedTurn,
+    /// 将队列条目提级为 Steer/Interrupt。
+    PromoteQueuedTurn,
+    /// 提交审批决议。
+    ResolveApproval,
+    /// 提交结构化提问回答。
+    SubmitUserInput,
     /// 其他（保留扩展点，仍会得到明确失败）。
     Other,
 }
@@ -31,6 +49,13 @@ impl PendingRequestKind {
             Self::CreateQuickChat => "已新建快速对话",
             Self::CreateSession => "已新建会话",
             Self::GetStateSnapshot => "已刷新工作台状态",
+            Self::SubmitTurn => "指令已交给守护进程",
+            Self::StopTurn => "已请求停止当前回合",
+            Self::SwitchSessionCapabilities => "会话能力已切换",
+            Self::CancelQueuedTurn => "已取消待发任务",
+            Self::PromoteQueuedTurn => "待发任务已提级",
+            Self::ResolveApproval => "审批决议已提交",
+            Self::SubmitUserInput => "结构化回答已提交",
             Self::Other => "请求已完成",
         }
     }
@@ -41,9 +66,61 @@ impl PendingRequestKind {
             Self::CreateQuickChat => "新建快速对话失败",
             Self::CreateSession => "新建会话失败",
             Self::GetStateSnapshot => "刷新工作台状态失败",
+            Self::SubmitTurn => "指令提交失败",
+            Self::StopTurn => "停止回合失败",
+            Self::SwitchSessionCapabilities => "切换会话能力失败",
+            Self::CancelQueuedTurn => "取消待发任务失败",
+            Self::PromoteQueuedTurn => "提级待发任务失败",
+            Self::ResolveApproval => "提交审批决议失败",
+            Self::SubmitUserInput => "提交结构化回答失败",
             Self::Other => "请求失败",
         }
     }
+}
+
+/// 请求发起时捕获的回滚上下文。
+///
+/// 这里只保存协议字段与不可变快照，不持有 GPUI `Context`/`Window`。
+/// 成功与失败都必须由壳层按该上下文分派，避免把结果套到后来的操作上。
+#[derive(Clone, Debug, PartialEq)]
+pub enum RequestContext {
+    /// 提交的草稿原文与投递方式。
+    SubmitTurn {
+        session_id: String,
+        text: String,
+        chips: Vec<ComposerChip>,
+        behavior: ActiveTurnBehavior,
+    },
+    /// 停止当前回合。
+    StopTurn { session_id: String },
+    /// 为运行中打断先停止回合，待空闲后自动发送原始内容。
+    InterruptStop { request: InterruptRequest },
+    /// 权限切换的旧值与请求值。
+    PermissionSwitch {
+        session_id: String,
+        requested: PermissionLevel,
+        previous: PermissionLevel,
+    },
+    /// 取消队列条目时记录原位置与原条目。
+    CancelQueued {
+        session_id: String,
+        index: usize,
+        item: QueuedMessageItem,
+        refill: bool,
+    },
+    /// 提级前保存整张队列，失败时由服务端事件重新对齐。
+    PromoteQueued {
+        session_id: String,
+        queue: Vec<QueuedMessageItem>,
+    },
+    /// 审批决议。
+    ResolveApproval {
+        approval_id: String,
+        action: ApprovalResolutionKind,
+        guidance_note: Option<String>,
+    },
+    /// 结构化提问请求。
+    SubmitUserInput { request_id: String },
 }
 
 /// 一次结局分派：把后台的 `request_id` 还原为 UI 语义。
@@ -53,14 +130,22 @@ pub struct RequestResolution {
     pub request_id: String,
     /// 发起的控件语义。
     pub kind: PendingRequestKind,
+    /// 回滚/成功分派所需的上下文（基础请求为 `None`）。
+    pub context: Option<RequestContext>,
     /// 后台给出的最终结局。
     pub outcome: RequestOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PendingRequest {
+    kind: PendingRequestKind,
+    context: Option<RequestContext>,
 }
 
 /// 在途请求登记表。
 #[derive(Debug, Default)]
 pub struct RequestTracker {
-    pending: BTreeMap<String, PendingRequestKind>,
+    pending: BTreeMap<String, PendingRequest>,
     /// 未知 ID 的忽略计数（诊断：说明结局早于登记或已收口）。
     ignored: u64,
 }
@@ -73,7 +158,18 @@ impl RequestTracker {
 
     /// 登记一个刚发出的请求。
     pub fn begin(&mut self, request_id: impl Into<String>, kind: PendingRequestKind) {
-        self.pending.insert(request_id.into(), kind);
+        self.begin_with_context(request_id, kind, None);
+    }
+
+    /// 登记一个带成功/失败回滚上下文的请求。
+    pub fn begin_with_context(
+        &mut self,
+        request_id: impl Into<String>,
+        kind: PendingRequestKind,
+        context: Option<RequestContext>,
+    ) {
+        self.pending
+            .insert(request_id.into(), PendingRequest { kind, context });
     }
 
     /// 结算单个请求；未知 ID 返回 `None` 并记入忽略计数。
@@ -82,13 +178,14 @@ impl RequestTracker {
         request_id: &str,
         outcome: RequestOutcome,
     ) -> Option<RequestResolution> {
-        let Some(kind) = self.pending.remove(request_id) else {
+        let Some(pending) = self.pending.remove(request_id) else {
             self.ignored = self.ignored.saturating_add(1);
             return None;
         };
         Some(RequestResolution {
             request_id: request_id.to_owned(),
-            kind,
+            kind: pending.kind,
+            context: pending.context,
             outcome,
         })
     }
@@ -123,7 +220,14 @@ impl RequestTracker {
 
     /// 登记的请求语义（测试与状态栏诊断用）。
     pub fn kind_of(&self, request_id: &str) -> Option<PendingRequestKind> {
-        self.pending.get(request_id).copied()
+        self.pending.get(request_id).map(|pending| pending.kind)
+    }
+
+    /// 登记的回滚上下文（测试与诊断用）。
+    pub fn context_of(&self, request_id: &str) -> Option<&RequestContext> {
+        self.pending
+            .get(request_id)
+            .and_then(|pending| pending.context.as_ref())
     }
 
     /// 在途请求数。
@@ -145,7 +249,10 @@ impl RequestTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soxu_protocol::{ActionableError, ErrorCode, RpcResultData};
+    use chrono::Utc;
+    use soxu_protocol::{
+        ActionableError, ComposerChipKind, ErrorCode, QueuedMessageItem, RpcResultData,
+    };
 
     fn failed(summary: &str) -> RequestOutcome {
         RequestOutcome::Failed(Box::new(ActionableError::new(
@@ -252,5 +359,112 @@ mod tests {
             assert!(!kind.success_label().is_empty());
             assert!(!kind.failure_title().is_empty());
         }
+    }
+
+    #[test]
+    fn write_contexts_survive_until_their_own_request_resolves() {
+        let item = QueuedMessageItem {
+            queue_id: "q1".to_owned(),
+            session_id: "s1".to_owned(),
+            text: "稍后再发".to_owned(),
+            chips: vec![ComposerChip {
+                id: "chip-1".to_owned(),
+                kind: ComposerChipKind::File,
+                label: "main.rs".to_owned(),
+                path_or_ref: Some("src/main.rs".to_owned()),
+                target_agent: None,
+                target_model: None,
+                target_thinking: None,
+            }],
+            behavior: ActiveTurnBehavior::Queue,
+            created_at: Utc::now(),
+        };
+        let context = RequestContext::CancelQueued {
+            session_id: "s1".to_owned(),
+            index: 2,
+            item: item.clone(),
+            refill: true,
+        };
+        let mut tracker = RequestTracker::new();
+        tracker.begin_with_context(
+            "desktop-rpc-write",
+            PendingRequestKind::CancelQueuedTurn,
+            Some(context.clone()),
+        );
+        tracker.begin(
+            "desktop-rpc-unrelated",
+            PendingRequestKind::GetStateSnapshot,
+        );
+
+        assert_eq!(
+            tracker.context_of("desktop-rpc-write"),
+            Some(&context),
+            "请求发起时的回滚上下文必须保持原样"
+        );
+        assert!(tracker.context_of("desktop-rpc-unrelated").is_none());
+
+        let resolution = tracker
+            .resolve("desktop-rpc-write", failed("队列取消失败"))
+            .expect("已登记请求应恰好结算一次");
+        assert_eq!(resolution.kind, PendingRequestKind::CancelQueuedTurn);
+        assert_eq!(resolution.context, Some(context));
+        assert_eq!(tracker.len(), 1, "不同请求的上下文不得串扰");
+        assert_eq!(
+            tracker.kind_of("desktop-rpc-unrelated"),
+            Some(PendingRequestKind::GetStateSnapshot)
+        );
+    }
+
+    #[test]
+    fn permission_and_approval_contexts_keep_rollback_inputs() {
+        let mut tracker = RequestTracker::new();
+        tracker.begin_with_context(
+            "permission",
+            PendingRequestKind::SwitchSessionCapabilities,
+            Some(RequestContext::PermissionSwitch {
+                session_id: "s1".to_owned(),
+                requested: PermissionLevel::ReadOnly,
+                previous: PermissionLevel::Ask,
+            }),
+        );
+        tracker.begin_with_context(
+            "approval",
+            PendingRequestKind::ResolveApproval,
+            Some(RequestContext::ResolveApproval {
+                approval_id: "a1".to_owned(),
+                action: ApprovalResolutionKind::RejectWithGuidance,
+                guidance_note: Some("改用只读命令".to_owned()),
+            }),
+        );
+        tracker.begin_with_context(
+            "input",
+            PendingRequestKind::SubmitUserInput,
+            Some(RequestContext::SubmitUserInput {
+                request_id: "ask-1".to_owned(),
+            }),
+        );
+
+        assert!(matches!(
+            tracker.context_of("permission"),
+            Some(RequestContext::PermissionSwitch {
+                requested: PermissionLevel::ReadOnly,
+                previous: PermissionLevel::Ask,
+                ..
+            })
+        ));
+        assert!(matches!(
+            tracker.context_of("approval"),
+            Some(RequestContext::ResolveApproval {
+                action: ApprovalResolutionKind::RejectWithGuidance,
+                guidance_note: Some(note),
+                ..
+            }) if note == "改用只读命令"
+        ));
+        assert_eq!(
+            tracker.context_of("input"),
+            Some(&RequestContext::SubmitUserInput {
+                request_id: "ask-1".to_owned(),
+            })
+        );
     }
 }
