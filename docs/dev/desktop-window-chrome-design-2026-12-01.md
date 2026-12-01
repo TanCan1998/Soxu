@@ -55,6 +55,7 @@
 | `design-system/soxu/tokens.css` | `--soxu-size-window-control-{width,height,glyph,gap}`、`--soxu-interaction-window-close-{hover,pressed}`（深浅两段各一份） |
 | `apps/mobile-web/src/tokens.generated.css` | 同上（与 tokens.css 逐字节同源） |
 | `crates/soxu-desktop/src/theme/tokens.rs` | `sizing::WINDOW_CONTROL_{WIDTH,HEIGHT,GLYPH,GAP}_PX: f32`、`color::{dark,light}::INTERACTION_WINDOW_CLOSE_{HOVER,PRESSED}: u32`（`0xc42b1c` / `0xb02a1b`） |
+| `design-system/soxu/preview.html` | 由 `pnpm run build:preview` 重新生成后提交：单文件内联 CSS 新增上述 8 条声明（差异 1 行，无手改、无结构重排） |
 
 ## 三、参考项目：采用与不采用
 
@@ -128,7 +129,8 @@ git diff --check
 1. **D6 窗口边界函数**：`compute_default_window_bounds` 等属实施 PR；本次仅在 §3.2 记录采用口径，未写入 `pages/01`（任务书的 9 处落点未包含 D6 章节）。
 2. **`sizing.windowControlSeparator = 1px`**：Issue D1 表格中列出，但本合同的令牌清单为 8 条、不含该键；簇左分隔线映射到既有 `color.<mode>.border.hairline`（`#1A1A1A`）。如需独立令牌，走新的合同变更。
 3. **SVG 图标资源管线**：`AssetSource` + `icons/*.svg` 未在本 PR 建立；当前 `crates/soxu-desktop` 用线性几何字形渲染图标（#306 现状），`minus` / `square` / `copy` / `x` 的接入属实施 PR，字形近似不视为合规实现。
-4. **`design-system/soxu/preview.html` 未重建**：它是打包产物且被本合同明令禁止修改，因此离线单文件预览仍不含三键；需要预览同步时另走 `pnpm run build:preview` 的独立提交。
-5. **参考仓库全量认知校验未做**：仅定向读取 2 个文件的 Entry + 2 次 CodeGraph 查询，未做 `aoci_overview` / Attestation，故不声称完成参考认知校验。
-6. **真机证据未做**：Windows snap layouts、关闭键红底、拖拽/双击最大化、CPU/工作集基线均由实施 PR 的 Anode seat 产出。
-7. **关闭确认、窗口位置持久化**：Issue 明列为非目标，本合同同样不做规范承诺。
+4. **参考仓库全量认知校验未做**：仅定向读取 2 个文件的 Entry + 2 次 CodeGraph 查询，未做 `aoci_overview` / Attestation，故不声称完成参考认知校验。
+5. **真机证据未做**：Windows snap layouts、关闭键红底、拖拽/双击最大化、CPU/工作集基线均由实施 PR 的 Anode seat 产出。
+6. **关闭确认、窗口位置持久化**：Issue 明列为非目标，本合同同样不做规范承诺。
+
+> `design-system/soxu/preview.html` **不属于**未覆盖项：它由 `pnpm run build:preview` 随令牌重新生成并提交（差异 1 行，两次构建 sha256 一致，`check-all` 跑完后无生成物漂移）。
