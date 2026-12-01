@@ -55,6 +55,24 @@ impl RecordingSink {
             .collect()
     }
 
+    /// 全部输出分片的 `(sequence, end_of_stream, 文本)`（#323 序号单调性断言用）。
+    #[cfg(windows)]
+    fn output_chunks(&self) -> Vec<(u64, bool, String)> {
+        self.events
+            .lock()
+            .expect("事件锁")
+            .iter()
+            .filter_map(|event| match event {
+                PtyEvent::Output(chunk) => Some((
+                    chunk.sequence,
+                    chunk.end_of_stream,
+                    chunk.data.as_str().to_owned(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn state_events(&self, predicate: impl Fn(&PtyEvent) -> bool) -> usize {
         self.events
             .lock()
@@ -92,12 +110,35 @@ fn open_request() -> OpenPtyRequest {
     }
 }
 
-fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+fn wait_until(what: &str, predicate: impl FnMut() -> bool) {
+    wait_until_within(what, Duration::from_secs(10), predicate);
+}
+
+/// 带显式窗口的有界等待（真实 PTY 冷启动在 CI runner 上慢于本机）。
+fn wait_until_within(what: &str, timeout: Duration, mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + timeout;
     while !predicate() {
-        assert!(Instant::now() < deadline, "{what} 未在 10s 内有界到达");
+        assert!(
+            Instant::now() < deadline,
+            "{what} 未在 {}s 内有界到达",
+            timeout.as_secs()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// 受控 shell 是否为 PowerShell 家族（`powershell.exe` / `pwsh.exe`）。
+///
+/// 断言必须按实际 shell 分流：`discover()` 在部分环境会解析到 `cmd.exe`，
+/// 它的提示符与 `echo` 行为都与 PowerShell 不同，拿 PowerShell 的字面量当硬断言
+/// 会把「产品正常」误报成「测试失败」。
+#[cfg(windows)]
+fn shell_is_powershell(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    name.contains("powershell") || name.contains("pwsh")
 }
 
 /// 保持会话运行的后端：读端阻塞到 `terminate`，用于稳定验证容量与关停语义。
@@ -949,6 +990,81 @@ fn windows_job_off_uses_legacy_taskkill_path() {
     assert_eq!(report.degraded_reason.as_deref(), Some("job_disabled"));
 }
 
+/// 阶段预算：在整条用例的剩余时间里取本阶段上限；预算耗尽时返回零，等待立即失败并带诊断。
+#[cfg(windows)]
+fn phase_budget(case_deadline: Instant, cap: Duration) -> Duration {
+    case_deadline
+        .saturating_duration_since(Instant::now())
+        .min(cap)
+}
+
+/// 带诊断输出的有界等待：失败时把调用方给的现场拼进 panic，CI 日志才看得出
+/// 「到底收到了什么」，而不是只有一句超时。
+#[cfg(windows)]
+fn wait_until_with_diagnostics(
+    what: &str,
+    timeout: Duration,
+    diagnostics: impl Fn() -> String,
+    mut ready: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    while !ready() {
+        if Instant::now() >= deadline {
+            panic!(
+                "{what} 未在 {}s 内有界到达\n--- 现场 ---\n{}",
+                timeout.as_secs(),
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 把终端输出压成一行可打印预览：控制字符写成 `\x1b` / `\r` / `\n` 字面量。
+#[cfg(windows)]
+fn escape_preview(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars().take(limit) {
+        match ch {
+            '\u{1b}' => out.push_str("\\x1b"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other if other.is_control() => out.push_str(&format!("\\u{{{:x}}}", other as u32)),
+            other => out.push(other),
+        }
+    }
+    if text.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+
+/// 诊断现场：受控 shell、栅格、全部分片的 `(sequence, bytes, eos)` 与首 80 字符预览。
+#[cfg(windows)]
+fn describe_terminal(sink: &RecordingSink, shell: &std::path::Path, size: PtySize) -> String {
+    let chunks = sink.output_chunks();
+    let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
+    let mut lines = vec![format!(
+        "受控 shell = {} | size = {}x{} | 分片 {} 片 / 共 {total} 字节",
+        shell.display(),
+        size.columns,
+        size.rows,
+        chunks.len()
+    )];
+    for (sequence, end_of_stream, text) in chunks.iter().take(12) {
+        lines.push(format!(
+            "  seq={sequence} bytes={} eos={end_of_stream} preview={:?}",
+            text.len(),
+            escape_preview(text, 80)
+        ));
+    }
+    if chunks.len() > 12 {
+        lines.push(format!("  …其余 {} 片省略", chunks.len() - 12));
+    }
+    lines.join("\n")
+}
+
 /// Windows：daemon 关停后，PTY 直接子进程（受控 shell）不得存活。
 ///
 /// 证据边界：本用例断言「PTY 会话直接派生的 shell 进程」在关停窗口内消失；由 shell
@@ -963,6 +1079,15 @@ fn windows_shutdown_leaves_no_pty_child_process() {
         eprintln!("跳过：本机没有可用的受控 shell");
         return;
     };
+    // 本用例靠 `Write-Output … $PID` 取 shell pid，**必须**是 PowerShell：
+    // 解析到 cmd.exe 时提前退出并说清原因，不要让“拿不到 pid”看起来像产品缺陷。
+    if !shell_is_powershell(backend.shell()) {
+        eprintln!(
+            "跳过：本用例需要 PowerShell 自报 $PID，当前受控 shell 是 {}",
+            backend.shell().display()
+        );
+        return;
+    }
     let sink = Arc::new(RecordingSink::default());
     let host = host_with(Arc::new(backend), Arc::clone(&sink));
     let root = tempfile::tempdir().expect("临时工作区");
@@ -970,10 +1095,15 @@ fn windows_shutdown_leaves_no_pty_child_process() {
         .open(root.path(), open_request())
         .expect("打开真实终端");
 
-    // 交互式 PowerShell 会先向终端发 DSR（`ESC[6n`）并等位置回报：给一次回报再敲命令，
-    // 否则输入一直堆在 PSReadLine 之前，命令不会被执行。
-    let _ = host.write(&session.pty_id, input("\u{1b}[1;1R"));
-    std::thread::sleep(Duration::from_millis(800));
+    // #323：ConPTY 把光标位置报告（`ESC[6n`）交给宿主终端回答，**输出泵现在自己应答**。
+    // 历史上这里需要客户端先回一次 `ESC[1;1R`；修复后再回就变成脏输入（会吞掉后续命令
+    // 的首字符），因此这里改为先等提示符自动到达，再直接敲命令。
+    // 窗口给到 20s：CI runner 上的 PowerShell 冷启动明显慢于本机（dev profile，多用例并行）。
+    wait_until_within(
+        "提示符分片到达（输出泵必须自己应答 ESC[6n）",
+        Duration::from_secs(20),
+        || sink.text().contains("PS "),
+    );
     host.write(&session.pty_id, input("Write-Output \"SOXU-SHELL=$PID\"\r"))
         .expect("写入自报 pid 命令");
 
@@ -1020,6 +1150,135 @@ fn windows_shutdown_leaves_no_pty_child_process() {
     } else {
         assert_eq!(report.confirmed, 1, "已收敛必须记入 confirmed：{report:?}");
     }
+}
+
+/// Windows：#323 回归——输出泵必须自己应答 ConPTY 的光标位置查询（`ESC[6n`）。
+///
+/// 修复前现场：`open_pty` 之后只收到一条 4 字节分片（就是 `ESC[6n` 本身），此后客户端
+/// 写什么都只被接受不执行，终端永久无回显。修复后客户端**不写任何 DSR 回报**，也必须有
+/// 查询之外的字节到达，且 `sequence` 从 0 起严格递增。
+///
+/// 断言口径（不受受控 shell 品牌影响）：主判据是**结构性证据**——分片数 ≥2 且总字节数
+/// 大于单条 `ESC[6n` 的长度。不再拿 `PS ` 之类的 PowerShell 提示符字面量当硬断言：
+/// `discover()` 在部分环境会解析到 `cmd.exe`，提示符与 `echo` 行为都不同，那会把
+/// 「产品正常」误报成「测试失败」。进程级证据只在确实拿到 PowerShell 时追加。
+#[cfg(windows)]
+#[test]
+fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
+    use soxu_daemon::pty::PortablePtyBackend;
+
+    // 整条用例的硬预算：各阶段都严格有界，关停与 close 仍在自己的窗口内收尾，
+    // 因此预算放大不会带来残留风险。
+    //
+    // CI 慢机取证（run 46761504290）：开机后提示符已到（`PS C:\Users\runneradmin\...>`），
+    // 但键入 10s 内只收到逐字重绘的回显（seq 6..10，共 503 字节），命令输出尚未落地；
+    // 本机同一条断言 0.94s 完成。因此硬预算取 45s、启动/命令阶段各 20s。
+    const CASE_BUDGET: Duration = Duration::from_secs(45);
+    /// 启动阶段上限：容纳 CI runner 的 PowerShell 冷启动（实测 ~10s）。
+    const STARTUP_CAP: Duration = Duration::from_secs(20);
+    /// 命令阶段上限：CI 回显逐字重绘很慢，本机 <1s。
+    const COMMAND_CAP: Duration = Duration::from_secs(20);
+    /// 单条 CPR 查询的长度：总输出必须超过它才算「查询之外还有字节」。
+    const CPR_QUERY_LEN: usize = 4;
+    /// 回显/输出标记：纯字母数字，避免行编辑器按 token 上色时把标记切开。
+    const MARKER: &str = "SOXUECHO323";
+
+    let case_deadline = Instant::now() + CASE_BUDGET;
+
+    let Ok(backend) = PortablePtyBackend::discover() else {
+        eprintln!(
+            "跳过：本机没有可用的受控 shell（PortablePtyBackend::discover 已拒绝；\
+             本用例不做任何降级判定）"
+        );
+        return;
+    };
+    let shell = backend.shell().to_path_buf();
+    let powershell = shell_is_powershell(&shell);
+    eprintln!(
+        "受控 shell = {}（powershell={powershell}）",
+        shell.display()
+    );
+
+    let sink = Arc::new(RecordingSink::default());
+    let host = host_with(Arc::new(backend), Arc::clone(&sink));
+    let root = tempfile::tempdir().expect("临时工作区");
+    let size = open_request().size;
+    let session = host
+        .open(root.path(), open_request())
+        .expect("打开真实终端");
+
+    // ① 结构性断言：客户端一个字节都不写，除 `ESC[6n` 之外也必须还有输出。
+    //    只有「泵应答了 CPR」才能让 conhost 继续排流，因此这条判据直接指向缺陷本身，
+    //    且不依赖任何 shell 的提示符文本；PowerShell 提示符只作附加条件，共享同一预算。
+    wait_until_with_diagnostics(
+        "启动输出到达（输出泵必须自己应答 CPR）",
+        phase_budget(case_deadline, STARTUP_CAP),
+        || describe_terminal(&sink, &shell, size),
+        || {
+            let chunks = sink.output_chunks();
+            let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
+            let structured = chunks.len() >= 2 && total > CPR_QUERY_LEN;
+            structured && (!powershell || sink.text().contains("PS "))
+        },
+    );
+
+    // ② 键入自检命令：只要出现**回显或输出任一**即证明输入已被行编辑器接受。
+    //    不断言「命令输出」本身：CI 慢机上行编辑器逐字重绘就要十几秒，而「命令真的被执行」
+    //    已由 windows_shutdown_leaves_no_pty_child_process 用真实 pid 强断言。
+    //    标记用纯字母数字：行编辑器按 token 上色时不会在中间插入颜色序列。
+    //    回归意义：修复前写入后是**零字节**新输出（泵停在 `ESC[6n` 之后），这里必然失败。
+    host.write(&session.pty_id, input(&format!("echo {MARKER}\r")))
+        .expect("写入自检命令");
+    wait_until_with_diagnostics(
+        "键入后的回显或输出到达",
+        phase_budget(case_deadline, COMMAND_CAP),
+        || describe_terminal(&sink, &shell, size),
+        || sink.text().contains(MARKER),
+    );
+
+    // ③ 序号必须从 0 起严格递增，且会话仍在运行不得出现终结片。
+    let chunks = sink.output_chunks();
+    assert!(chunks.len() >= 2, "分片数必须 ≥ 2：{}", chunks.len());
+    let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
+    assert!(
+        total > CPR_QUERY_LEN,
+        "总输出必须超过单条 ESC[6n 的长度（{CPR_QUERY_LEN}），实际 {total}\n{}",
+        describe_terminal(&sink, &shell, size)
+    );
+    for (index, (sequence, end_of_stream, _)) in chunks.iter().enumerate() {
+        assert_eq!(
+            *sequence,
+            index as u64,
+            "sequence 必须从 0 起严格递增：{:?}",
+            chunk_sequences(&sink)
+        );
+        assert!(!*end_of_stream, "会话仍在运行，不得出现终结片");
+    }
+
+    // ④ 收尾：关停不得遗留活动会话；拿到 shell pid 时额外断言进程真的消失。
+    host.close(&session.pty_id, PtyCloseReason::ClientRequest)
+        .expect("关闭终端会话");
+    let report = host.shutdown(PTY_PUMP_JOIN_GRACE);
+    assert_eq!(host.live_sessions(), 0, "关停后不得有存活会话");
+    assert_eq!(
+        report.confirmed + report.unconfirmed.len(),
+        report.requested,
+        "关停结论必须可相加核对：{report:?}"
+    );
+    eprintln!(
+        "本用例未断言 shell 进程残留：进程树证据由 windows_shutdown_leaves_no_pty_child_process \
+         与 process_tree_termination_reaps_grandchild 覆盖（shell = {}）",
+        shell.display()
+    );
+}
+
+/// 输出分片序号快照（断言失败时打印，不把整段终端文本灌进日志）。
+#[cfg(windows)]
+fn chunk_sequences(sink: &RecordingSink) -> Vec<(u64, bool)> {
+    sink.output_chunks()
+        .into_iter()
+        .map(|(sequence, end_of_stream, _)| (sequence, end_of_stream))
+        .collect()
 }
 
 /// Windows：进程树终止器（PTY 关闭与脚本关停共用）必须连带回收孙进程。
