@@ -239,6 +239,111 @@ pub const fn gutter_side_width_px() -> f32 {
     sizing::DIFF_GUTTER_WIDTH_PX / 2.0
 }
 
+/// 一次 Diff 列表请求的代号（#308 陈旧响应防护）。
+///
+/// 三个字段缺一不可：`request_id` 绑定“这一次请求”，`base` 绑定“请求时的基准”；
+/// 任一不匹配（换基准、换会话、重复刷新）都不得把旧结果写回当前视图。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffListToken {
+    /// 后台请求 ID（`desktop-rpc-*`）。
+    pub request_id: String,
+    /// 发起请求时的基准。
+    pub base: super::DiffBase,
+}
+
+/// 单文件审阅请求的代号：`request_id + 基准 + 路径` 三元组。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffReviewToken {
+    /// 后台请求 ID。
+    pub request_id: String,
+    /// 发起请求时的基准。
+    pub base: super::DiffBase,
+    /// 仓库相对路径。
+    pub path: String,
+}
+
+/// 单文件补丁的视图状态（`ReadDiffReview` 的唯一归宿）。
+///
+/// **不伪造**：`patch == null` 必有原因，原因映射为 [`Self::Skipped`]；
+/// 服务端违约（`patch` 与 `skip_reason` 同时缺失）落到 [`Self::Failed`]，
+/// 而不是默认成“无变化”。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PatchState {
+    /// 尚未选中文件（或列表为空）。
+    #[default]
+    Idle,
+    /// 正在读取该文件补丁。
+    Loading,
+    /// 已解析出真实行文本。
+    Ready,
+    /// 服务端显式不返回补丁（预算 / 二进制 / 无变化 / 非 UTF-8）。
+    Skipped(soxu_protocol::DiffReviewSkipReason),
+    /// 读取失败（含服务端违约）。
+    Failed {
+        /// 脱敏错误摘要。
+        summary: String,
+        /// 可执行修复建议。
+        remediation: String,
+    },
+    /// 能力位未协商（可执行降级态）。
+    Unavailable {
+        /// 降级原因。
+        summary: String,
+        /// 可执行修复建议。
+        remediation: String,
+    },
+}
+
+impl PatchState {
+    /// 是否正在读取（渲染骨架用）。
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    /// 失败（含降级）的错误体；非错误态返回 `None`。
+    pub fn error(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            } => Some((summary.as_str(), remediation.as_str())),
+            _ => None,
+        }
+    }
+}
+
+/// `skip_reason` 四类的用户文案。
+///
+/// 只有 `ReviewBudget` 与 `UnsupportedEncoding` 代表“服务端持有内容但未返回”；
+/// 二者严格等价于协议的 `truncated = true`，其余两类是内容本身不存在/无意义。
+pub fn skip_reason_copy(
+    reason: soxu_protocol::DiffReviewSkipReason,
+) -> (&'static str, &'static str) {
+    use soxu_protocol::DiffReviewSkipReason as Reason;
+    match reason {
+        Reason::ReviewBudget => (
+            "补丁超出单文件预算",
+            "服务端不会返回半份补丁：请在编辑器或终端中查看该文件的完整差异",
+        ),
+        Reason::BinaryContent => (
+            "二进制文件",
+            "Git 判定为二进制，行文本没有意义；请在外部工具中比较",
+        ),
+        Reason::Unchanged => (
+            "该文件没有差异",
+            "该路径在当前基准与工作树之间完全一致；换个基准或选中其他文件",
+        ),
+        Reason::UnsupportedEncoding => (
+            "补丁含非 UTF-8 字节",
+            "无法作为行文本安全搬运：请用支持原始字节差异的工具打开该文件",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

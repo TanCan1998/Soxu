@@ -55,8 +55,11 @@ pub enum EscOutcome {
     ClearedSearch,
     /// 关闭了命令面板。
     ClosedSearch { focus: FocusReturn },
-    /// 关闭了抽屉。
-    ClosedDrawer { kind: OverlayKind },
+    /// 关闭了抽屉；`focus` 是要还原的触发控件（标题栏开关或工作区行）。
+    ClosedDrawer {
+        kind: OverlayKind,
+        focus: FocusReturn,
+    },
     /// 没有任何覆盖层消费该 Esc（交由全局快捷键层，例如停止当前回合）。
     NotConsumed,
 }
@@ -93,6 +96,10 @@ pub struct OverlayHost {
     modals: ModalHost,
     left_drawer: bool,
     right_drawer: bool,
+    /// 右抽屉的触发控件（关闭/ Esc 时原样还焦，不与其他覆盖层混用 LIFO 栈）。
+    right_drawer_origin: Option<FocusReturn>,
+    /// 左抽屉的触发控件。
+    left_drawer_origin: Option<FocusReturn>,
     /// 各覆盖层打开时的焦点来源（关闭时逐个弹出）。
     returns: Vec<FocusReturn>,
 }
@@ -236,9 +243,17 @@ impl OverlayHost {
         }
         if self.drawer_open(kind) {
             self.push_layer(crate::focus::FocusLayer::WorkbenchGlobal);
-            self.returns.push(origin);
+            match kind {
+                OverlayKind::RightDrawer => self.right_drawer_origin = Some(origin),
+                OverlayKind::LeftDrawer => self.left_drawer_origin = Some(origin),
+                _ => {}
+            }
         } else {
-            self.pop_return();
+            match kind {
+                OverlayKind::RightDrawer => self.right_drawer_origin = None,
+                OverlayKind::LeftDrawer => self.left_drawer_origin = None,
+                _ => {}
+            }
             self.pop_layer_if(crate::focus::FocusLayer::WorkbenchGlobal);
         }
         OverlayOpen::Opened
@@ -257,12 +272,12 @@ impl OverlayHost {
         match kind {
             OverlayKind::LeftDrawer if self.left_drawer => {
                 self.left_drawer = false;
-                self.pop_return();
+                self.left_drawer_origin = None;
                 self.pop_layer_if(crate::focus::FocusLayer::WorkbenchGlobal);
             }
             OverlayKind::RightDrawer if self.right_drawer => {
                 self.right_drawer = false;
-                self.pop_return();
+                self.right_drawer_origin = None;
                 self.pop_layer_if(crate::focus::FocusLayer::WorkbenchGlobal);
             }
             _ => {}
@@ -298,17 +313,28 @@ impl OverlayHost {
             };
         }
         if self.right_drawer {
+            // 还焦目标必须在关闭前取出：`close_drawer` 会清掉它。
+            let focus = self
+                .right_drawer_origin
+                .take()
+                .unwrap_or(FocusReturn::InspectorToggle);
             self.close_drawer(OverlayKind::RightDrawer);
             self.pop_layer_if(crate::focus::FocusLayer::WorkbenchGlobal);
             return EscOutcome::ClosedDrawer {
                 kind: OverlayKind::RightDrawer,
+                focus,
             };
         }
         if self.left_drawer {
+            let focus = self
+                .left_drawer_origin
+                .take()
+                .unwrap_or(FocusReturn::SidebarToggle);
             self.close_drawer(OverlayKind::LeftDrawer);
             self.pop_layer_if(crate::focus::FocusLayer::WorkbenchGlobal);
             return EscOutcome::ClosedDrawer {
                 kind: OverlayKind::LeftDrawer,
+                focus,
             };
         }
         EscOutcome::NotConsumed
@@ -385,10 +411,6 @@ impl OverlayHost {
         if self.layers.last() == Some(&layer) {
             self.layers.pop();
         }
-    }
-
-    fn pop_return(&mut self) {
-        let _ = self.returns.pop();
     }
 
     fn pop_return_or(&mut self, fallback: FocusReturn) -> FocusReturn {
@@ -531,14 +553,16 @@ mod tests {
         assert_eq!(
             host.escape(&catalog),
             EscOutcome::ClosedDrawer {
-                kind: OverlayKind::RightDrawer
+                kind: OverlayKind::RightDrawer,
+                focus: FocusReturn::InspectorToggle,
             }
         );
         assert!(host.left_drawer_open() && !host.right_drawer_open());
         assert_eq!(
             host.escape(&catalog),
             EscOutcome::ClosedDrawer {
-                kind: OverlayKind::LeftDrawer
+                kind: OverlayKind::LeftDrawer,
+                focus: FocusReturn::SidebarToggle,
             }
         );
         assert!(!host.left_drawer_open());

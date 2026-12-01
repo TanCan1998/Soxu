@@ -1544,12 +1544,14 @@ pub fn action_context<'a>(
     catalog: &'a search::SearchCatalog,
     connected: bool,
     snapshot: Option<&'a soxu_protocol::StateSnapshot>,
+    narrow: bool,
 ) -> ActionContext<'a> {
     ActionContext {
         now_ms,
         catalog,
         connected,
         snapshot,
+        narrow,
     }
 }
 

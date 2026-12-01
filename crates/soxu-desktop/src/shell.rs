@@ -42,10 +42,11 @@ use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::{self};
 use crate::timeline::{TimelineView, model::TimelineSnapshot};
 use crate::ui::interrupt::{INTERRUPT_IDLE_TIMEOUT_MS, InterruptCoordinator, InterruptRequest};
+use crate::ui::overlay::OverlayKind;
 use crate::ui::requests::{PendingRequestKind, RequestContext, RequestResolution, RequestTracker};
 use crate::ui::session_runtime::SessionRuntime;
 use crate::ui::state::{
-    ActionBus, ActionContext, Effect, ToastLevel, WorkbenchAction, WorkbenchState,
+    ActionBus, ActionContext, Effect, FocusTarget, ToastLevel, WorkbenchAction, WorkbenchState,
 };
 use crate::ui::tabs::{SessionTab, TabStatus};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -82,10 +83,14 @@ pub struct WorkbenchShell {
     composer: Entity<ComposerView>,
     /// Daemon 快照/事件到时间线与会话状态的纯内存投影。
     runtime: SessionRuntime,
-    /// 右栏持久状态（#307 仅接线“聚焦 Diff”，不加载真实数据）。
-    right_panel: crate::right_panel::RightPanelState,
+    /// 右栏持久状态由 `WorkbenchState` 唯一持有（#308 状态归位），
+    /// 壳层不再保存第二份副本，也不每帧构造空态。
     /// 右栏根焦点句柄。
     diff_focus: FocusHandle,
+    /// Diff `/` 过滤输入框（真实 IME 输入）。
+    diff_filter_field: Entity<TextField>,
+    /// Files `/` 过滤输入框。
+    file_filter_field: Entity<TextField>,
     /// 命令面板输入框。
     search_field: Entity<TextField>,
     /// 设置面板搜索框。
@@ -127,10 +132,14 @@ pub struct WorkbenchShell {
     theme_transition: Option<ThemeTransition>,
     /// 当前毫秒时钟（由定时器推进）。
     now_ms: u64,
+    /// 最近一帧的逻辑视口（宽, 高），供 reducer 判定窄屏与抽屉形态。
+    last_viewport: (f32, f32),
     /// 最近一次渲染用的色板（主题过渡起点）。
     last_palette: Palette,
     /// 待还焦目标（无窗口路径登记，下一帧 render 执行）。
     pending_focus: Option<crate::ui::overlay::FocusReturn>,
+    /// 右栏内部待焦目标（`/` 聚焦与 `Esc` 还焦的无窗口路径）。
+    pending_right_focus: Option<FocusTarget>,
     /// 壳层根焦点句柄：全局快捷键（`Ctrl+K` 等）必须挂在持有焦点的元素上才会派发。
     root_focus: gpui::FocusHandle,
     /// 首帧是否已完成根焦点接管。
@@ -170,6 +179,8 @@ impl WorkbenchShell {
         let timeline = cx.new(TimelineView::new);
         let window_controls = cx.new(|cx| WindowControls::new(window, cx));
         let diff_focus = cx.focus_handle();
+        let diff_filter_field = cx.new(|cx| TextField::new("过滤变更文件路径", cx));
+        let file_filter_field = cx.new(|cx| TextField::new("过滤工作区文件路径", cx));
 
         let mut shell = Self {
             state: WorkbenchState::new(),
@@ -179,8 +190,9 @@ impl WorkbenchShell {
             timeline,
             composer,
             runtime: SessionRuntime::new(),
-            right_panel: crate::right_panel::RightPanelState::placeholder(),
             diff_focus,
+            diff_filter_field,
+            file_filter_field,
             search_field,
             settings_field,
             pairing_field,
@@ -200,8 +212,10 @@ impl WorkbenchShell {
             force_timeline_flush: true,
             theme_transition: None,
             now_ms: 0,
+            last_viewport: (1280.0, 720.0),
             last_palette: theme_state::current(cx).palette(),
             pending_focus: None,
+            pending_right_focus: None,
             root_focus: cx.focus_handle(),
             root_focused: false,
             window_controls,
@@ -249,10 +263,29 @@ impl WorkbenchShell {
                 this.on_timeline_event(event, window, cx);
             },
         );
+        // 右栏 `/` 过滤框：`Changed` 即时更新过滤词；`Esc`/`Enter` 退出输入态并还焦。
+        let diff_filter_sub = cx.subscribe(
+            &shell.diff_filter_field,
+            |this, entity, event: &TextFieldEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::diff_filter_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        let file_filter_sub = cx.subscribe(
+            &shell.file_filter_field,
+            |this, entity, event: &TextFieldEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::file_filter_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
         shell._subscriptions = vec![
             search_sub,
             settings_sub,
             pairing_sub,
+            diff_filter_sub,
+            file_filter_sub,
             composer_sub,
             timeline_sub,
         ];
@@ -354,6 +387,13 @@ impl WorkbenchShell {
                             self.composer.update(cx, |composer, cx| {
                                 composer.update_telemetry(session_id, stats.clone(), cx);
                             });
+                        }
+                        soxu_protocol::DaemonEvent::ScriptLifecycleChanged(event) => {
+                            // 生命周期事件是运行态的唯一事实来源：到达即覆盖乐观态。
+                            self.state.right_panel.scripts.apply_event(event);
+                        }
+                        soxu_protocol::DaemonEvent::PtyActivity(event) => {
+                            self.state.right_panel.terminal.apply_event(event);
                         }
                         soxu_protocol::DaemonEvent::ErrorRaised { session_id, error } => {
                             let detail = session_id.as_ref().map_or_else(
@@ -508,11 +548,18 @@ impl WorkbenchShell {
                     resolution.kind,
                     result.as_ref(),
                     resolution.context,
+                    &resolution.request_id,
                     window,
                     cx,
                 ),
                 RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
-                    self.on_request_failed(resolution.kind, resolution.context, &error, cx);
+                    self.on_request_failed(
+                        resolution.kind,
+                        resolution.context,
+                        Some(&resolution.request_id),
+                        &error,
+                        cx,
+                    );
                     let (title, summary, remediation) = (
                         resolution.kind.failure_title().to_owned(),
                         error.summary_zh.clone(),
@@ -528,6 +575,7 @@ impl WorkbenchShell {
         &mut self,
         kind: PendingRequestKind,
         context: Option<RequestContext>,
+        request_id: Option<&str>,
         error: &soxu_protocol::ActionableError,
         cx: &mut Context<Self>,
     ) {
@@ -601,6 +649,17 @@ impl WorkbenchShell {
                     timeline.ask_settled(&request_id, Some(message), cx);
                 });
             }
+            (
+                PendingRequestKind::WorkspaceDiff
+                | PendingRequestKind::DiffReview
+                | PendingRequestKind::WorkspaceFiles
+                | PendingRequestKind::ScriptsList
+                | PendingRequestKind::ScriptRun
+                | PendingRequestKind::ScriptStop
+                | PendingRequestKind::PtyOpen
+                | PendingRequestKind::PtyWrite,
+                Some(context),
+            ) => self.apply_inspector_failure(&context, request_id, error, cx),
             _ => {}
         }
     }
@@ -610,6 +669,7 @@ impl WorkbenchShell {
         kind: PendingRequestKind,
         result: &RpcResultData,
         context: Option<RequestContext>,
+        request_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -715,6 +775,21 @@ impl WorkbenchShell {
                 );
                 return;
             }
+            (
+                PendingRequestKind::WorkspaceDiff
+                | PendingRequestKind::DiffReview
+                | PendingRequestKind::WorkspaceFiles
+                | PendingRequestKind::ScriptsList
+                | PendingRequestKind::ScriptRun
+                | PendingRequestKind::ScriptStop
+                | PendingRequestKind::PtyOpen
+                | PendingRequestKind::PtyWrite,
+                Some(context),
+            ) => {
+                // 右栏数据回填：走右栏状态机，不弹成功 Toast。
+                self.apply_inspector_result(&context, request_id, result, cx);
+                return;
+            }
             _ => {}
         }
         let label = kind.success_label().to_owned();
@@ -772,6 +847,7 @@ impl WorkbenchShell {
                 catalog: &self.catalog,
                 connected: matches!(self.daemon.status.state, ConnectionState::Online),
                 snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
+                narrow: self.narrow_viewport(),
             };
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
@@ -794,6 +870,15 @@ impl WorkbenchShell {
         }
         if self.state.overlay.modals().kind() != Some(crate::modals::ModalKind::Pairing) {
             let field = self.pairing_field.clone();
+            field.update(cx, |field, cx| field.clear(cx));
+        }
+        // 右栏 `/` 过滤框：退出输入态后清空，避免下次 `/` 带着看不见的旧词。
+        if self.state.right_panel.filter_focus != Some(crate::right_panel::FilterFocus::Diff) {
+            let field = self.diff_filter_field.clone();
+            field.update(cx, |field, cx| field.clear(cx));
+        }
+        if self.state.right_panel.filter_focus != Some(crate::right_panel::FilterFocus::Files) {
+            let field = self.file_filter_field.clone();
             field.update(cx, |field, cx| field.clear(cx));
         }
     }
@@ -824,6 +909,32 @@ impl WorkbenchShell {
                     let _ = handle;
                     self.pending_focus = Some(target);
                 }
+                Effect::Focus(target) => {
+                    // 无窗口路径不清空过滤框文本，改在 render 的待焦执行时统一处理。
+                    self.pending_right_focus = Some(target);
+                }
+                Effect::LoadDiff => self.request_diff_list(cx),
+                Effect::LoadDiffReview => self.request_diff_review(cx),
+                Effect::LoadDirectory(prefix) => self.request_directory(prefix, cx),
+                Effect::LoadScripts => self.request_scripts_list(cx),
+                Effect::RunScript { script_id } => self.request_script_run(script_id, cx),
+                Effect::StopScript { run_id, force } => {
+                    self.request_script_stop(run_id, force, cx);
+                }
+                Effect::OpenPty => self.request_open_pty(cx),
+                Effect::ClosePty => self.request_close_pty(cx),
+                Effect::WritePty { data } => self.request_write_pty(data, cx),
+                Effect::CopyTerminalBuffer => self.copy_terminal_buffer(cx),
+                Effect::PasteIntoTerminal => self.paste_into_terminal(cx),
+                Effect::ReconnectDaemon => {
+                    self.retry_daemon_connection();
+                    self.toasts_push(
+                        ToastLevel::Info,
+                        "已请求重连守护进程".to_owned(),
+                        Some("状态栏会显示新的连接状态；在途请求不会被当成已完成".to_owned()),
+                        cx,
+                    );
+                }
                 Effect::SyncTheme(mode) => self.begin_theme_transition(mode, cx),
                 Effect::SyncLocale(locale) => {
                     self.i18n.set_locale(&locale);
@@ -836,6 +947,7 @@ impl WorkbenchShell {
                             catalog: &self.catalog,
                             connected: matches!(self.daemon.status.state, ConnectionState::Online),
                             snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
+                            narrow: self.narrow_viewport(),
                         };
                         self.bus.dispatch(&mut self.state, action, &ctx)
                     };
@@ -869,6 +981,32 @@ impl WorkbenchShell {
                     };
                     handle.focus(window, cx);
                 }
+                Effect::Focus(target) => {
+                    let handle = self.prepare_right_focus(target, cx);
+                    handle.focus(window, cx);
+                }
+                Effect::LoadDiff => self.request_diff_list(cx),
+                Effect::LoadDiffReview => self.request_diff_review(cx),
+                Effect::LoadDirectory(prefix) => self.request_directory(prefix, cx),
+                Effect::LoadScripts => self.request_scripts_list(cx),
+                Effect::RunScript { script_id } => self.request_script_run(script_id, cx),
+                Effect::StopScript { run_id, force } => {
+                    self.request_script_stop(run_id, force, cx);
+                }
+                Effect::OpenPty => self.request_open_pty(cx),
+                Effect::ClosePty => self.request_close_pty(cx),
+                Effect::WritePty { data } => self.request_write_pty(data, cx),
+                Effect::CopyTerminalBuffer => self.copy_terminal_buffer(cx),
+                Effect::PasteIntoTerminal => self.paste_into_terminal(cx),
+                Effect::ReconnectDaemon => {
+                    self.retry_daemon_connection();
+                    self.toasts_push(
+                        ToastLevel::Info,
+                        "已请求重连守护进程".to_owned(),
+                        Some("状态栏会显示新的连接状态；在途请求不会被当成已完成".to_owned()),
+                        cx,
+                    );
+                }
                 Effect::SyncTheme(mode) => self.begin_theme_transition(mode, cx),
                 Effect::SyncLocale(locale) => {
                     self.i18n.set_locale(&locale);
@@ -881,11 +1019,733 @@ impl WorkbenchShell {
                             catalog: &self.catalog,
                             connected: matches!(self.daemon.status.state, ConnectionState::Online),
                             snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
+                            narrow: self.narrow_viewport(),
                         };
                         self.bus.dispatch(&mut self.state, action, &ctx)
                     };
                     self.apply_effects(nested, window, cx);
                 }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 右栏数据面（#308）：工作区 Diff / 单文件补丁 / 文件树清单
+    // ---------------------------------------------------------------------
+
+    /// 当前活动工作区会话 `(workspace_id, session_id)`。
+    ///
+    /// 会话 → 工作区的唯一映射是 `SessionTarget::Workspace`：协议要求
+    /// `GetWorkspaceDiff` 同时带 `workspace_id` 与 `session_id`，缺一个就如实降级，
+    /// 不猜、不伪造一个不存在的会话身份。
+    fn active_workspace_session(&self) -> Option<(String, String)> {
+        let snapshot = self.daemon.projection.snapshot()?;
+        let tab_id = self.state.tabs.active_id()?.to_owned();
+        let session_id = self.chat_sessions.get(&tab_id).cloned().unwrap_or(tab_id);
+        let session = snapshot
+            .sessions
+            .iter()
+            .find(|session| session.session_id == session_id)?;
+        match &session.target {
+            soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                Some((workspace_id.clone(), session.session_id.clone()))
+            }
+            soxu_protocol::SessionTarget::QuickChat { .. } => None,
+        }
+    }
+
+    /// 当前视口是否窄到右栏必须以抽屉形态出现。
+    ///
+    /// 与 `layout` 的断点判定同源（`PanelVisibility::Drawer`/`Hidden` 都算窄），
+    /// 不另建第二套断点。
+    fn narrow_viewport(&self) -> bool {
+        matches!(
+            self.current_plan().inspector,
+            PanelVisibility::Drawer | PanelVisibility::Hidden
+        )
+    }
+
+    /// 本帧布局计划（仅供 reducer 上下文与渲染共用同一判定）。
+    fn current_plan(&self) -> crate::layout::LayoutPlan {
+        let viewport = self.last_viewport;
+        WorkbenchGeometry::for_logical_size(viewport.0, viewport.1).plan
+    }
+
+    /// 当前工作区 ID（文件清单只需要工作区，不需要会话）。
+    fn active_workspace_id(&self) -> Option<String> {
+        self.active_workspace_session()
+            .map(|(workspace_id, _)| workspace_id)
+            .or_else(|| self.state.active_workspace.clone())
+    }
+
+    /// 发起 Diff 清单请求；无工作区会话时降级为可执行空态。
+    fn request_diff_list(&mut self, cx: &mut Context<Self>) {
+        let base = self.state.right_panel.diff.base.clone();
+        let Some((workspace_id, session_id)) = self.active_workspace_session() else {
+            self.state.right_panel.diff.fail_list(
+                &base,
+                crate::right_panel::DiffLoadState::Unavailable {
+                    summary: "尚未选中工作区会话".to_owned(),
+                    remediation: "在左栏打开一个工作区会话后再查看变更；快速对话没有工作树"
+                        .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        let command =
+            crate::daemon::inspector::workspace_diff_command(&workspace_id, &session_id, &base);
+        let context = RequestContext::DiffList {
+            workspace_id,
+            session_id,
+            base: base.clone(),
+        };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::WorkspaceDiff, command, context, cx)
+        {
+            self.state
+                .right_panel
+                .diff
+                .begin_list(Some(crate::right_panel::DiffListToken { request_id, base }));
+        }
+        cx.notify();
+    }
+
+    /// 发起当前选中文件的补丁请求。
+    fn request_diff_review(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .state
+            .right_panel
+            .diff
+            .selected_path()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let base = self.state.right_panel.diff.base.clone();
+        let Some((workspace_id, session_id)) = self.active_workspace_session() else {
+            self.state.right_panel.diff.fail_review_unbound(
+                &base,
+                &path,
+                crate::right_panel::PatchState::Unavailable {
+                    summary: "尚未选中工作区会话".to_owned(),
+                    remediation: "在左栏打开一个工作区会话后再查看补丁".to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        let command =
+            crate::daemon::inspector::diff_review_command(&workspace_id, &session_id, &base, &path);
+        let context = RequestContext::DiffReview {
+            workspace_id,
+            session_id,
+            base: base.clone(),
+            path: path.clone(),
+        };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::DiffReview, command, context, cx)
+        {
+            self.state
+                .right_panel
+                .diff
+                .begin_review(crate::right_panel::DiffReviewToken {
+                    request_id,
+                    base,
+                    path,
+                });
+        }
+        cx.notify();
+    }
+
+    /// 按目录前缀发起文件清单请求（`""` 为根）。
+    fn request_directory(&mut self, prefix: String, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.active_workspace_id() else {
+            self.state.right_panel.files.settle(
+                "",
+                crate::right_panel::ListingState::Unavailable {
+                    summary: "尚未选中工作区".to_owned(),
+                    remediation: "在左栏选中一个工作区后重试；快速对话没有工作区".to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        let command = crate::daemon::inspector::workspace_files_command(&workspace_id, &prefix);
+        let context = RequestContext::DirectoryListing {
+            workspace_id,
+            prefix: prefix.clone(),
+        };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::WorkspaceFiles, command, context, cx)
+        {
+            self.state.right_panel.files.begin(&prefix, request_id);
+        }
+        cx.notify();
+    }
+
+    /// 发送一条右栏只读请求：成功时把 `request_id` 登记进在途表（供陈旧响应比对）。
+    fn send_inspector_request(
+        &mut self,
+        kind: PendingRequestKind,
+        command: RpcCommand,
+        context: RequestContext,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let Some(connection) = &self.connection else {
+            let error = crate::daemon::transport_error(
+                "守护进程连接线程未启动",
+                "确认本机守护进程可访问；预览模式（--preview-fixture）不连接守护进程",
+            );
+            self.apply_inspector_failure(&context, None, &error, cx);
+            return None;
+        };
+        match connection.request(command) {
+            Ok(request_id) => {
+                self.requests
+                    .begin_with_context(request_id.clone(), kind, Some(context));
+                Some(request_id)
+            }
+            Err(error) => {
+                let actionable = error.actionable();
+                self.apply_inspector_failure(&context, None, &actionable, cx);
+                None
+            }
+        }
+    }
+
+    /// 把右栏请求失败写回视图状态（能力缺失 → 可执行降级，其余 → 失败）。
+    fn apply_inspector_failure(
+        &mut self,
+        context: &RequestContext,
+        request_id: Option<&str>,
+        error: &soxu_protocol::ActionableError,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::daemon::inspector;
+        match context {
+            RequestContext::DiffList { base, .. } => {
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_list(base, inspector::diff_load_state(error));
+            }
+            RequestContext::DiffReview { base, path, .. } => {
+                let state = inspector::patch_state(error);
+                match request_id {
+                    Some(id) => {
+                        let token = crate::right_panel::DiffReviewToken {
+                            request_id: id.to_owned(),
+                            base: base.clone(),
+                            path: path.clone(),
+                        };
+                        self.state.right_panel.diff.fail_review(&token, state);
+                    }
+                    None => {
+                        self.state
+                            .right_panel
+                            .diff
+                            .fail_review_unbound(base, path, state);
+                    }
+                }
+            }
+            RequestContext::DirectoryListing { .. } => {
+                self.state
+                    .right_panel
+                    .files
+                    .settle(request_id.unwrap_or(""), inspector::listing_state(error));
+            }
+            RequestContext::ScriptList { .. } => {
+                self.state
+                    .right_panel
+                    .scripts
+                    .fail_list(request_id, inspector::scripts_state_from_error(error));
+            }
+            RequestContext::ScriptAction { script_id } => {
+                // 乐观态收敛为失败终态，并给出可执行 Toast（脚本动作必须可见）。
+                self.state
+                    .right_panel
+                    .scripts
+                    .mark_failed(script_id, error.summary_zh.clone());
+                self.push_error_toast(
+                    "脚本操作失败",
+                    error.summary_zh.clone(),
+                    error.remediation_zh.clone(),
+                    cx,
+                );
+            }
+            RequestContext::PtyOpen { session_id } | RequestContext::PtyWrite { session_id } => {
+                self.state
+                    .right_panel
+                    .terminal
+                    .fail(session_id, inspector::pty_state_from_error(error));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 把右栏请求结果写回视图状态；陈旧结果一律丢弃且**不**回退当前选择。
+    fn apply_inspector_result(
+        &mut self,
+        context: &RequestContext,
+        request_id: &str,
+        result: &RpcResultData,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::daemon::inspector;
+        match context {
+            RequestContext::DiffList { base, .. } => {
+                let RpcResultData::WorkspaceDiff(diff) = result else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                // 结果自报基准与请求基准不一致 → 串台/陈旧，直接丢弃。
+                if !inspector::result_matches_base(diff, base) {
+                    return;
+                }
+                let token = crate::right_panel::DiffListToken {
+                    request_id: request_id.to_owned(),
+                    base: base.clone(),
+                };
+                let files = inspector::diff_files(diff);
+                let notice = inspector::list_notice(diff);
+                if !self
+                    .state
+                    .right_panel
+                    .diff
+                    .apply_list(&token, files, notice)
+                {
+                    return;
+                }
+                if self.state.right_panel.diff.selected.is_some() {
+                    self.request_diff_review(cx);
+                }
+            }
+            RequestContext::DiffReview { base, path, .. } => {
+                let RpcResultData::DiffReview(payload) = result else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                if !inspector::payload_matches_request(payload, base, path) {
+                    return;
+                }
+                let token = crate::right_panel::DiffReviewToken {
+                    request_id: request_id.to_owned(),
+                    base: base.clone(),
+                    path: path.clone(),
+                };
+                let view = inspector::review_view(payload);
+                self.state.right_panel.diff.apply_review(&token, view);
+            }
+            RequestContext::DirectoryListing { .. } => {
+                let RpcResultData::WorkspaceFileTree(tree) = result else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                self.state.right_panel.files.apply(request_id, tree);
+            }
+            RequestContext::ScriptList { .. } => {
+                let RpcResultData::ManagedScript(soxu_protocol::ScriptCommandResult::Listed(
+                    listing,
+                )) = result
+                else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                self.state
+                    .right_panel
+                    .scripts
+                    .apply_listing(request_id, listing);
+            }
+            RequestContext::ScriptAction { .. } => {
+                let snapshot = match result {
+                    RpcResultData::ManagedScript(
+                        soxu_protocol::ScriptCommandResult::Accepted(snapshot)
+                        | soxu_protocol::ScriptCommandResult::Snapshot(snapshot),
+                    ) => Some(snapshot),
+                    _ => None,
+                };
+                let Some(snapshot) = snapshot else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                // 响应快照只是乐观态的第一次覆盖；后续以生命周期事件为准。
+                self.state.right_panel.scripts.apply_run(snapshot);
+            }
+            RequestContext::PtyOpen { session_id } => {
+                let RpcResultData::ControlledPty(soxu_protocol::PtyCommandResult::Opened(response)) =
+                    result
+                else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                self.state
+                    .right_panel
+                    .terminal
+                    .apply_opened(session_id, &response.session);
+            }
+            RequestContext::PtyWrite { .. } => {
+                // 写入/关闭的 ack 不需要回填：状态由事件与响应快照驱动。
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 右栏数据的“首次进入即加载”触发器（渲染前调用，不阻塞）。
+    ///
+    /// 两条触发条件：
+    /// 1. 从未加载过（`Idle` / 无根清单）；
+    /// 2. 上次因「还没有工作区会话/工作区」而降级，但**现在有了** → 自动重试一次。
+    ///    首屏快照可能晚于右栏渲染，不重试就会一直停在降级空态（真实缺陷，实机复现过）。
+    fn ensure_inspector_data(&mut self, cx: &mut Context<Self>) {
+        if !self.state.inspector.visible {
+            return;
+        }
+        let has_workspace_session = self.active_workspace_session().is_some();
+        let has_workspace = self.active_workspace_id().is_some();
+        match self.state.right_panel.active {
+            crate::right_panel::RightPanelTab::Diff
+                if self.state.right_panel.diff.load == crate::right_panel::DiffLoadState::Idle
+                    || (matches!(
+                        self.state.right_panel.diff.load,
+                        crate::right_panel::DiffLoadState::Unavailable { .. }
+                    ) && has_workspace_session) =>
+            {
+                self.state.right_panel.diff.begin_list(None);
+                self.request_diff_list(cx);
+            }
+            crate::right_panel::RightPanelTab::Files
+                if self.state.right_panel.files.root().is_none()
+                    || (self.state.right_panel.files.root().is_some_and(|root| {
+                        matches!(
+                            root.state,
+                            crate::right_panel::ListingState::Unavailable { .. }
+                        )
+                    }) && has_workspace) =>
+            {
+                self.request_directory(String::new(), cx);
+            }
+            crate::right_panel::RightPanelTab::Scripts
+                if self.state.right_panel.scripts.load
+                    == crate::right_panel::ScriptsLoadState::Idle
+                    || (matches!(
+                        self.state.right_panel.scripts.load,
+                        crate::right_panel::ScriptsLoadState::Unavailable { .. }
+                    ) && has_workspace) =>
+            {
+                self.state.right_panel.scripts.begin_list(None);
+                self.request_scripts_list(cx);
+            }
+            crate::right_panel::RightPanelTab::Terminal
+                if self
+                    .state
+                    .right_panel
+                    .terminal
+                    .active()
+                    .is_some_and(|view| view.state == crate::right_panel::PtyState::Idle)
+                    && has_workspace =>
+            {
+                if let Some(session_id) = self
+                    .state
+                    .right_panel
+                    .terminal
+                    .active_key()
+                    .map(str::to_owned)
+                {
+                    self.state.right_panel.terminal.begin_open(&session_id);
+                    self.request_open_pty(cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 脚本与终端（#308 第 5–6 步）
+    // ---------------------------------------------------------------------
+
+    /// 读取受管脚本清单。
+    fn request_scripts_list(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.active_workspace_id() else {
+            self.state.right_panel.scripts.fail_list(
+                None,
+                crate::right_panel::ScriptsLoadState::Unavailable {
+                    summary: "尚未选中工作区".to_owned(),
+                    remediation: "在左栏选中工作区后重试；脚本按工作区隔离".to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        let command = crate::daemon::inspector::list_scripts_command(&workspace_id);
+        let context = RequestContext::ScriptList { workspace_id };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::ScriptsList, command, context, cx)
+        {
+            self.state.right_panel.scripts.list_token = Some(request_id);
+        }
+        cx.notify();
+    }
+
+    /// 启动脚本（高风险授权由服务端复核，客户端不伪造 `approval_id`）。
+    fn request_script_run(&mut self, script_id: String, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.active_workspace_id() else {
+            self.state
+                .right_panel
+                .scripts
+                .mark_failed(&script_id, "尚未选中工作区，无法启动脚本".to_owned());
+            cx.notify();
+            return;
+        };
+        let Some(command) = crate::daemon::inspector::run_script_command(&workspace_id, &script_id)
+        else {
+            self.state
+                .right_panel
+                .scripts
+                .mark_failed(&script_id, "脚本标识不合法，无法启动".to_owned());
+            cx.notify();
+            return;
+        };
+        let context = RequestContext::ScriptAction {
+            script_id: script_id.clone(),
+        };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::ScriptRun, command, context, cx)
+        {
+            self.state
+                .right_panel
+                .scripts
+                .action_tokens
+                .insert(script_id, request_id);
+        }
+        cx.notify();
+    }
+
+    /// 停止脚本：`force` 唯一决定温和 / 强制。
+    fn request_script_stop(&mut self, run_id: String, force: bool, cx: &mut Context<Self>) {
+        let script_id = self
+            .state
+            .right_panel
+            .scripts
+            .entries
+            .iter()
+            .find(|entry| entry.run.as_ref().is_some_and(|run| run.run_id == run_id))
+            .map(|entry| entry.script.script_id.as_str().to_owned())
+            .unwrap_or_default();
+        let command = crate::daemon::inspector::stop_script_command(&run_id, force);
+        let context = RequestContext::ScriptAction {
+            script_id: script_id.clone(),
+        };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::ScriptStop, command, context, cx)
+        {
+            self.state
+                .right_panel
+                .scripts
+                .action_tokens
+                .insert(script_id, request_id);
+        }
+        cx.notify();
+    }
+
+    /// 打开（或重连）当前会话的终端。
+    fn request_open_pty(&mut self, cx: &mut Context<Self>) {
+        let Some(session_id) = self
+            .state
+            .right_panel
+            .terminal
+            .active_key()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(workspace_id) = self.active_workspace_id() else {
+            self.state.right_panel.terminal.fail(
+                &session_id,
+                crate::right_panel::PtyState::Unavailable {
+                    summary: "尚未选中工作区".to_owned(),
+                    remediation: "在左栏选中工作区后重试；终端按工作区打开".to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        let (columns, rows) = self
+            .state
+            .right_panel
+            .terminal
+            .view(&session_id)
+            .map_or((80, 24), |view| (view.columns, view.rows));
+        let Some(command) =
+            crate::daemon::inspector::open_pty_command(&workspace_id, columns, rows)
+        else {
+            self.state.right_panel.terminal.fail(
+                &session_id,
+                crate::right_panel::PtyState::Failed {
+                    summary: "终端尺寸不合法，无法打开会话".to_owned(),
+                    remediation: "重试一次；若持续失败请查看守护进程日志".to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        let context = RequestContext::PtyOpen { session_id };
+        self.send_inspector_request(PendingRequestKind::PtyOpen, command, context, cx);
+        cx.notify();
+    }
+
+    /// 写入终端输入（单次不超过协议上限，由调用方保证切片）。
+    fn request_write_pty(&mut self, data: String, cx: &mut Context<Self>) {
+        let Some(session_id) = self
+            .state
+            .right_panel
+            .terminal
+            .active_key()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(pty_id) = self.state.right_panel.terminal.active_pty_id() else {
+            return;
+        };
+        let Some(command) = crate::daemon::inspector::write_pty_command(&pty_id, &data) else {
+            return;
+        };
+        let context = RequestContext::PtyWrite { session_id };
+        self.send_inspector_request(PendingRequestKind::PtyWrite, command, context, cx);
+    }
+
+    /// 主动关闭终端会话。
+    fn request_close_pty(&mut self, cx: &mut Context<Self>) {
+        let Some(session_id) = self
+            .state
+            .right_panel
+            .terminal
+            .active_key()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(pty_id) = self.state.right_panel.terminal.active_pty_id() else {
+            self.toasts_push(
+                ToastLevel::Warning,
+                "还没有可关闭的终端会话".to_owned(),
+                Some("先点「重连」打开一个终端".to_owned()),
+                cx,
+            );
+            return;
+        };
+        let Some(command) = crate::daemon::inspector::close_pty_command(&pty_id) else {
+            return;
+        };
+        self.state.right_panel.terminal.begin_close(&session_id);
+        let context = RequestContext::PtyWrite {
+            session_id: session_id.clone(),
+        };
+        self.send_inspector_request(PendingRequestKind::PtyWrite, command, context, cx);
+        cx.notify();
+    }
+
+    /// 复制终端本地缓冲（不改服务端状态）。
+    fn copy_terminal_buffer(&mut self, cx: &mut Context<Self>) {
+        let Some(session_id) = self
+            .state
+            .right_panel
+            .terminal
+            .active_key()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(text) = self.state.right_panel.terminal.copy_text(&session_id) else {
+            return;
+        };
+        if text.is_empty() {
+            self.toasts_push(
+                ToastLevel::Info,
+                "终端缓冲为空，没有可复制的内容".to_owned(),
+                None,
+                cx,
+            );
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.toasts_push(ToastLevel::Info, "已复制终端缓冲".to_owned(), None, cx);
+    }
+
+    /// 粘贴系统剪贴板：按协议 8 KiB 上限切片写入。
+    fn paste_into_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            self.toasts_push(
+                ToastLevel::Warning,
+                "剪贴板没有可粘贴的文本".to_owned(),
+                Some("先复制一段文本，再按 Ctrl+V".to_owned()),
+                cx,
+            );
+            return;
+        };
+        if !self.state.right_panel.terminal.accepts_input() {
+            self.toasts_push(
+                ToastLevel::Info,
+                "终端当前不接受输入".to_owned(),
+                Some("会话未运行：点「重连」重新打开终端".to_owned()),
+                cx,
+            );
+            return;
+        }
+        for chunk in chunk_input(&text, soxu_protocol::PTY_INPUT_CHUNK_MAX_BYTES) {
+            self.request_write_pty(chunk, cx);
+        }
+    }
+
+    /// 把焦点送进右栏目标的统一入口：`/` 过滤框进入时先清空旧文本。
+    ///
+    /// 清空必须在这里做：`sync_fields` 只在**退出**输入态时清空，
+    /// 否则重新按 `/` 会带着上一次不可见的过滤词继续输入。
+    fn prepare_right_focus(&mut self, target: FocusTarget, cx: &mut Context<Self>) -> FocusHandle {
+        match target {
+            FocusTarget::RightPanelRoot => self.diff_focus.clone(),
+            FocusTarget::DiffFilter => {
+                let field = self.diff_filter_field.clone();
+                field.update(cx, |field, cx| field.clear(cx));
+                field.read(cx).focus_handle(cx)
+            }
+            FocusTarget::FileFilter => {
+                let field = self.file_filter_field.clone();
+                field.update(cx, |field, cx| field.clear(cx));
+                field.read(cx).focus_handle(cx)
             }
         }
     }
@@ -956,7 +1816,7 @@ impl WorkbenchShell {
                 "守护进程连接线程未启动",
                 "确认本机守护进程可访问；预览模式（--preview-fixture）不连接守护进程",
             );
-            self.on_request_failed(kind, context, &error, cx);
+            self.on_request_failed(kind, context, None, &error, cx);
             self.push_error_toast(
                 kind.failure_title(),
                 error.summary_zh,
@@ -975,7 +1835,7 @@ impl WorkbenchShell {
                     actionable.summary_zh.clone(),
                     actionable.remediation_zh.clone(),
                 );
-                self.on_request_failed(kind, context, &actionable, cx);
+                self.on_request_failed(kind, context, None, &actionable, cx);
                 let title = kind.failure_title().to_owned();
                 self.push_error_toast(&title, summary, remediation, cx);
             }
@@ -1176,8 +2036,9 @@ impl WorkbenchShell {
             }
             ComposerEvent::FocusDiff => {
                 self.state.inspector.visible = true;
-                self.right_panel
-                    .activate(crate::right_panel::RightPanelTab::Diff);
+                // 变更摘要只携带聚合计数（无逐文件载荷）：打开 Diff 页签、
+                // 保留当前选择并给焦点；不重复请求已就绪的补丁。
+                self.dispatch_workbench(WorkbenchAction::RevealDiff { path: None }, window, cx);
                 let viewport = window.viewport_size();
                 let plan = WorkbenchGeometry::for_logical_size(
                     viewport.width.as_f32(),
@@ -1309,6 +2170,14 @@ impl WorkbenchShell {
                     window,
                     cx,
                 );
+                // 联动：把 Diff 切到该检查点基准（并提示候选列表尚未接入）。
+                self.dispatch_workbench(
+                    WorkbenchAction::RevealCheckpointDiff {
+                        checkpoint_id: checkpoint_id.clone(),
+                    },
+                    window,
+                    cx,
+                );
             }
             crate::timeline::view::TimelineEvent::CopyToolText { text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1318,6 +2187,8 @@ impl WorkbenchShell {
     }
 
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
+        self.ensure_inspector_data(cx);
         if let Some(snapshot) = self.pending_composer_snapshot.take() {
             self.composer.update(cx, |composer, cx| {
                 composer.sync_snapshot(&snapshot, window, cx);
@@ -1340,6 +2211,26 @@ impl WorkbenchShell {
             self.composer_session = active.clone();
             self.timeline_dirty = true;
             self.force_timeline_flush = true;
+            // 终端按会话隔离：切走保留缓冲，切回恢复视图（不重开、不串台）。
+            if let Some(session_id) = active.as_deref()
+                && self.state.right_panel.terminal.active_key() != Some(session_id)
+            {
+                let effects = {
+                    let ctx = ActionContext {
+                        now_ms: self.now_ms,
+                        catalog: &self.catalog,
+                        connected: matches!(self.daemon.status.state, ConnectionState::Online),
+                        snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
+                        narrow: self.narrow_viewport(),
+                    };
+                    self.bus.dispatch(
+                        &mut self.state,
+                        WorkbenchAction::SyncTerminalSession(session_id.to_owned()),
+                        &ctx,
+                    )
+                };
+                self.apply_effects(effects, window, cx);
+            }
         }
 
         let due = self.force_timeline_flush
@@ -1459,6 +2350,7 @@ impl WorkbenchHost for WorkbenchShell {
                 catalog: &self.catalog,
                 connected: matches!(self.daemon.status.state, ConnectionState::Online),
                 snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
+                narrow: self.narrow_viewport(),
             };
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
@@ -1503,6 +2395,10 @@ impl Render for WorkbenchShell {
         if let Some(handle) = self.pending_focus.take().and_then(|t| self.handle_for(t)) {
             handle.focus(window, cx);
         }
+        if let Some(target) = self.pending_right_focus.take() {
+            let handle = self.prepare_right_focus(target, cx);
+            handle.focus(window, cx);
+        }
         // 首帧把焦点交给壳层根：否则窗口级快捷键（Ctrl+K / Ctrl+B / Esc）永远不会派发。
         if !self.root_focused {
             self.root_focused = true;
@@ -1510,6 +2406,7 @@ impl Render for WorkbenchShell {
         }
         let palette = self.palette_for_frame(window, cx);
         let viewport = window.viewport_size();
+        self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
         let geometry =
             WorkbenchGeometry::for_logical_size(viewport.width.as_f32(), viewport.height.as_f32());
         let plan = geometry.plan;
@@ -1600,10 +2497,96 @@ impl Render for WorkbenchShell {
                     .tab_index(0)
                     .tab_stop(true)
                     .focus_visible(|style| style.border_1().border_color(palette.border_focus_ring))
-                    .child(right_panel::render(&self.right_panel, &palette)),
+                    // 点击右栏空白处拿回键盘焦点；但 `/` 过滤输入中不得抢走输入框焦点。
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _event, window, cx| {
+                            if this.state.right_panel.filter_focus.is_none() {
+                                this.diff_focus.focus(window, cx);
+                            }
+                        }),
+                    )
+                    .child(right_panel::render(
+                        &self.state.right_panel,
+                        &palette,
+                        self.state.inspector.width,
+                        &self.diff_filter_field,
+                        &self.file_filter_field,
+                        cx,
+                    )),
             );
         }
         root = root.child(body);
+
+        // 窄屏：右栏以抽屉覆盖层出现（遮罩点击或 Esc 关闭，焦点由覆盖层宿主统一裁决）。
+        if self.state.overlay.right_drawer_open() {
+            // 中栏不得低于 380px：抽屉宽度取默认宽度，但不超过「视口 - 380」。
+            let max_width =
+                (viewport.width.as_f32() - 380.0).max(crate::tokens::layout::INSPECTOR_MIN_PX);
+            let width = self
+                .state
+                .inspector
+                .width
+                .clamp(crate::tokens::layout::INSPECTOR_MIN_PX, max_width);
+            let close = WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer);
+            root = root.child(
+                div()
+                    .id("right-drawer")
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .id("right-drawer-scrim")
+                            .flex_1()
+                            .h_full()
+                            .bg(palette.surface_scrim)
+                            .on_click(cx.listener(
+                                move |this, _event: &gpui::ClickEvent, window, cx| {
+                                    this.dispatch_workbench(close.clone(), window, cx);
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("right-drawer-panel")
+                            .w(px(width))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .bg(palette.surface_sidebar)
+                            .border_l_1()
+                            .border_color(palette.border_hairline)
+                            .track_focus(&self.diff_focus)
+                            .tab_index(0)
+                            .tab_stop(true)
+                            .focus_visible(|style| {
+                                style.border_1().border_color(palette.border_focus_ring)
+                            })
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _event, window, cx| {
+                                    if this.state.right_panel.filter_focus.is_none() {
+                                        this.diff_focus.focus(window, cx);
+                                    }
+                                }),
+                            )
+                            .child(right_panel::render(
+                                &self.state.right_panel,
+                                &palette,
+                                width,
+                                &self.diff_filter_field,
+                                &self.file_filter_field,
+                                cx,
+                            )),
+                    ),
+            );
+        }
 
         root = root.child(views::render_statusbar(
             &self.state,
@@ -1683,6 +2666,25 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
+        // 第二优先：终端键位。终端页签里的方向键/Ctrl 组合属于 PTY，不是页签导航。
+        if self.state.right_panel.active == crate::right_panel::RightPanelTab::Terminal
+            && self.diff_focus.contains_focused(window, cx)
+            && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
+        {
+            self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // 第三优先：右栏键位。只有在焦点确实落在右栏（含 `/` 过滤框）时才裁决，
+        // 否则输入舱里的 `←/→` 会被错误地当成页签切换。
+        if self.diff_focus.contains_focused(window, cx)
+            && let Some(action) =
+                crate::ui::keyboard::right_panel_action(keystroke, &self.state.right_panel)
+        {
+            self.dispatch_workbench(action, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
         let action = match (cmd, keystroke.key.as_str()) {
             (true, "k") => Some(WorkbenchAction::OpenSearch),
@@ -1700,6 +2702,29 @@ impl WorkbenchShell {
             cx.stop_propagation();
         }
     }
+}
+
+/// 按协议上限把文本切成不超过 `max_bytes` 的片段（严格落在 UTF-8 字符边界）。
+fn chunk_input(text: &str, max_bytes: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if !current.is_empty() && current.len() + ch.len_utf8() > max_bytes {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+fn unexpected_result_error() -> soxu_protocol::ActionableError {
+    crate::daemon::transport_error(
+        "守护进程返回了与请求不匹配的结果",
+        "重试一次；若持续失败请查看守护进程日志中的 request_id",
+    )
 }
 
 fn validate_approval_decision(

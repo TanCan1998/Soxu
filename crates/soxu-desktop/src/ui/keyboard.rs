@@ -28,6 +28,7 @@
 
 use gpui::Keystroke;
 
+use crate::right_panel::{RightPanelState, RightPanelTab};
 use crate::search::PaletteKey;
 use crate::ui::state::{ToastLevel, WorkbenchAction};
 use crate::ui::text_field::TextFieldEvent;
@@ -98,6 +99,148 @@ pub fn settings_action(
         PaletteKey::PrevSection => WorkbenchAction::SettingsNavigate(-1),
         PaletteKey::Toggle | PaletteKey::Escape | PaletteKey::Confirm => return None,
     })
+}
+
+/// 右栏 `/` 过滤框事件 → 动作（`Changed` 即时落位，`Esc`/`Enter` 退出并还焦）。
+///
+/// Enter 在这里没有提交语义，因此与 `Esc` 同路退出输入态，不伪装成成功提交。
+pub fn diff_filter_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
+    match event {
+        TextFieldEvent::Changed => WorkbenchAction::SetDiffFilter(text.to_owned()),
+        TextFieldEvent::Submitted | TextFieldEvent::Cancelled => WorkbenchAction::EscapeDiffFilter,
+    }
+}
+
+/// Files `/` 过滤框事件 → 动作（同上）。
+pub fn file_filter_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
+    match event {
+        TextFieldEvent::Changed => WorkbenchAction::SetFileFilter(text.to_owned()),
+        TextFieldEvent::Submitted | TextFieldEvent::Cancelled => WorkbenchAction::EscapeFileFilter,
+    }
+}
+
+/// 终端按键语义（单窗格）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalAction {
+    /// 写入 PTY 的字节序列 / 文本。
+    Write(String),
+    /// 复制本地缓冲。
+    Copy,
+    /// 本地清屏。
+    Clear,
+    /// 粘贴系统剪贴板。
+    Paste,
+}
+
+/// 终端键位映射（Windows 语义）。
+///
+/// 分工：
+/// - `Ctrl+C` → 发送 `\x03`（SIGINT），**不是**复制；
+/// - `Ctrl+Shift+C` → 复制本地缓冲；
+/// - `Ctrl+V` → 粘贴系统剪贴板；`Ctrl+L` → 本地清屏；
+/// - IME 组合期（`composing`）一律返回 `None`：组合键与上屏交给输入法，绝不误发。
+///
+/// 已知限制（文档同步声明）：本阶段不实现 `EntityInputHandler`，中日韩输入法组合
+/// 上屏的文本不会逐字进入 PTY；请用粘贴或 `Ctrl+V` 送入。见
+/// `docs/dev/desktop-inspector-2026-12-02.md`。
+pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<TerminalAction> {
+    if composing {
+        return None;
+    }
+    let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
+    let shift = keystroke.modifiers.shift;
+    let key = keystroke.key.as_str();
+    use crate::right_panel::terminal::keys;
+    match (cmd, shift, key) {
+        (true, true, "c") => return Some(TerminalAction::Copy),
+        (true, false, "c") => return Some(TerminalAction::Write(keys::INTERRUPT.to_owned())),
+        (true, false, "v") => return Some(TerminalAction::Paste),
+        (true, false, "l") => return Some(TerminalAction::Clear),
+        // 其余修饰键组合交给全局键位（`Ctrl+J` 等），终端不吞。
+        (true, _, _) => return None,
+        _ => {}
+    }
+    let write = |sequence: &str| Some(TerminalAction::Write(sequence.to_owned()));
+    match key {
+        "enter" => write(keys::ENTER),
+        "tab" => write(keys::TAB),
+        "backspace" => write(keys::BACKSPACE),
+        "escape" => write(keys::ESCAPE),
+        "up" => write(keys::UP),
+        "down" => write(keys::DOWN),
+        "right" => write(keys::RIGHT),
+        "left" => write(keys::LEFT),
+        "home" => write(keys::HOME),
+        "end" => write(keys::END),
+        "delete" => write(keys::DELETE),
+        // 可打印字符：优先 `key_char`（真实输入事件），
+        // 测试与部分平台只给单字符 `key` 时退回到它。
+        _ => keystroke
+            .key_char
+            .as_ref()
+            .filter(|ch| !ch.chars().any(char::is_control))
+            .map(|ch| TerminalAction::Write(ch.to_string()))
+            .or_else(|| {
+                let mut chars = key.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) if !ch.is_control() => {
+                        Some(TerminalAction::Write(ch.to_string()))
+                    }
+                    _ => None,
+                }
+            }),
+    }
+}
+
+/// 右栏页签 / 工具栏 / 列表键位（Soxu #308）。
+///
+/// 路由规则（单一来源，壳层只负责判断「焦点是否在右栏内」）：
+/// - `←/→`：相邻页签循环；`Home/End`：首/末页签；
+/// - `/`：进入当前页签的路径过滤（仅 `Diff` / `Files`）；
+/// - `↑/↓`：当前页签列表内的选择移动。
+///
+/// 两条边界：
+/// 1. **过滤输入态只接管 `↑/↓`**：文本键、`←/→`、`Home/End`、`Esc` 全留给输入框，
+///    否则会出现「打字被列表导航吞掉」的分裂行为；
+/// 2. **带 `Ctrl/Cmd` 的组合键一律放行**：`Ctrl+J` 显隐右栏等由全局键位裁决，
+///    不能在这里被截成页签循环。
+pub fn right_panel_action(
+    keystroke: &Keystroke,
+    state: &RightPanelState,
+) -> Option<WorkbenchAction> {
+    if keystroke.modifiers.platform || keystroke.modifiers.control {
+        return None;
+    }
+    let filter_focused = state.filter_focus.is_some();
+    let key = keystroke.key.as_str();
+    match key {
+        "up" | "down" => {
+            let delta = if key == "up" { -1 } else { 1 };
+            match state.active {
+                RightPanelTab::Diff => Some(WorkbenchAction::MoveDiffSelection(delta)),
+                RightPanelTab::Files => Some(WorkbenchAction::MoveFileSelection(delta)),
+                // 脚本/终端页签的列表导航在自己的面板里，本层不猜。
+                RightPanelTab::Scripts | RightPanelTab::Terminal => None,
+            }
+        }
+        _ if filter_focused => None,
+        "left" => Some(WorkbenchAction::CycleRightPanelTab(-1)),
+        "right" => Some(WorkbenchAction::CycleRightPanelTab(1)),
+        "home" => Some(WorkbenchAction::RightPanelTabBoundary { last: false }),
+        "end" => Some(WorkbenchAction::RightPanelTabBoundary { last: true }),
+        _ => {
+            // 部分平台把 `/` 报成带 `key_char` 的普通按键。
+            let slash = key == "/" || keystroke.key_char.as_deref() == Some("/");
+            if !slash {
+                return None;
+            }
+            match state.active {
+                RightPanelTab::Diff => Some(WorkbenchAction::FocusDiffFilter),
+                RightPanelTab::Files => Some(WorkbenchAction::FocusFileFilter),
+                RightPanelTab::Scripts | RightPanelTab::Terminal => None,
+            }
+        }
+    }
 }
 
 /// 命令面板输入框事件 → 动作（`Enter` 提交、`Esc` 两段、输入即时收窄）。
@@ -325,6 +468,7 @@ mod tests {
             catalog: &catalog,
             connected: false,
             snapshot: None,
+            narrow: false,
         };
         let mut state = WorkbenchState::new();
         state.dispatch(WorkbenchAction::OpenSearch, &ctx);
@@ -398,6 +542,51 @@ mod tests {
         );
     }
 
+    /// 终端键位：`Ctrl+C` 发 SIGINT、复制走 `Ctrl+Shift+C`、组合期不误发。
+    #[test]
+    fn terminal_keys_follow_windows_semantics() {
+        use crate::right_panel::terminal::keys;
+
+        assert_eq!(
+            terminal_action(&ks("ctrl-c"), false),
+            Some(TerminalAction::Write(keys::INTERRUPT.to_owned())),
+            "Ctrl+C 必须是 SIGINT，不是复制"
+        );
+        assert_eq!(
+            terminal_action(&ks("ctrl-shift-c"), false),
+            Some(TerminalAction::Copy)
+        );
+        assert_eq!(
+            terminal_action(&ks("ctrl-v"), false),
+            Some(TerminalAction::Paste)
+        );
+        assert_eq!(
+            terminal_action(&ks("ctrl-l"), false),
+            Some(TerminalAction::Clear)
+        );
+        for source in [
+            "up", "down", "left", "right", "home", "end", "delete", "tab",
+        ] {
+            assert!(
+                matches!(
+                    terminal_action(&ks(source), false),
+                    Some(TerminalAction::Write(_))
+                ),
+                "{source} 必须映射为控制序列"
+            );
+        }
+        assert_eq!(
+            terminal_action(&ks("a"), false),
+            Some(TerminalAction::Write("a".to_owned()))
+        );
+        // 组合期一律不发送，避免输入法上屏被误当终端输入。
+        for source in ["a", "ctrl-c", "enter", "up"] {
+            assert_eq!(terminal_action(&ks(source), true), None, "{source}");
+        }
+        // 其它 Ctrl 组合放行给全局键位。
+        assert_eq!(terminal_action(&ks("ctrl-j"), false), None);
+    }
+
     /// 真实链路（映射 → reducer）：设置弹窗 7 分区键盘导航与 Esc 关闭。
     #[test]
     fn settings_navigation_and_escape_reach_reducer_state() {
@@ -407,6 +596,7 @@ mod tests {
             catalog: &catalog,
             connected: false,
             snapshot: None,
+            narrow: false,
         };
         let mut state = WorkbenchState::new();
         state.dispatch(WorkbenchAction::OpenSettings, &ctx);

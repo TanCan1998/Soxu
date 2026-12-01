@@ -15,6 +15,7 @@
 
 pub mod cursor;
 pub mod endpoint;
+pub mod inspector;
 pub mod projection;
 pub mod requests;
 pub mod retry;
