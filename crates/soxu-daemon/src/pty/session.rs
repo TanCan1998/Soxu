@@ -7,6 +7,12 @@
 //! 再启动泵，否则极短的会话可能在表项插入之前就进入终态；进入终态（`Exited` /
 //! `Closed` / `Failed`）时通过 [`TerminalHook`] 通知宿主释放容量并摘表，
 //! 容量许可由 [`CapacityLease`] 持有，终态即归还，不再依赖轮询计数。
+//!
+//! 宿主侧终端查询（#323）：ConPTY 把光标位置报告（`ESC[6n`）交给**宿主终端**回答，
+//! 宿主沉默时 conhost 的输出引擎会停在等位置回报的状态，子进程的横幅、提示符与
+//! 回显一个字节都排不出来——客户端只能看到这个查询本身的 4 字节。daemon 是唯一
+//! 始终在场的宿主，因此应答由输出泵就地完成（见 [`CursorTracker`]）；泵仍然逐字节
+//! 转发原始输出，绝不为应答改写或吞掉任何分片。
 
 use crate::pty::PTY_CLOSE_GRACE;
 use crate::pty::{PtyChild, PtyControl, PtyEventSink};
@@ -24,6 +30,10 @@ use tokio::sync::OwnedSemaphorePermit;
 
 /// 退出状态轮询间隔。
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// CSI 参数字节累积上限：异常流不得让跟踪器无界增长。
+const CSI_PARAMS_MAX_LEN: usize = 16;
+/// 制表位宽度（应答位置只需要一个稳定近似）。
+const TAB_WIDTH: u32 = 8;
 /// 关停等待输出泵时的轮询粒度。
 const PUMP_JOIN_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
@@ -367,6 +377,38 @@ impl PtySession {
         *lock(&self.last_activity) = Instant::now();
     }
 
+    /// 回答宿主侧光标位置查询（CPR，`ESC[6n`）：写回 `ESC[{row};{col}R`（#323）。
+    ///
+    /// 位置按会话当前栅格钳制：跟踪器的行号只增不减，钳到高度即等价于「终端滚动后
+    /// 光标贴底」，比原样回一个越界行号更接近真实终端。
+    ///
+    /// 写入失败只留 debug：应答是宿主职责，但一次写失败不能打断输出泵，也不能把
+    /// 已经成立的会话语义改写成失败。写端在关闭时已被取走，这里自然变成空操作。
+    fn reply_cursor_position(&self, position: (u32, u32)) {
+        let size = lock(&self.snapshot).size;
+        let row = u16::try_from(position.0)
+            .unwrap_or(u16::MAX)
+            .clamp(1, size.rows);
+        let col = u16::try_from(position.1)
+            .unwrap_or(u16::MAX)
+            .clamp(1, size.columns);
+        let report = format!("\u{1b}[{row};{col}R");
+        let mut guard = lock(&self.writer);
+        let Some(writer) = guard.as_mut() else {
+            return;
+        };
+        if let Err(err) = writer
+            .write_all(report.as_bytes())
+            .and_then(|()| writer.flush())
+        {
+            tracing::debug!(
+                pty_id = self.id.as_str(),
+                kind = ?err.kind(),
+                "终端光标位置回报写入失败"
+            );
+        }
+    }
+
     fn emit_output(&self, text: &str) {
         if text.is_empty() {
             return;
@@ -460,15 +502,23 @@ impl PtySession {
 }
 
 /// 输出泵：阻塞读取主端字节，按 UTF-8 字符边界解码后分片下发。
+///
+/// 每批解码后的文本都会先过一遍 [`CursorTracker`]：认出 `ESC[6n` 就立刻回一次光标
+/// 位置，然后原样下发同一批文本。**顺序固定**——应答发生在查询被识别的那一字节上，
+/// 因此「先查询、后输出」的语义与逐字节处理一致。
 fn run_pump(session: Arc<PtySession>, mut reader: Box<dyn Read + Send>) {
     let mut buffer = [0u8; 8192];
     let mut decoder = Utf8Stream::default();
+    let mut tracker = CursorTracker::default();
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
                 session.touch();
                 let text = decoder.push(&buffer[..read]);
+                tracker.observe(&text, |position| {
+                    session.reply_cursor_position(position);
+                });
                 session.emit_output(&text);
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -538,6 +588,155 @@ impl Utf8Stream {
     }
 }
 
+/// ConPTY 光标位置查询（`ESC[6n`）的识别与光标位置跟踪。
+///
+/// 为什么需要（#323）：ConPTY 把「报告光标位置」（CPR）当成宿主终端的职责。宿主在
+/// 这个查询上沉默时，conhost 的输出引擎会停在等位置回报的状态，子进程连 shell 横幅
+/// 都排不出来：调用方能看到的只有这个查询自身的 4 字节分片，`open_pty` 之后与
+/// `write_pty` 之后都没有更多输出（终端表现为「无回显」）。纯 HTTP 客户端与
+/// GPUI/PWA 渲染器都不会回应它，所以应答必须落在 daemon 的输出泵这一层。
+///
+/// 跟踪范围只覆盖能影响应答位置、且在这些输出里真实出现的序列：可打印字符、
+/// `CR` / `LF` / `BS` / `TAB`、CSI `H` / `f`（绝对定位）、CSI `A`~`D`（相对移动）、
+/// CSI `2J` / `3J`（清屏）。
+///
+/// 证据边界：这不是完整 VT 解析器，宽字符按一列计、未列出序列（如 `ESC ( B`）会让
+/// 位置滞后。它只服务应答，绝不改动要转发的字节，也绝不会阻塞泵线程；跨读窗口被
+/// 切断的转义序列由状态机跨批次续上，不会丢查询。
+#[derive(Debug)]
+pub struct CursorTracker {
+    /// 1-based 行号：只增不减到饱和，应答时再按会话高度钳制（等价于终端滚动后贴底）。
+    row: u32,
+    /// 1-based 列号。
+    col: u32,
+    /// 解析状态：`ESC` 与 CSI 参数可能落在两个读窗口里。
+    state: ParseState,
+    /// CSI 参数字节（含 `?` / `>` 私有前缀），长度上限见 [`CSI_PARAMS_MAX_LEN`]。
+    params: String,
+}
+
+/// 转义序列解析状态。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ParseState {
+    /// 普通文本。
+    #[default]
+    Ground,
+    /// 已读到 `ESC`，等待第二个字节。
+    Escape,
+    /// 已进入 CSI（`ESC[`），累积参数直到终结字节。
+    Csi,
+}
+
+impl Default for CursorTracker {
+    fn default() -> Self {
+        Self {
+            row: 1,
+            col: 1,
+            state: ParseState::Ground,
+            params: String::new(),
+        }
+    }
+}
+
+impl CursorTracker {
+    /// 当前跟踪位置（1-based 行、列）。
+    #[must_use]
+    pub fn position(&self) -> (u32, u32) {
+        (self.row, self.col)
+    }
+
+    /// 消费一批已解码输出，每识别到一次 `ESC[6n` 就用当时的跟踪位置回调一次。
+    pub fn observe(&mut self, text: &str, mut on_request: impl FnMut((u32, u32))) {
+        for ch in text.chars() {
+            match self.state {
+                ParseState::Csi => {
+                    if ch.is_ascii_digit() || matches!(ch, ';' | '?' | '>' | '<' | ':' | '=') {
+                        if self.params.len() < CSI_PARAMS_MAX_LEN {
+                            self.params.push(ch);
+                        }
+                        continue;
+                    }
+                    if matches!(ch, '\u{20}'..='\u{2f}') {
+                        // CSI 中间字节，不改变位置也不需要应答。
+                        continue;
+                    }
+                    self.state = ParseState::Ground;
+                    if self.finish_csi(ch) {
+                        on_request(self.position());
+                    }
+                }
+                ParseState::Escape => {
+                    self.state = ParseState::Ground;
+                    if ch == '[' {
+                        self.params.clear();
+                        self.state = ParseState::Csi;
+                    }
+                }
+                ParseState::Ground => match ch {
+                    '\u{1b}' => self.state = ParseState::Escape,
+                    '\r' => self.col = 1,
+                    '\n' => self.row = self.row.saturating_add(1),
+                    '\u{8}' => self.col = self.col.saturating_sub(1).max(1),
+                    '\t' => self.col = (self.col / TAB_WIDTH + 1) * TAB_WIDTH,
+                    other if !other.is_control() => self.col = self.col.saturating_add(1),
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    /// 第 `index` 个数值参数（0-based）：缺省、空串与非数字一律 `None`。
+    fn param(&self, index: usize) -> Option<u32> {
+        self.params
+            .trim_start_matches(['?', '>', '<', '=', ':'])
+            .split(';')
+            .nth(index)
+            .and_then(|raw| raw.parse::<u32>().ok())
+    }
+
+    /// 数值参数，缺省按 1（移动类序列的缺省步长）。
+    fn step(&self, index: usize) -> u32 {
+        self.param(index).unwrap_or(1).max(1)
+    }
+
+    /// 处理 CSI 终结字节，返回它是否为光标位置查询。
+    fn finish_csi(&mut self, final_byte: char) -> bool {
+        match final_byte {
+            'H' | 'f' => {
+                let row = self.param(0).unwrap_or(1).max(1);
+                let col = self.param(1).unwrap_or(1).max(1);
+                self.row = row;
+                self.col = col;
+            }
+            'A' => {
+                let step = self.step(0);
+                self.row = self.row.saturating_sub(step).max(1);
+            }
+            'B' => {
+                let step = self.step(0);
+                self.row = self.row.saturating_add(step);
+            }
+            'C' => {
+                let step = self.step(0);
+                self.col = self.col.saturating_add(step);
+            }
+            'D' => {
+                let step = self.step(0);
+                self.col = self.col.saturating_sub(step).max(1);
+            }
+            'J' => {
+                if matches!(self.param(0), Some(2 | 3)) {
+                    self.row = 1;
+                    self.col = 1;
+                }
+            }
+            'n' => return self.param(0) == Some(6),
+            _ => {}
+        }
+        false
+    }
+}
+
 /// 终态（`Exited` / `Closed` / `Failed`）。
 const fn is_terminal(state: PtySessionState) -> bool {
     matches!(
@@ -559,4 +758,74 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CursorTracker;
+
+    /// 跑一批输出，返回本批识别到的查询位置。
+    fn queries(tracker: &mut CursorTracker, text: &str) -> Vec<(u32, u32)> {
+        let mut hits = Vec::new();
+        tracker.observe(text, |position| hits.push(position));
+        hits
+    }
+
+    #[test]
+    fn cursor_query_is_recognised_with_current_position() {
+        let mut tracker = CursorTracker::default();
+        assert_eq!(queries(&mut tracker, "\u{1b}[6n"), vec![(1, 1)]);
+        // 私有前缀（DECDSR）同样是光标位置报告。
+        assert_eq!(queries(&mut tracker, "\u{1b}[?6n"), vec![(1, 1)]);
+        // 其它私有序列不得误当查询。
+        assert!(queries(&mut tracker, "\u{1b}[?25h\u{1b}[?1004h").is_empty());
+        assert!(queries(&mut tracker, "plain text").is_empty());
+    }
+
+    #[test]
+    fn cursor_query_split_across_batches_is_not_lost() {
+        let mut tracker = CursorTracker::default();
+        assert!(queries(&mut tracker, "\u{1b}").is_empty());
+        assert!(queries(&mut tracker, "[6").is_empty());
+        assert_eq!(queries(&mut tracker, "n"), vec![(1, 1)]);
+
+        let mut tracker = CursorTracker::default();
+        assert!(queries(&mut tracker, "\u{1b}[").is_empty());
+        assert_eq!(queries(&mut tracker, "6n"), vec![(1, 1)]);
+    }
+
+    #[test]
+    fn cursor_tracker_follows_common_moves() {
+        let mut tracker = CursorTracker::default();
+        // 可打印字符推进列。
+        assert!(queries(&mut tracker, "abc").is_empty());
+        assert_eq!(tracker.position(), (1, 4));
+        // CR 回行首，LF 换行不改列。
+        assert!(queries(&mut tracker, "\r\nde").is_empty());
+        assert_eq!(tracker.position(), (2, 3));
+        // 绝对定位与相对移动。
+        assert!(queries(&mut tracker, "\u{1b}[10;20H").is_empty());
+        assert_eq!(tracker.position(), (10, 20));
+        assert!(queries(&mut tracker, "\u{1b}[2A\u{1b}[3C\u{1b}[1D").is_empty());
+        assert_eq!(tracker.position(), (8, 22));
+        assert_eq!(queries(&mut tracker, "\u{1b}[6n"), vec![(8, 22)]);
+        // 清屏回到左上。
+        assert!(queries(&mut tracker, "\u{1b}[2J").is_empty());
+        assert_eq!(tracker.position(), (1, 1));
+        // 位置不得越过左上角。
+        assert!(queries(&mut tracker, "\u{1b}[9A\u{1b}[9D").is_empty());
+        assert_eq!(tracker.position(), (1, 1));
+    }
+
+    #[test]
+    fn cursor_tracker_counts_backspace_and_tab() {
+        let mut tracker = CursorTracker::default();
+        assert!(queries(&mut tracker, "ab\u{8}").is_empty());
+        assert_eq!(tracker.position(), (1, 2));
+        // 退格不得越过行首。
+        assert!(queries(&mut tracker, "\u{8}\u{8}\u{8}").is_empty());
+        assert_eq!(tracker.position(), (1, 1));
+        assert!(queries(&mut tracker, "\t").is_empty());
+        assert_eq!(tracker.position(), (1, 8));
+    }
 }

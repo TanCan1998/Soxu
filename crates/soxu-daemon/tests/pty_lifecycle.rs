@@ -55,6 +55,24 @@ impl RecordingSink {
             .collect()
     }
 
+    /// 全部输出分片的 `(sequence, end_of_stream, 文本)`（#323 序号单调性断言用）。
+    #[cfg(windows)]
+    fn output_chunks(&self) -> Vec<(u64, bool, String)> {
+        self.events
+            .lock()
+            .expect("事件锁")
+            .iter()
+            .filter_map(|event| match event {
+                PtyEvent::Output(chunk) => Some((
+                    chunk.sequence,
+                    chunk.end_of_stream,
+                    chunk.data.as_str().to_owned(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn state_events(&self, predicate: impl Fn(&PtyEvent) -> bool) -> usize {
         self.events
             .lock()
@@ -970,10 +988,13 @@ fn windows_shutdown_leaves_no_pty_child_process() {
         .open(root.path(), open_request())
         .expect("打开真实终端");
 
-    // 交互式 PowerShell 会先向终端发 DSR（`ESC[6n`）并等位置回报：给一次回报再敲命令，
-    // 否则输入一直堆在 PSReadLine 之前，命令不会被执行。
-    let _ = host.write(&session.pty_id, input("\u{1b}[1;1R"));
-    std::thread::sleep(Duration::from_millis(800));
+    // #323：ConPTY 把光标位置报告（`ESC[6n`）交给宿主终端回答，**输出泵现在自己应答**。
+    // 历史上这里需要客户端先回一次 `ESC[1;1R`；修复后再回就变成脏输入（会吞掉后续命令
+    // 的首字符），因此这里改为先等提示符自动到达，再直接敲命令。
+    wait_until(
+        "提示符分片到达（输出泵必须自己应答 ESC[6n）",
+        || sink.text().contains("PS "),
+    );
     host.write(&session.pty_id, input("Write-Output \"SOXU-SHELL=$PID\"\r"))
         .expect("写入自报 pid 命令");
 
@@ -1020,6 +1041,82 @@ fn windows_shutdown_leaves_no_pty_child_process() {
     } else {
         assert_eq!(report.confirmed, 1, "已收敛必须记入 confirmed：{report:?}");
     }
+}
+
+/// Windows：#323 回归——输出泵必须自己应答 ConPTY 的光标位置查询（`ESC[6n`）。
+///
+/// 修复前现场：`open_pty` 之后只收到一条 4 字节分片（就是 `ESC[6n` 本身），此后客户端
+/// 写什么都只被接受不执行，终端永久无回显。修复后客户端**不写任何 DSR 回报**，也应先
+/// 收到提示符，再收到回显与输出，且 `sequence` 从 0 起严格递增。
+#[cfg(windows)]
+#[test]
+fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
+    use soxu_daemon::pty::PortablePtyBackend;
+
+    let Ok(backend) = PortablePtyBackend::discover() else {
+        eprintln!("跳过：本机没有可用的受控 shell");
+        return;
+    };
+    let sink = Arc::new(RecordingSink::default());
+    let host = host_with(Arc::new(backend), Arc::clone(&sink));
+    let root = tempfile::tempdir().expect("临时工作区");
+    let session = host
+        .open(root.path(), open_request())
+        .expect("打开真实终端");
+
+    // ① 客户端一个字节都不写：提示符必须自己到达，这只能用「泵应答了 ESC[6n」解释。
+    wait_until(
+        "提示符分片到达（输出泵必须自己应答 ESC[6n）",
+        || sink.text().contains("PS "),
+    );
+    assert!(
+        sink.output_chunks().len() >= 2,
+        "启动输出不得只有首片：{:?}",
+        chunk_sequences(&sink)
+    );
+
+    // ② 键入命令：回显与命令输出都要到达（不是只回一条 4 字节分片）。
+    host.write(&session.pty_id, input("Write-Output \"SOXU-ECHO=$PID\"\r"))
+        .expect("写入自检命令");
+    wait_until("回显与输出到达", || {
+        sink.text().matches("SOXU-ECHO=").count() >= 2
+    });
+
+    // ③ 序号必须从 0 起严格递增，且会话仍在运行不得出现终结片。
+    let chunks = sink.output_chunks();
+    assert!(chunks.len() >= 2, "分片数必须 ≥ 2：{}", chunks.len());
+    for (index, (sequence, end_of_stream, _)) in chunks.iter().enumerate() {
+        assert_eq!(
+            *sequence,
+            index as u64,
+            "sequence 必须从 0 起严格递增：{:?}",
+            chunk_sequences(&sink)
+        );
+        assert!(!*end_of_stream, "会话仍在运行，不得出现终结片");
+    }
+
+    // ④ 收尾：关闭会话后 shell 进程必须消失，宿主关停不得遗留活动会话。
+    let shell_pid = find_live_pid(&sink.text(), "SOXU-ECHO=")
+        .expect("自检命令必须回报存活 pid，否则命令未真正执行");
+    host.close(&session.pty_id, PtyCloseReason::ClientRequest)
+        .expect("关闭终端会话");
+    wait_process_gone(shell_pid, "关闭后终端 shell 仍存活");
+    let report = host.shutdown(PTY_PUMP_JOIN_GRACE);
+    assert_eq!(host.live_sessions(), 0, "关停后不得有存活会话");
+    assert_eq!(
+        report.confirmed + report.unconfirmed.len(),
+        report.requested,
+        "关停结论必须可相加核对：{report:?}"
+    );
+}
+
+/// 输出分片序号快照（断言失败时打印，不把整段终端文本灌进日志）。
+#[cfg(windows)]
+fn chunk_sequences(sink: &RecordingSink) -> Vec<(u64, bool)> {
+    sink.output_chunks()
+        .into_iter()
+        .map(|(sequence, end_of_stream, _)| (sequence, end_of_stream))
+        .collect()
 }
 
 /// Windows：进程树终止器（PTY 关闭与脚本关停共用）必须连带回收孙进程。
