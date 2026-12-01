@@ -103,7 +103,7 @@ W < W_true  → 左右等距居中，g = (W − L − S − R) / 2 ≥ 8px
 4. `titlebar_visibility_follows_breakpoints`（品牌/胶囊/图标键/三键工具坞）
 5. 既有 `WorkbenchGeometry` 相关 4 项保持绿
 
-`crates/soxu-desktop/tests/window_chrome.rs`（11 项）：
+`crates/soxu-desktop/tests/window_chrome.rs`（12 项）：
 
 | 测试 | 覆盖 |
 | :--- | :--- |
@@ -115,6 +115,7 @@ W < W_true  → 左右等距居中，g = (W − L − S − R) / 2 ≥ 8px
 | `availability_never_renders_unsupported_keys` | D3 可用性矩阵 |
 | `maximize_glyph_switches_with_window_state` | 图标切换 + tooltip 文案 |
 | `visual_state_machine` | D2 禁用 > 按下 > 悬停 > 常态 |
+| `pressed_clears_after_release_outside_button` | **D2 返工回归**：键外松开必须清 `pressed`，回到 `Normal` |
 | `platform_chrome_gating` | Windows / macOS / Linux CSD & SSD |
 | `click_slop_threshold` | D4 双击判定 2.9/3.0px |
 | `drag_slots_never_overlap_interactive_regions` | 拖拽槽与三簇/搜索不重叠 |
@@ -181,7 +182,62 @@ W < W_true  → 左右等距居中，g = (W − L − S − R) / 2 ≥ 8px
 7. **窗口位置/尺寸持久化、关闭前草稿确认**：按 Issue 非目标未实现。
 8. **Anode 视口 `360×640`**：`seat_display` 最小宽为 640，故该档改用「窗口缩放到 360×480 客户端」等价覆盖（布局分支一致，均为 `UltraCompact`）。
 
-## 9. 参考项目（padu `fbe97a3`）采用与不采用
+## 9. 返工（审核 REQUEST-CHANGES 后逐项处置）
+
+### 9.1 阻断修复：D2 pressed 粘滞
+
+**根因**：`gpui-pre-0.3.14/src/elements/div.rs:215` 的 `OnMouseUp` 只在 `hitbox.is_hovered(window)` 为真时回调。指针在键上按下、移出后再松开时，常规 `on_mouse_up` 不会触发，旧实现只清了 `hovered`，`pressed` 永久残留——按钮停在 `interaction_pressed`，关闭键长期 `#B02A1B` 红底 + 白 ×。
+
+**修复**（只取一种，未叠加）：新增 `.on_mouse_up_out(MouseButton::Left, …)`（`div.rs:283/1017`）清 `pressed` 并 `cx.notify()`；`on_hover(false)` **不**清 `pressed`（保持系统 caption「按住拖出仍为按下态」的语义）。
+
+**结构改进**：指针状态收敛为纯值类型 `PointerState { hovered, pressed }` + `hover/press/release/visual` 四个方法，成为三键的唯一状态真相源，可在无窗口环境单测。
+
+**回归用例**（`tests/window_chrome.rs::pressed_clears_after_release_outside_button`）：
+
+```text
+hover(true) → press      → visual == Pressed
+hover(false)             → visual 仍 == Pressed   // 按住移出不得提前清除
+release(outside=true)    → pressed == None 且 visual == Normal
+release 重复调用          → 幂等，仍 == Normal
+键内松开路径             → visual == Hover → hover(false) → Normal
+```
+
+**Anode 实物 A/B（seat 1280×720@100%，真实指针事件，`anode shot` 落盘）**：
+
+| 项 | 复现步骤 | 截图 SHA-256 |
+| :--- | :--- | :--- |
+| 修复前对照构建 `E2A0AF37…`（仅删除 `on_mouse_up_out` 绑定） | 在最小化键上按下 → 指针移到中栏 → 键外松开 → 指针移出窗口 | `BACA2A0F654B22679608FD95D0D1BA2697E089A087CBBC98636DCD3BDEB7EEF9`（**最小化键粘滞在按下态**） |
+| 修复后 `AE11D9A3…` | 同上 | `E6B0D8FA7CB480FA2A6DC9819AFB154A68BFADCF5C54F9B15638BF4171486091`（**三键均回 Normal**） |
+| 按下态参考 | 在关闭键上按住不放 | `532C0F12037318FD0D0246153611A93D427A2D6CE38C91D159B921CECFD4741B`（`#B02A1B` 红底 + 白 ×） |
+
+复现脚本（seat 内真实 `mouse_event`，与 Anode 自身输入同源）：
+
+```powershell
+# press-out-minimize.ps1（指针在最小化键按下 → 移到中栏 → 键外松开 → 指针移出窗口）
+Add-Type -Namespace Seat -Name Native3 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, System.IntPtr dwExtraInfo);'
+[Seat.Native3]::SetCursorPos(1085, 60)
+[Seat.Native3]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)   # LEFTDOWN
+[Seat.Native3]::SetCursorPos(640, 320)
+[Seat.Native3]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)   # LEFTUP（键外松开）
+[Seat.Native3]::SetCursorPos(640, 700)                          # 移出窗口，排除 hover 干扰
+```
+
+无头重跑：`anode run cmd.exe /c run-soxu.cmd <tag>` → `anode exec -- powershell.exe -File press-out-minimize.ps1` → `anode shot`。
+
+### 9.2 同批采纳的低成本项
+
+1. **去掉非测试 `expect`**：`WorkbenchShell::new(window, cx)` 已持 `&mut Window`，窗口控制簇改为 `new` 内创建，字段从 `Option<Entity<WindowControls>>` 改为 `Entity<WindowControls>`，删除首帧 `if is_none()` 与 `expect("首帧已创建窗口控制簇")`；`render` 只做 `clone()` + 每帧重算平台计划。
+2. **Windows 三键指针改为锐头**：`pointer_cursor = if !enabled || plan.native_caption_actions { Arrow } else { PointingHand }`——Windows 走系统 caption 语义（箭头），Linux CSD 自绘装饰保留手型，禁用态统一箭头。
+3. **`⋯` 按钮尺寸去硬编码**：`layout::chrome` 新增 `TITLEBAR_BUTTON_PX (32)` / `TITLEBAR_BUTTON_GAP_PX (6)`，并由此推导 `TOOL_DOCK_WIDTH_PX (4×32+3×6=146)`、`TOOL_DOCK_COMPACT_WIDTH_PX (3×32+2×6=108)`、`LEFT_WIDTH_TOGGLE_ONLY_PX (44)`、`LEFT_WIDTH_BRAND_ONLY_PX (86)`、`LEFT_WIDTH_FULL_PX (212)`；`views.rs` 的 `⋯` 按钮改用 `chrome::TITLEBAR_BUTTON_PX`。令牌一旦变更，右簇恒等式 `R = D + 8 + 1 + 138` 与左簇预留仍自动保持一致（`titlebar_reserved_widths_match_contract` 锁定具体数值）。
+
+### 9.3 只记录、本 PR 不修（审核指定）
+
+1. **`ButtonVisual::Disabled` 当前不可达**：`visible_buttons()` 已过滤不可用键，故 `visual_for(!enabled, …)` 不会在真实渲染中命中。保留理由：`PointerState::visual` 是公共纯函数契约，D2 确实定义了禁用态（`opacity 0.45` + 箭头），未来可能改为「渲染但禁用」；单测锁定其优先级（禁用 > 按下 > 悬停 > 常态）。若确认永不渲染禁用键，可在独立 PR 删除该分支。
+2. **Linux CSD 双击可能连续触发两次 `zoom_window()`**：`on_mouse_down → start_window_move()` 与 `on_click` 的「位移 < 3px → `zoom_window()`」在真实双击下可能各触发一次（两次 `zoom_window()` = 最大化后立刻还原）。取舍：本机（Windows）走 `HTCAPTION` 原生路径不受影响；Linux CSD 需真机复测后再决定「抑制第二次」还是「改用 `click_count == 2` 判定」，本 PR 不在无法取证的平台上盲改，登记为后续 Linux 专属任务。
+3. **无 `aria_label`**：三键目前只有 `element_id` + tooltip 文案；GPUI 无障碍标签体系归 #309 统一接入，本 PR 不引入私有 a11y 方案。
+4. **截图与二进制未纳入仓库导致 SHA 不可交叉复算**：证据文件（`pressed-hold.png` / `prefix-stuck-pressed.png` / `fixed-after-out-release.png` 与 `%TEMP%` 下的二进制副本）均为一次性产物，仓库不含二进制资产。替代口径：PR 与本文登记「二进制 SHA-256 + 截图 SHA-256 + 复现脚本全文 + `anode 0.11.4` + seat `1280×720@100%` + 坐标序列」，复算口径是**行为可复现**（像素哈希会因光标、时钟、任务栏图标等屏上元素变化而不同）。
+
+## 10. 参考项目（padu `fbe97a3`）采用与不采用
 
 复用其既有 AOCI（`F:\workplace\Paseo\work\Soxu\.refs\padu\aoci.code.txt`，定向读取窗口 chrome 相关 Entry）与 `.codegraph`（只读，未复制、未重建）。
 
@@ -194,3 +250,4 @@ W < W_true  → 左右等距居中，g = (W − L − S − R) / 2 ≥ 8px
 | `tab_stop(true)` on Windows | **不采用**（与系统 chrome 一致，Windows 三键不进入 Tab 序列） |
 | 26px 圆键 / `danger_soft` | **不采用**（改用 46×48 平台度量 + `#C42B1C`） |
 | CSD 10px 边框与自绘阴影 | **不采用**（不在 #316 范围，保持现有窗口装饰） |
+

@@ -217,6 +217,56 @@ pub const fn visual_for(enabled: bool, hovered: bool, pressed: bool) -> ButtonVi
     }
 }
 
+/// 三键共用的指针状态（hover / pressed 的唯一真相源，可无窗口单测）。
+///
+/// 关键不变量（返工修复）：**键外松开必须清 `pressed`**。
+/// gpui-pre-0.3.14 的 `OnMouseUp` 只在 `hitbox.is_hovered(window)` 为真时回调
+/// （`elements/div.rs:215`），指针移出后松开不会触发常规 `on_mouse_up`；
+/// 若不额外绑定 `on_mouse_up_out`，按钮会永久停在 `pressed` 态
+/// （关闭键长期 `#B02A1B` 红底 + 白 ×）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerState {
+    /// 当前悬停的键。
+    pub hovered: Option<WindowButton>,
+    /// 当前按下的键。
+    pub pressed: Option<WindowButton>,
+}
+
+impl PointerState {
+    /// 指针进入 / 离开某一键。**不**改动 `pressed`：系统 caption 在按住拖出后仍保持按下态，
+    /// 回移重入后才“再按下”，故离场不清 pressed（只在松开时清）。
+    pub fn hover(&mut self, button: WindowButton, entered: bool) {
+        if entered {
+            self.hovered = Some(button);
+        } else if self.hovered == Some(button) {
+            self.hovered = None;
+        }
+    }
+
+    /// 在某一键上按下。
+    pub fn press(&mut self, button: WindowButton) {
+        self.pressed = Some(button);
+    }
+
+    /// 松开：`outside` 为真表示指针已离开该键（由 `on_mouse_up_out` 上报）。
+    /// 两种路径都清 `pressed`。
+    pub fn release(&mut self, button: WindowButton, outside: bool) {
+        let _ = outside;
+        if self.pressed == Some(button) {
+            self.pressed = None;
+        }
+    }
+
+    /// 某一键当前的视觉状态。
+    pub fn visual(&self, button: WindowButton, enabled: bool) -> ButtonVisual {
+        visual_for(
+            enabled,
+            self.hovered == Some(button),
+            self.pressed == Some(button),
+        )
+    }
+}
+
 /// 线性图标形状（D1：`minus` / `square` / `copy` / `x`，不复用字符或 Emoji）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowGlyph {
@@ -247,8 +297,7 @@ pub fn click_is_stationary(dx: f32, dy: f32) -> bool {
 
 /// 标题栏窗口控制簇（三键相连，贴窗口右上角）。
 pub struct WindowControls {
-    hovered: Option<WindowButton>,
-    pressed: Option<WindowButton>,
+    pointer: PointerState,
     maximized: bool,
     focus_min: FocusHandle,
     focus_max: FocusHandle,
@@ -270,8 +319,7 @@ impl WindowControls {
             }
         });
         Self {
-            hovered: None,
-            pressed: None,
+            pointer: PointerState::default(),
             maximized,
             focus_min: cx.focus_handle(),
             focus_max: cx.focus_handle(),
@@ -314,11 +362,7 @@ impl WindowControls {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = availability.is_enabled(button);
-        let visual = visual_for(
-            enabled,
-            self.hovered == Some(button),
-            self.pressed == Some(button),
-        );
+        let visual = self.pointer.visual(button, enabled);
         let close_danger = matches!(button, WindowButton::Close)
             && matches!(visual, ButtonVisual::Hover | ButtonVisual::Pressed);
 
@@ -358,23 +402,18 @@ impl WindowControls {
             .opacity(opacity)
             .window_control_area(button.control_area())
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                let next = if *hovered {
-                    Some(button)
-                } else if this.hovered == Some(button) {
-                    None
-                } else {
-                    this.hovered
-                };
-                if this.hovered != next {
-                    this.hovered = next;
+                let mut next = this.pointer;
+                next.hover(button, *hovered);
+                if this.pointer != next {
+                    this.pointer = next;
                     cx.notify();
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                    if enabled && this.pressed != Some(button) {
-                        this.pressed = Some(button);
+                    if enabled && this.pointer.pressed != Some(button) {
+                        this.pointer.press(button);
                         cx.notify();
                     }
                 }),
@@ -382,19 +421,37 @@ impl WindowControls {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, _event: &MouseUpEvent, _window, cx| {
-                    if this.pressed.take().is_some() {
+                    // 键内松开：`OnMouseUp` 仅在 `hitbox.is_hovered` 为真时回调。
+                    let mut next = this.pointer;
+                    next.release(button, false);
+                    if this.pointer != next {
+                        this.pointer = next;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseUpEvent, _window, cx| {
+                    // 键外松开（返工修复）：必须在此清 pressed，否则按钮永久停在 interaction_pressed。
+                    let mut next = this.pointer;
+                    next.release(button, true);
+                    if this.pointer != next {
+                        this.pointer = next;
                         cx.notify();
                     }
                 }),
             )
             .child(glyph_element(glyph_for(button, self.maximized), foreground));
 
-        // 指针形态：可用为手型，禁用为默认（D2）。
-        element.style().mouse_cursor = Some(if enabled {
-            CursorStyle::PointingHand
-        } else {
+        // 指针形态：Windows 三键保持系统 caption 的锐头指针；Linux CSD（自绘窗口装饰）
+        // 用可点击手型；禁用态统一为默认锐头（D2）。
+        let pointer_cursor = if !enabled || plan.native_caption_actions {
             CursorStyle::Arrow
-        });
+        } else {
+            CursorStyle::PointingHand
+        };
+        element.style().mouse_cursor = Some(pointer_cursor);
 
         // 键盘可达性：仅 Linux CSD（D3）。Windows 三键不进入 Tab 序列。
         if plan.keyboard_focusable && enabled {

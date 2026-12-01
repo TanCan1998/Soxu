@@ -135,8 +135,8 @@ pub struct WorkbenchShell {
     root_focus: gpui::FocusHandle,
     /// 首帧是否已完成根焦点接管。
     root_focused: bool,
-    /// 窗口 chrome 三键（Issue #316）：首帧渲染时才创建（需要 `Window` 读取平台能力）。
-    window_controls: Option<Entity<WindowControls>>,
+    /// 窗口 chrome 三键（Issue #316）：在 `new` 内创建（已持 `&mut Window`，可读平台能力与装饰归属）。
+    window_controls: Entity<WindowControls>,
 }
 
 /// 守护进程连接的 UI 侧只读状态。
@@ -168,6 +168,7 @@ impl WorkbenchShell {
         let pairing_field = cx.new(|cx| TextField::new("6 位配对码或 #offer= 链接", cx));
         let composer = cx.new(|cx| ComposerView::new(window, cx));
         let timeline = cx.new(TimelineView::new);
+        let window_controls = cx.new(|cx| WindowControls::new(window, cx));
         let diff_focus = cx.focus_handle();
 
         let mut shell = Self {
@@ -203,7 +204,7 @@ impl WorkbenchShell {
             pending_focus: None,
             root_focus: cx.focus_handle(),
             root_focused: false,
-            window_controls: None,
+            window_controls,
         };
 
         // 输入框 → reducer：所有输入都走同一条动作通道。
@@ -1527,11 +1528,9 @@ impl Render for WorkbenchShell {
             .text_color(palette.text_primary)
             .font_family(crate::font::UiFontPreset::InterNoto.primary_family());
 
-        // 窗口 chrome 三键（Issue #316）：首帧创建（需要 `Window` 读取平台能力与装饰归属）。
-        if self.window_controls.is_none() {
-            self.window_controls = Some(cx.new(|cx| WindowControls::new(window, cx)));
-        }
-        let window_controls = self.window_controls.clone().expect("首帧已创建窗口控制簇");
+        // 窗口 chrome 三键（Issue #316）：取值并在本帧重算平台计划
+        // （装饰归属可能因全屏/装饰请求变化，故每帧从 `Window` 重读）。
+        let window_controls = self.window_controls.clone();
         let chrome_plan = WindowChromePlan::resolve(
             current_platform(),
             matches!(

@@ -44,6 +44,6 @@ pub use state::{
 pub use tabs::{SessionTab, SessionTabs, TabStatus};
 pub use tree::{SidebarRow, SidebarRowKind, SidebarTree, TreeStatus};
 pub use window_controls::{
-    ButtonVisual, ChromePlatform, WindowButton, WindowButtonAvailability, WindowChromePlan,
-    WindowControls, WindowGlyph, current_platform, glyph_for, visual_for,
+    ButtonVisual, ChromePlatform, PointerState, WindowButton, WindowButtonAvailability,
+    WindowChromePlan, WindowControls, WindowGlyph, current_platform, glyph_for, visual_for,
 };

@@ -370,7 +370,7 @@ pub fn render_titlebar<V: WorkbenchHost>(
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .size(px(32.0))
+                .size(px(chrome::TITLEBAR_BUTTON_PX))
                 .rounded(px(radius::RADIUS_SM_PX))
                 .text_size(px(sizing::ICON_MD_PX))
                 .text_color(palette.text_secondary)

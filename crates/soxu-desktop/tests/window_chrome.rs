@@ -13,8 +13,8 @@ use soxu_desktop::layout::chrome::{
 };
 use soxu_desktop::layout::{Breakpoint, TitlebarLayout, compute_default_window_bounds};
 use soxu_desktop::ui::window_controls::{
-    ButtonVisual, ChromePlatform, WindowButton, WindowButtonAvailability, WindowChromePlan,
-    WindowGlyph, click_is_stationary, glyph_for, visual_for,
+    ButtonVisual, ChromePlatform, PointerState, WindowButton, WindowButtonAvailability,
+    WindowChromePlan, WindowGlyph, click_is_stationary, glyph_for, visual_for,
 };
 
 const DEFAULT_W: f32 = 1120.0;
@@ -240,6 +240,50 @@ fn visual_state_machine() {
     assert_eq!(visual_for(true, true, false), ButtonVisual::Hover);
     assert_eq!(visual_for(true, true, true), ButtonVisual::Pressed);
     assert_eq!(visual_for(true, false, true), ButtonVisual::Pressed);
+}
+
+/// D2 回归（返工阻断项）：按下 → 指针移出 → **键外松开** 后，视觉必须回到 `Normal`。
+///
+/// gpui-pre 的 `OnMouseUp` 仅在 `hitbox.is_hovered` 为真时回调，键外松开不会命中；
+/// 若只依赖 `on_mouse_up`，`pressed` 永久残留，关闭键会长期停在 `#B02A1B` 红底。
+/// 本用例锁定「`on_mouse_up_out` 必须清 pressed」这一行为。
+#[test]
+fn pressed_clears_after_release_outside_button() {
+    let button = WindowButton::Close;
+    let mut state = PointerState::default();
+
+    // 完整序列：进入 → 按下 → 按住移出（hover=false，pressed 仍保留）→ 键外松开。
+    state.hover(button, true);
+    state.press(button);
+    assert_eq!(state.visual(button, true), ButtonVisual::Pressed);
+
+    state.hover(button, false);
+    assert_eq!(
+        state.visual(button, true),
+        ButtonVisual::Pressed,
+        "按住移出时仍应保持按下态（系统 caption 语义），不得提前清除"
+    );
+
+    state.release(button, true);
+    assert_eq!(state.pressed, None, "键外松开必须清除 pressed");
+    assert_eq!(
+        state.visual(button, true),
+        ButtonVisual::Normal,
+        "键外松开后视觉必须回到 Normal，不得粘滞在 Pressed"
+    );
+
+    // 键内松开同样清除（保留原路径）。
+    let mut inside = PointerState::default();
+    inside.hover(button, true);
+    inside.press(button);
+    inside.release(button, false);
+    assert_eq!(inside.visual(button, true), ButtonVisual::Hover);
+    inside.hover(button, false);
+    assert_eq!(inside.visual(button, true), ButtonVisual::Normal);
+
+    // 重复松开幂等（hover 与 up-out 可能同时到达）。
+    state.release(button, true);
+    assert_eq!(state.visual(button, true), ButtonVisual::Normal);
 }
 
 /// D3/D4：平台门控矩阵（macOS 不绘制自有簇；Linux 仅 CSD 绘制与可 Tab 聚焦）。
