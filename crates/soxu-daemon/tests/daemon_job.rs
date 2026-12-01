@@ -281,19 +281,24 @@ mod windows {
             ping = ping.display(),
             pid_file = pid_file.display()
         );
-        // 交互式 PowerShell 启动时先向终端发 DSR（`ESC[6n]`）并等位置回报，等不到就不处理后续
-        // 输入；因此先回一次位置再敲命令（与 `pty_lifecycle` 真机经验一致）。
-        let reply = rpc(
-            daemon.addr,
-            "dsr",
-            &format!(
-                "{{\"method\":\"write_pty\",\"params\":{{\"pty_id\":\"{pty_id}\",\"data\":{}}}}}",
-                serde_json::to_string("\u{1b}[1;1R").expect("DSR 回报负载")
-            ),
-        )
-        .await;
-        assert_eq!(reply["ok"], true, "写入 DSR 回报失败：{reply}");
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // #323：ConPTY 把光标位置报告（`ESC[6n`）交给宿主终端回答，**daemon 输出泵
+        // 现在自己应答**。历史上这里要客户端先回一次 `ESC[1;1R`；修复后再回就变成
+        // 脏输入（PSReadLine 会吞掉后续命令的首字符），因此本用例只等提示符自动出现。
+        let prompt_deadline = Instant::now() + PTY_DEADLINE;
+        loop {
+            let events = daemon_events(daemon.addr).await;
+            if events.contains("pty_activity") && events.contains("PS ") {
+                break;
+            }
+            assert!(
+                Instant::now() < prompt_deadline,
+                "控制台提示符未在 {}s 内自动到达：output pump 必须自己应答 `ESC[6n`；\n守护进程日志：\n{}\n近期事件：\n{}",
+                PTY_DEADLINE.as_secs(),
+                daemon.log_text(),
+                events
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         let written = rpc(
             daemon.addr,
             "write",
