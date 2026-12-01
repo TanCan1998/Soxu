@@ -77,7 +77,7 @@ Soxu 服务于高频并行操控多个本地编码 Agent（`claude`、`codex`、
 - 全端统一采用 **Lucide / 1.75px 线性描边 SVG 图标**，尺寸锁定三档：`14px`（胶囊内联/微标）、`16px`（桌面常规工具栏/树节点）、`20px`（移动端导航与主操作）。
 - **无障碍语义**：伴随可见文字的装饰图标必须标记 `aria-hidden="true"`；纯图标按钮必须具备动态准确的 `aria-label`（如 `"停止当前回合 (Esc)"`）及 `≥ 3:1` 的邻接对比度。
 - **交互反馈零位移**：悬停（`150ms`）与按压（`100ms`）仅改变背景/描边透明度（`interaction.hover` / `pressed`），**禁止使用会引起周围布局重排的尺寸改变**；全局遵守 `prefers-reduced-motion: reduce`。
-- **OS 窗口 chrome 例外（System Window Chrome Exception，完整规范见 [`pages/01` §1.2](pages/01-desktop-workbench.md#12-窗口-chrome控制簇拖拽区与三区真居中)）**：
+- **OS 窗口 chrome 例外（System Window Chrome Exception，完整规范见 [`pages/01` §1.2](pages/01-desktop-workbench.md#12-窗口-chrome控制簇拖拽区与三区居中)，顶栏居中规则见该页 §1.2.5 的**两态规则**）**：
   - **平台度量优先于 4/8 韵律**：系统 caption 三键（最小化 / 最大化-还原 / 关闭）取 `sizing.windowControlWidth = 46px` × `sizing.windowControlHeight = 48px`、`sizing.windowControlGap = 0px`、图标 `sizing.windowControlGlyph = 12px`，与 Windows 11 caption 原生 `46×32` 同源。该组数值**不走** §3.2 的 4/8 刻度，也不得被「统一到 8 的倍数」式重构改值（令牌改值属设计合同变更）。
   - **即时 hover / pressed（0ms，不启动动画）**：系统 caption 上的悬停与按下**瞬时切换**，不使用 `motion.hoverDuration`（`150ms`）与 `motion.pressDuration`（`100ms`），也不参与 `motion.themeTransitionDuration` 的主题短过渡。理由：① 与操作系统原生标题栏行为一致，用户对 caption 的即时性有肌肉记忆；② caption 是常驻高频命中区，任何过渡都会带来持续重绘与视觉滞后，违反「空闲零重绘」；③ 关闭键的红色底必须**瞬时**出现，延迟会让危险动作看起来不确定。这是对 §3.3 全局 `150ms` / `100ms` 的**唯一显式例外**，其余界面铬层仍必须使用令牌时长。
   - **Windows 不入 Tab 序列**：Windows 下三键 `tab_stop(false)`，键盘用户走 `Alt + F4` / `Win + ↑` / `Win + ↓` 系统级快捷键；Linux CSD（GNOME Wayland 等）自绘装饰下三键可 `Tab` 聚焦并支持 `Enter` / `Space` 触发，与原生 GTK 标题栏行为一致。
