@@ -14,6 +14,7 @@ use gpui::{
 };
 use soxu_protocol::PROTOCOL_VERSION;
 
+use soxu_desktop::layout::compute_default_window_bounds;
 use soxu_desktop::preview::{PreviewTimeline, load_fixture, parse_preview_fixture_args};
 use soxu_desktop::shell::WorkbenchShell;
 use soxu_desktop::theme::theme_state::{ThemeMode, ThemeState};
@@ -79,11 +80,22 @@ fn run(preview: Option<PreviewTimeline>) {
             cx.window_appearance(),
         ));
 
-        let bounds = Bounds::centered(
-            None,
-            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-            cx,
-        );
+        // 窗口边界（Issue #316 D6）：按当前活动显示器的可见区（扣除任务栏/坞）
+        // 以 90% / 88% 为偏好尺寸并居中钳制；无显示器信息时退回居中默认值。
+        let bounds = match cx.primary_display() {
+            Some(display) => compute_default_window_bounds(
+                display.visible_bounds(),
+                DEFAULT_WINDOW_WIDTH,
+                DEFAULT_WINDOW_HEIGHT,
+                MIN_WINDOW_WIDTH,
+                MIN_WINDOW_HEIGHT,
+            ),
+            None => Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                cx,
+            ),
+        };
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

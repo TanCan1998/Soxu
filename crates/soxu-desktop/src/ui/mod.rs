@@ -10,7 +10,9 @@
 //! - [`keyboard`]：真实按键/输入框事件 → [`state::WorkbenchAction`] 的唯一映射点
 //!   （列表导航挂在面板层，`enter`/`escape` 留在输入框事件链）；
 //! - [`widgets`]：图标按钮与动效小件（hover / pressed / focus-visible / selected / disabled）；
-//! - [`views`]：壳层各区域的渲染函数（只读状态，不做 I/O）。
+//! - [`views`]：壳层各区域的渲染函数（只读状态，不做 I/O）；
+//! - [`window_controls`]：OS 窗口 chrome 三键（最小化 / 最大化·还原 / 关闭）与拖拽槽
+//!   （Issue #316 D1–D4）。
 //!
 //! 铁律：本模块的纯逻辑部分（`state` / `tabs` / `tree` / `overlay` / `requests` / `text_field`
 //! 的模型层）**不依赖 GPU 上下文**，可在无窗口环境完整单测。
@@ -24,6 +26,7 @@ pub mod text_field;
 pub mod tree;
 pub mod views;
 pub mod widgets;
+pub mod window_controls;
 
 pub use overlay::{EscOutcome, FocusReturn, OverlayHost, OverlayKind, OverlayOpen};
 pub use requests::{PendingRequestKind, RequestResolution, RequestTracker};
@@ -33,3 +36,7 @@ pub use state::{
 };
 pub use tabs::{SessionTab, SessionTabs, TabStatus};
 pub use tree::{SidebarRow, SidebarRowKind, SidebarTree, TreeStatus};
+pub use window_controls::{
+    ButtonVisual, ChromePlatform, WindowButton, WindowButtonAvailability, WindowChromePlan,
+    WindowControls, WindowGlyph, current_platform, glyph_for, visual_for,
+};
