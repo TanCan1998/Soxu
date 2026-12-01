@@ -1293,11 +1293,21 @@ impl WorkbenchShell {
                     .fail(session_id, inspector::pty_state_from_error(error));
             }
             RequestContext::PtyResize { session_id } => {
-                // 调整尺寸失败不改变 PTY 可用性，只把错误挂到该会话视图上。
+                // 尺寸同步是次要能力：失败**不**把终端打成 Failed，
+                // 只清掉去抖并留一条软提示，输入与进程保持可用。
                 self.state
                     .right_panel
                     .terminal
-                    .fail(session_id, inspector::pty_state_from_error(error));
+                    .fail_resize(session_id, request_id);
+                self.toasts_push(
+                    ToastLevel::Info,
+                    "终端尺寸同步失败".to_owned(),
+                    Some(format!(
+                        "{}；输入仍可用，下一次布局变化会重试",
+                        error.summary_zh
+                    )),
+                    cx,
+                );
             }
             RequestContext::ScriptInspect { .. } => {
                 self.state.right_panel.scripts.fail_inspected(
@@ -1449,10 +1459,12 @@ impl WorkbenchShell {
                     response,
                 )) = result
                 {
-                    self.state
-                        .right_panel
-                        .terminal
-                        .apply_resized(session_id, &response.session);
+                    // 只接受当前在途请求：旧尺寸的晚到响应不得覆盖新尺寸。
+                    self.state.right_panel.terminal.apply_resized(
+                        session_id,
+                        request_id,
+                        &response.session,
+                    );
                 }
             }
             RequestContext::ScriptInspect { .. } => {
@@ -1751,8 +1763,23 @@ impl WorkbenchShell {
         else {
             return;
         };
-        let context = RequestContext::PtyResize { session_id };
-        self.send_inspector_request(PendingRequestKind::PtyResize, command, context, cx);
+        let context = RequestContext::PtyResize {
+            session_id: session_id.clone(),
+        };
+        match self.send_inspector_request(PendingRequestKind::PtyResize, command, context, cx) {
+            Some(request_id) => {
+                self.state
+                    .right_panel
+                    .terminal
+                    .set_resize_token(&session_id, request_id);
+            }
+            None => {
+                self.state
+                    .right_panel
+                    .terminal
+                    .fail_resize(&session_id, None);
+            }
+        }
     }
 
     /// 读取一次脚本运行详情（只读快照）。
@@ -1761,7 +1788,12 @@ impl WorkbenchShell {
         let context = RequestContext::ScriptInspect {
             run_id: run_id.clone(),
         };
-        self.send_inspector_request(PendingRequestKind::ScriptInspect, command, context, cx);
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::ScriptInspect, command, context, cx)
+        {
+            // 令牌必须是 RPC `request_id`；`run_id` 只用于查询与展示。
+            self.state.right_panel.scripts.set_inspect_token(request_id);
+        }
     }
 
     /// 终端渲染区测量：换算列×行并派发去抖后的尺寸动作。

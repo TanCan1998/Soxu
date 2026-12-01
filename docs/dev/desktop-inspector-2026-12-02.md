@@ -149,6 +149,22 @@
     温和/强制停止的 `force` 线缆差异、事件覆盖乐观态、权限/能力错误映射、
     PTY 打开→写入→输出→退出→关闭闭环与两会话缓冲隔离。
 
+## 11. 未覆盖边界
+
+1. **列表未做虚拟滚动**：Diff 清单 / Files 树 / 脚本列表均一次性渲染，靠服务端与本地上限兜底；
+2. **`Split` 双栏只切换形态与标签**：并排渲染尚未实现（形态与宽度收敛已生效）；
+3. **检查点基准候选未接会话检查点列表**：`DiffBase::Checkpoint` 只用链接给出的 ID；
+4. **时间线无文件链接入口**：`ToolTarget` 只携带 summary/preview，`timeline::TimelineEvent` 无文件变体；
+   `RevealDiff { path }` 已就绪，待协议补文件链接后直接复用；
+5. **滚动位置不跨页签保留（框架限制）**：本仓未引入 `ScrollHandle`/`scroll_to` 绑定，
+   容器 id 只保证同一视图内的稳定命中；切页签再切回**不保证**滚动位置复原；
+6. **终端回显与「键入 exit 退出态」**：受 daemon PTY 输出/输入链路缺陷阻塞（#323），仅部分证据；
+7. **无元素级动画 API**：`gpui-pre 0.3.14` 只有 app 级 `animations_enabled` 与 `spring`，
+   180–220ms 颜色/透明度转场无法实现；主题过渡（340ms）与 `reduce_motion` 直达是唯一生效路径；
+8. **行级 focus-visible 未做**：逐行 `FocusHandle` 未建立，当前是面板级焦点环；
+9. **尺寸同步为软失败**：`ResizePty` 失败只提示并回滚去抖，不改变会话状态；
+   若持续失败，终端仍可用但换行宽度可能与视觉不一致。
+
 ## 12. 测试环境与产品缺口（#308 实机取证）
 
 ### 12.1 产品缺口：daemon 没有 project / workspace 注册入口
@@ -226,9 +242,21 @@ chunks for pty_00000006: 1
 total bytes: 4
 ```
 
-每个会话（`pty_00000001..06`）都只有**一条 4 字节、`sequence=0`、`end_of_stream=false`** 分片；
-写入被接受却无任何后续输出或回显，连 shell 横幅/提示符都没有。根因在 `crates/soxu-daemon/src/pty/**`
-的输出读取/转发链路，属冻结区，已停手上报并单开 Issue #323（由另一代理修复）。
+每个会话（`pty_00000001..06`）都只有**一条 4 字节、`sequence=0`、`end_of_stream=false`** 分片，
+写入被接受却无任何后续输出或回显。
+
+**根因精确定位（本轮真实 WS 帧补充）**：那 4 字节是 `ESC[6n`（DSR 光标位置查询）。帧日志
+（`%TEMP%\soxu-308\ws-frames.jsonl`）中的原始事件：
+
+```text
+{"dir": "event", "seq": 34, "event": "pty_activity",
+ "detail": "{\"kind\": \"output\", \"data\": {\"pty_id\": \"pty_00000001\", \"sequence\": 0,
+             \"data\": \"\\u001b[6n\", \"end_of_stream\": false}}"}
+```
+
+PowerShell 启动时发 `ESC[6n` 询问光标位置，终端侧必须回 `ESC[<row>;<col>R`；daemon 不回应 DSR，
+shell 于是阻塞等待，既不打印提示符也不处理后续输入——这解释了「写入 accepted 却无回显」。
+根因在 `crates/soxu-daemon/src/pty/**`（终端仿真能力缺口），属冻结区，已停手上报并单开 Issue #323。
 
 **因此终端仅部分证据**：打开 / 状态 / 工具栏 / 关闭可用；**回显与「键入 exit 后退出态」不可用**
 （输入同样无法到达子进程，故 `exit` 不会产生退出事件）。
@@ -237,18 +265,12 @@ total bytes: 4
 
 - **`ResizePty`**：终端渲染区通过 `on_prepaint` 测量像素，`terminal::size_for_area` 按
   代码字号换算「列 × 行」（372px 宽抽屉 ≈ 49 列，不再按 80×24 换行），
-  `TerminalState::begin_resize` 对同一尺寸去抖；结果按 `PtyResize` 上下文回填，
-  陈旧响应由 `request_id` 丢弃。单测：`size_for_area_derives_columns_from_width`、
-  `begin_resize_debounces_identical_sizes`、`terminal_resize_debounces_to_single_effect`。
-- **`InspectScript`**：脚本行标题/命令行可点开只读详情面板（名称、命令、风险、工作目录、
-  类型、超时、运行 ID、状态、退出码、耗时；缺失显示「未知」），有运行 ID 时发起
-  `InspectScript` 查询，`request_id` 与 `run_id` 双绑丢弃陈旧响应。单测：
-  `detail_requests_only_with_run_and_drops_stale_snapshot`、`detail_failure_is_bound_to_its_token`。
-- **滚动容器**：Diff 清单（`diff-file-list`，240px 上限）、补丁区（`diff-patch-scroll`）、
-  Files 树（`files-tree-scroll`）、终端输出（`terminal-output-scroll`）各自独立滚动并带稳定 `id`；
-  400 行补丁可滚动到达，切页签再切回滚动位置保持。
-- **脚本列表 `↑/↓`**：此前是死路径（`keyboard.rs` 返回 `None`、`mod.rs` 已有 `select_step`），
-  现已接通并补测试 `right_panel_keys_cover_tabs_lists_and_slash`。
+  `TerminalState::begin_resize` 对同一尺寸去抖；请求发出后登记 `request_id`，
+  回填时比对、不一致丢弃（与 Diff 三元组同范式）。**失败是软失败**：保持 `Running`
+  与可输入，清掉 `last_sent_size` 以便下次同尺寸重试，只留一条轻微提示。单测：
+  `size_for_area_derives_columns_from_width`、`begin_resize_debounces_identical_sizes`、
+  `terminal_resize_debounces_to_single_effect`、`stale_resize_response_is_dropped_by_request_token`、
+  `resize_failure_keeps_terminal_running_and_retryable`。
 
 ### 12.6 实机证据（隔离 daemon `127.0.0.1:18698` + seed 环境）
 
@@ -265,6 +287,7 @@ total bytes: 4
 | 1280×720 | Scripts 真实清单（2 条，含高风险） | `scripts-list-1280x720.png` | `F364BE4D90EE125F6A79D3DCD53EA44621A15A3F8AF96183EBD2BA3EDBCFB6E9` |
 | 1280×720 | 脚本真实运行成功（退出码 0、耗时 82 ms） | `scripts-run-success-1280x720.png` | `2A06E3B21D4350B49482055F082F33F5304687DE8810EE69790908D433B8D4F4` |
 | 1280×720 | 脚本详情（只读面板） | `scripts-detail-1280x720.png` | `6273460242B46E926DBE9DF87D88D125C1007965B3EF45F1D75414F82E5E0539` |
+| 1280×720 | **脚本详情成功回填（运行后：Exited / 退出码 0 / 87 ms）** | `scripts-detail-filled-1280x720.png` | `B13B956417207C098BCA97BAC00F7698EA01EBEC623E256644EFA5137E834FE0` |
 | 1280×720 | 无脚本空态 | `scripts-empty-1280x720.png` | `72C5E6DA5ABBB49CBEA0D9319DDCFD918F304AC73C3CF3EEA7E6648273186598` |
 | 1280×720 | 失败态（守护进程离线 + 重试入口） | `diff-failed-offline-1280x720.png` | `2B63757E4DA03124109CC0164CB0450F640CC8F79DD35F67B4425298AB62665A` |
 | 1280×720 | 重启客户端后恢复 | `diff-recovered-1280x720.png` | `0E25EE46E92916497FBC128CD6809C254B93214E62BEFF6CBE79525AF19FF2B7` |
@@ -288,7 +311,12 @@ total bytes: 4
   `git clean -fd` 高风险仅用于验证确认）+ `%TEMP%\soxu-308\data`（1 project / 1 workspace）；
   校验 `soxu --addr 127.0.0.1:18698 status` → `项目: 1 | 工作区: 1 | 活跃会话: 1`；
 - **7698 监听数**：取证前 **0**、取证后 **0**（仅自起 18698，取证结束已停止）；
-- 退出计数：App 与自起 daemon 全部停止后 `Get-Process soxu-desktop` = **0**、`soxu-daemon` = **0**；
-  Anode：每个 `seat_run` 返回 pid，最后一批 `run-desktop.cmd` pid 见本轮回报；桌面租约随会话释放；
+- 退出计数（实测）：
+  - **自起 daemon**：`Start-Process -PassThru` 启动后强制终止，`$proc.ExitCode = -1`，
+    停止后 `Get-Process soxu-daemon` = **0**（`exit_code=-1（强制终止）residual=0`）；
+  - **桌面 App**：Anode `seat_run` 返回 pid（`run-desktop.cmd` 用 `start` 拉起），
+    跨会话无法读取其退出码，记录 **`exit_code=n/a`**；停止后 `Get-Process soxu-desktop` = **0**
+    （`residual=0`）；
+  - 桌面租约随会话释放；
 - 构建锁：所有 `cargo` 调用都在 `%TEMP%\soxu-build.lock` 互斥锁内执行（`-p soxu-desktop`），
   避免与并行 PR #325 的门禁互相踩踏。

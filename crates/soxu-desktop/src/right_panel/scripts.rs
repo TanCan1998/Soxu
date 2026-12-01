@@ -432,6 +432,9 @@ impl ScriptsState {
     }
 
     /// 打开某条目的详情；有运行 ID 时返回它，由壳层发起 `InspectScript`。
+    ///
+    /// `detail.token` **不**在这里写入：它必须是 RPC `request_id`
+    /// （由 [`Self::set_inspect_token`] 在请求发出后登记），`run_id` 只用于展示与查询。
     pub fn open_detail(&mut self, index: usize) -> Option<String> {
         let entry = self.entries.get(index)?;
         let run_id = entry
@@ -443,10 +446,17 @@ impl ScriptsState {
         self.detail = Some(ScriptDetail {
             index,
             snapshot: None,
-            token: run_id.clone(),
+            token: None,
             error: None,
         });
         run_id
+    }
+
+    /// 登记在途 `InspectScript` 的 `request_id`（陈旧响应按它丢弃）。
+    pub fn set_inspect_token(&mut self, request_id: String) {
+        if let Some(detail) = self.detail.as_mut() {
+            detail.token = Some(request_id);
+        }
     }
 
     /// 关闭详情面板。
@@ -953,26 +963,41 @@ mod tests {
         assert_eq!(state.entries[0].risk(), ScriptRiskLevel::Medium);
     }
 
-    /// 详情：有运行 ID 才发起查询；结果按 token 回填并同步列表运行态。
+    /// 详情：有运行 ID 才发起查询；令牌必须是 **RPC request_id**（不是 run_id）。
     #[test]
-    fn detail_requests_only_with_run_and_drops_stale_snapshot() {
+    fn detail_requests_only_with_run_and_uses_request_id_as_token() {
         let mut state = ready(vec![entry("dev", ScriptRiskLevel::Low)]);
         // 尚未运行：只打开面板，不发请求。
         assert_eq!(state.open_detail(0), None);
         assert!(state.detail.is_some());
+        assert_eq!(
+            state
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.token.clone()),
+            None,
+            "打开面板本身不得伪造令牌"
+        );
         state.close_detail();
 
         state.apply_run(&snapshot("dev", ScriptRunState::Running));
         assert_eq!(state.open_detail(0).as_deref(), Some("run-1"));
+        state.set_inspect_token("desktop-rpc-7".to_owned());
 
         let mut exited = snapshot("dev", ScriptRunState::Exited);
         exited.exit_code = Some(0);
         exited.finished_at = Some(now() + chrono::Duration::milliseconds(900));
+
+        // 用 run_id 当令牌必须**不**匹配（这正是旧实现的缺陷）。
+        assert!(
+            !state.apply_inspected("run-1", &exited),
+            "run_id 不是请求令牌"
+        );
         assert!(
             !state.apply_inspected("desktop-rpc-other", &exited),
-            "token 不匹配必须丢弃"
+            "其他请求 ID 必须丢弃"
         );
-        assert!(state.apply_inspected("run-1", &exited));
+        assert!(state.apply_inspected("desktop-rpc-7", &exited));
         assert_eq!(
             state.detail_run().and_then(|snapshot| snapshot.exit_code),
             Some(0),
@@ -985,12 +1010,40 @@ mod tests {
         );
     }
 
+    /// 同一个 run 的旧请求晚到，不得覆盖更新的详情快照。
+    #[test]
+    fn late_inspect_response_for_same_run_is_dropped() {
+        let mut state = ready(vec![entry("dev", ScriptRiskLevel::Low)]);
+        state.apply_run(&snapshot("dev", ScriptRunState::Running));
+        assert_eq!(state.open_detail(0).as_deref(), Some("run-1"));
+
+        state.set_inspect_token("desktop-rpc-new".to_owned());
+        let mut newer = snapshot("dev", ScriptRunState::Exited);
+        newer.exit_code = Some(0);
+        newer.finished_at = Some(now() + chrono::Duration::milliseconds(500));
+        assert!(state.apply_inspected("desktop-rpc-new", &newer));
+
+        let mut older = snapshot("dev", ScriptRunState::Running);
+        older.exit_code = None;
+        older.finished_at = None;
+        assert!(
+            !state.apply_inspected("desktop-rpc-old", &older),
+            "同 run 的旧请求晚到必须丢弃"
+        );
+        assert_eq!(
+            state.detail_run().and_then(|snapshot| snapshot.exit_code),
+            Some(0),
+            "详情必须保持新快照"
+        );
+    }
+
     /// 详情失败：陈旧失败不覆盖新代号，且错误可见。
     #[test]
     fn detail_failure_is_bound_to_its_token() {
         let mut state = ready(vec![entry("dev", ScriptRiskLevel::Low)]);
         state.apply_run(&snapshot("dev", ScriptRunState::Running));
         assert_eq!(state.open_detail(0).as_deref(), Some("run-1"));
+        state.set_inspect_token("desktop-rpc-8".to_owned());
 
         assert!(!state.fail_inspected(
             Some("desktop-rpc-old"),
@@ -1004,7 +1057,11 @@ mod tests {
                 .is_some_and(|detail| detail.error.is_none())
         );
 
-        assert!(state.fail_inspected(Some("run-1"), "读取失败".to_owned(), "重试一次".to_owned()));
+        assert!(state.fail_inspected(
+            Some("desktop-rpc-8"),
+            "读取失败".to_owned(),
+            "重试一次".to_owned()
+        ));
         assert!(
             state
                 .detail

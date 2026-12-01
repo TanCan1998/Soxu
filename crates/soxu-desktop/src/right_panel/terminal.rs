@@ -416,6 +416,10 @@ pub struct PtySessionView {
     pub notice: Option<String>,
     /// 最近一次已下发（或已在途）的栅格尺寸：同尺寸不重复发 `ResizePty`。
     pub last_sent_size: Option<(u16, u16)>,
+    /// 在途 `ResizePty` 的 `request_id`（陈旧响应丢弃）。
+    pub resize_token: Option<String>,
+    /// 尺寸调整的软错误：只提示，不改变会话可用性。
+    pub resize_notice: Option<String>,
 }
 
 impl Default for PtySessionView {
@@ -428,6 +432,8 @@ impl Default for PtySessionView {
             rows: 24,
             notice: None,
             last_sent_size: None,
+            resize_token: None,
+            resize_notice: None,
         }
     }
 }
@@ -612,6 +618,8 @@ impl TerminalState {
             // 序号从头开始：新会话的序号与旧会话无关。
             view.buffer.last_sequence = None;
             view.last_sent_size = None;
+            view.resize_token = None;
+            view.resize_notice = None;
         }
     }
 
@@ -641,13 +649,48 @@ impl TerminalState {
         Some((columns, rows))
     }
 
-    /// 应用服务端返回的尺寸快照（`Resized` 结果或事件）。
-    pub fn apply_resized(&mut self, session_id: &str, snapshot: &PtySessionSnapshot) -> bool {
+    /// 登记在途 `ResizePty` 的 `request_id`（与 Diff 的三元组范式一致）。
+    pub fn set_resize_token(&mut self, session_id: &str, request_id: String) {
+        if let Some(view) = self.sessions.get_mut(session_id) {
+            view.resize_token = Some(request_id);
+        }
+    }
+
+    /// 应用服务端返回的尺寸快照；`request_id` 不是当前在途请求时丢弃（返回 `false`）。
+    pub fn apply_resized(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        snapshot: &PtySessionSnapshot,
+    ) -> bool {
         let Some(view) = self.sessions.get_mut(session_id) else {
             return false;
         };
+        if view.resize_token.as_deref() != Some(request_id) {
+            return false;
+        }
+        view.resize_token = None;
+        view.resize_notice = None;
         view.columns = snapshot.size.columns;
         view.rows = snapshot.size.rows;
+        true
+    }
+
+    /// 尺寸调整失败：**保持 Running 与可输入**，只记软错误并回滚去抖，
+    /// 让下一次同尺寸测量仍能重试。
+    pub fn fail_resize(&mut self, session_id: &str, request_id: Option<&str>) -> bool {
+        let Some(view) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        if let Some(id) = request_id
+            && view.resize_token.as_deref() != Some(id)
+        {
+            return false;
+        }
+        view.resize_token = None;
+        view.last_sent_size = None;
+        let message = "终端尺寸同步失败；输入仍可用，下一次布局变化会重试".to_owned();
+        view.resize_notice = Some(message);
         true
     }
 
@@ -961,6 +1004,65 @@ mod tests {
         assert_eq!(wide, soxu_protocol::pty::PTY_MAX_COLUMNS, "超宽夹紧到上限");
         let (narrow, _) = size_for_area(0.0, 0.0);
         assert_eq!(narrow, 1, "零宽度必须夹紧到 1 列");
+    }
+
+    /// 陈旧 resize 响应被 `request_id` 丢弃；只有当前在途请求能改尺寸。
+    #[test]
+    fn stale_resize_response_is_dropped_by_request_token() {
+        let mut terminal = TerminalState::default();
+        terminal.activate("s1");
+        terminal.apply_opened("s1", &snapshot("p1", PtySessionState::Running));
+
+        terminal.begin_resize("s1", 49, 30);
+        terminal.set_resize_token("s1", "desktop-rpc-1".to_owned());
+        let mut resized = snapshot("p1", PtySessionState::Running);
+        resized.size = PtySize::new(60, 32).expect("合法尺寸");
+
+        assert!(
+            !terminal.apply_resized("s1", "desktop-rpc-0", &resized),
+            "旧请求 ID 的响应必须丢弃"
+        );
+        assert_eq!(
+            terminal.active().map(|view| (view.columns, view.rows)),
+            Some((49, 30)),
+            "陈旧响应不得覆盖当前尺寸"
+        );
+        assert!(terminal.apply_resized("s1", "desktop-rpc-1", &resized));
+        assert_eq!(
+            terminal.active().map(|view| (view.columns, view.rows)),
+            Some((60, 32))
+        );
+    }
+
+    /// resize 失败：保持 Running 与可输入，清掉去抖以便同尺寸重试。
+    #[test]
+    fn resize_failure_keeps_terminal_running_and_retryable() {
+        let mut terminal = TerminalState::default();
+        terminal.activate("s1");
+        terminal.apply_opened("s1", &snapshot("p1", PtySessionState::Running));
+        terminal.begin_resize("s1", 49, 30);
+        terminal.set_resize_token("s1", "desktop-rpc-2".to_owned());
+
+        assert!(terminal.fail_resize("s1", Some("desktop-rpc-2")));
+        let view = terminal.active().expect("活动视图");
+        assert_eq!(view.state, PtyState::Running, "软失败不得改会话状态");
+        assert!(terminal.accepts_input(), "输入必须仍可用");
+        assert!(
+            view.resize_notice
+                .as_deref()
+                .is_some_and(|text| text.contains("重试")),
+            "必须给出可见的软提示"
+        );
+        assert_eq!(view.last_sent_size, None, "去抖必须回滚");
+        // 同尺寸可再次下发。
+        assert_eq!(terminal.begin_resize("s1", 49, 30), Some((49, 30)));
+        // 陈旧失败不得改动新状态。
+        terminal.set_resize_token("s1", "desktop-rpc-3".to_owned());
+        assert!(!terminal.fail_resize("s1", Some("desktop-rpc-2")));
+        assert_eq!(
+            terminal.active().and_then(|view| view.resize_token.clone()),
+            Some("desktop-rpc-3".to_owned())
+        );
     }
 
     /// 同一尺寸不重复下发（去抖）；尺寸变化才返回新值。
