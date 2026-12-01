@@ -9,6 +9,13 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
+# 并发上限：默认 4 个编译任务 + 4 个测试线程，避免把 16 核打满导致桌面卡死。
+# `.cargo/config.toml` 已声明 `build.jobs = 4`，这里再显式化一层：既让日志可见，
+# 也让被 `--config` 或外部环境覆盖时仍然保有兜底（显式环境变量优先）。
+if ([string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)) { $env:CARGO_BUILD_JOBS = "4" }
+if ([string]::IsNullOrWhiteSpace($env:RUST_TEST_THREADS)) { $env:RUST_TEST_THREADS = "4" }
+Write-Host "==> 并发上限：CARGO_BUILD_JOBS=$env:CARGO_BUILD_JOBS / RUST_TEST_THREADS=$env:RUST_TEST_THREADS" -ForegroundColor DarkGray
+
 function Invoke-Step([string]$Title, [scriptblock]$Block) {
   Write-Host "==> $Title" -ForegroundColor Cyan
   & $Block
@@ -103,17 +110,17 @@ if ($plan.rust) {
 
   if ($plan.rustScope -eq "workspace") {
     Invoke-Step "[5/7] 运行全工作区 Clippy 静态检查..." {
-      cargo clippy --workspace --all-targets --locked -- -D warnings
+      cargo clippy --workspace --all-targets --locked --jobs $env:CARGO_BUILD_JOBS -- -D warnings
     }
     Invoke-Step "[6/7] 运行全工作区 Rust 测试..." {
-      cargo test --workspace --locked
+      cargo test --workspace --locked --jobs $env:CARGO_BUILD_JOBS -- --test-threads=$env:RUST_TEST_THREADS
     }
   } elseif ($pkgArgs.Count -gt 0) {
     Invoke-Step "[5/7] 运行增量 Clippy 检查 ($($plan.rustPackages -join ', '))..." {
-      cargo clippy @pkgArgs --all-targets --locked -- -D warnings
+      cargo clippy @pkgArgs --all-targets --locked --jobs $env:CARGO_BUILD_JOBS -- -D warnings
     }
     Invoke-Step "[6/7] 运行增量 Rust 测试 ($($plan.rustPackages -join ', '))..." {
-      cargo test @pkgArgs --locked
+      cargo test @pkgArgs --locked --jobs $env:CARGO_BUILD_JOBS -- --test-threads=$env:RUST_TEST_THREADS
     }
   } else {
     Write-Error "❌ 检测器给出 crates 范围但包列表为空，拒绝误跳过 Clippy 与测试"
