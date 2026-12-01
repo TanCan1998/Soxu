@@ -233,6 +233,7 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
         turns,
         rows,
         fixture.live_steps,
+        std::collections::BTreeMap::new(),
         RetentionPolicy::default(),
         TurnPins::new(fixture.pins.live_turn, fixture.pins.selected_turn),
     ))

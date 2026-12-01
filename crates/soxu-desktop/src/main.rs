@@ -69,6 +69,11 @@ fn run(preview: Option<PreviewTimeline>) {
     );
 
     gpui_platform::application().run(move |cx: &mut App| {
+        // gpui-component 必须先于任何 Textarea/InputState 构造初始化：
+        // 它注册输入法、编辑快捷键、剪贴板与撤销重做等全局能力。
+        gpui_component::init(cx);
+        soxu_desktop::composer::init_autocomplete_keys(cx);
+        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         if let Some(preview) = preview.clone() {
             cx.set_global(preview);
         }
@@ -107,7 +112,7 @@ fn run(preview: Option<PreviewTimeline>) {
                         state.set_system_appearance(appearance);
                     });
                 });
-                cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(cx))
+                cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(window, cx))
             },
         )
         .expect("Soxu 主窗口创建失败");

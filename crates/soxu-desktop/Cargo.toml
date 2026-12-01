@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
@@ -26,7 +27,3 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-
-[dev-dependencies]
-# 投影单测需要构造带时间戳的协议快照结构。
-chrono.workspace = true

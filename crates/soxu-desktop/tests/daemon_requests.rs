@@ -12,12 +12,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use soxu_desktop::daemon::{
     ConnectionState, DaemonConnection, DaemonEndpoint, DaemonUpdate, RequestOutcome, RetryPolicy,
 };
+use soxu_desktop::ui::commands;
 use soxu_protocol::{
-    ClientHello, DaemonEvent, EventEnvelope, PROTOCOL_VERSION, RpcCommand, RpcRequest, RpcResponse,
-    RpcResultData, ServerHello, StateSnapshot,
+    ActionableError, ActiveTurnBehavior, ApprovalResolutionKind, ClientHello, ComposerChip,
+    ComposerChipKind, DaemonEvent, ErrorCode, EventEnvelope, HandoffScopeOptions, HandoffSelection,
+    PROTOCOL_VERSION, PendingUserInputAnswer, PendingUserInputAnswerItem, PermissionLevel,
+    RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello, StateSnapshot, ThinkingEffort,
+    TurnLifecycleState,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -98,6 +103,23 @@ async fn next_request(socket: &mut StubSocket) -> RpcRequest {
             && let Ok(request) = serde_json::from_str::<RpcRequest>(raw.as_str())
         {
             return request;
+        }
+    }
+}
+
+/// 读取一帧命令并保留原始 JSON，用于断言真实线缆字段而不是只比较 Rust 变体。
+async fn next_request_wire(socket: &mut StubSocket) -> (RpcRequest, Value) {
+    loop {
+        let message = socket.next().await.expect("应还有帧").expect("帧应可读");
+        if let Message::Text(raw) = message {
+            let Ok(request) = serde_json::from_str::<RpcRequest>(raw.as_str()) else {
+                continue;
+            };
+            let command =
+                serde_json::to_value(&request.command).expect("请求命令必须可序列化回 JSON");
+            if command.get("method").is_some() {
+                return (request, command);
+            }
         }
     }
 }
@@ -409,4 +431,268 @@ async fn failure_batch_waits_for_capacity_instead_of_being_dropped() {
 
     drop(connection);
     server.abort();
+}
+
+fn write_command_fixture() -> Vec<(RpcCommand, Value)> {
+    let chip = ComposerChip {
+        id: "file-1".to_owned(),
+        kind: ComposerChipKind::File,
+        label: "main.rs".to_owned(),
+        path_or_ref: Some("src/main.rs".to_owned()),
+        target_agent: None,
+        target_model: None,
+        target_thinking: None,
+    };
+    let submitted_at =
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("固定时间戳应有效");
+    vec![
+        (
+            commands::submit_turn(
+                "s1".to_owned(),
+                "检查实现".to_owned(),
+                vec![chip.clone()],
+                ActiveTurnBehavior::Steer,
+                Some(HandoffSelection {
+                    target_agent: "claude".to_owned(),
+                    target_model: "sonnet".to_owned(),
+                    target_thinking: Some(ThinkingEffort::High),
+                }),
+                Some(HandoffScopeOptions::default()),
+            ),
+            json!({
+                "method": "submit_turn",
+                "params": {
+                    "session_id": "s1",
+                    "text": "检查实现",
+                    "chips": [{
+                        "id": "file-1",
+                        "kind": "file",
+                        "label": "main.rs",
+                        "path_or_ref": "src/main.rs",
+                        "target_agent": null,
+                        "target_model": null,
+                        "target_thinking": null
+                    }],
+                    "behavior": "steer",
+                    "handoff": {
+                        "target_agent": "claude",
+                        "target_model": "sonnet",
+                        "target_thinking": "high"
+                    },
+                    "handoff_scope": {
+                        "summary_turns": 3,
+                        "include_uncommitted_diff_paths": true,
+                        "spawn_worktree": false
+                    }
+                }
+            }),
+        ),
+        (
+            commands::stop_turn("s1".to_owned()),
+            json!({
+                "method": "stop_turn",
+                "params": { "session_id": "s1" }
+            }),
+        ),
+        (
+            commands::switch_session_capabilities(
+                "s1".to_owned(),
+                "claude".to_owned(),
+                String::new(),
+                PermissionLevel::ReadOnly,
+                Some(ThinkingEffort::Medium),
+                ActiveTurnBehavior::Queue,
+            ),
+            json!({
+                "method": "switch_session_capabilities",
+                "params": {
+                    "session_id": "s1",
+                    "agent_id": "claude",
+                    "model_id": null,
+                    "permission": "read-only",
+                    "thinking": "medium",
+                    "behavior": "queue"
+                }
+            }),
+        ),
+        (
+            commands::cancel_queued_turn("s1".to_owned(), "q1".to_owned()),
+            json!({
+                "method": "cancel_queued_turn",
+                "params": { "session_id": "s1", "queue_id": "q1" }
+            }),
+        ),
+        (
+            commands::promote_queued_turn(
+                "s1".to_owned(),
+                "q1".to_owned(),
+                ActiveTurnBehavior::Interrupt,
+            ),
+            json!({
+                "method": "promote_queued_turn",
+                "params": {
+                    "session_id": "s1",
+                    "queue_id": "q1",
+                    "target_behavior": "interrupt"
+                }
+            }),
+        ),
+        (
+            commands::resolve_approval(
+                "a1".to_owned(),
+                ApprovalResolutionKind::RejectWithGuidance,
+                Some("改用只读命令".to_owned()),
+            ),
+            json!({
+                "method": "resolve_approval",
+                "params": {
+                    "approval_id": "a1",
+                    "resolution": "reject_with_guidance",
+                    "guidance_note": "改用只读命令",
+                    "resolved_by": "soxu-desktop"
+                }
+            }),
+        ),
+        (
+            commands::submit_user_input(PendingUserInputAnswer {
+                request_id: "ask-1".to_owned(),
+                answers: vec![PendingUserInputAnswerItem {
+                    question_id: "question-1".to_owned(),
+                    selected_option_ids: vec!["option-1".to_owned()],
+                    custom_note: Some("补充".to_owned()),
+                }],
+                submitted_at,
+            }),
+            json!({
+                "method": "submit_user_input",
+                "params": {
+                    "request_id": "ask-1",
+                    "answers": [{
+                        "question_id": "question-1",
+                        "selected_option_ids": ["option-1"],
+                        "custom_note": "补充"
+                    }],
+                    "submitted_at": "2023-11-14T22:13:20Z"
+                }
+            }),
+        ),
+    ]
+}
+
+fn successful_result(method: &str) -> RpcResultData {
+    if method == "submit_turn" {
+        RpcResultData::TurnSubmitted {
+            session_id: "s1".to_owned(),
+            lifecycle: TurnLifecycleState::Running,
+            queued_id: None,
+        }
+    } else {
+        RpcResultData::Ack
+    }
+}
+
+/// 七类写命令必须经真实 stub WS 过线，且命令名与参数保持协议 v1 形状。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_write_commands_cross_websocket_with_exact_shapes() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定回环端口");
+    let endpoint = endpoint_for(&listener);
+    let fixtures = write_command_fixture();
+
+    let server = tokio::spawn(async move {
+        let mut socket = accept(&listener).await;
+        let _ = expect_client_hello(&mut socket).await;
+        send_json(&mut socket, &server_hello(0, 0)).await;
+        for (_, expected) in &fixtures {
+            let (request, actual) = next_request_wire(&mut socket).await;
+            assert_eq!(
+                actual.get("method"),
+                expected.get("method"),
+                "写命令名必须精确匹配"
+            );
+            assert_eq!(
+                actual.get("params"),
+                expected.get("params"),
+                "写命令参数必须精确匹配"
+            );
+            let method = actual
+                .get("method")
+                .and_then(Value::as_str)
+                .expect("命令必须有 method");
+            send_json(
+                &mut socket,
+                &RpcResponse::ok(request.request_id, successful_result(method)),
+            )
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+
+    let (connection, mut updates) =
+        DaemonConnection::start(endpoint, RetryPolicy::for_tests()).expect("连接线程应能启动");
+    wait_online(&mut updates).await;
+
+    let mut request_ids = Vec::new();
+    for (command, _) in write_command_fixture() {
+        request_ids.push(connection.request(command).expect("请求应被接受"));
+    }
+    for request_id in &request_ids {
+        let outcome = wait_outcome(&mut updates, request_id).await;
+        assert!(outcome.is_ok(), "命令 {request_id} 应成功：{outcome:?}");
+    }
+
+    drop(connection);
+    server.await.expect("stub 任务应正常结束");
+}
+
+/// 服务端拒绝必须原样到达对应请求 ID，不得把一个失败套到后续操作上。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_write_command_errors_stay_bound_to_their_request() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定回环端口");
+    let endpoint = endpoint_for(&listener);
+    let fixtures = write_command_fixture();
+
+    let server = tokio::spawn(async move {
+        let mut socket = accept(&listener).await;
+        let _ = expect_client_hello(&mut socket).await;
+        send_json(&mut socket, &server_hello(0, 0)).await;
+        for (index, _) in fixtures.iter().enumerate() {
+            let (request, _) = next_request_wire(&mut socket).await;
+            send_json(
+                &mut socket,
+                &RpcResponse::err(
+                    request.request_id,
+                    ActionableError::new(
+                        ErrorCode::InternalError,
+                        format!("拒绝命令 {index}"),
+                        "本次操作未生效",
+                        "修正参数后重试",
+                    ),
+                ),
+            )
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+
+    let (connection, mut updates) =
+        DaemonConnection::start(endpoint, RetryPolicy::for_tests()).expect("连接线程应能启动");
+    wait_online(&mut updates).await;
+
+    let mut request_ids = Vec::new();
+    for (command, _) in write_command_fixture() {
+        request_ids.push(connection.request(command).expect("请求应被接受"));
+    }
+    for (index, request_id) in request_ids.iter().enumerate() {
+        let outcome = wait_outcome(&mut updates, request_id).await;
+        let error = outcome.error().expect("服务端拒绝必须保留为错误");
+        assert_eq!(error.summary_zh, format!("拒绝命令 {index}"));
+        assert_eq!(error.remediation_zh, "修正参数后重试");
+    }
+
+    drop(connection);
+    server.await.expect("stub 任务应正常结束");
 }

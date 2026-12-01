@@ -15,7 +15,10 @@
 //! 摘要必须出现在第一条保留轮次之前才能正确表达时序）。进行中轮次、待审批轮次与
 //! 当前选中轮次经 [`TurnPins`] 声明后**永不裁剪**。
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use soxu_protocol::ToolCallStatus;
 
 use crate::timeline::window::RowMetrics;
 
@@ -47,6 +50,8 @@ pub const USER_TURN_HEIGHT_PX: f32 = 64.0;
 pub const ASSISTANT_HEADER_HEIGHT_PX: f32 = 22.0;
 /// 工具卡折叠态单行高度（03 §2：折叠态单行展示 34px）。
 pub const TOOL_CARD_FOLDED_HEIGHT_PX: f32 = 34.0;
+/// 工具卡详情区最大高度（与输出滚动区一致）。
+pub const TOOL_DETAIL_MAX_HEIGHT_PX: f32 = 240.0;
 /// `LiveSteps` 默认折叠的单行焦点微条高度（03 §7.2：30px 紧凑脉冲条）。
 pub const LIVE_STEPS_HEIGHT_PX: f32 = 30.0;
 /// 检查点锚点横条高度（03 §4：高 26px 的 `#121212` 胶囊）。
@@ -59,6 +64,8 @@ pub const BODY_LINE_HEIGHT_PX: f32 = 20.0;
 pub const DETAIL_LINE_HEIGHT_PX: f32 = 18.0;
 /// 审批卡折叠态高度估算（头部 + 96px 详情区 + 按钮行）。
 pub const APPROVAL_CARD_HEIGHT_PX: f32 = 132.0;
+/// 审批卡展开态高度估算（风险横幅、命令、元信息、按钮和拒绝指引余量）。
+pub const APPROVAL_CARD_EXPANDED_HEIGHT_PX: f32 = 304.0;
 /// 提问卡单选项行高（03 §5：桌面 `min-height: 36px`）。
 pub const ASK_OPTION_HEIGHT_PX: f32 = 36.0;
 
@@ -112,13 +119,27 @@ pub fn estimate_height_px(kind: TimelineRowKind, expanded: bool, body_lines: usi
         }
         TimelineRowKind::ToolCard => {
             if expanded {
-                TOOL_CARD_FOLDED_HEIGHT_PX + body * DETAIL_LINE_HEIGHT_PX + 12.0
+                TOOL_CARD_FOLDED_HEIGHT_PX
+                    + 56.0
+                    + (body * DETAIL_LINE_HEIGHT_PX).min(TOOL_DETAIL_MAX_HEIGHT_PX)
             } else {
                 TOOL_CARD_FOLDED_HEIGHT_PX
             }
         }
-        TimelineRowKind::ApprovalGate => APPROVAL_CARD_HEIGHT_PX,
-        TimelineRowKind::AskQuestion => 56.0 + body * ASK_OPTION_HEIGHT_PX + 48.0,
+        TimelineRowKind::ApprovalGate => {
+            if expanded {
+                APPROVAL_CARD_EXPANDED_HEIGHT_PX
+            } else {
+                TOOL_CARD_FOLDED_HEIGHT_PX
+            }
+        }
+        TimelineRowKind::AskQuestion => {
+            if expanded {
+                104.0 + body * (ASK_OPTION_HEIGHT_PX + 4.0)
+            } else {
+                TOOL_CARD_FOLDED_HEIGHT_PX
+            }
+        }
         TimelineRowKind::Checkpoint => CHECKPOINT_ANCHOR_HEIGHT_PX,
         TimelineRowKind::LiveSteps => {
             if expanded {
@@ -188,6 +209,101 @@ pub struct TimelineRow {
     pub body_lines: usize,
     /// 视觉语义（描边/微标颜色）。
     pub tone: RowTone,
+}
+
+/// 审批卡展示与决议所需的只读数据（不保存回调或 GPUI 句柄）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalTarget {
+    /// 审批标识。
+    pub approval_id: String,
+    /// 工具类别标签。
+    pub tool_label: String,
+    /// 工作区/分支标签。
+    pub branch: String,
+    /// 待执行命令或操作原文。
+    pub command: String,
+    /// 风险说明。
+    pub warning: String,
+    /// 发起代理。
+    pub source: String,
+    /// 创建时间（界面只读展示）。
+    pub created_at: String,
+    /// 是否命中高危红线。
+    pub high_risk: bool,
+    /// 协议是否允许会话级放行。
+    pub allow_session_permitted: bool,
+    /// 已决议审计摘要（`None` 表示仍待决）。
+    pub audit: Option<String>,
+}
+
+/// 结构化提问选项（保留协议 ID，提交时原样回传）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskTargetOption {
+    pub option_id: String,
+    pub label: String,
+    pub recommended: bool,
+}
+
+/// 结构化提问单题。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskTargetQuestion {
+    pub question_id: String,
+    pub prompt: String,
+    pub multi_select: bool,
+    pub options: Vec<AskTargetOption>,
+}
+
+/// 结构化提问卡的只读数据与提交审计。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskTarget {
+    pub request_id: String,
+    pub title: String,
+    pub questions: Vec<AskTargetQuestion>,
+    pub created_at: String,
+    /// 已提交时间（`None` 表示仍待答）。
+    pub submitted_at: Option<String>,
+}
+
+/// 工具卡展示所需的只读数据。
+///
+/// 协议 v1 只提供摘要与预览行，不提供完整命令字段；渲染层不得根据标题猜测命令。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolTarget {
+    /// 工具结果摘要（可能为空）。
+    pub summary: String,
+    /// 协议下发的可展示输出预览。
+    pub preview_lines: Vec<String>,
+    /// 因预览限制未下发的行数。
+    pub hidden_lines_count: u32,
+    /// 工具调用状态。
+    pub status: ToolCallStatus,
+    /// 终端类工具的退出码（如有）。
+    pub exit_code: Option<i32>,
+}
+
+impl ToolTarget {
+    /// 复制摘要；摘要为空时返回 `None`，不制造占位内容。
+    pub fn copy_summary(&self) -> Option<String> {
+        (!self.summary.trim().is_empty()).then(|| self.summary.clone())
+    }
+
+    /// 复制协议实际下发的输出预览。
+    pub fn copy_output(&self) -> Option<String> {
+        (!self.preview_lines.is_empty()).then(|| self.preview_lines.join("\n"))
+    }
+}
+
+/// 行交互目标（只保存协议标识与必要只读数据，不保存回调或 GPUI 句柄）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimelineRowTarget {
+    /// 权限审批：高危审批禁止会话级放行。
+    Approval(ApprovalTarget),
+    /// 结构化提问。
+    Ask(AskTarget),
+    /// Git 检查点预览。
+    Checkpoint { checkpoint_id: String },
+    /// 工具卡摘要、输出预览和状态。
+    Tool(ToolTarget),
 }
 
 impl TimelineRow {
@@ -427,6 +543,7 @@ fn turn_row_bounds(turns: &[TurnSnapshot], rows_len: usize) -> Vec<(usize, usize
 pub struct TimelineSnapshot {
     turns: Rc<Vec<TurnSnapshot>>,
     rows: Rc<Vec<TimelineRow>>,
+    targets: Rc<BTreeMap<RowId, TimelineRowTarget>>,
     metrics: Rc<RowMetrics>,
     turn_tops: Rc<Vec<f32>>,
     live_steps: Option<String>,
@@ -440,6 +557,7 @@ impl PartialEq for TimelineSnapshot {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.turns, &other.turns)
             && Rc::ptr_eq(&self.rows, &other.rows)
+            && Rc::ptr_eq(&self.targets, &other.targets)
             && self.reset_generation == other.reset_generation
             && self.live_steps == other.live_steps
     }
@@ -460,10 +578,21 @@ impl TimelineSnapshot {
         rows: Vec<TimelineRow>,
         live_steps: Option<String>,
     ) -> Self {
+        Self::new_with_targets(turns, rows, live_steps, BTreeMap::new())
+    }
+
+    /// 构建带行交互目标的时间线快照。
+    pub fn new_with_targets(
+        turns: Vec<TurnSnapshot>,
+        rows: Vec<TimelineRow>,
+        live_steps: Option<String>,
+        targets: BTreeMap<RowId, TimelineRowTarget>,
+    ) -> Self {
         Self::new_with_retention(
             turns,
             rows,
             live_steps,
+            targets,
             RetentionPolicy::default(),
             TurnPins::default(),
         )
@@ -474,18 +603,27 @@ impl TimelineSnapshot {
         turns: Vec<TurnSnapshot>,
         rows: Vec<TimelineRow>,
         live_steps: Option<String>,
+        targets: BTreeMap<RowId, TimelineRowTarget>,
         policy: RetentionPolicy,
         pins: TurnPins,
     ) -> Self {
         let (turns, rows, retention, retention_summary) =
             apply_retention(turns, rows, policy, pins);
-        Self::from_parts(turns, rows, live_steps, retention, retention_summary)
+        Self::from_parts(
+            turns,
+            rows,
+            live_steps,
+            targets,
+            retention,
+            retention_summary,
+        )
     }
 
     fn from_parts(
         turns: Vec<TurnSnapshot>,
         rows: Vec<TimelineRow>,
         live_steps: Option<String>,
+        targets: BTreeMap<RowId, TimelineRowTarget>,
         retention: RetentionStats,
         retention_summary: Option<RetentionSummary>,
     ) -> Self {
@@ -498,6 +636,7 @@ impl TimelineSnapshot {
         Self {
             turns: Rc::new(turns),
             rows: Rc::new(rows),
+            targets: Rc::new(targets),
             metrics: Rc::new(metrics),
             turn_tops: Rc::new(turn_tops),
             live_steps,
@@ -526,6 +665,11 @@ impl TimelineSnapshot {
     /// 行列表。
     pub fn rows(&self) -> &[TimelineRow] {
         &self.rows
+    }
+
+    /// 指定行的交互目标。
+    pub fn target(&self, row_id: RowId) -> Option<&TimelineRowTarget> {
+        self.targets.get(&row_id)
     }
 
     /// 行高度量（构建时算好）。
@@ -944,6 +1088,7 @@ mod tests {
             turns,
             rows,
             None,
+            BTreeMap::new(),
             RetentionPolicy::default(),
             pins,
         );
@@ -985,6 +1130,7 @@ mod tests {
             turns,
             rows,
             None,
+            BTreeMap::new(),
             RetentionPolicy {
                 max_turns: 0,
                 max_bytes: usize::MAX,
@@ -1004,6 +1150,7 @@ mod tests {
             turns,
             rows,
             None,
+            BTreeMap::new(),
             RetentionPolicy::unlimited(),
             TurnPins::default(),
         );

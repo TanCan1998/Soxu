@@ -22,12 +22,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, prelude::*, px,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use crate::composer::render_for_window;
+use crate::composer::{ComposerEvent, ComposerView};
 use crate::daemon::{
     ConnectionState, DaemonConnection, DaemonEndpoint, DaemonProjection, DaemonStatus,
     DaemonUpdate, RequestOutcome, RetryPolicy,
@@ -39,8 +40,10 @@ use crate::right_panel;
 use crate::search::{SearchAction, SearchCatalog, SearchItem, SearchSection};
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::{self};
-use crate::timeline::TimelineView;
-use crate::ui::requests::{PendingRequestKind, RequestResolution, RequestTracker};
+use crate::timeline::{TimelineView, model::TimelineSnapshot};
+use crate::ui::interrupt::{INTERRUPT_IDLE_TIMEOUT_MS, InterruptCoordinator, InterruptRequest};
+use crate::ui::requests::{PendingRequestKind, RequestContext, RequestResolution, RequestTracker};
+use crate::ui::session_runtime::SessionRuntime;
 use crate::ui::state::{
     ActionBus, ActionContext, Effect, ToastLevel, WorkbenchAction, WorkbenchState,
 };
@@ -50,7 +53,10 @@ use crate::ui::tree::SidebarRow;
 use crate::ui::views::{self, ShellFocusHandles, WorkbenchHost};
 use crate::ui::widgets::ease_out_expo;
 
-use soxu_protocol::{RpcResultData, StateSnapshot};
+use soxu_protocol::{
+    ActiveTurnBehavior, ApprovalResolutionKind, PendingUserInputAnswer, RpcCommand, RpcResultData,
+    StateSnapshot, TurnLifecycleState,
+};
 
 /// 主题过渡的逐帧状态。
 struct ThemeTransition {
@@ -71,6 +77,14 @@ pub struct WorkbenchShell {
     i18n: I18n,
     /// 中栏主对话时间线（M5-A）。
     timeline: Entity<TimelineView>,
+    /// 输入舱（#307）：真实多行文本、草稿、权限、队列与遥测。
+    composer: Entity<ComposerView>,
+    /// Daemon 快照/事件到时间线与会话状态的纯内存投影。
+    runtime: SessionRuntime,
+    /// 右栏持久状态（#307 仅接线“聚焦 Diff”，不加载真实数据）。
+    right_panel: crate::right_panel::RightPanelState,
+    /// 右栏根焦点句柄。
+    diff_focus: FocusHandle,
     /// 命令面板输入框。
     search_field: Entity<TextField>,
     /// 设置面板搜索框。
@@ -89,6 +103,20 @@ pub struct WorkbenchShell {
     connection: Option<DaemonConnection>,
     /// 在途请求登记。
     requests: RequestTracker,
+    /// 运行中打断的客户端两阶段协调（停止确认 + 空闲事件）。
+    interrupts: InterruptCoordinator,
+    /// 从后台读循环收下、等待下一帧在有窗口上下文里回滚/回填的请求结局。
+    pending_resolutions: Vec<RequestResolution>,
+    /// 快照到达后待应用给输入舱的会话/权限/能力。
+    pending_composer_snapshot: Option<Arc<StateSnapshot>>,
+    /// 已应用到输入舱的会话 ID，用于检测页签切换。
+    composer_session: Option<String>,
+    /// 时间线是否需要按 120ms 节拍提交。
+    timeline_dirty: bool,
+    /// 最近一次时间线提交时刻（120ms 合批上限）。
+    last_timeline_flush_ms: u64,
+    /// 首屏/会话切换需要绕过节拍立即提交。
+    force_timeline_flush: bool,
     /// 主题过渡（`None` 表示无过渡）。
     theme_transition: Option<ThemeTransition>,
     /// 当前毫秒时钟（由定时器推进）。
@@ -113,7 +141,7 @@ struct DaemonViewState {
 
 impl WorkbenchShell {
     /// 创建壳层状态。
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut daemon = DaemonViewState::default();
         let connection = if cx.try_global::<PreviewTimeline>().is_some() {
             None
@@ -130,13 +158,20 @@ impl WorkbenchShell {
         let search_field = cx.new(|cx| TextField::new("搜索会话 / 文件 / 命令...", cx));
         let settings_field = cx.new(|cx| TextField::new("搜索设置分区与配置项", cx));
         let pairing_field = cx.new(|cx| TextField::new("6 位配对码或 #offer= 链接", cx));
+        let composer = cx.new(|cx| ComposerView::new(window, cx));
+        let timeline = cx.new(TimelineView::new);
+        let diff_focus = cx.focus_handle();
 
         let mut shell = Self {
             state: WorkbenchState::new(),
             bus: ActionBus::new(),
             focus_handles,
             i18n: I18n::new(),
-            timeline: cx.new(TimelineView::new),
+            timeline,
+            composer,
+            runtime: SessionRuntime::new(),
+            right_panel: crate::right_panel::RightPanelState::placeholder(),
+            diff_focus,
             search_field,
             settings_field,
             pairing_field,
@@ -146,6 +181,13 @@ impl WorkbenchShell {
             daemon,
             connection,
             requests: RequestTracker::new(),
+            interrupts: InterruptCoordinator::new(),
+            pending_resolutions: Vec::new(),
+            pending_composer_snapshot: None,
+            composer_session: None,
+            timeline_dirty: false,
+            last_timeline_flush_ms: 0,
+            force_timeline_flush: true,
             theme_transition: None,
             now_ms: 0,
             last_palette: theme_state::current(cx).palette(),
@@ -182,7 +224,27 @@ impl WorkbenchShell {
                 this.dispatch_action(action, cx);
             },
         );
-        shell._subscriptions = vec![search_sub, settings_sub, pairing_sub];
+        let composer_sub = cx.subscribe_in(
+            &shell.composer,
+            window,
+            |this, _entity, event: &ComposerEvent, window, cx| {
+                this.on_composer_event(event, window, cx);
+            },
+        );
+        let timeline_sub = cx.subscribe_in(
+            &shell.timeline,
+            window,
+            |this, _entity, event: &crate::timeline::view::TimelineEvent, window, cx| {
+                this.on_timeline_event(event, window, cx);
+            },
+        );
+        shell._subscriptions = vec![
+            search_sub,
+            settings_sub,
+            pairing_sub,
+            composer_sub,
+            timeline_sub,
+        ];
 
         // 时钟：Toast 自动消退 + 命令面板 90ms 防抖推进。
         cx.spawn(async move |this, cx| {
@@ -226,7 +288,7 @@ impl WorkbenchShell {
             while let Some(update) = updates.recv().await {
                 let alive = this
                     .update(cx, |shell: &mut Self, cx| {
-                        shell.apply_daemon_update(update);
+                        shell.apply_daemon_update(update, cx);
                         cx.notify();
                     })
                     .is_ok();
@@ -241,16 +303,62 @@ impl WorkbenchShell {
     }
 
     /// 应用一批后台更新（纯内存，无阻塞调用）。
-    fn apply_daemon_update(&mut self, update: DaemonUpdate) {
+    fn apply_daemon_update(&mut self, update: DaemonUpdate, cx: &mut Context<Self>) {
         match update {
             DaemonUpdate::Snapshot { snapshot, status } => {
-                self.daemon.projection.apply_snapshot(snapshot);
+                self.daemon.projection.apply_snapshot(Arc::clone(&snapshot));
+                self.runtime.apply_snapshot(&snapshot);
                 self.daemon.status = status;
                 self.sync_snapshot_state();
+                self.pending_composer_snapshot = Some(snapshot);
+                self.timeline_dirty = true;
+                self.force_timeline_flush = true;
             }
             DaemonUpdate::Events { events, status } => {
+                let mut idle_sessions = Vec::new();
                 for event in &events {
                     self.daemon.projection.apply_event(&event.payload);
+                    if self.runtime.apply_event(&event.payload) {
+                        self.timeline_dirty = true;
+                    }
+                    match &event.payload {
+                        soxu_protocol::DaemonEvent::SessionUpdated(summary) => {
+                            self.composer.update(cx, |composer, cx| {
+                                composer.update_session(summary, cx);
+                            });
+                            if summary.lifecycle == TurnLifecycleState::Idle {
+                                idle_sessions.push(summary.session_id.clone());
+                            }
+                        }
+                        soxu_protocol::DaemonEvent::QueueUpdated { session_id, queued } => {
+                            self.composer.update(cx, |composer, cx| {
+                                composer.update_queue(session_id, queued.clone(), cx);
+                            });
+                        }
+                        soxu_protocol::DaemonEvent::SessionTelemetryUpdated {
+                            session_id,
+                            stats,
+                        } => {
+                            self.composer.update(cx, |composer, cx| {
+                                composer.update_telemetry(session_id, stats.clone(), cx);
+                            });
+                        }
+                        soxu_protocol::DaemonEvent::ErrorRaised { session_id, error } => {
+                            let detail = session_id.as_ref().map_or_else(
+                                || Some(error.remediation_zh.clone()),
+                                |session_id| {
+                                    Some(format!("会话 {session_id}：{}", error.remediation_zh))
+                                },
+                            );
+                            self.toasts_push(
+                                ToastLevel::Danger,
+                                error.summary_zh.clone(),
+                                detail,
+                                cx,
+                            );
+                        }
+                        _ => {}
+                    }
                 }
                 self.daemon.applied_events = self
                     .daemon
@@ -258,6 +366,9 @@ impl WorkbenchShell {
                     .saturating_add(u64::try_from(events.len()).unwrap_or(u64::MAX));
                 self.daemon.status = status;
                 self.sync_snapshot_state();
+                for session_id in idle_sessions {
+                    self.on_session_idle(&session_id, cx);
+                }
             }
             DaemonUpdate::Status(status) => {
                 self.daemon.status = status;
@@ -267,7 +378,7 @@ impl WorkbenchShell {
                 outcome,
             } => {
                 if let Some(resolution) = self.requests.resolve(&request_id, outcome) {
-                    self.report_resolutions(vec![resolution]);
+                    self.pending_resolutions.push(resolution);
                 }
             }
             DaemonUpdate::RequestsFailed {
@@ -275,12 +386,13 @@ impl WorkbenchShell {
                 outcome,
             } => {
                 let resolutions = self.requests.resolve_many(&request_ids, outcome);
-                self.report_resolutions(resolutions);
+                self.pending_resolutions.extend(resolutions);
             }
         }
         if self.daemon.projection.has_snapshot() {
             self.daemon.status.counts = self.daemon.projection.counts();
         }
+        self.sync_composer_connection(cx);
     }
 
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
@@ -291,6 +403,25 @@ impl WorkbenchShell {
         self.state.tabs.sync_from_sessions(&snapshot.sessions);
         self.rebuild_rows(Some(&snapshot));
         self.rebuild_catalog(Some(&snapshot));
+    }
+
+    fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {
+        let connected = matches!(self.daemon.status.state, ConnectionState::Online);
+        self.composer
+            .update(cx, |composer, cx| composer.set_connected(connected, cx));
+        if !connected {
+            for request in self.interrupts.drain() {
+                let message = "连接中断，打断未完成；原草稿已保留，恢复连接后可重试".to_owned();
+                self.composer
+                    .update(cx, |composer, cx| composer.submit_failed(&message, cx));
+                self.toasts_push(
+                    ToastLevel::Warning,
+                    format!("会话 {} 的打断已取消", request.session_id),
+                    Some(message.clone()),
+                    cx,
+                );
+            }
+        }
     }
 
     fn rebuild_rows(&mut self, snapshot: Option<&StateSnapshot>) {
@@ -332,23 +463,130 @@ impl WorkbenchShell {
         self.catalog = catalog;
     }
 
-    fn report_resolutions(&mut self, resolutions: Vec<RequestResolution>) {
+    fn flush_pending_resolutions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resolutions = std::mem::take(&mut self.pending_resolutions);
+        if !resolutions.is_empty() {
+            self.report_resolutions(resolutions, window, cx);
+        }
+    }
+
+    fn report_resolutions(
+        &mut self,
+        resolutions: Vec<RequestResolution>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for resolution in resolutions {
-            match &resolution.outcome {
-                RequestOutcome::Ok(result) => self.on_request_ok(resolution.kind, result.as_ref()),
+            match resolution.outcome {
+                RequestOutcome::Ok(result) => self.on_request_ok(
+                    resolution.kind,
+                    result.as_ref(),
+                    resolution.context,
+                    window,
+                    cx,
+                ),
                 RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
+                    self.on_request_failed(resolution.kind, resolution.context, &error, cx);
                     let (title, summary, remediation) = (
                         resolution.kind.failure_title().to_owned(),
                         error.summary_zh.clone(),
                         error.remediation_zh.clone(),
                     );
-                    self.push_error_toast(&title, summary, remediation);
+                    self.push_error_toast(&title, summary, remediation, cx);
                 }
             }
         }
     }
 
-    fn on_request_ok(&mut self, kind: PendingRequestKind, result: &RpcResultData) {
+    fn on_request_failed(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<RequestContext>,
+        error: &soxu_protocol::ActionableError,
+        cx: &mut Context<Self>,
+    ) {
+        let message = format!(
+            "{}；{}",
+            error.summary_zh.trim(),
+            error.remediation_zh.trim()
+        );
+        match (kind, context) {
+            (PendingRequestKind::SubmitTurn, _) => {
+                self.composer
+                    .update(cx, |composer, cx| composer.submit_failed(&message, cx));
+            }
+            (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
+                self.interrupts.stop_failed(&request.session_id);
+                self.composer.update(cx, |composer, cx| {
+                    composer.submit_failed(&format!("打断准备失败，草稿保留：{message}"), cx);
+                });
+            }
+            (
+                PendingRequestKind::SwitchSessionCapabilities,
+                Some(RequestContext::PermissionSwitch {
+                    session_id,
+                    requested,
+                    previous,
+                }),
+            ) => {
+                self.composer.update(cx, |composer, cx| {
+                    composer.permission_settled(&session_id, requested, Some(previous), false, cx);
+                });
+            }
+            (
+                PendingRequestKind::CancelQueuedTurn,
+                Some(RequestContext::CancelQueued {
+                    session_id,
+                    index,
+                    item,
+                    refill,
+                }),
+            ) => {
+                let action = if refill { "回填" } else { "取消" };
+                let notice = format!("{action}待发任务失败，已按服务端快照恢复队列：{message}");
+                self.composer.update(cx, |composer, cx| {
+                    composer.restore_queue_item(&session_id, index, item, cx);
+                    composer.show_notice(&notice, cx);
+                });
+            }
+            (
+                PendingRequestKind::PromoteQueuedTurn,
+                Some(RequestContext::PromoteQueued { session_id, queue }),
+            ) => {
+                let notice = format!("提级待发任务失败，已恢复队列：{message}");
+                self.composer.update(cx, |composer, cx| {
+                    composer.restore_queue(&session_id, queue, cx);
+                    composer.show_notice(&notice, cx);
+                });
+            }
+            (
+                PendingRequestKind::ResolveApproval,
+                Some(RequestContext::ResolveApproval { approval_id, .. }),
+            ) => {
+                self.timeline.update(cx, |timeline, cx| {
+                    timeline.approval_settled(&approval_id, Some(message), cx);
+                });
+            }
+            (
+                PendingRequestKind::SubmitUserInput,
+                Some(RequestContext::SubmitUserInput { request_id }),
+            ) => {
+                self.timeline.update(cx, |timeline, cx| {
+                    timeline.ask_settled(&request_id, Some(message), cx);
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn on_request_ok(
+        &mut self,
+        kind: PendingRequestKind,
+        result: &RpcResultData,
+        context: Option<RequestContext>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let RpcResultData::QuickChatCreated(chat) = result {
             self.state.tabs.open(SessionTab::new(
                 chat.chat_id.clone(),
@@ -357,20 +595,130 @@ impl WorkbenchShell {
                 TabStatus::Idle,
             ));
         }
+        match (kind, context) {
+            (
+                PendingRequestKind::SubmitTurn,
+                Some(RequestContext::SubmitTurn {
+                    session_id,
+                    text,
+                    chips,
+                    ..
+                }),
+            ) => {
+                if matches!(result, RpcResultData::TurnSubmitted { .. }) {
+                    self.composer.update(cx, |composer, cx| {
+                        composer.submit_succeeded(&session_id, &text, &chips, window, cx);
+                    });
+                } else {
+                    self.push_error_toast(
+                        kind.failure_title(),
+                        "守护进程未返回回合提交确认，草稿保持不变".to_owned(),
+                        "检查守护进程版本与 RpcResultData::TurnSubmitted 兼容性后重试".to_owned(),
+                        cx,
+                    );
+                    return;
+                }
+            }
+            (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
+                if !matches!(result, RpcResultData::Ack) {
+                    self.interrupts.stop_failed(&request.session_id);
+                    self.push_error_toast(
+                        kind.failure_title(),
+                        "守护进程未返回停止确认，打断未继续".to_owned(),
+                        "草稿保持不变；请等待会话空闲或恢复连接后重试".to_owned(),
+                        cx,
+                    );
+                    return;
+                }
+                if let Some(next) = self.interrupts.stop_succeeded(&request.session_id) {
+                    self.send_interrupt_submit(next, cx);
+                } else {
+                    self.composer.update(cx, |composer, cx| {
+                        composer.show_pending("已请求停止当前回合，等待会话空闲后自动发送", cx);
+                    });
+                }
+                return;
+            }
+            (
+                PendingRequestKind::SwitchSessionCapabilities,
+                Some(RequestContext::PermissionSwitch {
+                    session_id,
+                    requested,
+                    previous,
+                }),
+            ) => {
+                self.composer.update(cx, |composer, cx| {
+                    composer.permission_settled(&session_id, requested, Some(previous), true, cx);
+                });
+            }
+            (
+                PendingRequestKind::CancelQueuedTurn,
+                Some(RequestContext::CancelQueued {
+                    session_id,
+                    item,
+                    refill,
+                    ..
+                }),
+            ) if refill => {
+                self.composer.update(cx, |composer, cx| {
+                    composer.refill_queued(
+                        &session_id,
+                        item.text.clone(),
+                        item.chips.clone(),
+                        window,
+                        cx,
+                    );
+                });
+            }
+            (
+                PendingRequestKind::ResolveApproval,
+                Some(RequestContext::ResolveApproval { approval_id, .. }),
+            ) => {
+                self.timeline.update(cx, |timeline, cx| {
+                    timeline.approval_settled(&approval_id, None, cx);
+                });
+            }
+            (PendingRequestKind::SubmitUserInput, Some(RequestContext::SubmitUserInput { .. }))
+                if matches!(result, RpcResultData::Ack) =>
+            {
+                self.toasts_push(
+                    ToastLevel::Info,
+                    "回答已送达守护进程，等待 UserInputSubmitted 事件确认".to_owned(),
+                    None,
+                    cx,
+                );
+                return;
+            }
+            _ => {}
+        }
         let label = kind.success_label().to_owned();
-        self.toasts_push(ToastLevel::Success, label, None);
+        self.toasts_push(ToastLevel::Success, label, None, cx);
     }
 
-    fn push_error_toast(&mut self, title: &str, summary: String, remediation: String) {
+    fn push_error_toast(
+        &mut self,
+        title: &str,
+        summary: String,
+        remediation: String,
+        cx: &mut Context<Self>,
+    ) {
         self.toasts_push(
             ToastLevel::Danger,
             format!("{title}：{summary}"),
             Some(remediation),
+            cx,
         );
     }
 
-    fn toasts_push(&mut self, level: ToastLevel, title: String, detail: Option<String>) {
+    fn toasts_push(
+        &mut self,
+        level: ToastLevel,
+        title: String,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.state.toasts.push(level, title, detail, self.now_ms);
+        cx.notify();
     }
 
     /// 纯逻辑切片：当前连接状态（供测试与视图消费）。
@@ -427,7 +775,7 @@ impl WorkbenchShell {
     fn apply_effects_without_window(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
         for effect in effects {
             match effect {
-                Effect::Daemon { kind, command } => self.send_request(kind, command),
+                Effect::Daemon { kind, command } => self.send_request(kind, command, cx),
                 Effect::RestoreFocus(target) => {
                     let handle = match target {
                         crate::ui::overlay::FocusReturn::SearchTrigger => {
@@ -474,7 +822,7 @@ impl WorkbenchShell {
     fn apply_effects(&mut self, effects: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         for effect in effects {
             match effect {
-                Effect::Daemon { kind, command } => self.send_request(kind, command),
+                Effect::Daemon { kind, command } => self.send_request(kind, command, cx),
                 Effect::RestoreFocus(target) => {
                     let handle = match target {
                         crate::ui::overlay::FocusReturn::SearchTrigger => {
@@ -558,32 +906,452 @@ impl WorkbenchShell {
         }
     }
 
-    fn send_request(&mut self, kind: PendingRequestKind, command: soxu_protocol::RpcCommand) {
+    fn send_request(
+        &mut self,
+        kind: PendingRequestKind,
+        command: RpcCommand,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_request_with_context(kind, command, None, cx);
+    }
+
+    fn send_request_with_context(
+        &mut self,
+        kind: PendingRequestKind,
+        command: RpcCommand,
+        context: Option<RequestContext>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(connection) = &self.connection else {
+            let error = crate::daemon::transport_error(
+                "守护进程连接线程未启动",
+                "确认本机守护进程可访问；预览模式（--preview-fixture）不连接守护进程",
+            );
+            self.on_request_failed(kind, context, &error, cx);
             self.push_error_toast(
                 kind.failure_title(),
-                "守护进程连接线程未启动".to_owned(),
-                "确认本机守护进程可访问；预览模式（--preview-fixture）不连接守护进程".to_owned(),
+                error.summary_zh,
+                error.remediation_zh,
+                cx,
             );
             return;
         };
         match connection.request(command) {
-            Ok(request_id) => self.requests.begin(request_id, kind),
+            Ok(request_id) => {
+                self.requests.begin_with_context(request_id, kind, context);
+            }
             Err(error) => {
                 let actionable = error.actionable();
                 let (summary, remediation) = (
                     actionable.summary_zh.clone(),
                     actionable.remediation_zh.clone(),
                 );
+                self.on_request_failed(kind, context, &actionable, cx);
                 let title = kind.failure_title().to_owned();
-                self.push_error_toast(&title, summary, remediation);
+                self.push_error_toast(&title, summary, remediation, cx);
             }
+        }
+    }
+
+    fn begin_interrupt(&mut self, request: InterruptRequest, cx: &mut Context<Self>) {
+        let session_id = request.session_id.clone();
+        let deadline = self.now_ms.saturating_add(INTERRUPT_IDLE_TIMEOUT_MS);
+        if !self.interrupts.begin(request.clone(), deadline) {
+            let message = "该会话已有打断请求在等待；未重复发送，也未覆盖原草稿".to_owned();
+            self.composer.update(cx, |composer, cx| {
+                composer.show_pending(&message, cx);
+            });
+            self.toasts_push(
+                ToastLevel::Warning,
+                "打断请求已在等待".to_owned(),
+                Some(message),
+                cx,
+            );
+            return;
+        }
+        self.composer.update(cx, |composer, cx| {
+            composer.show_pending("正在停止当前回合；确认并收到空闲事件后将自动发送", cx);
+        });
+        self.send_request_with_context(
+            PendingRequestKind::StopTurn,
+            crate::ui::commands::stop_turn(session_id),
+            Some(RequestContext::InterruptStop { request }),
+            cx,
+        );
+    }
+
+    fn send_interrupt_submit(&mut self, request: InterruptRequest, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            composer.show_pending("当前回合已停止，正在发送新指令", cx);
+        });
+        // 已确认空闲时发送 `Queue`：正常情况下立即开启新回合；若其它客户端
+        // 恰好抢先开启回合，服务端会安全排队而不是再次拒绝 Interrupt。
+        let behavior = ActiveTurnBehavior::Queue;
+        self.send_request_with_context(
+            PendingRequestKind::SubmitTurn,
+            crate::ui::commands::submit_turn(
+                request.session_id.clone(),
+                request.text.clone(),
+                request.chips.clone(),
+                behavior,
+                request.handoff.clone(),
+                request.handoff_scope,
+            ),
+            Some(RequestContext::SubmitTurn {
+                session_id: request.session_id,
+                text: request.text,
+                chips: request.chips,
+                behavior,
+            }),
+            cx,
+        );
+    }
+
+    fn on_session_idle(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if let Some(request) = self.interrupts.observe_idle(session_id) {
+            self.send_interrupt_submit(request, cx);
+        }
+    }
+
+    fn on_composer_event(
+        &mut self,
+        event: &ComposerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ComposerEvent::Submit {
+                session_id,
+                text,
+                chips,
+                behavior,
+                lifecycle,
+                handoff,
+                handoff_scope,
+            } => {
+                if *behavior == ActiveTurnBehavior::Interrupt
+                    && *lifecycle == TurnLifecycleState::Running
+                {
+                    self.begin_interrupt(
+                        InterruptRequest {
+                            session_id: session_id.clone(),
+                            text: text.clone(),
+                            chips: chips.clone(),
+                            handoff: handoff.clone(),
+                            handoff_scope: *handoff_scope,
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                self.send_request_with_context(
+                    PendingRequestKind::SubmitTurn,
+                    crate::ui::commands::submit_turn(
+                        session_id.clone(),
+                        text.clone(),
+                        chips.clone(),
+                        *behavior,
+                        handoff.clone(),
+                        *handoff_scope,
+                    ),
+                    Some(RequestContext::SubmitTurn {
+                        session_id: session_id.clone(),
+                        text: text.clone(),
+                        chips: chips.clone(),
+                        behavior: *behavior,
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::Stop { session_id } => {
+                if self.interrupts.is_pending(session_id) {
+                    self.composer.update(cx, |composer, cx| {
+                        composer.show_pending("正在等待当前回合退出，不重复发送停止请求", cx);
+                    });
+                    return;
+                }
+                self.send_request_with_context(
+                    PendingRequestKind::StopTurn,
+                    crate::ui::commands::stop_turn(session_id.clone()),
+                    Some(RequestContext::StopTurn {
+                        session_id: session_id.clone(),
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::SwitchPermission {
+                session_id,
+                previous,
+                requested,
+                agent_id,
+                model_id,
+                thinking,
+                behavior,
+            } => {
+                self.send_request_with_context(
+                    PendingRequestKind::SwitchSessionCapabilities,
+                    crate::ui::commands::switch_session_capabilities(
+                        session_id.clone(),
+                        agent_id.clone(),
+                        model_id.clone(),
+                        *requested,
+                        *thinking,
+                        *behavior,
+                    ),
+                    Some(RequestContext::PermissionSwitch {
+                        session_id: session_id.clone(),
+                        requested: *requested,
+                        previous: *previous,
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::CancelQueued {
+                session_id,
+                queue_id,
+                index,
+                item,
+                refill,
+            } => {
+                self.send_request_with_context(
+                    PendingRequestKind::CancelQueuedTurn,
+                    crate::ui::commands::cancel_queued_turn(session_id.clone(), queue_id.clone()),
+                    Some(RequestContext::CancelQueued {
+                        session_id: session_id.clone(),
+                        index: *index,
+                        item: item.clone(),
+                        refill: *refill,
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::PromoteQueued {
+                session_id,
+                queue_id,
+                behavior,
+                queue,
+            } => {
+                self.send_request_with_context(
+                    PendingRequestKind::PromoteQueuedTurn,
+                    crate::ui::commands::promote_queued_turn(
+                        session_id.clone(),
+                        queue_id.clone(),
+                        *behavior,
+                    ),
+                    Some(RequestContext::PromoteQueued {
+                        session_id: session_id.clone(),
+                        queue: queue.clone(),
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::FocusDiff => {
+                self.state.inspector.visible = true;
+                self.right_panel
+                    .activate(crate::right_panel::RightPanelTab::Diff);
+                let viewport = window.viewport_size();
+                let plan = WorkbenchGeometry::for_logical_size(
+                    viewport.width.as_f32(),
+                    viewport.height.as_f32(),
+                )
+                .plan;
+                if rendered(plan.inspector) {
+                    self.diff_focus.focus(window, cx);
+                } else {
+                    self.toasts_push(
+                        ToastLevel::Info,
+                        "当前窄视口不并排右栏".to_owned(),
+                        Some(
+                            "已切到变更对比页签；拉宽窗口或使用后续 #308 的抽屉接线后可直接聚焦"
+                                .to_owned(),
+                        ),
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            ComposerEvent::Notice { message } => {
+                self.composer.update(cx, |composer, cx| {
+                    composer.show_notice(message, cx);
+                });
+                self.toasts_push(ToastLevel::Warning, message.clone(), None, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_timeline_event(
+        &mut self,
+        event: &crate::timeline::view::TimelineEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            crate::timeline::view::TimelineEvent::ResolveApproval {
+                approval_id,
+                action,
+                guidance_note,
+            } => {
+                let Some(approval) = self.runtime.pending_approval(approval_id).cloned() else {
+                    let message = "该审批已被其它端处理，当前状态已保留先到结果".to_owned();
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.approval_settled(approval_id, Some(message.clone()), cx);
+                    });
+                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    return;
+                };
+                let note = match validate_approval_decision(
+                    *action,
+                    approval.high_risk,
+                    approval.allow_session_permitted,
+                    guidance_note.as_deref(),
+                ) {
+                    Ok(note) => note,
+                    Err(message) => {
+                        let message = message.to_owned();
+                        self.timeline.update(cx, |timeline, cx| {
+                            timeline.approval_settled(approval_id, Some(message.clone()), cx);
+                        });
+                        self.toasts_push(ToastLevel::Danger, message, None, cx);
+                        return;
+                    }
+                };
+                self.send_request_with_context(
+                    PendingRequestKind::ResolveApproval,
+                    crate::ui::commands::resolve_approval(approval_id.clone(), *action, note),
+                    Some(RequestContext::ResolveApproval {
+                        approval_id: approval_id.clone(),
+                        action: *action,
+                        guidance_note: guidance_note.clone(),
+                    }),
+                    cx,
+                );
+            }
+            crate::timeline::view::TimelineEvent::SubmitAsk {
+                request_id,
+                answers,
+            } => {
+                if self.runtime.pending_input(request_id).is_none() {
+                    let message = "该结构化提问已被处理；未重复提交答案".to_owned();
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.ask_settled(request_id, Some(message.clone()), cx);
+                    });
+                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    return;
+                }
+                if answers.is_empty()
+                    || answers.iter().any(|answer| {
+                        answer.selected_option_ids.is_empty()
+                            && answer
+                                .custom_note
+                                .as_ref()
+                                .is_none_or(|note| note.trim().is_empty())
+                    })
+                {
+                    let message = "每道题至少选择一个选项或填写自定义补充".to_owned();
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.ask_settled(request_id, Some(message.clone()), cx);
+                    });
+                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    return;
+                }
+                self.send_request_with_context(
+                    PendingRequestKind::SubmitUserInput,
+                    crate::ui::commands::submit_user_input(PendingUserInputAnswer {
+                        request_id: request_id.clone(),
+                        answers: answers.clone(),
+                        submitted_at: Utc::now(),
+                    }),
+                    Some(RequestContext::SubmitUserInput {
+                        request_id: request_id.clone(),
+                    }),
+                    cx,
+                );
+            }
+            crate::timeline::view::TimelineEvent::PreviewCheckpoint { checkpoint_id } => {
+                self.toasts_push(
+                    ToastLevel::Info,
+                    format!("打开检查点 {checkpoint_id} 的回退预览"),
+                    Some("仅预览，不执行任何写操作；执行能力仍受 M3 授权边界约束".to_owned()),
+                    cx,
+                );
+                self.dispatch_workbench(
+                    WorkbenchAction::OpenModal(crate::modals::ModalKind::Rewind),
+                    window,
+                    cx,
+                );
+            }
+            crate::timeline::view::TimelineEvent::CopyToolText { text } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.toasts_push(ToastLevel::Info, "已复制工具卡内容".to_owned(), None, cx);
+            }
+        }
+    }
+
+    fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.pending_composer_snapshot.take() {
+            self.composer.update(cx, |composer, cx| {
+                composer.sync_snapshot(&snapshot, window, cx);
+            });
+        }
+
+        let active = self.state.tabs.active_id().map(str::to_owned);
+        if self.composer_session != active {
+            self.composer.update(cx, |composer, cx| {
+                composer.set_active_session(active.as_deref(), window, cx);
+            });
+            if let Some(session_id) = active.as_deref() {
+                let stats = self.runtime.telemetry(session_id);
+                self.composer.update(cx, |composer, cx| {
+                    composer.update_telemetry(session_id, stats, cx);
+                });
+            }
+            self.composer_session = active.clone();
+            self.timeline_dirty = true;
+            self.force_timeline_flush = true;
+        }
+
+        let due = self.force_timeline_flush
+            || self.now_ms.saturating_sub(self.last_timeline_flush_ms) >= 120;
+        if self.timeline_dirty && due {
+            let preview_mode = cx.try_global::<PreviewTimeline>().is_some();
+            match active.as_deref() {
+                Some(session_id) if self.runtime.has_session(session_id) => {
+                    let snapshot = self.runtime.timeline_snapshot(session_id);
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.apply_snapshot(snapshot, cx);
+                    });
+                }
+                None if !preview_mode => {
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.apply_snapshot(TimelineSnapshot::default(), cx);
+                    });
+                }
+                _ => {}
+            }
+            self.timeline_dirty = false;
+            self.last_timeline_flush_ms = self.now_ms;
+            self.force_timeline_flush = false;
         }
     }
 
     /// 推进时钟：Toast 自动消退与命令面板防抖。
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.now_ms = self.now_ms.saturating_add(120);
+        for request in self.interrupts.expire(self.now_ms) {
+            let message = format!(
+                "等待会话 {} 空闲超时，打断未自动发送；原草稿已保留",
+                request.session_id
+            );
+            self.composer
+                .update(cx, |composer, cx| composer.submit_failed(&message, cx));
+            self.toasts_push(
+                ToastLevel::Danger,
+                "打断未完成".to_owned(),
+                Some(message),
+                cx,
+            );
+        }
         let expired = self.state.toasts.tick(self.now_ms);
         let recomputed = self
             .state
@@ -591,6 +1359,12 @@ impl WorkbenchShell {
             .palette_mut()
             .poll(self.now_ms, &self.catalog);
         if expired > 0 || recomputed {
+            cx.notify();
+        }
+        if self.timeline_dirty
+            && (self.force_timeline_flush
+                || self.now_ms.saturating_sub(self.last_timeline_flush_ms) >= 120)
+        {
             cx.notify();
         }
     }
@@ -661,6 +1435,7 @@ impl WorkbenchHost for WorkbenchShell {
         self.rebuild_rows(None);
         self.sync_fields(cx);
         self.sync_overlay_focus(window, cx);
+        self.flush_runtime_bindings(window, cx);
         cx.notify();
     }
 
@@ -692,6 +1467,8 @@ fn rendered(vis: PanelVisibility) -> bool {
 
 impl Render for WorkbenchShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_pending_resolutions(window, cx);
+        self.flush_runtime_bindings(window, cx);
         if let Some(handle) = self.pending_focus.take().and_then(|t| self.handle_for(t)) {
             handle.focus(window, cx);
         }
@@ -710,6 +1487,7 @@ impl Render for WorkbenchShell {
         let palette_open = self.state.overlay.palette().is_open();
         let settings_open = self.state.overlay.settings().is_open();
         let any_overlay = self.state.any_overlay_open();
+        let preview_mode = cx.try_global::<PreviewTimeline>().is_some();
 
         let mut root = div()
             .flex()
@@ -751,27 +1529,33 @@ impl Render for WorkbenchShell {
             .min_w_0()
             .min_h_0()
             .bg(palette.surface_canvas);
-        if tabs_empty {
+        if tabs_empty && !preview_mode {
             canvas = canvas.child(views::render_empty_canvas(&palette));
         } else {
-            canvas = canvas
-                .child(views::render_tab_strip(
+            if !tabs_empty {
+                canvas = canvas.child(views::render_tab_strip(
                     &self.state.tabs,
                     &palette,
                     geometry.canvas_width,
                     cx,
-                ))
-                .child(self.timeline.clone())
-                .child(render_for_window(&plan, &palette, viewport.width.as_f32()));
+                ));
+            }
+            canvas = canvas.child(self.timeline.clone());
         }
+        canvas = canvas.child(self.composer.clone());
         body = body.child(canvas);
 
         if rendered(plan.inspector) && self.state.inspector.visible {
             body = body.child(
                 div()
+                    .id("right-panel")
                     .w(px(self.state.inspector.width))
                     .h_full()
-                    .child(right_panel::render_default(&palette)),
+                    .track_focus(&self.diff_focus)
+                    .tab_index(0)
+                    .tab_stop(true)
+                    .focus_visible(|style| style.border_1().border_color(palette.border_focus_ring))
+                    .child(right_panel::render(&self.right_panel, &palette)),
             );
         }
         root = root.child(body);
@@ -873,6 +1657,25 @@ impl WorkbenchShell {
     }
 }
 
+fn validate_approval_decision(
+    action: ApprovalResolutionKind,
+    high_risk: bool,
+    allow_session_permitted: bool,
+    guidance_note: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    if action == ApprovalResolutionKind::AllowSession && (high_risk || !allow_session_permitted) {
+        return Err("高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」");
+    }
+    let note = guidance_note
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(str::to_owned);
+    if action == ApprovalResolutionKind::RejectWithGuidance && note.is_none() {
+        return Err("拒绝审批必须填写非空指导意见");
+    }
+    Ok(note)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,5 +1725,43 @@ mod tests {
             (layout::SIDEBAR_DEFAULT_PX, layout::SIDEBAR_MIN_PX);
         assert!(tabbar <= 40.0);
         assert!(default_sidebar >= min_sidebar);
+    }
+
+    #[test]
+    fn approval_guard_rejects_redline_session_allow_and_empty_guidance() {
+        assert_eq!(
+            validate_approval_decision(ApprovalResolutionKind::AllowSession, true, true, None,),
+            Err("高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」")
+        );
+        assert_eq!(
+            validate_approval_decision(ApprovalResolutionKind::AllowSession, false, false, None,),
+            Err("高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」")
+        );
+        assert_eq!(
+            validate_approval_decision(
+                ApprovalResolutionKind::RejectWithGuidance,
+                false,
+                true,
+                Some("   "),
+            ),
+            Err("拒绝审批必须填写非空指导意见")
+        );
+    }
+
+    #[test]
+    fn approval_guard_trims_guidance_and_allows_routine_session_scope() {
+        assert_eq!(
+            validate_approval_decision(
+                ApprovalResolutionKind::RejectWithGuidance,
+                false,
+                true,
+                Some("  改用只读命令  "),
+            ),
+            Ok(Some("改用只读命令".to_owned()))
+        );
+        assert_eq!(
+            validate_approval_decision(ApprovalResolutionKind::AllowSession, false, true, None,),
+            Ok(None)
+        );
     }
 }
