@@ -172,15 +172,24 @@ write 后: chunks=4 total_bytes=106
 - 新增集成测试（`crates/soxu-daemon/tests/pty_lifecycle.rs`）：
   `windows_pump_answers_conpty_cursor_query_without_client_reply` —— 真实 ConPTY，
   客户端一个字节都不写，主判据是**结构性证据**（分片数 ≥2 且总字节数大于单条 `ESC[6n`），
-  不绑定任何 shell 的提示符文本；随后用两个 shell 家族都能执行的 `echo SOXU-ECHO-323`
-  断言回显与输出到达，并校验 `sequence` 从 0 严格递增、关闭/关停无活动会话。
-  实测耗时 ≈2s（全部 `pty_lifecycle` 21 条合计 42.6s）。
-- **按实际 shell 分流（CI 教训）**：首版把 `PS ` 当硬断言，在 Windows CI runner 上
-  因 `discover()` 解析到的 shell 不同或冷启动慢而误报失败。现在：主判据只看结构；
-  提示符语义仅在 `shell_is_powershell()` 为真时追加；`windows_shutdown_leaves_no_pty_child_process`
-  需要 `$PID` 自报，非 PowerShell 时打印原因并提前返回（不 `#[ignore]`、不放宽 grace）。
-  本地已用 `SOXU_PTY_SHELL=C:\Windows\System32\cmd.exe` 实跑非 PowerShell 分支，
-  用例通过并打印 `受控 shell = C:\Windows\System32\cmd.exe（powershell=false）`。
+  不绑定任何 shell 的提示符文本。
+- **不能靠数回显标记（CI 教训）**：自检命令的输出文本必须与输入文本不同，才能证明
+  命令真的被执行——PowerShell 用 `Write-Output ("SOXU-ECHO-" + 323)` → 输出 `SOXU-ECHO-323`，
+  cmd 用 `echo SOXU-ECHO-%RANDOM%` → 输出 `SOXU-ECHO-<数字>`。原因：PSReadLine 会把回显
+  按 token 上色，上色序列可能插在标记中间，于是「标记出现 ≥2 次」在回显侧根本不成形；
+  那只是渲染差异，不应报成产品缺陷。
+- **诊断内建**：失败时 panic 信息里带受控 shell 绝对路径、`size`（列×行）、
+  全部分片的 `(sequence, bytes, eos)` 与首 80 字符可打印预览（控制字符转义），
+  CI 日志直接看得出「到底收到了什么」。
+- **预算分级**：整条用例硬预算 28s，启动阶段上限 20s、命令阶段上限 10s，各阶段取
+  「剩余预算 ⌃ 本阶段上限」，不靠无限拉长单个超时。本地实测：PowerShell 分支 0.94s、
+  cmd 分支 0.42s（全部 `pty_lifecycle` 21 条 38.17s）。
+- **按实际 shell 分流**：首版把 `PS ` 当硬断言，在 Windows CI runner 上因 shell 解析差异
+  误报；现在提示符语义仅在 `shell_is_powershell()` 为真时追加；
+  `windows_shutdown_leaves_no_pty_child_process` 需要 `$PID` 自报，非 PowerShell 时
+  打印原因并提前返回（不 `#[ignore]`、不放宽 grace）。本地已用
+  `SOXU_PTY_SHELL=C:\Windows\System32\cmd.exe` 实跑非 PowerShell 分支，用例通过并打印
+  `受控 shell = C:\Windows\System32\cmd.exe（powershell=false）`。
 - 加固既有真机用例：`windows_shutdown_leaves_no_pty_child_process`（移除客户端 DSR 代答）、
   `tests/daemon_job.rs::hard_killed_daemon_leaves_no_observable_pty_descendant`（改为等提示符）。
 

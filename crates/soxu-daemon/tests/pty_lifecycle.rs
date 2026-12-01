@@ -990,6 +990,99 @@ fn windows_job_off_uses_legacy_taskkill_path() {
     assert_eq!(report.degraded_reason.as_deref(), Some("job_disabled"));
 }
 
+/// 阶段预算：在整条用例的剩余时间里取本阶段上限；预算耗尽时返回零，等待立即失败并带诊断。
+#[cfg(windows)]
+fn phase_budget(case_deadline: Instant, cap: Duration) -> Duration {
+    case_deadline
+        .saturating_duration_since(Instant::now())
+        .min(cap)
+}
+
+/// 带诊断输出的有界等待：失败时把调用方给的现场拼进 panic，CI 日志才看得出
+/// 「到底收到了什么」，而不是只有一句超时。
+#[cfg(windows)]
+fn wait_until_with_diagnostics(
+    what: &str,
+    timeout: Duration,
+    diagnostics: impl Fn() -> String,
+    mut ready: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    while !ready() {
+        if Instant::now() >= deadline {
+            panic!(
+                "{what} 未在 {}s 内有界到达\n--- 现场 ---\n{}",
+                timeout.as_secs(),
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 把终端输出压成一行可打印预览：控制字符写成 `\x1b` / `\r` / `\n` 字面量。
+#[cfg(windows)]
+fn escape_preview(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars().take(limit) {
+        match ch {
+            '\u{1b}' => out.push_str("\\x1b"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other if other.is_control() => out.push_str(&format!("\\u{{{:x}}}", other as u32)),
+            other => out.push(other),
+        }
+    }
+    if text.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+
+/// 诊断现场：受控 shell、栅格、全部分片的 `(sequence, bytes, eos)` 与首 80 字符预览。
+#[cfg(windows)]
+fn describe_terminal(sink: &RecordingSink, shell: &std::path::Path, size: PtySize) -> String {
+    let chunks = sink.output_chunks();
+    let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
+    let mut lines = vec![format!(
+        "受控 shell = {} | size = {}x{} | 分片 {} 片 / 共 {total} 字节",
+        shell.display(),
+        size.columns,
+        size.rows,
+        chunks.len()
+    )];
+    for (sequence, end_of_stream, text) in chunks.iter().take(12) {
+        lines.push(format!(
+            "  seq={sequence} bytes={} eos={end_of_stream} preview={:?}",
+            text.len(),
+            escape_preview(text, 80)
+        ));
+    }
+    if chunks.len() > 12 {
+        lines.push(format!("  …其余 {} 片省略", chunks.len() - 12));
+    }
+    lines.join("\n")
+}
+
+/// 自检命令是否真的被执行：输出文本必须与输入文本不同。
+///
+/// - PowerShell：输入是 `Write-Output ("SOXU-ECHO-" + 323)`，输出是 `SOXU-ECHO-323`；
+/// - cmd：输入含字面量 `%RANDOM%`，输出是 `SOXU-ECHO-<数字>`。
+///
+/// 为什么不能数标记出现次数：PSReadLine 会把回显按 token 上色，颜色序列可能插进标记
+/// 中间，于是标记在回显里根本不成形；那只是渲染差异，不能当产品缺陷（#323 CI 教训）。
+#[cfg(windows)]
+fn command_output_arrived(text: &str, powershell: bool, expected: &str) -> bool {
+    if powershell {
+        text.contains(expected)
+    } else {
+        text.split(expected)
+            .skip(1)
+            .any(|rest| rest.chars().next().is_some_and(|ch| ch.is_ascii_digit()))
+    }
+}
+
 /// Windows：daemon 关停后，PTY 直接子进程（受控 shell）不得存活。
 ///
 /// 证据边界：本用例断言「PTY 会话直接派生的 shell 进程」在关停窗口内消失；由 shell
@@ -1092,13 +1185,17 @@ fn windows_shutdown_leaves_no_pty_child_process() {
 fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
     use soxu_daemon::pty::PortablePtyBackend;
 
-    // 真实 PTY 用例的预算：启动 15s + 命令 6s，加上有界 close/shutdown，总时长 < 30s。
-    const STARTUP_DEADLINE: Duration = Duration::from_secs(15);
-    const COMMAND_DEADLINE: Duration = Duration::from_secs(6);
+    // 整条用例的硬预算：起真实 PTY 的用例必须 ≤ 30s（#323 验收口径）。
+    // 各阶段在总预算内取上限，不靠无限拉长单个超时蒙过去。
+    const CASE_BUDGET: Duration = Duration::from_secs(28);
+    /// 启动阶段上限：容纳 CI runner 的 PowerShell 冷启动（实测 ~10s）。
+    const STARTUP_CAP: Duration = Duration::from_secs(20);
+    /// 命令阶段上限：容纳首个 pipeline 的模块分析缓存冷启动。
+    const COMMAND_CAP: Duration = Duration::from_secs(10);
     /// 单条 CPR 查询的长度：总输出必须超过它才算「查询之外还有字节」。
     const CPR_QUERY_LEN: usize = 4;
-    /// 两个 shell 家族都有的回显标记（`echo` 在 cmd 与 PowerShell 下都打印参数字面量）。
-    const MARKER: &str = "SOXU-ECHO-323";
+
+    let case_deadline = Instant::now() + CASE_BUDGET;
 
     let Ok(backend) = PortablePtyBackend::discover() else {
         eprintln!(
@@ -1117,35 +1214,43 @@ fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
     let sink = Arc::new(RecordingSink::default());
     let host = host_with(Arc::new(backend), Arc::clone(&sink));
     let root = tempfile::tempdir().expect("临时工作区");
+    let size = open_request().size;
     let session = host
         .open(root.path(), open_request())
         .expect("打开真实终端");
 
     // ① 结构性断言：客户端一个字节都不写，除 `ESC[6n` 之外也必须还有输出。
     //    只有「泵应答了 CPR」才能让 conhost 继续排流，因此这条判据直接指向缺陷本身，
-    //    且不依赖任何 shell 的提示符文本。
-    wait_until_within(
-        "除 ESC[6n 之外的输出到达（输出泵必须自己应答 CPR）",
-        STARTUP_DEADLINE,
+    //    且不依赖任何 shell 的提示符文本；PowerShell 提示符只作附加条件，共享同一预算。
+    wait_until_with_diagnostics(
+        "启动输出到达（输出泵必须自己应答 CPR）",
+        phase_budget(case_deadline, STARTUP_CAP),
+        || describe_terminal(&sink, &shell, size),
         || {
             let chunks = sink.output_chunks();
             let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
-            chunks.len() >= 2 && total > CPR_QUERY_LEN
+            let structured = chunks.len() >= 2 && total > CPR_QUERY_LEN;
+            structured && (!powershell || sink.text().contains("PS "))
         },
     );
-    // PowerShell 才有的提示符语义：只在确认为 PowerShell 时追加，避免绑定 shell 品牌。
-    if powershell {
-        wait_until_within("PowerShell 提示符到达", STARTUP_DEADLINE, || {
-            sink.text().contains("PS ")
-        });
-    }
 
-    // ② 键入一条两个 shell 家族都能执行的命令：回显与命令输出都要到达。
-    host.write(&session.pty_id, input(&format!("echo {MARKER}\r")))
+    // ② 自检命令的输出文本必须与输入文本不同，才能证明命令**真的被执行**：
+    //    单纯数标记出现次数会受回显渲染干扰（PSReadLine 会把回显按 token 上色，
+    //    上色序列可能把标记切开 → 只剩下输出那一份，计数就永远到不了 2）。
+    let (probe, expected) = if powershell {
+        ("Write-Output (\"SOXU-ECHO-\" + 323)\r", "SOXU-ECHO-323")
+    } else {
+        // cmd：`%RANDOM%` 会被展开成数字，输入文本里是字面量，因此只能由执行输出满足。
+        ("echo SOXU-ECHO-%RANDOM%\r", "SOXU-ECHO-")
+    };
+    host.write(&session.pty_id, input(probe))
         .expect("写入自检命令");
-    wait_until_within("回显与命令输出到达", COMMAND_DEADLINE, || {
-        sink.text().matches(MARKER).count() >= 2
-    });
+    wait_until_with_diagnostics(
+        "命令执行输出到达",
+        phase_budget(case_deadline, COMMAND_CAP),
+        || describe_terminal(&sink, &shell, size),
+        || command_output_arrived(&sink.text(), powershell, expected),
+    );
 
     // ③ 序号必须从 0 起严格递增，且会话仍在运行不得出现终结片。
     let chunks = sink.output_chunks();
@@ -1153,8 +1258,8 @@ fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
     let total: usize = chunks.iter().map(|(_, _, text)| text.len()).sum();
     assert!(
         total > CPR_QUERY_LEN,
-        "总输出必须超过单条 ESC[6n 的长度（{CPR_QUERY_LEN}），实际 {total}：{:?}",
-        chunk_sequences(&sink)
+        "总输出必须超过单条 ESC[6n 的长度（{CPR_QUERY_LEN}），实际 {total}\n{}",
+        describe_terminal(&sink, &shell, size)
     );
     for (index, (sequence, end_of_stream, _)) in chunks.iter().enumerate() {
         assert_eq!(
