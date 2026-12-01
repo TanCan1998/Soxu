@@ -567,6 +567,12 @@ impl ComposerView {
         if composing {
             return;
         }
+        // `Ctrl/Cmd+Enter` 由捕获层 `handle_capture_key` 统一裁决（需要区分
+        // Ctrl+Shift/Alt 组合）；输入器此时仍会上报 `secondary=true` 的
+        // `PressEnter`，必须丢弃，否则同一次按键会发出两条 `submit_turn`。
+        if secondary {
+            return;
+        }
         let alt = window.modifiers().alt;
         if self.autocomplete.is_some() && !secondary && !shift && !alt {
             self.apply_autocomplete(window, cx);
@@ -968,6 +974,10 @@ impl ComposerView {
             self.submit_from_stroke(&stroke, cx);
             return true;
         }
+        if let Some(stroke) = ctrl_enter_stroke(&event.keystroke) {
+            self.submit_from_stroke(&stroke, cx);
+            return true;
+        }
         if let Some(stroke) = interrupt_enter_stroke(&event.keystroke) {
             self.submit_from_stroke(&stroke, cx);
             return true;
@@ -1333,6 +1343,17 @@ fn interrupt_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
         && !modifiers.platform
         && !modifiers.shift)
         .then(KeyStroke::alt_enter)
+}
+
+/// 捕获阶段识别 `Ctrl/Cmd+Enter`（热纠偏）：`Textarea` 只上报 secondary/shift，
+/// 且不带 Alt 时不会产出 `PressEnter`，必须在捕获阶段补上。
+fn ctrl_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
+    let modifiers = keystroke.modifiers;
+    (keystroke.key == "enter"
+        && (modifiers.control || modifiers.platform)
+        && !modifiers.shift
+        && !modifiers.alt)
+        .then(KeyStroke::ctrl_enter)
 }
 
 /// 捕获阶段识别 `Ctrl/Cmd+Shift+Enter`，避免输入器未产出 `PressEnter`。
@@ -2922,6 +2943,51 @@ mod tests {
             PermissionLevel::ReadOnly,
         );
         assert_eq!(permission.current(), PermissionLevel::AutoEdit);
+    }
+
+    /// 输入器为 Ctrl+Enter 补发的 `PressEnter(secondary=true)` 不得二次提交。
+    #[gpui::test]
+    fn secondary_press_enter_is_not_submitted_twice(cx: &mut TestAppContext) {
+        let handle = open_composer(cx);
+        handle
+            .update(cx, |view, window, cx| {
+                let editor = view.editor.clone();
+                editor.update(cx, |editor, cx| {
+                    editor.set_value("去重验证", window, cx);
+                });
+                view.on_input_press_enter(true, false, window, cx);
+                assert_eq!(
+                    inline_status(view),
+                    None,
+                    "Ctrl+Enter 只由捕获层提交一次，输入器事件必须丢弃"
+                );
+                assert_eq!(view.draft_text(cx), "去重验证");
+            })
+            .expect("测试窗口应可更新");
+    }
+
+    #[test]
+    fn ctrl_enter_is_recognized_as_steer_without_shift_or_alt() {
+        for chord in ["ctrl-enter", "cmd-enter"] {
+            assert_eq!(
+                ctrl_enter_stroke(&gpui::Keystroke::parse(chord).expect("组合键应可解析")),
+                Some(KeyStroke::ctrl_enter()),
+                "{chord} 应映射为热纠偏"
+            );
+        }
+        for chord in [
+            "enter",
+            "shift-enter",
+            "ctrl-shift-enter",
+            "alt-enter",
+            "ctrl-alt-enter",
+        ] {
+            assert_eq!(
+                ctrl_enter_stroke(&gpui::Keystroke::parse(chord).expect("测试键位应可解析")),
+                None,
+                "{chord} 不应被当作 Ctrl+Enter"
+            );
+        }
     }
 
     #[test]

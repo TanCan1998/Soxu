@@ -111,6 +111,11 @@ pub struct WorkbenchShell {
     pending_composer_snapshot: Option<Arc<StateSnapshot>>,
     /// 已应用到输入舱的会话 ID，用于检测页签切换。
     composer_session: Option<String>,
+    /// 快速对话页签 ID（`chat_id`）→ 真实可提交 `session_id` 的映射。
+    ///
+    /// 新建快速对话返回的 `QuickChatCreated` 只有 `chat_id`，而写命令必须使用
+    /// `snapshot.sessions[].session_id`；不解析就会出现「页签已打开但没有活动会话」。
+    chat_sessions: std::collections::BTreeMap<String, String>,
     /// 时间线是否需要按 120ms 节拍提交。
     timeline_dirty: bool,
     /// 最近一次时间线提交时刻（120ms 合批上限）。
@@ -185,6 +190,7 @@ impl WorkbenchShell {
             pending_resolutions: Vec::new(),
             pending_composer_snapshot: None,
             composer_session: None,
+            chat_sessions: std::collections::BTreeMap::new(),
             timeline_dirty: false,
             last_timeline_flush_ms: 0,
             force_timeline_flush: true,
@@ -308,6 +314,7 @@ impl WorkbenchShell {
             DaemonUpdate::Snapshot { snapshot, status } => {
                 self.daemon.projection.apply_snapshot(Arc::clone(&snapshot));
                 self.runtime.apply_snapshot(&snapshot);
+                self.record_chat_sessions(&snapshot);
                 self.daemon.status = status;
                 self.sync_snapshot_state();
                 self.pending_composer_snapshot = Some(snapshot);
@@ -403,6 +410,20 @@ impl WorkbenchShell {
         self.state.tabs.sync_from_sessions(&snapshot.sessions);
         self.rebuild_rows(Some(&snapshot));
         self.rebuild_catalog(Some(&snapshot));
+    }
+
+    /// 记录快速对话「页签 ID → 真实会话 ID」映射。
+    ///
+    /// 页签用 `chat_id` 标识（新建时只拿得到它），而 `SubmitTurn` / `StopTurn`
+    /// 必须使用会话 ID；未建立映射时输入舱会被当成「没有活动会话」。
+    fn record_chat_sessions(&mut self, snapshot: &StateSnapshot) {
+        self.chat_sessions.clear();
+        for session in &snapshot.sessions {
+            if let soxu_protocol::SessionTarget::QuickChat { chat_id } = &session.target {
+                self.chat_sessions
+                    .insert(chat_id.clone(), session.session_id.clone());
+            }
+        }
     }
 
     fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {
@@ -1298,7 +1319,9 @@ impl WorkbenchShell {
             });
         }
 
-        let active = self.state.tabs.active_id().map(str::to_owned);
+        let tab_active = self.state.tabs.active_id().map(str::to_owned);
+        // 快速对话页签以 `chat_id` 标识，写命令必须落到它的 `session_id`。
+        let active = tab_active.map(|id| self.chat_sessions.get(&id).cloned().unwrap_or(id));
         if self.composer_session != active {
             self.composer.update(cx, |composer, cx| {
                 composer.set_active_session(active.as_deref(), window, cx);
