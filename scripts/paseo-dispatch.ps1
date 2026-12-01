@@ -24,14 +24,27 @@ function Invoke-Control([string[]]$Arguments) {
 
 if (-not $VerifyOnly) {
   $sent = Invoke-Control @('send', $AgentId, '--prompt-file', $promptPath, '--behavior', $Behavior, '--no-wait', '--json')
-  if ($sent.agentId -ne $AgentId -or $sent.status -ne 'sent') { throw 'Paseo 未确认发送到指定代理。' }
+  # `sent` = 已送达当前回合；`queued` = 代理正忙，消息已入其会话队列（随后仍以日志全文核验为准）。
+  if ($sent.agentId -ne $AgentId -or $sent.status -notin @('sent', 'queued')) { throw "Paseo 未接受发送：status=$($sent.status)" }
 }
 
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
   $timeline = Invoke-Control @('logs', $AgentId, '--json')
   if ($timeline.agentId -ne $AgentId) { throw 'Paseo 日志的代理身份不匹配。' }
-  $delivery = $timeline.items | Where-Object {
-    $_.type -eq 'user_message' -and $_.text -and $_.text.Replace("`r`n", "`n").StartsWith("$marker`n", [StringComparison]::Ordinal)
+  # 送达记录有两种形态，必须都认：
+  #   1) 适配层旧形态：type=user_message 且 text 在顶层；
+  #   2) 现行 CLI（0.18.x）：type=tool_call + name=agent_message，正文在 agentMessage.text，
+  #      消息 ID 在 callId（形如 paseo-agent-message:<uuid>）。
+  $delivery = $timeline.items | ForEach-Object {
+    $item = $_
+    $text = $null
+    if ($item.type -eq 'user_message') { $text = $item.text }
+    elseif ($item.name -eq 'agent_message' -and $item.agentMessage) { $text = $item.agentMessage.text }
+    if ([string]::IsNullOrWhiteSpace($text)) { return }
+    if (-not $text.Replace("`r`n", "`n").StartsWith("$marker`n", [StringComparison]::Ordinal)) { return }
+    $messageId = $item.messageId
+    if (-not $messageId) { $messageId = $item.callId }
+    [pscustomobject]@{ text = $text; messageId = $messageId }
   } | Select-Object -Last 1
   if ($delivery) {
     $actual = $delivery.text.Replace("`r`n", "`n").TrimEnd([char]10)

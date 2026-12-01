@@ -22,10 +22,8 @@
 | `L-001` | 并行构建 | 禁用 `mise run`，须注入 `mise env --json`（`MISE_DISABLE_TOOLS=java,maven`）再覆写独立 `$env:CARGO_TARGET_DIR` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
 | `L-002` | WSL/Linux 复验 | 前置真实 Rust/Node `bin` 绕开 `mise` shims 并独立 cache；不在 WSL 内跑 `git` | `L3 · Seen 2×` | `SKILL.md` / 本文 |
 | `L-004` | AOCI stdio MCP | `$env:TEMP` 独立 `.mjs` 首包发 `id: 1` `initialize`；**Overview/Maintain 遇宿主单条结果上限截断即停该链**（禁读落地溢出/Search/Entry/scope/源码补 Challenge）；只允许对**同一机器签发批次**做保留 `candidate_id`/`source_sha256`/批次身份的只读分段搬运；source-bound 续做与完整认知验证严格区分 | `L3 · Seen 4×` | `SKILL.md` / 本文 |
-| `L-005` | AOCI 审查署名 | `scope acknowledge --reviewed-by` 统一用 `soxu-agent-<issue>`，严禁个人用户名 | `L2 · Seen 2×` | `SKILL.md` / 本文 |
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
 | `L-007` | 阻塞即时上报 | 遇冻结模块缺陷或两轮排查未果立刻发 `[BLOCKED / NEED-DECISION]`，主控拆单或 `steer` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
-| `L-008` | 系统盘与缓存治理 | 禁止把大型 target/长留产物堆在系统盘 `%TEMP%`；禁止给 `%TEMP%` 根建 Junction；波次收口巡检残留 | `L3 · Seen 1×` | 波次微复盘检查表 / 本文 |
 | `L-009` | `.ps1` 测试退出码 | PowerShell 测试脚本调完负向外部子进程后末尾必写 `exit 0`，防 CI `shell: pwsh` 继承非零 `$LASTEXITCODE` | `L3 · Seen 1×` | `test-*.ps1` / 本文 |
 | `L-010` | PR 关联与防竞态合入 | PR 正文裸写 `Closes #<num>` 不套反引号；合入强制带 `--match-head-commit <reviewed_sha>` | `L3 · Seen 1×` | `CODE_STANDARDS.md` / `SKILL.md` / 本文 |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
@@ -44,6 +42,8 @@
 | `L-030` | PR 正文与最终 diff | 向已开 PR 追加提交后，正文里的范围/文件清单/证据会与最终 diff 脱节：每次追加提交都要重写正文的「改动范围/证据/已知边界」，合入前以 `gh pr diff --name-only` 对照正文自检，禁止沿用首版描述 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 | `L-031` | GPUI 程序预览取证与并发锁 | 七点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸；④ 阅读列宽必须是 `min(760, 实际中栏宽 − 导航轨占宽)`，空态不能暴露裁切，必须用非空夹具在右栏 Docked 验证；⑤ Windows GUI 采样会锁住 `target\release\*.exe`：先复制到 `%TEMP%` 再启动，禁止为解锁杀对端进程或另起 target 重编；⑥ `PrintWindow(PW_RENDERFULLCONTENT)` 若按 **client 尺寸**建图，窗口边框（本机 DPI 144 为 11 px）会让画面整体右移并把紧贴右缘的 UI 伪装成「右侧裁切」：必须按 **window 尺寸**建图，再用 `ClientToScreen(0,0)` 相对窗口原点的偏移裁出客户区，旧 client 尺寸图的 SHA 不得用于裁切判定；⑦ 结论更正后必须同批刷新 README、findings、manifest 与压缩包文件名，旧图只标记历史并退出验收；重新打包后逐文件复核字节/SHA，禁止沿用旧清单；⑧ 同场景重复取证 SHA 必须一致，与上一轮包同场景逐字节一致才能声称「渲染零回归」；⑨ `gpui-pre-windows 0.3.14` 关闭期打印无效句柄日志（`0x80070578`/`0x80040102`）属上游 `Drop` 关闭顺序噪声：只有 exit 0 + residual 0 + 句柄/线程从峰值回落三者同时成立才可如此判定，不得据此声称无泄漏，也不得靠升级依赖掩盖 | `L2 · Seen 5× (2026-11-30，#288/#290/#294 + 独立复核 + r3)` | 本文 / 程序预览验收（`CODE_STANDARDS.md` 晋升待主控落地） |
 | `L-032` | 子代理派发边界 | 子代理只执行主控分配的任务，**禁止**创建、派发或续派下一层 Paseo 代理；发现需要新代理时立即 `[BLOCKED / NEED-DECISION]` 上报，由主控统一派发 | `L2 · Seen 1× (2026-11-30)` | 本文 / `SKILL.md`（晋升 `AGENTS.md` 第三章第 4 条待主控排期） |
+| `L-033` | 指针状态机（GPUI 类） | 自绘可点击控件的「按下」必须**双路径清理**：`on_mouse_up` 只在 `hitbox.is_hovered(window)` 为真时回调，故还须绑 `on_mouse_up_out` 清 `pressed`（按住拖出时仍保持按下态，仅松开时清），否则按钮永久停在按下色 | `L2 · Seen 1×` | `ui/window_controls.rs` / 本文 |
+| `L-034` | CI 红灯归因顺序 | 失败先归因再动手：`git diff <base>..<head> -- <failing file>` 证明零改动 → 本机串行重复 ≥10 次 → 定位时序/资源假设 → 才判「既有 flaky」或「本 PR 引入」；禁止反复 rerun 掩盖，禁止顺手改无关业务代码 | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 
 ---
 
@@ -230,6 +230,24 @@
 - **预防动作**：任务书与开工回执都把「不得创建、派发或续派下一层 Paseo 代理」写成硬条款；子代理发现存在需要新会话/新代理的需求（并行拆单、跳仓库调查、长任务托管、任务书缺参考入口）时，立即按 `[BLOCKED / NEED-DECISION]` 上报「需要何种代理、目标工作树、Owned Paths、预计范围与依赖」，由主控决定派发或并入本任务。子代理不自行调用 `paseo run` / `workspace create` / `send`，也不以「顺手开一个」规避白名单。
 - **验证方式**：`pwsh -NoProfile -File scripts/paseo-ctl.ps1 ls --json` 核查代理列表最终只剩主控派发的会话；被停止的误建代理未留下工作树，也未改动任何文件；三份文档提交的 `git diff --name-only` 仅含 Owned Paths。**状态**：活跃（`L2`，`Seen 1×`，待晋升 `AGENTS.md` 或 `SKILL.md` 硬条款）。
 
+### L-033 自绘窗口控件「pressed 粘滞」：`on_mouse_up_out` 必须与 `on_mouse_up` 成对
+
+- **场景**：`#316` 自绘 Windows 三键（46×48，`WindowControlArea` 命中）。首轮实现只绑 `on_mouse_up` 清 `pressed`。
+- **现象**：任三键上按下、把指针拖出该键后再松开，`pressed` 永不清除；关闭键长期停在 `#B02A1B` 红底 + 白 ×，最大化键长期按下灰底。
+- **根因**：`gpui-pre-0.3.14/src/elements/div.rs:215-223` 的 `OnMouseUp` 监听器只在 `hitbox.is_hovered(window)` 为真时回调；`on_hover(false)`（`:360-371`）只清 `hovered` 不清 `pressed`。
+- **修法**：抽出纯值类型 `PointerState { hovered, pressed }`（`hover/press/release/visual`），`release(button, outside)` 两条路径都清 `pressed`，并额外绑 `on_mouse_up_out(MouseButton::Left, …)`（`div.rs:283-296`）。**不要**在 `on_hover(false)` 里清 `pressed`——系统 caption 语义要求按住拖出仍保持按下态。
+- **验证**：单测 `pressed_clears_after_release_outside_button`（进入→按下→移出仍 Pressed→键外松开→Normal→重复 release 幂等）+ Anode 实物（关闭键/最大化键按下拖出松开后三键无残留高亮）。
+- **外推**：任何「只有 `on_mouse_up` 清理按下态」的自绘按钮都适用，包括后续右栏与时间线交互控件。
+
+### L-034 CI 红灯先归因：零改动证明 + 本机重复 + 时序假设
+
+- **场景**：`#319` 的 `Rust (windows)` 在 `crates/soxu-desktop/tests/daemon_connect.rs:472` 失败（`pending_overflow_forces_resync_snapshot`，21.01s 处 tokio `Elapsed`）。
+- **归因步骤（固定顺序）**：① `git diff 7687517..2f9fb12 -- crates/soxu-desktop/tests/daemon_connect.rs` 输出为空 → 本 PR 零改动；② 本机串行重复 10 次全部 0.71–0.72s 通过；③ 读用例定位到 `sleep(700ms)` 的「客户端已消化 >1024 条触发溢出」假设，在慢 runner 上不成立 → 命中 `TEST_BUDGET=20s`；④ 判为**既有 flaky**，独立测试稳健性 PR 处理，不塞进业务 PR。
+- **反例（禁止）**：直接改业务代码「顺手修好」、用 `rerun` 反复撞绿、或把 flaky 记成「环境问题」而不留证据。
+- **衍生**：合入结论必须写清「哪些绿灯是本 PR 的、哪些是重跑偶然」，`--match-head-commit` 只锁 SHA 不代表门禁稳定。
+
+---
+
 ## 四、已自动化防呆与低频归档区
 
 > 已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发的规则迁入本区；单次出现、处置口径已固定且长期低频的规则也在此归档，以遵守活跃表 25 条上限并保持主控日常上下文精干。
@@ -241,4 +259,6 @@
 - `L-011` `.ps1` UTF-8 防乱码：已由 `scripts/check-all.ps1` 与 `scripts/verify-commits-and-privacy.ps1` 在脚本开头内置 `Console/OutputEncoding = UTF8` 与 `git -c i18n.logOutputEncoding=utf-8 -c core.quotepath=false` 机器防呆，新增门禁脚本沿用同一模板，连续两波无复发，详情保留在第三节。
 - `L-012` Pi 项目级隔离 `context-mode` 与 worktree 祖先信任兜底：已由仓库内 `.pi/settings.json`（`autoload: false` + 禁 `context-mode`）、`.gitignore` 的 `/.pi/npm/` 与 `scripts/setup-worktree.ps1` 的 `mise trust` 流程固化，属配置防呆而非人工记忆，连续两波无复发，详情保留在第三节。
 - `L-017` 夹具环境隔离（受控版本桩 + PATH 限定 + MSYS 规范化）：已由 `scripts/test-ci-gate.ps1` 的桩机制与「无桩不得出现桩值」负例机器防呆；该条此前只在活跃表登记、第三节无明细，为给 `L-032` 腾出活跃位而按「已自动化防呆」归档。摘要与迁移理由保留在此，不删除历史证据。
-- 当前活跃表为 `L-001`、`L-002`、`L-004` ~ `L-010`、`L-013` ~ `L-016`、`L-018` ~ `L-020`、`L-024` ~ `L-032`（共 25 条，仍在上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-017`、`L-023` 已归档，`L-024` 晋升为 `L3`；`L-031` 计数更新为 `Seen 5×`（新增 r3 复现性、r2→r3 零回归与 `gpui-pre-windows 0.3.14` 关闭期日志判据，首轮 DPI-unaware `fixture-wide*.png` 结论已作废），规则正文未拆条；`L-004` 计数更新为 `Seen 4×`（新增宿主单条工具结果上限与 Maintain 批次分段搬运边界）；`L-032` 为「子代理派发边界」，本次未新增条目。
+- `L-005` AOCI 审查署名：`L2 · Seen 2×`，处置口径已由 `scripts/verify-commits-and-privacy.ps1` 的署名与隐私门禁固化，属低频人工记忆，为给 `L-033` 腾出活跃位而归档，规则正文保留在第三节。
+- `L-008` 系统盘与缓存治理：`L3 · Seen 1×`，已升级为 `PROGRESS.md` §6 的固定回收纪律（工作树归档时连同 `target/`、共享 `.cargo-target` 一并删除，执行前确认无 `cargo`/`rustc`/`soxu-*` 进程），不再依赖浮动提醒，为给 `L-034` 腾出活跃位而归档。
+- 当前活跃表为 `L-001`、`L-002`、`L-004`、`L-006`、`L-007`、`L-009`、`L-010`、`L-013` ~ `L-016`、`L-018` ~ `L-020`、`L-024` ~ `L-034`（共 25 条，仍在上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-017`、`L-023` 已归档，`L-024` 晋升为 `L3`；`L-031` 计数更新为 `Seen 5×`（新增 r3 复现性、r2→r3 零回归与 `gpui-pre-windows 0.3.14` 关闭期日志判据，首轮 DPI-unaware `fixture-wide*.png` 结论已作废），规则正文未拆条；`L-004` 计数更新为 `Seen 4×`（新增宿主单条工具结果上限与 Maintain 批次分段搬运边界）；`L-032` 为「子代理派发边界」，本次未新增条目。
