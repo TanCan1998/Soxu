@@ -1,0 +1,15 @@
+# Soxu 构建并发上限（2026-12-01）
+#
+# 背景：本机 16 逻辑核 / 8 物理核。cargo 默认按逻辑核数（16）并发编译，
+# 单次 `cargo test --workspace` 会同时拉起 16 个 rustc 与 16 线程测试进程，
+# 把 CPU 打满并让桌面明显卡顿；并行两路构建时更严重。
+#
+# 这里把并发钉死为 4，覆盖仓库内所有 cargo 调用（含各 worktree，因为配置随检出复制）。
+# 需要临时放宽时用显式参数（`cargo --jobs N`、`cargo test ... -- --test-threads=N`）
+# 或环境变量（`CARGO_BUILD_JOBS` / `RUST_TEST_THREADS`），`force = false` 不覆盖已有环境。
+
+[build]
+jobs = 4
+
+[env]
+RUST_TEST_THREADS = { value = "4", force = false }
