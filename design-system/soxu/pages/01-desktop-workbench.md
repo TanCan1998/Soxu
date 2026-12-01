@@ -12,7 +12,7 @@
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ [● ○ ○] Soxu  ◧ feat/12    │     [⌘K 搜索会话 / 文件 / 命令...]     │  [⊞] [◐] [⚙] [◨]  │ 48px Titlebar
+│ [● ○ ○] Soxu  ◧ feat/12    │     [⌘K 搜索会话 / 文件 / 命令...]     │ [⊞] [◐] [⚙] [◨] [—][□][✕] │ 48px Titlebar
 ├───────────────────┬────────────────────────────────────────────┬─────────────────────────┤
 │ 快速对话与项目树   │ [● M1 协议 ×] [● 驱动 ×]          │ [+]  │ [变更对比] [文件树] [脚本]│ 40px Tab Header
 │ (#0D0D0D，可拖拽) ├────────────────────────────────────────────┤ (#0D0D0D，可拖拽调宽)   │
@@ -34,12 +34,80 @@
 | 区域 | 默认宽度/高度 | 最小极值 | 最大极值 | 颜色令牌 | 窗口收缩响应策略 |
 | :--- | :---: | :---: | :---: | :--- | :--- |
 | **顶部自定义标题栏** | 高 `48px` | 固定 | 固定 | `--soxu-surface-sidebar` (`#0D0D0D`) | 采用三栏对称网格保证中央搜索框（高 `32px`）恒定水平居中，按钮统一增至 `32×32px` + `gap 6px` 防触屏笔记本/Pad 误触；角标上下留白充足绝不贴边；悬停工具坞 `< 1024px` 转为下拉胶囊浮层 |
+| **顶栏窗口控制簇** | 单键 `46×48px`，三键簇 `138×48px` | 固定（三键永不裁切） | 固定 | 常态透明底 + `text.secondary` 图标；关闭键 hover `#C42B1C` / pressed `#B02A1B` | 贴窗口右上角、`gap 0px` 相连、右侧无内边距，簇左 `1px` `border.hairline`；四档收缩只挤品牌名与工具坞，控制簇**始终完整保留**（详见 §1.2） |
 | **左栏：快速对话与项目树** | `264px` | `220px` | `420px` | `--soxu-surface-sidebar` (`#0D0D0D`) | `Ctrl/Cmd + B` 折叠；支持右缘拖拽实时调宽与双击重置默认宽；`< 900px` 自动降级为左侧滑出抽屉（`Sheet side="left"`） |
 | **中栏：多代理会话画布** | 自适应 `flex: 1` | `0px`（拖拽保护 `380px`） | 无上限（对话与输入框同宽 ≤ `760px`） | `--soxu-surface-canvas` (`#000000`) | 最高保留优先级；宽屏拖拽左右分隔条时不得挤压中栏低于 `380px`；窄屏支持退至 `320px` 无横向溢出 |
 | **右栏：上下文与审阅栏** | `380px` | `280px` | `620px` | `--soxu-surface-sidebar` (`#0D0D0D`) | `Ctrl/Cmd + J` 显隐；支持左缘拖拽实时调宽与双击重置默认宽；`< 1120px` 自动降级为右侧滑出抽屉（`Sheet side="right"`） |
 | **底部全局状态横梁** | 高 `30px` | 固定 | 固定 | `--soxu-surface-sidebar` (`#0D0D0D`) | 顶边 `1px` `--soxu-border-hairline` (`#1A1A1A`)，字号 `sp(11.5)` + `tabular-nums` |
 
 - **分隔条（Resize Handle）交互**：静态为 `1px` `#1A1A1A` 细线，但鼠标命中热区向两侧各扩展 `4px`（总计 **`9px` 热区**）；拖拽期间暂停侧栏宽度 `transition` 缓动以零迟滞跟手；双击分隔条恢复默认宽度（左栏 `264px` / 右栏 `380px`）并自动持久化至用户偏好。
+
+### 1.2 窗口 chrome：控制簇、拖拽区与三区真居中
+
+> 规范来源：Issue #316 的 D1–D5。令牌见 `tokens.json` 的 `sizing.windowControl*` 与 `color.<mode>.interaction.windowClose*`；主规范例外条款见 [`MASTER.md` §3.3](../MASTER.md) 与 §6.1。
+> 当前实现现状：`crates/soxu-desktop` 以 `TitlebarOptions { appears_transparent: true }` 启动主窗口，在 gpui-pre 的 Windows 后端该选项令 `WM_NCCALCSIZE` 把整个窗口变为客户区、系统不再绘制标题栏与三键；因此**本节的控件簇不是可选项**，缺失即用户只能靠 `Alt + F4` 或任务栏菜单关窗。
+
+#### 1.2.1 控制簇几何（D1）
+
+- **顺序固定**：`最小化 → 最大化/还原 → 关闭`；关闭永远是最右一格，**贴窗口右上角，右侧无内边距**；还原态与最大化态共用同一格，只切换图标。
+- **尺寸**：单键 `sizing.windowControlWidth = 46px` × `sizing.windowControlHeight = 48px`（等于 `sizing.titlebarHeight`，整格可点），三键簇合计 `138×48px`；键间距 `sizing.windowControlGap = 0px`（三键相连、无缝、无圆角、无胶囊化）。
+- **簇左分隔**：簇左侧 `1px` 竖线，复用 `color.<mode>.border.hairline`（`#1A1A1A`），不单独建令牌；该线属于工具坞与控制簇之间的唯一分隔，簇内部**不再**出现任何竖线。
+- **图标**：`sizing.windowControlGlyph = 12px`、`1.75px` 线性描边，取 Lucide 线性图标名 `minus` / `square` / `copy`（还原态，两枚叠方）/ `x`。**严禁**用 Emoji、字符字形（`—` `□` `✕` `＋`）或字体近似替代，也不得用位图。
+- **平台度量例外**：本组数值按 Windows 11 caption 原生 `46×32` 取整格，**不参与** §1.1 与 `MASTER.md` §3.2 的 4/8 韵律；与 macOS 红绿灯 `layout.macosTrafficLightsInset = 78px` 同一原则——OS 自有 chrome 的度量由平台决定，设计系统只登记不改写。
+
+#### 1.2.2 状态与语义色（D2）
+
+| 状态 | 最小化 / 最大化-还原 | 关闭 | 实现要求 |
+| :--- | :--- | :--- | :--- |
+| **常态** | 透明底 + `text.secondary` 图标 | 同左 | 无描边、无阴影、无圆角 |
+| **Hover** | 底 `color.<mode>.interaction.hover` + `text.primary` 图标 | 底 `color.<mode>.interaction.windowCloseHover` (`#C42B1C`) + **纯白**图标 | 0ms 即时切换，不启动过渡 |
+| **Pressed** | 底 `color.<mode>.interaction.pressed` + `text.primary` 图标 | 底 `color.<mode>.interaction.windowClosePressed` (`#B02A1B`) + **纯白**图标 | 按下即生效，松开即离开 |
+| **禁用** | `opacity 0.45` + `cursor_default`，不响应点击 | 同左 | 关闭键**永不**禁用 |
+| **焦点（仅 Linux CSD）** | 内缩 `1px` `color.<mode>.border.focusRing` | 同左 | Windows 不出现焦点环（三键不入 Tab） |
+
+- **0ms 例外**：caption 三键的 hover / pressed **不读** `motion.hoverDuration`（`150ms`）与 `motion.pressDuration`（`100ms`），也不参与 `motion.themeTransitionDuration` 的主题过渡；理由见 `MASTER.md` §3.3「OS 窗口 chrome 例外」。
+- **危险色不复用**：`#C42B1C` / `#B02A1B` 是 OS caption 专属色，**严禁**以 `semantic.danger`（`#EF4444`）替代；`#C42B1C` 对纯白图标对比度 ≥ `4.5:1`。
+- **零位移**：悬停与按下只改背景与图标色，不改尺寸、不位移、不触发周围布局重排。
+
+#### 1.2.3 命中、平台门控与无障碍（D3）
+
+- **Windows 命中**：三键必须真实声明 `WindowControlArea::{Min, Max, Close}`。GPUI 的 `on_hit_test_window_control` 在**鼠标事件派发之前**由平台回调触发，命中到 `Max` 才会让系统绘制 Windows 11 **snap layouts** 悬停浮层；因此不能用透明覆盖层或纯 `on_click` 伪造命中，否则三键既失去 snap layouts 也失去系统级拖动/双击语义。
+- **平台门控**：
+
+| 平台 / 装饰模式 | 渲染策略 |
+| :--- | :--- |
+| Windows（`appears_transparent = true`，全客户区） | **自绘**三键簇；`window.window_controls()` 为假时不渲染对应键（如不可最小化的固定尺寸窗） |
+| macOS | **不绘制**自有簇，沿用系统红绿灯；保留 `layout.macosTrafficLightsInset = 78px` 左上安全留白，品牌名不得压入该区 |
+| Linux + Server 装饰（X11 / KWin 等） | 用系统标题栏按键，**不绘制**自有簇 |
+| Linux + Client 装饰（GNOME Wayland CSD） | **自绘**三键簇，按键顺序读 `button_layout()`（左/右侧由桌面偏好决定），缺省用 Linux 默认 |
+
+- **触控命中**：单键 `46×48` ≥ `sizing.touchHitMin = 44px`，无需额外 `.soxu-hit-44` 外延。
+- **键盘策略**：Windows 三键**不进入 Tab 序列**（`tab_stop(false)`，与系统 caption 一致），键盘用户使用 `Alt + F4` / `Win + ↑` / `Win + ↓`；Linux CSD 三键可 `Tab` 聚焦并支持 `Enter` / `Space` 触发，`Esc` 不得关闭窗口。
+- **tooltip 与可访问名称**：每键必须同时具备 tooltip 与 `aria-label`，文案固定为 `最小化`、`最大化` / `还原`（按当前最大化态切换）、`关闭`；还原态不得写成「向下还原」等非系统文案。
+- **关闭语义**：关闭键即 `window.remove_window()` 立即关闭；P0 **不做**未发送草稿/运行中回合的确认弹层（Issue #316 非目标）。
+
+#### 1.2.4 拖拽区禁令（D4）
+
+- **只允许覆盖非交互空白**：可拖拽区仅限品牌簇、中央搜索与右工具坞之间的槽、以及控制簇左侧 `8px` 槽；拖拽区**不得**延伸到三键、工具坞按钮或搜索触发条之上。
+- **禁止祖先 Drag 包裹交互控件**：GPUI 的 `on_hit_test_window_control` 遍历渲染帧的 `window_control_hitboxes`，**按插入顺序返回第一个命中**的 control area。把 `WindowControlArea::Drag` 挂在按钮或搜索条的**祖先**容器上，祖先会先插入、先命中，于是所有子按钮的点击、hover 与 snap layouts 全部被吞掉——这是本规范最容易被写错的点，代码评审必须显式检查拖拽容器的子树里没有交互元素。
+- **Windows**：拖拽区声明 `WindowControlArea::Drag` → 系统按 `HTCAPTION` 处理，拖动、双击最大化、`Win + ↑/↓` 全部由系统原生完成，不得在应用层再实现一份。
+- **Linux CSD**：`on_mouse_down` 触发 `start_window_move()`；`on_click` 且指针位移 `< 3px` 时调用 `zoom_window()`（双击最大化）。
+- **禁止项**：搜索触发条、工具坞按钮、三键上不得出现拖拽、双击最大化或 `start_window_move`。
+
+#### 1.2.5 三区真居中与四档渐进收缩（D5）
+
+- **三段结构**：左品牌簇（左内边距 `12px`）／中央搜索／右工具坞 + `1px` 分隔 + 窗口控制簇；高度恒 `48px`、底边 `1px` `border.hairline`、底色 `surface.sidebar`。
+- **真居中定义**：搜索触发条矩形中心 x 必须等于**窗口逻辑宽度 / 2**（取整误差 ±`1px`），不随左右簇宽度变化漂移。**禁止**用「flex 剩余空间居中」代替——左右簇宽度不等时该做法必然漂移，测试须直接断言 `search.center_x == window.width / 2`。
+- **四档渐进收缩（只看实时窗口宽度，不看设备型号或方向）**：
+
+| 窗口宽度 | 品牌名 | 工作区胶囊 | 搜索 | 右工具坞 |
+| :--- | :--- | :--- | :--- | :--- |
+| `≥ 1024px` | 显示 | 显示 | `320px` 触发条 | 4 键 + 控制簇 |
+| `640 – 1023px` | 显示 | 隐藏 | `240px` 触发条 | 4 键 + 控制簇 |
+| `400 – 639px` | 隐藏（保留侧栏开关） | 隐藏 | `32×32px` 图标键 | 4 键 + 控制簇 |
+| `< 400px` | 隐藏 | 隐藏 | `32×32px` 图标键 | 设置 + 右栏开关 + `⋯` 溢出 + 控制簇 |
+
+- **不变量**：任意窗口宽度 `≥ 360px` 时，控制簇**不得被裁切**、不得与搜索或工具坞重叠，搜索条与两侧簇的间距 `≥ 8px`；收缩顺序永远是「先隐藏品牌名与工作区胶囊 → 再缩搜索条 → 最后折叠工具坞」，控制簇不参与收缩。
 
 ---
 
@@ -122,6 +190,11 @@ ModalDialog (延迟 2 帧安全聚焦)
 | 打开手机扫码遥控配对浮层 | `Ctrl + Shift + M` | `Cmd + Shift + M` | `WorkbenchGlobal` |
 | 批准当前聚焦权限审批卡（允许一次） | `Alt + Y` | `Cmd + Enter` (审批卡聚焦时) | `PermissionCard` |
 | 拒绝当前聚焦权限审批卡并聚焦反馈框 | `Alt + N` | `Cmd + Backspace` | `PermissionCard` |
+| 关闭当前窗口（**系统级**） | `Alt + F4` | `Cmd + W`（系统默认） | `SystemWindow`：不注册为 GPUI 键绑定，由 OS 处理 |
+| 最大化 / 还原窗口（**系统级**） | `Win + ↑` | 双击标题栏（系统默认） | `SystemWindow`：拖拽区 `WindowControlArea::Drag` → `HTCAPTION` |
+| 最小化窗口（**系统级**） | `Win + ↓` | `Cmd + M`（系统默认） | `SystemWindow`：最大化态先还原，再按一次最小化 |
+
+> **系统级快捷键说明**：上表最后三行由操作系统窗口管理器直接处理，**不进入** §5.1 的焦点上下文栈，也不得在 `WorkbenchGlobal` 里重复绑定（重复绑定会导致 Windows 上双击标题栏或 `Win + ↑` 被应用层截断）。它们存在的意义是：Windows 三键按 §1.2.3 不入 Tab 序列，键盘用户的窗口控制路径就是这三条系统快捷键。
 
 ---
 
@@ -130,6 +203,7 @@ ModalDialog (延迟 2 帧安全聚焦)
 | 组件部位 | 高度 / 尺寸 | 内边距 / 间距 | 字体规格 | 常态外观令牌 | 悬停 / 选中 / 按下 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **顶部 Titlebar** | `h = 48px` | `px(12)`, `gap(8)` | `sp(13.5)` `600` | `--soxu-surface-sidebar` + `1px` 底边 `#1A1A1A` | `Cmd+K` 胶囊居中限宽 `380px`, `h=32px`, `#171717` 底 + `#262626` 边 |
+| **窗口控制键（三键）** | 单键 `46×48px`，图标 `12px` | 无内边距（图标居中）、键间 `gap 0px` | 纯图标（无文字） | 透明底 + `text.secondary` 图标，簇左 `1px` `border.hairline` | Hover `interaction.hover` / 关闭 `#C42B1C` + 白图标；Pressed `interaction.pressed` / 关闭 `#B02A1B` + 白图标；**0ms 即时**、禁用 `opacity 0.45`、仅 Linux CSD 有 `1px` 内缩焦点环 |
 | **左栏 Worktree 行** | `h = 36px/42px` | `px(10)`, `gap(8)` | `sp(13)` `400/500` | 透明底 + `rounded(8)` | Hover: `interaction.hover` (`5%` 白)；Selected: `interaction.selected` (`9%` 白) + `#ECECEC` 字 |
 | **会话标签页 (Tab)** | `h = 40px` | `px(12)`, `gap(8)` | `sp(12.5)` `500` | `#0D0D0D` 轨底，`max-w: 236px` | 活跃页签高 `34px` 衔接 `#000000` 主画布，前端 `8×8px` 状态圆点区分运行态 |
 | **Subagents 细轨** | `h = 32px` | `px(12)`, `gap(8)` | `sp(11.5)` `500` | `#0D0D0D` 底 + `1px` 底边 `#1A1A1A` | 胶囊 `h=20px`, `rounded-full`, `#171717` 底, 含 `[独立成页签]` 小按钮 |

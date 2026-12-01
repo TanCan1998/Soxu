@@ -99,6 +99,10 @@ pub mod color {
         pub const INTERACTION_SCROLLBAR_THUMB: u32 = 0xffffff29;
         /// 源令牌 `color.dark.interaction.scrollbarThumbHover`（含 alpha，格式 `0xRRGGBBAA`）。
         pub const INTERACTION_SCROLLBAR_THUMB_HOVER: u32 = 0xffffff4d;
+        /// 源令牌 `color.dark.interaction.windowCloseHover`。
+        pub const INTERACTION_WINDOW_CLOSE_HOVER: u32 = 0xc42b1c;
+        /// 源令牌 `color.dark.interaction.windowClosePressed`。
+        pub const INTERACTION_WINDOW_CLOSE_PRESSED: u32 = 0xb02a1b;
         /// 源令牌 `color.dark.text.primary`。
         pub const TEXT_PRIMARY: u32 = 0xececec;
         /// 源令牌 `color.dark.text.secondary`。
@@ -261,6 +265,10 @@ pub mod color {
         pub const INTERACTION_SCROLLBAR_THUMB: u32 = 0x0000002e;
         /// 源令牌 `color.light.interaction.scrollbarThumbHover`（含 alpha，格式 `0xRRGGBBAA`）。
         pub const INTERACTION_SCROLLBAR_THUMB_HOVER: u32 = 0x00000052;
+        /// 源令牌 `color.light.interaction.windowCloseHover`。
+        pub const INTERACTION_WINDOW_CLOSE_HOVER: u32 = 0xc42b1c;
+        /// 源令牌 `color.light.interaction.windowClosePressed`。
+        pub const INTERACTION_WINDOW_CLOSE_PRESSED: u32 = 0xb02a1b;
         /// 源令牌 `color.light.text.primary`。
         pub const TEXT_PRIMARY: u32 = 0x0d0d0d;
         /// 源令牌 `color.light.text.secondary`。
@@ -506,6 +514,14 @@ pub mod sizing {
     pub const ICON_MD_PX: f32 = 16.0;
     /// 源令牌 `sizing.iconLg`。
     pub const ICON_LG_PX: f32 = 20.0;
+    /// 源令牌 `sizing.windowControlWidth`。
+    pub const WINDOW_CONTROL_WIDTH_PX: f32 = 46.0;
+    /// 源令牌 `sizing.windowControlHeight`。
+    pub const WINDOW_CONTROL_HEIGHT_PX: f32 = 48.0;
+    /// 源令牌 `sizing.windowControlGlyph`。
+    pub const WINDOW_CONTROL_GLYPH_PX: f32 = 12.0;
+    /// 源令牌 `sizing.windowControlGap`。
+    pub const WINDOW_CONTROL_GAP_PX: f32 = 0.0;
 }
 
 /// 层叠顺序。
