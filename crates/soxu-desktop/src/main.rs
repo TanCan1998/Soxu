@@ -73,7 +73,6 @@ fn run(preview: Option<PreviewTimeline>) {
         // 它注册输入法、编辑快捷键、剪贴板与撤销重做等全局能力。
         gpui_component::init(cx);
         soxu_desktop::composer::init_autocomplete_keys(cx);
-        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         if let Some(preview) = preview.clone() {
             cx.set_global(preview);
         }
@@ -83,6 +82,11 @@ fn run(preview: Option<PreviewTimeline>) {
             ThemeMode::System,
             cx.window_appearance(),
         ));
+        // 启动路径：把已解析的初始模式同步到 gpui-component 皮肤层。
+        soxu_desktop::theme::bridge::sync_component_theme(
+            soxu_desktop::theme::theme_state::current(cx).is_dark(),
+            cx,
+        );
 
         let bounds = Bounds::centered(
             None,
@@ -111,6 +115,12 @@ fn run(preview: Option<PreviewTimeline>) {
                     cx.update_global::<ThemeState, _>(|state, _| {
                         state.set_system_appearance(appearance);
                     });
+                    // 系统外观路径：该回调不经 shell，必须在这里同步 gpui-component，
+                    // 否则「跟随系统」时切系统明暗，组件层不会跟随。
+                    soxu_desktop::theme::bridge::sync_component_theme(
+                        soxu_desktop::theme::theme_state::current(cx).is_dark(),
+                        cx,
+                    );
                 });
                 cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(window, cx))
             },

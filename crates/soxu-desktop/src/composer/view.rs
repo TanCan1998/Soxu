@@ -3,6 +3,19 @@
 //! 本模块把协议会话、`gpui-component` 多行输入、草稿、权限、移交、队列与
 //! 请求反馈组合成一个可测试的 GPUI 实体。渲染线程只读内存状态；所有写命令
 //! 都通过 [`ComposerEvent`] 交给壳层发往守护进程。
+//!
+//! 输入原语边界（与 `crate::ui::text_field` 分工，禁止出现第三套编辑状态）：
+//! - 本模块的 `Textarea`/`TextareaState` **只承载多行文档输入**：自动增高到上限、
+//!   内部滚动、选区/剪贴板/撤销重做与 IME 组合都由组件负责；
+//! - [`crate::ui::text_field::TextField`] 仍是**单行输入的唯一原语**（搜索、设置项、
+//!   审批拒绝指引、提问自定义补充），不得改用它渲染多行正文；
+//! - 两者都只产出文本与事件，不新建 reducer：壳层仍由
+//!   [`crate::ui::state::WorkbenchState`] / `ActionBus` 归约，输入舱只发
+//!   [`ComposerEvent`]。
+//!
+//! IME 组合护栏（与 #306 `text_field` 等价）：组合期（`marked_text_range().is_some()`）
+//! `Enter`/`Shift+Enter` 一律不提交，`Esc` 不被输入舱吞掉；事件路径见
+//! [`ComposerView::on_input_press_enter`] 与 [`ComposerView::handle_capture_key`]。
 
 use gpui::{
     App, AppContext, ClickEvent, Context, Div, Entity, EntityInputHandler, EventEmitter,
@@ -2569,7 +2582,179 @@ fn replace_queue_snapshot(queue: &mut Vec<QueuedMessageItem>, restored: Vec<Queu
 mod tests {
     use super::*;
     use chrono::Utc;
-    use soxu_protocol::{ComposerChipKind, QueuedMessageItem};
+    use gpui::{EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, WindowHandle};
+    use soxu_protocol::{ComposerChipKind, QueuedMessageItem, WorkspaceBucket};
+
+    /// 建立带一个空闲会话、已连接且 gpui-component 已初始化的真实输入舱窗口。
+    fn open_composer(cx: &mut TestAppContext) -> WindowHandle<ComposerView> {
+        cx.update(|cx| {
+            if !cx.has_global::<gpui_component::Theme>() {
+                gpui_component::init(cx);
+            }
+        });
+        let handle = cx.add_window(ComposerView::new);
+        handle
+            .update(cx, |view, window, cx| {
+                let summary = SessionSummary {
+                    session_id: "s1".to_owned(),
+                    target: SessionTarget::QuickChat {
+                        chat_id: "chat-1".to_owned(),
+                    },
+                    title: "测试会话".to_owned(),
+                    agent_id: "codex".to_owned(),
+                    model_id: "gpt-6.2-sol".to_owned(),
+                    thinking: None,
+                    permission: PermissionLevel::default(),
+                    lifecycle: TurnLifecycleState::Idle,
+                    bucket: WorkspaceBucket::Done,
+                    archived: false,
+                    native_session_id: None,
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                };
+                view.update_session(&summary, cx);
+                view.set_active_session(Some("s1"), window, cx);
+                view.set_connected(true, cx);
+            })
+            .expect("测试窗口应可更新");
+        handle
+    }
+
+    /// 真实 `EntityInputHandler` 组合期标记（等价于平台 IME 开始选词）。
+    fn begin_composition(
+        view: &mut ComposerView,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<ComposerView>,
+    ) {
+        let editor = view.editor.clone();
+        let len = text.encode_utf16().count();
+        editor.update(cx, |editor, cx| {
+            EntityInputHandler::replace_and_mark_text_in_range(
+                editor,
+                None,
+                text,
+                Some(len..len),
+                window,
+                cx,
+            );
+        });
+    }
+
+    /// 平台 IME 选词上屏：保留文本、清除组合标记。
+    fn finish_composition(
+        view: &mut ComposerView,
+        window: &mut Window,
+        cx: &mut Context<ComposerView>,
+    ) {
+        let editor = view.editor.clone();
+        editor.update(cx, |editor, cx| {
+            EntityInputHandler::unmark_text(editor, window, cx);
+        });
+    }
+
+    fn composition_active(
+        view: &mut ComposerView,
+        window: &mut Window,
+        cx: &mut Context<ComposerView>,
+    ) -> bool {
+        let editor = view.editor.clone();
+        editor.update(cx, |editor, cx| {
+            EntityInputHandler::marked_text_range(editor, window, cx).is_some()
+        })
+    }
+
+    fn inline_status(view: &ComposerView) -> Option<String> {
+        view.inline_status
+            .as_ref()
+            .map(|(_, message)| message.clone())
+    }
+
+    /// 组合开始 → Enter：不得提交，草稿与内联状态保持不变。
+    #[gpui::test]
+    fn composition_enter_does_not_submit_on_composer_event_path(cx: &mut TestAppContext) {
+        let handle = open_composer(cx);
+        handle
+            .update(cx, |view, window, cx| {
+                begin_composition(view, "zhong", window, cx);
+                assert!(composition_active(view, window, cx), "组合期标记应真实生效");
+
+                view.on_input_press_enter(false, false, window, cx);
+
+                assert_eq!(inline_status(view), None, "组合期 Enter 不得产生发送状态");
+                assert_eq!(view.draft_text(cx), "zhong");
+                assert!(
+                    composition_active(view, window, cx),
+                    "Enter 不得提前结束组合"
+                );
+            })
+            .expect("测试窗口应可更新");
+    }
+
+    /// 组合结束 → Enter：走真实事件路径提交，内联状态更新为等待守护进程确认。
+    #[gpui::test]
+    fn composition_commit_then_enter_submits_on_composer_event_path(cx: &mut TestAppContext) {
+        let handle = open_composer(cx);
+        handle
+            .update(cx, |view, window, cx| {
+                begin_composition(view, "提交", window, cx);
+                finish_composition(view, window, cx);
+                assert!(!composition_active(view, window, cx));
+
+                view.on_input_press_enter(false, false, window, cx);
+
+                assert_eq!(
+                    inline_status(view).as_deref(),
+                    Some("请求已发送，等待守护进程确认")
+                );
+                assert_eq!(view.draft_text(cx), "提交");
+            })
+            .expect("测试窗口应可更新");
+    }
+
+    /// 组合期 Shift+Enter：只换行，不提交、不改内联状态。
+    #[gpui::test]
+    fn composition_shift_enter_only_inserts_newline(cx: &mut TestAppContext) {
+        let handle = open_composer(cx);
+        handle
+            .update(cx, |view, window, cx| {
+                begin_composition(view, "换行", window, cx);
+
+                view.on_input_press_enter(false, true, window, cx);
+
+                assert_eq!(inline_status(view), None);
+                assert_eq!(view.draft_text(cx), "换行");
+                assert!(composition_active(view, window, cx));
+            })
+            .expect("测试窗口应可更新");
+    }
+
+    /// 组合期 Esc：不得被当成取消/提交而误吞，菜单与草稿均保留。
+    #[gpui::test]
+    fn composition_escape_is_not_swallowed_and_does_not_submit(cx: &mut TestAppContext) {
+        let handle = open_composer(cx);
+        handle
+            .update(cx, |view, window, cx| {
+                begin_composition(view, "取消", window, cx);
+                view.menu = ComposerMenu::Plus;
+
+                let handled = view.handle_capture_key(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("escape").expect("escape 应可解析"),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+
+                assert!(!handled, "组合期 Esc 不应被输入舱吞掉");
+                assert_eq!(view.menu, ComposerMenu::Plus, "组合期 Esc 不得关闭菜单");
+                assert_eq!(inline_status(view), None);
+                assert_eq!(view.draft_text(cx), "取消");
+            })
+            .expect("测试窗口应可更新");
+    }
 
     fn queued(queue_id: &str) -> QueuedMessageItem {
         QueuedMessageItem {

@@ -27,3 +27,8 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# 仅测试启用 gpui 的 test-support：主题桥接与 ComposerView 事件路径需要在真实
+# App/Window 上下文中断言，而不是只测纯函数。不新增 crate，沿用 workspace 已锁定的 gpui。
+gpui = { workspace = true, features = ["test-support"] }

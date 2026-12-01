@@ -869,6 +869,9 @@ impl WorkbenchShell {
         let from = self.last_palette;
         theme_state::set_preference(mode, cx);
         let to = theme_state::current(cx).palette();
+        // 用户偏好路径：过渡一开始就按目标模式同步 gpui-component，
+        // 不能等 340ms 过渡结束，也不使用过渡中间值。
+        crate::theme::bridge::sync_component_theme(theme_state::current(cx).is_dark(), cx);
         self.theme_transition = if self.state.reduce_motion || from == to {
             None
         } else {
