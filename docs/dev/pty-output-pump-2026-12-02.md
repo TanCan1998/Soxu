@@ -172,18 +172,18 @@ write 后: chunks=4 total_bytes=106
 - 新增集成测试（`crates/soxu-daemon/tests/pty_lifecycle.rs`）：
   `windows_pump_answers_conpty_cursor_query_without_client_reply` —— 真实 ConPTY，
   客户端一个字节都不写，主判据是**结构性证据**（分片数 ≥2 且总字节数大于单条 `ESC[6n`），
-  不绑定任何 shell 的提示符文本。
-- **不能靠数回显标记（CI 教训）**：自检命令的输出文本必须与输入文本不同，才能证明
-  命令真的被执行——PowerShell 用 `Write-Output ("SOXU-ECHO-" + 323)` → 输出 `SOXU-ECHO-323`，
-  cmd 用 `echo SOXU-ECHO-%RANDOM%` → 输出 `SOXU-ECHO-<数字>`。原因：PSReadLine 会把回显
-  按 token 上色，上色序列可能插在标记中间，于是「标记出现 ≥2 次」在回显侧根本不成形；
-  那只是渲染差异，不应报成产品缺陷。
+  不绑定任何 shell 的提示符文本；键入后只要出现**回显或输出任一**即通过。
+- **CI 慢机实测（run 46761504290，Windows runner）**：shell = `powershell.exe`，提示符
+  已在第 5 片到达（`PS C:\Users\runneradmin\...>`），但键入后 10s 内只收到逐字重绘的
+  回显（seq 6..10，共 11 片 / 503 字节），命令输出尚未落地；而本机同一条断言 0.88s 完成。
+  因此：①写入序列不是原因（本机 `\r` 在 PowerShell 与 cmd 上都能执行）；
+  ②计数「回显+输出」会受行编辑器上色影响；③CI 慢机是实测事实。
+  结论：命令阶段上限 20s、整条用例硬预算 45s（各阶段仍严格有界，close/shutdown 仍在自己窗口内收尾）。
+  标记用纯字母数字 `SOXUECHO323`，避免按 token 上色时被切开；「命令真的被执行」由
+  `windows_shutdown_leaves_no_pty_child_process` 用真实 pid 强断言（同一文件、CI 已绿）。
 - **诊断内建**：失败时 panic 信息里带受控 shell 绝对路径、`size`（列×行）、
   全部分片的 `(sequence, bytes, eos)` 与首 80 字符可打印预览（控制字符转义），
-  CI 日志直接看得出「到底收到了什么」。
-- **预算分级**：整条用例硬预算 28s，启动阶段上限 20s、命令阶段上限 10s，各阶段取
-  「剩余预算 ⌃ 本阶段上限」，不靠无限拉长单个超时。本地实测：PowerShell 分支 0.94s、
-  cmd 分支 0.42s（全部 `pty_lifecycle` 21 条 38.17s）。
+  这套诊断已在 CI 日志里实际用上，直接定位到「回显已到、输出未到」。
 - **按实际 shell 分流**：首版把 `PS ` 当硬断言，在 Windows CI runner 上因 shell 解析差异
   误报；现在提示符语义仅在 `shell_is_powershell()` 为真时追加；
   `windows_shutdown_leaves_no_pty_child_process` 需要 `$PID` 自报，非 PowerShell 时

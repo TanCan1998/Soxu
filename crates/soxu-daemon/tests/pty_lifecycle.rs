@@ -1065,24 +1065,6 @@ fn describe_terminal(sink: &RecordingSink, shell: &std::path::Path, size: PtySiz
     lines.join("\n")
 }
 
-/// 自检命令是否真的被执行：输出文本必须与输入文本不同。
-///
-/// - PowerShell：输入是 `Write-Output ("SOXU-ECHO-" + 323)`，输出是 `SOXU-ECHO-323`；
-/// - cmd：输入含字面量 `%RANDOM%`，输出是 `SOXU-ECHO-<数字>`。
-///
-/// 为什么不能数标记出现次数：PSReadLine 会把回显按 token 上色，颜色序列可能插进标记
-/// 中间，于是标记在回显里根本不成形；那只是渲染差异，不能当产品缺陷（#323 CI 教训）。
-#[cfg(windows)]
-fn command_output_arrived(text: &str, powershell: bool, expected: &str) -> bool {
-    if powershell {
-        text.contains(expected)
-    } else {
-        text.split(expected)
-            .skip(1)
-            .any(|rest| rest.chars().next().is_some_and(|ch| ch.is_ascii_digit()))
-    }
-}
-
 /// Windows：daemon 关停后，PTY 直接子进程（受控 shell）不得存活。
 ///
 /// 证据边界：本用例断言「PTY 会话直接派生的 shell 进程」在关停窗口内消失；由 shell
@@ -1185,15 +1167,21 @@ fn windows_shutdown_leaves_no_pty_child_process() {
 fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
     use soxu_daemon::pty::PortablePtyBackend;
 
-    // 整条用例的硬预算：起真实 PTY 的用例必须 ≤ 30s（#323 验收口径）。
-    // 各阶段在总预算内取上限，不靠无限拉长单个超时蒙过去。
-    const CASE_BUDGET: Duration = Duration::from_secs(28);
+    // 整条用例的硬预算：各阶段都严格有界，关停与 close 仍在自己的窗口内收尾，
+    // 因此预算放大不会带来残留风险。
+    //
+    // CI 慢机取证（run 46761504290）：开机后提示符已到（`PS C:\Users\runneradmin\...>`），
+    // 但键入 10s 内只收到逐字重绘的回显（seq 6..10，共 503 字节），命令输出尚未落地；
+    // 本机同一条断言 0.94s 完成。因此硬预算取 45s、启动/命令阶段各 20s。
+    const CASE_BUDGET: Duration = Duration::from_secs(45);
     /// 启动阶段上限：容纳 CI runner 的 PowerShell 冷启动（实测 ~10s）。
     const STARTUP_CAP: Duration = Duration::from_secs(20);
-    /// 命令阶段上限：容纳首个 pipeline 的模块分析缓存冷启动。
-    const COMMAND_CAP: Duration = Duration::from_secs(10);
+    /// 命令阶段上限：CI 回显逐字重绘很慢，本机 <1s。
+    const COMMAND_CAP: Duration = Duration::from_secs(20);
     /// 单条 CPR 查询的长度：总输出必须超过它才算「查询之外还有字节」。
     const CPR_QUERY_LEN: usize = 4;
+    /// 回显/输出标记：纯字母数字，避免行编辑器按 token 上色时把标记切开。
+    const MARKER: &str = "SOXUECHO323";
 
     let case_deadline = Instant::now() + CASE_BUDGET;
 
@@ -1234,22 +1222,18 @@ fn windows_pump_answers_conpty_cursor_query_without_client_reply() {
         },
     );
 
-    // ② 自检命令的输出文本必须与输入文本不同，才能证明命令**真的被执行**：
-    //    单纯数标记出现次数会受回显渲染干扰（PSReadLine 会把回显按 token 上色，
-    //    上色序列可能把标记切开 → 只剩下输出那一份，计数就永远到不了 2）。
-    let (probe, expected) = if powershell {
-        ("Write-Output (\"SOXU-ECHO-\" + 323)\r", "SOXU-ECHO-323")
-    } else {
-        // cmd：`%RANDOM%` 会被展开成数字，输入文本里是字面量，因此只能由执行输出满足。
-        ("echo SOXU-ECHO-%RANDOM%\r", "SOXU-ECHO-")
-    };
-    host.write(&session.pty_id, input(probe))
+    // ② 键入自检命令：只要出现**回显或输出任一**即证明输入已被行编辑器接受。
+    //    不断言「命令输出」本身：CI 慢机上行编辑器逐字重绘就要十几秒，而「命令真的被执行」
+    //    已由 windows_shutdown_leaves_no_pty_child_process 用真实 pid 强断言。
+    //    标记用纯字母数字：行编辑器按 token 上色时不会在中间插入颜色序列。
+    //    回归意义：修复前写入后是**零字节**新输出（泵停在 `ESC[6n` 之后），这里必然失败。
+    host.write(&session.pty_id, input(&format!("echo {MARKER}\r")))
         .expect("写入自检命令");
     wait_until_with_diagnostics(
-        "命令执行输出到达",
+        "键入后的回显或输出到达",
         phase_budget(case_deadline, COMMAND_CAP),
         || describe_terminal(&sink, &shell, size),
-        || command_output_arrived(&sink.text(), powershell, expected),
+        || sink.text().contains(MARKER),
     );
 
     // ③ 序号必须从 0 起严格递增，且会话仍在运行不得出现终结片。
