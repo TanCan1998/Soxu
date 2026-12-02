@@ -1821,7 +1821,11 @@ impl WorkbenchShell {
             return;
         }
         let (columns, rows) = measured;
-        self.dispatch_workbench(WorkbenchAction::TerminalResize { columns, rows }, window, cx);
+        self.dispatch_workbench(
+            WorkbenchAction::TerminalResize { columns, rows },
+            window,
+            cx,
+        );
     }
 
     /// 复制终端本地缓冲（不改服务端状态）。
