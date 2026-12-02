@@ -496,6 +496,21 @@ impl DiffState {
         self.selected_file().map(DiffFile::path)
     }
 
+    /// 权威工作区切换时的失效：清空清单/补丁/选中与全部在途令牌。
+    ///
+    /// 保留基准、视图模式与过滤词：它们属于用户偏好，不属于上一个工作区的数据。
+    pub fn reset_for_workspace(&mut self) {
+        self.load = DiffLoadState::Idle;
+        self.files.clear();
+        self.selected = None;
+        self.parsed = ParsedDiff::default();
+        self.patch = PatchState::Idle;
+        self.list_token = None;
+        self.review_token = None;
+        self.notice = None;
+        self.pending_reveal = None;
+    }
+
     /// 登记一次新的列表请求：进入加载态，并作废此前的列表/补丁请求。
     pub fn begin_list(&mut self, token: Option<DiffListToken>) {
         self.load = DiffLoadState::Loading;
@@ -714,6 +729,11 @@ pub struct ScrollSet<'a> {
 pub struct RightPanelState {
     /// 当前页签。
     pub active: RightPanelTab,
+    /// 右栏数据当前绑定的权威工作区。
+    ///
+    /// 与 `active_workspace` 同源但独立保存：只有它变化时旧数据与在途令牌才失效，
+    /// 因此「选中工作区」是右栏请求的唯一权威目标，不得用会话推断代替。
+    pub bound_workspace: Option<String>,
     /// Diff 页签状态。
     pub diff: DiffState,
     /// 文件树（按目录前缀懒加载 + 纯 UI 展开）。
@@ -742,6 +762,24 @@ impl RightPanelState {
     pub fn activate(&mut self, tab: RightPanelTab) {
         self.active = tab;
         self.filter_focus = None;
+    }
+
+    /// 绑定/切换右栏的权威工作区；目标变化时让全部页签数据与在途令牌失效。
+    ///
+    /// 返回 `true` 表示发生了失效，调用方应按当前页签重新取数。
+    pub fn rebind_workspace(&mut self, workspace_id: Option<&str>) -> bool {
+        let next = workspace_id.map(str::to_owned);
+        if self.bound_workspace == next {
+            return false;
+        }
+        self.bound_workspace = next;
+        self.diff.reset_for_workspace();
+        self.files.reset();
+        self.file_filter.clear();
+        self.file_selected = None;
+        self.scripts.reset_for_workspace();
+        self.filter_focus = None;
+        true
     }
 
     /// 跳到首个/末个页签（`Home` / `End`）。

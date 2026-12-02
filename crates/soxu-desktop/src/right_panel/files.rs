@@ -289,6 +289,14 @@ impl FileTree {
         Self::default()
     }
 
+    /// 权威工作区切换时的失效：丢弃全部目录缓存与展开态。
+    ///
+    /// 旧目录缓存属于上一个工作区，留着会让新选中显示别人的文件。
+    pub fn reset(&mut self) {
+        self.listings.clear();
+        self.expanded.clear();
+    }
+
     /// 由路径列表构造一棵已就绪的根清单（测试与预览夹具用）。
     ///
     /// 只填根清单，不触发任何请求；`depth` 按 `/` 段数计算（与协议口径一致）。

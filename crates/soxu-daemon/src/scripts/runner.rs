@@ -472,6 +472,25 @@ impl ScriptRunner {
         self.drains.active()
     }
 
+    /// 指定工作区里**尚未进入终态**的受管脚本运行数。
+    ///
+    /// 供工作区移除前的准入判定使用：还有脚本在跑就不得删行，
+    /// 否则运行中的进程会失去归属的工作区记录。
+    #[must_use]
+    pub fn active_runs_for_workspace(&self, workspace_id: &str) -> usize {
+        // 先取出句柄、释放运行表锁，再逐个读生命周期锁，避免嵌套持锁。
+        let runs: Vec<Arc<ScriptRun>> = {
+            let state = lock(&self.state);
+            state.runs.values().cloned().collect()
+        };
+        runs.iter()
+            .filter(|run| {
+                let snapshot = lock(&run.lifecycle);
+                !is_terminal_state(snapshot.state) && snapshot.workspace_id == workspace_id
+            })
+            .count()
+    }
+
     /// 当前门控。
     #[must_use]
     pub fn gate(&self) -> &FeatureGate {

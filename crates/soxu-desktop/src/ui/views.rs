@@ -1592,12 +1592,14 @@ fn centered_overlay(content: Div, palette: &Palette) -> Div {
 }
 
 /// 组装 reducer 上下文（壳层每次分发前调用）。
+#[allow(clippy::too_many_arguments)]
 pub fn action_context<'a>(
     now_ms: u64,
     catalog: &'a search::SearchCatalog,
     connected: bool,
     snapshot: Option<&'a soxu_protocol::StateSnapshot>,
     narrow: bool,
+    capabilities: Option<&'a soxu_protocol::DaemonFeatureSet>,
 ) -> ActionContext<'a> {
     ActionContext {
         now_ms,
@@ -1605,6 +1607,7 @@ pub fn action_context<'a>(
         connected,
         snapshot,
         narrow,
+        capabilities,
     }
 }
 

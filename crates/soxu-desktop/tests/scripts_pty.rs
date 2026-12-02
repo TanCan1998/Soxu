@@ -22,11 +22,11 @@ use soxu_desktop::daemon::{
 use soxu_desktop::right_panel::scripts::{ScriptsLoadState, ScriptsState};
 use soxu_desktop::right_panel::terminal::{PtyState, TerminalState};
 use soxu_protocol::{
-    ActionableError, ClientHello, DaemonEvent, ErrorCode, EventEnvelope, ManagedScriptEntry,
-    PROTOCOL_VERSION, PtyCommandResult, PtyEvent, PtyExitStatus, PtyOutputChunk, PtyOutputData,
-    PtySessionId, PtySessionSnapshot, PtySessionState, PtySize, RpcRequest, RpcResponse,
-    RpcResultData, ScriptArgumentPolicy, ScriptCommandResult, ScriptEnvPolicy,
-    ScriptFixedArguments, ScriptId, ScriptLifecycleEvent, ScriptLifecyclePhase,
+    ActionableError, ClientHello, DaemonEvent, DaemonFeature, DaemonFeatureSet, ErrorCode,
+    EventEnvelope, ManagedScriptEntry, PROTOCOL_VERSION, PtyCommandResult, PtyEvent, PtyExitStatus,
+    PtyOutputChunk, PtyOutputData, PtySessionId, PtySessionSnapshot, PtySessionState, PtySize,
+    RpcRequest, RpcResponse, RpcResultData, ScriptArgumentPolicy, ScriptCommandResult,
+    ScriptEnvPolicy, ScriptFixedArguments, ScriptId, ScriptLifecycleEvent, ScriptLifecyclePhase,
     ScriptManifestListing, ScriptProgram, ScriptRiskLevel, ScriptRunSnapshot, ScriptRunState,
     ScriptWorkdirPolicy, ServerHello, StateSnapshot,
 };
@@ -44,6 +44,7 @@ fn server_hello() -> ServerHello {
         daemon_fingerprint: "stub".to_owned(),
         protocol_version: PROTOCOL_VERSION,
         magpie_detected: false,
+        capabilities: Some(DaemonFeatureSet::from_features(DaemonFeature::ALL)),
         snapshot_seq: Some(0),
         latest_seq: 0,
         snapshot: StateSnapshot::default(),

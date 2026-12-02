@@ -14,8 +14,9 @@
 use futures_util::{SinkExt, StreamExt};
 use soxu_daemon::{DaemonState, FeatureGate, build_router};
 use soxu_protocol::{
-    ActionableError, ClientHello, ClientKind, DaemonEvent, DaemonFeature, DaemonFeatureSet,
-    ErrorCode, EventEnvelope, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
+    ActionableError, ClientHello, ClientKind, ClosePtyRequest, DaemonEvent, DaemonFeature,
+    DaemonFeatureSet, ErrorCode, EventEnvelope, OpenPtyRequest, PtyCloseReason, PtyCommandResult,
+    PtySize, PtyWorkdirPolicy, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
     StateSnapshot, WorkspaceSummary,
 };
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ type WsClient = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct RegistryFixture {
     _repo_dir: TempDir,
     _data_dir: TempDir,
+    data: PathBuf,
     repo: PathBuf,
     addr: std::net::SocketAddr,
     state: Arc<DaemonState>,
@@ -80,9 +82,11 @@ impl RegistryFixture {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
+        let data = data_dir.path().to_path_buf();
         Self {
             _repo_dir: repo_dir,
             _data_dir: data_dir,
+            data,
             repo,
             addr,
             state,
@@ -292,6 +296,108 @@ async fn opening_an_unborn_repository_reports_the_head_branch() {
     );
     assert!(!workspace.needs_recovery, "能读到分支时不得标记待恢复");
     assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+}
+
+/// 阻断 3：detached HEAD 必须报短 OID，而不是伪造分支名，也不得标记待恢复。
+#[tokio::test]
+async fn detached_head_is_reported_as_a_short_oid() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    git_ok(&fixture.repo, &["checkout", "--detach"]);
+
+    let workspace = workspace_of(fixture.open(&mut ws, "open-detached", &fixture.repo).await);
+    assert!(
+        workspace.branch.starts_with("detached@"),
+        "detached HEAD 必须报 detached@<oid>，实际 {}",
+        workspace.branch
+    );
+    assert!(!workspace.needs_recovery, "能读出 OID 时不得标记待恢复");
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+}
+
+/// 阻断 3：真实 linked worktree（`.git` 是 gitdir 指针文件）必须能登记。
+///
+/// `.git` 只看形状不够：符号链接、伪 gitfile、bare 仓库都要被真实 Git 校验挡住，
+/// 而 `git worktree add` 的产出必须被接受。
+#[tokio::test]
+async fn linked_worktree_can_be_registered() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let linked_parent = TempDir::new().expect("建立 linked worktree 父目录");
+    let linked = linked_parent.path().join("linked");
+    git_ok(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-branch",
+            linked.to_str().expect("UTF-8 夹具路径"),
+        ],
+    );
+    let linked_root = fixture_root(&linked);
+
+    let workspace = workspace_of(fixture.open(&mut ws, "open-linked", &linked_root).await);
+    assert_eq!(
+        workspace.branch, "wt-branch",
+        "必须读出 linked worktree 自己的分支"
+    );
+    assert!(!workspace.needs_recovery);
+    let snapshot = snapshot_of(
+        fixture
+            .rpc(&mut ws, "snap-linked", RpcCommand::GetStateSnapshot)
+            .await,
+    );
+    assert_eq!(snapshot.projects.len(), 1);
+    assert_eq!(
+        snapshot.projects[0].root_path,
+        linked_root.to_string_lossy(),
+        "linked worktree 必须作为自己的项目根登记"
+    );
+    assert_ne!(
+        snapshot.projects[0].root_path,
+        fixture.repo.to_string_lossy(),
+        "不得把 linked worktree 归到主仓库根"
+    );
+}
+
+/// 阻断 2：大小写不敏感卷上的同一文件对象必须共用同一行。
+#[tokio::test]
+async fn case_alias_spelling_reuses_rows_only_on_insensitive_volumes() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+
+    let upper = fixture.repo.to_string_lossy().to_uppercase();
+    let response = fixture
+        .rpc(
+            &mut ws,
+            "open-upper",
+            RpcCommand::OpenWorkspace {
+                path: upper,
+                label: None,
+            },
+        )
+        .await;
+
+    if cfg!(any(windows, target_os = "macos")) {
+        let second = workspace_of(response);
+        assert_eq!(
+            second.workspace_id, opened.workspace_id,
+            "大小写别名必须共用同一工作区 id"
+        );
+        assert_eq!(second.project_id, opened.project_id);
+        assert_eq!(
+            fixture.counts(&mut ws, "counts-1").await,
+            (1, 1),
+            "别名不得新建行"
+        );
+    } else {
+        // 大小写敏感卷上它是另一个不存在的目录：必须拒绝且不写入任何行。
+        let error = error_of(response);
+        assert_actionable(&error, ErrorCode::ValidationFailed, "大小写敏感卷别名");
+        assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+    }
 }
 
 /// 验收 3a/3b：非 Git 目录与相对路径各自给出可执行错误。
@@ -544,6 +650,261 @@ async fn capability_gate_is_fail_closed_and_legacy_clients_ignore_the_new_bit() 
     let encoded = serde_json::to_string(&snapshot).expect("序列化快照");
     let decoded: StateSnapshot = serde_json::from_str(&encoded).expect("反序列化快照");
     assert_eq!(decoded, snapshot);
+}
+
+// ---------------------------------------------------------------------------
+// R1 阻断 1：事务与事件一致（顺序、故障注入回滚、并发、重启）
+// ---------------------------------------------------------------------------
+
+/// 打开工作区必须把「工作区 + 项目」两条事件写在同一事务里，且顺序稳定。
+#[tokio::test]
+async fn open_writes_rows_and_ordered_events_in_one_transaction() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    assert_eq!(
+        fixture.state.latest_seq().expect("读取事件头"),
+        0,
+        "空数据目录不得有历史事件"
+    );
+
+    workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+
+    let RpcResultData::Events { events, .. } =
+        fixture.state.catch_up_events(0, 10).expect("读取事件页")
+    else {
+        panic!("期望事件页结果");
+    };
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|envelope| match envelope.payload {
+            DaemonEvent::WorkspaceUpdated(_) => "workspace_updated",
+            DaemonEvent::ProjectUpdated(_) => "project_updated",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["workspace_updated", "project_updated"],
+        "打开工作区的事件集合与顺序必须稳定"
+    );
+    assert!(
+        events.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+        "同一事务内的事件序号必须严格递增"
+    );
+    assert_eq!(
+        fixture.state.latest_seq().expect("读取事件头"),
+        events.last().expect("至少一条事件").seq,
+        "事件头必须等于最后一条已提交事件"
+    );
+}
+
+/// 故障注入：行已写入、事件未写入时必须整体回滚（行与事件头都不前进）。
+#[tokio::test]
+async fn injected_commit_failure_rolls_back_rows_and_events() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    fixture.state.inject_registry_commit_failure(true);
+    let error = error_of(fixture.open(&mut ws, "open-injected", &fixture.repo).await);
+    assert_actionable(&error, ErrorCode::InternalError, "注入的提交故障");
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-1").await,
+        (0, 0),
+        "回滚后不得留下任何项目或工作区行"
+    );
+    assert_eq!(
+        fixture.state.latest_seq().expect("读取事件头"),
+        0,
+        "回滚后不得下发任何事件"
+    );
+
+    fixture.state.inject_registry_commit_failure(false);
+    let opened = workspace_of(fixture.open(&mut ws, "open-retry", &fixture.repo).await);
+    assert!(opened.workspace_id.starts_with("workspace:"));
+    assert_eq!(fixture.counts(&mut ws, "counts-2").await, (1, 1));
+}
+
+/// 重启后行集合与事件头保持不变：客户端不会重复消费已提交事件。
+#[tokio::test]
+async fn restart_preserves_rows_and_event_head() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    let head = fixture.state.latest_seq().expect("读取事件头");
+    assert!(head > 0);
+
+    let reopened = DaemonState::open(Some(&fixture.data), "http://127.0.0.1:0", false)
+        .expect("重开同一数据目录");
+    let snapshot = reopened.snapshot().expect("重启后读快照");
+    assert_eq!(snapshot.projects.len(), 1, "重启后项目行不得丢失或重建");
+    assert_eq!(snapshot.workspaces.len(), 1, "重启后工作区行不得丢失或重建");
+    assert_eq!(snapshot.workspaces[0].workspace_id, opened.workspace_id);
+    assert_eq!(
+        reopened.latest_seq().expect("重启后读取事件头"),
+        head,
+        "重启不得改变事件头"
+    );
+}
+
+/// 并发打开同一仓库：只能留一行，且快照从不出现「有工作区无项目」的撕裂状态。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_open_keeps_one_row_and_consistent_snapshots() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let addr = fixture.addr;
+    let mut handles = Vec::new();
+    for index in 0..4u32 {
+        let repo = fixture.repo.clone();
+        handles.push(tokio::spawn(async move {
+            let (mut ws, _) = connect_ws(
+                addr,
+                ClientHello {
+                    client_kind: ClientKind::Desktop,
+                    client_version: "0.1.0".to_owned(),
+                    protocol_version: soxu_protocol::PROTOCOL_VERSION,
+                    after_seq: None,
+                    device_id: None,
+                },
+            )
+            .await;
+            let response = rpc_via_ws(
+                &mut ws,
+                &format!("open-{index}"),
+                RpcCommand::OpenWorkspace {
+                    path: repo.to_string_lossy().into_owned(),
+                    label: None,
+                },
+            )
+            .await;
+            assert!(response.ok, "并发打开必须成功：{response:?}");
+            for round in 0..4u32 {
+                let snapshot = snapshot_of(
+                    rpc_via_ws(
+                        &mut ws,
+                        &format!("snap-{index}-{round}"),
+                        RpcCommand::GetStateSnapshot,
+                    )
+                    .await,
+                );
+                assert!(
+                    snapshot.workspaces.len() <= snapshot.projects.len(),
+                    "快照撕裂：工作区 {} 多于项目 {}",
+                    snapshot.workspaces.len(),
+                    snapshot.projects.len()
+                );
+            }
+        }));
+    }
+    for handle in handles {
+        handle.await.expect("并发任务不得 panic");
+    }
+
+    let mut ws = fixture.connect().await;
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-1").await,
+        (1, 1),
+        "并发打开同一路径不得产生重复行"
+    );
+    let snapshot = snapshot_of(
+        fixture
+            .rpc(&mut ws, "snap-final", RpcCommand::GetStateSnapshot)
+            .await,
+    );
+    assert_eq!(snapshot.projects[0].workspace_count, 1);
+}
+
+// ---------------------------------------------------------------------------
+// R1 阻断 6：仍挂活动对象时移除必须显式拒绝
+// ---------------------------------------------------------------------------
+
+/// 活动终端未关闭时，`ForgetWorkspace` 必须拒绝且不删行、不发事件。
+#[tokio::test]
+async fn forget_is_refused_while_a_terminal_is_live() {
+    let fixture = RegistryFixture::new(vec![
+        DaemonFeature::WorkspaceRegistry,
+        DaemonFeature::ControlledPty,
+    ])
+    .await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+
+    let response = fixture
+        .rpc(
+            &mut ws,
+            "pty-open",
+            RpcCommand::OpenPty(OpenPtyRequest {
+                workspace_id: opened.workspace_id.clone(),
+                size: PtySize::new(80, 24).expect("合法尺寸"),
+                workdir: PtyWorkdirPolicy::WorkspaceRoot,
+                env_policy: soxu_protocol::PtyEnvPolicy::default(),
+            }),
+        )
+        .await;
+    let pty_id = match response.result {
+        Some(RpcResultData::ControlledPty(PtyCommandResult::Opened(opened_pty))) => {
+            opened_pty.session.pty_id
+        }
+        other => panic!("期望终端已打开，实际 {other:?}"),
+    };
+
+    let head = fixture.state.latest_seq().expect("读取事件头");
+    let error = error_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "forget-live",
+                RpcCommand::ForgetWorkspace {
+                    workspace_id: opened.workspace_id.clone(),
+                },
+            )
+            .await,
+    );
+    assert_actionable(&error, ErrorCode::Conflict, "活动终端");
+    assert!(
+        error.summary_zh.contains("活动终端"),
+        "摘要必须点明活动终端：{}",
+        error.summary_zh
+    );
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-1").await,
+        (1, 1),
+        "拒绝时不得删除任何行"
+    );
+    assert_eq!(
+        fixture.state.latest_seq().expect("读取事件头"),
+        head,
+        "拒绝时不得下发任何事件"
+    );
+
+    fixture
+        .rpc(
+            &mut ws,
+            "pty-close",
+            RpcCommand::ClosePty(ClosePtyRequest {
+                pty_id,
+                reason: PtyCloseReason::ClientRequest,
+            }),
+        )
+        .await;
+    // 会话摘表是异步收尾：在有界窗口内重试，而不是假定一次就绪。
+    let mut removed = None;
+    for attempt in 0..20u32 {
+        let response = fixture
+            .rpc(
+                &mut ws,
+                &format!("forget-{attempt}"),
+                RpcCommand::ForgetWorkspace {
+                    workspace_id: opened.workspace_id.clone(),
+                },
+            )
+            .await;
+        if response.ok {
+            removed = Some(response);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(removed.is_some(), "终端关闭后必须能移除工作区");
+    assert_eq!(fixture.counts(&mut ws, "counts-2").await, (0, 0));
 }
 
 // ---------------------------------------------------------------------------

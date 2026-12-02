@@ -1,7 +1,7 @@
 //! 守护进程 HTTP/WebSocket RPC 握手、全量快照与指令契约。
 
 use crate::capabilities::{
-    AgentCapabilityDescriptor, LostControlNotice, ModelDescriptor, ThinkingEffort,
+    AgentCapabilityDescriptor, DaemonFeatureSet, LostControlNotice, ModelDescriptor, ThinkingEffort,
 };
 use crate::domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,
@@ -72,6 +72,13 @@ pub struct ServerHello {
     pub daemon_fingerprint: String,
     pub protocol_version: u32,
     pub magpie_detected: bool,
+    /// 本端已声明的能力位集合（缺省关闭）。
+    ///
+    /// 旧版守护进程不下发该字段（`None`），客户端必须按「能力不可用」处理：
+    /// 不得仅凭连接成功就发新能力位的命令，也不得沿用上一次连接的结论（重连即清缓存）。
+    /// 新增可选字段，保持协议 v1 线缆兼容。
+    #[serde(default)]
+    pub capabilities: Option<DaemonFeatureSet>,
     /// 本次快照对应的固定事件头部 `H`（快照读取完成后确定）。
     ///
     /// 客户端必须以此为基线：只应用 `seq > H` 的帧，且不得先用 `latest_seq` 抢跑游标。

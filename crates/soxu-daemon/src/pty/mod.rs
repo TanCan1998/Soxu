@@ -545,6 +545,19 @@ impl PtyHost {
         self.table.live_count()
     }
 
+    /// 指定工作区里仍存活的终端会话数。
+    ///
+    /// 供工作区移除前的准入判定使用：终端未关就不得删行，
+    /// 否则活动 PTY 会失去归属的工作区记录。
+    #[must_use]
+    pub fn live_sessions_for_workspace(&self, workspace_id: &str) -> usize {
+        self.table
+            .live_sessions()
+            .iter()
+            .filter(|session| session.snapshot().workspace_id == workspace_id)
+            .count()
+    }
+
     /// 会话表口径（活动数 + 墓碑数）。
     #[must_use]
     pub fn table_stats(&self) -> PtyTableStats {

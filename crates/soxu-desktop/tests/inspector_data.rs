@@ -23,8 +23,9 @@ use soxu_desktop::right_panel::{
     RightPanelState,
 };
 use soxu_protocol::{
-    ActionableError, ClientHello, DiffReviewSkipReason, ErrorCode, PROTOCOL_VERSION, RpcCommand,
-    RpcRequest, RpcResponse, RpcResultData, ServerHello, StateSnapshot,
+    ActionableError, ClientHello, DaemonFeature, DaemonFeatureSet, DiffReviewSkipReason, ErrorCode,
+    PROTOCOL_VERSION, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
+    StateSnapshot,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -40,6 +41,7 @@ fn server_hello() -> ServerHello {
         daemon_fingerprint: "stub-fingerprint".to_owned(),
         protocol_version: PROTOCOL_VERSION,
         magpie_detected: false,
+        capabilities: Some(DaemonFeatureSet::from_features(DaemonFeature::ALL)),
         snapshot_seq: Some(0),
         latest_seq: 0,
         snapshot: StateSnapshot::default(),

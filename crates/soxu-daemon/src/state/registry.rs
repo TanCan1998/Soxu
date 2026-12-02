@@ -11,11 +11,12 @@
 //!   否则普通仓库永远打不开；
 //! - **不 panic**：分支读不到只降级为 `needs_recovery = true` + `recovery_reason`。
 
-use super::{DaemonState, internal_err};
+use super::{DaemonState, internal_err, lock_err};
+use crate::store::SqliteStore;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use soxu_core::{ReconcileRequest, default_agent_catalog};
-use soxu_git::GitProbe;
+use soxu_git::{GitProbe, LocalProject, ProjectOpenError};
 use soxu_magpie::{WorktreeContextError, WorktreeDirectory};
 use soxu_protocol::{
     ActionableError, ActiveTurnBehavior, DaemonEvent, DaemonFeature, ErrorCode, ProjectSummary,
@@ -23,8 +24,9 @@ use soxu_protocol::{
 };
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// 项目身份前缀；与 `worktree:` 前缀保持不同命名空间，避免与受控 Worktree 接入冲突。
@@ -37,27 +39,55 @@ const ID_HEX_LEN: usize = 32;
 const REF_FILE_LIMIT_BYTES: u64 = 4 * 1024;
 /// detached HEAD 展示用的短 OID 长度。
 const SHORT_OID_LEN: usize = 12;
-/// 分支查询子命令的硬超时（`open_workspace` 内唯一允许的 Git 子进程）。
-const GIT_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// 打开工作区时 Git 探测的**总预算**。
+///
+/// 仓库真实性校验与分支读取共享同一截止时间，因此不会出现「多条子命令各自 2 s
+/// 串行累加」；预算耗尽后按失败关闭处理，绝不在宿主请求线程上无限等待。
+const GIT_PROBE_BUDGET: Duration = Duration::from_secs(3);
 
-/// 规范化路径键：统一分隔符、去掉尾部斜杠，并在 Windows 上折叠大小写。
+/// 单个路径组件的折叠策略。
+///
+/// 折叠只用于宿主文件系统**默认大小写不敏感**的平台（Windows NTFS、macOS APFS）；
+/// Unix 上大小写敏感，不折叠：这里禁止「无条件全串折叠」。
+#[cfg(any(windows, target_os = "macos"))]
+#[must_use]
+fn fold_case(value: &str) -> String {
+    value.to_lowercase()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[must_use]
+fn fold_case(value: &str) -> String {
+    value.to_owned()
+}
+
+/// 规范化路径键：按**原生组件语义**重建并去掉尾部分隔符。
 ///
 /// 幂等键必须与用户输入的写法无关（`F:\Repo`、`f:/repo/`、`F:\Repo\` 视为同一工作区），
 /// 因此折叠发生在派生身份之前。
 #[must_use]
 fn identity_key(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let trimmed = raw.trim_end_matches('/');
-    let normalized = if trimmed.is_empty() {
-        raw.as_str()
+    let mut parts: Vec<String> = Vec::new();
+    let mut rooted = false;
+    let mut prefixed = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                prefixed = true;
+                parts.push(fold_case(&prefix.as_os_str().to_string_lossy()));
+            }
+            Component::RootDir => rooted = true,
+            Component::CurDir => {}
+            Component::ParentDir => parts.push("..".to_owned()),
+            Component::Normal(name) => parts.push(fold_case(&name.to_string_lossy())),
+        }
+    }
+    let joined = parts.join("/");
+    if rooted && !prefixed {
+        format!("/{joined}")
     } else {
-        trimmed
-    };
-    #[cfg(windows)]
-    let key = normalized.to_lowercase();
-    #[cfg(not(windows))]
-    let key = normalized.to_owned();
-    key
+        joined
+    }
 }
 
 /// 截断的 SHA-256 十六进制摘要。
@@ -87,6 +117,93 @@ pub(super) fn workspace_id_for(project_id: &str, root: &Path) -> String {
     format!("{WORKSPACE_ID_PREFIX}{}", short_hash(&seed))
 }
 
+/// 上一版身份键（无条件把 `\\` 当分隔符、Windows 上整串折叠）。
+///
+/// 仅用于兼容旧库中由旧键派生的行：键不变时二者本就相同，键变了也再查一次，
+/// 避免「同一仓库因升级身份口径出现第二行」。
+#[must_use]
+fn legacy_identity_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_end_matches('/');
+    let normalized = if trimmed.is_empty() {
+        raw.as_str()
+    } else {
+        trimmed
+    };
+    #[cfg(windows)]
+    let key = normalized.to_lowercase();
+    #[cfg(not(windows))]
+    let key = normalized.to_owned();
+    key
+}
+
+/// 旧键派生的工作区 id（兼容旧库行）。
+#[must_use]
+pub(super) fn legacy_workspace_id_for(project_id: &str, root: &Path) -> String {
+    let seed = format!("{project_id}\u{0}{}", legacy_identity_key(root));
+    format!("{WORKSPACE_ID_PREFIX}{}", short_hash(&seed))
+}
+
+/// 同一文件对象的身份比较（与路径拼写无关）。
+///
+/// - Unix（含 macOS）：`dev + ino`，因此大小写不敏感卷上的别名、硬链接目标共用同一身份；
+/// - Windows：比较规范化后的长形式（`canonicalize` 会展开 8.3 短名、去掉 verbatim
+///   前缀），再按 NTFS 默认不敏感折叠大小写。
+#[must_use]
+fn same_directory_identity(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(left), Ok(right)) = (fs::metadata(left), fs::metadata(right)) else {
+            return false;
+        };
+        left.dev() == right.dev() && left.ino() == right.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let (Some(left), Some(right)) = (long_form_identity(left), long_form_identity(right))
+        else {
+            return false;
+        };
+        left == right
+    }
+}
+
+/// Windows 的稳定身份串：长形式 + 去 verbatim 前缀 + 折叠大小写。
+#[cfg(not(unix))]
+#[must_use]
+fn long_form_identity(path: &Path) -> Option<String> {
+    let resolved = fs::canonicalize(path).ok()?;
+    Some(fold_case(&strip_verbatim(&resolved.to_string_lossy())))
+}
+
+/// 登记身份根：目录已通过目录链校验，这里只按原生组件重建路径（去尾分隔符、
+/// 去 Windows verbatim 前缀），**不**再调用 `canonicalize`。
+///
+/// 原因：`canonicalize` 会重新解析路径并让「拒绝链接祖先」的校验失去意义，
+/// 也会把展示用的拼写改成长名（CI 夹具与用户选择器的写法应原样保留）。
+/// 8.3 / verbatim 别名的合并不依赖于此，而由 [`same_directory_identity`] 保证。
+fn canonical_directory(directory: &WorktreeDirectory) -> Result<PathBuf, WorktreeContextError> {
+    directory.recheck()?;
+    let path = directory.path();
+    if !path.is_absolute() {
+        return Err(WorktreeContextError::UnsafeDirectory);
+    }
+    let rendered = path.to_string_lossy();
+    if rendered.contains("//?/") || rendered.contains("\\\\?\\") {
+        let normalized = strip_verbatim(&rendered);
+        let stripped = PathBuf::from(&normalized);
+        if stripped.is_absolute() {
+            return Ok(stripped);
+        }
+        return Err(WorktreeContextError::UnsafeDirectory);
+    }
+    Ok(path.to_path_buf())
+}
+
 /// 用户主目录（命中第一个可用的环境变量）。
 #[must_use]
 fn home_dir() -> Option<PathBuf> {
@@ -96,26 +213,26 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|home| !home.as_os_str().is_empty())
 }
 
+/// 去掉 Windows verbatim 前缀（`//?/C:`）与 UNC 变体（`//?/UNC/`）。
+#[must_use]
+fn strip_verbatim(rendered: &str) -> String {
+    let normalized = rendered.replace('\\', "/");
+    let Some(rest) = normalized.strip_prefix("//?/") else {
+        return normalized;
+    };
+    match rest.strip_prefix("UNC/") {
+        Some(tail) => format!("//{tail}"),
+        None => rest.to_owned(),
+    }
+}
+
 /// 取路径的**长形式**展示串：Windows 上 `canonicalize` 会把 8.3 短名（`RUNNER~1`）
 /// 解析回长名，同时统一 `\\?\` 前缀；无法规范化时退回原串。
 #[must_use]
 fn long_form(path: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let rendered = resolved.to_string_lossy().replace('\\', "/");
-    // Windows verbatim 前缀（`//?/C:/…`、`//?/UNC/…`）不应出现在展示路径里。
-    let stripped = rendered.strip_prefix("//?/").unwrap_or(&rendered);
-    let stripped = stripped.strip_prefix("UNC/").unwrap_or(stripped);
+    let stripped = strip_verbatim(&resolved.to_string_lossy());
     stripped.trim_end_matches('/').to_owned()
-}
-
-/// 比较键：在长形式上折叠大小写（仅 Windows；NTFS 路径大小写不敏感）。
-#[must_use]
-fn compare_key(rendered: &str) -> String {
-    #[cfg(windows)]
-    let key = rendered.to_lowercase();
-    #[cfg(not(windows))]
-    let key = rendered.to_owned();
-    key
 }
 
 /// 把用户主目录前缀折叠为 `~`，满足 `ProjectSummary::display_path` 的脱敏契约。
@@ -124,33 +241,43 @@ fn compare_key(rendered: &str) -> String {
 /// 而 `USERPROFILE` 是 `C:\Users\runneradmin`。若只按字面前缀比较会漏折叠，
 /// 把 8.3 短名（登录名变形）泄到 `display_path` 里。
 ///
-/// 主目录同时尝试长形式与原始形式两个候选：目标目录不存在时 `canonicalize` 会回退到原串，
-/// 而主目录本身通常存在（可能被规范成长形式），两边形式不统一时仍要能命中。
+/// 匹配是**组件级**的：`<主目录>` 绝不会折叠 `<主目录>x/…` 这类兄弟前缀；
+/// 输出由原串的组件重建，因此不按折叠串的字节下标切原串（Unicode 折叠会改变长度）。
 #[must_use]
 fn redact_home(path: &Path) -> String {
     let rendered = long_form(path);
     let Some(home) = home_dir() else {
         return rendered;
     };
-    let candidate = compare_key(&rendered);
-    let raw_home = home.to_string_lossy().replace('\\', "/");
-    let mut homes = vec![long_form(&home), raw_home.trim_end_matches('/').to_owned()];
+    let rendered_parts: Vec<&str> = rendered
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    // 主目录同时尝试长形式与原始形式两个候选：目标目录不存在时 `canonicalize` 会回退到原串，
+    // 而主目录本身通常存在（可能被规范成长形式），两边形式不统一时仍要能命中。
+    let mut homes = vec![long_form(&home), home.to_string_lossy().replace('\\', "/")];
     homes.dedup();
-    for home_rendered in homes {
-        let home_key = compare_key(&home_rendered);
-        if home_key.is_empty() {
+    for candidate in homes {
+        let home_parts: Vec<&str> = candidate
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        if home_parts.is_empty() || home_parts.len() > rendered_parts.len() {
             continue;
         }
-        if candidate == home_key {
-            return "~".to_owned();
+        let matched = home_parts
+            .iter()
+            .zip(&rendered_parts)
+            .all(|(left, right)| fold_case(left) == fold_case(right));
+        if !matched {
+            continue;
         }
-        for separator in ["/", ""] {
-            let prefix = format!("{home_key}{separator}");
-            if candidate.starts_with(&prefix) {
-                // `compare_key` 只做不影响字节长度的大小写折叠，可直接按前缀长度切片。
-                return format!("~{separator}{}", &rendered[prefix.len()..]);
-            }
-        }
+        let remainder = rendered_parts[home_parts.len()..].join("/");
+        return if remainder.is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{remainder}")
+        };
     }
     rendered
 }
@@ -249,9 +376,145 @@ fn read_ref_file(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "分支引用不是合法 UTF-8".to_owned())
 }
 
+/// 仓库真实性探测：外层错误 = 拒绝登记；内层 `Err` = 分支读不到（降级为待恢复）。
+///
+/// `.git` 形状检查（[`require_git_repository`]）只能挡住明显不是仓库的目录；
+/// 这里再交给本机 Git 判定**真实仓库 / 真实 linked worktree**，同时覆盖 bare 仓库、
+/// Git 元数据目录、伪 `.git` 与畸形 gitfile。两步共享同一个总预算（[`GIT_PROBE_BUDGET`]），
+/// 不会出现多条子命令各自超时串行累加。
+fn probe_repository(
+    directory: &WorktreeDirectory,
+) -> Result<Result<String, String>, ActionableError> {
+    let deadline = Instant::now() + GIT_PROBE_BUDGET;
+    verify_repository(directory, deadline)?;
+    Ok(read_branch(directory, deadline))
+}
+
+/// 用本机 Git 确认「所选目录就是一个真实工作树根」。
+///
+/// 探测在独立线程的 current-thread runtime 上执行：子命令自身有界，外层再按总预算
+/// `recv_timeout` 收口，因此无论内部串行几次，宿主请求线程最多等一个预算。
+/// Linux 上 Git 的 cwd 用 `/proc/self/fd` 锚路径，与「拒绝链接祖先」的校验口径一致。
+fn verify_repository(
+    directory: &WorktreeDirectory,
+    deadline: Instant,
+) -> Result<(), ActionableError> {
+    let probe = match GitProbe::discover() {
+        Ok(probe) => probe,
+        Err(error) => {
+            return Err(ActionableError::new(
+                ErrorCode::ValidationFailed,
+                "本机没有可用的 Git，无法确认所选目录是 Git 仓库",
+                "本次未登记任何项目或工作区，也没有下发事件",
+                "请安装 Git 并确保它在 PATH 中，然后重新选择目录",
+            )
+            .with_diagnostic(format!("git={error}")));
+        }
+    };
+    let anchor = directory.anchored_path();
+    let expected_root = directory.path().to_path_buf();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("soxu-git-probe".to_owned())
+        .spawn(move || {
+            let outcome = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map(|runtime| runtime.block_on(probe.open_local_project(&anchor)));
+            let _ = sender.send(outcome);
+        })
+        .map_err(|error| {
+            ActionableError::new(
+                ErrorCode::InternalError,
+                "无法启动 Git 仓库探测",
+                "本次未登记任何项目或工作区，也没有下发事件",
+                "请重试；若持续失败请上报缺陷",
+            )
+            .with_diagnostic(format!("io_kind={:?}", error.kind()))
+        })?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match receiver.recv_timeout(remaining) {
+        Ok(Ok(Ok(LocalProject::GitWorktree(identity)))) => {
+            if same_directory_identity(&identity.root, &expected_root) {
+                Ok(())
+            } else {
+                Err(ActionableError::new(
+                    ErrorCode::ValidationFailed,
+                    "所选目录不是该 Git 仓库的工作树根",
+                    "本次未登记任何项目或工作区，也没有下发事件",
+                    "请改为选择 `.git` 所在的仓库根目录后重试",
+                )
+                .with_diagnostic("toplevel_mismatch=true"))
+            }
+        }
+        Ok(Ok(Ok(LocalProject::Directory { .. }))) => Err(non_git_repo_err()),
+        Ok(Ok(Err(error))) => Err(project_open_err(&error)),
+        Ok(Err(error)) => Err(ActionableError::new(
+            ErrorCode::InternalError,
+            "无法建立 Git 仓库探测运行时",
+            "本次未登记任何项目或工作区，也没有下发事件",
+            "请重试；若持续失败请上报缺陷",
+        )
+        .with_diagnostic(format!("io_kind={:?}", error.kind()))),
+        Err(RecvTimeoutError::Timeout) => Err(ActionableError::new(
+            ErrorCode::ValidationFailed,
+            "Git 仓库探测超出总预算被中止",
+            "本次未登记任何项目或工作区，也没有下发事件",
+            "请确认该目录位于本地磁盘且 Git 可正常运行，然后重试",
+        )
+        .with_diagnostic(format!("budget_ms={}", GIT_PROBE_BUDGET.as_millis()))),
+        Err(RecvTimeoutError::Disconnected) => Err(ActionableError::new(
+            ErrorCode::InternalError,
+            "Git 仓库探测线程意外退出",
+            "本次未登记任何项目或工作区，也没有下发事件",
+            "请重试；若持续失败请上报缺陷",
+        )),
+    }
+}
+
+/// 把 Git 侧的项目打开失败翻译成四要素可执行错误。
+fn project_open_err(error: &ProjectOpenError) -> ActionableError {
+    let validation = |summary: &str, remediation: &str| {
+        ActionableError::new(
+            ErrorCode::ValidationFailed,
+            summary,
+            "本次未登记任何项目或工作区，也没有下发事件",
+            remediation,
+        )
+    };
+    match error {
+        ProjectOpenError::BareRepository => validation(
+            "所选目录是 bare 仓库，没有可打开的工作树",
+            "请选择一个含工作树的克隆目录，而不是 bare 仓库或 `.git` 目录本身",
+        )
+        .with_diagnostic("git=bare_repository"),
+        ProjectOpenError::GitMetadataDirectory => validation(
+            "所选目录位于 Git 元数据目录内",
+            "请改为选择仓库的工作树根目录后重试",
+        )
+        .with_diagnostic("git=git_directory"),
+        ProjectOpenError::InvalidRepository { .. } => validation(
+            "Git 元数据损坏或不完整，无法确认这是可用仓库",
+            "请先用 `git fsck` 修复仓库，或改选一个健康的仓库根目录",
+        )
+        .with_diagnostic("git=invalid_repository"),
+        ProjectOpenError::Git(soxu_git::GitError::NotRepository) => non_git_repo_err(),
+        ProjectOpenError::Git(soxu_git::GitError::Timeout) => validation(
+            "Git 仓库探测超时",
+            "请确认该目录位于本地磁盘且 Git 可正常运行，然后重试",
+        )
+        .with_diagnostic("git=timeout"),
+        ProjectOpenError::Git(other) => validation(
+            "所选目录无法作为 Git 工作树打开",
+            "请确认该目录是一个完整克隆，并且 Git 可以正常读取后重试",
+        )
+        .with_diagnostic(format!("git={other}")),
+    }
+}
+
 /// 读取当前分支：**优先向 Git 询问**，逐级降级，绝不 panic。
 ///
-/// 顺序（每级都有界、失败即下一级）：
+/// 顺序（每级都受同一总预算约束、失败即下一级）：
 /// 1. `git symbolic-ref --short HEAD`：**未出生分支**（`git init` 后还没有提交）
 ///    也能拿到 `main` / `master`，这是纯文件解析拿不到或容易跑偏的情形；
 /// 2. `git rev-parse --abbrev-ref HEAD`：阶段分支名；detached 时它返回 `HEAD`，
@@ -259,28 +522,29 @@ fn read_ref_file(path: &Path) -> Result<String, String> {
 /// 3. 纯文件读取 [`read_branch_from_refs`]：Git 不可用或被策略禁用时仍能给出分支名。
 ///
 /// 三级全失败才返回原因，由调用方落 `needs_recovery`。
-fn read_branch(directory: &WorktreeDirectory) -> Result<String, String> {
-    let root = directory.path();
-    if let Some(name) = run_bounded_git(root, &["symbolic-ref", "--short", "HEAD"]) {
+fn read_branch(directory: &WorktreeDirectory, deadline: Instant) -> Result<String, String> {
+    let anchor = directory.anchored_path();
+    if let Some(name) = run_bounded_git(&anchor, &["symbolic-ref", "--short", "HEAD"], deadline) {
         return Ok(name);
     }
-    if let Some(name) = run_bounded_git(root, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+    if let Some(name) = run_bounded_git(&anchor, &["rev-parse", "--abbrev-ref", "HEAD"], deadline) {
         if name != "HEAD" {
             return Ok(name);
         }
         // detached HEAD：展示短 OID，不伪造分支名。
-        if let Some(oid) = run_bounded_git(root, &["rev-parse", "--short=12", "HEAD"]) {
+        if let Some(oid) = run_bounded_git(&anchor, &["rev-parse", "--short=12", "HEAD"], deadline)
+        {
             return Ok(format!("detached@{oid}"));
         }
     }
     read_branch_from_refs(directory)
 }
 
-/// 只读执行一条 git 子命令：**超时 ≤ 2 s、不经 shell、工作目录显式传入**。
+/// 只读执行一条 git 子命令：**受共享截止时间约束、不经 shell、工作目录显式传入**。
 ///
 /// 只用于 `open_workspace` 内的分支读取，典型耗时 < 30 ms；任何异常（未找到 Git、非 0 退出、
-/// 超时、非 UTF-8）一律返回 `None`，由调用方降级，不上抛错误。
-fn run_bounded_git(root: &Path, args: &[&str]) -> Option<String> {
+/// 预算耗尽、非 UTF-8）一律返回 `None`，由调用方降级，不上抛错误。
+fn run_bounded_git(root: &Path, args: &[&str], deadline: Instant) -> Option<String> {
     let program = GitProbe::discover().ok()?.program().to_path_buf();
     let mut command = Command::new(program);
     command.current_dir(root);
@@ -302,8 +566,9 @@ fn run_bounded_git(root: &Path, args: &[&str]) -> Option<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
-    let deadline = Instant::now() + GIT_QUERY_TIMEOUT;
     loop {
+        // 预算已耗尽就不再等待：直接降级到下一级（或文件兜底）。
+        let remaining = deadline.checked_duration_since(Instant::now())?;
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
@@ -311,12 +576,12 @@ fn run_bounded_git(root: &Path, args: &[&str]) -> Option<String> {
                 }
                 break;
             }
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if remaining.is_zero() => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20).min(remaining)),
             Err(_) => return None,
         }
     }
@@ -401,12 +666,63 @@ fn normalize_label(label: Option<String>) -> Option<String> {
     })
 }
 
+fn registered_project(
+    conn: &rusqlite::Connection,
+    canonical_id: &str,
+    root: &Path,
+) -> Result<Option<ProjectSummary>, ActionableError> {
+    if let Some(project) = SqliteStore::read_project(conn, canonical_id).map_err(internal_err)? {
+        if same_registered_root(&project, root) {
+            return Ok(Some(project));
+        }
+        return Err(ActionableError::new(
+            ErrorCode::Conflict,
+            "已有项目登记与所选目录身份不符",
+            "本次未覆盖任何项目或工作区",
+            "请核对现有项目登记后重试",
+        ));
+    }
+    Ok(SqliteStore::registry_projects(conn)
+        .map_err(internal_err)?
+        .into_iter()
+        .find(|project| same_registered_root(project, root)))
+}
+
+fn same_registered_root(project: &ProjectSummary, root: &Path) -> bool {
+    same_directory_identity(Path::new(&project.root_path), root)
+}
+
+/// 同一项目下的本地工作区就是项目根对应的那一行。
+///
+/// 8.3 短名、verbatim 前缀、大小写不敏感卷的别名会让身份键串不同，
+/// 但只要项目已按文件身份归并到同一行，它的本地工作区就应当被复用，
+/// 而不是新建第二行。
+fn same_project_workspace(workspace: &WorkspaceSummary, project_id: &str) -> bool {
+    matches!(workspace.isolation, WorkspaceIsolation::Local) && workspace.project_id == project_id
+}
+
+fn refresh_project(
+    conn: &rusqlite::Connection,
+    project: &mut ProjectSummary,
+) -> Result<(), ActionableError> {
+    let siblings =
+        SqliteStore::workspaces_for_project(conn, &project.project_id).map_err(internal_err)?;
+    project.workspace_count = u32::try_from(siblings.len()).unwrap_or(u32::MAX);
+    project.aggregated_bucket =
+        soxu_core::project_aggregated_bucket(&siblings, &project.project_id);
+    SqliteStore::write_project(conn, project).map_err(internal_err)
+}
+
 impl DaemonState {
     /// `open_workspace`：打开（或重新打开）一个本地 Git 仓库目录作为工作区。
     ///
-    /// 幂等语义：同一规范化路径永远命中同一 `workspace_id`；重复打开只刷新 `updated_at`
-    /// 与（可选）`label`，**不**重置 `bucket` / `agent_id` / `model_id` / `summary` / `diff_stat`。
+    /// 幂等语义：同一路径（含大小写、8.3、尾部分隔符等写法差异）永远命中同一
+    /// `workspace_id`；重复打开只刷新 `updated_at` 与（可选）`label`，**不**重置
+    /// `bucket` / `agent_id` / `model_id` / `summary` / `diff_stat`。
     /// 已归档的同路径工作区视为「重新打开」：`archived = false`，id 不变。
+    ///
+    /// 一致性：项目行、工作区行与持久事件在**同一 SQLite 写事务**内完成，提交后才广播；
+    /// 任何一步失败（含业务拒绝）整体回滚，不会出现「行写了、事件没写」或反之。
     pub(super) fn open_workspace(
         &self,
         path: &str,
@@ -415,43 +731,66 @@ impl DaemonState {
         self.feature_gate
             .require(DaemonFeature::WorkspaceRegistry)?;
         let directory = open_workspace_directory(path)?;
-        let root = directory.path().to_path_buf();
-        let project_id = project_id_for(&root);
-        let workspace_id = workspace_id_for(&project_id, &root);
-        let now = Utc::now();
-        let label = normalize_label(label);
-
-        let branch = read_branch(&directory);
-        let sibling_project = self.store.get_project(&project_id).map_err(internal_err)?;
-        let existing = self
-            .store
-            .get_workspace(&workspace_id)
-            .map_err(internal_err)?;
-
-        let display_path = redact_home(&root);
+        let root =
+            canonical_directory(&directory).map_err(|error| untrusted_path_err(path, &error))?;
+        let root_path = root.to_str().ok_or_else(non_git_repo_err)?.to_owned();
+        let branch = probe_repository(&directory)?;
+        // 校验期间目录可能被替换：落库前再复核一次同一文件身份。
+        directory
+            .recheck()
+            .map_err(|error| untrusted_path_err(path, &error))?;
         let name = project_name(&root);
-        let (branch_value, needs_recovery, recovery_reason) = match &branch {
-            Ok(value) => (value.clone(), false, None),
-            Err(reason) => (
-                String::new(),
-                true,
-                Some(format!("无法读取当前分支：{reason}")),
-            ),
-        };
+        let display_path = redact_home(&root);
+        let label = normalize_label(label);
+        // 在事务外取编排器运行态：避免「持有 SQLite 写事务时再去抢编排器锁」的锁序风险。
+        let (default_agent, default_model) = self.default_capability_pair()?;
 
-        let mut workspace = match existing {
-            Some(workspace) => workspace,
-            None => {
-                let (agent_id, model_id) = self.default_capability_pair()?;
+        self.event_bus.registry_transaction(|conn, events| {
+            let canonical_id = project_id_for(&root);
+            let existing_project = registered_project(conn, &canonical_id, &root)?;
+            let now = Utc::now();
+            let mut project = existing_project.unwrap_or_else(|| ProjectSummary {
+                project_id: canonical_id,
+                name: name.clone(),
+                display_path: display_path.clone(),
+                root_path: root_path.clone(),
+                is_git_repo: true,
+                default_branch: branch.as_ref().ok().cloned(),
+                aggregated_bucket: WorkspaceBucket::Done,
+                workspace_count: 0,
+            });
+            let workspace_id = workspace_id_for(&project.project_id, &root);
+            let siblings = SqliteStore::workspaces_for_project(conn, &project.project_id)
+                .map_err(internal_err)?;
+            // 查找顺序：本版身份键 → 旧版身份键（旧库行）→ 同一项目的本地工作区
+            // （8.3 / verbatim / 大小写敏感卷别名等「同一文件对象不同写法」）。
+            let legacy_id =
+                legacy_workspace_id_for(&project.project_id, Path::new(&project.root_path));
+            let existing = siblings
+                .iter()
+                .find(|workspace| workspace.workspace_id == workspace_id)
+                .or_else(|| {
+                    siblings
+                        .iter()
+                        .find(|workspace| workspace.workspace_id == legacy_id)
+                })
+                .or_else(|| {
+                    siblings
+                        .iter()
+                        .find(|workspace| same_project_workspace(workspace, &project.project_id))
+                });
+            let mut workspace = if let Some(workspace) = existing {
+                workspace.clone()
+            } else {
                 WorkspaceSummary {
-                    workspace_id: workspace_id.clone(),
-                    project_id: project_id.clone(),
+                    workspace_id,
+                    project_id: project.project_id.clone(),
                     project_name: name.clone(),
                     display_path: display_path.clone(),
-                    branch: branch_value.clone(),
+                    branch: String::new(),
                     isolation: WorkspaceIsolation::Local,
-                    agent_id,
-                    model_id,
+                    agent_id: default_agent,
+                    model_id: default_model,
                     bucket: WorkspaceBucket::Done,
                     summary: String::new(),
                     diff_stat: String::new(),
@@ -461,114 +800,126 @@ impl DaemonState {
                     recovery_reason: None,
                     updated_at: now,
                 }
+            };
+            workspace.project_name = name;
+            workspace.display_path = display_path.clone();
+            match branch {
+                Ok(value) => {
+                    workspace.branch.clone_from(&value);
+                    workspace.needs_recovery = false;
+                    workspace.recovery_reason = None;
+                    project.default_branch.get_or_insert(value);
+                }
+                Err(reason) => {
+                    workspace.branch.clear();
+                    workspace.needs_recovery = true;
+                    workspace.recovery_reason = Some(format!("无法读取当前分支：{reason}"));
+                }
             }
-        };
-        workspace.project_name = name.clone();
-        workspace.display_path = display_path.clone();
-        workspace.branch = branch_value;
-        workspace.needs_recovery = needs_recovery;
-        workspace.recovery_reason = recovery_reason;
-        // 已归档的同路径工作区视为「重新打开」，id 必须保持不变。
-        workspace.archived = false;
-        workspace.updated_at = now;
-        if let Some(label) = label {
-            workspace.label = Some(label);
-        }
-        self.persist_workspace(workspace.clone())?;
-
-        // 项目行与工作区行必须同时一致：`workspace_count` / `aggregated_bucket` 不是快照期
-        // 派生字段，落库后就按兄弟工作区重算，避免与 `workspaces` 表长期漂移。
-        let mut project = sibling_project.unwrap_or_else(|| ProjectSummary {
-            project_id: project_id.clone(),
-            name: name.clone(),
-            display_path: display_path.clone(),
-            root_path: root.to_string_lossy().into_owned(),
-            is_git_repo: true,
-            default_branch: branch.as_ref().ok().cloned(),
-            aggregated_bucket: WorkspaceBucket::Done,
-            workspace_count: 0,
-        });
-        project.is_git_repo = true;
-        if project.default_branch.is_none() {
-            project.default_branch = branch.as_ref().ok().cloned();
-        }
-        let siblings = self
-            .store
-            .workspaces_for_project(&project_id)
-            .map_err(internal_err)?;
-        project.workspace_count = u32::try_from(siblings.len()).unwrap_or(u32::MAX);
-        project.aggregated_bucket = soxu_core::project_aggregated_bucket(&siblings, &project_id);
-        self.upsert_project(project)?;
-
-        Ok(RpcResultData::WorkspaceOpened(workspace))
+            workspace.archived = false;
+            workspace.updated_at = now;
+            if let Some(label) = label {
+                workspace.label = Some(label);
+            }
+            SqliteStore::write_workspace(conn, &workspace).map_err(internal_err)?;
+            project.is_git_repo = true;
+            project.display_path = display_path;
+            refresh_project(conn, &mut project)?;
+            // 故障注入点：行已写入、事件未写入。
+            self.registry_commit_probe()?;
+            for event in [
+                DaemonEvent::WorkspaceUpdated(workspace.clone()),
+                DaemonEvent::ProjectUpdated(project),
+            ] {
+                events.push(SqliteStore::write_event(conn, &event).map_err(internal_err)?);
+            }
+            Ok(RpcResultData::WorkspaceOpened(workspace))
+        })
     }
 
-    /// `forget_workspace`：移除工作区注册记录；项目下已无工作区时一并清理项目行。
-    ///
-    /// 受控 Worktree 工作区（`worktree:` id 或 `Worktree` 隔离）拒绝在此路径删除，
-    /// 因为它们同时绑定宿主的 Git 注册与检出复核记录，必须走 Worktree 撤销流程。
+    /// 移除工作区登记，保留依赖数据和宿主磁盘上的仓库。
     pub(super) fn forget_workspace(
         &self,
         workspace_id: &str,
     ) -> Result<RpcResultData, ActionableError> {
         self.feature_gate
             .require(DaemonFeature::WorkspaceRegistry)?;
-        let workspace = self
-            .store
-            .get_workspace(workspace_id)
-            .map_err(internal_err)?
-            .ok_or_else(|| {
-                ActionableError::new(
-                    ErrorCode::NotFound,
-                    "要移除的工作区不存在",
-                    "本次未删除任何记录，也没有下发事件",
-                    "请先刷新工作区列表，确认该工作区已被移除后重试",
+        let _lifecycle = self
+            .workspace_lifecycle
+            .lock()
+            .map_err(|_| lock_err("workspace_lifecycle"))?;
+        let seed = self.snapshot_seed()?;
+        self.event_bus.registry_transaction(|conn, events| {
+            let workspace = SqliteStore::read_workspace(conn, workspace_id)
+                .map_err(internal_err)?
+                .ok_or_else(|| {
+                    ActionableError::new(
+                        ErrorCode::NotFound,
+                        "要移除的工作区不存在",
+                        "本次未删除任何记录，也没有下发事件",
+                        "请刷新工作区列表",
+                    )
+                })?;
+            if workspace.workspace_id.starts_with("worktree:")
+                || matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
+            {
+                return Err(ActionableError::new(
+                    ErrorCode::SafetyRedlineBlocked,
+                    "受控 Worktree 工作区不能在此移除",
+                    "本次未删除任何记录，Git 注册与检出状态保持原样",
+                    "请使用宿主 Worktree 撤销入口回收该工作区",
+                ));
+            }
+            // 阻断 6：普通工作区只要仍挂着活动对象（已登记的会话 / 运行中的脚本 /
+            // 活动终端），就显式拒绝并给出可执行错误，绝不静默删行留下悬空归属。
+            // 仓库尚未定义「移除时级联收尾」的生命周期契约，因此取保守的「拒绝」口径。
+            let mut blockers: Vec<String> = Vec::new();
+            if SqliteStore::workspace_has_sessions(conn, workspace_id).map_err(internal_err)? {
+                blockers.push("已登记的会话".to_owned());
+            }
+            let script_runs = self
+                .domain
+                .scripts
+                .runner()
+                .active_runs_for_workspace(workspace_id);
+            if script_runs > 0 {
+                blockers.push(format!("{script_runs} 个运行中的受管脚本"));
+            }
+            let pty_sessions = self.domain.pty.live_sessions_for_workspace(workspace_id);
+            if pty_sessions > 0 {
+                blockers.push(format!("{pty_sessions} 个活动终端会话"));
+            }
+            if !blockers.is_empty() {
+                return Err(ActionableError::new(
+                    ErrorCode::Conflict,
+                    format!("工作区仍绑定活动对象：{}", blockers.join("、")),
+                    "保留工作区登记及其全部依赖记录，本次没有删除任何行，也没有下发事件",
+                    "请先结束这些会话 / 脚本 / 终端，再重新移除该工作区",
                 )
-            })?;
-        if workspace.workspace_id.starts_with("worktree:")
-            || matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
-        {
-            return Err(ActionableError::new(
-                ErrorCode::SafetyRedlineBlocked,
-                "受控 Worktree 工作区不能在此移除",
-                "本次未删除任何记录，Git 注册与检出状态保持原样",
-                "请使用宿主 Worktree 撤销入口回收该工作区",
-            ));
-        }
-        if !self
-            .store
-            .delete_workspace(workspace_id)
-            .map_err(internal_err)?
-        {
-            return Err(ActionableError::new(
-                ErrorCode::Conflict,
-                "工作区在移除期间已被其他请求改写",
-                "本次未删除任何记录，也没有下发事件",
-                "请刷新工作区列表后重试",
-            ));
-        }
-
-        let project_id = workspace.project_id;
-        let remaining = self
-            .store
-            .workspaces_for_project(&project_id)
-            .map_err(internal_err)?;
-        if remaining.is_empty() {
-            self.store
-                .delete_project(&project_id)
-                .map_err(internal_err)?;
-        } else if let Some(mut project) =
-            self.store.get_project(&project_id).map_err(internal_err)?
-        {
-            project.workspace_count = u32::try_from(remaining.len()).unwrap_or(u32::MAX);
-            project.aggregated_bucket =
-                soxu_core::project_aggregated_bucket(&remaining, &project_id);
-            self.upsert_project(project)?;
-        }
-
-        // 既有事件枚举没有 Delete 变体；复用客户端已实现的整快照事件，避免线缆枚举扩容。
-        self.emit(DaemonEvent::SnapshotSynced(self.snapshot()?))?;
-        Ok(RpcResultData::Ack)
+                .with_diagnostic(format!("blockers={}", blockers.len())));
+            }
+            SqliteStore::delete_workspace(conn, workspace_id).map_err(internal_err)?;
+            let project_id = &workspace.project_id;
+            SqliteStore::delete_empty_project(conn, project_id).map_err(internal_err)?;
+            if let Some(mut project) =
+                SqliteStore::read_project(conn, project_id).map_err(internal_err)?
+            {
+                refresh_project(conn, &mut project)?;
+                events.push(
+                    SqliteStore::write_event(conn, &DaemonEvent::ProjectUpdated(project))
+                        .map_err(internal_err)?,
+                );
+            }
+            let mut snapshot = SqliteStore::read_snapshot(conn, seed).map_err(internal_err)?;
+            self.recheck_snapshot_worktrees(&mut snapshot)?;
+            // 故障注入点：行已删除、事件未写入。
+            self.registry_commit_probe()?;
+            events.push(
+                SqliteStore::write_event(conn, &DaemonEvent::SnapshotSynced(snapshot))
+                    .map_err(internal_err)?,
+            );
+            Ok(RpcResultData::Ack)
+        })
     }
 
     /// 新工作区的默认 `agent_id` / `model_id`：与 `CreateSession` 共用同一套兜底规则
@@ -611,19 +962,14 @@ impl DaemonState {
 mod tests {
     use super::*;
 
-    /// 分隔符与尾部斜杠归一在所有平台成立；大小写折叠只属于 Windows。
+    /// 分隔符与尾部斜杠归一在所有平台成立；反斜杠与大小写折叠按原生口径。
     ///
     /// 用 `PathBuf::from("root").join("repo")` 构造，不写盘符：盘符在 Unix 上
     /// 只是一个普通组件，写成 `F:\\…` 会把 Windows 语义硬编码进跨平台用例。
     #[test]
-    fn identity_key_normalizes_separators_and_trailing_slashes() {
+    fn identity_key_follows_native_path_semantics() {
         let base = PathBuf::from("root").join("repo");
         let base_key = identity_key(&base);
-        assert_eq!(
-            identity_key(Path::new("root\\repo")),
-            base_key,
-            "反斜杠与斜杠必须归一为同一身份键"
-        );
         assert_eq!(
             identity_key(Path::new(&format!("{}/", base.display()))),
             base_key,
@@ -632,7 +978,12 @@ mod tests {
 
         #[cfg(windows)]
         {
-            // Windows：NTFS 路径大小写不敏感，`ROOT/Repo` 与 `root/repo` 是同一目录。
+            // Windows：`\\` 与 `/` 都是原生分隔符，大小写不敏感（NTFS 默认）。
+            assert_eq!(
+                identity_key(Path::new("root\\repo")),
+                base_key,
+                "Windows 上反斜杠与斜杠必须归一"
+            );
             assert_eq!(
                 identity_key(Path::new("ROOT/Repo")),
                 base_key,
@@ -641,11 +992,16 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            // Unix：大小写敏感，`ROOT/Repo` 是另一个目录，必须给出不同身份。
+            // Unix：`\\` 是合法文件名字符，不得当分隔符；大小写敏感，不折叠。
+            assert_ne!(
+                identity_key(Path::new("root\\repo")),
+                base_key,
+                "Unix 上反斜杠是合法组件字符，不得当成目录分隔符"
+            );
             assert_ne!(
                 identity_key(Path::new("ROOT/Repo")),
                 base_key,
-                "Unix 上大小写差异必须是不同身份"
+                "Unix（非 macOS）上大小写差异必须是不同身份"
             );
         }
     }
@@ -761,5 +1117,87 @@ mod tests {
         };
         let name = project_name(&home);
         assert!(!name.contains(&*home.to_string_lossy()));
+    }
+
+    /// 组件级匹配：兄弟目录（`home` 与 `homex`）不得被当成主目录前缀折叠掉。
+    #[test]
+    fn redact_home_never_folds_a_sibling_prefix() {
+        let Some(home) = home_dir() else {
+            return;
+        };
+        let Some(name) = home.file_name() else {
+            return;
+        };
+        let Some(parent) = home.parent() else {
+            return;
+        };
+        let sibling = parent.join(format!("{}x", name.to_string_lossy()));
+        let rendered = redact_home(&sibling.join("repo"));
+        assert!(
+            !rendered.starts_with("~/"),
+            "`{}` 不是主目录的子路径，不得折叠为 ~: {rendered}",
+            sibling.display()
+        );
+    }
+
+    /// 预算已耗尽时 `run_bounded_git` 必须立即降级，不得再启动/等待子进程。
+    #[test]
+    fn expired_budget_falls_back_without_running_git() {
+        let started = Instant::now();
+        let outcome = run_bounded_git(
+            Path::new("."),
+            &["--version"],
+            started
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or(started),
+        );
+        assert!(outcome.is_none(), "预算耗尽后不得返回任何 Git 输出");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "预算耗尽后必须立即降级"
+        );
+    }
+
+    /// 伪 `.git`（只有空目录）不得被当成真实仓库：Git 校验后返回可执行错误。
+    #[test]
+    fn fake_git_marker_is_rejected_by_real_git_probe() {
+        let fixture = tempfile::TempDir::new().expect("建立夹具目录");
+        let root = fixture
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| fixture.path().to_path_buf());
+        fs::create_dir_all(root.join(".git")).expect("建立空 .git 目录");
+        let directory = WorktreeDirectory::open(&root).expect("目录链校验应通过");
+        let outcome = probe_repository(&directory);
+        let error = match outcome {
+            Err(error) => error,
+            Ok(Ok(_)) => panic!("伪 .git 不得读到分支：空目录不是仓库"),
+            Ok(Err(reason)) => panic!("伪 .git 必须在硬校验阶段被拒，实际降级为：{reason}"),
+        };
+        assert_eq!(error.code, ErrorCode::ValidationFailed, "{error:?}");
+        assert!(!error.summary_zh.is_empty());
+        assert!(!error.impact_scope_zh.is_empty());
+        assert!(!error.remediation_zh.is_empty());
+    }
+
+    /// 非仓库目录（无 `.git`）：硬校验必须拒绝而不是降级为「待恢复」。
+    #[test]
+    fn plain_directory_is_rejected_by_real_git_probe() {
+        let fixture = tempfile::TempDir::new().expect("建立夹具目录");
+        let root = fixture
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| fixture.path().to_path_buf());
+        let directory = WorktreeDirectory::open(&root).expect("目录链校验应通过");
+        let error = match probe_repository(&directory) {
+            Err(error) => error,
+            other => panic!("非仓库目录必须被拒：{other:?}"),
+        };
+        assert_eq!(error.code, ErrorCode::ValidationFailed, "{error:?}");
+        assert!(
+            error.summary_zh.contains("Git"),
+            "摘要必须点明 Git 仓库：{}",
+            error.summary_zh
+        );
     }
 }

@@ -471,6 +471,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            capabilities: None,
         };
         let mut state = WorkbenchState::new();
         state.dispatch(WorkbenchAction::OpenSearch, &ctx);
@@ -657,6 +658,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            capabilities: None,
         };
         let mut state = WorkbenchState::new();
         state.dispatch(WorkbenchAction::OpenSettings, &ctx);

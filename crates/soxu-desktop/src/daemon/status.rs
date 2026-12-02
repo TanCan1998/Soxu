@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::i18n::I18n;
+use soxu_protocol::{DaemonFeature, DaemonFeatureSet};
 
 use super::projection::SnapshotCounts;
 
@@ -43,11 +44,26 @@ pub struct DaemonStatus {
     pub dropped_events: u64,
     /// 最近一次失败原因（不进入状态栏主文案，供诊断与证据记录）。
     pub last_error: Option<String>,
+    /// 本连接握手中守护进程声明的能力位。
+    ///
+    /// `None` 表示未知/旧版守护进程未声明：一律按「不可用」处理，绝不因连接成功
+    /// 就认为新能力具备；重连时必须先清空（不得用上一次连接的结论）。
+    pub capabilities: Option<DaemonFeatureSet>,
 }
 
 impl DaemonStatus {
     pub fn offline() -> Self {
         Self::default()
+    }
+
+    /// 本连接是否已协商某个能力位。
+    ///
+    /// 缺省关闭：未声明、未连接、旧版守护进程全部返回 `false`。
+    #[must_use]
+    pub fn supports(&self, feature: DaemonFeature) -> bool {
+        self.capabilities
+            .as_ref()
+            .is_some_and(|declared| declared.is_enabled(feature))
     }
 
     /// 状态栏文案。模板占位符统一用 `{name}`。

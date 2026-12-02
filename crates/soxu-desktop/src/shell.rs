@@ -57,8 +57,8 @@ use crate::ui::widgets::ease_out_expo;
 use crate::ui::window_controls::{WindowChromePlan, WindowControls, current_platform};
 
 use soxu_protocol::{
-    ActiveTurnBehavior, ApprovalResolutionKind, PendingUserInputAnswer, RpcCommand, RpcResultData,
-    StateSnapshot, TurnLifecycleState,
+    ActiveTurnBehavior, ApprovalResolutionKind, DaemonFeature, PendingUserInputAnswer, RpcCommand,
+    RpcResultData, StateSnapshot, TurnLifecycleState,
 };
 
 /// 主题过渡的逐帧状态。
@@ -902,6 +902,7 @@ impl WorkbenchShell {
                 connected: matches!(self.daemon.status.state, ConnectionState::Online),
                 snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
                 narrow: self.narrow_viewport(),
+                capabilities: self.daemon.status.capabilities.as_ref(),
             };
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
@@ -1009,6 +1010,7 @@ impl WorkbenchShell {
                             connected: matches!(self.daemon.status.state, ConnectionState::Online),
                             snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
                             narrow: self.narrow_viewport(),
+                            capabilities: self.daemon.status.capabilities.as_ref(),
                         };
                         self.bus.dispatch(&mut self.state, action, &ctx)
                     };
@@ -1086,6 +1088,7 @@ impl WorkbenchShell {
                             connected: matches!(self.daemon.status.state, ConnectionState::Online),
                             snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
                             narrow: self.narrow_viewport(),
+                            capabilities: self.daemon.status.capabilities.as_ref(),
                         };
                         self.bus.dispatch(&mut self.state, action, &ctx)
                     };
@@ -1112,12 +1115,11 @@ impl WorkbenchShell {
             .sessions
             .iter()
             .find(|session| session.session_id == session_id)?;
-        match &session.target {
-            soxu_protocol::SessionTarget::Workspace { workspace_id } => {
-                Some((workspace_id.clone(), session.session_id.clone()))
-            }
-            soxu_protocol::SessionTarget::QuickChat { .. } => None,
-        }
+        session_workspace_pair(
+            &session.target,
+            &session.session_id,
+            self.state.active_workspace.as_deref(),
+        )
     }
 
     /// 当前视口是否窄到右栏必须以抽屉形态出现。
@@ -1139,21 +1141,40 @@ impl WorkbenchShell {
 
     /// 当前工作区 ID（文件清单只需要工作区，不需要会话）。
     fn active_workspace_id(&self) -> Option<String> {
-        self.active_workspace_session()
-            .map(|(workspace_id, _)| workspace_id)
-            .or_else(|| self.state.active_workspace.clone())
+        // 工作区级请求（文件清单 / 脚本 / 终端）只看选中，不靠会话推断：
+        // `RevealWorkspace` 之后即使该工作区还没有会话，选中也必须就是权威目标。
+        self.state.active_workspace.clone().or_else(|| {
+            self.active_workspace_session()
+                .map(|(workspace_id, _)| workspace_id)
+        })
     }
 
     /// 发起 Diff 清单请求；无工作区会话时降级为可执行空态。
+    ///
+    /// 两道前置门控：能力位（`workspace_diff`）+ 契约（当前协议要求 `workspace_id +
+    /// session_id` 同时存在）。无会话工作区的普通 Diff 由独立契约 PR 提供，
+    /// 这里不自行降级成其他接口，只给出如实的可执行空态。
     fn request_diff_list(&mut self, cx: &mut Context<Self>) {
         let base = self.state.right_panel.diff.base.clone();
-        let Some((workspace_id, session_id)) = self.active_workspace_session() else {
+        if !self.daemon.status.supports(DaemonFeature::WorkspaceDiff) {
+            self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
                 crate::right_panel::DiffLoadState::Unavailable {
-                    summary: "尚未选中工作区会话".to_owned(),
-                    remediation: "在左栏打开一个工作区会话后再查看变更；快速对话没有工作树"
-                        .to_owned(),
+                    summary: "守护进程未协商工作区 Diff 能力".to_owned(),
+                    remediation: "请在宿主配置中声明 workspace_diff 能力位后重启守护进程；旧版守护进程不支持该能力".to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
+        let Some((workspace_id, session_id)) = self.active_workspace_session() else {
+            self.state.right_panel.diff.begin_list(None);
+            self.state.right_panel.diff.fail_list(
+                &base,
+                crate::right_panel::DiffLoadState::Unavailable {
+                    summary: "该工作区还没有可用的会话".to_owned(),
+                    remediation: "先在该工作区创建会话再查看变更；无会话工作区的普通 Diff 由独立契约提供，当前版本暂不可读".to_owned(),
                 },
             );
             cx.notify();
@@ -1189,6 +1210,19 @@ impl WorkbenchShell {
             return;
         };
         let base = self.state.right_panel.diff.base.clone();
+        if !self.daemon.status.supports(DaemonFeature::WorkspaceDiff) {
+            self.state.right_panel.diff.fail_review_unbound(
+                &base,
+                &path,
+                crate::right_panel::PatchState::Unavailable {
+                    summary: "守护进程未协商工作区 Diff 能力".to_owned(),
+                    remediation: "请在宿主配置中声明 workspace_diff 能力位后重启守护进程"
+                        .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let Some((workspace_id, session_id)) = self.active_workspace_session() else {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
@@ -1226,6 +1260,24 @@ impl WorkbenchShell {
 
     /// 按目录前缀发起文件清单请求（`""` 为根）。
     fn request_directory(&mut self, prefix: String, cx: &mut Context<Self>) {
+        if !self
+            .daemon
+            .status
+            .supports(DaemonFeature::WorkspaceFileTree)
+        {
+            let token = format!("capability:{prefix}");
+            self.state.right_panel.files.begin(&prefix, token.clone());
+            self.state.right_panel.files.settle(
+                &token,
+                crate::right_panel::ListingState::Unavailable {
+                    summary: "守护进程未协商工作区文件清单能力".to_owned(),
+                    remediation: "请在宿主配置中声明 workspace_file_tree 能力位后重启守护进程"
+                        .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let Some(workspace_id) = self.active_workspace_id() else {
             self.state.right_panel.files.settle(
                 "",
@@ -1336,6 +1388,14 @@ impl WorkbenchShell {
         }
     }
 
+    /// 右栏响应的权威校验：上下文里的工作区若已不是当前选中，判为陈旧并丢弃。
+    ///
+    /// 请求令牌只能挡住「同一工作区内的旧请求」；用户刚切换选中、新请求尚未发出时，
+    /// 旧工作区的响应仍可能先到，因此必须再按**权威目标**兜一层，迟到响应不得覆盖新选择。
+    fn context_is_stale(&self, context: &RequestContext) -> bool {
+        request_is_stale(context, self.active_workspace_id().as_deref())
+    }
+
     /// 把右栏请求失败写回视图状态（能力缺失 → 可执行降级，其余 → 失败）。
     fn apply_inspector_failure(
         &mut self,
@@ -1345,6 +1405,10 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         use crate::daemon::inspector;
+        if self.context_is_stale(context) {
+            cx.notify();
+            return;
+        }
         match context {
             RequestContext::DiffList { base, .. } => {
                 self.state
@@ -1440,6 +1504,10 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         use crate::daemon::inspector;
+        if self.context_is_stale(context) {
+            cx.notify();
+            return;
+        }
         match context {
             RequestContext::DiffList { base, .. } => {
                 let RpcResultData::WorkspaceDiff(diff) = result else {
@@ -1675,6 +1743,18 @@ impl WorkbenchShell {
 
     /// 读取受管脚本清单。
     fn request_scripts_list(&mut self, cx: &mut Context<Self>) {
+        if !self.daemon.status.supports(DaemonFeature::ManagedScripts) {
+            self.state.right_panel.scripts.fail_list(
+                None,
+                crate::right_panel::ScriptsLoadState::Unavailable {
+                    summary: "守护进程未协商受管脚本能力".to_owned(),
+                    remediation: "请在宿主配置中声明 managed_scripts 能力位后重启守护进程"
+                        .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let Some(workspace_id) = self.active_workspace_id() else {
             self.state.right_panel.scripts.fail_list(
                 None,
@@ -1779,6 +1859,18 @@ impl WorkbenchShell {
             cx.notify();
             return;
         };
+        if !self.daemon.status.supports(DaemonFeature::ControlledPty) {
+            self.state.right_panel.terminal.fail(
+                &session_id,
+                crate::right_panel::PtyState::Unavailable {
+                    summary: "守护进程未协商受控终端能力".to_owned(),
+                    remediation: "请在宿主配置中声明 controlled_pty 能力位后重启守护进程"
+                        .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let (columns, rows) = self
             .state
             .right_panel
@@ -2473,6 +2565,7 @@ impl WorkbenchShell {
                         connected: matches!(self.daemon.status.state, ConnectionState::Online),
                         snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
                         narrow: self.narrow_viewport(),
+                        capabilities: self.daemon.status.capabilities.as_ref(),
                     };
                     self.bus.dispatch(
                         &mut self.state,
@@ -2602,6 +2695,7 @@ impl WorkbenchHost for WorkbenchShell {
                 connected: matches!(self.daemon.status.state, ConnectionState::Online),
                 snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
                 narrow: self.narrow_viewport(),
+                capabilities: self.daemon.status.capabilities.as_ref(),
             };
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
@@ -3034,6 +3128,42 @@ fn validate_approval_decision(
     Ok(note)
 }
 
+/// 工作区级请求的权威目标裁决。
+///
+/// `selected` 是用户在左栏选中的工作区（`RevealWorkspace` 的选中），它是**唯一权威**：
+/// 当前页签的会话若属于别的工作区，返回 `None` 表示「不得拿它的身份代答」；
+/// 快速对话没有工作树，同样返回 `None`。
+fn session_workspace_pair(
+    target: &soxu_protocol::SessionTarget,
+    session_id: &str,
+    selected: Option<&str>,
+) -> Option<(String, String)> {
+    let workspace_id = match target {
+        soxu_protocol::SessionTarget::Workspace { workspace_id } => workspace_id.clone(),
+        soxu_protocol::SessionTarget::QuickChat { .. } => return None,
+    };
+    if selected.is_some_and(|selected| selected != workspace_id) {
+        return None;
+    }
+    Some((workspace_id, session_id.to_owned()))
+}
+
+/// 请求上下文所属的工作区（只有工作区级请求才带）。
+fn request_workspace(context: &RequestContext) -> Option<&str> {
+    match context {
+        RequestContext::DiffList { workspace_id, .. }
+        | RequestContext::DiffReview { workspace_id, .. }
+        | RequestContext::DirectoryListing { workspace_id, .. }
+        | RequestContext::ScriptList { workspace_id } => Some(workspace_id.as_str()),
+        _ => None,
+    }
+}
+
+/// 上下文是否已不属于当前权威工作区：陈旧响应一律丢弃，不写回视图。
+fn request_is_stale(context: &RequestContext, current: Option<&str>) -> bool {
+    request_workspace(context).is_some_and(|workspace_id| current != Some(workspace_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3045,6 +3175,48 @@ mod tests {
     fn shell_focus_slice_defaults_to_global() {
         let shell_state = FocusStack::new();
         assert_eq!(shell_state.effective_context(), "WorkbenchGlobal");
+    }
+
+    /// 阻断 5：选中工作区是权威目标；别的会话不得替它作答。
+    #[test]
+    fn session_pair_follows_the_selected_workspace() {
+        let target = soxu_protocol::SessionTarget::Workspace {
+            workspace_id: "workspace:a".to_owned(),
+        };
+        assert_eq!(
+            session_workspace_pair(&target, "s1", None),
+            Some(("workspace:a".to_owned(), "s1".to_owned())),
+            "未选中时允许用会话推断"
+        );
+        assert_eq!(
+            session_workspace_pair(&target, "s1", Some("workspace:a")),
+            Some(("workspace:a".to_owned(), "s1".to_owned()))
+        );
+        assert_eq!(
+            session_workspace_pair(&target, "s1", Some("workspace:b")),
+            None,
+            "选中别的工作区时不得用旧会话代答"
+        );
+    }
+
+    /// 阻断 5：切换选中后，旧工作区的响应（含失败）必须被判为陈旧。
+    #[test]
+    fn stale_request_contexts_are_detected_by_workspace_authority() {
+        let context = RequestContext::DirectoryListing {
+            workspace_id: "workspace:a".to_owned(),
+            prefix: String::new(),
+        };
+        assert!(!request_is_stale(&context, Some("workspace:a")));
+        assert!(request_is_stale(&context, Some("workspace:b")));
+        assert!(request_is_stale(&context, None), "无选中时旧响应也算陈旧");
+
+        // 非工作区级上下文（如审批、终端写入）不参与该判定。
+        let approval = RequestContext::ResolveApproval {
+            approval_id: "a1".to_owned(),
+            action: ApprovalResolutionKind::ApproveOnce,
+            guidance_note: None,
+        };
+        assert!(!request_is_stale(&approval, None));
     }
 
     #[test]

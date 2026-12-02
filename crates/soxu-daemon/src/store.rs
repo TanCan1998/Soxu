@@ -2,17 +2,20 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use soxu_core::{DraftSaveOutcome, sort_quick_chats_by_attention, sort_workspaces_by_attention};
 use soxu_protocol::{
-    AgentCapabilityDescriptor, ApprovalItemSnapshot, DaemonEvent, DraftSnapshot, EventEnvelope,
-    ModelDescriptor, PROTOCOL_VERSION, PairedDeviceSummary, ProjectSummary, QuickChatSummary,
-    SessionSummary, SoxuPreferences, StateSnapshot, TurnMessageSnapshot, WorkspaceSummary,
+    ApprovalItemSnapshot, DaemonEvent, DraftSnapshot, EventEnvelope, PROTOCOL_VERSION,
+    PairedDeviceSummary, ProjectSummary, QuickChatSummary, SessionSummary, SoxuPreferences,
+    StateSnapshot, TurnMessageSnapshot, WorkspaceSummary,
 };
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 use uuid::Uuid;
+
+#[cfg(test)]
+mod registry_tx_tests;
 
 /// 事件日志「日志头」持久键：写入时单调推进，**永不因删行回退**（即 `H`）。
 pub const EVENT_HEAD_SEQ_KEY: &str = "event_head_seq";
@@ -253,6 +256,9 @@ impl SqliteStore {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
+            -- 并发写入（多客户端同时打开/移除工作区）不得直接报 SQLITE_BUSY：
+            -- 写事务用 IMMEDIATE 抢锁，抢不到时按此处超时排队。
+            PRAGMA busy_timeout = 5000;
 
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
@@ -376,8 +382,28 @@ impl SqliteStore {
         Ok(created)
     }
 
+    /// 给注册表操作提供一个串行写事务。业务拒绝与 SQLite 错误均回滚。
+    pub(crate) fn registry_transaction<T, E>(
+        &self,
+        operation: impl FnOnce(&Connection) -> std::result::Result<T, E>,
+        map_error: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<T, E> {
+        let mut conn = self.lock_conn().map_err(&map_error)?;
+        let transaction = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| map_error(error.into()))?;
+        let value = operation(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|error| map_error(error.into()))?;
+        Ok(value)
+    }
+
     pub fn upsert_project(&self, project: &ProjectSummary) -> Result<()> {
-        let conn = self.lock_conn()?;
+        Self::write_project(&*self.lock_conn()?, project)
+    }
+
+    pub(crate) fn write_project(conn: &Connection, project: &ProjectSummary) -> Result<()> {
         let json = serde_json::to_string(project)?;
         conn.execute(
             "INSERT INTO projects (id, updated_at, json) VALUES (?1, ?2, ?3)
@@ -388,7 +414,13 @@ impl SqliteStore {
     }
 
     pub fn get_project(&self, project_id: &str) -> Result<Option<ProjectSummary>> {
-        let conn = self.lock_conn()?;
+        Self::read_project(&*self.lock_conn()?, project_id)
+    }
+
+    pub(crate) fn read_project(
+        conn: &Connection,
+        project_id: &str,
+    ) -> Result<Option<ProjectSummary>> {
         let raw = conn
             .query_row(
                 "SELECT json FROM projects WHERE id = ?1",
@@ -401,7 +433,10 @@ impl SqliteStore {
     }
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceSummary) -> Result<()> {
-        let conn = self.lock_conn()?;
+        Self::write_workspace(&*self.lock_conn()?, workspace)
+    }
+
+    pub(crate) fn write_workspace(conn: &Connection, workspace: &WorkspaceSummary) -> Result<()> {
         let json = serde_json::to_string(workspace)?;
         conn.execute(
             "INSERT INTO workspaces (id, project_id, updated_at, json) VALUES (?1, ?2, ?3, ?4)
@@ -417,7 +452,13 @@ impl SqliteStore {
     }
 
     pub fn get_workspace(&self, workspace_id: &str) -> Result<Option<WorkspaceSummary>> {
-        let conn = self.lock_conn()?;
+        Self::read_workspace(&*self.lock_conn()?, workspace_id)
+    }
+
+    pub(crate) fn read_workspace(
+        conn: &Connection,
+        workspace_id: &str,
+    ) -> Result<Option<WorkspaceSummary>> {
         let raw = conn
             .query_row(
                 "SELECT json FROM workspaces WHERE id = ?1",
@@ -431,9 +472,17 @@ impl SqliteStore {
         }
     }
 
-    /// 列出指定项目下的全部工作区（项目行 `workspace_count` / 聚合桶的重算依据，Issue #322）。
-    pub fn workspaces_for_project(&self, project_id: &str) -> Result<Vec<WorkspaceSummary>> {
-        let conn = self.lock_conn()?;
+    pub(crate) fn registry_projects(conn: &Connection) -> Result<Vec<ProjectSummary>> {
+        load_table_json(
+            conn,
+            "SELECT json FROM projects WHERE id LIKE 'project:%' ORDER BY id",
+        )
+    }
+
+    pub(crate) fn workspaces_for_project(
+        conn: &Connection,
+        project_id: &str,
+    ) -> Result<Vec<WorkspaceSummary>> {
         let mut statement = conn.prepare("SELECT json FROM workspaces WHERE project_id = ?1")?;
         let rows = statement.query_map(params![project_id], |row| row.get::<_, String>(0))?;
         let mut workspaces = Vec::new();
@@ -444,8 +493,7 @@ impl SqliteStore {
     }
 
     /// 删除工作区行；返回是否真的删掉了一行（`false` 即不存在）。
-    pub fn delete_workspace(&self, workspace_id: &str) -> Result<bool> {
-        let conn = self.lock_conn()?;
+    pub(crate) fn delete_workspace(conn: &Connection, workspace_id: &str) -> Result<bool> {
         let affected = conn.execute(
             "DELETE FROM workspaces WHERE id = ?1",
             params![workspace_id],
@@ -453,11 +501,22 @@ impl SqliteStore {
         Ok(affected > 0)
     }
 
-    /// 删除项目行；仅在工作区清零后被调用，返回是否真的删掉了一行。
-    pub fn delete_project(&self, project_id: &str) -> Result<bool> {
-        let conn = self.lock_conn()?;
-        let affected = conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
-        Ok(affected > 0)
+    /// 仅在同一事务内确认没有剩余工作区后删除项目。
+    pub(crate) fn delete_empty_project(conn: &Connection, project_id: &str) -> Result<()> {
+        conn.execute(
+            "DELETE FROM projects WHERE id = ?1
+             AND NOT EXISTS (SELECT 1 FROM workspaces WHERE project_id = ?1)",
+            params![project_id],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn workspace_has_sessions(conn: &Connection, workspace_id: &str) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE target_kind = 'workspace' AND target_id = ?1)",
+            params![workspace_id],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn upsert_quick_chat(&self, chat: &QuickChatSummary) -> Result<()> {
@@ -708,7 +767,10 @@ impl SqliteStore {
     }
 
     pub fn load_preferences(&self) -> Result<SoxuPreferences> {
-        let conn = self.lock_conn()?;
+        Self::read_preferences(&*self.lock_conn()?)
+    }
+
+    fn read_preferences(conn: &Connection) -> Result<SoxuPreferences> {
         let raw = conn
             .query_row(
                 "SELECT json FROM preferences WHERE singleton_id = 1",
@@ -835,7 +897,17 @@ impl SqliteStore {
 
     /// 原子追加事件日志并分配严格单调递增 `seq`。
     pub fn append_event(&self, event: &DaemonEvent) -> Result<EventEnvelope<DaemonEvent>> {
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
+        let transaction = conn.transaction()?;
+        let envelope = Self::write_event(&transaction, event)?;
+        transaction.commit()?;
+        Ok(envelope)
+    }
+
+    pub(crate) fn write_event(
+        conn: &Connection,
+        event: &DaemonEvent,
+    ) -> Result<EventEnvelope<DaemonEvent>> {
         let timestamp = Utc::now();
         let payload_json = serde_json::to_string(event)?;
         conn.execute(
@@ -1168,43 +1240,44 @@ impl SqliteStore {
         Ok((out, clamped_from))
     }
 
-    /// 组装无阻塞全量内存快照供桌面与移动客户端首屏渲染。
-    pub fn load_snapshot(
-        &self,
-        agents: &[AgentCapabilityDescriptor],
-        models: &[ModelDescriptor],
-        subagents: Vec<soxu_protocol::SubagentSummary>,
-        pending_inputs: Vec<soxu_protocol::PendingUserInputRequest>,
-    ) -> Result<StateSnapshot> {
-        let preferences = self.load_preferences()?;
-        let conn = self.lock_conn()?;
+    /// 表数据和事件水位从同一个 SQLite 读事务取得，避免客户端跳过快照未包含的事件。
+    pub(crate) fn snapshot_with_head(&self, seed: StateSnapshot) -> Result<(StateSnapshot, u64)> {
+        let mut conn = self.lock_conn()?;
+        let transaction = conn.transaction()?;
+        let snapshot = Self::read_snapshot(&transaction, seed)?;
+        let head = read_head_seq(&transaction)?;
+        transaction.commit()?;
+        Ok((snapshot, head))
+    }
 
+    pub(crate) fn read_snapshot(conn: &Connection, seed: StateSnapshot) -> Result<StateSnapshot> {
+        let preferences = Self::read_preferences(conn)?;
         let projects = load_table_json::<ProjectSummary>(
-            &conn,
+            conn,
             "SELECT json FROM projects ORDER BY updated_at DESC",
         )?;
         let mut workspaces = load_table_json::<WorkspaceSummary>(
-            &conn,
+            conn,
             "SELECT json FROM workspaces ORDER BY updated_at DESC",
         )?;
         sort_workspaces_by_attention(&mut workspaces);
 
         let mut quick_chats = load_table_json::<QuickChatSummary>(
-            &conn,
+            conn,
             "SELECT json FROM quick_chats ORDER BY updated_at DESC",
         )?;
         sort_quick_chats_by_attention(&mut quick_chats);
 
         let sessions = load_table_json::<SessionSummary>(
-            &conn,
+            conn,
             "SELECT json FROM sessions ORDER BY updated_at DESC",
         )?;
         let pending_approvals = load_table_json::<ApprovalItemSnapshot>(
-            &conn,
+            conn,
             "SELECT json FROM approvals WHERE resolved = 0 ORDER BY created_at ASC",
         )?;
         let paired_devices = load_table_json::<PairedDeviceSummary>(
-            &conn,
+            conn,
             "SELECT json FROM paired_devices ORDER BY last_seen_at DESC",
         )?;
 
@@ -1214,12 +1287,9 @@ impl SqliteStore {
             quick_chats,
             sessions,
             pending_approvals,
-            pending_inputs,
-            subagents,
-            agents: agents.to_vec(),
-            models: models.to_vec(),
             preferences,
             paired_devices,
+            ..seed
         })
     }
 }

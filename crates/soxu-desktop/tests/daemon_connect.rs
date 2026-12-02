@@ -10,8 +10,9 @@ use soxu_desktop::daemon::{
     ConnectionState, DaemonConnection, DaemonEndpoint, DaemonStatus, DaemonUpdate, RetryPolicy,
 };
 use soxu_protocol::{
-    ClientHello, ClientKind, DaemonEvent, EventEnvelope, PROTOCOL_VERSION, RpcCommand, RpcRequest,
-    RpcResponse, RpcResultData, ServerHello, StateSnapshot,
+    ClientHello, ClientKind, DaemonEvent, DaemonFeature, DaemonFeatureSet, EventEnvelope,
+    PROTOCOL_VERSION, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
+    StateSnapshot,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,11 +26,17 @@ type StubSocket = WebSocketStream<TcpStream>;
 const TEST_BUDGET: Duration = Duration::from_secs(20);
 
 fn server_hello(snapshot_seq: u64) -> ServerHello {
+    hello_with(snapshot_seq, None)
+}
+
+/// 带能力声明的握手帧；`None` 模拟旧版守护进程（缺字段）。
+fn hello_with(snapshot_seq: u64, capabilities: Option<DaemonFeatureSet>) -> ServerHello {
     ServerHello {
         daemon_version: "0.1.0-stub".to_owned(),
         daemon_fingerprint: "stub-fingerprint".to_owned(),
         protocol_version: PROTOCOL_VERSION,
         magpie_detected: false,
+        capabilities,
         snapshot_seq: Some(snapshot_seq),
         latest_seq: snapshot_seq,
         snapshot: StateSnapshot::default(),
@@ -164,6 +171,71 @@ async fn handshake_snapshot_events_then_reconnect() {
     assert_eq!(event_seqs, vec![11, 12, 13, 21], "事件顺序与去重必须正确");
     assert!(saw_online, "应观察到 Online 状态");
     assert!(saw_reconnecting, "断线后应进入 Reconnecting 退避");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capabilities_follow_the_handshake_and_are_cleared_on_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定回环端口");
+    let endpoint = endpoint_for(&listener);
+
+    // 三段连接：① 新版声明能力 → ② 旧版缺字段 → ③ 新版再次声明。
+    let server = tokio::spawn(async move {
+        let declared = DaemonFeatureSet::from_features([
+            DaemonFeature::WorkspaceRegistry,
+            DaemonFeature::WorkspaceDiff,
+        ]);
+        for (seq, capabilities) in [
+            (10u64, Some(declared.clone())),
+            (20u64, None),
+            (30u64, Some(declared)),
+        ] {
+            let mut socket = accept(&listener).await;
+            let _ = expect_hello(&mut socket).await;
+            send_json(&mut socket, &hello_with(seq, capabilities)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(socket);
+        }
+    });
+
+    let (connection, mut updates) =
+        DaemonConnection::start(endpoint, RetryPolicy::for_tests()).expect("连接线程应能启动");
+
+    let mut observed: Vec<(u64, bool)> = Vec::new();
+    let collect = async {
+        while let Some(update) = updates.recv().await {
+            let (status, baseline) = match update {
+                DaemonUpdate::Snapshot { status, .. } | DaemonUpdate::Events { status, .. } => {
+                    (status, 0)
+                }
+                DaemonUpdate::Status(status) => (status, 0),
+                DaemonUpdate::Response { .. } | DaemonUpdate::RequestsFailed { .. } => continue,
+            };
+            let _ = baseline;
+            if let Some(seq) = status.last_applied {
+                let supports = status.supports(DaemonFeature::WorkspaceRegistry);
+                if observed.last().is_none_or(|(seen, _)| *seen != seq) {
+                    observed.push((seq, supports));
+                }
+                if observed.len() >= 3 {
+                    break;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(TEST_BUDGET, collect)
+        .await
+        .expect("应在预算内观察到三段连接");
+
+    drop(connection);
+    server.await.expect("stub 服务端任务应正常结束");
+
+    assert_eq!(
+        observed,
+        vec![(10, true), (20, false), (30, true)],
+        "能力位必须随每次握手刷新：旧版缺字段按不可用，重连不得沿用上一次结论"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
