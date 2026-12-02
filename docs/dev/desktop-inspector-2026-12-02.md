@@ -156,8 +156,11 @@
 3. **检查点基准候选未接会话检查点列表**：`DiffBase::Checkpoint` 只用链接给出的 ID；
 4. **时间线无文件链接入口**：`ToolTarget` 只携带 summary/preview，`timeline::TimelineEvent` 无文件变体；
    `RevealDiff { path }` 已就绪，待协议补文件链接后直接复用；
-5. **滚动位置不跨页签保留（框架限制）**：本仓未引入 `ScrollHandle`/`scroll_to` 绑定，
-   容器 id 只保证同一视图内的稳定命中；切页签再切回**不保证**滚动位置复原；
+5. **滚动位置跨页签保留：已实现，实机证据缺失**：每个容器都由壳层持有持久
+   `ScrollHandle` 并 `track_scroll`（`gpui-pre 0.3.14/src/elements/div.rs:1596 track_scroll`、
+   `:4362 offset`、`:4498 set_offset`），句柄跨帧复用，因此切页签后偏移自然保留；
+   但本轮未能产出「切走再切回位置不变」的实机截图（长补丁上滚动时 `seat_scroll`
+   报 `screen did not change`），故该项记为「实现完成、证据待补」；
 6. **终端 `exit` 退出态无实机截图**：回显与 `dir` 执行已实机验证（#323 已修），退出事件与状态由 `scripts_pty` 集成测试覆盖；
 7. **元素级动效未采用（范围决策，非原语缺失）**：`gpui-pre 0.3.14` **提供**元素级动画 API ——
    `elements/animation.rs:15 pub struct Animation`、`:82 pub trait AnimationExt`
