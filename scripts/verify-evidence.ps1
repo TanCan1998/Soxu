@@ -21,6 +21,8 @@ param(
   [string]$EvidenceDir,
   [string]$Manifest,
   [switch]$FailOnMissingSidecar,
+  # 证据必须含真实交互起点：拒绝「纯 HTTP 登记」冒充用户操作（#322 R1/R2 两轮判「证据不足」的根因）。
+  [switch]$RequireInteractionChain,
   [switch]$SelfTest,
   [switch]$Json
 )
@@ -92,6 +94,20 @@ $rows = foreach ($img in $images) {
 $missingFrameField = @($rows | Where-Object { $_.Sidecar -and ($_.Frame -notmatch '(?i)method\b.*request_id\b.*result\b') })
 $noSidecar = @($rows | Where-Object { -not $_.Sidecar })
 
+# 交互链判定：method 不得是裸 HTTP 调用，且必须含真实交互动作词。
+$interactionTokens = '(?i)click|点击|pick|select|选择|keyboard|键盘|ctrl|alt|shift|escape|tab|resize|drag|scroll|scrollbar|seat|wheel|menu|dialog'
+$noInteraction = @()
+if ($RequireInteractionChain) {
+  $noInteraction = @($rows | Where-Object {
+      if (-not $_.Sidecar) { return $false }
+      $m = [regex]::Match($_.Frame, '(?i)method\s*=?\s*([^/|]+)')
+      $method = if ($m.Success) { $m.Groups[1].Value.Trim() } else { '' }
+      $httpOnly = ($method -match '(?i)^(POST|GET|PUT|PATCH)\b') -or ($method -match '/api/rpc')
+      $hasAction = $method -match $interactionTokens
+      return ($httpOnly -or -not $hasAction)
+    })
+}
+
 if ($Manifest) {
   if (-not (Test-Path -LiteralPath $Manifest)) { throw "未找到 manifest：$Manifest" }
   $manifestText = Get-Content -LiteralPath $Manifest -Raw -Encoding utf8
@@ -133,9 +149,13 @@ if ($Json) {
   if ($missingFrameField.Count -gt 0) {
     Write-Host ("  sidecar 缺帧字段（需含 method / request_id / behavior / result）：{0} 张" -f $missingFrameField.Count) -ForegroundColor Yellow
   }
+  if ($RequireInteractionChain -and $noInteraction.Count -gt 0) {
+    Write-Host ("  证据缺真实交互起点（method 不得为裸 HTTP，需含 click/picker/键盘/resize 等动作）：{0} 张 → {1}" -f $noInteraction.Count, (($noInteraction | ForEach-Object Name) -join ', ')) -ForegroundColor Yellow
+  }
 }
 
 if ($FailOnMissingSidecar -and $noSidecar.Count -gt 0) { exit 3 }
+if ($RequireInteractionChain -and $noInteraction.Count -gt 0) { exit 5 }
 if ($missingFrameField.Count -gt 0) { exit 4 }
 if ($exitCode) { exit $exitCode }
 exit 0
