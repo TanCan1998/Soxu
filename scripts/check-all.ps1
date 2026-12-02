@@ -113,8 +113,10 @@ if ($plan.rust) {
   $slotScript = Join-Path $PSScriptRoot 'cargo-slot.ps1'
   $slotPath = $null
   if (Test-Path -LiteralPath $slotScript) {
-    $slotPath = (pwsh -NoProfile -File $slotScript -Acquire -Quiet | Select-Object -Last 1)
-    Write-Host "==> 构建槽位：$slotPath（--jobs 2）" -ForegroundColor DarkGray
+    # 显式传递本脚本 PID：`-Acquire` 是子进程，子进程写完就退出，若让子进程自记 PID，
+    # 40 分钟后会被当成僵尸槽而释放**在用**槽位（监督已在 22:41 实测到该现象）。
+    $slotPath = (pwsh -NoProfile -File $slotScript -Acquire -Quiet -OwnerPid $PID | Select-Object -Last 1)
+    Write-Host "==> 构建槽位：$slotPath（--jobs 2，owner=$PID）" -ForegroundColor DarkGray
   }
   $rustJobs = if ($slotPath) { '2' } else { $env:CARGO_BUILD_JOBS }
 
