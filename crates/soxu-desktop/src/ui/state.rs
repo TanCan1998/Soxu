@@ -17,6 +17,10 @@ use std::collections::{BTreeSet, VecDeque};
 use soxu_protocol::{RpcCommand, StateSnapshot};
 
 use crate::modals::ModalKind;
+use crate::right_panel::{
+    DiffLoadState, FilterFocus, ParsedDiff, PatchState, PtyState, RightPanelState, RightPanelTab,
+    ScriptsLoadState, StartDecision,
+};
 use crate::search::{SearchAction, SearchCatalog, SearchSection};
 use crate::settings::{SettingsDialog, SettingsSection};
 use crate::theme::theme_state::ThemeMode;
@@ -281,6 +285,22 @@ pub struct ActionContext<'a> {
     pub connected: bool,
     /// 最近一次快照（仅用于构造空态判断，不复制）。
     pub snapshot: Option<&'a StateSnapshot>,
+    /// 当前视口是否窄到右栏必须以抽屉形态出现（`PanelVisibility::Drawer`）。
+    pub narrow: bool,
+}
+
+/// 右栏内部焦点目标（`/` 聚焦与 `Esc` 还焦的单一来源）。
+///
+/// 与 [`FocusReturn`] 分开：后者的目标是标题栏/工作区行，
+/// 本枚举的目标全在右栏内部，并且只由右栏动作产生。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusTarget {
+    /// 右栏根（列表/工具栏的键盘上下文）。
+    RightPanelRoot,
+    /// Diff `/` 过滤输入框。
+    DiffFilter,
+    /// Files `/` 过滤输入框。
+    FileFilter,
 }
 
 /// reducer 产出的副作用（由壳层执行，reducer 自身不做 I/O）。
@@ -295,6 +315,55 @@ pub enum Effect {
     },
     /// 把真实焦点还给某个控件。
     RestoreFocus(FocusReturn),
+    /// 把焦点送进右栏内部目标（无窗口路径先登记，下一帧执行）。
+    Focus(FocusTarget),
+    /// 重新拉取工作区 Diff 清单（壳层负责解析工作区/会话 ID 与基准）。
+    LoadDiff,
+    /// 读取当前选中文件的补丁。
+    LoadDiffReview,
+    /// 按目录前缀加载文件清单（`""` 为根）。
+    LoadDirectory(String),
+    /// 加载受管脚本清单。
+    LoadScripts,
+    /// 启动受管脚本（高风险脚本须先经确认态）。
+    RunScript {
+        /// 脚本标识。
+        script_id: String,
+    },
+    /// 停止受管脚本。
+    StopScript {
+        /// 运行 ID。
+        run_id: String,
+        /// 是否强制终止进程树。
+        force: bool,
+    },
+    /// 打开终端会话（壳层解析工作区与尺寸）。
+    OpenPty,
+    /// 关闭终端会话。
+    ClosePty,
+    /// 写入终端输入。
+    WritePty {
+        /// 待写入的按键序列/文本。
+        data: String,
+    },
+    /// 复制终端本地缓冲到系统剪贴板。
+    CopyTerminalBuffer,
+    /// 读取系统剪贴板并写入终端。
+    PasteIntoTerminal,
+    /// 终端尺寸变化（列 × 行，已去抖）。
+    ResizePty {
+        /// 列数。
+        columns: u16,
+        /// 行数。
+        rows: u16,
+    },
+    /// 读取脚本运行详情（只读）。
+    InspectScript {
+        /// 运行 ID。
+        run_id: String,
+    },
+    /// 请求重连守护进程。
+    ReconnectDaemon,
     /// 同步全局主题偏好。
     SyncTheme(ThemeMode),
     /// 同步全局语言。
@@ -375,6 +444,111 @@ pub enum WorkbenchAction {
     ToggleReduceMotion,
     /// 左栏 `+` 新建快速对话。
     CreateQuickChat,
+    /// 切换右栏页签（鼠标点击或 `←/→`）。
+    ActivateRightPanelTab(RightPanelTab),
+    /// 循环切换右栏页签（`delta = ±1`）。
+    CycleRightPanelTab(i32),
+    /// 跳到首个/末个右栏页签（`Home` / `End`）。
+    RightPanelTabBoundary {
+        /// `true` 为末个页签。
+        last: bool,
+    },
+    /// 循环切换 Diff 基准。
+    CycleDiffBase(i32),
+    /// 切换单栏/双栏（原始选择；窄屏仍强制单栏）。
+    ToggleDiffViewMode,
+    /// `/` 聚焦 Diff 过滤（清空旧过滤词）。
+    FocusDiffFilter,
+    /// Diff 过滤词变化。
+    SetDiffFilter(String),
+    /// `Esc` 退出 Diff 过滤并还原焦点。
+    EscapeDiffFilter,
+    /// Diff 文件选择移动（`↑/↓`）。
+    MoveDiffSelection(i32),
+    /// Diff 文件选择首/末项。
+    DiffSelectionBoundary {
+        /// `true` 为末项。
+        last: bool,
+    },
+    /// 点击选中某个 Diff 文件（原始清单下标）。
+    SelectDiffFile(usize),
+    /// `/` 聚焦 Files 过滤。
+    FocusFileFilter,
+    /// Files 过滤词变化。
+    SetFileFilter(String),
+    /// `Esc` 退出 Files 过滤并还原焦点。
+    EscapeFileFilter,
+    /// Files 选择移动（`↑/↓`）。
+    MoveFileSelection(i32),
+    /// Files 选择首/末项。
+    FileSelectionBoundary {
+        /// `true` 为末项。
+        last: bool,
+    },
+    /// 点击选中 Files 页签的某一行（过滤后下标）。
+    SelectFileRow(usize),
+    /// 手动重试 Diff 清单。
+    RetryDiff,
+    /// 手动重试单文件补丁。
+    RetryDiffReview,
+    /// 手动重试文件树（根清单）。
+    RetryFiles,
+    /// 手动重试脚本清单。
+    RetryScripts,
+    /// 选中脚本行。
+    SelectScriptRow(usize),
+    /// 打开脚本详情（有运行 ID 时由壳层发起 `InspectScript`）。
+    InspectScriptRow(usize),
+    /// 关闭脚本详情。
+    CloseScriptDetail,
+    /// 终端渲染区尺寸变化（`on_prepaint` 测量后由壳层派发）。
+    TerminalResize {
+        /// 列数。
+        columns: u16,
+        /// 行数。
+        rows: u16,
+    },
+    /// 脚本列表内选择移动（`↑/↓`）。
+    MoveScriptSelection(i32),
+    /// 请求启动脚本（高风险先进入确认态）。
+    RequestScriptRun(usize),
+    /// 请求停止脚本；`force = true` 时先进入强制停止确认。
+    RequestScriptStop {
+        /// 条目下标。
+        index: usize,
+        /// 是否强制终止进程树。
+        force: bool,
+    },
+    /// 确认待定的脚本动作。
+    ConfirmScriptPending,
+    /// 取消待定的脚本动作。
+    CancelScriptPending,
+    /// 请求重连守护进程。
+    ReconnectDaemon,
+    /// 打开或重连当前会话的终端。
+    RetryTerminal,
+    /// 关闭当前会话的终端。
+    CloseTerminal,
+    /// 清空终端显示缓冲（本地清屏）。
+    ClearTerminal,
+    /// 复制终端缓冲。
+    CopyTerminal,
+    /// 粘贴剪贴板到终端。
+    PasteTerminal,
+    /// 终端按键（文本/组合键路由后的结果）。
+    TerminalKey(crate::ui::keyboard::TerminalAction),
+    /// 会话切换时同步终端视图（保留各自缓冲）。
+    SyncTerminalSession(String),
+    /// 联动：打开右栏 Diff 页签并定位到一个文件（`None` 表示保留当前选择）。
+    RevealDiff {
+        /// 仓库相对路径。
+        path: Option<String>,
+    },
+    /// 联动：切到检查点基准并重新拉取 Diff。
+    RevealCheckpointDiff {
+        /// 检查点 ID。
+        checkpoint_id: String,
+    },
     /// 请求重取首屏快照。
     RefreshSnapshot,
     /// 一次性覆盖层 Esc。
@@ -427,6 +601,8 @@ pub struct WorkbenchState {
     pub locale: String,
     /// 当前选中的工作区。
     pub active_workspace: Option<String>,
+    /// 右栏（#308）：页签/基准/过滤/选中的**唯一**状态持有者。
+    pub right_panel: RightPanelState,
     /// 手机配对表单（输入/模式/错误状态）。
     pub pairing: crate::modals::PairingModal,
 }
@@ -446,6 +622,7 @@ impl Default for WorkbenchState {
             reduce_motion: false,
             locale: crate::i18n::LOCALE_DEFAULT.to_owned(),
             active_workspace: None,
+            right_panel: RightPanelState::placeholder(),
             pairing: crate::modals::PairingModal::default(),
         }
     }
@@ -495,8 +672,34 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::ToggleInspector => {
+                // 窄屏：右栏是**抽屉覆盖层**，不参与并排布局，也不改并排可见性。
+                if ctx.narrow {
+                    match self
+                        .overlay
+                        .toggle_right_drawer(FocusReturn::InspectorToggle)
+                    {
+                        OverlayOpen::Opened => {
+                            let mut effects = vec![Effect::Focus(FocusTarget::RightPanelRoot)];
+                            effects.extend(self.ensure_active_tab_loaded());
+                            return effects;
+                        }
+                        OverlayOpen::AlreadyOpen => return Vec::new(),
+                        OverlayOpen::RejectedModalLock => {
+                            self.warn_locked("右栏抽屉", ctx.now_ms);
+                            return Vec::new();
+                        }
+                    }
+                }
                 self.inspector.visible = !self.inspector.visible;
-                Vec::new()
+                if self.inspector.visible {
+                    // 唤出右栏同时把键盘焦点送进去（`Ctrl/Cmd+J` 的完整语义），
+                    // 并确保当前页签的数据已发起过请求。
+                    let mut effects = vec![Effect::Focus(FocusTarget::RightPanelRoot)];
+                    effects.extend(self.ensure_active_tab_loaded());
+                    effects
+                } else {
+                    Vec::new()
+                }
             }
             WorkbenchAction::SetPanelWidth { panel, width } => {
                 self.panel_mut(panel).set_width(panel, width);
@@ -677,6 +880,222 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::CreateQuickChat => self.create_quick_chat(ctx),
+            WorkbenchAction::ActivateRightPanelTab(tab) => {
+                let changed = self.right_panel.active != tab;
+                self.right_panel.activate(tab);
+                if changed {
+                    self.ensure_active_tab_loaded()
+                } else {
+                    Vec::new()
+                }
+            }
+            WorkbenchAction::CycleRightPanelTab(delta) => {
+                self.right_panel.cycle_tab(delta);
+                Vec::new()
+            }
+            WorkbenchAction::RightPanelTabBoundary { last } => {
+                self.right_panel.activate_boundary(last);
+                Vec::new()
+            }
+            WorkbenchAction::CycleDiffBase(delta) => {
+                self.right_panel.diff.cycle_base(delta);
+                // 换基准必须重取：旧清单属于旧基准，不得继续展示。
+                self.reload_diff()
+            }
+            WorkbenchAction::ToggleDiffViewMode => {
+                self.right_panel.diff.mode = self.right_panel.diff.mode.toggled();
+                Vec::new()
+            }
+            WorkbenchAction::FocusDiffFilter => self.focus_filter(FilterFocus::Diff),
+            WorkbenchAction::SetDiffFilter(text) => {
+                self.right_panel.diff.set_filter(text);
+                Vec::new()
+            }
+            WorkbenchAction::EscapeDiffFilter => self.escape_filter(FilterFocus::Diff),
+            WorkbenchAction::MoveDiffSelection(delta) => {
+                let before = self.right_panel.diff.selected;
+                self.right_panel.diff.select_step(delta);
+                if self.right_panel.diff.selected != before {
+                    self.begin_review()
+                } else {
+                    Vec::new()
+                }
+            }
+            WorkbenchAction::DiffSelectionBoundary { last } => {
+                let before = self.right_panel.diff.selected;
+                self.right_panel.diff.select_boundary(last);
+                if self.right_panel.diff.selected != before {
+                    self.begin_review()
+                } else {
+                    Vec::new()
+                }
+            }
+            WorkbenchAction::SelectDiffFile(index) => {
+                let before = self.right_panel.diff.selected;
+                self.right_panel.diff.select(index);
+                if self.right_panel.diff.selected != before {
+                    self.begin_review()
+                } else {
+                    Vec::new()
+                }
+            }
+            WorkbenchAction::FocusFileFilter => self.focus_filter(FilterFocus::Files),
+            WorkbenchAction::SetFileFilter(text) => {
+                self.right_panel.set_filter(text);
+                Vec::new()
+            }
+            WorkbenchAction::EscapeFileFilter => self.escape_filter(FilterFocus::Files),
+            WorkbenchAction::MoveFileSelection(delta) => {
+                self.right_panel.move_selection(delta);
+                Vec::new()
+            }
+            WorkbenchAction::FileSelectionBoundary { last } => {
+                self.right_panel.selection_boundary(last);
+                Vec::new()
+            }
+            WorkbenchAction::SelectFileRow(index) => self.activate_file_row(index, ctx),
+            WorkbenchAction::RetryDiff => self.reload_diff(),
+            WorkbenchAction::RetryDiffReview => self.begin_review(),
+            WorkbenchAction::RetryFiles => self.reload_files(),
+            WorkbenchAction::RetryScripts => self.reload_scripts(),
+            WorkbenchAction::InspectScriptRow(index) => {
+                match self.right_panel.scripts.open_detail(index) {
+                    Some(run_id) => vec![Effect::InspectScript { run_id }],
+                    None => Vec::new(),
+                }
+            }
+            WorkbenchAction::CloseScriptDetail => {
+                self.right_panel.scripts.close_detail();
+                Vec::new()
+            }
+            WorkbenchAction::MoveScriptSelection(delta) => {
+                self.right_panel.scripts.select_step(delta);
+                Vec::new()
+            }
+            WorkbenchAction::TerminalResize { columns, rows } => {
+                let Some(session_id) = self.right_panel.terminal.active_key().map(str::to_owned)
+                else {
+                    return Vec::new();
+                };
+                match self
+                    .right_panel
+                    .terminal
+                    .begin_resize(&session_id, columns, rows)
+                {
+                    Some((columns, rows)) => vec![Effect::ResizePty { columns, rows }],
+                    // 同一尺寸不重复下发（去抖）。
+                    None => Vec::new(),
+                }
+            }
+            WorkbenchAction::SelectScriptRow(index) => {
+                if index < self.right_panel.scripts.entries.len() {
+                    self.right_panel.scripts.selected = Some(index);
+                    self.right_panel.scripts.confirm = None;
+                }
+                Vec::new()
+            }
+            WorkbenchAction::RequestScriptRun(index) => {
+                match self.right_panel.scripts.request_start(index, now_dt(ctx)) {
+                    StartDecision::Start { script_id } => vec![Effect::RunScript { script_id }],
+                    StartDecision::NeedsConfirm => Vec::new(),
+                    StartDecision::AlreadyRunning => {
+                        self.toasts.push(
+                            ToastLevel::Info,
+                            "该脚本已在运行".to_owned(),
+                            Some("先停止当前运行，再重新启动".to_owned()),
+                            ctx.now_ms,
+                        );
+                        Vec::new()
+                    }
+                    StartDecision::Missing => {
+                        self.toasts.push(
+                            ToastLevel::Warning,
+                            "脚本条目已不存在".to_owned(),
+                            Some("清单可能已更新，先点刷新".to_owned()),
+                            ctx.now_ms,
+                        );
+                        Vec::new()
+                    }
+                }
+            }
+            WorkbenchAction::RequestScriptStop { index, force } => {
+                if force {
+                    match self.right_panel.scripts.request_force_stop(index) {
+                        crate::right_panel::StopDecision::NeedsConfirm => Vec::new(),
+                        _ => {
+                            self.toasts.push(
+                                ToastLevel::Warning,
+                                "没有可强制停止的运行".to_owned(),
+                                Some("该脚本当前不在运行状态".to_owned()),
+                                ctx.now_ms,
+                            );
+                            Vec::new()
+                        }
+                    }
+                } else {
+                    match self.right_panel.scripts.request_stop(index) {
+                        crate::right_panel::StopDecision::Stop { run_id } => {
+                            vec![Effect::StopScript {
+                                run_id,
+                                force: false,
+                            }]
+                        }
+                        _ => {
+                            self.toasts.push(
+                                ToastLevel::Warning,
+                                "没有可停止的运行".to_owned(),
+                                Some("等待服务端确认启动后再停止".to_owned()),
+                                ctx.now_ms,
+                            );
+                            Vec::new()
+                        }
+                    }
+                }
+            }
+            WorkbenchAction::ConfirmScriptPending => {
+                if let Some(script_id) = self.right_panel.scripts.confirm_start(now_dt(ctx)) {
+                    vec![Effect::RunScript { script_id }]
+                } else if let Some(run_id) = self.right_panel.scripts.confirm_force_stop() {
+                    vec![Effect::StopScript {
+                        run_id,
+                        force: true,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            WorkbenchAction::CancelScriptPending => {
+                self.right_panel.scripts.cancel_confirm();
+                Vec::new()
+            }
+            WorkbenchAction::ReconnectDaemon => vec![Effect::ReconnectDaemon],
+            WorkbenchAction::RetryTerminal => {
+                if let Some(session_id) = self.right_panel.terminal.active_key().map(str::to_owned)
+                {
+                    self.right_panel.terminal.begin_reconnect(&session_id);
+                    vec![Effect::OpenPty]
+                } else {
+                    Vec::new()
+                }
+            }
+            WorkbenchAction::CloseTerminal => vec![Effect::ClosePty],
+            WorkbenchAction::ClearTerminal => {
+                if let Some(session_id) = self.right_panel.terminal.active_key().map(str::to_owned)
+                {
+                    self.right_panel.terminal.clear(&session_id);
+                }
+                Vec::new()
+            }
+            WorkbenchAction::CopyTerminal => vec![Effect::CopyTerminalBuffer],
+            WorkbenchAction::PasteTerminal => vec![Effect::PasteIntoTerminal],
+            WorkbenchAction::TerminalKey(action) => self.terminal_key(action, ctx),
+            WorkbenchAction::SyncTerminalSession(session_id) => {
+                self.sync_terminal_session(session_id)
+            }
+            WorkbenchAction::RevealDiff { path } => self.reveal_diff(path, ctx),
+            WorkbenchAction::RevealCheckpointDiff { checkpoint_id } => {
+                self.reveal_checkpoint_diff(checkpoint_id, ctx)
+            }
             WorkbenchAction::RefreshSnapshot => {
                 vec![Effect::Daemon {
                     kind: PendingRequestKind::GetStateSnapshot,
@@ -758,6 +1177,287 @@ impl WorkbenchState {
                 Vec::new()
             }
         }
+    }
+
+    /// 确保当前右栏页签的数据已加载（首次切入或显式重试）。
+    fn ensure_active_tab_loaded(&mut self) -> Vec<Effect> {
+        match self.right_panel.active {
+            RightPanelTab::Diff => self.ensure_diff_loaded(),
+            RightPanelTab::Files => self.ensure_files_loaded(),
+            RightPanelTab::Scripts => self.ensure_scripts_loaded(),
+            // 终端由会话同步驱动（`SyncTerminalSession`），切页签本身不重复开窗。
+            RightPanelTab::Terminal => Vec::new(),
+        }
+    }
+
+    /// 首次加载脚本清单。
+    fn ensure_scripts_loaded(&mut self) -> Vec<Effect> {
+        if self.right_panel.scripts.load != ScriptsLoadState::Idle {
+            return Vec::new();
+        }
+        self.reload_scripts()
+    }
+
+    /// 强制重取脚本清单。
+    fn reload_scripts(&mut self) -> Vec<Effect> {
+        self.right_panel.scripts.begin_list(None);
+        vec![Effect::LoadScripts]
+    }
+
+    /// 终端会话同步：新会话开一个窗，旧会话保留自己的缓冲。
+    fn sync_terminal_session(&mut self, session_id: String) -> Vec<Effect> {
+        let created = self.right_panel.terminal.activate(&session_id);
+        let idle = self
+            .right_panel
+            .terminal
+            .view(&session_id)
+            .is_some_and(|view| view.state == PtyState::Idle);
+        if created || idle {
+            self.right_panel.terminal.begin_open(&session_id);
+            vec![Effect::OpenPty]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 首次加载 Diff 清单：只有 `Idle` 才请求，已就绪/加载中不重复打。
+    fn ensure_diff_loaded(&mut self) -> Vec<Effect> {
+        if self.right_panel.diff.load != DiffLoadState::Idle {
+            return Vec::new();
+        }
+        self.reload_diff()
+    }
+
+    /// 强制重取 Diff 清单（换基准 / 显式刷新）。
+    fn reload_diff(&mut self) -> Vec<Effect> {
+        self.right_panel.diff.begin_list(None);
+        vec![Effect::LoadDiff]
+    }
+
+    /// 重取当前选中文件的补丁（选择变化 / 显式重试）。
+    fn begin_review(&mut self) -> Vec<Effect> {
+        if self.right_panel.diff.selected_path().is_none() {
+            return Vec::new();
+        }
+        self.right_panel.diff.patch = PatchState::Loading;
+        self.right_panel.diff.review_token = None;
+        self.right_panel.diff.parsed = ParsedDiff::default();
+        vec![Effect::LoadDiffReview]
+    }
+
+    /// 首次加载文件树根清单。
+    fn ensure_files_loaded(&mut self) -> Vec<Effect> {
+        if self.right_panel.files.root().is_some() {
+            return Vec::new();
+        }
+        self.reload_files()
+    }
+
+    /// 强制重取文件树根清单。
+    fn reload_files(&mut self) -> Vec<Effect> {
+        self.right_panel.files.begin("", String::new());
+        self.right_panel.file_selected = None;
+        vec![Effect::LoadDirectory(String::new())]
+    }
+
+    /// 联动：打开右栏并定位到 Diff 文件。
+    ///
+    /// 三条硬约束：
+    /// 1. **不重建整栏**：只切页签、选文件、给焦点；过滤词、滚动位置、其他页签状态原样保留；
+    /// 2. **不重复请求**：同一文件已经选中且补丁不再是 `Idle` 时不再发 `ReadDiffReview`；
+    /// 3. **清单未到达也能定位**：把路径记为 `pending_reveal`，列表回填后自动选中。
+    fn reveal_diff(&mut self, path: Option<String>, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        self.inspector.visible = true;
+        if ctx.narrow && !self.overlay.right_drawer_open() {
+            self.overlay
+                .toggle_right_drawer(FocusReturn::InspectorToggle);
+        }
+        self.right_panel.activate(RightPanelTab::Diff);
+        let mut effects = Vec::new();
+        if self.right_panel.diff.load == DiffLoadState::Idle {
+            effects.extend(self.reload_diff());
+        }
+        let Some(path) = path else {
+            // 无具体文件：保留当前选择；没有选择时选第一个（由 apply_list 保证）。
+            effects.push(Effect::Focus(FocusTarget::RightPanelRoot));
+            return effects;
+        };
+        let target = self
+            .right_panel
+            .diff
+            .files
+            .iter()
+            .position(|file| file.path() == path);
+        let Some(index) = target else {
+            self.right_panel.diff.pending_reveal = Some(path);
+            if self.right_panel.diff.load == DiffLoadState::Ready
+                && !self.right_panel.diff.files.is_empty()
+            {
+                self.toasts.push(
+                    ToastLevel::Info,
+                    "该文件不在当前变更清单中".to_owned(),
+                    Some("它可能没有差异，或已被过滤词隐藏；换基准或清空过滤后重试".to_owned()),
+                    ctx.now_ms,
+                );
+            }
+            effects.push(Effect::Focus(FocusTarget::RightPanelRoot));
+            return effects;
+        };
+        // 目标被过滤词隐藏时清空过滤（与本次定位直接相关，不属于“无关状态被重置”）。
+        if !self
+            .right_panel
+            .diff
+            .matches_filter(&self.right_panel.diff.files[index])
+        {
+            self.right_panel.diff.filter.clear();
+            self.toasts.push(
+                ToastLevel::Info,
+                "已清空过滤词以定位目标文件".to_owned(),
+                None,
+                ctx.now_ms,
+            );
+        }
+        let same_selection = self.right_panel.diff.selected == Some(index);
+        let patch_settled = self.right_panel.diff.patch != PatchState::Idle;
+        if !(same_selection && patch_settled) {
+            self.right_panel.diff.select(index);
+            effects.extend(self.begin_review());
+        }
+        effects.push(Effect::Focus(FocusTarget::RightPanelRoot));
+        effects
+    }
+
+    /// 联动：切到检查点基准。
+    ///
+    /// 现状说明（#308）：检查点候选尚未接入会话检查点列表，
+    /// 因此这里只用链接给出的 ID，并显式提示该现状，不假装有完整候选列表。
+    fn reveal_checkpoint_diff(
+        &mut self,
+        checkpoint_id: String,
+        ctx: &ActionContext<'_>,
+    ) -> Vec<Effect> {
+        self.inspector.visible = true;
+        if ctx.narrow && !self.overlay.right_drawer_open() {
+            self.overlay
+                .toggle_right_drawer(FocusReturn::InspectorToggle);
+        }
+        self.right_panel.activate(RightPanelTab::Diff);
+        self.right_panel.diff.base = crate::right_panel::DiffBase::Checkpoint(checkpoint_id);
+        let mut effects = self.reload_diff();
+        self.toasts.push(
+            ToastLevel::Info,
+            "已切到检查点基准".to_owned(),
+            Some("检查点候选尚未接入会话检查点列表：当前只使用本次链接的检查点 ID".to_owned()),
+            ctx.now_ms,
+        );
+        effects.push(Effect::Focus(FocusTarget::RightPanelRoot));
+        effects
+    }
+
+    /// 终端按键：运行中才写 PTY；复制/清屏/粘贴走各自通道。
+    fn terminal_key(
+        &mut self,
+        action: crate::ui::keyboard::TerminalAction,
+        ctx: &ActionContext<'_>,
+    ) -> Vec<Effect> {
+        use crate::ui::keyboard::TerminalAction;
+        match action {
+            TerminalAction::Write(data) => {
+                if self.right_panel.terminal.accepts_input() {
+                    vec![Effect::WritePty { data }]
+                } else {
+                    self.toasts.push(
+                        ToastLevel::Info,
+                        "终端当前不接受输入".to_owned(),
+                        Some("会话未运行：点「重连」重新打开终端".to_owned()),
+                        ctx.now_ms,
+                    );
+                    Vec::new()
+                }
+            }
+            TerminalAction::Copy => vec![Effect::CopyTerminalBuffer],
+            TerminalAction::Clear => {
+                if let Some(session_id) = self.right_panel.terminal.active_key().map(str::to_owned)
+                {
+                    self.right_panel.terminal.clear(&session_id);
+                }
+                Vec::new()
+            }
+            TerminalAction::Paste => vec![Effect::PasteIntoTerminal],
+        }
+    }
+
+    /// 点击文件树行：目录展开（必要时按前缀补取）、文件转交 Diff、不可打开给原因。
+    fn activate_file_row(&mut self, index: usize, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        use crate::right_panel::FileRowAction;
+        match self.right_panel.activate_file_row(index) {
+            FileRowAction::ToggleDirectory {
+                prefix, needs_load, ..
+            } => {
+                self.right_panel.file_selected = Some(index);
+                if needs_load {
+                    self.right_panel.files.begin(&prefix, String::new());
+                    vec![Effect::LoadDirectory(prefix)]
+                } else {
+                    Vec::new()
+                }
+            }
+            FileRowAction::OpenFile { path } => {
+                self.right_panel.file_selected = Some(index);
+                if self.right_panel.select_diff_path(&path) {
+                    self.right_panel.activate(RightPanelTab::Diff);
+                    self.begin_review()
+                } else {
+                    self.toasts.push(
+                        ToastLevel::Info,
+                        format!("该文件没有变更：{path}"),
+                        Some(
+                            "当前基准下该路径与工作树一致，无法在变更对比中打开；可在编辑器查看"
+                                .to_owned(),
+                        ),
+                        ctx.now_ms,
+                    );
+                    Vec::new()
+                }
+            }
+            FileRowAction::Blocked { path, reason } => {
+                self.toasts.push(
+                    ToastLevel::Warning,
+                    format!("无法打开 {path}"),
+                    Some(reason),
+                    ctx.now_ms,
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// 进入 `/` 过滤输入态：只有当前页签支持过滤时才把焦点送进输入框。
+    fn focus_filter(&mut self, target: FilterFocus) -> Vec<Effect> {
+        // 目标页签与当前页签不一致时先切页签（`/` 永远作用于当前可见页签）。
+        let expected = match target {
+            FilterFocus::Diff => RightPanelTab::Diff,
+            FilterFocus::Files => RightPanelTab::Files,
+        };
+        if self.right_panel.active != expected {
+            self.right_panel.activate(expected);
+        }
+        if self.right_panel.begin_filter().is_none() {
+            return Vec::new();
+        }
+        vec![Effect::Focus(match target {
+            FilterFocus::Diff => FocusTarget::DiffFilter,
+            FilterFocus::Files => FocusTarget::FileFilter,
+        })]
+    }
+
+    /// 退出 `/` 过滤输入态：清空过滤词并把焦点还原到右栏根。
+    fn escape_filter(&mut self, target: FilterFocus) -> Vec<Effect> {
+        if self.right_panel.filter_focus != Some(target) {
+            return Vec::new();
+        }
+        self.right_panel.end_filter();
+        vec![Effect::Focus(FocusTarget::RightPanelRoot)]
     }
 
     fn panel_mut(&mut self, panel: PanelId) -> &mut PanelState {
@@ -907,6 +1607,12 @@ impl WorkbenchState {
     }
 }
 
+/// 由注入的毫秒时钟得到 `DateTime`（reducer 不读系统时钟，测试可确定断言）。
+fn now_dt(ctx: &ActionContext<'_>) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(ctx.now_ms).unwrap_or(0))
+        .unwrap_or_else(chrono::Utc::now)
+}
+
 /// 主题模式中文标签（与 i18n `settings.theme.*` 同义）。
 pub fn theme_label(mode: ThemeMode) -> &'static str {
     match mode {
@@ -918,9 +1624,9 @@ pub fn theme_label(mode: ThemeMode) -> &'static str {
 
 fn focus_effect(outcome: EscOutcome) -> Vec<Effect> {
     match outcome {
-        EscOutcome::ClosedModal { focus } | EscOutcome::ClosedSearch { focus } => {
-            vec![Effect::RestoreFocus(focus)]
-        }
+        EscOutcome::ClosedModal { focus }
+        | EscOutcome::ClosedSearch { focus }
+        | EscOutcome::ClosedDrawer { focus, .. } => vec![Effect::RestoreFocus(focus)],
         _ => Vec::new(),
     }
 }
@@ -988,6 +1694,7 @@ mod tests {
             catalog,
             connected: true,
             snapshot: None,
+            narrow: false,
         }
     }
 
@@ -1174,6 +1881,7 @@ mod tests {
             catalog: &catalog,
             connected: false,
             snapshot: None,
+            narrow: false,
         };
         let mut state = WorkbenchState::new();
         assert!(
@@ -1256,5 +1964,439 @@ mod tests {
         for mode in ThemeMode::ALL {
             assert!(!theme_label(mode).is_empty());
         }
+    }
+
+    fn diff_file(path: &str) -> crate::right_panel::DiffFile {
+        crate::right_panel::DiffFile::new(
+            soxu_protocol::GitPathChange {
+                kind: soxu_protocol::GitPathChangeKind::Modified,
+                path: path.to_owned(),
+                previous_path: None,
+            },
+            3,
+            1,
+        )
+    }
+
+    /// 状态归位（#308）：右栏由 `WorkbenchState` 唯一持有，切换页签不清空无关状态。
+    #[test]
+    fn right_panel_state_survives_tab_and_base_switches() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state
+            .right_panel
+            .diff
+            .set_files(vec![diff_file("src/lib.rs")]);
+        state.right_panel.diff.filter = "lib".to_owned();
+        let base = state.right_panel.diff.base.clone();
+
+        state.dispatch(
+            WorkbenchAction::ActivateRightPanelTab(RightPanelTab::Terminal),
+            &context,
+        );
+        assert_eq!(state.right_panel.active, RightPanelTab::Terminal);
+        assert_eq!(state.right_panel.diff.filter, "lib", "切页签不得清空过滤词");
+        assert_eq!(state.right_panel.diff.base, base, "切页签不得重置基准");
+        assert_eq!(state.right_panel.diff.selected, Some(0));
+        assert_eq!(
+            state.right_panel.diff.files.len(),
+            1,
+            "页签切换不得丢文件清单"
+        );
+
+        state.dispatch(WorkbenchAction::CycleDiffBase(1), &context);
+        assert_eq!(state.right_panel.active, RightPanelTab::Terminal);
+        assert_eq!(
+            state.right_panel.diff.files.len(),
+            1,
+            "换基准只改变基准，不清空页签/选择"
+        );
+    }
+
+    /// `Home` / `End` 跳首/末页签，`←/→` 循环。
+    #[test]
+    fn right_panel_tab_boundaries_and_cycle() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+
+        state.dispatch(
+            WorkbenchAction::RightPanelTabBoundary { last: true },
+            &context,
+        );
+        assert_eq!(state.right_panel.active, RightPanelTab::Terminal);
+        state.dispatch(
+            WorkbenchAction::RightPanelTabBoundary { last: false },
+            &context,
+        );
+        assert_eq!(state.right_panel.active, RightPanelTab::Diff);
+        state.dispatch(WorkbenchAction::CycleRightPanelTab(-1), &context);
+        assert_eq!(
+            state.right_panel.active,
+            RightPanelTab::Terminal,
+            "反向循环回绕"
+        );
+    }
+
+    /// Diff 基准在候选间循环（未提交 → `origin/main` → 未提交）。
+    #[test]
+    fn diff_base_cycles_and_wraps() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        assert_eq!(
+            state.right_panel.diff.base,
+            crate::right_panel::DiffBase::Uncommitted
+        );
+
+        state.dispatch(WorkbenchAction::CycleDiffBase(1), &context);
+        assert_eq!(
+            state.right_panel.diff.base,
+            crate::right_panel::DiffBase::BaseRef("origin/main".to_owned())
+        );
+        state.dispatch(WorkbenchAction::CycleDiffBase(1), &context);
+        assert_eq!(
+            state.right_panel.diff.base,
+            crate::right_panel::DiffBase::Uncommitted,
+            "候选循环必须回绕"
+        );
+        state.dispatch(WorkbenchAction::CycleDiffBase(-1), &context);
+        assert_eq!(
+            state.right_panel.diff.base,
+            crate::right_panel::DiffBase::BaseRef("origin/main".to_owned())
+        );
+    }
+
+    /// `/` 聚焦过滤（清空旧词），`Esc` 清空并还焦右栏根。
+    #[test]
+    fn slash_filter_focuses_then_escape_restores_panel_focus() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.right_panel.diff.filter = "旧词".to_owned();
+
+        let effects = state.dispatch(WorkbenchAction::FocusDiffFilter, &context);
+        assert_eq!(effects, vec![Effect::Focus(FocusTarget::DiffFilter)]);
+        assert_eq!(state.right_panel.filter_focus, Some(FilterFocus::Diff));
+        assert!(
+            state.right_panel.diff.filter.is_empty(),
+            "进入过滤必须清空不可见的旧词"
+        );
+
+        state.dispatch(WorkbenchAction::SetDiffFilter("lib".to_owned()), &context);
+        assert_eq!(state.right_panel.diff.filter, "lib");
+
+        let effects = state.dispatch(WorkbenchAction::EscapeDiffFilter, &context);
+        assert_eq!(effects, vec![Effect::Focus(FocusTarget::RightPanelRoot)]);
+        assert_eq!(state.right_panel.filter_focus, None);
+        assert!(state.right_panel.diff.filter.is_empty());
+
+        // 已经退出输入态再次 Esc：不重复产出还焦副作用。
+        assert!(
+            state
+                .dispatch(WorkbenchAction::EscapeDiffFilter, &context)
+                .is_empty()
+        );
+    }
+
+    /// 选择只在过滤命中集合内移动，夹紧到两端不回绕。
+    #[test]
+    fn diff_selection_moves_inside_filtered_subset() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.right_panel.diff.set_files(vec![
+            diff_file("src/a.rs"),
+            diff_file("docs/b.md"),
+            diff_file("src/c.rs"),
+        ]);
+        assert_eq!(state.right_panel.diff.selected, Some(0));
+
+        state.dispatch(WorkbenchAction::SetDiffFilter("src/".to_owned()), &context);
+        state.dispatch(WorkbenchAction::MoveDiffSelection(1), &context);
+        assert_eq!(
+            state.right_panel.diff.selected,
+            Some(2),
+            "必须跳过被过滤掉的 docs/b.md"
+        );
+        state.dispatch(WorkbenchAction::MoveDiffSelection(1), &context);
+        assert_eq!(state.right_panel.diff.selected, Some(2), "末项夹紧不回绕");
+        state.dispatch(WorkbenchAction::MoveDiffSelection(-9), &context);
+        assert_eq!(state.right_panel.diff.selected, Some(0));
+
+        state.dispatch(
+            WorkbenchAction::DiffSelectionBoundary { last: true },
+            &context,
+        );
+        assert_eq!(state.right_panel.diff.selected, Some(2));
+    }
+
+    /// 联动（#308 第 7 步）：定位只切页签/选中/给焦点，不重建整栏、不清无关状态。
+    #[test]
+    fn reveal_diff_preserves_unrelated_panel_state() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state
+            .right_panel
+            .diff
+            .set_files(vec![diff_file("docs/b.md"), diff_file("src/a.rs")]);
+        state.right_panel.diff.filter = "src/".to_owned();
+        state.right_panel.file_filter = "src/".to_owned();
+        state.right_panel.files = crate::right_panel::FileTree::from_paths(["src/a.rs"]);
+        state.right_panel.scripts.selected = Some(1);
+        state.right_panel.terminal.activate("session-1");
+        state.right_panel.terminal.clear("session-1");
+
+        let effects = state.dispatch(
+            WorkbenchAction::RevealDiff {
+                path: Some("docs/b.md".to_owned()),
+            },
+            &context,
+        );
+
+        assert_eq!(state.right_panel.active, RightPanelTab::Diff);
+        assert_eq!(
+            state.right_panel.diff.selected_path(),
+            Some("docs/b.md"),
+            "必须按路径选中目标文件"
+        );
+        assert!(effects.contains(&Effect::Focus(FocusTarget::RightPanelRoot)));
+        // 目标被 Diff 过滤词隐藏 → 只清这一个直接相关的过滤词，并给出提示。
+        assert!(state.right_panel.diff.filter.is_empty());
+        assert!(
+            state
+                .toasts
+                .latest()
+                .is_some_and(|toast| toast.title.contains("已清空过滤词")),
+            "清过滤必须可见"
+        );
+        // 无关状态一个都不能丢。
+        assert_eq!(
+            state.right_panel.file_filter, "src/",
+            "Files 过滤词必须保留"
+        );
+        assert_eq!(state.right_panel.files.total_entries(), 1);
+        assert_eq!(state.right_panel.scripts.selected, Some(1));
+        assert_eq!(state.right_panel.terminal.active_key(), Some("session-1"));
+    }
+
+    /// 同一文件已选中且补丁就绪时，联动不得重复发补丁请求。
+    #[test]
+    fn reveal_diff_does_not_repeat_settled_review() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state
+            .right_panel
+            .diff
+            .set_files(vec![diff_file("src/a.rs")]);
+        state.right_panel.diff.selected = Some(0);
+        state.right_panel.diff.patch = PatchState::Ready;
+
+        let effects = state.dispatch(
+            WorkbenchAction::RevealDiff {
+                path: Some("src/a.rs".to_owned()),
+            },
+            &context,
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::LoadDiffReview)),
+            "补丁已就绪时不得重复请求：{effects:?}"
+        );
+
+        // 换了文件则必须重新请求。
+        state
+            .right_panel
+            .diff
+            .set_files(vec![diff_file("src/a.rs"), diff_file("src/b.rs")]);
+        state.right_panel.diff.selected = Some(0);
+        state.right_panel.diff.patch = PatchState::Ready;
+        let effects = state.dispatch(
+            WorkbenchAction::RevealDiff {
+                path: Some("src/b.rs".to_owned()),
+            },
+            &context,
+        );
+        assert!(effects.contains(&Effect::LoadDiffReview));
+    }
+
+    /// 清单未到达时先记待定位路径，回填后自动选中。
+    #[test]
+    fn reveal_before_list_selects_after_apply() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        assert_eq!(
+            state.right_panel.diff.load,
+            crate::right_panel::DiffLoadState::Idle
+        );
+
+        let effects = state.dispatch(
+            WorkbenchAction::RevealDiff {
+                path: Some("src/b.rs".to_owned()),
+            },
+            &context,
+        );
+        assert!(
+            effects.contains(&Effect::LoadDiff),
+            "Idle 时必须发起首屏请求"
+        );
+        assert_eq!(
+            state.right_panel.diff.pending_reveal.as_deref(),
+            Some("src/b.rs")
+        );
+
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-9".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(state.right_panel.diff.apply_list(
+            &token,
+            vec![diff_file("src/a.rs"), diff_file("src/b.rs")],
+            None
+        ));
+        assert_eq!(state.right_panel.diff.selected_path(), Some("src/b.rs"));
+        assert!(
+            state.right_panel.diff.pending_reveal.is_none(),
+            "只消费一次"
+        );
+    }
+
+    /// 检查点链接：切到对应基准并如实提示候选列表尚未接入。
+    #[test]
+    fn checkpoint_link_switches_base_and_notes_gap() {
+        let catalog = catalog();
+        let context = ctx(1_000, &catalog);
+        let mut state = WorkbenchState::new();
+
+        let effects = state.dispatch(
+            WorkbenchAction::RevealCheckpointDiff {
+                checkpoint_id: "#04".to_owned(),
+            },
+            &context,
+        );
+        assert_eq!(
+            state.right_panel.diff.base,
+            crate::right_panel::DiffBase::Checkpoint("#04".to_owned())
+        );
+        assert!(effects.contains(&Effect::LoadDiff));
+        assert!(effects.contains(&Effect::Focus(FocusTarget::RightPanelRoot)));
+        let toast = state.toasts.latest().expect("必须说明现状");
+        assert!(toast.title.contains("检查点基准"));
+        assert!(
+            toast
+                .detail
+                .as_deref()
+                .is_some_and(|text| text.contains("检查点候选尚未接入")),
+            "必须如实说明候选列表缺口"
+        );
+    }
+
+    /// 终端尺寸：同尺寸去抖，只在变化时产出一次 `ResizePty`。
+    #[test]
+    fn terminal_resize_debounces_to_single_effect() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.right_panel.terminal.activate("s1");
+
+        let effects = state.dispatch(
+            WorkbenchAction::TerminalResize {
+                columns: 49,
+                rows: 30,
+            },
+            &context,
+        );
+        assert_eq!(
+            effects,
+            vec![Effect::ResizePty {
+                columns: 49,
+                rows: 30
+            }]
+        );
+        let effects = state.dispatch(
+            WorkbenchAction::TerminalResize {
+                columns: 49,
+                rows: 30,
+            },
+            &context,
+        );
+        assert!(effects.is_empty(), "同一尺寸不得重复下发：{effects:?}");
+
+        let effects = state.dispatch(
+            WorkbenchAction::TerminalResize {
+                columns: 62,
+                rows: 30,
+            },
+            &context,
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::ResizePty { columns: 62, .. }]
+        ));
+    }
+
+    /// 窄屏（`narrow`）：右栏走抽屉覆盖层，不并排；Esc 关闭并还原焦点。
+    #[test]
+    fn narrow_viewport_routes_inspector_toggle_to_drawer() {
+        let catalog = catalog();
+        let narrow = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: None,
+            narrow: true,
+        };
+        let mut state = WorkbenchState::new();
+        let docked_visible = state.inspector.visible;
+
+        let effects = state.dispatch(WorkbenchAction::ToggleInspector, &narrow);
+        assert!(state.overlay.right_drawer_open(), "窄屏必须打开抽屉覆盖层");
+        assert_eq!(
+            state.inspector.visible, docked_visible,
+            "抽屉不得改变并排可见性"
+        );
+        assert!(effects.contains(&Effect::Focus(FocusTarget::RightPanelRoot)));
+
+        // 抽屉打开时 Esc 只关这一层，并把焦点还给标题栏开关。
+        let effects = state.dispatch(WorkbenchAction::Escape, &narrow);
+        assert!(!state.overlay.right_drawer_open());
+        assert!(
+            effects.contains(&Effect::RestoreFocus(FocusReturn::InspectorToggle)),
+            "Esc 必须还原焦点：{effects:?}"
+        );
+
+        // 再次切换仍然走抽屉（不会落回并排分支）。
+        state.dispatch(WorkbenchAction::ToggleInspector, &narrow);
+        assert!(state.overlay.right_drawer_open());
+        assert_eq!(state.inspector.visible, docked_visible);
+    }
+
+    /// 唤出右栏时把焦点送进去；再次切换收起时不抢焦点。
+    #[test]
+    fn inspector_toggle_focuses_panel_only_when_shown() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+
+        let effects = state.dispatch(WorkbenchAction::ToggleInspector, &context);
+        assert!(!state.inspector.visible);
+        assert!(effects.is_empty(), "收起右栏不应抢焦点");
+
+        let effects = state.dispatch(WorkbenchAction::ToggleInspector, &context);
+        assert!(state.inspector.visible);
+        assert!(
+            effects.contains(&Effect::Focus(FocusTarget::RightPanelRoot)),
+            "唤出右栏必须把焦点送进去：{effects:?}"
+        );
+        assert!(
+            effects.contains(&Effect::LoadDiff),
+            "首次唤出 Diff 页签必须发起真实请求：{effects:?}"
+        );
     }
 }

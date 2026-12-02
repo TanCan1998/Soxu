@@ -60,6 +60,19 @@ pub trait WorkbenchHost: 'static + Render {
 
     /// 用当前快照重建左栏行并派发刷新通知。
     fn refresh_sidebar_rows(&mut self, cx: &mut Context<Self>);
+
+    /// 把键盘焦点交给右栏（可滚动区域会吞掉点击，需要显式还焦）。
+    fn focus_right_panel(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// 终端渲染区测量回调（`on_prepaint`）：壳层据此换算列×行并去抖下发 `ResizePty`。
+    fn terminal_measured(
+        &mut self,
+        _width: f32,
+        _height: f32,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
 }
 
 /// 局部 trait：条件挂载子元素（不引入第二套构建器语义）。
@@ -1544,12 +1557,14 @@ pub fn action_context<'a>(
     catalog: &'a search::SearchCatalog,
     connected: bool,
     snapshot: Option<&'a soxu_protocol::StateSnapshot>,
+    narrow: bool,
 ) -> ActionContext<'a> {
     ActionContext {
         now_ms,
         catalog,
         connected,
         snapshot,
+        narrow,
     }
 }
 

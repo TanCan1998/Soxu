@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::daemon::{RequestOutcome, transport_error};
+use crate::right_panel::DiffBase;
 use crate::ui::interrupt::InterruptRequest;
 use soxu_protocol::{
     ActiveTurnBehavior, ApprovalResolutionKind, ComposerChip, PermissionLevel, QueuedMessageItem,
@@ -38,6 +39,26 @@ pub enum PendingRequestKind {
     ResolveApproval,
     /// 提交结构化提问回答。
     SubmitUserInput,
+    /// 工作区 Diff 文件清单（#308 只读）。
+    WorkspaceDiff,
+    /// 单文件统一补丁（#308 只读）。
+    DiffReview,
+    /// 工作区文件清单（#308 只读）。
+    WorkspaceFiles,
+    /// 受管脚本清单（#308 只读）。
+    ScriptsList,
+    /// 启动脚本（#308）。
+    ScriptRun,
+    /// 停止脚本（#308）。
+    ScriptStop,
+    /// 打开终端会话（#308）。
+    PtyOpen,
+    /// 脚本详情查询（#308 只读）。
+    ScriptInspect,
+    /// 终端尺寸调整（#308）。
+    PtyResize,
+    /// 写入终端输入 / 关闭会话（#308，无成功 Toast）。
+    PtyWrite,
     /// 其他（保留扩展点，仍会得到明确失败）。
     Other,
 }
@@ -56,6 +77,16 @@ impl PendingRequestKind {
             Self::PromoteQueuedTurn => "待发任务已提级",
             Self::ResolveApproval => "审批决议已提交",
             Self::SubmitUserInput => "结构化回答已提交",
+            Self::WorkspaceDiff => "变更清单已刷新",
+            Self::DiffReview => "文件补丁已读取",
+            Self::WorkspaceFiles => "文件清单已加载",
+            Self::ScriptsList => "脚本清单已刷新",
+            Self::ScriptRun => "脚本启动请求已提交",
+            Self::ScriptStop => "脚本停止请求已提交",
+            Self::PtyOpen => "终端会话已建立",
+            Self::ScriptInspect => "脚本详情已读取",
+            Self::PtyResize => "终端尺寸已同步",
+            Self::PtyWrite => "终端输入已投递",
             Self::Other => "请求已完成",
         }
     }
@@ -73,6 +104,16 @@ impl PendingRequestKind {
             Self::PromoteQueuedTurn => "提级待发任务失败",
             Self::ResolveApproval => "提交审批决议失败",
             Self::SubmitUserInput => "提交结构化回答失败",
+            Self::WorkspaceDiff => "刷新变更清单失败",
+            Self::DiffReview => "读取文件补丁失败",
+            Self::WorkspaceFiles => "加载文件清单失败",
+            Self::ScriptsList => "读取脚本清单失败",
+            Self::ScriptRun => "启动脚本失败",
+            Self::ScriptStop => "停止脚本失败",
+            Self::PtyOpen => "打开终端失败",
+            Self::ScriptInspect => "读取脚本详情失败",
+            Self::PtyResize => "调整终端尺寸失败",
+            Self::PtyWrite => "终端操作失败",
             Self::Other => "请求失败",
         }
     }
@@ -121,6 +162,36 @@ pub enum RequestContext {
     },
     /// 结构化提问请求。
     SubmitUserInput { request_id: String },
+    /// 工作区 Diff 清单：工作区/会话/基准三元组（陈旧响应回校验）。
+    DiffList {
+        workspace_id: String,
+        session_id: String,
+        base: DiffBase,
+    },
+    /// 单文件审阅：基准 + 路径（与 request_id 构成三元组）。
+    DiffReview {
+        workspace_id: String,
+        session_id: String,
+        base: DiffBase,
+        path: String,
+    },
+    /// 目录清单：前缀（`""` 为根）。
+    DirectoryListing {
+        workspace_id: String,
+        prefix: String,
+    },
+    /// 脚本清单：工作区（陈旧响应回校验）。
+    ScriptList { workspace_id: String },
+    /// 脚本启动/停止：脚本标识（结果用于覆盖乐观态）。
+    ScriptAction { script_id: String },
+    /// 终端打开：会话键（结果绑定到该会话视图，避免串台）。
+    PtyOpen { session_id: String },
+    /// 终端写入/关闭：会话键（失败要落到该会话视图）。
+    PtyWrite { session_id: String },
+    /// 脚本详情：运行 ID（`request_id` + run_id 构成陈旧判定）。
+    ScriptInspect { run_id: String },
+    /// 终端尺寸：会话键（失败要落回该会话视图）。
+    PtyResize { session_id: String },
 }
 
 /// 一次结局分派：把后台的 `request_id` 还原为 UI 语义。
