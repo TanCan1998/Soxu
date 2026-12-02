@@ -223,6 +223,11 @@ pub enum WorkspaceDiffBase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceDiffRequest {
     pub workspace_id: String,
+    /// 查询会话。非空时仍是既有单段标识校验；
+    /// **空串表示「没有会话的工作区」**，只在 [`WorkspaceDiffBase::Uncommitted`]
+    /// 与 [`WorkspaceDiffBase::BaseRef`] 下合法（结果按 `workspace_id` 解析）。
+    /// [`WorkspaceDiffBase::Checkpoint`] 必须带会话作用域，空串一律拒绝。
+    /// 结果原样回填同一取值，便于请求关联。
     pub session_id: String,
     pub base: WorkspaceDiffBase,
     /// 空集表示两端已跟踪集合的全集；非空时精确限定本次范围（≤128 条、总字节 ≤8 KiB）。
@@ -263,6 +268,8 @@ pub struct WorkspaceDiffResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadDiffReviewRequest {
     pub workspace_id: String,
+    /// 与 [`WorkspaceDiffRequest::session_id`] 同一语义：空串只在无会话的
+    /// `Uncommitted` / `BaseRef` 基准下合法，`Checkpoint` 基准必须带会话。
     pub session_id: String,
     pub base: WorkspaceDiffBase,
     /// 仓库相对路径形态始终是 `/` 分隔的仓库相对路径，不接受绝对路径与 `..`。
