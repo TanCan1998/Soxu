@@ -25,6 +25,10 @@ param(
   [string]$Command,
   [Parameter(ParameterSetName = 'Acquire')]
   [switch]$Acquire,
+  # 属主进程 PID：槽位归属的真实持有者（如 check-all.ps1 自身）。
+  # 缺省用当前进程 PID；`-Acquire` 由父脚本调用时必须显式传入，否则记录的是瞬时子进程 PID，
+  # 子进程退出后会被误判为僵尸槽而释放**在用**槽位。
+  [int]$OwnerPid = 0,
   [Parameter(ParameterSetName = 'Release', Mandatory = $true)]
   [string]$Release,
   [Parameter(ParameterSetName = 'Status')]
@@ -43,12 +47,18 @@ function Clear-ZombieSlots {
   foreach ($dir in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue) {
     $age = (Get-Date) - $dir.LastWriteTime
     if ($age.TotalMinutes -gt $staleMinutes) {
-      # 二次确认：占位里记录的 PID 若仍存活则不回收
+      # 二次确认：属主 PID 仍存活则不回收；`pid` 记录属主，`slot_pid` 记录占位脚本自身（仅诊断用）。
       $pidFile = Join-Path $dir.FullName 'pid'
       $alive = $false
       if (Test-Path -LiteralPath $pidFile) {
         $raw = (Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
         if ($raw -and ($raw -as [int])) { $alive = [bool](Get-Process -Id ([int]$raw) -ErrorAction SilentlyContinue) }
+      }
+      # 兼容旧槽位：属主已死但占位脚本仍存活时也保留。
+      $slotPidFile = Join-Path $dir.FullName 'slot_pid'
+      if (-not $alive -and (Test-Path -LiteralPath $slotPidFile)) {
+        $slotRaw = (Get-Content -LiteralPath $slotPidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if ($slotRaw -and ($slotRaw -as [int])) { $alive = [bool](Get-Process -Id ([int]$slotRaw) -ErrorAction SilentlyContinue) }
       }
       if (-not $alive) {
         Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
@@ -73,7 +83,9 @@ function Acquire-Slot {
       $path = Join-Path $Root "slot$n"
       try {
         New-Item -ItemType Directory -Path $path -ErrorAction Stop | Out-Null
-        Set-Content -LiteralPath (Join-Path $path 'pid') -Value $PID -Encoding ascii
+        $owner = if ($OwnerPid -gt 0) { $OwnerPid } else { $PID }
+        Set-Content -LiteralPath (Join-Path $path 'pid') -Value $owner -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $path 'slot_pid') -Value $PID -Encoding ascii
         Set-Content -LiteralPath (Join-Path $path 'since') -Value (Get-Date).ToString('o') -Encoding ascii
         if (-not $Quiet) { Write-Host "[cargo-slot] 获得 slot$n（jobs=2）" -ForegroundColor DarkGray }
         return $path
