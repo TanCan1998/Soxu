@@ -72,7 +72,7 @@ pub struct TermSpan {
 }
 
 /// 把一个 SGR 参数列表应用到样式。
-fn apply_sgr(style: &mut (TermColor, bool), params: &str) {
+fn apply_sgr(color: &mut TermColor, bold: &mut bool, params: &str) {
     let mut codes: Vec<u32> = params
         .split(';')
         .filter(|part| !part.is_empty())
@@ -83,136 +83,303 @@ fn apply_sgr(style: &mut (TermColor, bool), params: &str) {
     }
     for code in codes {
         match code {
-            0 => *style = (TermColor::Default, false),
-            1 => style.1 = true,
-            22 => style.1 = false,
-            30 => style.0 = TermColor::Black,
-            31 => style.0 = TermColor::Red,
-            32 => style.0 = TermColor::Green,
-            33 => style.0 = TermColor::Yellow,
-            34 => style.0 = TermColor::Blue,
-            35 => style.0 = TermColor::Magenta,
-            36 => style.0 = TermColor::Cyan,
-            37 => style.0 = TermColor::White,
-            39 => style.0 = TermColor::Default,
-            90 => style.0 = TermColor::BrightBlack,
-            91 => style.0 = TermColor::BrightRed,
-            92 => style.0 = TermColor::BrightGreen,
-            93 => style.0 = TermColor::BrightYellow,
-            94 => style.0 = TermColor::BrightBlue,
-            95 => style.0 = TermColor::BrightMagenta,
-            96 => style.0 = TermColor::BrightCyan,
-            97 => style.0 = TermColor::BrightWhite,
+            0 => {
+                *color = TermColor::Default;
+                *bold = false;
+            }
+            1 => *bold = true,
+            22 => *bold = false,
+            30 => *color = TermColor::Black,
+            31 => *color = TermColor::Red,
+            32 => *color = TermColor::Green,
+            33 => *color = TermColor::Yellow,
+            34 => *color = TermColor::Blue,
+            35 => *color = TermColor::Magenta,
+            36 => *color = TermColor::Cyan,
+            37 => *color = TermColor::White,
+            39 => *color = TermColor::Default,
+            90 => *color = TermColor::BrightBlack,
+            91 => *color = TermColor::BrightRed,
+            92 => *color = TermColor::BrightGreen,
+            93 => *color = TermColor::BrightYellow,
+            94 => *color = TermColor::BrightBlue,
+            95 => *color = TermColor::BrightMagenta,
+            96 => *color = TermColor::BrightCyan,
+            97 => *color = TermColor::BrightWhite,
             // 背景色、下划线等本阶段不作为可见差异，忽略而不是伪造样式。
             _ => {}
         }
     }
 }
 
-/// 解析输出文本：保留 SGR 颜色，剥离其余 CSI / OSC 控制序列。
+/// 一个终端单元：字符 + 样式（行模型的最小单位）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TermCell {
+    /// 字符（不含控制符）。
+    pub ch: char,
+    /// 前景色。
+    pub color: TermColor,
+    /// 是否加粗。
+    pub bold: bool,
+}
+
+/// 一行终端输出（按列存放单元，覆写而不是追加）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TermLine {
+    /// 该行的单元，按列存放。
+    pub cells: Vec<TermCell>,
+}
+
+impl TermLine {
+    /// 行文本（右侧空白会被去掉，符合终端显示习惯）。
+    pub fn text(&self) -> String {
+        self.cells
+            .iter()
+            .map(|cell| cell.ch)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+}
+
+/// 极简 VT 状态机：**只服务「线性输出 + 行内重绘」**，不是完整终端模拟器。
 ///
-/// 剥离范围（诚实声明）：光标定位、清行、滚动区域等控制序列会被**丢弃**，
-/// 因此 `vim`/`top` 这类全屏程序的画面不可能正确复现；本阶段只保证线性输出可读。
-pub fn parse_spans(input: &str) -> Vec<TermSpan> {
-    let mut spans: Vec<TermSpan> = Vec::new();
-    let mut style = (TermColor::Default, false);
-    let mut current = String::new();
-    let mut chars = input.chars().peekable();
+/// 支持范围（与 [`parse_document`] 注释一致）：SGR 颜色、`\r`、`\b`/DEL、
+/// `ESC[K`/`1K`/`2K`、`ESC[<n>G`、`ESC[<n>;<m>H`/`f`、`ESC[<n>A`/`B`/`C`/`D`。
+/// 未知 CSI（含私有 `?` 序列、滚动区、清屏等）只被消费，**不吞同批普通文本**。
+#[derive(Clone, Debug, Default)]
+struct VtState {
+    lines: Vec<TermLine>,
+    row: usize,
+    col: usize,
+    color: TermColor,
+    bold: bool,
+}
 
-    let flush = |spans: &mut Vec<TermSpan>, current: &mut String, style: (TermColor, bool)| {
-        if !current.is_empty() {
-            spans.push(TermSpan {
-                text: std::mem::take(current),
-                color: style.0,
-                bold: style.1,
-            });
-        }
-    };
+/// 单行最大列数：防止异常序列把内存撑爆（超出部分丢弃）。
+const VT_MAX_COLUMNS: usize = 4096;
 
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\u{1b}' => {
-                match chars.peek() {
-                    Some('[') => {
-                        chars.next();
-                        // CSI：参数/中间字节直到 0x40..=0x7e 的终止字节。
-                        let mut body = String::new();
-                        let mut final_byte = None;
-                        for next in chars.by_ref() {
-                            let code = u32::from(next);
-                            if (0x40..=0x7e).contains(&code) {
-                                final_byte = Some(next);
-                                break;
-                            }
-                            body.push(next);
-                        }
-                        if final_byte == Some('m') {
-                            flush(&mut spans, &mut current, style);
-                            apply_sgr(&mut style, &body);
-                        }
-                        // 其它 CSI（光标/清屏等）一律丢弃，不做猜测性重放。
-                    }
-                    Some(']') => {
-                        chars.next();
-                        // OSC：直到 BEL 或 ST（ESC \）。
-                        for next in chars.by_ref() {
-                            if next == '\u{7}' {
-                                break;
-                            }
-                        }
-                    }
-                    Some(_) => {
-                        chars.next();
-                    }
-                    None => {}
-                }
-            }
-            '\r' => {}
-            // 退格：删掉上一个可见字符（进度条/行内覆盖的常见写法）。
-            '\u{8}' => {
-                current.pop();
-            }
-            other => current.push(other),
+impl VtState {
+    fn ensure_line(&mut self, row: usize) {
+        while self.lines.len() <= row {
+            self.lines.push(TermLine::default());
         }
     }
-    flush(&mut spans, &mut current, style);
-    spans
+
+    fn write_char(&mut self, ch: char) {
+        self.ensure_line(self.row);
+        let line = &mut self.lines[self.row];
+        if self.col >= VT_MAX_COLUMNS {
+            return;
+        }
+        let cell = TermCell {
+            ch,
+            color: self.color,
+            bold: self.bold,
+        };
+        if self.col < line.cells.len() {
+            line.cells[self.col] = cell;
+        } else {
+            while line.cells.len() < self.col {
+                line.cells.push(TermCell {
+                    ch: ' ',
+                    color: self.color,
+                    bold: self.bold,
+                });
+            }
+            line.cells.push(cell);
+        }
+        self.col += 1;
+    }
+
+    fn carriage_return(&mut self) {
+        self.col = 0;
+    }
+
+    fn new_line(&mut self) {
+        self.row += 1;
+        self.col = 0;
+        self.ensure_line(self.row);
+    }
+
+    fn backspace(&mut self) {
+        self.col = self.col.saturating_sub(1);
+    }
+
+    fn erase_in_line(&mut self, mode: u32) {
+        let row = self.row;
+        self.ensure_line(row);
+        let line = &mut self.lines[row];
+        match mode {
+            0 => line.cells.truncate(self.col),
+            1 => {
+                let upper = self.col.min(line.cells.len().saturating_sub(1));
+                for cell in line.cells.iter_mut().take(upper + 1) {
+                    *cell = TermCell {
+                        ch: ' ',
+                        color: self.color,
+                        bold: self.bold,
+                    };
+                }
+            }
+            _ => line.cells.clear(),
+        }
+    }
+
+    fn csi(&mut self, params: &str, final_byte: char) {
+        // 私有序列（`?25l`、`?9001h` 等）一律消费掉，不影响同批普通文本。
+        if params.starts_with('?') || params.starts_with('>') || params.starts_with('<') {
+            return;
+        }
+        let numbers: Vec<u32> = params
+            .split(';')
+            .map(|part| part.trim_start_matches(|c: char| !c.is_ascii_digit()))
+            .filter_map(|part| part.parse::<u32>().ok())
+            .collect();
+        let get = |index: usize, default: u32| -> u32 {
+            numbers
+                .get(index)
+                .copied()
+                .filter(|value| *value > 0)
+                .unwrap_or(default)
+        };
+        let row = self.row;
+        self.ensure_line(row);
+        match final_byte {
+            'm' => {
+                let Self { color, bold, .. } = self;
+                apply_sgr(color, bold, params);
+            }
+            'K' => self.erase_in_line(numbers.first().copied().unwrap_or(0)),
+            'G' => {
+                let target = get(0, 1);
+                self.col = usize::try_from(target.saturating_sub(1))
+                    .unwrap_or(usize::MAX)
+                    .min(VT_MAX_COLUMNS);
+            }
+            'H' | 'f' => {
+                let target_row = usize::try_from(get(0, 1).saturating_sub(1)).unwrap_or(0);
+                let target_col = usize::try_from(get(1, 1).saturating_sub(1)).unwrap_or(0);
+                self.row = target_row.min(VT_MAX_COLUMNS);
+                self.ensure_line(self.row);
+                self.col = target_col.min(VT_MAX_COLUMNS);
+            }
+            'A' => {
+                let count = usize::try_from(get(0, 1)).unwrap_or(1);
+                self.row = self.row.saturating_sub(count);
+                self.ensure_line(self.row);
+            }
+            'B' => {
+                let count = usize::try_from(get(0, 1)).unwrap_or(1);
+                self.row = (self.row + count).min(VT_MAX_COLUMNS);
+                self.ensure_line(self.row);
+            }
+            'C' => {
+                let count = usize::try_from(get(0, 1)).unwrap_or(1);
+                self.col = (self.col + count).min(VT_MAX_COLUMNS);
+            }
+            'D' => {
+                let count = usize::try_from(get(0, 1)).unwrap_or(1);
+                self.col = self.col.saturating_sub(count);
+            }
+            'd' => {
+                let target_row = usize::try_from(get(0, 1).saturating_sub(1)).unwrap_or(0);
+                self.row = target_row.min(VT_MAX_COLUMNS);
+                self.ensure_line(self.row);
+            }
+            // 清屏（`J`）、滚动区（`r`）、制表等：只消费序列，不破坏行内容。
+            _ => {}
+        }
+    }
+}
+
+/// 把输出文本解析成「行 → 单元」结构。
+///
+/// **VT 子集范围**（够用即止，不做完整模拟器）：
+/// - 行模型：按列覆写 + 光标推进（这是 PSReadLine 逐键重绘能正确显示的关键）；
+/// - `\r` 回列首、`\n` 换行、`\b`/DEL 回退一列；
+/// - `ESC[K` / `1K` / `2K`（擦行）、`ESC[<n>G`（定列）、`ESC[<n>;<m>H`/`f`（定位）、
+///   `ESC[<n>A`/`B`/`C`/`D`（上下左右移）、`ESC[<n>d`（定行）；
+/// - SGR 颜色/加粗（30–37 / 90–97 / 1 / 22 / 0 / 39）。
+///
+/// **仍未支持**（诚实声明）：清屏 `ESC[J` 只消费不清屏、滚动区 `ESC[r`、制表位、
+/// 全屏程序的绝对重绘（`vim`/`top` 画面不能正确复现）、背景色与下划线样式。
+pub fn parse_document(input: &str) -> Vec<TermLine> {
+    let mut state = VtState::default();
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    let mut body = String::new();
+                    let mut final_byte = None;
+                    for next in chars.by_ref() {
+                        let code = u32::from(next);
+                        if (0x40..=0x7e).contains(&code) {
+                            final_byte = Some(next);
+                            break;
+                        }
+                        body.push(next);
+                    }
+                    if let Some(final_byte) = final_byte {
+                        state.csi(&body, final_byte);
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            },
+            '\r' => state.carriage_return(),
+            '\n' => state.new_line(),
+            '\u{8}' | '\u{7f}' => state.backspace(),
+            other if other.is_control() => {}
+            other => state.write_char(other),
+        }
+    }
+    state.lines
 }
 
 /// 渲染窗口：只取最后 [`TERMINAL_RENDER_MAX_LINES`] 行再解析（避免每帧全量解析）。
-pub fn render_spans(buffer: &str) -> Vec<TermSpan> {
+pub fn render_lines(buffer: &str) -> Vec<Vec<TermSpan>> {
     let lines: Vec<&str> = buffer.lines().collect();
     let start = lines.len().saturating_sub(TERMINAL_RENDER_MAX_LINES);
     let slice = lines[start..].join("\n");
-    parse_spans(&slice)
-}
-
-/// 按换行切成「行 → 段落」结构，供渲染层逐行拼装。
-///
-/// 直接把每个 [`TermSpan`] 当成一个块级元素会把同一行拆开，
-/// 因此这里先按 `\n` 分行，每行内部才是一串可选颜色的文本片段。
-pub fn render_lines(buffer: &str) -> Vec<Vec<TermSpan>> {
-    let mut lines: Vec<Vec<TermSpan>> = Vec::new();
-    let mut current: Vec<TermSpan> = Vec::new();
-    for span in render_spans(buffer) {
-        let mut parts = span.text.split('\n').peekable();
-        while let Some(part) = parts.next() {
-            if !part.is_empty() {
-                current.push(TermSpan {
-                    text: part.to_owned(),
-                    color: span.color,
-                    bold: span.bold,
-                });
+    let document = parse_document(&slice);
+    document
+        .iter()
+        .map(|line| {
+            let mut spans: Vec<TermSpan> = Vec::new();
+            for cell in &line.cells {
+                match spans.last_mut() {
+                    Some(last) if last.color == cell.color && last.bold == cell.bold => {
+                        last.text.push(cell.ch);
+                    }
+                    _ => spans.push(TermSpan {
+                        text: cell.ch.to_string(),
+                        color: cell.color,
+                        bold: cell.bold,
+                    }),
+                }
             }
-            if parts.peek().is_some() {
-                lines.push(std::mem::take(&mut current));
+            if let Some(last) = spans.last_mut() {
+                last.text = last.text.trim_end().to_owned();
+                if last.text.is_empty() {
+                    spans.pop();
+                }
             }
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
+            spans
+        })
+        .collect()
 }
 
 /// 追加结果。
@@ -834,39 +1001,80 @@ mod tests {
         }
     }
 
-    /// SGR 颜色被保留，光标/清屏等 CSI 与 OSC 标题被剥离。
+    /// SGR 颜色被保留；OSC 标题与清屏序列只消费，不影响同批普通文本。
     #[test]
     fn parse_keeps_sgr_and_drops_other_escapes() {
-        let spans =
-            parse_spans("\u{1b}[32mgreen\u{1b}[0m plain\r\n\u{1b}[2J\u{1b}]0;title\u{7}tail");
-        assert_eq!(
-            spans,
-            vec![
-                TermSpan {
-                    text: "green".to_owned(),
-                    color: TermColor::Green,
-                    bold: false
-                },
-                TermSpan {
-                    text: " plain\ntail".to_owned(),
-                    color: TermColor::Default,
-                    bold: false
-                },
-            ]
-        );
+        let document =
+            parse_document("\u{1b}[32mgreen\u{1b}[0m plain\r\n\u{1b}[2J\u{1b}]0;title\u{7}tail");
+        // 文本是 `green plain` + CRLF + 清屏序列 + tail：
+        // 首行保留 "green plain"；`ESC[2J` 只消费不清屏，tail 落在第二行。
+        assert_eq!(document.len(), 2, "换行必须产生两行：{document:?}");
+        assert_eq!(document[0].text(), "green plain");
+        assert_eq!(document[1].text(), "tail");
+        assert_eq!(document[0].cells[0].color, TermColor::Green);
     }
 
     /// 亮色与加粗都能映射；背景色不制造假样式。
     #[test]
     fn parse_maps_bright_and_bold() {
-        let spans = parse_spans("\u{1b}[1;91mX\u{1b}[44mY\u{1b}[22mZ");
-        assert_eq!(spans[0].color, TermColor::BrightRed);
-        assert!(spans[0].bold);
-        assert!(spans[1].text.starts_with('Y'));
-        assert!(!spans[2].bold, "22 必须关掉加粗");
+        let document = parse_document("\u{1b}[1;91mX\u{1b}[44mY\u{1b}[22mZ");
+        let cells = &document[0].cells;
+        assert_eq!(cells[0].color, TermColor::BrightRed);
+        assert!(cells[0].bold);
+        assert_eq!(cells[1].ch, 'Y');
+        assert!(!cells[2].bold, "22 必须关掉加粗");
     }
 
-    /// 追加：重复序号丢弃、跳号插缺口标记、序号单调推进。
+    /// 核心回归：PSReadLine 的逐键重绘（`\r` + `ESC[K` + 重写整行）不得累积重复。
+    #[test]
+    fn type_does_not_duplicate_on_repaint() {
+        let typed = "dir";
+        let mut stream = String::new();
+        for index in 1..=typed.len() {
+            stream.push_str("\r\u{1b}[K");
+            stream.push_str(&typed[..index]);
+        }
+        let document = parse_document(&stream);
+        assert_eq!(document.len(), 1, "同一行的重绘不得产生多行");
+        assert_eq!(document[0].text(), "dir", "必须是一份 dir，而不是 ddidir");
+    }
+
+    /// `\r` 回到行首后覆写，而不是追加。
+    #[test]
+    fn carriage_return_overwrites_line() {
+        let document = parse_document("abc\rx");
+        assert_eq!(document[0].text(), "xbc");
+    }
+
+    /// 退格把光标左移一列，后续字符覆写该列。
+    #[test]
+    fn backspace_moves_cursor() {
+        let document = parse_document("ab\u{8}c");
+        assert_eq!(document[0].text(), "ac");
+        let document = parse_document("ab\u{7f}c");
+        assert_eq!(document[0].text(), "ac");
+    }
+
+    /// `ESC[K` 擦光标到行尾；`ESC[2K` 清整行。
+    #[test]
+    fn erase_to_end_of_line() {
+        let document = parse_document("abcdef\u{1b}[3G\u{1b}[K");
+        assert_eq!(document[0].text(), "ab", "定位到第 3 列后擦到行尾");
+        let document = parse_document("abcdef\u{1b}[2K");
+        assert_eq!(document[0].text(), "", "2K 清整行");
+    }
+
+    /// 光标定位越界必须夹紧，不 panic、不撑爆内存。
+    #[test]
+    fn cursor_goto_clamps() {
+        let document = parse_document("\u{1b}[99;99Hx");
+        // `ESC[99;99H` 的行号是 99（1-based）→ 下标 98，共 99 行。
+        assert_eq!(document.len(), 99, "行号按 1-based 换算补齐");
+        assert_eq!(document[98].text().trim(), "x");
+        let document = parse_document("\u{1b}[99Gx");
+        assert_eq!(document[0].text().trim(), "x");
+    }
+
     #[test]
     fn buffer_dedupes_and_marks_gaps() {
         let mut buffer = TerminalBuffer::default();

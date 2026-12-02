@@ -158,9 +158,13 @@
    `RevealDiff { path }` 已就绪，待协议补文件链接后直接复用；
 5. **滚动位置不跨页签保留（框架限制）**：本仓未引入 `ScrollHandle`/`scroll_to` 绑定，
    容器 id 只保证同一视图内的稳定命中；切页签再切回**不保证**滚动位置复原；
-6. **终端回显与「键入 exit 退出态」**：受 daemon PTY 输出/输入链路缺陷阻塞（#323），仅部分证据；
-7. **无元素级动画 API**：`gpui-pre 0.3.14` 只有 app 级 `animations_enabled` 与 `spring`，
-   180–220ms 颜色/透明度转场无法实现；主题过渡（340ms）与 `reduce_motion` 直达是唯一生效路径；
+6. **终端 `exit` 退出态无实机截图**：回显与 `dir` 执行已实机验证（#323 已修），退出事件与状态由 `scripts_pty` 集成测试覆盖；
+7. **元素级动效未采用（范围决策，非原语缺失）**：`gpui-pre 0.3.14` **提供**元素级动画 API ——
+   `elements/animation.rs:15 pub struct Animation`、`:82 pub trait AnimationExt`
+   （`:84 with_animation` / `:102 with_animations`），`Animation::new(Duration)`
+   支持 `:60 with_easing`、`:69 with_max_fps`、`:50 repeat_synced`，`ease_out_quint` 在 `:510`；
+   `app.rs:1411 reduce_motion()` 在减弱动效时直接渲染终态、不排帧。
+   本轮未接入 180–220ms 转场是**范围决策**（动效归 #309），不是缺少原语；
 8. **行级 focus-visible 未做**：逐行 `FocusHandle` 未建立，当前是面板级焦点环；
 9. **尺寸同步为软失败**：`ResizePty` 失败只提示并回滚去抖，不改变会话状态；
    若持续失败，终端仍可用但换行宽度可能与视觉不一致。
@@ -260,32 +264,48 @@ shell 于是阻塞等待，既不打印提示符也不处理后续输入——�
 
 **#323 复测（合并 `976e854` 后，隔离 daemon 18698 + 同一 seed）**：
 
-- 输出量：事件日志中 `pty_activity` 共 **202** 条，其中 `output` **178** 片、合计 **23 779 字节**
-  （修复前为「每会话 1 片 / 4 字节」）；
-- 首屏即可见 `Windows PowerShell 5.1` 版权行与提示符（`terminal-prompt-1280x720.png`）；
-- 键入字符会被 shell 回显，`Ctrl+C` 产生 `^C` 并回到新提示符（SIGINT 生效）；
-- `resize_pty` 事件带真实尺寸（46×23 / 49×30 / 46×37 / 46×70），说明尺寸链路在跑。
+- 首屏即可见 `Windows PowerShell 5.1` 版权行与提示符；键入字符被 shell 回显；
+  `Ctrl+C` 产生 `^C` 并回到新提示符（SIGINT 生效）——**回显已验证**；
+- 依次按 `d`/`i`/`r` 再回车，可正确执行 `dir` 并输出目录列表
+  （`terminal-typed-dir-1280x720.png` / `terminal-dir-output-1280x720.png`）。
 
-**新发现（未解决，未升级为“已验证”）**：连续键入时输入行出现**累积重复**
-（依次按 `d`、`i`、`r`，屏幕显示 `d` → `ddi` → `ddidir`），脚本化命令因此不可靠。
-本轮已做的缓解：终端输出自动跟随（`ScrollHandle` + 输出增长滚到底）、
-终端区点击显式还焦（滚动容器吞点击导致键盘事件丢失）、
-`ResizePty` 死区（±1 列/行忽略）与「连续两帧一致才下发」的迟滞，但**症状仍在**。
-归属尚未判定：WS 直连探针只写入不回车时收不到回显片，无法据此区分客户端重复写与 ConPTY 重绘；
-需在客户端请求层加帧日志（记录每次 `write_pty` 的 `data` 与 `accepted_bytes`）后复测。
+**发现并修复的客户端缺陷：VT 行模型缺失导致「输入累积重复」**
 
-**终端证据口径**：提示符 / 回显 / `^C` 已有实机截图；**连续键入与 `exit` 退出态仍为部分证据**。
+修复前逐键重绘时屏幕显示 `d` → `ddi` → `ddidir`。根因在 `terminal::parse_spans`：
+只保留 SGR、把 `\r` 与其余 CSI 全部丢弃，PSReadLine 的「回光标 + 擦到行尾 + 重写整行」
+因此退化为**纯追加**。修复为最小 VT 行模型（`parse_document`）：
+
+| 支持 | 说明 |
+| --- | --- |
+| 行模型 | 每行按列存放单元，写入在光标处**覆写**并推进（不再无条件追加） |
+| 控制符 | `\r` 回列首、`\n` 换行、`\b`/DEL 回退一列 |
+| 擦除 | `ESC[K`（到行尾）、`ESC[1K`（行首到光标）、`ESC[2K`（整行） |
+| 定位 | `ESC[<n>G` 定列、`ESC[<n>;<m>H`/`f` 定行列、`ESC[<n>d` 定行（均夹紧） |
+| 移动 | `ESC[<n>A`/`B`/`C`/`D` 上/下/右/左 |
+| 样式 | SGR 颜色/加粗（30–37、90–97、1、22、0、39） |
+
+**仍未支持**（如实声明）：清屏 `ESC[J` 只消费不清屏、滚动区 `ESC[r`、制表位、
+全屏程序（`vim`/`top`）的绝对重绘、背景色与下划线；私有序列（`?25l`/`?9001h` 等）只消费，
+不会吞掉同批普通文本。
+
+单测（纯函数，不依赖 GUI）：`type_does_not_duplicate_on_repaint`、
+`carriage_return_overwrites_line`、`backspace_moves_cursor`、`erase_to_end_of_line`、
+`cursor_goto_clamps`。
+
+**终端证据口径**：打开（banner + 提示符）/ 回显 / `dir` 执行与输出 / `Ctrl+C` / 关闭 = **已验证**；
+`exit` 退出态未单独截图，退出与状态由 `scripts_pty` 的
+`pty_open_write_output_and_exit_close_the_loop` 覆盖，记为「单测覆盖、无实机截图」。
 
 ### 12.5 尺寸、详情与滚动（本轮补齐）
 
 - **`ResizePty`**：终端渲染区通过 `on_prepaint` 测量像素，`terminal::size_for_area` 按
-  代码字号换算「列 × 行」（372px 宽抽屉 ≈ 49 列，不再按 80×24 换行），
-  `TerminalState::begin_resize` 对同一尺寸去抖；请求发出后登记 `request_id`，
-  回填时比对、不一致丢弃（与 Diff 三元组同范式）。**失败是软失败**：保持 `Running`
-  与可输入，清掉 `last_sent_size` 以便下次同尺寸重试，只留一条轻微提示。单测：
-  `size_for_area_derives_columns_from_width`、`begin_resize_debounces_identical_sizes`、
-  `terminal_resize_debounces_to_single_effect`、`stale_resize_response_is_dropped_by_request_token`、
-  `resize_failure_keeps_terminal_running_and_retryable`。
+  代码字号换算「列 × 行」（372px 宽抽屉 ≈ 47–49 列，不再按 80×24 换行）；
+  `begin_resize` 对同一尺寸去抖（±1 列/行死区）且只接受连续两帧一致的尺寸；
+  请求发出后登记 `request_id`，回填时比对、不一致丢弃。**失败是软失败**：保持 `Running`
+  与可输入，清掉 `last_sent_size` 便于重试，只留一条轻微提示。
+  **可复算的实机帧只有两组**：`open_pty` 的 `120×40` 与 `resize_pty` 的 `49×30`
+  （均在 `%TEMP%\soxu-308\ws-frames.jsonl`）；桌面端 `on_prepaint` 推导值由单测
+  `size_for_area_derives_columns_from_width` 锁定（390px ≈ 47 列），不另行宣称实机尺寸。
 
 ### 12.6 实机证据（隔离 daemon `127.0.0.1:18698` + seed 环境）
 
@@ -306,7 +326,7 @@ shell 于是阻塞等待，既不打印提示符也不处理后续输入——�
 | 1280×720 | 无脚本空态 | `scripts-empty-1280x720.png` | `72C5E6DA5ABBB49CBEA0D9319DDCFD918F304AC73C3CF3EEA7E6648273186598` |
 | 1280×720 | 失败态（守护进程离线 + 重试入口） | `diff-failed-offline-1280x720.png` | `2B63757E4DA03124109CC0164CB0450F640CC8F79DD35F67B4425298AB62665A` |
 | 1280×720 | 重启客户端后恢复 | `diff-recovered-1280x720.png` | `0E25EE46E92916497FBC128CD6809C254B93214E62BEFF6CBE79525AF19FF2B7` |
-| 1280×720 | Terminal（**部分证据**：打开/状态/工具栏/关闭） | `terminal-realpty-1280x720.png` | `31B9439BA7AB0AFB3E59032173092EBCB17FFB34071EDEEF9E47E57AED691357` |
+| 1280×720 | Terminal 打开与状态（#323 修复前采集，保留作对照） | `terminal-realpty-1280x720.png` | `31B9439BA7AB0AFB3E59032173092EBCB17FFB34071EDEEF9E47E57AED691357` |
 | 1120×720 | 全景（Scripts 适配） | `pano-1120x720.png` | `15E181EF06FEF9C130A1134959773791751B49570F76CAE38B3EA299B6A1C7DA` |
 | 1120×720 | 脚本详情（该视口交互） | `scripts-detail-1120x720.png` | `5191E4D0BB78E4B4D740D9C370D5BF67CA722A1B03FF30CC6541C9EF0BBB1B1A` |
 | 800×600 | 全景（右栏折叠为抽屉） | `pano-800x600.png` | `59F4DBD6CC8BE7EC906DDA25194E60D2486C3D91F854B3300DE289D60AA078ED` |
@@ -314,6 +334,11 @@ shell 于是阻塞等待，既不打印提示符也不处理后续输入——�
 | 800×480 | 全景 | `pano-800x480.png` | `690D3563F8B85F253AF452872D3976CE0258C01F9D0FBC7ED632305400AAA3EA` |
 | 800×480 | 抽屉打开（中栏 ≥380px） | `drawer-open-800x480.png` | `3384CB690CE77E0FD003E9ACC810BB38F6AD21B75A3E14408E27C4B24ACF2577` |
 | 800×480 | Esc 关闭 + 还焦标题栏开关 | `drawer-closed-esc-800x480.png` | `A0C16A30DC593B5FCA08B19A406937918D84709F556618590433DE55BE848D7F` |
+| 1280×720 | 终端提示符（#325 后） | `terminal-prompt-1280x720.png` | `D58B69171FCA9B8E0B88935D3186E1542DE9FE8CC6BCD3F03DF80EE78EB4FF0B` |
+| 1280×720 | 回显（#325 后） | `terminal-echo-after-325-1280x720.png` | `20531A6FA186C3035D7B48C4C38D06CB9D62281495CB6ADCACA9013BCE4E0E7D` |
+| 1280×720 | **`dir` 只出现一次（VT 行模型修复后）** | `terminal-typed-dir-1280x720.png` | `2EF1662B7327B608B855B54BBC2FAB32F3535F78675963BDDE7174EDA2AF1AE5` |
+| 1280×720 | `dir` 真实输出 | `terminal-dir-output-1280x720.png` | `162EDEE0C98EA04A613C88B2963856131D47E19FDCA2246D747460457DA28D37` |
+| 1280×720 | 修复前对照：输入累积重复 | `terminal-input-duplication-1280x720.png` | `24CFED38476DFAFD53266A271D96110F00907740B3A2E8EB0B083A384C2D2CEA` |
 
 **未取证（如实标注）**：
 - 「终端键入 `echo` 有回显」与「终端退出后状态」——由 #323 的 daemon 输出/输入链路阻塞；

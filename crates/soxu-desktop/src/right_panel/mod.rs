@@ -1646,7 +1646,7 @@ fn files_body<V: WorkbenchHost>(
     }
 
     let mut list = div()
-        .id("scripts-list-scroll")
+        .id("files-tree-scroll")
         .flex()
         .flex_col()
         .w_full()
@@ -1955,7 +1955,7 @@ fn scripts_body<V: WorkbenchHost>(
     }
 
     let mut list = div()
-        .id("files-tree-scroll")
+        .id("scripts-list-scroll")
         .flex()
         .flex_col()
         .w_full()
