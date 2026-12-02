@@ -136,6 +136,14 @@ pub struct WorkbenchShell {
     last_viewport: (f32, f32),
     /// 终端输出滚动句柄：输出增长时滚到底，保证新内容始终可见。
     terminal_scroll: gpui::ScrollHandle,
+    /// Diff 文件清单滚动句柄（跨帧复用，切页签后位置保留）。
+    diff_list_scroll: gpui::ScrollHandle,
+    /// Diff 补丁区滚动句柄。
+    diff_patch_scroll: gpui::ScrollHandle,
+    /// Files 树滚动句柄。
+    files_scroll: gpui::ScrollHandle,
+    /// 脚本列表滚动句柄。
+    scripts_scroll: gpui::ScrollHandle,
     /// 上一帧终端缓冲字节数（用于检测新输出）。
     terminal_seen_len: usize,
     /// 上一帧测得的终端尺寸（连续两帧一致才下发，避免布局抖动引发 resize 风暴）。
@@ -220,6 +228,10 @@ impl WorkbenchShell {
             now_ms: 0,
             last_viewport: (1280.0, 720.0),
             terminal_scroll: gpui::ScrollHandle::new(),
+            diff_list_scroll: gpui::ScrollHandle::new(),
+            diff_patch_scroll: gpui::ScrollHandle::new(),
+            files_scroll: gpui::ScrollHandle::new(),
+            scripts_scroll: gpui::ScrollHandle::new(),
             terminal_seen_len: 0,
             pending_terminal_size: None,
             last_palette: theme_state::current(cx).palette(),
@@ -2584,6 +2596,14 @@ impl Render for WorkbenchShell {
             self.terminal_seen_len = terminal_len;
             self.terminal_scroll.scroll_to_bottom();
         }
+        // 句柄跨帧复用：切页签再切回时，`ScrollHandle` 内的偏移自然保留。
+        let scrolls = right_panel::ScrollSet {
+            diff_list: &self.diff_list_scroll,
+            diff_patch: &self.diff_patch_scroll,
+            files: &self.files_scroll,
+            scripts: &self.scripts_scroll,
+            terminal: &self.terminal_scroll,
+        };
         let geometry =
             WorkbenchGeometry::for_logical_size(viewport.width.as_f32(), viewport.height.as_f32());
         let plan = geometry.plan;
@@ -2689,7 +2709,7 @@ impl Render for WorkbenchShell {
                         self.state.inspector.width,
                         &self.diff_filter_field,
                         &self.file_filter_field,
-                        &self.terminal_scroll,
+                        &scrolls,
                         cx,
                     )),
             );
@@ -2760,7 +2780,7 @@ impl Render for WorkbenchShell {
                                 width,
                                 &self.diff_filter_field,
                                 &self.file_filter_field,
-                                &self.terminal_scroll,
+                                &scrolls,
                                 cx,
                             )),
                     ),

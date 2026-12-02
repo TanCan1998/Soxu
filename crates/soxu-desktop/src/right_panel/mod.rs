@@ -691,6 +691,24 @@ pub enum FileRowAction {
     },
 }
 
+/// 右栏各滚动容器的持久句柄。
+///
+/// 句柄由壳层持有并跨帧复用，因此**滚动位置在切换页签后自然保留**
+/// （`gpui-pre 0.3.14`：`elements/div.rs:1596 track_scroll`、`:4362 offset`、
+/// `:4498 set_offset`、`:4490 scroll_to_bottom`）。
+pub struct ScrollSet<'a> {
+    /// Diff 文件清单。
+    pub diff_list: &'a gpui::ScrollHandle,
+    /// Diff 补丁区。
+    pub diff_patch: &'a gpui::ScrollHandle,
+    /// Files 树。
+    pub files: &'a gpui::ScrollHandle,
+    /// 脚本列表。
+    pub scripts: &'a gpui::ScrollHandle,
+    /// 终端输出（输出增长时自动滚到底）。
+    pub terminal: &'a gpui::ScrollHandle,
+}
+
 /// 右栏整体状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RightPanelState {
@@ -1478,6 +1496,7 @@ fn patch_card<V: WorkbenchHost>(patch: &PatchState, palette: &Palette, cx: &mut 
 fn diff_body<V: WorkbenchHost>(
     state: &RightPanelState,
     palette: &Palette,
+    scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
@@ -1518,7 +1537,8 @@ fn diff_body<V: WorkbenchHost>(
         .flex_col()
         .flex_none()
         .w_full()
-        .max_h(px(240.0));
+        .max_h(px(240.0))
+        .track_scroll(scrolls.diff_list);
     let selected_index = state.diff.selected;
     for (index, file) in state.diff.files.iter().enumerate() {
         if !state.diff.matches_filter(file) {
@@ -1545,6 +1565,7 @@ fn diff_body<V: WorkbenchHost>(
         .flex_1()
         .min_h_0()
         .w_full()
+        .track_scroll(scrolls.diff_patch)
         .bg(palette.surface_canvas)
         .font_family(crate::font::FontConfig::default().effective_code_family());
     for line in &state.diff.parsed.lines {
@@ -1567,6 +1588,7 @@ fn diff_body<V: WorkbenchHost>(
 fn files_body<V: WorkbenchHost>(
     state: &RightPanelState,
     palette: &Palette,
+    scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
@@ -1651,7 +1673,8 @@ fn files_body<V: WorkbenchHost>(
         .flex_col()
         .w_full()
         .flex_1()
-        .min_h_0();
+        .min_h_0()
+        .track_scroll(scrolls.files);
     let selected = state.file_selected;
     for (index, row) in rows.iter().enumerate() {
         let is_selected = selected == Some(index);
@@ -1930,6 +1953,7 @@ fn script_detail_panel<V: WorkbenchHost>(
 fn scripts_body<V: WorkbenchHost>(
     state: &RightPanelState,
     palette: &Palette,
+    scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
@@ -1960,7 +1984,8 @@ fn scripts_body<V: WorkbenchHost>(
         .flex_col()
         .w_full()
         .flex_1()
-        .min_h_0();
+        .min_h_0()
+        .track_scroll(scrolls.scripts);
     let selected = state.scripts.selected;
     for (index, entry) in state.scripts.entries.iter().enumerate() {
         let is_selected = selected == Some(index);
@@ -2223,7 +2248,7 @@ fn term_color(color: terminal::TermColor) -> Hsla {
 fn terminal_body<V: WorkbenchHost>(
     state: &RightPanelState,
     palette: &Palette,
-    scroll: &gpui::ScrollHandle,
+    scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
     let Some(view) = state.terminal.active() else {
@@ -2304,7 +2329,7 @@ fn terminal_body<V: WorkbenchHost>(
         .min_h_0()
         .w_full()
         // 自动跟随最新输出：句柄由壳层持有，输出增长时滚到底。
-        .track_scroll(scroll)
+        .track_scroll(scrolls.terminal)
         // 可滚动区域会吞掉点击事件，这里显式把焦点交回右栏，保证按键能进 PTY。
         .on_mouse_down(
             gpui::MouseButton::Left,
@@ -2352,7 +2377,7 @@ pub fn render<V: WorkbenchHost>(
     panel_width: f32,
     diff_filter_field: &Entity<TextField>,
     file_filter_field: &Entity<TextField>,
-    terminal_scroll: &gpui::ScrollHandle,
+    scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
     let mut panel = div()
@@ -2380,10 +2405,10 @@ pub fn render<V: WorkbenchHost>(
         RightPanelTab::Terminal => panel.child(terminal_toolbar(state, palette, cx)),
     };
     let content = match state.active {
-        RightPanelTab::Diff => diff_body(state, palette, cx),
-        RightPanelTab::Files => files_body(state, palette, cx),
-        RightPanelTab::Scripts => scripts_body(state, palette, cx),
-        RightPanelTab::Terminal => terminal_body(state, palette, terminal_scroll, cx),
+        RightPanelTab::Diff => diff_body(state, palette, scrolls, cx),
+        RightPanelTab::Files => files_body(state, palette, scrolls, cx),
+        RightPanelTab::Scripts => scripts_body(state, palette, scrolls, cx),
+        RightPanelTab::Terminal => terminal_body(state, palette, scrolls, cx),
     };
     panel.child(content)
 }
