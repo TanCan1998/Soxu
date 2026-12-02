@@ -1,0 +1,73 @@
+Soxu / REVIEW TEMPLATE / 2026-12-02
+
+本模板用于所有实施类 PR 的独立审核任务书。任务书必须**在 PR 出现前**写好，且六段齐全；缺任一段的审核结论不得作为合入门禁。
+
+## 0. 目标与对象
+
+- 工作树（checkout PR head、只读）：
+- PR / Issue / 父史诗：
+- 合入基线 `main`：
+- **审核对象 SHA 必须在报告头部写死**；若跑完发现远端头已变，一律标注「对 X 有效、对 Y 未覆盖」，禁止跨 SHA 结论。
+
+## 1. 范围与契约
+
+- Owned Paths 白名单（逐条列出），禁改清单（协议 / Daemon / PWA / 设计系统 / 令牌 / 根 Cargo.toml / `.cargo/config.toml`）；
+- 越界判定以 `git diff --stat <base>...<head>` 为准，不看自述；
+- 依赖/锁文件变更必须说明来源（是否 dev-only、是否新增）；
+- 提交规范、隐私（本机路径 / 凭据 / token）、`--no-verify`。
+
+## 2. 行为正确性（按 Issue 条目逐条）
+
+- 每条给「文件:行 + 判定 + 证据」三件套；不接受「已实现」「看起来正常」；
+- 纯逻辑必须有单测名与 `test result`；
+- 状态机类改动必须核「陈旧响应丢弃 / 失败降级 / 幂等」三件套；
+- 跨模块接线必须核调用点唯一性与签名一致性。
+
+## 3. 声明核对（本段专门防「凭印象断言」）
+
+对 PR/文档中所有**否定性或能力性断言**逐条核对，必须给出可指认的源码位置：
+
+- 「X API 不存在 / 框架不支持」→ 给出依赖源码 file:line（例：`gpui-pre-0.3.14/src/elements/animation.rs:15` 证明存在 `Animation`）；
+- 「只能部分交付 / 协议不支持」→ 给出协议或服务端位置；
+- 「已实测通过」→ 给出截图 + 完整 SHA-256 + 帧摘要；
+- 任何「缺口」都要区分 **原语缺失** 与 **本轮范围决策**，二者不得混写。
+
+## 4. 证据完整性
+
+- 截图必须落盘，PR 表内 SHA-256 **由脚本重算**：`pwsh -NoProfile -File scripts/verify-evidence.ps1 -EvidenceDir <dir> -Manifest <表文件>`；
+- 每张图要有 sidecar：`method / request_id / behavior / result`；
+- 四视口 / 四模式矩阵缺项须显式标注「未覆盖」；
+- 隔离 daemon 端口与用户 daemon（`127.0.0.1:7698`）前后对照必须有记录；
+- Anode 退出码、残留进程数。
+
+## 5. 回归不回退
+
+- 前置 PR 的关键接线逐项点名核对（例：`#307` composer/requests/theme bridge、`#316` window_controls/layout、`#321` `.cargo/config.toml`）；
+- 前几轮已修缺陷是否被改坏（陈旧丢弃、软失败、id 命名、还焦栈语义）；
+- 门禁测试是否被削弱（放宽超时、`#[ignore]`、删断言、假 ID）。
+
+## 6. 门禁（贴原始输出）
+
+```powershell
+pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo fmt --all -- --check"
+pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo clippy -p <pkg> --all-targets --locked --jobs 2 -- -D warnings"
+pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo test -p <pkg> --locked --jobs 2"
+pwsh -NoProfile -File scripts/check-all.ps1
+git diff --check
+```
+
+## 输出格式
+
+```text
+[REVIEW / #<issue>-R<n>] verdict: APPROVE | REQUEST-CHANGES | BLOCKED
+- 审核对象 SHA：
+- 范围与契约：PASS/FAIL + 证据
+- 行为正确性：逐条 …
+- 声明核对：逐条 …
+- 证据完整性：PASS/FAIL + 脚本输出摘要
+- 回归不回退：PASS/FAIL
+- 门禁：原始输出摘要
+- 阻断项：≤6 条 + 文件:行 + 修复建议
+- 非阻断建议：
+- 可否合入：是/否
+```
