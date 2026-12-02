@@ -1994,13 +1994,15 @@ impl DaemonState {
     /// 结果只搬运 Git 侧已固定的事实：文件类型、行计数、区段范围，**不携带行文本**
     /// （行文本走 `read_diff_review`）；端点身份、覆盖与遗漏复用既有比较形状，
     /// 但可变工作树端不得带固定提交/树 OID。
+    ///
+    /// 空 `session_id` 表示「没有会话的工作区」，只放行不依赖会话作用域的基准。
     fn get_workspace_diff(
         &self,
         request: WorkspaceDiffRequest,
     ) -> Result<RpcResultData, ActionableError> {
         self.feature_gate.require(DaemonFeature::WorkspaceDiff)?;
         let root = self.resolve_workspace_root(&request.workspace_id)?;
-        require_session_id(&request.session_id)?;
+        require_diff_session_id(&request.session_id, &request.base)?;
         let paths = workspace_diff_paths(&request.paths)?;
         let base = request.base.clone();
         let (state_directory, scope) =
@@ -2027,13 +2029,15 @@ impl DaemonState {
     ///
     /// 一行不伪造：补丁要么完整返回，要么带 `skip_reason` 显式不返回（预算 / 二进制 /
     /// 未变更 / 非 UTF-8），绝不用统计或空串冒充行文本。
+    ///
+    /// 与 `get_workspace_diff` 共用同一套空会话语义，不额外放宽基准范围。
     fn read_diff_review(
         &self,
         request: ReadDiffReviewRequest,
     ) -> Result<RpcResultData, ActionableError> {
         self.feature_gate.require(DaemonFeature::WorkspaceDiff)?;
         let root = self.resolve_workspace_root(&request.workspace_id)?;
-        require_session_id(&request.session_id)?;
+        require_diff_session_id(&request.session_id, &request.base)?;
         let path = review_request_path(&request.path)?;
         let base = request.base.clone();
         let (state_directory, scope) =
@@ -2899,6 +2903,28 @@ fn workspace_tree_err(error: soxu_git::TreeError) -> ActionableError {
         .with_diagnostic(detail.to_owned()),
         TreeError::Diff(error) => git_internal_err("文件清单枚举的 Git 只读查询失败", &error),
     }
+}
+
+/// 工作区 Diff 的会话标识：空串只在不依赖会话作用域的基准下合法。
+///
+/// `Uncommitted` / `BaseRef` 的结果完全由 `workspace_id` 与仓库状态决定，因此允许
+/// 「没有会话的工作区」按工作区维度查询；`Checkpoint` 基准必须解析会话作用域，
+/// 空串在这里就拒绝，不把越界取值交给 Git 层或留下不一致的错误形状。
+/// 非空取值继续走 [`require_session_id`] 的既有单段校验与错误。
+fn require_diff_session_id(
+    session_id: &str,
+    base: &WorkspaceDiffBase,
+) -> Result<(), ActionableError> {
+    if session_id.is_empty() {
+        return match base {
+            WorkspaceDiffBase::Uncommitted | WorkspaceDiffBase::BaseRef { .. } => Ok(()),
+            WorkspaceDiffBase::Checkpoint { .. } => Err(git_validation_err(
+                "会话标识不合法",
+                "Checkpoint 基准必须携带会话标识，空会话只适用于未提交与 BaseRef 基准",
+            )),
+        };
+    }
+    require_session_id(session_id)
 }
 
 /// 会话标识参与陈旧响应身份，必须在派生 Git 之前就挡掉畸形值。
@@ -4141,6 +4167,34 @@ mod checkpoint_compare_tests {
         for invalid in ["", "a\nb"] {
             assert_eq!(
                 require_session_id(invalid).expect_err("非法会话标识").code,
+                ErrorCode::ValidationFailed
+            );
+        }
+        // #322：空会话只对不依赖会话作用域的基准开放。
+        for base in [
+            WorkspaceDiffBase::Uncommitted,
+            WorkspaceDiffBase::BaseRef {
+                reference: "refs/heads/main".to_owned(),
+            },
+        ] {
+            assert!(require_diff_session_id("", &base).is_ok(), "{base:?}");
+            assert!(require_diff_session_id("sess-1", &base).is_ok(), "{base:?}");
+        }
+        let checkpoint = WorkspaceDiffBase::Checkpoint {
+            checkpoint_id: CheckpointId("cp-1".to_owned()),
+        };
+        assert_eq!(
+            require_diff_session_id("", &checkpoint)
+                .expect_err("Checkpoint 基准必须带会话")
+                .code,
+            ErrorCode::ValidationFailed
+        );
+        // 非空取值仍走原校验，错误形状不变。
+        for invalid in ["a\nb", "a\u{7f}b"] {
+            assert_eq!(
+                require_diff_session_id(invalid, &checkpoint)
+                    .expect_err("非法会话标识")
+                    .code,
                 ErrorCode::ValidationFailed
             );
         }

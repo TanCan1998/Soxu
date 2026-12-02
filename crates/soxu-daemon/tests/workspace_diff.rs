@@ -9,7 +9,9 @@
 //! 5. 陈旧响应身份字段（base/head OID + `observed_at`）齐备且工作树端不伪造提交身份；
 //! 6. 能力位未声明的 fail-closed `Unsupported`、非法参数 `ValidationFailed`、
 //!    未知工作区 `NotFound`；
-//! 7. 只读证据：每个用例前后比对 HEAD、refs、主 index 与工作树字节。
+//! 7. 只读证据：每个用例前后比对 HEAD、refs、主 index 与工作树字节；
+//! 8. #322 无会话语义：空 `session_id` 在 `Uncommitted` / `BaseRef` 下按工作区查询，
+//!    `Checkpoint` 仍拒绝（既有非空路径不变）。
 //!
 //! 平台口径：Checkpoint 捕获只在 linux / windows 提供稳定句柄锚定；本文件的真实用例
 //! 全部使用「工作树基准」，因此不受该限制，跨平台同形。
@@ -171,18 +173,27 @@ fn register_workspace(state: &DaemonState, root: &Path) {
 // ---------------------------------------------------------------------------
 
 fn diff_command(base: WorkspaceDiffBase) -> RpcCommand {
+    diff_command_scoped(SESSION_ID, base)
+}
+
+/// #322：空 `session_id` 表示「没有会话的工作区」，其余字段形状不变。
+fn diff_command_scoped(session_id: &str, base: WorkspaceDiffBase) -> RpcCommand {
     RpcCommand::GetWorkspaceDiff(WorkspaceDiffRequest {
         workspace_id: WORKSPACE_ID.to_owned(),
-        session_id: SESSION_ID.to_owned(),
+        session_id: session_id.to_owned(),
         base,
         paths: Vec::new(),
     })
 }
 
 fn review_command(base: WorkspaceDiffBase, path: &str) -> RpcCommand {
+    review_command_scoped(SESSION_ID, base, path)
+}
+
+fn review_command_scoped(session_id: &str, base: WorkspaceDiffBase, path: &str) -> RpcCommand {
     RpcCommand::ReadDiffReview(soxu_protocol::ReadDiffReviewRequest {
         workspace_id: WORKSPACE_ID.to_owned(),
-        session_id: SESSION_ID.to_owned(),
+        session_id: session_id.to_owned(),
         base,
         path: path.to_owned(),
     })
@@ -546,21 +557,44 @@ async fn validation_and_lookup_errors_are_actionable() {
     );
     assert_eq!(unknown.code, ErrorCode::NotFound);
 
-    let empty_session = error_of(
+    // #322 契约变动：空会话只在不依赖会话作用域的基准下合法。
+    // 同一份空串在 `Checkpoint` 基准必须被拒绝，而不是落到 Git 层的作用域校验。
+    let checkpoint_without_session = error_of(
         fixture
             .rpc(
                 &mut ws,
                 "bad-2",
-                RpcCommand::GetWorkspaceDiff(WorkspaceDiffRequest {
-                    workspace_id: WORKSPACE_ID.to_owned(),
-                    session_id: String::new(),
-                    base: WorkspaceDiffBase::Uncommitted,
-                    paths: Vec::new(),
-                }),
+                diff_command_scoped(
+                    "",
+                    WorkspaceDiffBase::Checkpoint {
+                        checkpoint_id: soxu_protocol::CheckpointId("cp-does-not-exist".to_owned()),
+                    },
+                ),
             )
             .await,
     );
-    assert_eq!(empty_session.code, ErrorCode::ValidationFailed);
+    assert_eq!(checkpoint_without_session.code, ErrorCode::ValidationFailed);
+    assert!(
+        checkpoint_without_session
+            .diagnostic_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Checkpoint")),
+        "诊断必须点明 Checkpoint 基准需要会话：{:?}",
+        checkpoint_without_session.diagnostic_detail
+    );
+
+    // 非空会话仍保持既有的单段校验与错误形状。
+    let malformed_session = error_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "bad-2b",
+                diff_command_scoped("sess\t1", WorkspaceDiffBase::Uncommitted),
+            )
+            .await,
+    );
+    assert_eq!(malformed_session.code, ErrorCode::ValidationFailed);
+    assert!(malformed_session.summary_zh.contains("会话标识"));
 
     let too_many_paths = error_of(
         fixture
@@ -662,6 +696,113 @@ async fn unknown_checkpoint_basis_is_not_found() {
     assert_eq!(error.code, ErrorCode::NotFound);
     assert!(!error.summary_zh.contains("cp-does-not-exist"));
     assert!(error.impact_scope_zh.contains("未执行"));
+}
+
+/// #322：没有会话的工作区也能查普通 Diff —— 空 `session_id` 按工作区维度查询。
+///
+/// 覆盖三类用例的第 1、2 类：
+/// 1. 真实未提交改动的工作区用空会话拿到文件清单与单文件补丁，且空串原样回填；
+/// 2. `Checkpoint` + 空会话明确拒绝，非空会话路径不变（见既有用例）。
+#[tokio::test]
+async fn session_less_workspace_diff_and_review_are_workspace_scoped() {
+    let fixture = WorkspaceFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let before = fixture.snapshot();
+
+    let diff = workspace_diff_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "sessless-1",
+                diff_command_scoped("", WorkspaceDiffBase::Uncommitted),
+            )
+            .await,
+    );
+    assert_eq!(diff.session_id, "", "空会话必须原样回填，供请求关联");
+    assert_eq!(diff.workspace_id, WORKSPACE_ID);
+    assert_eq!(diff.base, WorkspaceDiffBase::Uncommitted);
+    let changed = diff
+        .files
+        .iter()
+        .find(|file| file.change.path == "note.txt")
+        .expect("必须按工作区列出未提交改动");
+    assert_eq!(changed.change.kind, GitPathChangeKind::Modified);
+    assert_eq!(changed.added_lines, Some(2));
+    assert_eq!(changed.deleted_lines, Some(1));
+    assert!(diff.from.commit_oid.is_some(), "基准端仍是真实固定提交");
+    assert_eq!(diff.to.commit_oid, None, "工作树端不得伪造提交身份");
+
+    let review = review_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "sessless-2",
+                review_command_scoped("", WorkspaceDiffBase::Uncommitted, "note.txt"),
+            )
+            .await,
+    );
+    assert_eq!(review.session_id, "");
+    assert_eq!(review.skip_reason, None);
+    assert!(!review.truncated);
+    let patch = review.patch.as_deref().expect("必须返回真实行文本");
+    assert!(patch.contains("+updated"), "{patch}");
+    assert!(patch.contains("-committed baseline"), "{patch}");
+    assert_eq!(review.patch_bytes, patch.len() as u64);
+
+    // `BaseRef` 基准同样不依赖会话作用域。
+    let base_ref = workspace_diff_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "sessless-3",
+                diff_command_scoped(
+                    "",
+                    WorkspaceDiffBase::BaseRef {
+                        reference: "refs/heads/main".to_owned(),
+                    },
+                ),
+            )
+            .await,
+    );
+    assert_eq!(base_ref.session_id, "");
+    assert!(base_ref.from.commit_oid.is_some());
+
+    // `Checkpoint` 基准仍强制会话作用域，不因空串静默降级成别的作用域。
+    for (request_id, command) in [
+        (
+            "sessless-4",
+            diff_command_scoped(
+                "",
+                WorkspaceDiffBase::Checkpoint {
+                    checkpoint_id: soxu_protocol::CheckpointId("cp-1".to_owned()),
+                },
+            ),
+        ),
+        (
+            "sessless-5",
+            review_command_scoped(
+                "",
+                WorkspaceDiffBase::Checkpoint {
+                    checkpoint_id: soxu_protocol::CheckpointId("cp-1".to_owned()),
+                },
+                "note.txt",
+            ),
+        ),
+    ] {
+        let error = error_of(fixture.rpc(&mut ws, request_id, command).await);
+        assert_eq!(error.code, ErrorCode::ValidationFailed, "{request_id}");
+        assert!(error.impact_scope_zh.contains("未执行"), "{request_id}");
+        assert!(
+            error
+                .diagnostic_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("Checkpoint")),
+            "{request_id} 的诊断必须点明基准限制：{:?}",
+            error.diagnostic_detail
+        );
+    }
+
+    assert_eq!(before, fixture.snapshot(), "空会话语义仍必须是只读");
 }
 
 // ---------------------------------------------------------------------------

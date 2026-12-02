@@ -282,6 +282,88 @@ fn list_workspace_files_defaults_ignored_off_and_untracked_on() {
 }
 
 #[test]
+fn session_less_requests_keep_the_same_wire_shape() {
+    // #322：`session_id` 仍是必填 `String`，空串只是新增的合法取值，
+    // 字段名、位置与结果回填方式都不变。
+    command(
+        "get_workspace_diff",
+        json!({
+            "workspace_id":"ws-1", "session_id":"",
+            "base":{"kind":"uncommitted"}, "paths":[]
+        }),
+    );
+    command(
+        "read_diff_review",
+        json!({
+            "workspace_id":"ws-1", "session_id":"",
+            "base":{"kind":"base_ref","reference":"refs/heads/main"},
+            "path":"src/lib.rs"
+        }),
+    );
+
+    let decoded: WorkspaceDiffRequest = serde_json::from_value(json!({
+        "workspace_id":"ws-1", "session_id":"", "base":{"kind":"uncommitted"}
+    }))
+    .expect("空会话必须可解析");
+    assert!(decoded.session_id.is_empty());
+    assert!(decoded.paths.is_empty());
+
+    // 空串不得变成默认值：省略 `session_id` 仍必须解析失败。
+    assert!(
+        serde_json::from_value::<WorkspaceDiffRequest>(json!({
+            "workspace_id":"ws-1", "base":{"kind":"uncommitted"}
+        }))
+        .is_err(),
+        "session_id 仍是必填字段"
+    );
+    assert!(
+        serde_json::from_value::<ReadDiffReviewRequest>(json!({
+            "workspace_id":"ws-1", "base":{"kind":"uncommitted"}, "path":"src/lib.rs"
+        }))
+        .is_err(),
+        "session_id 仍是必填字段"
+    );
+
+    // 结果把空串原样回填，供客户端做响应关联。
+    result(
+        "workspace_diff",
+        json!({
+            "workspace_id":"ws-1", "session_id":"",
+            "base":{"kind":"uncommitted"},
+            "from":{
+                "baseline":null, "tree_oid":BASE_TREE, "commit_oid":BASE_COMMIT,
+                "coverage":null, "omissions":[], "state":"unavailable", "untracked_paths":0
+            },
+            "to":{
+                "baseline":null, "tree_oid":null, "commit_oid":null,
+                "coverage":null, "omissions":[], "state":"unavailable", "untracked_paths":0
+            },
+            "coverage":{"tracked_paths":0,"untracked_paths":0,"omitted_paths":0,"manifest_digest":null},
+            "omissions":[], "incomplete_reason":null, "files":[]
+        }),
+    );
+    result(
+        "diff_review",
+        json!({
+            "workspace_id":"ws-1", "session_id":"",
+            "base":{"kind":"uncommitted"},
+            "path":"src/lib.rs", "previous_path":null, "kind":"unchanged", "binary":false,
+            "patch":null, "patch_bytes":0, "truncated":false, "skip_reason":"unchanged",
+            "base_commit_oid":BASE_COMMIT, "base_tree_oid":BASE_TREE,
+            "head_commit_oid":null, "head_tree_oid":null, "observed_at":TIME
+        }),
+    );
+    // 既有非空请求与结果线缆形态继续有效（同一测试证明两种取值共存）。
+    command(
+        "read_diff_review",
+        json!({
+            "workspace_id":"ws-1", "session_id":"sess-1",
+            "base":{"kind":"checkpoint","checkpoint_id":"cp-1"}, "path":"src/lib.rs"
+        }),
+    );
+}
+
+#[test]
 fn existing_shapes_and_version_are_untouched() {
     assert_eq!(PROTOCOL_VERSION, 1);
     // 既有 CompareCheckpoints 形状一字未改。
