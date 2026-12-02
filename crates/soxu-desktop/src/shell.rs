@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div, prelude::*, px,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use crate::composer::{ComposerEvent, ComposerView};
@@ -815,6 +816,34 @@ impl WorkbenchShell {
                 self.apply_inspector_result(&context, request_id, result, cx);
                 return;
             }
+            (PendingRequestKind::OpenWorkspace, Some(RequestContext::OpenWorkspace { path })) => {
+                if let RpcResultData::WorkspaceOpened(workspace) = result {
+                    // 只选中：展开所属项目 + 选中该工作区都交给 reducer 的
+                    // `RevealWorkspace`（唯一状态持有者，纯内存可测），不新建第二份状态。
+                    self.dispatch_workbench(
+                        WorkbenchAction::RevealWorkspace {
+                            project_id: workspace.project_id.clone(),
+                            workspace_id: workspace.workspace_id.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                    // 新行由既有快照刷新通道收敛，不重建面板与页签。
+                    self.dispatch_workbench(WorkbenchAction::RefreshSnapshot, window, cx);
+                    let (project, branch, display) = (
+                        workspace.project_name.clone(),
+                        workspace.branch.clone(),
+                        workspace.display_path.clone(),
+                    );
+                    self.toasts_push(
+                        ToastLevel::Success,
+                        format!("已打开工作区「{project}」"),
+                        Some(format!("{display} · 分支 {branch} · {path}")),
+                        cx,
+                    );
+                }
+                return;
+            }
             _ => {}
         }
         let label = kind.success_label().to_owned();
@@ -938,6 +967,9 @@ impl WorkbenchShell {
                     // 无窗口路径不清空过滤框文本，改在 render 的待焦执行时统一处理。
                     self.pending_right_focus = Some(target);
                 }
+                // 目录选择器需要 `Window`：本路径只承载输入框/定时器事件，
+                // 「打开工作区」是点击控件，不会走到这里；显式忽略而不伪造请求。
+                Effect::PickWorkspaceDirectory => {}
                 Effect::LoadDiff => self.request_diff_list(cx),
                 Effect::LoadDiffReview => self.request_diff_review(cx),
                 Effect::LoadDirectory(prefix) => self.request_directory(prefix, cx),
@@ -1014,6 +1046,7 @@ impl WorkbenchShell {
                     let handle = self.prepare_right_focus(target, cx);
                     handle.focus(window, cx);
                 }
+                Effect::PickWorkspaceDirectory => self.prompt_workspace_directory(window, cx),
                 Effect::LoadDiff => self.request_diff_list(cx),
                 Effect::LoadDiffReview => self.request_diff_review(cx),
                 Effect::LoadDirectory(prefix) => self.request_directory(prefix, cx),
@@ -1218,6 +1251,62 @@ impl WorkbenchShell {
     }
 
     /// 发送一条右栏只读请求：成功时把 `request_id` 登记进在途表（供陈旧响应比对）。
+    /// 弹出工作区目录选择器并提交 `open_workspace`（#322）。
+    ///
+    /// 选择器与输入舱 `+` → 「选择目录」完全同源（`cx.prompt_for_paths` 的原生
+    /// 目录对话框），不引入第二套选择器。成功后只走 `ActivateWorkspace` 选中，
+    /// 再用既有快照刷新通道收敛左栏，不重建工作台状态。
+    fn prompt_workspace_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("选择工作区目录")),
+        });
+        cx.spawn_in(window, async move |this, window| {
+            let result = receiver.await;
+            let _ = this.update_in(window, |this, window, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            let path_text = path.to_string_lossy().into_owned();
+                            this.send_request_with_context(
+                                PendingRequestKind::OpenWorkspace,
+                                RpcCommand::OpenWorkspace {
+                                    path: path_text.clone(),
+                                    label: None,
+                                },
+                                Some(RequestContext::OpenWorkspace { path: path_text }),
+                                cx,
+                            );
+                        }
+                    }
+                    // 用户取消：不产生请求、不打扰。
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => {
+                        this.push_error_toast(
+                            PendingRequestKind::OpenWorkspace.failure_title(),
+                            format!("目录选择器打开失败：{error}"),
+                            "确认桌面端可访问系统文件对话框后重试；也可用 `soxu` CLI 直接提交打开工作区请求"
+                                .to_owned(),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.push_error_toast(
+                            PendingRequestKind::OpenWorkspace.failure_title(),
+                            format!("目录选择结果丢失：{error}"),
+                            "重试一次；本次没有提交任何打开工作区请求".to_owned(),
+                            cx,
+                        );
+                    }
+                }
+                let _ = window;
+            });
+        })
+        .detach();
+    }
+
     fn send_inspector_request(
         &mut self,
         kind: PendingRequestKind,

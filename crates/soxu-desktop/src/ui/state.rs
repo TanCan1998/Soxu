@@ -370,6 +370,11 @@ pub enum Effect {
     SyncLocale(String),
     /// 执行命令面板动作。
     SearchAction(SearchAction),
+    /// 弹出工作区目录选择器（需要 `Window`，由壳层执行）。
+    ///
+    /// 选择器与输入舱 `+` 菜单的「选择目录」同源（`cx.prompt_for_paths`），
+    /// 本效果只负责把「用户点了打开工作区」传递到壳层，不携带任何文件系统访问。
+    PickWorkspaceDirectory,
 }
 
 /// 工作台壳层的全部动作。
@@ -400,6 +405,20 @@ pub enum WorkbenchAction {
     CloseTab(String),
     /// 关闭当前页签。
     CloseActiveTab,
+    /// 打开工作区（#322）：弹出目录选择器，选中后用 `open_workspace` 登记。
+    ///
+    /// reducer 不做 I/O，实际选择器由壳层按 [`Effect::PickWorkspaceDirectory`] 弹出。
+    OpenWorkspace,
+    /// 打开工作区成功后的「揭示」动作（#322）：展开所属项目并选中该工作区。
+    ///
+    /// 项目默认收起，只设 `active_workspace` 会让选中落在看不见的行上；
+    /// 本动作把它抬到 reducer 里，纯内存可测，壳层不再自己拼状态。
+    RevealWorkspace {
+        /// 所属项目标识。
+        project_id: String,
+        /// 要选中的工作区标识。
+        workspace_id: String,
+    },
     /// 在页签间循环切换。
     CycleTab(i32),
     /// 打开命令面板。
@@ -880,6 +899,15 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::CreateQuickChat => self.create_quick_chat(ctx),
+            WorkbenchAction::OpenWorkspace => self.open_workspace(ctx),
+            WorkbenchAction::RevealWorkspace {
+                project_id,
+                workspace_id,
+            } => {
+                self.expanded.insert(format!("project:{project_id}"));
+                self.active_workspace = Some(workspace_id);
+                Vec::new()
+            }
             WorkbenchAction::ActivateRightPanelTab(tab) => {
                 let changed = self.right_panel.active != tab;
                 self.right_panel.activate(tab);
@@ -1539,6 +1567,22 @@ impl WorkbenchState {
         }]
     }
 
+    /// 打开工作区入口：连接态前置校验后请求壳层弹出目录选择器。
+    fn open_workspace(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        if !ctx.connected {
+            self.toasts.push(
+                ToastLevel::Danger,
+                "无法打开工作区",
+                Some(
+                    "守护进程未连接：等待状态栏回到「守护进程已连接」后重试，或点击重连".to_owned(),
+                ),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+        vec![Effect::PickWorkspaceDirectory]
+    }
+
     /// 执行命令面板返回的语义动作。
     fn run_search_action(&mut self, action: SearchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
         match action {
@@ -1871,6 +1915,56 @@ mod tests {
         state.dispatch(WorkbenchAction::OpenSearch, &context);
         assert!(!state.overlay.palette().is_open(), "模态锁定必须拒绝面板");
         assert!(state.toasts.latest().is_some(), "拒绝必须有可执行反馈");
+    }
+
+    /// #322：打开成功后必须同时展开所属项目并选中工作区（否则选中落在看不见的行上）。
+    #[test]
+    fn reveal_workspace_expands_project_and_selects_the_row() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        assert!(state.expanded.is_empty(), "项目默认收起");
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:abc".to_owned(),
+                workspace_id: "workspace:def".to_owned(),
+            },
+            &context,
+        );
+        assert!(
+            state.expanded.contains("project:project:abc"),
+            "所属项目必须被展开：{:?}",
+            state.expanded
+        );
+        assert_eq!(state.active_workspace.as_deref(), Some("workspace:def"));
+    }
+
+    /// #322：打开工作区在离线时给可执行错误，在线时只请求弹选择器（reducer 不做 I/O）。
+    #[test]
+    fn open_workspace_requires_connection_then_requests_the_directory_picker() {
+        let catalog = catalog();
+        let offline = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: false,
+            snapshot: None,
+            narrow: false,
+        };
+        let mut state = WorkbenchState::new();
+        assert!(
+            state
+                .dispatch(WorkbenchAction::OpenWorkspace, &offline)
+                .is_empty()
+        );
+        let toast = state.toasts.latest().expect("离线必须给错误");
+        assert_eq!(toast.level, ToastLevel::Danger);
+        assert!(toast.title.contains("无法打开工作区"));
+        assert!(toast.detail.as_deref().is_some_and(|d| d.contains("重连")));
+
+        let online = ctx(0, &catalog);
+        let effects = state.dispatch(WorkbenchAction::OpenWorkspace, &online);
+        assert_eq!(effects, vec![Effect::PickWorkspaceDirectory]);
+        assert_eq!(state.active_workspace, None, "弹选择器阶段不得预先选中");
     }
 
     #[test]

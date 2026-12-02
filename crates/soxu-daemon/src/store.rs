@@ -431,6 +431,35 @@ impl SqliteStore {
         }
     }
 
+    /// 列出指定项目下的全部工作区（项目行 `workspace_count` / 聚合桶的重算依据，Issue #322）。
+    pub fn workspaces_for_project(&self, project_id: &str) -> Result<Vec<WorkspaceSummary>> {
+        let conn = self.lock_conn()?;
+        let mut statement = conn.prepare("SELECT json FROM workspaces WHERE project_id = ?1")?;
+        let rows = statement.query_map(params![project_id], |row| row.get::<_, String>(0))?;
+        let mut workspaces = Vec::new();
+        for row in rows {
+            workspaces.push(serde_json::from_str(&row?)?);
+        }
+        Ok(workspaces)
+    }
+
+    /// 删除工作区行；返回是否真的删掉了一行（`false` 即不存在）。
+    pub fn delete_workspace(&self, workspace_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let affected = conn.execute(
+            "DELETE FROM workspaces WHERE id = ?1",
+            params![workspace_id],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// 删除项目行；仅在工作区清零后被调用，返回是否真的删掉了一行。
+    pub fn delete_project(&self, project_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let affected = conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
+        Ok(affected > 0)
+    }
+
     pub fn upsert_quick_chat(&self, chat: &QuickChatSummary) -> Result<()> {
         let conn = self.lock_conn()?;
         let json = serde_json::to_string(chat)?;

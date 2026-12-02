@@ -1,0 +1,625 @@
+//! Issue #322：`OpenWorkspace` / `ForgetWorkspace` 两个注册写入口的真实 WebSocket 端到端回归。
+//!
+//! 覆盖口径（对应 Issue 验收 1~6）：
+//! 1. 空数据目录起守护进程 → 打开真实临时仓库 → 快照 project=1 / workspace=1；
+//! 2. 同一路径重复打开（含不同 `label`、不同分隔符写法）→ 行数不变、id 不变；
+//! 3. 非 Git 目录 / 相对路径 / 含 `..` 的非规范路径 / 不可读取路径 → 四种可执行错误且不 panic；
+//! 4. 已归档工作区重新打开 → `archived = false` 且 id 不变；
+//! 5. `ForgetWorkspace` 删行、项目无子项时一并清理，重复移除回 `NotFound`；
+//! 6. 能力位未声明时 fail-closed `Unsupported`；旧客户端视图忽略新能力位。
+//!
+//! 平台口径：符号链接祖先用例只在宿主允许创建符号链接时断言（Windows 需开发者模式或
+//! 相应特权），创建失败时用例显式跳过该子断言而不是伪造通过。
+
+use futures_util::{SinkExt, StreamExt};
+use soxu_daemon::{DaemonState, FeatureGate, build_router};
+use soxu_protocol::{
+    ActionableError, ClientHello, ClientKind, DaemonEvent, DaemonFeature, DaemonFeatureSet,
+    ErrorCode, EventEnvelope, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
+    StateSnapshot, WorkspaceSummary,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tempfile::TempDir;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+type WsClient = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+// ---------------------------------------------------------------------------
+// 夹具
+// ---------------------------------------------------------------------------
+
+struct RegistryFixture {
+    _repo_dir: TempDir,
+    _data_dir: TempDir,
+    repo: PathBuf,
+    addr: std::net::SocketAddr,
+    state: Arc<DaemonState>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl RegistryFixture {
+    async fn new(gate: Vec<DaemonFeature>) -> Self {
+        let repo_dir = TempDir::new().expect("建立 Git 夹具目录");
+        let data_dir = TempDir::new().expect("建立宿主数据目录");
+        let repo = repo_dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("建立夹具仓库目录");
+        git_ok(&repo, &["init", "--initial-branch=main"]);
+        git_ok(&repo, &["config", "user.name", "Fixture"]);
+        git_ok(&repo, &["config", "user.email", "fixture@soxu.invalid"]);
+        git_ok(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("note.txt"), b"baseline\n").expect("写入夹具文件");
+        git_ok(&repo, &["add", "--", "."]);
+        git_ok(&repo, &["commit", "-m", "fixture"]);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定临时端口");
+        let addr = listener.local_addr().expect("读取本地地址");
+        let endpoint = format!("http://{addr}");
+        let state = DaemonState::open(Some(data_dir.path()), &endpoint, false)
+            .expect("打开守护进程状态")
+            .with_feature_gate(FeatureGate::from_features(gate))
+            .expect("配置能力门控");
+        let state = Arc::new(state);
+        let router = build_router(Arc::clone(&state));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Self {
+            _repo_dir: repo_dir,
+            _data_dir: data_dir,
+            repo,
+            addr,
+            state,
+            server,
+        }
+    }
+
+    async fn connect(&self) -> WsClient {
+        let (ws, hello) = connect_ws(
+            self.addr,
+            ClientHello {
+                client_kind: ClientKind::Desktop,
+                client_version: "0.1.0".to_owned(),
+                protocol_version: soxu_protocol::PROTOCOL_VERSION,
+                after_seq: None,
+                device_id: None,
+            },
+        )
+        .await;
+        assert_eq!(hello.protocol_version, soxu_protocol::PROTOCOL_VERSION);
+        ws
+    }
+
+    async fn rpc(&self, ws: &mut WsClient, request_id: &str, command: RpcCommand) -> RpcResponse {
+        rpc_via_ws(ws, request_id, command).await
+    }
+
+    async fn open(&self, ws: &mut WsClient, request_id: &str, path: &Path) -> RpcResponse {
+        self.rpc(
+            ws,
+            request_id,
+            RpcCommand::OpenWorkspace {
+                path: path.to_string_lossy().into_owned(),
+                label: None,
+            },
+        )
+        .await
+    }
+
+    async fn counts(&self, ws: &mut WsClient, request_id: &str) -> (usize, usize) {
+        let response = self.rpc(ws, request_id, RpcCommand::GetStateSnapshot).await;
+        let snapshot = snapshot_of(response);
+        (snapshot.projects.len(), snapshot.workspaces.len())
+    }
+}
+
+impl Drop for RegistryFixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn enabled() -> Vec<DaemonFeature> {
+    vec![DaemonFeature::WorkspaceRegistry]
+}
+
+fn workspace_of(response: RpcResponse) -> WorkspaceSummary {
+    let result = response.result.expect("响应必须携带结果");
+    let RpcResultData::WorkspaceOpened(workspace) = result else {
+        panic!("期望 workspace_opened，实际 {result:?}");
+    };
+    workspace
+}
+
+fn snapshot_of(response: RpcResponse) -> StateSnapshot {
+    let result = response.result.expect("响应必须携带结果");
+    let RpcResultData::StateSnapshot(snapshot) = result else {
+        panic!("期望 state_snapshot，实际 {result:?}");
+    };
+    snapshot
+}
+
+fn error_of(response: RpcResponse) -> ActionableError {
+    assert!(!response.ok, "期望失败响应，实际成功：{response:?}");
+    response.error.expect("失败响应必须携带可执行错误")
+}
+
+/// 四种拒绝共用的文案不变量：中文摘要 + 影响范围 + 可执行修复建议缺一不可。
+fn assert_actionable(error: &ActionableError, code: ErrorCode, context: &str) {
+    assert_eq!(error.code, code, "{context}：错误码不符");
+    assert!(!error.summary_zh.is_empty(), "{context}：缺少中文摘要");
+    assert!(!error.impact_scope_zh.is_empty(), "{context}：缺少影响范围");
+    assert!(!error.remediation_zh.is_empty(), "{context}：缺少修复建议");
+}
+
+// ---------------------------------------------------------------------------
+// 用例
+// ---------------------------------------------------------------------------
+
+/// 验收 1：空数据目录 → 打开真实仓库 → 快照出现 1 个项目与 1 个工作区。
+#[tokio::test]
+async fn open_workspace_registers_project_and_workspace() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-0").await,
+        (0, 0),
+        "起点必须是空快照"
+    );
+
+    let before = read_branch_from_disk(&fixture.repo);
+    let workspace = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    assert!(workspace.workspace_id.starts_with("workspace:"));
+    assert!(workspace.project_id.starts_with("project:"));
+    assert_eq!(workspace.branch, before, "分支必须来自磁盘真实 HEAD");
+    assert!(!workspace.archived);
+    assert!(!workspace.needs_recovery);
+    assert_eq!(workspace.label, None);
+    assert_eq!(workspace.summary, "");
+    assert_eq!(workspace.diff_stat, "");
+    assert!(
+        workspace.display_path.starts_with('~'),
+        "展示路径必须折叠主目录：{}",
+        workspace.display_path
+    );
+    assert!(
+        !workspace.display_path.contains(&*temp_root_string()),
+        "展示路径不得泄漏真实主目录"
+    );
+
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+    let snapshot = snapshot_of(
+        fixture
+            .rpc(&mut ws, "snap-1", RpcCommand::GetStateSnapshot)
+            .await,
+    );
+    let project = snapshot.projects.first().expect("必须存在项目行");
+    assert_eq!(project.workspace_count, 1, "项目行必须同步工作区数量");
+    assert!(project.is_git_repo);
+    assert_eq!(project.root_path, fixture.repo.to_string_lossy());
+}
+
+/// 验收 2：同一路径重复打开必须命中同一行，`label` 不同也不得新建。
+#[tokio::test]
+async fn reopening_the_same_path_is_idempotent() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    let first = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    // 不同大小写 / 尾部斜杠 / 不同 label 的同一路径。
+    let alternate = PathBuf::from(format!(
+        "{}/",
+        fixture.repo.to_string_lossy().replace('\\', "/")
+    ));
+    let second = workspace_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "open-2",
+                RpcCommand::OpenWorkspace {
+                    path: alternate.to_string_lossy().into_owned(),
+                    label: Some("我的仓库".to_owned()),
+                },
+            )
+            .await,
+    );
+
+    assert_eq!(first.workspace_id, second.workspace_id, "幂等键必须稳定");
+    assert_eq!(first.project_id, second.project_id);
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-1").await,
+        (1, 1),
+        "不得新建行"
+    );
+    assert_eq!(second.label.as_deref(), Some("我的仓库"));
+    // 只刷新 updated_at，不回落其它字段。
+    assert!(!second.archived);
+    assert_eq!(second.bucket, first.bucket);
+    assert_eq!(second.agent_id, first.agent_id);
+    assert_eq!(second.model_id, first.model_id);
+    assert!(second.updated_at >= first.updated_at);
+}
+
+/// 验收 3a/3b：非 Git 目录与相对路径各自给出可执行错误。
+#[tokio::test]
+async fn non_git_and_relative_paths_are_rejected() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    let plain = TempDir::new().expect("建立非 Git 目录");
+    let error = error_of(fixture.open(&mut ws, "bad-non-git", plain.path()).await);
+    assert_actionable(&error, ErrorCode::ValidationFailed, "非 Git 目录");
+    assert!(
+        error.summary_zh.contains("Git 仓库"),
+        "摘要必须点明不是 Git 仓库：{}",
+        error.summary_zh
+    );
+
+    let error = error_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "bad-relative",
+                RpcCommand::OpenWorkspace {
+                    path: "repo".to_owned(),
+                    label: None,
+                },
+            )
+            .await,
+    );
+    assert_actionable(&error, ErrorCode::ValidationFailed, "相对路径");
+    assert!(
+        error.remediation_zh.contains("绝对路径"),
+        "修复建议必须要求绝对路径：{}",
+        error.remediation_zh
+    );
+
+    // 含 `..` 的非规范路径同样必须被拒（目录链校验不接受 ParentDir 组件）。
+    let escaped = fixture.repo.join("..").join("repo");
+    let error = error_of(fixture.open(&mut ws, "bad-parentdir", &escaped).await);
+    assert_actionable(&error, ErrorCode::ValidationFailed, "非规范路径");
+
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-1").await,
+        (0, 0),
+        "所有拒绝都不得写入任何行"
+    );
+}
+
+/// 验收 3c：不可读取 / 不存在的路径给出可执行错误而不是 panic。
+#[tokio::test]
+async fn unreadable_paths_are_rejected() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    let missing = fixture.repo.join("does-not-exist");
+    let error = error_of(fixture.open(&mut ws, "bad-missing", &missing).await);
+    assert_actionable(&error, ErrorCode::ValidationFailed, "不存在的路径");
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-1").await,
+        (0, 0),
+        "拒绝路径不得写入任何行"
+    );
+
+    // 权限被剥夺的目录：仅 Unix 可稳定构造（Windows ACL 夹具不适合作回归）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = TempDir::new().expect("建立权限夹具目录");
+        let nested = locked.path().join("locked-repo");
+        std::fs::create_dir_all(&nested).expect("建立子目录");
+        git_ok(&nested, &["init", "--initial-branch=main"]);
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o000))
+            .expect("剥夺目录权限");
+        let outcome = fixture.open(&mut ws, "bad-permission", &nested).await;
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o700))
+            .expect("恢复目录权限");
+        let error = error_of(outcome);
+        assert_actionable(&error, ErrorCode::ValidationFailed, "无权限路径");
+    }
+}
+
+/// 验收 3d：符号链接祖先必须被拒。宿主机不允许创建符号链接时显式跳过该子断言。
+#[tokio::test]
+async fn symlink_ancestor_is_rejected_when_supported() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    let link_root = TempDir::new().expect("建立链接夹具目录");
+    let link = link_root.path().join("repo-link");
+    if !try_symlink_dir(&fixture.repo, &link) {
+        eprintln!("跳过符号链接用例：当前宿主不允许创建符号链接");
+        return;
+    }
+
+    let error = error_of(fixture.open(&mut ws, "bad-symlink", &link).await);
+    assert_actionable(&error, ErrorCode::ValidationFailed, "符号链接祖先");
+    assert!(
+        error.remediation_zh.contains("符号链接"),
+        "修复建议必须点明符号链接：{}",
+        error.remediation_zh
+    );
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (0, 0));
+}
+
+/// 验收 4：已归档工作区重新打开 → `archived = false` 且 id 不变。
+#[tokio::test]
+async fn reopening_archived_workspace_revives_it_without_new_id() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    let mut archived = opened.clone();
+    archived.archived = true;
+    archived.bucket = soxu_protocol::WorkspaceBucket::Attention;
+    fixture
+        .state
+        .upsert_workspace(archived)
+        .expect("夹具把工作区置为归档");
+    let snapshot = snapshot_of(
+        fixture
+            .rpc(&mut ws, "snap-1", RpcCommand::GetStateSnapshot)
+            .await,
+    );
+    assert!(
+        snapshot
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.archived),
+        "夹具必须先形成已归档状态"
+    );
+
+    let revived = workspace_of(fixture.open(&mut ws, "open-2", &fixture.repo).await);
+    assert_eq!(
+        revived.workspace_id, opened.workspace_id,
+        "重新打开不得换 id"
+    );
+    assert!(!revived.archived, "重新打开必须清掉归档标记");
+    // 重新打开不重置既有注意力桶（bucket 归会话状态机管辖）。
+    assert_eq!(revived.bucket, soxu_protocol::WorkspaceBucket::Attention);
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+}
+
+/// 验收 5：`ForgetWorkspace` 删行；项目无子项时一并清理；重复移除回 `NotFound`。
+#[tokio::test]
+async fn forget_workspace_removes_rows_and_reports_not_found() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+
+    let response = fixture
+        .rpc(
+            &mut ws,
+            "forget-1",
+            RpcCommand::ForgetWorkspace {
+                workspace_id: opened.workspace_id.clone(),
+            },
+        )
+        .await;
+    assert!(response.ok, "移除必须成功：{response:?}");
+    assert!(matches!(response.result, Some(RpcResultData::Ack)));
+    assert_eq!(
+        fixture.counts(&mut ws, "counts-2").await,
+        (0, 0),
+        "项目无子项时必须一并清理"
+    );
+
+    let error = error_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "forget-2",
+                RpcCommand::ForgetWorkspace {
+                    workspace_id: opened.workspace_id,
+                },
+            )
+            .await,
+    );
+    assert_actionable(&error, ErrorCode::NotFound, "重复移除");
+}
+
+/// 验收 6：能力位未声明时 fail-closed；旧客户端视图忽略新能力位。
+#[tokio::test]
+async fn capability_gate_is_fail_closed_and_legacy_clients_ignore_the_new_bit() {
+    // 未声明 `workspace_registry`：两个命令都必须回 `Unsupported`。
+    let disabled = RegistryFixture::new(Vec::new()).await;
+    let mut ws = disabled.connect().await;
+    for (request_id, command) in [
+        (
+            "gate-open",
+            RpcCommand::OpenWorkspace {
+                path: disabled.repo.to_string_lossy().into_owned(),
+                label: None,
+            },
+        ),
+        (
+            "gate-forget",
+            RpcCommand::ForgetWorkspace {
+                workspace_id: "workspace:whatever".to_owned(),
+            },
+        ),
+    ] {
+        let error = error_of(disabled.rpc(&mut ws, request_id, command).await);
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert!(
+            error.summary_zh.contains("workspace_registry"),
+            "摘要必须点明缺失的能力位：{}",
+            error.summary_zh
+        );
+        assert_eq!(error.diagnostic_detail.as_deref(), Some("declared=[]"));
+    }
+    assert_eq!(
+        disabled.counts(&mut ws, "counts-1").await,
+        (0, 0),
+        "被门控拒绝的请求不得写入任何行"
+    );
+
+    // 旧客户端只声明既有四项：新能力位仍关闭，且没有任何未知令牌。
+    let legacy = DaemonFeatureSet::from_features([
+        DaemonFeature::ManagedScripts,
+        DaemonFeature::Schedules,
+        DaemonFeature::Heartbeats,
+        DaemonFeature::ControlledPty,
+    ]);
+    assert!(!legacy.is_enabled(DaemonFeature::WorkspaceRegistry));
+    assert!(legacy.unknown_tokens().is_empty());
+
+    // 旧客户端读到含新令牌的能力声明时不报错：未知语义只保留原文、不参与判定。
+    let mixed: DaemonFeatureSet = serde_json::from_str(
+        r#"{"declared":["managed_scripts","workspace_registry","future_capability"]}"#,
+    )
+    .expect("含新令牌的能力声明必须可解析");
+    assert!(mixed.is_enabled(DaemonFeature::ManagedScripts));
+    assert_eq!(mixed.unknown_tokens(), vec!["future_capability"]);
+
+    // 只读快照的老客户端看到含新工作区的快照也必须能完整解析并驱动列表。
+    let registry = RegistryFixture::new(enabled()).await;
+    let mut ws = registry.connect().await;
+    let opened = workspace_of(registry.open(&mut ws, "open-1", &registry.repo).await);
+    let snapshot = snapshot_of(
+        registry
+            .rpc(&mut ws, "snap-1", RpcCommand::GetStateSnapshot)
+            .await,
+    );
+    assert_eq!(snapshot.workspaces.len(), 1);
+    assert_eq!(snapshot.workspaces[0].workspace_id, opened.workspace_id);
+    // 快照形状不因新能力位增加任何字段：逐字段往返一致。
+    let encoded = serde_json::to_string(&snapshot).expect("序列化快照");
+    let decoded: StateSnapshot = serde_json::from_str(&encoded).expect("反序列化快照");
+    assert_eq!(decoded, snapshot);
+}
+
+// ---------------------------------------------------------------------------
+// 文件系统与 WS 帮助函数
+// ---------------------------------------------------------------------------
+
+/// 读取磁盘上的当前分支名（与守护进程读取口径一致：`.git/HEAD` 的 `ref:` 行）。
+fn read_branch_from_disk(repo: &Path) -> String {
+    let raw = std::fs::read_to_string(repo.join(".git").join("HEAD")).expect("读取夹具 HEAD");
+    let head = raw.trim();
+    head.strip_prefix("ref:")
+        .map(str::trim)
+        .and_then(|reference| reference.strip_prefix("refs/heads/"))
+        .expect("夹具 HEAD 必须指向分支")
+        .to_owned()
+}
+
+/// 主目录字符串（用于断言展示路径不含真实用户名）。
+fn temp_root_string() -> String {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn try_symlink_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (target, link);
+        false
+    }
+}
+
+async fn connect_ws(addr: std::net::SocketAddr, hello: ClientHello) -> (WsClient, ServerHello) {
+    let url = format!("ws://{addr}/ws");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("连接 WebSocket");
+    let hello_json = serde_json::to_string(&hello).expect("序列化 ClientHello");
+    ws.send(WsMsg::Text(hello_json.into()))
+        .await
+        .expect("发送 ClientHello");
+    let frame = next_text_frame(&mut ws).await;
+    let server_hello: ServerHello = serde_json::from_str(&frame).expect("解析 ServerHello");
+    (ws, server_hello)
+}
+
+async fn next_text_frame(ws: &mut WsClient) -> String {
+    loop {
+        let msg = ws
+            .next()
+            .await
+            .expect("WebSocket 流仍打开")
+            .expect("WebSocket 帧可读");
+        match msg {
+            WsMsg::Text(text) => return text.to_string(),
+            WsMsg::Ping(data) => {
+                ws.send(WsMsg::Pong(data)).await.expect("回送 pong");
+            }
+            WsMsg::Pong(_) => {}
+            other => panic!("意外的 WebSocket 帧: {other:?}"),
+        }
+    }
+}
+
+async fn rpc_via_ws(ws: &mut WsClient, request_id: &str, command: RpcCommand) -> RpcResponse {
+    let raw = serde_json::to_string(&RpcRequest {
+        request_id: request_id.to_owned(),
+        command,
+    })
+    .expect("序列化 RpcRequest");
+    ws.send(WsMsg::Text(raw.into()))
+        .await
+        .expect("发送 RpcRequest");
+    loop {
+        let text = next_text_frame(ws).await;
+        if let Ok(response) = serde_json::from_str::<RpcResponse>(&text)
+            && response.request_id == request_id
+        {
+            return response;
+        }
+        // 同一连接上的事件帧必须可解析，且不得携带本次请求的结果。
+        let _: EventEnvelope<DaemonEvent> = serde_json::from_str(&text).expect("事件帧或响应帧");
+    }
+}
+
+fn git_program() -> PathBuf {
+    soxu_git::GitProbe::discover()
+        .expect("夹具依赖本机 Git")
+        .program()
+        .to_path_buf()
+}
+
+fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = std::process::Command::new(git_program());
+    command.current_dir(repo);
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .expect("运行夹具 Git")
+}
+
+fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
+    let output = git_output(repo, args);
+    assert!(
+        output.status.success(),
+        "{args:?} 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}

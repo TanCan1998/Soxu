@@ -43,6 +43,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod native;
+mod registry;
 mod worktrees;
 
 pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest};
@@ -1075,6 +1076,9 @@ impl DaemonState {
             RpcCommand::GetWorkspaceDiff(request) => self.get_workspace_diff(request),
             RpcCommand::ReadDiffReview(request) => self.read_diff_review(request),
             RpcCommand::ListWorkspaceFiles(request) => self.list_workspace_files(request),
+            // 工作区注册写入口（#322）：两个 v1 加法命令，由 `workspace_registry` 能力位门控。
+            RpcCommand::OpenWorkspace { path, label } => self.open_workspace(&path, label),
+            RpcCommand::ForgetWorkspace { workspace_id } => self.forget_workspace(&workspace_id),
             RpcCommand::ExecuteRewind(_)
             | RpcCommand::ExecuteStructuredCommit(_)
             | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(

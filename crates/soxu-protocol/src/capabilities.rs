@@ -90,17 +90,20 @@ pub enum DaemonFeature {
     WorkspaceDiff,
     /// 工作区文件清单（基于 Git 索引的有界枚举）。
     WorkspaceFileTree,
+    /// 工作区注册（打开 / 移除工作区的写入口，Issue #322）。
+    WorkspaceRegistry,
 }
 
 impl DaemonFeature {
     /// 全部已知能力位，用于生成声明快照与回归测试。
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ManagedScripts,
         Self::Schedules,
         Self::Heartbeats,
         Self::ControlledPty,
         Self::WorkspaceDiff,
         Self::WorkspaceFileTree,
+        Self::WorkspaceRegistry,
     ];
 
     /// 稳定线缆令牌，跨版本不得改名。
@@ -113,6 +116,7 @@ impl DaemonFeature {
             Self::ControlledPty => "controlled_pty",
             Self::WorkspaceDiff => "workspace_diff",
             Self::WorkspaceFileTree => "workspace_file_tree",
+            Self::WorkspaceRegistry => "workspace_registry",
         }
     }
 
