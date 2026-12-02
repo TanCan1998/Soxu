@@ -976,9 +976,10 @@ mod tests {
             "尾部斜杠不得产生不同身份"
         );
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            // Windows：`\\` 与 `/` 都是原生分隔符，大小写不敏感（NTFS 默认）。
+            // Windows（NTFS）与 macOS（APFS）默认大小写不敏感：大小写差异不得拆成两个身份。
+            #[cfg(windows)]
             assert_eq!(
                 identity_key(Path::new("root\\repo")),
                 base_key,
@@ -987,12 +988,12 @@ mod tests {
             assert_eq!(
                 identity_key(Path::new("ROOT/Repo")),
                 base_key,
-                "Windows 上大小写差异不得产生不同身份"
+                "默认大小写不敏感的宿主上，大小写差异不得产生不同身份"
             );
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
-            // Unix：`\\` 是合法文件名字符，不得当分隔符；大小写敏感，不折叠。
+            // 其他 Unix：`\\` 是合法文件名字符，不得当分隔符；大小写敏感，不折叠。
             assert_ne!(
                 identity_key(Path::new("root\\repo")),
                 base_key,
@@ -1001,7 +1002,7 @@ mod tests {
             assert_ne!(
                 identity_key(Path::new("ROOT/Repo")),
                 base_key,
-                "Unix（非 macOS）上大小写差异必须是不同身份"
+                "大小写敏感的 Unix 上，大小写差异必须是不同身份"
             );
         }
     }
@@ -1026,17 +1027,17 @@ mod tests {
             "不同路径必须是不同工作区"
         );
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         assert_eq!(
             workspace_id_for(&project_id, Path::new("ROOT/REPO")),
             first,
-            "Windows 上大小写差异不得产生新工作区 id"
+            "默认大小写不敏感的宿主上，大小写差异不得产生新工作区 id"
         );
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         assert_ne!(
             workspace_id_for(&project_id, Path::new("root/REPO")),
             first,
-            "Unix 上大小写差异必须是不同工作区"
+            "大小写敏感的 Unix 上，大小写差异必须是不同工作区"
         );
 
         // `label` 不参与派生：`workspace_id_for` 的入参只有 `(project_id, 路径)`，
