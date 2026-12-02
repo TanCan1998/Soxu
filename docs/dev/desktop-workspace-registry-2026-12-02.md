@@ -106,16 +106,37 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
 
 ### 4.1 分支读取的降级（不 panic）
 
-分支读取**不派生 git 子进程**（因此不存在超时挂起面），改为纯文件读取：
+分支读取以 **Git 为准**，逐级降级，每级都有界：
 
-- 支持普通仓库（`.git` 目录）、worktree / submodule（`.git` 文件 + `gitdir:` 指针）、detached HEAD；
-- 全部经 `WorktreeDirectory::anchored_path()` 定位，先查元数据长度（≤ 4 KiB）再读，防 TOCTOU 与超大文件；
-- `ref: refs/heads/x` → `x`；40 位十六进制 → `detached@<短 OID>`；
-- **任何一步失败**（`.git` 缺失、指针不可解析、HEAD 无法识别、非 UTF-8）：`branch = ""`、
-  `needs_recovery = true`、`recovery_reason = "无法读取当前分支：<原因>"`，登记照常成功。
+1. `git symbolic-ref --short HEAD` —— **未出生分支**（`git init` 后零提交）也能拿到
+   `main` / `master`，这是 CI Windows 暴露的真实边界；
+2. `git rev-parse --abbrev-ref HEAD` —— 阶段分支名；detached 时它返回 `HEAD`，
+   此时再用 `git rev-parse --short=12 HEAD` 得到 `detached@<短 OID>`；
+3. 纯文件读取 `.git/HEAD`（兜底）：支持普通仓库（`.git` 目录）、worktree / submodule
+   （`.git` 文件 + `gitdir:` 指针）、detached HEAD；与 Git 口径一致，`ref:` 行去掉
+   `refs/heads/` 前缀即分支名。
 
-这一降级是有意的：把「目录可用但分支读不到」与「目录不可用」区分开，
-后者在打开阶段就以四种可执行错误拒绝，前者让工作区可见并可后续恢复。
+子进程边界（`state/registry.rs::run_bounded_git`）：**硬超时 ≤ 2 s**、不经 shell、
+`current_dir` 显式传入、`stdin=null` / `stderr=null`，并剔除宿主环境里的 `GIT_*`
+（`GIT_DIR` / `GIT_WORK_TREE` 会把查询指向别处），另置 `GIT_OPTIONAL_LOCKS=0`、
+`GIT_TERMINAL_PROMPT=0`。任何异常（找不到 Git、非 0 退出、超时、非 UTF-8）返回 `None`
+并降级，不上抛错误。
+
+三级全失败才落 `branch = ""` + `needs_recovery = true` +
+`recovery_reason = "无法读取当前分支：<原因>"`，登记照常成功、**不 panic**。
+
+### 4.2 `display_path` 的脱敏（长形式比较）
+
+折叠在**长形式**上做（`redact_home`）：`canonicalize` 会把 Windows 8.3 短名
+（如 CI 的 `C:/Users/RUNNER~1/…`）解析回长名（`C:/Users/<登录名>/…`），
+再去掉 `\\?\` / `UNC/` verbatim 前缀后与主目录比较，输出同样取长形式。
+只按字面前缀比较会漏折叠，把登录名变形（`RUNNER~1`）泄到 `display_path` 里——
+这正是 CI Windows 的第二个失败点。主目录同时尝试「长形式」与「原始形式」两个候选，
+避免目标目录不存在时两侧形式不统一而漏折叠。
+
+> 这个折叠是**条件性**的：工作区在主目录下才折叠为 `~/…`；Linux `/tmp`、macOS
+> `/var/folders` 下的临时仓保持绝对路径。两者共同的红线是
+> **`display_path` 不得包含真实主目录字符串**。
 
 ## 五、桌面端入口
 
@@ -134,6 +155,20 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
 
 ## 六、门禁与测试证据
 
+### 6.0 跨平台夹具口径（CI 三平台红后的修正）
+
+`WorktreeDirectory::open` 拒绝含链接/重解析点的祖先，而 **macOS 的 `/var`、`/tmp` 本身就是符号链接**，
+Linux 上 `/tmp` 也可能是。因此集成测试夹具根在 Unix 上一律取
+`canonicalize` 后的真实路径（`fixture_root`，与 `state/worktrees.rs` 既有夹具同口径），
+否则 macOS 会把「夹具路径不可信」误当成产品缺陷。
+
+对应的产品侧修正两项（均为真实边界，不只是改测试）：
+
+1. **分支读取优先问 Git**（`symbolic-ref --short HEAD` → `rev-parse --abbrev-ref HEAD` → 文件兜底），
+   空仓库（`git init` 后零提交）也能报出未出生分支名；
+2. **`display_path` 折叠改在长形式上比较**，修复 Windows 8.3 短名（`RUNNER~1`）漏折叠导致的登录名泄漏。
+
+
 命令均在规定环境（mise 锁定 Rust 1.99.1 / Node 26.13.1 / pnpm 12.21.0，`CARGO_TARGET_DIR=<worktree>/target`）
 下、经 `scripts/cargo-slot.ps1`（2 槽 × `--jobs 2`）串行执行，未使用 `--workspace` 裸跑。
 
@@ -143,7 +178,7 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
 | `cargo clippy -p soxu-protocol -p soxu-daemon -p soxu-cli --all-targets --locked --jobs 2 -- -D warnings` | 0 warning |
 | `cargo clippy -p soxu-desktop --all-targets --locked --jobs 2 -- -D warnings` | 0 warning |
 | `cargo test -p soxu-protocol --locked --jobs 2` | 13 单元 + 7 `git_ops_wire` + 9 `m6_contracts` + 7 `m6_transport` + 9 `workspace_wire`，0 failed |
-| `cargo test -p soxu-daemon --locked --jobs 2` | 73 单元 + `workspace_registry` 8 + `workspace_diff` 6 + `rpc_ws_e2e` 21 + `domain_wiring` 14 + `pty_lifecycle` 21 + `retention` 16 + `schedules` 22 + `scripts_pty` 24 + `worktree_lifecycle` 3 + `daemon_job` 2 + `native_assets` 6，0 failed（仅既有 ignored 项） |
+| `cargo test -p soxu-daemon --locked --jobs 2` | 73 单元 + `workspace_registry` 9 + `workspace_diff` 6 + `rpc_ws_e2e` 21 + `domain_wiring` 14 + `pty_lifecycle` 21 + `retention` 16 + `schedules` 22 + `scripts_pty` 24 + `worktree_lifecycle` 3 + `daemon_job` 2 + `native_assets` 6，0 failed（仅既有 ignored 项） |
 | `cargo test -p soxu-desktop --locked --jobs 2` | 480 单元 + `daemon_connect` 8 + `daemon_requests` 6 + `inspector_data` 6 + `preview_fixture` 2 + `scripts_pty` 6 + `window_chrome` 12，0 failed |
 | `pwsh -NoProfile -File scripts/check-all.ps1` | 见 PR「提交前自审表」 |
 
@@ -157,6 +192,7 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
 | `unreadable_paths_are_rejected` | 不存在路径 `validation_failed`；Unix 追加 `0o000` 目录用例 |
 | `symlink_ancestor_is_rejected_when_supported` | 链接祖先被拒（宿主不允许创建符号链接时显式跳过子断言，不伪造通过） |
 | `reopening_archived_workspace_revives_it_without_new_id` | `archived → false`、id 不变、`bucket` 保持 `Attention` |
+| `opening_an_unborn_repository_reports_the_head_branch` | 空仓库（零提交）打开后 `branch` 非空、等于 `.git/HEAD` 指向的分支名、不标记待恢复 |
 | `forget_workspace_removes_rows_and_reports_not_found` | 删行 → `(0,0)`（项目一并清理）；重复移除 `not_found` |
 | `capability_gate_is_fail_closed_and_legacy_clients_ignore_the_new_bit` | 未声明能力位 → `Unsupported` 且零写入；旧客户端视图与新令牌解析；快照往返一致 |
 
@@ -202,7 +238,7 @@ Soxu Daemon v0.1.0 (protocol v1, magpie=true)
 | 点击入口只请求选择器、离线给可执行错误 | `ui::state::tests::open_workspace_requires_connection_then_requests_the_directory_picker` |
 | 成功后展开所属项目并选中工作区 | `ui::state::tests::reveal_workspace_expands_project_and_selects_the_row` |
 | 选择器为既有 `cx.prompt_for_paths`（与输入舱 `+` → 「选择目录」同源） | `shell.rs::prompt_workspace_directory`（唯一调用点，无第二套选择器） |
-| 打开 / 幂等 / 四种拒绝 / 移除 / 旧客户端忽略新能力位 | `crates/soxu-daemon/tests/workspace_registry.rs` 8 个 stub WS 用例 |
+| 打开 / 幂等 / 四种拒绝 / 移除 / 旧客户端忽略新能力位 / 空仓库分支 | `crates/soxu-daemon/tests/workspace_registry.rs` 9 个 stub WS 用例 |
 
 ## 八、明确不做（未覆盖边界）
 

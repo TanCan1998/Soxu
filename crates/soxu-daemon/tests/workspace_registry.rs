@@ -42,17 +42,29 @@ struct RegistryFixture {
 
 impl RegistryFixture {
     async fn new(gate: Vec<DaemonFeature>) -> Self {
+        Self::build(gate, true).await
+    }
+
+    /// 空仓库（`git init` 后零提交）：HEAD 指向未出生命名分支。
+    async fn new_unborn(gate: Vec<DaemonFeature>) -> Self {
+        Self::build(gate, false).await
+    }
+
+    async fn build(gate: Vec<DaemonFeature>, commit: bool) -> Self {
         let repo_dir = TempDir::new().expect("建立 Git 夹具目录");
         let data_dir = TempDir::new().expect("建立宿主数据目录");
         let repo = repo_dir.path().join("repo");
         std::fs::create_dir_all(&repo).expect("建立夹具仓库目录");
+        let repo = fixture_root(&repo);
         git_ok(&repo, &["init", "--initial-branch=main"]);
         git_ok(&repo, &["config", "user.name", "Fixture"]);
         git_ok(&repo, &["config", "user.email", "fixture@soxu.invalid"]);
         git_ok(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("note.txt"), b"baseline\n").expect("写入夹具文件");
-        git_ok(&repo, &["add", "--", "."]);
-        git_ok(&repo, &["commit", "-m", "fixture"]);
+        if commit {
+            git_ok(&repo, &["add", "--", "."]);
+            git_ok(&repo, &["commit", "-m", "fixture"]);
+        }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -127,6 +139,18 @@ fn enabled() -> Vec<DaemonFeature> {
     vec![DaemonFeature::WorkspaceRegistry]
 }
 
+/// 夹具根：Unix 上取真实路径。
+///
+/// `WorktreeDirectory::open` 会拒绝含链接/重解析点的祖先，而 macOS 的 `/var`、`/tmp`
+/// 本身就是符号链接（与 `state/worktrees.rs` 夹具口径一致）。
+fn fixture_root(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(not(unix))]
+    let root = path.to_path_buf();
+    root
+}
+
 fn workspace_of(response: RpcResponse) -> WorkspaceSummary {
     let result = response.result.expect("响应必须携带结果");
     let RpcResultData::WorkspaceOpened(workspace) = result else {
@@ -181,15 +205,23 @@ async fn open_workspace_registers_project_and_workspace() {
     assert_eq!(workspace.label, None);
     assert_eq!(workspace.summary, "");
     assert_eq!(workspace.diff_stat, "");
+    // 展示路径：主目录段必须折叠；临时目录不在主目录下时（Linux `/tmp`、
+    // macOS `/var/folders`）就保持路径 + 缩成 `~/…`。两种情形共同的硬约束是
+    // **不得出现真实主目录**（折叠行为本身由 `redact_home_folds_existing_directory_under_home` 覆盖）。
+    assert!(!workspace.display_path.is_empty(), "展示路径不得为空");
     assert!(
-        workspace.display_path.starts_with('~'),
-        "展示路径必须折叠主目录：{}",
+        !workspace.display_path.starts_with('~') || workspace.display_path.starts_with("~/"),
+        "折叠只能是 `~/…` 形式：{}",
         workspace.display_path
     );
-    assert!(
-        !workspace.display_path.contains(&*temp_root_string()),
-        "展示路径不得泄漏真实主目录"
-    );
+    let home = temp_root_string();
+    if !home.is_empty() {
+        assert!(
+            !workspace.display_path.contains(&home),
+            "展示路径不得泄漏真实主目录：{}",
+            workspace.display_path
+        );
+    }
 
     assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
     let snapshot = snapshot_of(
@@ -244,6 +276,24 @@ async fn reopening_the_same_path_is_idempotent() {
     assert!(second.updated_at >= first.updated_at);
 }
 
+/// 验收补充：空仓库（`git init` 后零提交）也必须读出非空分支名，
+/// 且与 `.git/HEAD` 指向的分支一致——CI Windows 暴露过这一边界。
+#[tokio::test]
+async fn opening_an_unborn_repository_reports_the_head_branch() {
+    let fixture = RegistryFixture::new_unborn(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let expected = read_branch_from_disk(&fixture.repo);
+    assert!(!expected.is_empty(), "夹具 HEAD 必须指向分支");
+
+    let workspace = workspace_of(fixture.open(&mut ws, "open-unborn", &fixture.repo).await);
+    assert_eq!(
+        workspace.branch, expected,
+        "空仓库（无提交）也必须报出 HEAD 指向的分支名"
+    );
+    assert!(!workspace.needs_recovery, "能读到分支时不得标记待恢复");
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+}
+
 /// 验收 3a/3b：非 Git 目录与相对路径各自给出可执行错误。
 #[tokio::test]
 async fn non_git_and_relative_paths_are_rejected() {
@@ -251,7 +301,8 @@ async fn non_git_and_relative_paths_are_rejected() {
     let mut ws = fixture.connect().await;
 
     let plain = TempDir::new().expect("建立非 Git 目录");
-    let error = error_of(fixture.open(&mut ws, "bad-non-git", plain.path()).await);
+    let plain_root = fixture_root(plain.path());
+    let error = error_of(fixture.open(&mut ws, "bad-non-git", &plain_root).await);
     assert_actionable(&error, ErrorCode::ValidationFailed, "非 Git 目录");
     assert!(
         error.summary_zh.contains("Git 仓库"),
@@ -310,7 +361,7 @@ async fn unreadable_paths_are_rejected() {
     {
         use std::os::unix::fs::PermissionsExt;
         let locked = TempDir::new().expect("建立权限夹具目录");
-        let nested = locked.path().join("locked-repo");
+        let nested = fixture_root(locked.path()).join("locked-repo");
         std::fs::create_dir_all(&nested).expect("建立子目录");
         git_ok(&nested, &["init", "--initial-branch=main"]);
         std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o000))
@@ -330,7 +381,7 @@ async fn symlink_ancestor_is_rejected_when_supported() {
     let mut ws = fixture.connect().await;
 
     let link_root = TempDir::new().expect("建立链接夹具目录");
-    let link = link_root.path().join("repo-link");
+    let link = fixture_root(link_root.path()).join("repo-link");
     if !try_symlink_dir(&fixture.repo, &link) {
         eprintln!("跳过符号链接用例：当前宿主不允许创建符号链接");
         return;

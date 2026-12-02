@@ -15,13 +15,17 @@ use super::{DaemonState, internal_err};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use soxu_core::{ReconcileRequest, default_agent_catalog};
+use soxu_git::GitProbe;
 use soxu_magpie::{WorktreeContextError, WorktreeDirectory};
 use soxu_protocol::{
     ActionableError, ActiveTurnBehavior, DaemonEvent, DaemonFeature, ErrorCode, ProjectSummary,
     RpcResultData, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
 };
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// 项目身份前缀；与 `worktree:` 前缀保持不同命名空间，避免与受控 Worktree 接入冲突。
 const PROJECT_ID_PREFIX: &str = "project:";
@@ -33,6 +37,8 @@ const ID_HEX_LEN: usize = 32;
 const REF_FILE_LIMIT_BYTES: u64 = 4 * 1024;
 /// detached HEAD 展示用的短 OID 长度。
 const SHORT_OID_LEN: usize = 12;
+/// 分支查询子命令的硬超时（`open_workspace` 内唯一允许的 Git 子进程）。
+const GIT_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 规范化路径键：统一分隔符、去掉尾部斜杠，并在 Windows 上折叠大小写。
 ///
@@ -81,36 +87,72 @@ pub(super) fn workspace_id_for(project_id: &str, root: &Path) -> String {
     format!("{WORKSPACE_ID_PREFIX}{}", short_hash(&seed))
 }
 
-/// 把用户主目录前缀折叠为 `~`，满足 `ProjectSummary::display_path` 的脱敏契约。
+/// 用户主目录（命中第一个可用的环境变量）。
 #[must_use]
-fn redact_home(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let Some(home) = std::env::var_os("USERPROFILE")
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
-    else {
-        return raw;
-    };
-    let home_rendered = home.to_string_lossy().replace('\\', "/");
-    let home_rendered = home_rendered.trim_end_matches('/');
-    if home_rendered.is_empty() {
-        return raw;
-    }
+        .filter(|home| !home.as_os_str().is_empty())
+}
+
+/// 取路径的**长形式**展示串：Windows 上 `canonicalize` 会把 8.3 短名（`RUNNER~1`）
+/// 解析回长名，同时统一 `\\?\` 前缀；无法规范化时退回原串。
+#[must_use]
+fn long_form(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let rendered = resolved.to_string_lossy().replace('\\', "/");
+    // Windows verbatim 前缀（`//?/C:/…`、`//?/UNC/…`）不应出现在展示路径里。
+    let stripped = rendered.strip_prefix("//?/").unwrap_or(&rendered);
+    let stripped = stripped.strip_prefix("UNC/").unwrap_or(stripped);
+    stripped.trim_end_matches('/').to_owned()
+}
+
+/// 比较键：在长形式上折叠大小写（仅 Windows；NTFS 路径大小写不敏感）。
+#[must_use]
+fn compare_key(rendered: &str) -> String {
     #[cfg(windows)]
-    let (candidate, home_key) = (raw.to_lowercase(), home_rendered.to_lowercase());
+    let key = rendered.to_lowercase();
     #[cfg(not(windows))]
-    let (candidate, home_key) = (raw.clone(), home_rendered.to_owned());
-    if candidate == home_key {
-        return "~".to_owned();
-    }
-    for separator in ["/", ""] {
-        let prefix = format!("{home_key}{separator}");
-        if candidate.starts_with(&prefix) {
-            let rest = &raw[prefix.len()..];
-            return format!("~{separator}{rest}");
+    let key = rendered.to_owned();
+    key
+}
+
+/// 把用户主目录前缀折叠为 `~`，满足 `ProjectSummary::display_path` 的脱敏契约。
+///
+/// 比较与输出一律基于**长形式**：CI 的 temp 目录写法是 `C:/Users/RUNNER~1/…`，
+/// 而 `USERPROFILE` 是 `C:\Users\runneradmin`。若只按字面前缀比较会漏折叠，
+/// 把 8.3 短名（登录名变形）泄到 `display_path` 里。
+///
+/// 主目录同时尝试长形式与原始形式两个候选：目标目录不存在时 `canonicalize` 会回退到原串，
+/// 而主目录本身通常存在（可能被规范成长形式），两边形式不统一时仍要能命中。
+#[must_use]
+fn redact_home(path: &Path) -> String {
+    let rendered = long_form(path);
+    let Some(home) = home_dir() else {
+        return rendered;
+    };
+    let candidate = compare_key(&rendered);
+    let raw_home = home.to_string_lossy().replace('\\', "/");
+    let mut homes = vec![long_form(&home), raw_home.trim_end_matches('/').to_owned()];
+    homes.dedup();
+    for home_rendered in homes {
+        let home_key = compare_key(&home_rendered);
+        if home_key.is_empty() {
+            continue;
+        }
+        if candidate == home_key {
+            return "~".to_owned();
+        }
+        for separator in ["/", ""] {
+            let prefix = format!("{home_key}{separator}");
+            if candidate.starts_with(&prefix) {
+                // `compare_key` 只做不影响字节长度的大小写折叠，可直接按前缀长度切片。
+                return format!("~{separator}{}", &rendered[prefix.len()..]);
+            }
         }
     }
-    raw
+    rendered
 }
 
 /// 目录链校验失败 → 四要素可执行错误（含真实修复动作，不带真实路径）。
@@ -207,11 +249,89 @@ fn read_ref_file(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "分支引用不是合法 UTF-8".to_owned())
 }
 
-/// 纯文件读取当前分支：不派生 git 子进程，因此不存在超时挂起风险。
+/// 读取当前分支：**优先向 Git 询问**，逐级降级，绝不 panic。
+///
+/// 顺序（每级都有界、失败即下一级）：
+/// 1. `git symbolic-ref --short HEAD`：**未出生分支**（`git init` 后还没有提交）
+///    也能拿到 `main` / `master`，这是纯文件解析拿不到或容易跑偏的情形；
+/// 2. `git rev-parse --abbrev-ref HEAD`：阶段分支名；detached 时它返回 `HEAD`，
+///    此时再用 `rev-parse --short=12 HEAD` 得到 `detached@<短 OID>`；
+/// 3. 纯文件读取 [`read_branch_from_refs`]：Git 不可用或被策略禁用时仍能给出分支名。
+///
+/// 三级全失败才返回原因，由调用方落 `needs_recovery`。
+fn read_branch(directory: &WorktreeDirectory) -> Result<String, String> {
+    let root = directory.path();
+    if let Some(name) = run_bounded_git(root, &["symbolic-ref", "--short", "HEAD"]) {
+        return Ok(name);
+    }
+    if let Some(name) = run_bounded_git(root, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+        if name != "HEAD" {
+            return Ok(name);
+        }
+        // detached HEAD：展示短 OID，不伪造分支名。
+        if let Some(oid) = run_bounded_git(root, &["rev-parse", "--short=12", "HEAD"]) {
+            return Ok(format!("detached@{oid}"));
+        }
+    }
+    read_branch_from_refs(directory)
+}
+
+/// 只读执行一条 git 子命令：**超时 ≤ 2 s、不经 shell、工作目录显式传入**。
+///
+/// 只用于 `open_workspace` 内的分支读取，典型耗时 < 30 ms；任何异常（未找到 Git、非 0 退出、
+/// 超时、非 UTF-8）一律返回 `None`，由调用方降级，不上抛错误。
+fn run_bounded_git(root: &Path, args: &[&str]) -> Option<String> {
+    let program = GitProbe::discover().ok()?.program().to_path_buf();
+    let mut command = Command::new(program);
+    command.current_dir(root);
+    // 宿主环境里的 `GIT_DIR` / `GIT_WORK_TREE` 等会把查询指向别处，一律剔除。
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + GIT_QUERY_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                break;
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
+        }
+    }
+    let mut output = Vec::new();
+    child.stdout.take()?.read_to_end(&mut output).ok()?;
+    let text = String::from_utf8(output).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// 纯文件读取当前分支（Git 不可用时的兜底）。
 ///
 /// 支持三种布局：普通仓库（`.git` 目录）、worktree / submodule（`.git` 文件 + `gitdir:` 指针）、
-/// detached HEAD。任何一步失败都返回中文原因，由调用方落 `needs_recovery`，绝不 panic。
-fn read_branch(directory: &WorktreeDirectory) -> Result<String, String> {
+/// detached HEAD。与 Git 口径一致：`ref:` 行去掉 `refs/heads/` 前缀后就是分支名。
+fn read_branch_from_refs(directory: &WorktreeDirectory) -> Result<String, String> {
     let anchor = directory.anchored_path();
     let git_entry = anchor.join(".git");
     let metadata =
@@ -491,37 +611,98 @@ impl DaemonState {
 mod tests {
     use super::*;
 
+    /// 分隔符与尾部斜杠归一在所有平台成立；大小写折叠只属于 Windows。
+    ///
+    /// 用 `PathBuf::from("root").join("repo")` 构造，不写盘符：盘符在 Unix 上
+    /// 只是一个普通组件，写成 `F:\\…` 会把 Windows 语义硬编码进跨平台用例。
     #[test]
     fn identity_key_normalizes_separators_and_trailing_slashes() {
-        let a = identity_key(Path::new("F:\\AI\\repo"));
-        let b = identity_key(Path::new("F:/AI/repo/"));
-        assert_eq!(a, b, "分隔符与尾部斜杠差异不得产生不同身份");
-        assert_eq!(a, "F:/ai/repo".to_lowercase().replace('\\', "/"));
+        let base = PathBuf::from("root").join("repo");
+        let base_key = identity_key(&base);
+        assert_eq!(
+            identity_key(Path::new("root\\repo")),
+            base_key,
+            "反斜杠与斜杠必须归一为同一身份键"
+        );
+        assert_eq!(
+            identity_key(Path::new(&format!("{}/", base.display()))),
+            base_key,
+            "尾部斜杠不得产生不同身份"
+        );
+
+        #[cfg(windows)]
+        {
+            // Windows：NTFS 路径大小写不敏感，`ROOT/Repo` 与 `root/repo` 是同一目录。
+            assert_eq!(
+                identity_key(Path::new("ROOT/Repo")),
+                base_key,
+                "Windows 上大小写差异不得产生不同身份"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            // Unix：大小写敏感，`ROOT/Repo` 是另一个目录，必须给出不同身份。
+            assert_ne!(
+                identity_key(Path::new("ROOT/Repo")),
+                base_key,
+                "Unix 上大小写差异必须是不同身份"
+            );
+        }
     }
 
     #[test]
     fn workspace_id_is_stable_and_label_independent() {
-        let root = Path::new("F:\\AI\\repo");
-        let project_id = project_id_for(root);
-        let first = workspace_id_for(&project_id, root);
-        let second = workspace_id_for(&project_id, Path::new("f:/ai/repo/"));
-        assert_eq!(first, second);
+        let base = PathBuf::from("root").join("repo");
+        let project_id = project_id_for(&base);
+        let first = workspace_id_for(&project_id, &base);
+
+        // 尾部斜杠写法不得改变身份（跨平台）。
+        assert_eq!(
+            workspace_id_for(&project_id, Path::new(&format!("{}/", base.display()))),
+            first,
+            "尾部斜杠不得产生新工作区 id"
+        );
         assert!(first.starts_with(WORKSPACE_ID_PREFIX));
         assert_eq!(first.len(), WORKSPACE_ID_PREFIX.len() + ID_HEX_LEN);
         assert_ne!(
-            project_id,
-            workspace_id_for(&project_id, Path::new("F:\\AI\\other"))
+            first,
+            workspace_id_for(&project_id, &PathBuf::from("root").join("other")),
+            "不同路径必须是不同工作区"
         );
+
+        #[cfg(windows)]
+        assert_eq!(
+            workspace_id_for(&project_id, Path::new("ROOT/REPO")),
+            first,
+            "Windows 上大小写差异不得产生新工作区 id"
+        );
+        #[cfg(not(windows))]
+        assert_ne!(
+            workspace_id_for(&project_id, Path::new("root/REPO")),
+            first,
+            "Unix 上大小写差异必须是不同工作区"
+        );
+
+        // `label` 不参与派生：`workspace_id_for` 的入参只有 `(project_id, 路径)`，
+        // 因此同一路径配不同 label 必然得到同一 id；端到端行为见
+        // `tests/workspace_registry.rs::reopening_the_same_path_is_idempotent`。
+        assert_eq!(
+            normalize_label(Some("我的仓库".to_owned())),
+            Some("我的仓库".to_owned())
+        );
+        assert_eq!(workspace_id_for(&project_id, &base), first);
     }
 
     #[test]
     fn project_id_is_derived_from_the_canonical_root_only() {
-        let a = project_id_for(Path::new("F:\\AI\\repo"));
-        let b = project_id_for(Path::new("F:/AI/repo/"));
-        let c = project_id_for(Path::new("F:\\AI\\repo2"));
-        assert_eq!(a, b);
-        assert_ne!(a, c);
+        let base = PathBuf::from("root").join("repo");
+        let a = project_id_for(&base);
+        let b = project_id_for(Path::new(&format!("{}/", base.display())));
+        let c = project_id_for(&PathBuf::from("root").join("repo2"));
+        assert_eq!(a, b, "尾部斜杠不得改变项目身份");
+        assert_ne!(a, c, "不同目录必须是不同项目");
         assert!(a.starts_with(PROJECT_ID_PREFIX));
+        assert_eq!(a.len(), PROJECT_ID_PREFIX.len() + ID_HEX_LEN);
     }
 
     #[test]
@@ -536,10 +717,7 @@ mod tests {
 
     #[test]
     fn redact_home_never_leaks_the_login_name() {
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from);
-        let Some(home) = home else {
+        let Some(home) = home_dir() else {
             return;
         };
         let rendered = redact_home(&home.join("projects").join("soxu"));
@@ -550,12 +728,35 @@ mod tests {
         );
     }
 
+    /// CI 回归：`USERPROFILE` 是长名（`C:\Users\runneradmin`），而 temp 目录
+    /// 可能带 8.3 短名（`C:/Users/RUNNER~1/…`）。已存在目录必须能折叠，
+    /// 否则登录名变形会泄到 `display_path`。
+    #[test]
+    fn redact_home_folds_existing_directory_under_home() {
+        let Some(home) = home_dir() else {
+            return;
+        };
+        let Ok(dir) = tempfile::Builder::new()
+            .prefix("soxu-redact-")
+            .tempdir_in(&home)
+        else {
+            return;
+        };
+        let rendered = redact_home(dir.path());
+        assert!(rendered.starts_with('~'), "已存在目录必须折叠：{rendered}");
+        assert!(
+            !rendered.contains(&*home.to_string_lossy()),
+            "不得输出真实主目录：{rendered}"
+        );
+        assert!(
+            !rendered.contains('~') || !rendered.contains("~1"),
+            "不得输出 8.3 短名：{rendered}"
+        );
+    }
+
     #[test]
     fn project_name_falls_back_to_redacted_path() {
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from);
-        let Some(home) = home else {
+        let Some(home) = home_dir() else {
             return;
         };
         let name = project_name(&home);
