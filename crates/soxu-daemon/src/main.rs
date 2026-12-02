@@ -1,4 +1,8 @@
 //! Soxu 核心守护进程入口：持久化状态机、WebSocket 游标事件流与移动配对鉴权服务。
+//!
+//! 命令行契约（#329）：`--listen` / `--data-dir` / `--help` / `--version`，取值优先级
+//! **命令行参数 > 环境变量 > 内建默认**；未知参数一律按用法错误非零退出，绝不静默忽略后
+//! 照常启动。历史上 `--help` 被忽略后退回默认地址，直接占用了用户生产端口 `7698`。
 
 use anyhow::Context;
 use soxu_daemon::{DaemonState, build_router};
@@ -9,14 +13,214 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::info;
 
-fn default_data_dir() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SOXU_DATA_DIR")
-        && !explicit.trim().is_empty()
-    {
-        return Some(PathBuf::from(explicit));
+/// 内建默认监听地址：未传 `--listen` 且未设 `SOXU_LISTEN` 时的绑定地址。
+///
+/// 该值必须与文档和桌面端探测约定一致；`#329` 事故正是参数被忽略后仍落到这里。
+const DEFAULT_LISTEN: &str = "127.0.0.1:7698";
+/// 监听地址环境变量名（优先级低于 `--listen`）。
+const LISTEN_ENV: &str = "SOXU_LISTEN";
+/// 数据目录环境变量名（优先级低于 `--data-dir`）。
+const DATA_DIR_ENV: &str = "SOXU_DATA_DIR";
+/// 进程名，用于用法/版本/错误前缀。
+const PROGRAM_NAME: &str = "soxu-daemon";
+/// 启动后写到 stdout 的实际监听地址行前缀：单行、稳定，供脚本与集成测试按行解析。
+const LISTEN_REPORT_PREFIX: &str = "soxu-daemon listening on ";
+/// 用法错误的退出码：与「非零」要求一致，并与运行时错误（1）区分开。
+const USAGE_EXIT_CODE: i32 = 2;
+
+/// 用法文本：同时供 `--help`（stdout）与用法错误（stderr）使用。
+const USAGE: &str = "\
+用法:
+  soxu-daemon [--listen <地址>] [--data-dir <目录>]
+  soxu-daemon --help | --version
+
+选项:
+  --listen <地址>    监听地址；默认 127.0.0.1:7698。端口写 0（如 127.0.0.1:0）表示由系统
+                     随机分配空闲端口，实际地址在启动后单行写到 stdout：
+                     `soxu-daemon listening on http://<地址>`
+  --data-dir <目录>  数据目录；默认 ~/.soxu（目录级文件锁防止双实例）
+  -h, --help         打印本用法并退出（不绑定任何端口）
+  -V, --version      打印版本并退出
+
+取值优先级（高 → 低）:
+  命令行参数 > 环境变量 > 内建默认
+
+环境变量:
+  SOXU_LISTEN        监听地址，被 --listen 覆盖
+  SOXU_DATA_DIR      数据目录，被 --data-dir 覆盖
+
+说明:
+  - 未知参数一律按用法错误处理并以非零码退出，绝不静默忽略后照常启动。
+  - 绑定到非回环地址（如 0.0.0.0）时，全部请求必须携带已配对设备的 Bearer 令牌。
+
+示例:
+  soxu-daemon                                        # 127.0.0.1:7698 + ~/.soxu
+  soxu-daemon --listen 127.0.0.1:0                   # 随机空闲端口，启动后打印实际地址
+  soxu-daemon --listen 127.0.0.1:18700 --data-dir D:/soxu-data
+";
+
+/// 命令行选项（全部可选：缺省即回落到环境变量与内建默认）。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct CliOptions {
+    listen: Option<String>,
+    data_dir: Option<PathBuf>,
+}
+
+/// 一次调用是「启动守护进程」还是「只打印后退出」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Invocation {
+    Run(CliOptions),
+    Help,
+    Version,
+}
+
+/// 参数解析失败的原因：只保留可执行提示所需的信息，不吞掉原始参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliError {
+    UnknownArgument(OsString),
+    MissingValue(&'static str),
+    EmptyValue(&'static str),
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownArgument(argument) => write!(
+                f,
+                "未知参数 `{}`（影响范围：守护进程未启动，桌面端与移动端都连不上；建议处理：用 `{PROGRAM_NAME} --help` 查看支持的参数，端口冲突请显式传 `--listen <地址>`）",
+                argument.to_string_lossy()
+            ),
+            Self::MissingValue(flag) => write!(
+                f,
+                "参数 `{flag}` 缺少取值（影响范围：守护进程未启动；建议处理：写成 `{flag} <值>` 或 `{flag}=<值>`）"
+            ),
+            Self::EmptyValue(flag) => write!(
+                f,
+                "参数 `{flag}` 的取值不能为空（影响范围：守护进程未启动；建议处理：显式给出地址或目录，不要传空串）"
+            ),
+        }
     }
+}
+
+/// 解析命令行参数（不含 `argv[0]`）。
+///
+/// 行为约定：
+/// - `-h`/`--help`、`-V`/`--version` 立即返回，**不读取任何环境变量、不绑定任何端口**；
+/// - `--listen` / `--data-dir` 同时接受 `--flag <值>` 与 `--flag=<值>`；
+/// - 同名参数重复出现时后者生效（最后一次显式声明为准）；
+/// - 其余任何输入（含未知 `--xxx` 与裸位置参数）都是用法错误。
+fn parse_args<I>(args: I) -> Result<Invocation, CliError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut options = CliOptions::default();
+    let mut iter = args.into_iter();
+    while let Some(argument) = iter.next() {
+        let text = argument.to_string_lossy().into_owned();
+        match text.as_str() {
+            "-h" | "--help" => return Ok(Invocation::Help),
+            "-V" | "--version" => return Ok(Invocation::Version),
+            _ => {}
+        }
+        // `--flag=<值>`：只有已知开关才按内联取值解释，`--listenx=1` 仍是未知参数。
+        let (flag, inline) = match text.split_once('=') {
+            Some((flag, value)) if flag == "--listen" || flag == "--data-dir" => {
+                (flag, Some(value))
+            }
+            _ => (text.as_str(), None),
+        };
+        match flag {
+            "--listen" => {
+                let value = match inline {
+                    Some(value) => OsString::from(value),
+                    None => take_value(&mut iter, "--listen")?,
+                };
+                options.listen = Some(non_empty_value(value, "--listen")?);
+            }
+            "--data-dir" => {
+                let value = match inline {
+                    Some(value) => OsString::from(value),
+                    None => take_value(&mut iter, "--data-dir")?,
+                };
+                options.data_dir = Some(PathBuf::from(non_empty_value(value, "--data-dir")?));
+            }
+            _ => return Err(CliError::UnknownArgument(argument)),
+        }
+    }
+    Ok(Invocation::Run(options))
+}
+
+/// 取开关的下一个参数值。
+///
+/// 以 `--` 开头的下一个参数视为「这个开关漏了取值」而不是它的值：否则
+/// `--listen --help` 会把帮助请求吞成监听地址，正是要杜绝的静默误解。
+fn take_value<I>(iter: &mut I, flag: &'static str) -> Result<OsString, CliError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let value = iter.next().ok_or(CliError::MissingValue(flag))?;
+    if value.to_string_lossy().starts_with("--") {
+        return Err(CliError::MissingValue(flag));
+    }
+    Ok(value)
+}
+
+/// 取非空字符串值（只做去空白与非空校验，地址格式留给 `bind` 统一报错）。
+fn non_empty_value(value: OsString, flag: &'static str) -> Result<String, CliError> {
+    let text = value.to_string_lossy().trim().to_owned();
+    if text.is_empty() {
+        return Err(CliError::EmptyValue(flag));
+    }
+    Ok(text)
+}
+
+/// 监听地址优先级：`--listen` > `SOXU_LISTEN` > [`DEFAULT_LISTEN`]。
+fn resolve_listen(explicit: Option<&str>) -> String {
+    resolve_listen_in(explicit, std::env::var(LISTEN_ENV).ok())
+}
+
+/// [`resolve_listen`] 的纯函数内核（环境变量由调用方注入，便于脱离进程环境断言）。
+fn resolve_listen_in(explicit: Option<&str>, from_env: Option<String>) -> String {
+    if let Some(addr) = explicit.map(str::trim).filter(|addr| !addr.is_empty()) {
+        return addr.to_owned();
+    }
+    from_env
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_LISTEN.to_owned())
+}
+
+/// 数据目录优先级：`--data-dir` > `SOXU_DATA_DIR` > `~/.soxu`。
+fn resolve_data_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+    resolve_data_dir_in(explicit, env_data_dir(), home_data_dir())
+}
+
+/// [`resolve_data_dir`] 的纯函数内核：显式参数 → 环境变量 → 家目录兜底。
+fn resolve_data_dir_in(
+    explicit: Option<&Path>,
+    from_env: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        return Some(dir.to_path_buf());
+    }
+    from_env.or(home)
+}
+
+/// `SOXU_DATA_DIR`：纯空白与空串一律视为未设置（沿用既有语义）。
+fn env_data_dir() -> Option<PathBuf> {
+    std::env::var(DATA_DIR_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 家目录兜底 `~/.soxu`；家目录不可解析时返回 `None`。
+fn home_data_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
+        .filter(|home| !home.is_empty())
         .map(|home| PathBuf::from(home).join(".soxu"))
 }
 
@@ -286,8 +490,48 @@ fn attach_daemon_job() -> Option<soxu_core::process_job::DaemonJob> {
 #[cfg(not(windows))]
 fn attach_daemon_job() {}
 
+/// 绑定监听地址，并把端口冲突翻译成可执行提示。
+///
+/// 端口占用是最高频的启动失败原因（桌面端已在跑、上一次没退干净、别的手动实例），
+/// 只把 `io::Error` 原样上报会让用户无从下手，因此沿用项目 `ActionableError` 的
+/// 「是什么（影响范围；建议处理）」文案风格，并明确给出当前地址。
+async fn bind_listener(addr: &str) -> anyhow::Result<tokio::net::TcpListener> {
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => Ok(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            let port = addr.rsplit(':').next().unwrap_or(addr);
+            Err(anyhow::anyhow!(
+                "无法在 `{addr}` 上监听：地址已被占用（影响范围：守护进程未启动，桌面端与移动端都连不上；建议处理：用 `{PROGRAM_NAME} --listen 127.0.0.1:0` 让系统分配空闲端口或换一个端口，或先停掉占用 {port} 的旧实例——Windows 可先 `Get-NetTCPConnection -LocalPort {port} -State Listen` 查 PID，再 `Stop-Process -Id <PID>`）"
+            ))
+        }
+        Err(error) => Err(anyhow::Error::new(error).context(format!(
+            "无法在 `{addr}` 上监听（影响范围：守护进程未启动；建议处理：确认地址形如 `127.0.0.1:7698`，或改用 `{PROGRAM_NAME} --listen 127.0.0.1:0` 让系统分配空闲端口）"
+        ))),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // 参数解析必须发生在任何副作用之前：`--help`/`--version` 绝不绑定端口，未知参数绝不
+    // 进入启动流程（#329 事故的根因就是这里缺位：`--help` 被忽略后直接按默认地址启动）。
+    let options = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Invocation::Run(options)) => options,
+        Ok(Invocation::Help) => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        Ok(Invocation::Version) => {
+            println!("{PROGRAM_NAME} {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("{PROGRAM_NAME}: {error}");
+            eprintln!();
+            eprint!("{USAGE}");
+            std::process::exit(USAGE_EXIT_CODE);
+        }
+    };
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -297,17 +541,26 @@ async fn main() -> anyhow::Result<()> {
 
     // 兜底 Job 必须在任何子进程派生（PTY shell、脚本、原生 CLI、探针）**之前**装配：
     // 晚于首次派生就会让那些子进程不在容器内。它只覆盖整树弱杀，不替代每会话/每 run Job。
+    //
+    // 句柄必须活到进程真正终止：该 Job 带 `KILL_ON_JOB_CLOSE`，若在 `main` 提前返回时被
+    // drop，内核会在运行时打印错误之前就结束本进程（实测：退出码 0、stderr 为空），端口冲突
+    // 这类启动失败会变成「静默退出」——正是 #329 里最难排查的那种失败。进程退出时内核自会
+    // 关闭句柄并触发同一弱杀语义，因此这里刻意不在进程内关闭它（`soxu-core` 中同一场景的
+    // 测试也是这么写的）。
     #[cfg(windows)]
-    let _daemon_job = attach_daemon_job();
+    std::mem::forget(attach_daemon_job());
     #[cfg(not(windows))]
     attach_daemon_job();
 
-    let bind_addr = std::env::var("SOXU_LISTEN").unwrap_or_else(|_| "127.0.0.1:7698".to_owned());
-    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+    let listen = resolve_listen(options.listen.as_deref());
+    let listener = bind_listener(&listen).await?;
     let local_addr = listener.local_addr()?;
     let endpoint_url = format!("http://{local_addr}");
+    // 实际绑定地址只能在这里观测到：`--listen 127.0.0.1:0` 时配置里的 0 已无意义。
+    // 单行 + 稳定前缀写 stdout（不依赖日志级别，也不被 RUST_LOG 过滤），同时进 tracing。
+    println!("{LISTEN_REPORT_PREFIX}{endpoint_url}");
     let require_auth_for_all = !local_addr.ip().is_loopback();
-    let data_dir = default_data_dir();
+    let data_dir = resolve_data_dir(options.data_dir.as_deref());
     let _data_lock = data_dir.as_deref().map(lock_data_dir).transpose()?;
     let state = DaemonState::open(data_dir.as_deref(), &endpoint_url, require_auth_for_all)?;
     let native_root = data_dir.unwrap_or_else(|| {
@@ -385,6 +638,7 @@ async fn main() -> anyhow::Result<()> {
     let _schedule_tick = soxu_daemon::state::spawn_schedule_tick(&state);
     info!(
         address = %local_addr,
+        endpoint = %endpoint_url,
         magpie_detected = state.magpie_detected(),
         fingerprint = %state.daemon_fingerprint(),
         "Soxu daemon started"
@@ -443,4 +697,162 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     info!("收到关停信号，开始优雅关停");
+}
+
+/// 参数解析与优先级单元测试。
+///
+/// 这里只覆盖纯函数（不读进程环境、不绑定端口），真实二进制的端到端行为见
+/// `tests/cli_args.rs`：优先级与环境变量用注入入参断言，不靠修改全局 `env`，
+/// 因为单元测试与其它用例并行跑，改全局环境变量会串扰。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Invocation, CliError> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    fn run_options(args: &[&str]) -> CliOptions {
+        match parse(args) {
+            Ok(Invocation::Run(options)) => options,
+            other => panic!("应当解析为启动调用：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_arguments_keeps_legacy_defaults() {
+        // 不传参 = 旧行为：默认地址与默认数据目录语义完全不变。
+        assert_eq!(run_options(&[]), CliOptions::default());
+        assert_eq!(DEFAULT_LISTEN, "127.0.0.1:7698");
+        assert_eq!(resolve_listen_in(None, None), DEFAULT_LISTEN);
+        // 空白环境值不得当作有效取值（否则会 bind 一个空地址）。
+        assert_eq!(
+            resolve_listen_in(None, Some("  ".to_owned())),
+            DEFAULT_LISTEN
+        );
+        assert_eq!(resolve_listen_in(Some(""), None), DEFAULT_LISTEN);
+    }
+
+    #[test]
+    fn listen_and_data_dir_accept_both_forms() {
+        assert_eq!(
+            run_options(&["--listen", "127.0.0.1:18700", "--data-dir", "D:/soxu-data"]),
+            CliOptions {
+                listen: Some("127.0.0.1:18700".to_owned()),
+                data_dir: Some(PathBuf::from("D:/soxu-data")),
+            }
+        );
+        assert_eq!(
+            run_options(&["--listen=127.0.0.1:0", "--data-dir=./data"]),
+            CliOptions {
+                listen: Some("127.0.0.1:0".to_owned()),
+                data_dir: Some(PathBuf::from("./data")),
+            }
+        );
+        // 重复声明后者生效：最后一次显式输入为准。
+        assert_eq!(
+            run_options(&["--listen", "127.0.0.1:1", "--listen", "127.0.0.1:2"]).listen,
+            Some("127.0.0.1:2".to_owned())
+        );
+    }
+
+    #[test]
+    fn help_and_version_are_recognized_without_side_effects() {
+        for flag in ["-h", "--help"] {
+            assert_eq!(parse(&[flag]), Ok(Invocation::Help), "{flag}");
+        }
+        for flag in ["-V", "--version"] {
+            assert_eq!(parse(&[flag]), Ok(Invocation::Version), "{flag}");
+        }
+        // 帮助/版本优先：后面跟未知参数也直接退出，不把它当成启动请求。
+        assert_eq!(
+            parse(&["--help", "--bogus"]),
+            Ok(Invocation::Help),
+            "--help 必须短路"
+        );
+        assert_eq!(parse(&["--version", "--bogus"]), Ok(Invocation::Version));
+        // 帮助文本必须写明优先级与环境变量，否则用户无法自己排查监控地址。
+        assert!(USAGE.contains("取值优先级"));
+        assert!(USAGE.contains(LISTEN_ENV));
+        assert!(USAGE.contains(DATA_DIR_ENV));
+        assert!(USAGE.contains(LISTEN_REPORT_PREFIX.trim_end()));
+    }
+
+    #[test]
+    fn unknown_arguments_are_rejected() {
+        assert_eq!(
+            parse(&["--bogus"]),
+            Err(CliError::UnknownArgument(OsString::from("--bogus")))
+        );
+        // 裸位置参数同样不得静默忽略（否则用户以为传了地址、实际仍在 7698）。
+        assert_eq!(
+            parse(&["127.0.0.1:18700"]),
+            Err(CliError::UnknownArgument(OsString::from("127.0.0.1:18700")))
+        );
+        // `--listenx=1` 不是 `--listen` 的内联形式。
+        assert_eq!(
+            parse(&["--listenx=1"]),
+            Err(CliError::UnknownArgument(OsString::from("--listenx=1")))
+        );
+        let message = CliError::UnknownArgument(OsString::from("--bogus")).to_string();
+        assert!(message.contains("未知参数"), "{message}");
+        assert!(message.contains("--help"), "{message}");
+    }
+
+    #[test]
+    fn missing_and_empty_values_are_rejected() {
+        assert_eq!(
+            parse(&["--listen"]),
+            Err(CliError::MissingValue("--listen"))
+        );
+        assert_eq!(
+            parse(&["--data-dir"]),
+            Err(CliError::MissingValue("--data-dir"))
+        );
+        // 漏取值后紧跟另一个开关：不得把 `--help` 吞成监听地址。
+        assert_eq!(
+            parse(&["--listen", "--help"]),
+            Err(CliError::MissingValue("--listen"))
+        );
+        assert_eq!(parse(&["--listen="]), Err(CliError::EmptyValue("--listen")));
+        assert_eq!(
+            parse(&["--data-dir", "  "]),
+            Err(CliError::EmptyValue("--data-dir"))
+        );
+    }
+
+    #[test]
+    fn command_line_beats_environment() {
+        // 命令行 > 环境变量 > 内建默认，三层逐层可断言。
+        assert_eq!(
+            resolve_listen_in(Some("127.0.0.1:1"), Some("127.0.0.1:2".to_owned())),
+            "127.0.0.1:1"
+        );
+        assert_eq!(
+            resolve_listen_in(None, Some("127.0.0.1:2".to_owned())),
+            "127.0.0.1:2"
+        );
+        assert_eq!(
+            resolve_data_dir_in(
+                Some(Path::new("D:/cli")),
+                Some(PathBuf::from("D:/env")),
+                Some(PathBuf::from("D:/home/.soxu")),
+            ),
+            Some(PathBuf::from("D:/cli"))
+        );
+        assert_eq!(
+            resolve_data_dir_in(
+                None,
+                Some(PathBuf::from("D:/env")),
+                Some(PathBuf::from("D:/home/.soxu")),
+            ),
+            Some(PathBuf::from("D:/env"))
+        );
+        assert_eq!(
+            resolve_data_dir_in(None, None, Some(PathBuf::from("D:/home/.soxu"))),
+            Some(PathBuf::from("D:/home/.soxu")),
+            "家目录兜底必须保留"
+        );
+        assert_eq!(resolve_data_dir_in(None, None, None), None);
+    }
 }
