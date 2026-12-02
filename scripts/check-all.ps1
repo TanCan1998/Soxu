@@ -108,23 +108,37 @@ if ($plan.rust) {
     $pkgArgs.Add([string]$pkg)
   }
 
+  # 构建槽位：check-all 会把 clippy/test 串行跑，但需要与其它代理的构建互斥，
+  # 因此统一向 scripts/cargo-slot.ps1 申请 1 个槽（2 槽 × jobs=2 = 总并发不变）。
+  $slotScript = Join-Path $PSScriptRoot 'cargo-slot.ps1'
+  $slotPath = $null
+  if (Test-Path -LiteralPath $slotScript) {
+    $slotPath = (pwsh -NoProfile -File $slotScript -Acquire -Quiet | Select-Object -Last 1)
+    Write-Host "==> 构建槽位：$slotPath（--jobs 2）" -ForegroundColor DarkGray
+  }
+  $rustJobs = if ($slotPath) { '2' } else { $env:CARGO_BUILD_JOBS }
+
+  try {
   if ($plan.rustScope -eq "workspace") {
     Invoke-Step "[5/7] 运行全工作区 Clippy 静态检查..." {
-      cargo clippy --workspace --all-targets --locked --jobs $env:CARGO_BUILD_JOBS -- -D warnings
+      cargo clippy --workspace --all-targets --locked --jobs $rustJobs -- -D warnings
     }
     Invoke-Step "[6/7] 运行全工作区 Rust 测试..." {
-      cargo test --workspace --locked --jobs $env:CARGO_BUILD_JOBS -- --test-threads=$env:RUST_TEST_THREADS
+      cargo test --workspace --locked --jobs $rustJobs -- --test-threads=$env:RUST_TEST_THREADS
     }
   } elseif ($pkgArgs.Count -gt 0) {
     Invoke-Step "[5/7] 运行增量 Clippy 检查 ($($plan.rustPackages -join ', '))..." {
-      cargo clippy @pkgArgs --all-targets --locked --jobs $env:CARGO_BUILD_JOBS -- -D warnings
+      cargo clippy @pkgArgs --all-targets --locked --jobs $rustJobs -- -D warnings
     }
     Invoke-Step "[6/7] 运行增量 Rust 测试 ($($plan.rustPackages -join ', '))..." {
-      cargo test @pkgArgs --locked --jobs $env:CARGO_BUILD_JOBS -- --test-threads=$env:RUST_TEST_THREADS
+      cargo test @pkgArgs --locked --jobs $rustJobs -- --test-threads=$env:RUST_TEST_THREADS
     }
   } else {
     Write-Error "❌ 检测器给出 crates 范围但包列表为空，拒绝误跳过 Clippy 与测试"
     exit 1
+  }
+  } finally {
+    if ($slotPath) { pwsh -NoProfile -File $slotScript -Release $slotPath -Quiet }
   }
 } else {
   Write-Host "==> [4/7]-[6/7] 跳过 Rust 格式、Clippy 与测试（未触及 Cargo/Crate 源码）" -ForegroundColor DarkGray
