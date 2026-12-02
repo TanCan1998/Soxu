@@ -28,10 +28,8 @@
 | `L-010` | PR 关联与防竞态合入 | PR 正文裸写 `Closes #<num>` 不套反引号；合入强制带 `--match-head-commit <reviewed_sha>` | `L3 · Seen 1×` | `CODE_STANDARDS.md` / `SKILL.md` / 本文 |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
-| `L-015` | 管道退出码 | `cargo ... \| tail` 拿到的是 `tail` 的 0；WSL/Linux 验证脚本必 `set -euo pipefail` 或查 `${PIPESTATUS[0]}`，重跑前 `--no-run` 重建并核对二进制 SHA/mtime | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-016` | 测试内子进程等待 | 观察“某子进程是否被派生”时，受测进程 stdin/stdout/stderr 全 `Stdio::null()`，证据只从 trace2 读；等待用 `spawn`+`try_wait`+截止+`kill`+回收窗口，五态可区分（成功/非零退出/超时/观察异常/回收未确认）；禁 `output()` 无界收集 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-018` | 测试夹具根与路径校验 | 断言“拒绝链接/重解析点”的夹具，其合法根必须先取自真实路径（`canonicalize`），再从该真实根派生资产、启动目录与重验目标；未规范化的系统临时目录会让正向构造先被拒绝、负向断言到不了被测分支。规范化**仅限 Unix**：Windows 的 `\\?\` 前缀会破坏 `cmd mklink /J` 与 Node `cwd` 契约。有意构造的链接/junction/逃逸路径一律原样交给被测函数 | `L2 · Seen 1×` | 本文 / 波次验收 |
-| `L-019` | 平台能力夹具 | 文件名含非法 UTF-8 字节的夹具只在 Linux 建立盘语义：`macos-15` Runner 对 `diff.rs` 同类夹具实测 `fs::write` 返回 `EILSEQ`，`probe.rs`/`worktrees.rs` 的 `create_dir`/`write` 属同因推断且未原生复现，不得借此推断 Darwin 或其他文件系统整体能力。此类用例一律 `#[cfg(target_os = "linux")]`，不得用 `cfg(unix)` 广域桶；测试名与 `cfg` 同口径，并一次性搜完同 crate 兄弟集测 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 | `L-024` | 前端预览生成物越界 | `build:preview` / 设计门禁会重写 `design-system/soxu/preview.html`（常不在任务的 Owned Paths 内）：跑完必 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；确需更新预览页另开设计系统任务 | `L3 · Seen 3×` | 本文 / 波次验收（`CODE_STANDARDS.md` 与防呆脚本待主控落地） |
 | `L-025` | 工作树创建、回收与合入判定 | 创建时显式传 `--path` 并核对 `git worktree list`（Paseo 可能空 stdout 但已建树，重复调用会生成 `-1` 后缀）；`gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 4×` | 本文 / 波次验收 |
@@ -44,6 +42,8 @@
 | `L-032` | 子代理派发边界 | 子代理只执行主控分配的任务，**禁止**创建、派发或续派下一层 Paseo 代理；发现需要新代理时立即 `[BLOCKED / NEED-DECISION]` 上报，由主控统一派发 | `L2 · Seen 1× (2026-11-30)` | 本文 / `SKILL.md`（晋升 `AGENTS.md` 第三章第 4 条待主控排期） |
 | `L-033` | 指针状态机（GPUI 类） | 自绘可点击控件的「按下」必须**双路径清理**：`on_mouse_up` 只在 `hitbox.is_hovered(window)` 为真时回调，故还须绑 `on_mouse_up_out` 清 `pressed`（按住拖出时仍保持按下态，仅松开时清），否则按钮永久停在按下色 | `L2 · Seen 1×` | `ui/window_controls.rs` / 本文 |
 | `L-034` | CI 红灯归因顺序 | 失败先归因再动手：`git diff <base>..<head> -- <failing file>` 证明零改动 → 本机串行重复 ≥10 次 → 定位时序/资源假设 → 才判「既有 flaky」或「本 PR 引入」；禁止反复 rerun 掩盖，禁止顺手改无关业务代码 | `L2 · Seen 1×` | 本文 / `SKILL.md` |
+| `L-035` | 能力断言与「缺口」定性 | 凡声称「框架不支持 / 无此 API / 原语缺失」，必须给依赖源码 `file:line`；「本轮未实现」与「框架做不到」严格区分。本波两次误判（动画 API、`ScrollHandle`）都因浅层 grep 就下结论 | `L2 · Seen 2×` | `docs/ops/REVIEW-TEMPLATE.md` 声明核对段 / 本文 |
+| `L-036` | GUI 证据流水线 | 截图必须落盘 + sidecar（`method / request_id / behavior / result`），SHA 表由 `scripts/verify-evidence.ps1` 生成，作者不手写 SHA；自测用 `-SelfTest` | `L2 · Seen 1×` | `scripts/verify-evidence.ps1` / 本文 |
 
 ---
 
@@ -248,6 +248,20 @@
 
 ---
 
+### L-035 不要凭 grep 印象断言「框架不支持」
+
+- **两次实例**：① `#308` 声称「`gpui-pre 0.3.14` 无元素级动画 API」，实际 `src/elements/animation.rs:15/82` 有 `Animation`/`AnimationExt`，`src/app.rs:1411` 有 `reduce_motion`；② 声称「无 `ScrollHandle` 无法保位」，实际 `src/elements/div.rs:1596 track_scroll`、`:4362 offset`、`:4498 set_offset_real`。
+- **代价**：错误结论进了文档与 PR 正文，审核第 4、5 轮才纠正，等于多花两轮。
+- **规矩**：否定性断言必须附依赖源码 `file:line`；区分「框架做不到」与「本轮没做」；审核模板的「声明核对」段专门查这个。
+
+### L-036 GUI 证据必须脚本化核对
+
+- **实例**：`#308` 手写证据表出现 3 处 SHA 与落盘不符、4 张新图未登记；`#319` 也曾因截图未落盘导致「哈希不可复算」。
+- **做法**：截图统一落 `%TEMP%\soxu-<issue>\shots\`，每张配 sidecar（首行 `method / request_id / behavior / result`）；`scripts/verify-evidence.ps1` 重算 SHA、检查 sidecar、与 manifest 对账并直接输出可贴 PR 的 Markdown 表；`-SelfTest` 覆盖三条退出码路径。
+- **判据**：PR 证据表与脚本输出必须同源；出现「未登记 / SHA 不一致 / 缺 sidecar」先修再交。
+
+---
+
 ## 四、已自动化防呆与低频归档区
 
 > 已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发的规则迁入本区；单次出现、处置口径已固定且长期低频的规则也在此归档，以遵守活跃表 25 条上限并保持主控日常上下文精干。
@@ -261,4 +275,6 @@
 - `L-017` 夹具环境隔离（受控版本桩 + PATH 限定 + MSYS 规范化）：已由 `scripts/test-ci-gate.ps1` 的桩机制与「无桩不得出现桩值」负例机器防呆；该条此前只在活跃表登记、第三节无明细，为给 `L-032` 腾出活跃位而按「已自动化防呆」归档。摘要与迁移理由保留在此，不删除历史证据。
 - `L-005` AOCI 审查署名：`L2 · Seen 2×`，处置口径已由 `scripts/verify-commits-and-privacy.ps1` 的署名与隐私门禁固化，属低频人工记忆，为给 `L-033` 腾出活跃位而归档，规则正文保留在第三节。
 - `L-008` 系统盘与缓存治理：`L3 · Seen 1×`，已升级为 `PROGRESS.md` §6 的固定回收纪律（工作树归档时连同 `target/`、共享 `.cargo-target` 一并删除，执行前确认无 `cargo`/`rustc`/`soxu-*` 进程），不再依赖浮动提醒，为给 `L-034` 腾出活跃位而归档。
-- 当前活跃表为 `L-001`、`L-002`、`L-004`、`L-006`、`L-007`、`L-009`、`L-010`、`L-013` ~ `L-016`、`L-018` ~ `L-020`、`L-024` ~ `L-034`（共 25 条，仍在上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-017`、`L-023` 已归档，`L-024` 晋升为 `L3`；`L-031` 计数更新为 `Seen 5×`（新增 r3 复现性、r2→r3 零回归与 `gpui-pre-windows 0.3.14` 关闭期日志判据，首轮 DPI-unaware `fixture-wide*.png` 结论已作废），规则正文未拆条；`L-004` 计数更新为 `Seen 4×`（新增宿主单条工具结果上限与 Maintain 批次分段搬运边界）；`L-032` 为「子代理派发边界」，本次未新增条目。
+- `L-015` 管道退出码：`L3 · Seen 1×`，现已由各验证脚本的 `set -euo pipefail` / `$LASTEXITCODE` 检查与 CI 结构固定，为给 `L-035` 腾出活跃位而归档，正文保留在第三节。
+- `L-019` 平台能力夹具：`L2 · Seen 1×`，属一次性平台差异结论，已由 `#311`/`#316` 的跨平台 CI 矩阵覆盖，为给 `L-036` 腾出活跃位而归档，正文保留在第三节。
+- 当前活跃表为 `L-001`、`L-002`、`L-004`、`L-006`、`L-007`、`L-009`、`L-010`、`L-013`、`L-014`、`L-016`、`L-018`、`L-020`、`L-024` ~ `L-036`（共 25 条，仍在上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-017`、`L-023` 已归档，`L-024` 晋升为 `L3`；`L-031` 计数更新为 `Seen 5×`（新增 r3 复现性、r2→r3 零回归与 `gpui-pre-windows 0.3.14` 关闭期日志判据，首轮 DPI-unaware `fixture-wide*.png` 结论已作废），规则正文未拆条；`L-004` 计数更新为 `Seen 4×`（新增宿主单条工具结果上限与 Maintain 批次分段搬运边界）；`L-032` 为「子代理派发边界」，本次未新增条目。

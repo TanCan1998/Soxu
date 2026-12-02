@@ -25,7 +25,7 @@
 
 ### 2.1 主线与交付口径
 
-- **主线基线**：`main` = `bef0c5f`（= `origin/main`），含 `#313`/`#314`/`#318`/`#319` 四连合入；当前 **0 个 open PR**，UI 波次 `#307`（MS1 输入舱与时间线）与 `#316`（窗口 chrome）均已收口。`#299`（GPUI 只读 Daemon 连接）由 `#300` 收口；`#301` 收口 AOCI 跨 PR 认知欠账与机器基线；`#302` 收口 r3 程序预览、M6 边界与 AOCI 看板；`#303` 刷新合入后看板并登记 Anode 与工作树纪律；`#310` 登记 UI 产品化真实缺口；`#312` 把依赖顺序固定为 `#306 →（#307 ∥ #311）→ #308 → #309`。Issue `#293` 已关闭；`#294` 已确认是 `PrintWindow` 取证伪影并关闭，更正文档由 `#296` 合入。UI 产品化波次在 `#305` 下推进，`#311` 已补登为 `#308` 的协议前置；工作树与角色见 §2.5。
+- **主线基线**：`main` = `3642861`（= `origin/main`），UI 波次 `#307`/`#308`/`#316` 与 PTY 修复、开发工具链均已收口；当前 **0 个 open PR**。`#299`（GPUI 只读 Daemon 连接）由 `#300` 收口；`#301` 收口 AOCI 跨 PR 认知欠账与机器基线；`#302` 收口 r3 程序预览、M6 边界与 AOCI 看板；`#303` 刷新合入后看板并登记 Anode 与工作树纪律；`#310` 登记 UI 产品化真实缺口；`#312` 把依赖顺序固定为 `#306 →（#307 ∥ #311）→ #308 → #309`。Issue `#293` 已关闭；`#294` 已确认是 `PrintWindow` 取证伪影并关闭，更正文档由 `#296` 合入。UI 产品化波次在 `#305` 下推进，`#311` 已补登为 `#308` 的协议前置；工作树与角色见 §2.5。
 - **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
 - **可交付程序版 r3（当前）**：`target/preview-evidence/package-20261130-r3/`，24 文件；维护清单 23 项合计 16,422,146 B，目录含 `manifest.json` 共 16,426,557 B。一键包 `target/preview-evidence/soxu-gpui-preview-20261130-r3.zip`，6,315,700 B，SHA-256 `140520F5E367418522EBDCBD6ED7F913A4791C95B7EDFCE51D07DB0F0D581251`；包内 `soxu-desktop-preview.exe` 15,791,104 B，SHA-256 `497A366C874D2890C63AF8018728544143444DAB05BC1A362FFF0FE00F576273`，夹具 `session-preview.json` 2,192 B / `67B74292…E648`，`README.md` 9,212 B / `1F97B29D…034D`。源码提交 `b1ca332`（交付时 `main`），且 `b1ca332..6755ce5` 对 `crates/**`/`apps/**` 零差异，故该二进制对应当前主线源码。双击 `启动预览.cmd` / `启动空态.cmd` 即起窗；静态夹具不依赖 Daemon，空态入口只建立 `127.0.0.1:7698` 只读连接，不依赖 4176/4177 或任何 Web 产物。
 - **历史预览包 r2 / r1（仅保留入口）**：r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430`（包内二进制 `1FB60BE0…7F3` 构建于 `e4d5f68`，`#299` 已改动 `crates/soxu-desktop`，**不再对应当前主线源码**）；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。两者只作历史入口，不再是当前交付。
@@ -51,10 +51,13 @@
 - **工具卡交互与证据 SHA**：`PostMessage` 合成鼠标消息两轮无变化；改用 Anode seat 真实输入，按像素边界取卡头中心 `seat(1174,541)`，完成展开 → 折叠 → 展开三态往返。折叠态 client `222CE09B…4582C`（60,156 B），恢复展开态回到 `53E8C006…98DDB`（60,378 B）；静态夹具与真实连接 client/window 截图分别与 r3 包内证据逐字节一致。**不得把合成消息失败写成产品不可交互。**
 - **窗口边界候选缺陷**：`crates/soxu-desktop/src/main.rs:84-89` 使用固定 `Bounds::centered(None, size(1120,720), cx)`，没有按显示器可见区钳制；在座位 `1280×720 @150%` 下外框 1702×1091 物理 px，纵向溢出。参考 padu 的 `apps/desktop/src/app.rs:527 default_window_bounds` → `compute_default_window_bounds(display.visible_bounds())`（可见区 90%/88% + MIN 下限）可作为后续修复参照；本轮未改业务源码，单列候选，不与内存泄漏混同。
 
-### 2.3 最近合入（`#286`–`#319`）
+### 2.3 最近合入（`#286`–`#326`）
 
 | PR / Issue | 合入 | 内容 |
 | :--- | :--- | :--- |
+| `#324` / `#308` | `3642861` | 右栏四页签真实数据与交互：`RightPanelState` 单一持有、Diff/Files 走 `GetWorkspaceDiff`/`ReadDiffReview`/`ListWorkspaceFiles`（`skip_reason` 四态、三元组陈旧丢弃、`directory_prefix` 惰性展开）、Scripts/PTY 接线、滚动容器与 `ScrollHandle` 保位、窄屏抽屉；R1→R5 五轮审核，实机修掉 6 个缺陷（pressed 类同源、resize 陈旧/软失败、InspectScript 令牌、滚动 id 改错函数、终端 VT 累积重复） |
+| `#326` / `#305` | `114b394` | 开发流程工具入库：`scripts/cargo-slot.ps1`（2 槽 × `jobs=2`）、`scripts/verify-evidence.ps1`（证据 SHA 核对）、`docs/ops/REVIEW-TEMPLATE.md`（六段审核模板 + 声明核对） |
+| `#325` / `#323` | `976e854` | PTY 输出泵只转发首片（终端无回显）修复：读泵 `session.rs` 修最小路径，`PTY_PUMP_JOIN_GRACE` 未放宽，新增 Windows 真实 PTY 用例 |
 | `#319` / `#316` | `bef0c5f` | 窗口 chrome 实施：自绘三键 46×48（`WindowControlArea` 命中、关闭红底、0ms 状态）、三段拖拽槽、标题栏两态居中 + 渐进收缩、`compute_default_window_bounds` 90%/88% 钳制。首轮审核 1 阻断（pressed 粘滞）→ 返工补 `on_mouse_up_out` + 回归用例 → 二审 APPROVE；CI 三平台全绿 |
 | `#318` / `#307` | `7687517` | 输入舱与时间线 MS1：真实编辑与 IME 组合护栏、发送/停止三态投递、权限 6 档、`@` 移交、工具卡、审批/提问卡、`request_id` 关联与回滚、主题桥接单一入口；审核 APPROVE 0 阻断；14 条证据 + 21 条请求帧 |
 | `#312` / `#305` | `b6386dc` | 刷新 UI 产品化依赖顺序与进度看板，登记 `#310`/`#311` |
@@ -93,9 +96,10 @@
 
 ### 2.5 进行中与未闭合
 
-- **`#305` UI 产品化史诗（OPEN，当前主线）**：依赖 `#306 →（#307 ∥ #311）→ #308 → #309`；`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316` 窗口 chrome（`#319`/`bef0c5f`）均已合入。**余 `#308`（右栏真实数据与交互，协议前置已随 `#311` 落地）与 `#309`（设计还原、动效、无障碍、Anode 四视口端到端验收 + r4 可交互预览包）**。
-- **本波（`#307`+`#316`）收口状态（2026-12-01）**：两 PR 均经独立只读审核（`#318` APPROVE / 0 阻断；`#319` 首轮 REQUEST-CHANGES（1 阻断）→ 返工 → 二审 APPROVE），CI `Rust windows/linux/macos-arm64` + `CI Gate` 全绿，按 `--match-head-commit b5ccb3a` / `d88efcf` squash 合入。**当前无进行中工作树、无活动子代理**：`git worktree list` 仅主检出；`307-composer`、`review-318-composer`、`feat-316-window-chrome`、`review-316-window-chrome` 与共享 `.cargo-target`（14.51 GiB）均已回收，F 盘可用 62.1 GiB。监督代理 `d2682a42-67a8-4d85-9f27-10d043ee6876` 待命，巡检心跳 `5abf44bb` 已删除（下波启动时重建）。
-- **`#319` 遗留非阻断项**：① `crates/soxu-desktop/tests/daemon_connect.rs::pending_overflow_forces_resync_snapshot` 是**既有 flaky**（以 `sleep(700ms)` 假设客户端已消化溢出，慢 runner 上不成立；CI windows 曾 21.01s 超时，本机连跑 10 次全过），须独立测试稳健性 PR 改成确定性信号，**不得**塞进业务 PR；② 启动日志 `a11y: focused element ... has no accessibility node` 与 `aria_label` 缺失归 `#309`；③ GUI 证据必须落盘 `%TEMP%` 并在 PR 贴 SHA-256，否则「截图哈希抽查」不可复算。
+- **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316`（`#319`/`bef0c5f`）、`#308` 右栏（`#324`/`3642861`）均已合入。**仅剩 `#309`**（设计还原、动效、无障碍、Anode 四视口端到端验收 + r4 包），其真实端到端依赖 `#322`（项目/工作区注册入口）。
+- **本波收口状态（2026-12-02）**：`main = 3642861`，open PR 0，`git worktree list` 仅主检出，F 盘可用 50.3 GiB；监督心跳 `bb3ebfe2` 已随波次收口删除。审核侧共 5 轮（`#324` R1–R5），修掉 6 个实机缺陷；流程侧新增构建槽位、证据脚本、审核模板与「提交前自审表」。
+- **`#308` 遗留缺口（如实）**：终端 VT 仅最小子集（`ESC[J` 只消费不清屏、滚动区/制表位/全屏 TUI 不支持）；`Split` 只切形态未并排渲染；Checkpoint 基准候选未接会话检查点列表；滚动保位已实现但缺 Anode 实机证据（`seat_scroll` 报 `screen did not change`）；列表无虚拟滚动。
+- **`#319`/`#324` 遗留非阻断项**：① `daemon_connect::pending_overflow_forces_resync_snapshot` 是既有 flaky（`sleep(700ms)` 假设慢机不成立），须独立测试稳健性 PR；② 启动日志 `a11y: focused element ... has no accessibility node` 与行级 `focus-visible` 缺失归 `#309`；③ 证据必须落盘并贴脚本生成的 SHA 表。
 - **`#210` 内存治理（OPEN，伞形）**：debug 三场景（`#278`）、release daemon 三场景（`#285`）、GPUI release 空态 10 分钟（`#286`）、非空夹具入口 + Docked 裁切修复（`#290`）、6 分钟夹具采样与 r2 预览包（`#210` 评论）、`#299` 合入后真实只读连接 10 分钟采样、r3 程序预览包（`b1ca332`，§2.1）与两组 5 分钟采样（§3.2）已完成；独立 Anode 复核已交付评论 [issuecomment-7275693986](https://github.com/TanCan1998/Soxu/issues/210#issuecomment-7275693986)，r3 包 23/23、工具卡三态交互、真实只读连接 10 分钟采样均完成。**剩余**真实非空长会话与长会话裁剪、PWA 长时观测、DB 空闲页/`VACUUM` 容量治理（`#155` 的 VACUUM 策略待裁决）；窗口显示区未钳制的候选缺陷单列记录，不混入内存结论。
 - **`#281` AOCI 跨 PR 欠账（OPEN）**：`#301`（`2b795d0`）已完成 source-bound 收口；`#302` 合入后主检出复跑曾为 `code_source=335`、`code_entry=335`、`missing/stale/unbaselined/orphan=0`、`findings=0`、`governance_aligned=true`。**`#306` 新增 `src/ui/**`、`src/daemon/requests.rs` 等受管理对象后已产生新欠账**：`aoci_maintain` 返回 authoring_required，但候选批次被宿主单条输出上限截断；按 `L-004` 已停链，未用残缺候选写入，`#306` 分支未夹带 AOCI 资产。计划在本轮 UI 波次（`#306`–`#309`）全部达到最终稳定状态后统一 maintain，禁止把上次的 aligned 写成当前已对齐。禁止改 `.aoci/config.json`。
 - **M6-D 发版仍被 `#295` 阻塞**：本地 dry-run 已完成（§2.4）；远端 0 tag、0 Release，主仓 `SOXU_RELEASES_TOKEN` 未配置。需用户确认语义版本 `0.1.0` 并明确授权 `v0.1.0` tag / PAT。在此之前不建 tag、不写「已发布」，M6 不算完成。
@@ -105,7 +109,9 @@
 
 ### 2.6 下一步队列（按可执行性排序）
 
-1. **UI 产品化波次（`#305`）剩余两单**：`#308` 右栏真实数据与交互（协议与只读端点已在 `#311` 就绪，可直接派实施）、`#309` 设计还原/动效/无障碍/Anode 四视口端到端验收 + 重建 r4 可交互预览包。两单均需独立审核；`#309` 收口后统一 maintain AOCI 并刷新本看板。另需单列一个测试稳健性 PR 修 `daemon_connect` flaky（见 §2.5）。
+1. **`#322` 项目/工作区注册入口（前置）**：daemon 无任何 project/workspace 创建路径（`RpcCommand` 70 变体无注册命令），导致右栏与 `#309` 端到端只能在预置环境验证。建议协议加法 `OpenWorkspace`/`ForgetWorkspace` + 能力位。
+2. **`#309` 设计还原与验收**：按双 lane 拆分（标题栏/左栏/状态栏 ∥ 时间线/输入舱/右栏）+ 独立 QA 取证代理；动效使用已核实的 `AnimationExt::with_animation` + `ease_out_quint` + `with_max_fps(30)`，减弱动效走 `App::reduce_motion()`。
+3. **测试稳健性 PR**：修 `daemon_connect` 既有 flaky（`sleep(700ms)` → 确定性信号）。
 2. **真实非空 GPUI 长会话观测（剩余）**：真实 Daemon 只读连接 10 分钟与工具卡三态交互已完成；仍需真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证，未完成前不把短/中窗上修为会话级结论。
 3. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
 4. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
@@ -189,6 +195,8 @@
 - **窗口边界候选风险（不是泄漏结论）**：默认窗口固定 1120×720 逻辑尺寸且未按显示器可见区钳制，`1280×720 @150%` 下会纵向溢出；参考 padu 的 `compute_default_window_bounds` 加 90%/88% 上限与 MIN 下限。该项应作为独立 UI 修复任务立项，不与资源回收混同。
 - **内存结构风险（不是泄漏结论）**：`DaemonProjection` 仍长期持有完整 `StateSnapshot`，`MAX_TRACKED_IDS` 只限制 ID 集合、不限制快照体量；长会话下内存随快照规模增长是已知结构风险，当前没有实测上界。
 - **容量风险（不是泄漏结论）**：事件库删除行后空闲页不自动归还，debug 实测 1.4 GB 文件中约 113 MB 为空闲页（`freelist` 待 `VACUUM`）；属磁盘容量治理项，不与内存增长混为一谈。
+- **GPUI 版本约束（不是缺陷）**：`gpui-pre 0.3.14` 与 `gpui-component 0.11.0` 均为 crates.io 最新，且后者对前者是**精确 pin**（`=0.3.14`）；升级需上游同时发版，不能单升。`gpui-pre-windows` 关闭期「无效窗口句柄」日志属上游噪声。
+- **终端 VT 覆盖边界（不是缺陷）**：`#308` 只实现最小 VT 子集（`\r`/`\b`/`ESC[K`/`G`/`H`/`A-D`），`ESC[J`/滚动区/制表位/全屏 TUI 不支持，已在 `docs/dev` 声明。
 - **既有 flaky（不是本波引入）**：`crates/soxu-desktop/tests/daemon_connect.rs::pending_overflow_forces_resync_snapshot` 依赖 `sleep(700ms)` 假设，慢 runner 上会命中 `TEST_BUDGET(20s)` 超时（CI windows 实测 21.01s）。判据：`git diff` 该文件零改动 + 本机重复 10 次全过 → 归因为测试稳健性，不改业务代码。
 - **结论**：8 PTY 10 分钟与 8 脚本并发均未发现 daemon 本体无界增长（工作集缓慢上移 + 增速衰减 + 句柄/线程/成员持平）；主要增长来自 PowerShell 子进程（每约 86.8 MB）与 conhost（每约 12 MB）；磁盘侧 payload 由 1 GiB 预算钉住，DB 文件因空闲页可达 1.4 GB；GPUI r3 两组 5 分钟采样同样只见短窗波动（私有内存回落、句柄/线程从峰值回落），不宣称无泄漏。
 

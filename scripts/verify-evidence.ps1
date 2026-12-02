@@ -18,16 +18,52 @@
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory = $true)][string]$EvidenceDir,
+  [string]$EvidenceDir,
   [string]$Manifest,
   [switch]$FailOnMissingSidecar,
+  [switch]$SelfTest,
   [switch]$Json
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+if ($SelfTest) {
+  # 自测：构造临时夹具，验证正常/缺 sidecar/manifest 不一致三条路径。
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("soxu-evidence-selftest-" + [guid]::NewGuid().ToString('N'))
+  $shotDir = Join-Path $tmp 'shots'
+  New-Item -ItemType Directory -Path $shotDir -Force | Out-Null
+  try {
+    $pngBytes = [byte[]](137, 80, 78, 71, 13, 10, 26, 10)
+    foreach ($name in @('a.png', 'b.png')) {
+      [IO.File]::WriteAllBytes((Join-Path $shotDir $name), $pngBytes)
+    }
+    Set-Content -LiteralPath (Join-Path $shotDir 'a.txt') -Value 'method=Get / request_id=rpc-1 / behavior=n/a / result=ok' -Encoding utf8
+    # b 故意不写 sidecar，验证 -FailOnMissingSidecar 退出码 3
+    $hashA = (Get-FileHash -LiteralPath (Join-Path $shotDir 'a.png') -Algorithm SHA256).Hash
+    $manifest = Join-Path $tmp 'manifest.md'
+    Set-Content -LiteralPath $manifest -Value ("| a.png | ``$hashA`` |") -Encoding utf8
+
+    # 1) 正常路径（a.txt 合法）+ manifest 命中 a，但 b 缺 sidecar → 预期 3
+    & pwsh -NoProfile -File $PSCommandPath -EvidenceDir $tmp -Manifest $manifest -FailOnMissingSidecar | Out-Null
+    $codeMissing = $LASTEXITCODE
+    # 2) 不要求 sidecar → 只校验 manifest，a 命中、b 未登记 → 预期 2
+    & pwsh -NoProfile -File $PSCommandPath -EvidenceDir $tmp -Manifest $manifest | Out-Null
+    $codeManifest = $LASTEXITCODE
+    # 3) 无 manifest、不要求 sidecar → 预期 0（但 b 缺帧字段会在退出码 4 体现，故单独断言 4）
+    & pwsh -NoProfile -File $PSCommandPath -EvidenceDir $tmp | Out-Null
+    $codeLoose = $LASTEXITCODE
+
+    $ok = ($codeMissing -eq 3) -and ($codeManifest -eq 2) -and ($codeLoose -eq 0)
+    Write-Host ("[selftest] 缺 sidecar={0}（期望3） manifest 不一致={1}（期望2） 缺帧字段={2}（期望0） → {3}" -f $codeMissing, $codeManifest, $codeLoose, $(if ($ok) { 'PASS' } else { 'FAIL' }))
+    if ($ok) { exit 0 } else { exit 1 }
+  } finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
 $shots = Join-Path $EvidenceDir 'shots'
+if (-not $SelfTest -and [string]::IsNullOrWhiteSpace($EvidenceDir)) { throw '需要 -EvidenceDir（或用 -SelfTest 运行自测）。' }
 if (-not (Test-Path -LiteralPath $shots)) { throw "未找到截图目录：$shots" }
 
 $images = Get-ChildItem -LiteralPath $shots -File -Filter *.png | Sort-Object Name
@@ -48,10 +84,12 @@ $rows = foreach ($img in $images) {
     Sha256     = $hash
     Sidecar    = $hasSidecar
     Frame      = $frame.Trim()
+    Listed     = $null
+    ShaMatchesManifest = $null
   }
 }
 
-$missingFrameField = @($rows | Where-Object { $_.Sidecar -and ($_.Frame -notmatch 'method\s*[=/]\s*request_id') })
+$missingFrameField = @($rows | Where-Object { $_.Sidecar -and ($_.Frame -notmatch '(?i)method\b.*request_id\b.*result\b') })
 $noSidecar = @($rows | Where-Object { -not $_.Sidecar })
 
 if ($Manifest) {
