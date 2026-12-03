@@ -8,8 +8,8 @@
 use super::SqliteStore;
 use chrono::Utc;
 use soxu_protocol::{
-    DaemonEvent, ProjectSummary, StateSnapshot, WorkspaceBucket, WorkspaceIsolation,
-    WorkspaceSummary,
+    DaemonEvent, PermissionLevel, ProjectSummary, SessionSummary, SessionTarget, StateSnapshot,
+    TurnLifecycleState, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
 };
 
 fn fixture_store() -> (tempfile::TempDir, SqliteStore) {
@@ -154,29 +154,55 @@ fn snapshot_with_head_reads_tables_and_head_in_one_transaction() {
     assert_eq!(snapshot.workspaces[0].workspace_id, workspace.workspace_id);
 }
 
+fn fixture_session(
+    session_id: &str,
+    workspace_id: &str,
+    lifecycle: TurnLifecycleState,
+    archived: bool,
+) -> SessionSummary {
+    SessionSummary {
+        session_id: session_id.to_owned(),
+        target: SessionTarget::Workspace {
+            workspace_id: workspace_id.to_owned(),
+        },
+        title: "夹具会话".to_owned(),
+        agent_id: "codex".to_owned(),
+        model_id: "codex-default".to_owned(),
+        thinking: None,
+        permission: PermissionLevel::Ask,
+        lifecycle,
+        bucket: WorkspaceBucket::Done,
+        archived,
+        native_session_id: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    }
+}
+
 #[test]
-fn workspace_has_sessions_sees_only_workspace_targets() {
+fn workspace_has_sessions_only_counts_in_flight_workspace_sessions() {
     let (_dir, store) = fixture_store();
-    store
-        .registry_transaction(
-            |conn| {
-                conn.execute(
-                    "INSERT INTO sessions (id, target_kind, target_id, updated_at, json)
-                     VALUES ('s-workspace', 'workspace', 'workspace:a', '2026-01-01T00:00:00Z', '{}')",
-                    [],
-                )
-                .map_err(|error| error.to_string())?;
-                conn.execute(
-                    "INSERT INTO sessions (id, target_kind, target_id, updated_at, json)
-                     VALUES ('s-chat', 'quick_chat', 'workspace:a', '2026-01-01T00:00:00Z', '{}')",
-                    [],
-                )
-                .map_err(|error| error.to_string())?;
-                Ok(())
-            },
-            |error| error.to_string(),
-        )
-        .expect("写入会话夹具");
+    for session in [
+        // 进行中：必须阻断。
+        fixture_session(
+            "s-running",
+            "workspace:a",
+            TurnLifecycleState::Running,
+            false,
+        ),
+        // 已归档 / 已回到 Idle：会话记录保留，但不得阻断移除（否则永久删不掉）。
+        fixture_session("s-idle", "workspace:a", TurnLifecycleState::Idle, false),
+        fixture_session(
+            "s-archived",
+            "workspace:a",
+            TurnLifecycleState::Running,
+            true,
+        ),
+        // 其他工作区不得误判。
+        fixture_session("s-other", "workspace:b", TurnLifecycleState::Running, false),
+    ] {
+        store.upsert_session(&session).expect("写入会话夹具");
+    }
 
     store
         .registry_transaction(
@@ -184,12 +210,29 @@ fn workspace_has_sessions_sees_only_workspace_targets() {
                 assert!(
                     SqliteStore::workspace_has_sessions(conn, "workspace:a")
                         .map_err(|error| error.to_string())?,
-                    "工作区目标会话必须被识别"
+                    "进行中的会话必须被识别"
+                );
+                Ok(())
+            },
+            |error| error.to_string(),
+        )
+        .expect("查询会话归属");
+
+    // 只剩 Idle / 已归档会话时不再阻断。
+    store
+        .registry_transaction(
+            |conn| {
+                conn.execute("DELETE FROM sessions WHERE id = 's-running'", [])
+                    .map_err(|error| error.to_string())?;
+                assert!(
+                    !SqliteStore::workspace_has_sessions(conn, "workspace:a")
+                        .map_err(|error| error.to_string())?,
+                    "Idle / 已归档会话不得阻断移除"
                 );
                 assert!(
-                    !SqliteStore::workspace_has_sessions(conn, "workspace:b")
+                    !SqliteStore::workspace_has_sessions(conn, "workspace:c")
                         .map_err(|error| error.to_string())?,
-                    "其他工作区不得被误判"
+                    "没有会话的工作区不得被误判"
                 );
                 Ok(())
             },

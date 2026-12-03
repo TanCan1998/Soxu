@@ -1103,6 +1103,19 @@ impl DaemonState {
         Ok(())
     }
 
+    /// 注册会话记录（供初始化、夹具与外部模块写入）。
+    ///
+    /// 只落库并下发 `SessionUpdated`，**不**启动任何驱动进程；会话生命周期仍归
+    /// `CreateSession`。存在该入口的原因：`ForgetWorkspace` 的阻断口径需要能被
+    /// 端到端验证（进行中会话阻断 / 已归档会话不阻断）。
+    pub fn upsert_session(&self, session: SessionSummary) -> Result<(), ActionableError> {
+        self.store
+            .upsert_session(&session)
+            .map_err(internal_err)?;
+        self.emit(DaemonEvent::SessionUpdated(session))?;
+        Ok(())
+    }
+
     /// 注册待人工确认的权限审批卡（强制执行安全红线评估并持久化）。
     pub fn register_pending_approval(
         &self,

@@ -7,7 +7,7 @@ use soxu_core::{DraftSaveOutcome, sort_quick_chats_by_attention, sort_workspaces
 use soxu_protocol::{
     ApprovalItemSnapshot, DaemonEvent, DraftSnapshot, EventEnvelope, PROTOCOL_VERSION,
     PairedDeviceSummary, ProjectSummary, QuickChatSummary, SessionSummary, SoxuPreferences,
-    StateSnapshot, TurnMessageSnapshot, WorkspaceSummary,
+    StateSnapshot, TurnLifecycleState, TurnMessageSnapshot, WorkspaceSummary,
 };
 use std::path::Path;
 use std::sync::Mutex;
@@ -511,12 +511,23 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// 工作区是否还有**进行中**的会话。
+    ///
+    /// 只统计未归档且未到终态（`Idle`）的会话：会话记录本身不删除（保留审计），
+    /// 若把已归档 / 已结束的会话也算成阻断，则建过会话的工作区就会永久无法移除。
     pub(crate) fn workspace_has_sessions(conn: &Connection, workspace_id: &str) -> Result<bool> {
-        Ok(conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sessions WHERE target_kind = 'workspace' AND target_id = ?1)",
-            params![workspace_id],
-            |row| row.get(0),
-        )?)
+        let mut statement = conn.prepare(
+            "SELECT json FROM sessions WHERE target_kind = 'workspace' AND target_id = ?1",
+        )?;
+        let rows = statement.query_map(params![workspace_id], |row| row.get::<_, String>(0))?;
+        for raw in rows {
+            let session: SessionSummary = serde_json::from_str(&raw?)?;
+            if session.archived || session.lifecycle == TurnLifecycleState::Idle {
+                continue;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn upsert_quick_chat(&self, chat: &QuickChatSummary) -> Result<()> {
