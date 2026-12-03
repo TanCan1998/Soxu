@@ -456,7 +456,47 @@ pub fn render_sidebar<V: WorkbenchHost>(
                     .child(""),
                 ),
         )
+        .child(render_open_workspace_entry(state.density, palette, cx))
         .child(list)
+}
+
+/// 左栏「打开工作区…」入口（#322）。
+///
+/// 常驻于左栏标题行与树之间：空快照（无任何项目）时同样可点，
+/// 这是解除空工作区阻塞的唯一入口，不能只依赖空态行。
+fn render_open_workspace_entry<V: WorkbenchHost>(
+    density: Density,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> impl IntoElement {
+    let hover_bg = palette.interaction_hover;
+    let pressed_bg = palette.interaction_pressed;
+    let focus_ring = palette.border_focus_ring;
+    div()
+        .id("sidebar-open-workspace")
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(spacing::SPACE_2_PX))
+        .mx(px(spacing::SPACE_2_PX))
+        .mb(px(spacing::SPACE_1_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .h(px(density.row_height()))
+        .flex_shrink_0()
+        .rounded(px(radius::RADIUS_SM_PX))
+        .border_1()
+        .border_color(palette.border_hairline)
+        .text_size(px(typography::TEXT_CAPTION_PX))
+        .text_color(palette.text_secondary)
+        .cursor_pointer()
+        .tab_index(0)
+        .aria_label("打开工作区…")
+        .hover(move |style| style.bg(hover_bg))
+        .active(move |style| style.bg(pressed_bg))
+        .focus_visible(move |style| style.border_1().border_color(focus_ring))
+        .on_click(act(cx, WorkbenchAction::OpenWorkspace))
+        .child(IconGlyph::Plus.glyph().to_string())
+        .child("打开工作区…".to_string())
 }
 
 fn render_sidebar_row<V: WorkbenchHost>(
@@ -1552,12 +1592,14 @@ fn centered_overlay(content: Div, palette: &Palette) -> Div {
 }
 
 /// 组装 reducer 上下文（壳层每次分发前调用）。
+#[allow(clippy::too_many_arguments)]
 pub fn action_context<'a>(
     now_ms: u64,
     catalog: &'a search::SearchCatalog,
     connected: bool,
     snapshot: Option<&'a soxu_protocol::StateSnapshot>,
     narrow: bool,
+    capabilities: Option<&'a soxu_protocol::DaemonFeatureSet>,
 ) -> ActionContext<'a> {
     ActionContext {
         now_ms,
@@ -1565,6 +1607,7 @@ pub fn action_context<'a>(
         connected,
         snapshot,
         narrow,
+        capabilities,
     }
 }
 

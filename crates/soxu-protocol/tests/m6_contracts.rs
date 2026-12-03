@@ -629,7 +629,9 @@ fn daemon_features_default_off_and_tolerate_unknown_tokens() {
             "controlled_pty",
             // #311 新增两个只读数据面能力位（v1 加法，不升 PROTOCOL_VERSION）。
             "workspace_diff",
-            "workspace_file_tree"
+            "workspace_file_tree",
+            // #322 新增工作区注册写入口能力位（同样为 v1 加法）。
+            "workspace_registry"
         ]
     );
 }

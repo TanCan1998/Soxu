@@ -99,6 +99,7 @@ pub const fn feature_label(feature: DaemonFeature) -> &'static str {
         DaemonFeature::ControlledPty => "受控终端",
         DaemonFeature::WorkspaceDiff => "工作区 Diff",
         DaemonFeature::WorkspaceFileTree => "工作区文件清单",
+        DaemonFeature::WorkspaceRegistry => "工作区注册",
     }
 }
 

@@ -39,6 +39,7 @@ fn server_hello(snapshot_seq: u64, latest_seq: u64) -> ServerHello {
         daemon_fingerprint: "stub-fingerprint".to_owned(),
         protocol_version: PROTOCOL_VERSION,
         magpie_detected: false,
+        capabilities: None,
         snapshot_seq: Some(snapshot_seq),
         latest_seq,
         snapshot: StateSnapshot::default(),

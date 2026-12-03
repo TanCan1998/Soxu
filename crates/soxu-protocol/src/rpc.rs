@@ -1,7 +1,7 @@
 //! 守护进程 HTTP/WebSocket RPC 握手、全量快照与指令契约。
 
 use crate::capabilities::{
-    AgentCapabilityDescriptor, LostControlNotice, ModelDescriptor, ThinkingEffort,
+    AgentCapabilityDescriptor, DaemonFeatureSet, LostControlNotice, ModelDescriptor, ThinkingEffort,
 };
 use crate::domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,
@@ -72,6 +72,13 @@ pub struct ServerHello {
     pub daemon_fingerprint: String,
     pub protocol_version: u32,
     pub magpie_detected: bool,
+    /// 本端已声明的能力位集合（缺省关闭）。
+    ///
+    /// 旧版守护进程不下发该字段（`None`），客户端必须按「能力不可用」处理：
+    /// 不得仅凭连接成功就发新能力位的命令，也不得沿用上一次连接的结论（重连即清缓存）。
+    /// 新增可选字段，保持协议 v1 线缆兼容。
+    #[serde(default)]
+    pub capabilities: Option<DaemonFeatureSet>,
     /// 本次快照对应的固定事件头部 `H`（快照读取完成后确定）。
     ///
     /// 客户端必须以此为基线：只应用 `seq > H` 的帧，且不得先用 `latest_seq` 抢跑游标。
@@ -186,6 +193,21 @@ pub enum RpcCommand {
     GetWorkspaceDiff(WorkspaceDiffRequest),
     ReadDiffReview(ReadDiffReviewRequest),
     ListWorkspaceFiles(WorkspaceFileTreeRequest),
+    // 工作区注册写入口（#322）：两个 v1 加法命令，由 `workspace_registry` 能力位门控，
+    // 未声明时 fail-closed 回 `Unsupported`。协议版本不提升。
+    /// 打开（或重新打开）一个本地目录作为工作区；同一规范化路径幂等返回既有行。
+    ///
+    /// `label` 为可选展示标签：缺失时按 `None` 解析（旧构造器不必填），线缆上按既有
+    /// 可选字段风格显式写 `null`。`label` 不参与身份派生，同名目录不同标签仍是同一行。
+    OpenWorkspace {
+        path: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// 移除工作区注册记录；项目下已无工作区时一并清理项目行。
+    ForgetWorkspace {
+        workspace_id: String,
+    },
     // M6 传输层：受管脚本、Schedules & Heartbeats、受控 PTY。
     // 载荷一律直接复用 `scripts` / `schedules` / `pty` 域类型，本层不新增字段。
     ListScripts(ListScriptsRequest),
@@ -329,6 +351,8 @@ pub enum RpcResultData {
     DiffReview(DiffReviewPayload),
     /// 工作区文件清单；需客户端已协商 `workspace_file_tree` 能力。
     WorkspaceFileTree(WorkspaceFileTreeResult),
+    /// 打开/重新打开工作区后的权威摘要；需客户端已协商 `workspace_registry` 能力。
+    WorkspaceOpened(WorkspaceSummary),
     /// 脚本域结果；需客户端已协商 `managed_scripts` 能力。
     ManagedScript(ScriptCommandResult),
     /// 调度域结果；需客户端已协商 `schedules` 或 `heartbeats` 能力。

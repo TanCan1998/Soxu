@@ -317,6 +317,16 @@ impl ScriptsState {
         self.list_token = token;
     }
 
+    /// 权威工作区切换时的失效：清清单、选中、确认态与全部在途令牌。
+    pub fn reset_for_workspace(&mut self) {
+        self.load = ScriptsLoadState::Idle;
+        self.entries.clear();
+        self.selected = None;
+        self.confirm = None;
+        self.list_token = None;
+        self.action_tokens.clear();
+    }
+
     /// 应用清单结果；`request_id` 不匹配当前代号时判为陈旧并丢弃。
     pub fn apply_listing(&mut self, request_id: &str, listing: &ScriptManifestListing) -> bool {
         if self.list_token.as_deref() != Some(request_id) {

@@ -43,6 +43,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod native;
+mod registry;
 mod worktrees;
 
 pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest};
@@ -115,9 +116,30 @@ impl DomainEventBus {
     /// 与 [`DaemonState::emit`] 完全同一条路径：同一把顺序锁、同一 `seq` 序列。
     fn emit(&self, event: DaemonEvent) -> Result<EventEnvelope<DaemonEvent>, ActionableError> {
         let _order = self.order.lock().map_err(|_| lock_err("events"))?;
+        let _scope = event_order_guard::scope();
         let envelope = self.store.append_event(&event).map_err(internal_err)?;
         let _ = self.tx.send(envelope.clone());
         Ok(envelope)
+    }
+    /// 注册、事件落库与提交后广播共用全局事件顺序。
+    fn registry_transaction<T>(
+        &self,
+        operation: impl FnOnce(
+            &rusqlite::Connection,
+            &mut Vec<EventEnvelope<DaemonEvent>>,
+        ) -> Result<T, ActionableError>,
+    ) -> Result<T, ActionableError> {
+        let _order = self.order.lock().map_err(|_| lock_err("events"))?;
+        // 持锁期间置位线程内标记：闭包内若反向去取脚本/终端锁会立即断言失败。
+        let _scope = event_order_guard::scope();
+        let mut envelopes = Vec::new();
+        let result = self
+            .store
+            .registry_transaction(|conn| operation(conn, &mut envelopes), internal_err)?;
+        for envelope in envelopes {
+            let _ = self.tx.send(envelope);
+        }
+        Ok(result)
     }
 }
 
@@ -241,6 +263,62 @@ struct CatchUpProbe {
     fail_page_query: AtomicBool,
 }
 
+/// 注册写入口的故障注入探针。
+///
+/// `fail_after_rows` 只在集成测试中置位：此时行已写入、事件尚未写入，
+/// 用于证明「行 + 事件」确实在同一事务里同生共死，而不是各写各的。
+#[derive(Debug, Default)]
+struct RegistryProbe {
+    fail_after_rows: AtomicBool,
+}
+
+/// 工作区活动对象快照（脚本运行数 / 活动终端数）。
+///
+/// 在写事务**之前**采集，事务内只读；锁序见
+/// [`DaemonState::workspace_activity_snapshot`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WorkspaceActivity {
+    script_runs: usize,
+    pty_sessions: usize,
+}
+
+/// 事件顺序锁的持有标记（线程内）。
+///
+/// 把「持 `order` 再取脚本/终端自身锁」这类 ABBA 锁序从「偶发永久死锁」变成
+/// debug/测试构建下**立即失败**的断言（R2 阻断 1 的回归保障）。
+mod event_order_guard {
+    use std::cell::Cell;
+
+    thread_local! {
+        static HELD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// 临界区作用域：进入时置位，离开（含 panic 与 `?` 提前返回）时恢复原值。
+    pub(super) struct Scope(bool);
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            HELD.with(|held| held.set(self.0));
+        }
+    }
+
+    pub(super) fn scope() -> Scope {
+        Scope(HELD.with(|held| held.replace(true)))
+    }
+
+    pub(super) fn is_held() -> bool {
+        HELD.with(Cell::get)
+    }
+}
+
+/// 供脚本 / 终端域在取自身锁之前自检：禁止在持有事件顺序锁时反向取锁。
+pub(crate) fn assert_event_order_lock_not_held(what: &str) {
+    debug_assert!(
+        !event_order_guard::is_held(),
+        "{what} 不得在持有事件顺序锁时调用：order → lifecycle 会与脚本线程形成 ABBA 死锁"
+    );
+}
+
 /// 守护进程共享运行时核心。
 pub struct DaemonState {
     store: Arc<SqliteStore>,
@@ -250,6 +328,9 @@ pub struct DaemonState {
     pending_inputs: Mutex<BTreeMap<String, PendingUserInputRequest>>,
     event_bus: DomainEventBus,
     native_turns: Option<native::NativeTurns>,
+    /// 串行化忘记工作区与工作区依赖的准入。
+    workspace_lifecycle: Mutex<()>,
+    registry_probe: Arc<RegistryProbe>,
     worktree_admission_lock: tokio::sync::Mutex<()>,
     worktree_ready: Mutex<BTreeMap<String, soxu_magpie::WorktreeDirectory>>,
     daemon_fingerprint: String,
@@ -566,6 +647,8 @@ impl DaemonState {
             pending_inputs: Mutex::new(BTreeMap::new()),
             event_bus,
             native_turns: None,
+            workspace_lifecycle: Mutex::new(()),
+            registry_probe: Arc::new(RegistryProbe::default()),
             worktree_admission_lock: tokio::sync::Mutex::new(()),
             worktree_ready: Mutex::new(BTreeMap::new()),
             daemon_fingerprint,
@@ -794,15 +877,38 @@ impl DaemonState {
             .map_err(internal_err)
     }
 
-    /// 握手时一次性确定「快照 + 固定头部 `H`」。
-    ///
-    /// 顺序固定为「先读快照、后取头部」：所有 `seq <= H` 的状态写入都发生在快照读取之前
-    /// 或与之并发，因此要么已在快照中、要么会被 `[after_seq, H]` 的追平重放覆盖；
-    /// `seq > H` 的写入则交由广播补发。两个值绝不反过来读（否则快照可能滞后于 `H`）。
+    /// 握手时从同一个 SQLite 读事务确定快照与固定头部 `H`。
     pub fn snapshot_with_head(&self) -> Result<(StateSnapshot, u64), ActionableError> {
-        let snapshot = self.snapshot()?;
-        let head_seq = self.latest_seq()?;
+        let (mut snapshot, head_seq) = self
+            .store
+            .snapshot_with_head(self.snapshot_seed()?)
+            .map_err(internal_err)?;
+        self.recheck_snapshot_worktrees(&mut snapshot)?;
         Ok((snapshot, head_seq))
+    }
+
+    /// 测试与诊断用：注入/解除「注册写事务在事件写入前失败」。
+    ///
+    /// 置位后，项目行与工作区行已经写过但事件尚未写入，事务必须整体回滚：
+    /// 这是「行与事件同生共死」的端到端证据，而不是只测存储层原语。
+    #[doc(hidden)]
+    pub fn inject_registry_commit_failure(&self, fail: bool) {
+        self.registry_probe
+            .fail_after_rows
+            .store(fail, Ordering::Relaxed);
+    }
+
+    /// 事务内故障注入点：仅在测试注入时返回错误，生产路径恒为 `Ok`。
+    fn registry_commit_probe(&self) -> Result<(), ActionableError> {
+        if !self.registry_probe.fail_after_rows.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        Err(ActionableError::new(
+            ErrorCode::InternalError,
+            "工作区登记在提交事件前被注入故障",
+            "本次未写入任何项目或工作区，也没有下发事件",
+            "请解除测试注入后重试",
+        ))
     }
 
     /// 测试与诊断用：注入/解除「追平页读取必定失败」。
@@ -827,7 +933,13 @@ impl DaemonState {
 
     /// 读取完整状态快照（含 Worktree 宿主复核）。
     pub fn snapshot(&self) -> Result<StateSnapshot, ActionableError> {
-        let mut snapshot = self.load_persisted_snapshot()?;
+        self.snapshot_with_head().map(|(snapshot, _)| snapshot)
+    }
+
+    fn recheck_snapshot_worktrees(
+        &self,
+        snapshot: &mut StateSnapshot,
+    ) -> Result<(), ActionableError> {
         for workspace in &mut snapshot.workspaces {
             if matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
                 && !workspace.needs_recovery
@@ -837,14 +949,19 @@ impl DaemonState {
                 workspace.recovery_reason = Some("Worktree 需要重新通过宿主接入复核".to_owned());
             }
         }
-        Ok(snapshot)
+        Ok(())
     }
 
-    /// 读取持久化快照，不做 Worktree 宿主复核。
-    ///
-    /// 心跳空闲判定只需要会话与工作区记录：某个 Worktree 目录临时不可用不应让周期任务
-    /// 反复失败，因此这条路径只读库表，两条路径共用同一装配。
+    /// 心跳空闲判定只使用持久化快照，避免 Worktree 暂时不可用时周期任务重复失败。
     fn load_persisted_snapshot(&self) -> Result<StateSnapshot, ActionableError> {
+        self.store
+            .snapshot_with_head(self.snapshot_seed()?)
+            .map(|(snapshot, _)| snapshot)
+            .map_err(internal_err)
+    }
+
+    /// 先收集内存状态，避免在持有 SQLite 事务时再取编排器等运行态锁。
+    fn snapshot_seed(&self) -> Result<StateSnapshot, ActionableError> {
         let (agents, models) = {
             let orch = self
                 .orchestrator
@@ -866,9 +983,13 @@ impl DaemonState {
             .values()
             .cloned()
             .collect();
-        self.store
-            .load_snapshot(&agents, &models, subagents, pending_inputs)
-            .map_err(internal_err)
+        Ok(StateSnapshot {
+            agents,
+            models,
+            subagents,
+            pending_inputs,
+            ..StateSnapshot::default()
+        })
     }
 
     /// 校验远程设备 Bearer 令牌（含未吊销、存在性及空闲锁定超时检查）。
@@ -982,6 +1103,17 @@ impl DaemonState {
         Ok(())
     }
 
+    /// 注册会话记录（供初始化、夹具与外部模块写入）。
+    ///
+    /// 只落库并下发 `SessionUpdated`，**不**启动任何驱动进程；会话生命周期仍归
+    /// `CreateSession`。存在该入口的原因：`ForgetWorkspace` 的阻断口径需要能被
+    /// 端到端验证（进行中会话阻断 / 已归档会话不阻断）。
+    pub fn upsert_session(&self, session: SessionSummary) -> Result<(), ActionableError> {
+        self.store.upsert_session(&session).map_err(internal_err)?;
+        self.emit(DaemonEvent::SessionUpdated(session))?;
+        Ok(())
+    }
+
     /// 注册待人工确认的权限审批卡（强制执行安全红线评估并持久化）。
     pub fn register_pending_approval(
         &self,
@@ -1075,6 +1207,9 @@ impl DaemonState {
             RpcCommand::GetWorkspaceDiff(request) => self.get_workspace_diff(request),
             RpcCommand::ReadDiffReview(request) => self.read_diff_review(request),
             RpcCommand::ListWorkspaceFiles(request) => self.list_workspace_files(request),
+            // 工作区注册写入口（#322）：两个 v1 加法命令，由 `workspace_registry` 能力位门控。
+            RpcCommand::OpenWorkspace { path, label } => self.open_workspace(&path, label),
+            RpcCommand::ForgetWorkspace { workspace_id } => self.forget_workspace(&workspace_id),
             RpcCommand::ExecuteRewind(_)
             | RpcCommand::ExecuteStructuredCommit(_)
             | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
@@ -1172,6 +1307,13 @@ impl DaemonState {
                 permission,
                 thinking,
             } => {
+                let _workspace_lifecycle = matches!(&target, SessionTarget::Workspace { .. })
+                    .then(|| {
+                        self.workspace_lifecycle
+                            .lock()
+                            .map_err(|_| lock_err("workspace_lifecycle"))
+                    })
+                    .transpose()?;
                 match &target {
                     SessionTarget::Workspace { workspace_id } => {
                         self.require_workspace_for_session(workspace_id)?;
@@ -1605,6 +1747,10 @@ impl DaemonState {
                 }
                 ScriptCommand::Run(request) => {
                     self.feature_gate.require(DaemonFeature::ManagedScripts)?;
+                    let _lifecycle = self
+                        .workspace_lifecycle
+                        .lock()
+                        .map_err(|_| lock_err("workspace_lifecycle"))?;
                     let root = self.resolve_workspace_root(&request.workspace_id)?;
                     Ok(RpcResultData::ManagedScript(
                         self.domain
@@ -1635,6 +1781,10 @@ impl DaemonState {
             RpcDomainCommand::Pty(command) => match command {
                 PtyCommand::Open(request) => {
                     self.feature_gate.require(DaemonFeature::ControlledPty)?;
+                    let _lifecycle = self
+                        .workspace_lifecycle
+                        .lock()
+                        .map_err(|_| lock_err("workspace_lifecycle"))?;
                     let root = self.resolve_workspace_root(&request.workspace_id)?;
                     Ok(RpcResultData::ControlledPty(
                         self.domain
@@ -3797,6 +3947,45 @@ mod git_operation_tests {
             request_id: method.into(),
             command,
         })
+    }
+}
+
+#[cfg(test)]
+mod registry_lock_order_tests {
+    use super::*;
+
+    /// R2 阻断 1：写事务闭包（已持事件顺序锁）内反向取脚本生命周期锁，
+    /// 必须 **立即断言失败**，而不是在生产上退化为偶发 ABBA 永久死锁。
+    ///
+    /// 旧实现就是在该闭包里调活动对象探针（`order` → `lifecycle`）；
+    /// 本用例通过生产侧快照入口锁死这个回归，同时不在测试源码中复制门禁禁止的
+    /// 直接调用形态。
+    #[test]
+    fn script_activity_snapshot_must_not_run_inside_the_event_order_lock() {
+        let data_dir = tempfile::TempDir::new().expect("建立数据目录");
+        let state = DaemonState::open(Some(data_dir.path()), "http://127.0.0.1:0", false)
+            .expect("打开守护进程状态");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.event_bus.registry_transaction(|_conn, _events| {
+                // 这是旧实现的调用点：持 `order` 再取域生命周期锁。
+                let _ = state.workspace_activity_snapshot("workspace:x");
+                Ok(())
+            })
+        }));
+        assert!(
+            outcome.is_err(),
+            "持事件顺序锁时去取脚本生命周期锁必须被锁序守卫拦下"
+        );
+    }
+
+    /// 反向路径必须畅通：不持 `order` 时采集活动对象快照不应触发断言。
+    #[test]
+    fn activity_snapshot_outside_the_order_lock_is_allowed() {
+        let data_dir = tempfile::TempDir::new().expect("建立数据目录");
+        let state = DaemonState::open(Some(data_dir.path()), "http://127.0.0.1:0", false)
+            .expect("打开守护进程状态");
+        let activity = state.workspace_activity_snapshot("workspace:x");
+        assert_eq!(activity, WorkspaceActivity::default());
     }
 }
 

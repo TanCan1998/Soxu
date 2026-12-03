@@ -287,6 +287,11 @@ pub struct ActionContext<'a> {
     pub snapshot: Option<&'a StateSnapshot>,
     /// 当前视口是否窄到右栏必须以抽屉形态出现（`PanelVisibility::Drawer`）。
     pub narrow: bool,
+    /// 本连接握手中守护进程声明的能力位（`None` = 未知/旧版，按不可用处理）。
+    ///
+    /// reducer 只用它做**准入判定**（菜单可见性、是否发请求），不缓存也不推导：
+    /// 权威来源始终是 `DaemonStatus::capabilities`。
+    pub capabilities: Option<&'a soxu_protocol::DaemonFeatureSet>,
 }
 
 /// 右栏内部焦点目标（`/` 聚焦与 `Esc` 还焦的单一来源）。
@@ -370,6 +375,11 @@ pub enum Effect {
     SyncLocale(String),
     /// 执行命令面板动作。
     SearchAction(SearchAction),
+    /// 弹出工作区目录选择器（需要 `Window`，由壳层执行）。
+    ///
+    /// 选择器与输入舱 `+` 菜单的「选择目录」同源（`cx.prompt_for_paths`），
+    /// 本效果只负责把「用户点了打开工作区」传递到壳层，不携带任何文件系统访问。
+    PickWorkspaceDirectory,
 }
 
 /// 工作台壳层的全部动作。
@@ -400,6 +410,20 @@ pub enum WorkbenchAction {
     CloseTab(String),
     /// 关闭当前页签。
     CloseActiveTab,
+    /// 打开工作区（#322）：弹出目录选择器，选中后用 `open_workspace` 登记。
+    ///
+    /// reducer 不做 I/O，实际选择器由壳层按 [`Effect::PickWorkspaceDirectory`] 弹出。
+    OpenWorkspace,
+    /// 打开工作区成功后的「揭示」动作（#322）：展开所属项目并选中该工作区。
+    ///
+    /// 项目默认收起，只设 `active_workspace` 会让选中落在看不见的行上；
+    /// 本动作把它抬到 reducer 里，纯内存可测，壳层不再自己拼状态。
+    RevealWorkspace {
+        /// 所属项目标识。
+        project_id: String,
+        /// 要选中的工作区标识。
+        workspace_id: String,
+    },
     /// 在页签间循环切换。
     CycleTab(i32),
     /// 打开命令面板。
@@ -715,11 +739,8 @@ impl WorkbenchState {
                 }
                 Vec::new()
             }
-            WorkbenchAction::ActivateWorkspace(workspace_id) => {
-                self.active_workspace = Some(workspace_id);
-                Vec::new()
-            }
-            WorkbenchAction::ActivateSession(session_id) => self.activate_session(&session_id),
+            WorkbenchAction::ActivateWorkspace(workspace_id) => self.select_workspace(workspace_id),
+            WorkbenchAction::ActivateSession(session_id) => self.activate_session(&session_id, ctx),
             WorkbenchAction::OpenTab(tab) => {
                 self.tabs.open(tab);
                 Vec::new()
@@ -880,6 +901,15 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::CreateQuickChat => self.create_quick_chat(ctx),
+            WorkbenchAction::OpenWorkspace => self.open_workspace(ctx),
+            WorkbenchAction::RevealWorkspace {
+                project_id,
+                workspace_id,
+            } => {
+                self.expanded.insert(format!("project:{project_id}"));
+                // 选中即权威目标：右栏旧数据与在途请求必须同时失效（阻断 5）。
+                self.select_workspace(workspace_id)
+            }
             WorkbenchAction::ActivateRightPanelTab(tab) => {
                 let changed = self.right_panel.active != tab;
                 self.right_panel.activate(tab);
@@ -1467,9 +1497,34 @@ impl WorkbenchState {
         }
     }
 
-    fn activate_session(&mut self, session_id: &str) -> Vec<Effect> {
+    /// 激活会话；若它属于另一个工作区，选中与右栏绑定**同步切过去**。
+    ///
+    /// 阻断 4：旧实现只切页签、不动 `active_workspace`，于是跨工作区切会话后右栏仍按
+    /// 旧选中取数（Files/Scripts 读旧数据，Diff 落到「没有可用会话」空态）。
+    /// 现在会话激活与「选中 → rebind」走同一个权威写入口 [`Self::select_workspace`]。
+    fn activate_session(&mut self, session_id: &str, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        let workspace_id = ctx
+            .snapshot
+            .and_then(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .find(|session| session.session_id == session_id)
+            })
+            .and_then(|session| match &session.target {
+                soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                    Some(workspace_id.clone())
+                }
+                soxu_protocol::SessionTarget::QuickChat { .. } => None,
+            });
+        let mut effects = Vec::new();
+        if let Some(workspace_id) = workspace_id
+            && self.active_workspace.as_deref() != Some(workspace_id.as_str())
+        {
+            effects.extend(self.select_workspace(workspace_id));
+        }
         if self.tabs.activate(session_id) {
-            return Vec::new();
+            return effects;
         }
         // 会话还不在页签里（例如左栏尚未同步快照）：给出可执行反馈而不是静默。
         self.toasts.push(
@@ -1478,7 +1533,7 @@ impl WorkbenchState {
             Some("先连接守护进程刷新工作台状态，再从命令面板重新打开".to_owned()),
             0,
         );
-        Vec::new()
+        effects
     }
 
     fn warn_locked(&mut self, what: &str, now_ms: u64) {
@@ -1539,10 +1594,71 @@ impl WorkbenchState {
         }]
     }
 
+    /// 打开工作区入口：连接态 + 能力位前置校验后请求壳层弹出目录选择器。
+    ///
+    /// 能力门控在**菜单入口**就生效：旧版守护进程不发 `capabilities`（`None`）时
+    /// 不得弹出选择器，也不得发出 `OpenWorkspace` 请求——否则用户选完目录只会拿到
+    /// `Unsupported` 错误，属于「静默失败」。
+    fn open_workspace(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        if !ctx.connected {
+            self.toasts.push(
+                ToastLevel::Danger,
+                "无法打开工作区",
+                Some(
+                    "守护进程未连接：等待状态栏回到「守护进程已连接」后重试，或点击重连".to_owned(),
+                ),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+        if !workspace_registry_available(ctx) {
+            self.toasts.push(
+                ToastLevel::Danger,
+                "守护进程未开启工作区注册",
+                Some(
+                    "本次没有打开目录选择器，也没有发出请求：请在宿主配置中声明 workspace_registry 能力位并重启守护进程（旧版守护进程不支持该能力）"
+                        .to_owned(),
+                ),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+        vec![Effect::PickWorkspaceDirectory]
+    }
+
+    /// 对账：选中的工作区已不在快照里时，清选中并让右栏失效。
+    ///
+    /// `ForgetWorkspace` 只删注册行、不级联会话，因此工作区行消失后仍可能有旧会话；
+    /// 若不在此对账，选中会悬空指向一个不存在的行，Files/Scripts 读旧数据、
+    /// Diff 卡在「没有可用会话」空态。返回 `true` 表示发生了对账。
+    pub fn reconcile_workspaces(&mut self, known: &[String]) -> bool {
+        let Some(selected) = self.active_workspace.clone() else {
+            return false;
+        };
+        if known.iter().any(|workspace_id| workspace_id == &selected) {
+            return false;
+        }
+        self.active_workspace = None;
+        self.right_panel.rebind_workspace(None);
+        true
+    }
+
+    /// 选中工作区：**工作区级请求的权威目标**。
+    ///
+    /// 切换选中时只做两件事：改写权威目标 + 让右栏旧数据与在途令牌失效，
+    /// 然后按当前页签重新取数。旧数据不得跟随新选中显示，迟到响应也会因令牌失效被丢弃。
+    fn select_workspace(&mut self, workspace_id: String) -> Vec<Effect> {
+        self.active_workspace = Some(workspace_id.clone());
+        if self.right_panel.rebind_workspace(Some(&workspace_id)) {
+            return self.ensure_active_tab_loaded();
+        }
+        Vec::new()
+    }
+
     /// 执行命令面板返回的语义动作。
     fn run_search_action(&mut self, action: SearchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
         match action {
-            SearchAction::OpenSession { session_id } => self.activate_session(&session_id),
+            SearchAction::OpenSession { session_id } => self.activate_session(&session_id, ctx),
             SearchAction::OpenFile { path } => {
                 self.inspector.visible = true;
                 self.toasts.push(
@@ -1679,10 +1795,21 @@ impl ActionBus {
     }
 }
 
+/// 工作区注册能力是否已由本次握手声明。
+///
+/// 缺省关闭：`None`（旧版守护进程/未连接）与未声明同义，均视为不可用。
+#[must_use]
+fn workspace_registry_available(ctx: &ActionContext<'_>) -> bool {
+    ctx.capabilities.is_some_and(|declared| {
+        declared.is_enabled(soxu_protocol::DaemonFeature::WorkspaceRegistry)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::tabs::{SessionTab, TabStatus};
+    use soxu_protocol::{DaemonFeature, DaemonFeatureSet};
 
     fn catalog() -> SearchCatalog {
         SearchCatalog::seeded()
@@ -1695,6 +1822,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: false,
+            capabilities: None,
         }
     }
 
@@ -1873,6 +2001,351 @@ mod tests {
         assert!(state.toasts.latest().is_some(), "拒绝必须有可执行反馈");
     }
 
+    /// #322：打开成功后必须同时展开所属项目并选中工作区（否则选中落在看不见的行上）。
+    #[test]
+    fn reveal_workspace_expands_project_and_selects_the_row() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        assert!(state.expanded.is_empty(), "项目默认收起");
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:abc".to_owned(),
+                workspace_id: "workspace:def".to_owned(),
+            },
+            &context,
+        );
+        assert!(
+            state.expanded.contains("project:project:abc"),
+            "所属项目必须被展开：{:?}",
+            state.expanded
+        );
+        assert_eq!(state.active_workspace.as_deref(), Some("workspace:def"));
+    }
+
+    /// 阻断 4：能力位未声明（含旧版守护进程缺字段）时不得弹选择器、不得发请求。
+    #[test]
+    fn open_workspace_is_gated_by_the_registry_capability() {
+        let catalog = catalog();
+        let mut state = WorkbenchState::new();
+
+        // 旧版守护进程：`capabilities = None`（缺字段）。
+        let legacy = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: None,
+            narrow: false,
+            capabilities: None,
+        };
+        let effects = state.dispatch(WorkbenchAction::OpenWorkspace, &legacy);
+        assert!(
+            effects.is_empty(),
+            "未声明能力时不得弹选择器，也不得发请求：{effects:?}"
+        );
+        assert!(
+            state
+                .toasts
+                .latest()
+                .is_some_and(|toast| toast.title.contains("工作区注册")),
+            "必须给出可执行提示，而不是静默失败"
+        );
+
+        // 已声明但缺 workspace_registry：同样拒绝。
+        let partial = DaemonFeatureSet::from_features([DaemonFeature::WorkspaceDiff]);
+        let partial_ctx = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: None,
+            narrow: false,
+            capabilities: Some(&partial),
+        };
+        assert!(
+            state
+                .dispatch(WorkbenchAction::OpenWorkspace, &partial_ctx)
+                .is_empty()
+        );
+
+        // 明确声明后才放行。
+        let declared = DaemonFeatureSet::from_features([DaemonFeature::WorkspaceRegistry]);
+        let ready = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: None,
+            narrow: false,
+            capabilities: Some(&declared),
+        };
+        assert_eq!(
+            state.dispatch(WorkbenchAction::OpenWorkspace, &ready),
+            vec![Effect::PickWorkspaceDirectory]
+        );
+    }
+
+    /// 阻断 4：切到属于另一工作区的会话时，选中与会话绑定必须同步切过去。
+    #[test]
+    fn activating_a_session_from_another_workspace_rebinds_the_panel() {
+        let catalog = catalog();
+        let snapshot = StateSnapshot {
+            sessions: vec![soxu_protocol::SessionSummary {
+                session_id: "session:b".to_owned(),
+                target: soxu_protocol::SessionTarget::Workspace {
+                    workspace_id: "workspace:b".to_owned(),
+                },
+                title: "B 工作区会话".to_owned(),
+                agent_id: "codex".to_owned(),
+                model_id: "codex-default".to_owned(),
+                thinking: None,
+                permission: soxu_protocol::PermissionLevel::Ask,
+                lifecycle: soxu_protocol::TurnLifecycleState::Idle,
+                bucket: soxu_protocol::WorkspaceBucket::Done,
+                archived: false,
+                native_session_id: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }],
+            ..StateSnapshot::default()
+        };
+        let context = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: Some(&snapshot),
+            narrow: false,
+            capabilities: None,
+        };
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        // 夹具：右栏已经加载了 A 工作区的数据并持有在途令牌。
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-a".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(
+            state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/a.rs")], None)
+        );
+
+        // 会话属于 B 工作区：激活它必须把选中改到 B。
+        state.tabs.open(SessionTab::new(
+            "session:b",
+            "B 工作区会话",
+            "codex",
+            TabStatus::Idle,
+        ));
+        state.dispatch(
+            WorkbenchAction::ActivateSession("session:b".to_owned()),
+            &context,
+        );
+        assert_eq!(
+            state.active_workspace.as_deref(),
+            Some("workspace:b"),
+            "会话所属工作区必须是新的选中"
+        );
+        assert_eq!(
+            state.right_panel.bound_workspace.as_deref(),
+            Some("workspace:b"),
+            "右栏必须重新绑定到新工作区"
+        );
+        assert!(
+            state.right_panel.diff.files.is_empty() && state.right_panel.diff.list_token.is_none(),
+            "旧工作区的清单与令牌必须全部失效"
+        );
+    }
+
+    /// 阻断 5：选中的工作区被移除后，选中与右栏必须当场对账（不留悬空选中）。
+    #[test]
+    fn removed_active_workspace_clears_selection_and_panel() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-1".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(
+            state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/a.rs")], None)
+        );
+
+        // 快照里已经没这个工作区了。
+        assert!(state.reconcile_workspaces(&["workspace:b".to_owned()]));
+        assert_eq!(state.active_workspace, None, "悬空选中必须清掉");
+        assert_eq!(state.right_panel.bound_workspace, None);
+        assert!(
+            state.right_panel.diff.files.is_empty() && state.right_panel.diff.list_token.is_none(),
+            "右栏必须因对账而失效"
+        );
+
+        // 仍在快照里的工作区不得被误清。
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:b".to_owned(),
+                workspace_id: "workspace:b".to_owned(),
+            },
+            &context,
+        );
+        assert!(!state.reconcile_workspaces(&["workspace:b".to_owned()]));
+        assert_eq!(state.active_workspace.as_deref(), Some("workspace:b"));
+    }
+
+    /// 阻断 5：切换选中工作区必须失效已加载面板与在途令牌，并按当前页签重新取数。
+    #[test]
+    fn switching_workspace_invalidates_panels_and_inflight_tokens() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        // 夹具：让右栏已经加载过数据并持有在途令牌。
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-1".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(
+            state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/a.rs")], None)
+        );
+        assert_eq!(state.right_panel.diff.files.len(), 1);
+
+        let effects = state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:b".to_owned(),
+                workspace_id: "workspace:b".to_owned(),
+            },
+            &context,
+        );
+        assert_eq!(state.active_workspace.as_deref(), Some("workspace:b"));
+        assert_eq!(
+            state.right_panel.bound_workspace.as_deref(),
+            Some("workspace:b")
+        );
+        assert!(
+            state.right_panel.diff.files.is_empty()
+                && state.right_panel.diff.list_token.is_none()
+                && state.right_panel.diff.patch == crate::right_panel::PatchState::Idle,
+            "旧工作区的清单/补丁/令牌必须全部失效"
+        );
+        assert_eq!(
+            effects,
+            vec![Effect::LoadDiff],
+            "失效后必须按当前页签重新取数"
+        );
+
+        // 迟到响应（旧令牌）不得覆盖新选中。
+        assert!(
+            !state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/old.rs")], None),
+            "旧令牌响应必须被丢弃"
+        );
+        assert!(state.right_panel.diff.files.is_empty());
+    }
+
+    /// 阻断 5：重复选中同一工作区不得清空已加载数据（避免每次点击都闪白）。
+    #[test]
+    fn reselecting_the_same_workspace_keeps_loaded_panels() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-1".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(
+            state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/a.rs")], None)
+        );
+
+        let effects = state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        assert!(effects.is_empty(), "同选中不得重复取数：{effects:?}");
+        assert_eq!(state.right_panel.diff.files.len(), 1, "已加载数据必须保留");
+    }
+
+    /// #322：打开工作区在离线时给可执行错误，在线时只请求弹选择器（reducer 不做 I/O）。
+    #[test]
+    fn open_workspace_requires_connection_then_requests_the_directory_picker() {
+        let catalog = catalog();
+        let offline = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: false,
+            snapshot: None,
+            narrow: false,
+            capabilities: None,
+        };
+        let mut state = WorkbenchState::new();
+        assert!(
+            state
+                .dispatch(WorkbenchAction::OpenWorkspace, &offline)
+                .is_empty()
+        );
+        let toast = state.toasts.latest().expect("离线必须给错误");
+        assert_eq!(toast.level, ToastLevel::Danger);
+        assert!(toast.title.contains("无法打开工作区"));
+        assert!(toast.detail.as_deref().is_some_and(|d| d.contains("重连")));
+
+        // 在线且已声明 `workspace_registry`：只请求弹选择器（reducer 不做 I/O）。
+        let declared = DaemonFeatureSet::from_features([DaemonFeature::WorkspaceRegistry]);
+        let online = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: None,
+            narrow: false,
+            capabilities: Some(&declared),
+        };
+        let effects = state.dispatch(WorkbenchAction::OpenWorkspace, &online);
+        assert_eq!(effects, vec![Effect::PickWorkspaceDirectory]);
+        assert_eq!(state.active_workspace, None, "弹选择器阶段不得预先选中");
+    }
+
     #[test]
     fn create_quick_chat_requires_connection_and_reports_offline() {
         let catalog = catalog();
@@ -1882,6 +2355,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            capabilities: None,
         };
         let mut state = WorkbenchState::new();
         assert!(
@@ -2351,6 +2825,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: true,
+            capabilities: None,
         };
         let mut state = WorkbenchState::new();
         let docked_visible = state.inspector.visible;

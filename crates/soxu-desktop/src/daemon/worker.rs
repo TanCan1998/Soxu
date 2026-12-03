@@ -112,6 +112,8 @@ async fn connect_loop(
     loop {
         status.state = ConnectionState::Connecting;
         status.last_error = None;
+        // 重连清缓存：能力位必须由本次握手重新声明，不得沿用上一条连接的结论。
+        status.capabilities = None;
         if !send_status(updates, &status, &mut last_sent) {
             return;
         }
@@ -706,6 +708,8 @@ async fn open_session(
     status.last_applied = Some(baseline);
     status.dropped_events = 0;
     status.last_error = None;
+    // 能力位由握手权威给出：旧版守护进程缺字段时保持 `None`（= 不可用）。
+    status.capabilities = server_hello.capabilities;
 
     let snapshot = std::sync::Arc::new(server_hello.snapshot);
     // 首屏快照必须先于任何事件送达 UI：超时或通道关闭都按可重试连接失败处理，

@@ -59,6 +59,8 @@ pub enum PendingRequestKind {
     PtyResize,
     /// 写入终端输入 / 关闭会话（#308，无成功 Toast）。
     PtyWrite,
+    /// 打开（或重新打开）一个本地 Git 仓库目录作为工作区（#322）。
+    OpenWorkspace,
     /// 其他（保留扩展点，仍会得到明确失败）。
     Other,
 }
@@ -87,6 +89,7 @@ impl PendingRequestKind {
             Self::ScriptInspect => "脚本详情已读取",
             Self::PtyResize => "终端尺寸已同步",
             Self::PtyWrite => "终端输入已投递",
+            Self::OpenWorkspace => "工作区已打开",
             Self::Other => "请求已完成",
         }
     }
@@ -114,6 +117,7 @@ impl PendingRequestKind {
             Self::ScriptInspect => "读取脚本详情失败",
             Self::PtyResize => "调整终端尺寸失败",
             Self::PtyWrite => "终端操作失败",
+            Self::OpenWorkspace => "打开工作区失败",
             Self::Other => "请求失败",
         }
     }
@@ -192,6 +196,8 @@ pub enum RequestContext {
     ScriptInspect { run_id: String },
     /// 终端尺寸：会话键（失败要落回该会话视图）。
     PtyResize { session_id: String },
+    /// 打开工作区：用户选中的绝对路径（Toast 与陈旧判定用）。
+    OpenWorkspace { path: String },
 }
 
 /// 一次结局分派：把后台的 `request_id` 还原为 UI 语义。

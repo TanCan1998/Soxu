@@ -379,3 +379,168 @@ fn existing_shapes_and_version_are_untouched() {
         json!({"request_id":"old","ok":true,"result":{"kind":"ack"},"error":null}),
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue #322：工作区注册写入口（open_workspace / forget_workspace）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn workspace_registry_commands_are_additive_v1() {
+    assert_eq!(PROTOCOL_VERSION, 1, "本 Issue 是 v1 加法，不得提升协议版本");
+    assert_eq!(
+        DaemonFeature::from_token("workspace_registry"),
+        Some(DaemonFeature::WorkspaceRegistry)
+    );
+    // 未知令牌仍必须返回 None（旧客户端遇到新能力时只是忽略）。
+    assert_eq!(DaemonFeature::from_token("not_a_feature"), None);
+    assert_eq!(
+        DaemonFeature::WorkspaceRegistry.token(),
+        "workspace_registry"
+    );
+
+    // 缺省关闭：默认集合里新能力位不可用（fail-closed 前提）。
+    assert!(!DaemonFeatureSet::default().is_enabled(DaemonFeature::WorkspaceRegistry));
+
+    // 旧客户端视图：只声明既有四项时新能力位仍关闭，且没有任何未知令牌。
+    let legacy = DaemonFeatureSet::from_features([
+        DaemonFeature::ManagedScripts,
+        DaemonFeature::Schedules,
+        DaemonFeature::Heartbeats,
+        DaemonFeature::ControlledPty,
+    ]);
+    assert!(!legacy.is_enabled(DaemonFeature::WorkspaceRegistry));
+    assert!(legacy.unknown_tokens().is_empty());
+
+    // 旧客户端读到含新令牌的声明时不报错：未知语义只保留原文，不参与判定。
+    let mixed: DaemonFeatureSet = serde_json::from_str(
+        r#"{"declared":["managed_scripts","workspace_registry","future_capability"]}"#,
+    )
+    .expect("含新令牌的能力声明必须可解析");
+    assert!(mixed.is_enabled(DaemonFeature::ManagedScripts));
+    assert!(mixed.is_enabled(DaemonFeature::WorkspaceRegistry));
+    assert_eq!(mixed.unknown_tokens(), vec!["future_capability"]);
+    let roundtrip: DaemonFeatureSet =
+        serde_json::from_str(&serde_json::to_string(&mixed).expect("序列化能力声明"))
+            .expect("反序列化能力声明");
+    assert_eq!(roundtrip, mixed, "未知令牌必须原样保留");
+}
+
+#[test]
+fn open_and_forget_workspace_wire_shapes() {
+    // label 可省略：解析时缺失即 None（旧构造器不必填该字段）。
+    let decoded: RpcCommand =
+        serde_json::from_value(json!({"method":"open_workspace","params":{"path":"F:/repo"}}))
+            .expect("省略 label 必须可解析");
+    assert_eq!(
+        decoded,
+        RpcCommand::OpenWorkspace {
+            path: "F:/repo".to_owned(),
+            label: None,
+        }
+    );
+    // 重编码后的规范形状：可选字段显式写 null（与既有可选字段同风格）。
+    command("open_workspace", json!({"path":"F:/repo","label":null}));
+    command(
+        "open_workspace",
+        json!({"path":"F:/repo","label":"我的仓库"}),
+    );
+    command("forget_workspace", json!({"workspace_id":"workspace:abc"}));
+
+    let opened = json!({
+        "workspace_id":"workspace:abc",
+        "project_id":"project:def",
+        "project_name":"repo",
+        "display_path":"~/repo",
+        "branch":"main",
+        "isolation":{"kind":"local"},
+        "agent_id":"agy",
+        "model_id":"group/gpt-6.2-astra",
+        "bucket":"done",
+        "summary":"",
+        "diff_stat":"",
+        "label":null,
+        "archived":false,
+        "needs_recovery":false,
+        "recovery_reason":null,
+        "updated_at":TIME
+    });
+    assert_wire::<RpcResponse>(json!({
+        "request_id":"r-1","ok":true,
+        "result":{"kind":"workspace_opened","data":opened},
+        "error":null
+    }));
+
+    // 分支读取失败的降级形状：空分支 + needs_recovery + 可执行原因。
+    let degraded = json!({
+        "workspace_id":"workspace:abc",
+        "project_id":"project:def",
+        "project_name":"repo",
+        "display_path":"~/repo",
+        "branch":"",
+        "isolation":{"kind":"local"},
+        "agent_id":"agy",
+        "model_id":"group/gpt-6.2-astra",
+        "bucket":"done",
+        "summary":"",
+        "diff_stat":"",
+        "label":"我的仓库",
+        "archived":false,
+        "needs_recovery":true,
+        "recovery_reason":"无法读取当前分支：无法读取分支引用文件",
+        "updated_at":TIME
+    });
+    assert_wire::<WorkspaceSummary>(degraded);
+
+    // 单元变体 `Ack` 不携带 `data` 键。
+    assert_wire::<RpcResponse>(json!({
+        "request_id":"r-2","ok":true,"result":{"kind":"ack"},"error":null
+    }));
+}
+
+/// R2 阻断 7：`ServerHello.capabilities` **整个字段缺席**（不是 `null`）时必须仍可解码，
+/// 且语义是「能力未知 / 不可用」。
+///
+/// 这是一条显式回归：不依赖 `#[serde(default)]` 的隐含保证，直接把字段从线上帧里删掉验证。
+#[test]
+fn server_hello_without_capabilities_field_decodes_as_unavailable() {
+    let hello = ServerHello {
+        daemon_version: "0.1.0".to_owned(),
+        daemon_fingerprint: "fp".to_owned(),
+        protocol_version: PROTOCOL_VERSION,
+        magpie_detected: false,
+        capabilities: Some(DaemonFeatureSet::from_features([
+            DaemonFeature::WorkspaceRegistry,
+        ])),
+        snapshot_seq: Some(7),
+        latest_seq: 7,
+        snapshot: StateSnapshot::default(),
+    };
+    let mut value = serde_json::to_value(&hello).expect("握手帧应可序列化");
+    let object = value.as_object_mut().expect("握手帧应为对象");
+    assert!(
+        object.remove("capabilities").is_some(),
+        "夹具必须先真的删掉该字段（而不是置为 null）"
+    );
+
+    let legacy: ServerHello =
+        serde_json::from_value(value).expect("旧版守护进程的握手帧（字段缺席）必须可解码");
+    assert!(
+        legacy.capabilities.is_none(),
+        "字段缺席必须解码为 None（= 能力不可用）"
+    );
+    assert_eq!(legacy.latest_seq, 7);
+
+    // `null` 也是兼容形态（部分旧实现会显式发 null）。
+    let nulled: ServerHello = serde_json::from_value(json!({
+        "daemon_version":"0.1.0",
+        "daemon_fingerprint":"fp",
+        "protocol_version":PROTOCOL_VERSION,
+        "magpie_detected":false,
+        "capabilities":null,
+        "snapshot_seq":null,
+        "latest_seq":0,
+        "snapshot":serde_json::to_value(StateSnapshot::default()).expect("快照")
+    }))
+    .expect("capabilities=null 必须可解码");
+    assert!(nulled.capabilities.is_none());
+}

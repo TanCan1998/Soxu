@@ -379,6 +379,9 @@ async fn handle_ws_socket(
         daemon_fingerprint: state.daemon_fingerprint().to_owned(),
         protocol_version: PROTOCOL_VERSION,
         magpie_detected: state.magpie_detected(),
+        // 能力位在握手中显式下发：客户端只有看到自己需要的那一位才发新命令，
+        // 未声明（含旧版守护进程缺字段）一律按不可用处理。
+        capabilities: Some(state.feature_gate().declared().clone()),
         snapshot_seq: Some(head_seq),
         latest_seq: head_seq,
         snapshot,
