@@ -361,6 +361,182 @@ async fn linked_worktree_can_be_registered() {
     );
 }
 
+/// 路径身份矩阵（R2 阻断 2）：表驱动，断言「每平台至少 1 条期望同 + 1 条期望异/拒绝」。
+///
+/// 8.3 短名造不出来时用运行时探测并在 stderr 打印原因，**不用 `#[ignore]` 静默跳过**：
+/// 同一张表里「长形式 + verbatim」已经把「同一文件对象的不同写法」覆盖住。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AliasExpect {
+    /// 同一文件对象：必须归并到同一行。
+    Same,
+    /// 不同目录：必须是新行。
+    NewRow,
+    /// 该平台/该卷上不应存在该写法：必须如实拒绝且零写入。
+    Rejected,
+}
+
+struct AliasCase {
+    label: &'static str,
+    path: String,
+    expect: AliasExpect,
+}
+
+#[tokio::test]
+async fn path_identity_alias_matrix_holds_per_platform() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-base", &fixture.repo).await);
+
+    // 第二个真实仓库：为「期望异」提供对照行。
+    let other_root = TempDir::new().expect("建立第二仓库父目录");
+    let other = fixture_root(&other_root.path().join("other-repo"));
+    std::fs::create_dir_all(&other).expect("建立第二仓库目录");
+    git_ok(&other, &["init", "--initial-branch=main"]);
+    git_ok(&other, &["config", "user.name", "Fixture"]);
+    git_ok(&other, &["config", "user.email", "fixture@soxu.invalid"]);
+    std::fs::write(other.join("note.txt"), b"other\n").expect("写入第二仓库文件");
+    git_ok(&other, &["add", "--", "."]);
+    git_ok(&other, &["commit", "-m", "other"]);
+
+    let mut cases = vec![
+        AliasCase {
+            label: "尾部分隔符",
+            path: format!("{}/", fixture.repo.display()),
+            expect: AliasExpect::Same,
+        },
+        AliasCase {
+            label: "另一个仓库",
+            path: other.to_string_lossy().into_owned(),
+            expect: AliasExpect::NewRow,
+        },
+    ];
+    // 大小写别名：不敏感卷上必须同，敏感卷上必须如实拒绝。
+    let upper = fixture.repo.to_string_lossy().to_uppercase();
+    cases.push(AliasCase {
+        label: "大小写别名",
+        path: upper.clone(),
+        expect: if Path::new(&upper).exists() {
+            AliasExpect::Same
+        } else {
+            AliasExpect::Rejected
+        },
+    });
+    #[cfg(windows)]
+    {
+        let canonical = std::fs::canonicalize(&fixture.repo).expect("夹具目录可规范化");
+        let canonical_text = canonical.to_string_lossy().into_owned();
+        let long = canonical_text
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&canonical_text)
+            .to_owned();
+        cases.push(AliasCase {
+            label: "长形式",
+            path: long.clone(),
+            expect: AliasExpect::Same,
+        });
+        cases.push(AliasCase {
+            label: "verbatim 前缀",
+            path: format!(r"\\?\{long}"),
+            expect: AliasExpect::Same,
+        });
+        match windows_short_path(Path::new(&long)) {
+            Some(short) if short != long => cases.push(AliasCase {
+                label: "8.3 短名",
+                path: short,
+                expect: AliasExpect::Same,
+            }),
+            _ => eprintln!(
+                "跳过 8.3 短名矩阵行：当前卷未启用短名（长形式 / verbatim 已覆盖同一文件对象的别名）"
+            ),
+        }
+    }
+
+    let mut same = 0usize;
+    let mut different = 0usize;
+    let mut rejected = 0usize;
+    let mut total = 0usize;
+    for case in cases {
+        total += 1;
+        let response = fixture
+            .rpc(
+                &mut ws,
+                &format!("open-{}", case.label),
+                RpcCommand::OpenWorkspace {
+                    path: case.path.clone(),
+                    label: None,
+                },
+            )
+            .await;
+        match case.expect {
+            AliasExpect::Same => {
+                assert!(
+                    response.ok,
+                    "{}：必须成功（路径 {}）：{:?}",
+                    case.label, case.path, response.error
+                );
+                let alias = workspace_of(response);
+                assert_eq!(
+                    alias.workspace_id, opened.workspace_id,
+                    "{}：必须归并为同一行（路径 {}）",
+                    case.label, case.path
+                );
+                same += 1;
+            }
+            AliasExpect::NewRow => {
+                let row = workspace_of(response);
+                assert_ne!(
+                    row.workspace_id, opened.workspace_id,
+                    "{}：不同目录必须是新行",
+                    case.label
+                );
+                different += 1;
+            }
+            AliasExpect::Rejected => {
+                let error = error_of(response);
+                assert_actionable(&error, ErrorCode::ValidationFailed, case.label);
+                rejected += 1;
+            }
+        }
+    }
+
+    assert!(same >= 1, "本平台至少要有 1 条「期望同」的矩阵行");
+    assert!(
+        different + rejected >= 1,
+        "本平台至少要有 1 条「期望异 / 拒绝」的矩阵行"
+    );
+    let (projects, workspaces) = fixture.counts(&mut ws, "counts-1").await;
+    assert_eq!(projects, 1 + different, "只有真不同目录才能新增项目行");
+    assert_eq!(workspaces, 1 + different, "只有真不同目录才能新增工作区行");
+    // 矩阵中每一行都必须真的被执行且被归类（不得默默丢失一行）。
+    assert_eq!(total, same + different + rejected);
+}
+
+/// `GetShortPathName` 的等价手段：用 `cmd` 的 `%~sI` 取 8.3 短名。
+///
+/// 命令写进临时 `.bat` 而不是拼在 `/c` 后面：cmd 不用反斜杠转义引号，
+/// 把带引号的 `for` 语句当 argv 传进去会被重新分词（实测会拼出 `F:\"C:\…"` 这种垃圾）。
+/// 返回 `None` 表示当前卷未启用短名（或无法取得），由调用方降级并打印原因。
+#[cfg(windows)]
+fn windows_short_path(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    let script = parent.join("soxu-short-name.bat");
+    let body = format!("@for %%I in (\"{}\") do @echo %%~sI\r\n", path.display());
+    std::fs::write(&script, body).ok()?;
+    let output = std::process::Command::new("cmd")
+        .arg("/c")
+        .arg(&script)
+        .output()
+        .ok();
+    let _ = std::fs::remove_file(&script);
+    let output = output?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// 阻断 2：大小写不敏感卷上的同一文件对象必须共用同一行。
 #[tokio::test]
 async fn case_alias_spelling_reuses_rows_only_on_insensitive_volumes() {
