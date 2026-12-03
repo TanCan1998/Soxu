@@ -399,20 +399,31 @@ fn verify_repository(
     directory: &WorktreeDirectory,
     deadline: Instant,
 ) -> Result<(), ActionableError> {
-    let probe = match GitProbe::discover() {
-        Ok(probe) => probe,
-        Err(error) => {
-            return Err(ActionableError::new(
-                ErrorCode::ValidationFailed,
-                "本机没有可用的 Git，无法确认所选目录是 Git 仓库",
-                "本次未登记任何项目或工作区，也没有下发事件",
-                "请安装 Git 并确保它在 PATH 中，然后重新选择目录",
-            )
-            .with_diagnostic(format!("git={error}")));
-        }
-    };
+    let probe = GitProbe::discover().map_err(|error| git_unavailable_err(&error))?;
+    verify_repository_with(&probe, directory, deadline)
+}
+
+/// Git 入口不可用时的 fail-closed 错误（四要素，不含真实路径）。
+fn git_unavailable_err(error: &soxu_git::GitError) -> ActionableError {
+    ActionableError::new(
+        ErrorCode::ValidationFailed,
+        "本机没有可用的 Git，无法确认所选目录是 Git 仓库",
+        "本次未登记任何项目或工作区，也没有下发事件",
+        "请安装 Git 并确保它在 PATH 中，然后重新选择目录",
+    )
+    .with_diagnostic(format!("git={error}"))
+}
+
+/// 用指定 Git 入口探测（单测可注入不可执行桩，验证 fail-closed）。
+fn verify_repository_with(
+    probe: &GitProbe,
+    directory: &WorktreeDirectory,
+    deadline: Instant,
+) -> Result<(), ActionableError> {
     let anchor = directory.anchored_path();
     let expected_root = directory.path().to_path_buf();
+    // `GitProbe` 是轻量可克隆句柄（仅持有已校验的可执行文件路径）。
+    let probe = probe.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("soxu-git-probe".to_owned())
@@ -546,6 +557,23 @@ fn read_branch(directory: &WorktreeDirectory, deadline: Instant) -> Result<Strin
 /// 预算耗尽、非 UTF-8）一律返回 `None`，由调用方降级，不上抛错误。
 fn run_bounded_git(root: &Path, args: &[&str], deadline: Instant) -> Option<String> {
     let program = GitProbe::discover().ok()?.program().to_path_buf();
+    run_bounded_git_with(&program, root, args, deadline)
+}
+
+/// 可注入可执行文件的版本（单测用）。
+///
+/// 两条硬约束（R2 阻断 6）：
+/// 1. **预算已耗尽时在 spawn 之前就返回**，绝不白白拉起一个游离子进程；
+/// 2. 一旦 spawn 过，任何提前返回路径（预算耗尽、`try_wait` 出错）都必须
+///    `kill` + `wait` 回收，不得把 git 进程留在后台。
+fn run_bounded_git_with(
+    program: &Path,
+    root: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Option<String> {
+    // 先看预算再 spawn：预算为 0 时连子进程都不启动。
+    deadline.checked_duration_since(Instant::now())?;
     let mut command = Command::new(program);
     command.current_dir(root);
     // 宿主环境里的 `GIT_DIR` / `GIT_WORK_TREE` 等会把查询指向别处，一律剔除。
@@ -567,8 +595,12 @@ fn run_bounded_git(root: &Path, args: &[&str], deadline: Instant) -> Option<Stri
         .stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
     loop {
-        // 预算已耗尽就不再等待：直接降级到下一级（或文件兜底）。
-        let remaining = deadline.checked_duration_since(Instant::now())?;
+        // 预算已耗尽就不再等待，但必须回收已拉起的子进程。
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
@@ -582,7 +614,11 @@ fn run_bounded_git(root: &Path, args: &[&str], deadline: Instant) -> Option<Stri
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20).min(remaining)),
-            Err(_) => return None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
     }
     let mut output = Vec::new();
@@ -1160,21 +1196,102 @@ mod tests {
         );
     }
 
-    /// 预算已耗尽时 `run_bounded_git` 必须立即降级，不得再启动/等待子进程。
+    /// 预算已耗尽时必须在 **spawn 之前** 降级：不得启动任何子进程。
+    ///
+    /// 用真实 Git 的 `init --bare <dir>` 作为诱饵：只要它真被拉起，就会在夹具目录里
+    /// 留下仓库目录，因此「目录不存在」就是「从未 spawn」的可观测证据。
     #[test]
-    fn expired_budget_falls_back_without_running_git() {
+    fn expired_budget_never_spawns_a_git_child() {
+        let git = GitProbe::discover().expect("夹具依赖本机 Git");
+        let fixture = tempfile::TempDir::new().expect("建立夹具目录");
+        let marker = fixture.path().join("marker-repo");
+        let marker_text = marker.to_string_lossy().into_owned();
         let started = Instant::now();
-        let outcome = run_bounded_git(
-            Path::new("."),
-            &["--version"],
+        let outcome = run_bounded_git_with(
+            git.program(),
+            fixture.path(),
+            &["init", "--bare", &marker_text],
             started
                 .checked_sub(Duration::from_secs(1))
                 .unwrap_or(started),
         );
         assert!(outcome.is_none(), "预算耗尽后不得返回任何 Git 输出");
         assert!(
+            !marker.exists(),
+            "预算耗尽时不得 spawn 子进程（诱饵产物出现了）"
+        );
+        assert!(
             started.elapsed() < Duration::from_secs(1),
             "预算耗尽后必须立即降级"
+        );
+    }
+
+    /// 预算在运行中耗尽：必须返回 `None`，且不得把子进程留到 30 秒后。
+    #[test]
+    fn budget_exhaustion_reaps_the_child_instead_of_leaking_it() {
+        // 跨平台选一个会睡很久的系统命令：能立即返回就证明 kill + wait 生效。
+        #[cfg(windows)]
+        let (program, args) = (Path::new("ping"), vec!["-n", "30", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let (program, args) = (Path::new("sleep"), vec!["30"]);
+        let started = Instant::now();
+        let outcome = run_bounded_git_with(
+            program,
+            Path::new("."),
+            &args,
+            started + Duration::from_millis(300),
+        );
+        assert!(outcome.is_none(), "超预算的子命令必须按失败降级");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "超预算必须回收子进程并立即返回，实际耗时 {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Git 入口不可执行（桩）：必须 fail-closed 为四要素错误，而不是降级或 panic。
+    #[test]
+    fn unexecutable_git_program_fails_closed_with_actionable_error() {
+        let fixture = tempfile::TempDir::new().expect("建立夹具目录");
+        let root = fixture
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| fixture.path().to_path_buf());
+        // 构造一个「看着像 Git 但不能执行」的入口：只满足 `GitProbe::new` 的形状要求。
+        let bogus = root.join(if cfg!(windows) {
+            "git-bogus.exe"
+        } else {
+            "git-bogus"
+        });
+        fs::write(&bogus, b"not a real executable").expect("写入桩文件");
+        let probe = GitProbe::new(&bogus).expect("桩文件满足 GitProbe::new 的形状校验");
+
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).expect("建立目录");
+        let directory = WorktreeDirectory::open(&repo).expect("目录链校验应通过");
+        let error =
+            verify_repository_with(&probe, &directory, Instant::now() + Duration::from_secs(3))
+                .expect_err("不可执行的 Git 入口必须被拒");
+        assert_eq!(error.code, ErrorCode::ValidationFailed, "{error:?}");
+        assert!(!error.summary_zh.is_empty());
+        assert!(!error.impact_scope_zh.is_empty());
+        assert!(!error.remediation_zh.is_empty());
+    }
+
+    /// Git 完全不可用时的错误文案固定且可执行（PATH 缺失的等价验证）。
+    #[test]
+    fn missing_git_error_is_actionable() {
+        let error = git_unavailable_err(&soxu_git::GitError::GitNotFound);
+        assert_eq!(error.code, ErrorCode::ValidationFailed);
+        assert!(error.summary_zh.contains("Git"));
+        assert!(!error.impact_scope_zh.is_empty());
+        assert!(error.remediation_zh.contains("PATH"));
+        assert!(
+            error
+                .diagnostic_detail
+                .as_deref()
+                .is_some_and(|detail| detail.starts_with("git=")),
+            "诊断只暴露 Git 错误，不暴露路径"
         );
     }
 
