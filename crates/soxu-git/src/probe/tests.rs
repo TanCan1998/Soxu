@@ -69,3 +69,29 @@ async fn exact_output_limit_is_not_overflow() {
         Err(GitError::OutputLimit)
     ));
 }
+
+/// `discover` 的 fail-closed 路径：搜索路径里没有 `git` 时必须回 `GitNotFound`，
+/// 而不是回退到任何隐式默认值。用注入搜索路径而不是改进程 `PATH`，
+/// 避免与同进程内其它派生 git 的用例竞态。
+#[test]
+fn discover_without_git_on_search_path_fails_closed() {
+    let empty = std::ffi::OsStr::new("");
+    assert!(
+        matches!(
+            GitProbe::discover_in(Some(empty)),
+            Err(GitError::GitNotFound)
+        ),
+        "空搜索路径必须回 GitNotFound"
+    );
+    assert!(
+        matches!(GitProbe::discover_in(None), Err(GitError::GitNotFound)),
+        "缺失搜索路径必须回 GitNotFound"
+    );
+
+    // 正面对照：真实 PATH 里应当能找到 git（与 discover() 同源）。
+    let discovered = GitProbe::discover().expect("夹具环境应当有 git");
+    assert!(
+        discovered.program().is_file(),
+        "解析出的 git 必须是可执行文件"
+    );
+}

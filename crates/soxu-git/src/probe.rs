@@ -94,8 +94,16 @@ impl GitProbe {
     }
 
     pub fn discover() -> Result<Self, GitError> {
-        if let Some(search_path) = std::env::var_os("PATH") {
-            for directory in std::env::split_paths(&search_path).filter(|path| path.is_absolute()) {
+        Self::discover_in(std::env::var_os("PATH").as_deref())
+    }
+
+    /// 与 [`Self::discover`] 同语义，但把搜索路径作为参数注入。
+    ///
+    /// 存在的意义是让「PATH 里找不到 git」这条 fail-closed 路径可被单测覆盖：
+    /// 直接改进程级 `PATH` 会与同进程内其它派生 git 的用例竞态。
+    pub fn discover_in(search_path: Option<&std::ffi::OsStr>) -> Result<Self, GitError> {
+        if let Some(search_path) = search_path {
+            for directory in std::env::split_paths(search_path).filter(|path| path.is_absolute()) {
                 let candidate = directory.join(if cfg!(windows) { "git.exe" } else { "git" });
                 if candidate.is_file() {
                     return Self::new(candidate);

@@ -1302,62 +1302,89 @@ async fn concurrent_open_and_forget_with_running_script_completes_within_5s() {
     assert!(started.ok, "慢脚本必须能启动：{started:?}");
     drop(ws);
 
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
-    let mut handles = Vec::new();
+    // 死锁判据必须能捕获 **std 锁**上的互相等待：`tokio::time::timeout` 只在任务能被
+    // 调度时生效，一旦某条线程阻塞在 std `Mutex` 上就永远不会返回。因此这里用真实
+    // OS 线程 + `std::sync::mpsc::recv_timeout` 做完成信号，与任务书/文档声明一致。
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let mut joins = Vec::new();
     for lane in 0..3u32 {
         let fixture = std::sync::Arc::clone(&fixture);
         let barrier = std::sync::Arc::clone(&barrier);
+        let tx = tx.clone();
         let workspace_id = opened.workspace_id.clone();
-        handles.push(tokio::spawn(async move {
-            let mut ws = fixture.connect().await;
-            // 三路同时起跑：这是 ABBA 的触发条件。
-            barrier.wait().await;
-            for round in 0..5u32 {
-                match lane {
-                    0 => {
-                        let response = fixture
-                            .rpc(
-                                &mut ws,
-                                &format!("forget-{round}"),
-                                RpcCommand::ForgetWorkspace {
-                                    workspace_id: workspace_id.clone(),
-                                },
-                            )
-                            .await;
-                        assert!(!response.ok, "运行中的脚本必须阻断移除：{response:?}");
+        joins.push(std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("构造线程内运行时");
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(async move {
+                    let mut ws = fixture.connect().await;
+                    // 三路同时起跑：这是 ABBA 的触发条件。
+                    barrier.wait();
+                    for round in 0..5u32 {
+                        match lane {
+                            0 => {
+                                let response = fixture
+                                    .rpc(
+                                        &mut ws,
+                                        &format!("forget-{round}"),
+                                        RpcCommand::ForgetWorkspace {
+                                            workspace_id: workspace_id.clone(),
+                                        },
+                                    )
+                                    .await;
+                                assert!(!response.ok, "运行中的脚本必须阻断移除：{response:?}");
+                            }
+                            1 => {
+                                let _ = workspace_of(
+                                    fixture
+                                        .open(&mut ws, &format!("reopen-{round}"), &fixture.repo)
+                                        .await,
+                                );
+                            }
+                            _ => {
+                                let _ = snapshot_of(
+                                    fixture
+                                        .rpc(
+                                            &mut ws,
+                                            &format!("snap-{round}"),
+                                            RpcCommand::GetStateSnapshot,
+                                        )
+                                        .await,
+                                );
+                            }
+                        }
                     }
-                    1 => {
-                        let _ = workspace_of(
-                            fixture
-                                .open(&mut ws, &format!("reopen-{round}"), &fixture.repo)
-                                .await,
-                        );
-                    }
-                    _ => {
-                        let _ = snapshot_of(
-                            fixture
-                                .rpc(
-                                    &mut ws,
-                                    &format!("snap-{round}"),
-                                    RpcCommand::GetStateSnapshot,
-                                )
-                                .await,
-                        );
-                    }
-                }
-            }
+                });
+            }));
+            let _ = tx.send(match outcome {
+                Ok(()) => Ok(()),
+                Err(_) => Err(format!("lane {lane} 断言失败")),
+            });
         }));
     }
+    drop(tx);
 
-    let joined = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for handle in handles {
-            handle.await.expect("工作线程不得 panic");
+    let mut finished = 0usize;
+    let mut failures = Vec::new();
+    while finished < 3 {
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(())) => finished += 1,
+            Ok(Err(reason)) => {
+                failures.push(reason);
+                finished += 1;
+            }
+            Err(_) => panic!(
+                "疑似锁序死锁：并发 open/forget/snapshot 未在 5s 内完成（已完成 {finished}/3）"
+            ),
         }
-    })
-    .await;
-    if joined.is_err() {
-        panic!("疑似锁序死锁：并发 open/forget/snapshot 未在 5s 内完成");
     }
+    for handle in joins {
+        handle.join().expect("工作线程不得 panic");
+    }
+    assert!(failures.is_empty(), "并发轮断言失败：{failures:?}");
 }
 
 // ---------------------------------------------------------------------------
