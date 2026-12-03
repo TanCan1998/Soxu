@@ -390,9 +390,13 @@ async fn path_identity_alias_matrix_holds_per_platform() {
     let opened = workspace_of(fixture.open(&mut ws, "open-base", &fixture.repo).await);
 
     // 第二个真实仓库：为「期望异」提供对照行。
+    // 注意顺序：必须先建目录、再取真实路径。macOS 的 `/var` 本身就是符号链接，
+    // 对尚不存在的路径 canonicalize 会失败并退回未规范化路径，随后
+    // `WorktreeDirectory::open` 会以「含链接祖先」拒绝它（本用例曾在 macOS CI 上因此失败）。
     let other_root = TempDir::new().expect("建立第二仓库父目录");
-    let other = fixture_root(&other_root.path().join("other-repo"));
-    std::fs::create_dir_all(&other).expect("建立第二仓库目录");
+    let other_dir = other_root.path().join("other-repo");
+    std::fs::create_dir_all(&other_dir).expect("建立第二仓库目录");
+    let other = fixture_root(&other_dir);
     git_ok(&other, &["init", "--initial-branch=main"]);
     git_ok(&other, &["config", "user.name", "Fixture"]);
     git_ok(&other, &["config", "user.email", "fixture@soxu.invalid"]);
