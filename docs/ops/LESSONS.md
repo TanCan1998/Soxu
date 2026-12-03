@@ -24,8 +24,6 @@
 | `L-004` | AOCI stdio MCP | `$env:TEMP` 独立 `.mjs` 首包发 `id: 1` `initialize`；**Overview/Maintain 遇宿主单条结果上限截断即停该链**（禁读落地溢出/Search/Entry/scope/源码补 Challenge）；只允许对**同一机器签发批次**做保留 `candidate_id`/`source_sha256`/批次身份的只读分段搬运；source-bound 续做与完整认知验证严格区分 | `L3 · Seen 4×` | `SKILL.md` / 本文 |
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
 | `L-007` | 阻塞即时上报 | 遇冻结模块缺陷或两轮排查未果立刻发 `[BLOCKED / NEED-DECISION]`，主控拆单或 `steer` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
-| `L-009` | `.ps1` 测试退出码 | PowerShell 测试脚本调完负向外部子进程后末尾必写 `exit 0`，防 CI `shell: pwsh` 继承非零 `$LASTEXITCODE` | `L3 · Seen 1×` | `test-*.ps1` / 本文 |
-| `L-010` | PR 关联与防竞态合入 | PR 正文裸写 `Closes #<num>` 不套反引号；合入强制带 `--match-head-commit <reviewed_sha>` | `L3 · Seen 1×` | `CODE_STANDARDS.md` / `SKILL.md` / 本文 |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
 | `L-016` | 测试内子进程等待 | 观察“某子进程是否被派生”时，受测进程 stdin/stdout/stderr 全 `Stdio::null()`，证据只从 trace2 读；等待用 `spawn`+`try_wait`+截止+`kill`+回收窗口，五态可区分（成功/非零退出/超时/观察异常/回收未确认）；禁 `output()` 无界收集 | `L2 · Seen 1×` | 本文 / 波次验收 |
@@ -44,6 +42,8 @@
 | `L-034` | CI 红灯归因顺序 | 失败先归因再动手：`git diff <base>..<head> -- <failing file>` 证明零改动 → 本机串行重复 ≥10 次 → 定位时序/资源假设 → 才判「既有 flaky」或「本 PR 引入」；禁止反复 rerun 掩盖，禁止顺手改无关业务代码 | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 | `L-035` | 能力断言与「缺口」定性 | 凡声称「框架不支持 / 无此 API / 原语缺失」，必须给依赖源码 `file:line`；「本轮未实现」与「框架做不到」严格区分。本波两次误判（动画 API、`ScrollHandle`）都因浅层 grep 就下结论 | `L2 · Seen 2×` | `docs/ops/REVIEW-TEMPLATE.md` 声明核对段 / 本文 |
 | `L-036` | GUI 证据流水线 | 截图必须落盘 + sidecar（`method / request_id / behavior / result`），SHA 表由 `scripts/verify-evidence.ps1` 生成，作者不手写 SHA；自测用 `-SelfTest` | `L2 · Seen 1×` | `scripts/verify-evidence.ps1` / 本文 |
+| `L-037` | 修复轮提交粒度 | 一条阻断 = 一个可回退提交，禁止把多条阻断压进单个巨提交：否则下轮只能整块重验、无法分条归因（`#322` R1 的 `a044f03` 一次改 22 文件，直接导致 R2 冒出 3 条新缺陷却无法定位来源） | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
+| `L-038` | 拒绝语义可达性 | 新增「拒绝」分支时必须同时写一条**「允许路径可达」**用例：`#322` 的 `ForgetWorkspace` 先拒绝活动会话，而全仓会话只归档不删除 → 任何建过会话的工作区永久删不掉，两轮审核才发现 | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 
 ---
 
@@ -262,6 +262,20 @@
 
 ---
 
+### L-037 一条阻断 = 一个可回退提交
+
+- **实例**：`#322` R1 六条阻断被压成一个 22 文件、+2069/−291 的提交 `a044f03`；R2 判出的 3 条新缺陷（ABBA 死锁、激活会话不切换工作区、拒绝语义不可达）全部来自这同一提交，无法分条归因，只能整块重验。
+- **做法**：修复轮按阻断分提交（`fix(tx)` / `fix(identity)` / `fix(git)` / `fix(desktop)` / `fix(registry)` / `docs+test`），每个提交自身可编译、可回退。
+- **判据**：审核模板 §2.4 要求作者给出「阻断 → 提交 SHA」映射；缺失即 REQUEST-CHANGES。
+
+### L-038 拒绝语义必须证明「允许路径可达」
+
+- **实例**：`ForgetWorkspace` 为安全先拒绝「仍有活动会话」的移除，但仓库里 `sessions` 只打 `archived` 标记、从无 `DELETE`，于是 `workspace_has_sessions` 恒真 —— 拒绝分支吃掉了全部正常路径，功能实际永久不可用。
+- **做法**：每写一个 `ErrorCode` 拒绝分支，同时补一条「条件满足时真的能成功」的用例（如 `forget_after_archived_session_succeeds`）。
+- **判据**：`docs/ops/REVIEW-TEMPLATE.md` §2.4 第 5 行；缺该用例即 REQUEST-CHANGES。
+
+---
+
 ## 四、已自动化防呆与低频归档区
 
 > 已被仓库脚本或自动化测试完全机器防呆且连续两个波次零复发的规则迁入本区；单次出现、处置口径已固定且长期低频的规则也在此归档，以遵守活跃表 25 条上限并保持主控日常上下文精干。
@@ -277,4 +291,6 @@
 - `L-008` 系统盘与缓存治理：`L3 · Seen 1×`，已升级为 `PROGRESS.md` §6 的固定回收纪律（工作树归档时连同 `target/`、共享 `.cargo-target` 一并删除，执行前确认无 `cargo`/`rustc`/`soxu-*` 进程），不再依赖浮动提醒，为给 `L-034` 腾出活跃位而归档。
 - `L-015` 管道退出码：`L3 · Seen 1×`，现已由各验证脚本的 `set -euo pipefail` / `$LASTEXITCODE` 检查与 CI 结构固定，为给 `L-035` 腾出活跃位而归档，正文保留在第三节。
 - `L-019` 平台能力夹具：`L2 · Seen 1×`，属一次性平台差异结论，已由 `#311`/`#316` 的跨平台 CI 矩阵覆盖，为给 `L-036` 腾出活跃位而归档，正文保留在第三节。
-- 当前活跃表为 `L-001`、`L-002`、`L-004`、`L-006`、`L-007`、`L-009`、`L-010`、`L-013`、`L-014`、`L-016`、`L-018`、`L-020`、`L-024` ~ `L-036`（共 25 条，仍在上限；再加新条目前须先归档一条）：`L-011`、`L-012`、`L-017`、`L-023` 已归档，`L-024` 晋升为 `L3`；`L-031` 计数更新为 `Seen 5×`（新增 r3 复现性、r2→r3 零回归与 `gpui-pre-windows 0.3.14` 关闭期日志判据，首轮 DPI-unaware `fixture-wide*.png` 结论已作废），规则正文未拆条；`L-004` 计数更新为 `Seen 4×`（新增宿主单条工具结果上限与 Maintain 批次分段搬运边界）；`L-032` 为「子代理派发边界」，本次未新增条目。
+- `L-009` `.ps1` 测试退出码：`L2 · Seen 1×`，现已由各脚本末尾显式 `exit $LASTEXITCODE` / `exit 0` 与 CI 结构固定，为给 `L-037` 腾出活跃位归档，正文保留在第三节。
+- `L-010` PR 关联与防竞态合入：`L3 · Seen 1×`，已固化进 `CODE_STANDARDS.md` §三.2 与合入命令模板（`--match-head-commit <reviewed_sha>`），为给 `L-037` 腾出活跃位归档，正文保留在第三节。
+- 当前活跃表为 `L-001`、`L-002`、`L-004`、`L-006`、`L-007`、`L-013`、`L-014`、`L-016`、`L-018`、`L-020`、`L-024` ~ `L-038`（共 25 条，仍在上限；再加新条目前须先归档一条）
