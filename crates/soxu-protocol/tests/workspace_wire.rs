@@ -496,3 +496,51 @@ fn open_and_forget_workspace_wire_shapes() {
         "request_id":"r-2","ok":true,"result":{"kind":"ack"},"error":null
     }));
 }
+
+/// R2 阻断 7：`ServerHello.capabilities` **整个字段缺席**（不是 `null`）时必须仍可解码，
+/// 且语义是「能力未知 / 不可用」。
+///
+/// 这是一条显式回归：不依赖 `#[serde(default)]` 的隐含保证，直接把字段从线上帧里删掉验证。
+#[test]
+fn server_hello_without_capabilities_field_decodes_as_unavailable() {
+    let hello = ServerHello {
+        daemon_version: "0.1.0".to_owned(),
+        daemon_fingerprint: "fp".to_owned(),
+        protocol_version: PROTOCOL_VERSION,
+        magpie_detected: false,
+        capabilities: Some(DaemonFeatureSet::from_features([
+            DaemonFeature::WorkspaceRegistry,
+        ])),
+        snapshot_seq: Some(7),
+        latest_seq: 7,
+        snapshot: StateSnapshot::default(),
+    };
+    let mut value = serde_json::to_value(&hello).expect("握手帧应可序列化");
+    let object = value.as_object_mut().expect("握手帧应为对象");
+    assert!(
+        object.remove("capabilities").is_some(),
+        "夹具必须先真的删掉该字段（而不是置为 null）"
+    );
+
+    let legacy: ServerHello =
+        serde_json::from_value(value).expect("旧版守护进程的握手帧（字段缺席）必须可解码");
+    assert!(
+        legacy.capabilities.is_none(),
+        "字段缺席必须解码为 None（= 能力不可用）"
+    );
+    assert_eq!(legacy.latest_seq, 7);
+
+    // `null` 也是兼容形态（部分旧实现会显式发 null）。
+    let nulled: ServerHello = serde_json::from_value(json!({
+        "daemon_version":"0.1.0",
+        "daemon_fingerprint":"fp",
+        "protocol_version":PROTOCOL_VERSION,
+        "magpie_detected":false,
+        "capabilities":null,
+        "snapshot_seq":null,
+        "latest_seq":0,
+        "snapshot":serde_json::to_value(StateSnapshot::default()).expect("快照")
+    }))
+    .expect("capabilities=null 必须可解码");
+    assert!(nulled.capabilities.is_none());
+}

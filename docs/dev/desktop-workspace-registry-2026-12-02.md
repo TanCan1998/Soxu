@@ -77,8 +77,14 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
 - 已归档的同路径工作区视为「重新打开」：`archived = false`，`updated_at` 刷新，**id 不变**。
 
 单测（`crates/soxu-daemon/src/state/registry.rs`）：
-`identity_key_normalizes_separators_and_trailing_slashes`、
-`workspace_id_is_stable_and_label_independent`、`project_id_is_derived_from_the_canonical_root_only`。
+`identity_key_follows_native_path_semantics`、
+`workspace_id_is_stable_and_label_independent`、`project_id_is_derived_from_the_canonical_root_only`、
+`redact_home_never_folds_a_sibling_prefix`。
+
+身份口径（R1 修正，仍是本 Issue 的权威定义）：按**原生组件**重建、去尾部分隔符；
+Unix 上 `\` 是合法文件名字符（不折叠大小写），Windows（NTFS）与 macOS（APFS）默认
+大小写不敏感，逐组件折叠。8.3 短名、verbatim 前缀这类「同一文件对象的别名」不靠键串合并，
+而由文件身份比较（Unix `dev+ino`；Windows 长形式去 verbatim）兜底，因此别名共用同一行。
 
 新行默认值：`isolation = Local`、`bucket = Done`、`summary` / `diff_stat` 空串、
 `agent_id` / `model_id` 走与 `CreateSession` 相同的 `reconcile` 兜底（不硬编码模型号）。
@@ -116,11 +122,14 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
    （`.git` 文件 + `gitdir:` 指针）、detached HEAD；与 Git 口径一致，`ref:` 行去掉
    `refs/heads/` 前缀即分支名。
 
-子进程边界（`state/registry.rs::run_bounded_git`）：**硬超时 ≤ 2 s**、不经 shell、
-`current_dir` 显式传入、`stdin=null` / `stderr=null`，并剔除宿主环境里的 `GIT_*`
+子进程边界（`state/registry.rs::run_bounded_git`，R1 修正）：仓库真实性探测与分支读取
+**共享同一个 3 s 总预算**（`GIT_PROBE_BUDGET`），不再出现「多条子命令各自 2 s 串行累加」；
+预算耗尽时**在 spawn 之前**就降级（不留游离子进程），一旦 spawn 过则任何提前返回路径都
+`kill` + `wait` 回收。不经 shell、`current_dir` 显式传入（Linux 用 `/proc/self/fd` 锚路径，
+与「拒绝链接祖先」校验同口径）、`stdin=null` / `stderr=null`，并剔除宿主环境里的 `GIT_*`
 （`GIT_DIR` / `GIT_WORK_TREE` 会把查询指向别处），另置 `GIT_OPTIONAL_LOCKS=0`、
-`GIT_TERMINAL_PROMPT=0`。任何异常（找不到 Git、非 0 退出、超时、非 UTF-8）返回 `None`
-并降级，不上抛错误。
+`GIT_TERMINAL_PROMPT=0`。任何异常（找不到 Git、非 0 退出、超预算、非 UTF-8）对**分支读取**
+返回 `None` 并降级；对**仓库真实性探测**按 fail-closed 回可执行错误（不写行、不发事件）。
 
 三级全失败才落 `branch = ""` + `needs_recovery = true` +
 `recovery_reason = "无法读取当前分支：<原因>"`，登记照常成功、**不 panic**。
@@ -146,7 +155,7 @@ workspace_id = "workspace:" + hex16(SHA-256(project_id + "\0" + 规范化路径)
 | 动作 | `WorkbenchAction::OpenWorkspace` → `Effect::PickWorkspaceDirectory` |
 | 选择器 | `shell.rs::prompt_workspace_directory` 调用 `cx.prompt_for_paths(PathPromptOptions{ directories:true, files:false, multiple:false })`，**与输入舱 `+` → 「选择目录」同源**，不引入第二套选择器 |
 | 请求 | `RpcCommand::OpenWorkspace`，`PendingRequestKind::OpenWorkspace` + `RequestContext::OpenWorkspace{ path }` |
-| 成功 | 走 `WorkbenchAction::ActivateWorkspace` 选中该工作区（**复用 #308 唯一的 `WorkbenchState.active_workspace` 持有者**），再用既有 `RefreshSnapshot` 通道收敛左栏；不重建面板、不新建第二份状态 |
+| 成功 | 走 `WorkbenchAction::RevealWorkspace` 选中该工作区（**复用 #308 唯一的 `WorkbenchState.active_workspace` 持有者**），再用既有 `RefreshSnapshot` 通道收敛左栏；不重建面板、不新建第二份状态 |
 | 失败 | `report_resolutions` 统一出 Danger Toast：标题 `打开工作区失败` + `summary_zh` + `remediation_zh` |
 | 离线 | reducer 直接给 Danger Toast（含「重连」可执行建议），不发请求 |
 
@@ -177,10 +186,12 @@ Linux 上 `/tmp` 也可能是。因此集成测试夹具根在 Unix 上一律取
 | `cargo fmt --all -- --check` | 通过（无 diff） |
 | `cargo clippy -p soxu-protocol -p soxu-daemon -p soxu-cli --all-targets --locked --jobs 2 -- -D warnings` | 0 warning |
 | `cargo clippy -p soxu-desktop --all-targets --locked --jobs 2 -- -D warnings` | 0 warning |
-| `cargo test -p soxu-protocol --locked --jobs 2` | 13 单元 + 7 `git_ops_wire` + 9 `m6_contracts` + 7 `m6_transport` + 9 `workspace_wire`，0 failed |
-| `cargo test -p soxu-daemon --locked --jobs 2` | 73 单元 + `workspace_registry` 9 + `workspace_diff` 6 + `rpc_ws_e2e` 21 + `domain_wiring` 14 + `pty_lifecycle` 21 + `retention` 16 + `schedules` 22 + `scripts_pty` 24 + `worktree_lifecycle` 3 + `daemon_job` 2 + `native_assets` 6，0 failed（仅既有 ignored 项） |
-| `cargo test -p soxu-desktop --locked --jobs 2` | 480 单元 + `daemon_connect` 8 + `daemon_requests` 6 + `inspector_data` 6 + `preview_fixture` 2 + `scripts_pty` 6 + `window_chrome` 12，0 failed |
-| `pwsh -NoProfile -File scripts/check-all.ps1` | 见 PR「提交前自审表」 |
+| `cargo test -p soxu-protocol --test workspace_wire --locked --jobs 2` | 11/11 通过（含字段缺席的 `ServerHello` 解码用例） |
+| `cargo test -p soxu-daemon --lib --locked --jobs 2` | 88/88 通过；含锁序、Git 预算、Git fail-closed 与事务口径用例 |
+| `cargo test -p soxu-daemon --test workspace_registry --locked --jobs 2` | 22 通过 + 1 个明确 ignored 子进程桩；包含路径矩阵、归档会话允许面、并发锁序和无会话三页签契约 |
+| `cargo test -p soxu-desktop --lib --locked --jobs 2` | 488/488 通过；包含跨工作区会话激活和已消失工作区对账用例 |
+| `pwsh -NoProfile -File scripts/check-lock-order.ps1` | exit 0 |
+| `pwsh -NoProfile -File scripts/verify-evidence.ps1 -EvidenceDir <临时证据目录> -Manifest <manifest.md> -FailOnMissingSidecar -RequireInteractionChain` | exit 0；4 张截图 / 4 个 sidecar / SHA 全部一致 |
 
 ### 6.1 新增 stub WS 用例（`crates/soxu-daemon/tests/workspace_registry.rs`）
 
@@ -195,6 +206,11 @@ Linux 上 `/tmp` 也可能是。因此集成测试夹具根在 Unix 上一律取
 | `opening_an_unborn_repository_reports_the_head_branch` | 空仓库（零提交）打开后 `branch` 非空、等于 `.git/HEAD` 指向的分支名、不标记待恢复 |
 | `forget_workspace_removes_rows_and_reports_not_found` | 删行 → `(0,0)`（项目一并清理）；重复移除 `not_found` |
 | `capability_gate_is_fail_closed_and_legacy_clients_ignore_the_new_bit` | 未声明能力位 → `Unsupported` 且零写入；旧客户端视图与新令牌解析；快照往返一致 |
+| `path_identity_alias_matrix_holds_per_platform` | 表驱动长名/尾分隔符/大小写/不同目录；Windows 追加 verbatim 与 8.3 运行时探测 |
+| `forget_is_refused_while_a_session_is_running` | 未归档且非终态会话阻断移除，零行变更、零事件 |
+| `forget_after_archived_session_succeeds` | 已归档会话不再阻断，工作区行可移除，会话审计记录保留 |
+| `concurrent_open_and_forget_with_running_script_completes_within_5s` | Barrier 混合并发，5 秒 `recv`/任务超时失败即报疑似锁序死锁 |
+| `workspace_without_sessions_can_read_diff_files_and_scripts` | 新登记无会话工作区可读 Diff、Files、Scripts；空 `session_id` 仅用于 Uncommitted/BaseRef |
 
 ## 七、实机证据（隔离 daemon，端口 18698）
 
@@ -208,37 +224,45 @@ Soxu Daemon v0.1.0 (protocol v1, magpie=true)
 项目: 1 | 工作区: 1 | 快速对话: 0 | 活跃会话: 0 | 待审批: 0 | 已配对设备: 0
 ```
 
-完整命令序列（实测输出，逐条与验收项对应；经 `POST /api/rpc` 驱动）：
+真实交互链与只读结果核对分开记录：先由 Anode seat 点击入口、通过原生文件夹选择器选中目录，再依次点击右栏四页签；daemon RPC 仅用于客户端结果核对，不作为交互起点。
 
-| # | 动作 | 结果 |
+| # | 真实动作 | 结果 |
 | :--- | :--- | :--- |
-| 1 | `open_workspace` 首次 | `workspace_id = workspace:8bd4a42e…`、`project_id = project:6e435b70…`、`branch = main`、`isolation = {"kind":"local"}`、计数 `(1,1)` |
-| 2 | 换分隔符 + `label="我的仓库"` 重开 | id / project_id 完全相同，`label` 生效，计数仍 `(1,1)` |
-| 3 | 相对路径 / 非 Git 目录 / 含 `..` / 不存在 | 四次 `validation_failed`，三要素齐全，计数仍 `(1,1)` |
-| 4 | `forget_workspace` | `ok=true`、`kind=ack`、计数 `(0,0)`（项目一并清理） |
-| 5 | 重复 `forget_workspace` | `not_found` +「要移除的工作区不存在」 |
-| 6 | 再次 `open_workspace` | id 与首次一致（幂等键跨删除稳定） |
+| 1 | `seat_click` 点击「打开工作区…」 | 原生「选择文件夹」对话框出现 |
+| 2 | picker 文本框键盘输入并点击「选择工作区目录」 | 左栏出现 `registry-demo-repo` 项目/工作区，计数 project=1、workspace=1 |
+| 3 | 点击 Diff | 显示 `README.md` 变更 |
+| 4 | 点击 Files | 显示 `README.md` 文件树 |
+| 5 | 点击 Scripts | 显示 `paseo.json` 且提示未声明受管脚本 |
+| 6 | 点击 Terminal | 显示未连接并提示先选择会话 |
 
-### 7.1 桌面实机截图（`scripts/verify-evidence.ps1` 生成的 SHA 表）
+### 7.1 桌面实机截图（`scripts/verify-evidence.ps1 -FailOnMissingSidecar -RequireInteractionChain`）
 
 | 截图 | 字节 | SHA-256 |
 | :--- | ---: | :--- |
-| `01-empty-open-workspace-entry.png` | 29059 | `9D32886CE734454D1FB0D24C13166105A3CFC3E48BCEBF206DF528A80168283D` |
-| `02-workspace-opened-project-row.png` | 33795 | `D8EF3CCA565618CCCB655EB17CD89B59982FBEB89F1A80AAFBC845D1668763AD` |
+| `01-diff-after-picker.png` | 262886 | `067B4F08D5A1F6F656CA5FC98C019E8248EC1D93D0DF2C4FC8740F87370B1628` |
+| `02-files-after-picker.png` | 258548 | `3E30172262F61A514BF6740458297C02E6E20ABDE6A3B25AFCFED185080D0F90` |
+| `03-scripts-after-picker.png` | 263443 | `6245AEB1A2F79CB1BC42DE6D58E5454320869D88BE8BFCF2140C4D5DDFBAC493` |
+| `04-terminal-after-picker.png` | 262519 | `4E9DD993421F93D8AE25B1F71729EDCC8B329991FE483A7CA38410DC22575294` |
 
-每张图配 `method / request_id / behavior / result` 单行 sidecar（已过 `-FailOnMissingSidecar` 校验）。
+4 张截图、4 个同名 sidecar、manifest 三方一致；脚本现场重算 SHA，且 `-RequireInteractionChain` exit 0。sidecar 首行均含真实 `click` / `picker` / `keyboard` 方法，未使用裸 `POST /api/rpc` 作为交互起点。
 
-**取证环境限制（如实说明）**：取证时当前 Windows 会话处于锁屏状态，屏幕合成不可用
-（`CopyFromScreen` 只能取到锁屏画面），因此改用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)`
-直取窗口表面；锁屏会话下窗口无法获得前台激活，合成鼠标点击不会被命中判定接收，
-所以**「点击入口 → 目录选择器 → 选中行」的交互路径不在截图里**，由以下机器可查证据覆盖：
+| 端口 / 进程 | 取证前 | 启动后 | 收尾后 |
+| :--- | ---: | ---: | ---: |
+| `127.0.0.1:7698` 监听数 | 0 | 0 | 0 |
+| `127.0.0.1:18698` 监听数 | 0 | 1 | 0 |
+| Anode 桌面 job | — | — | 退出码 0 |
+| 隔离 daemon job | — | — | Anode cancel；取消接口未回传退出码 |
+| `soxu-*` 残留进程 | — | 2 | 0 |
 
 | 声称 | 覆盖证据 |
 | :--- | :--- |
-| 点击入口只请求选择器、离线给可执行错误 | `ui::state::tests::open_workspace_requires_connection_then_requests_the_directory_picker` |
-| 成功后展开所属项目并选中工作区 | `ui::state::tests::reveal_workspace_expands_project_and_selects_the_row` |
-| 选择器为既有 `cx.prompt_for_paths`（与输入舱 `+` → 「选择目录」同源） | `shell.rs::prompt_workspace_directory`（唯一调用点，无第二套选择器） |
-| 打开 / 幂等 / 四种拒绝 / 移除 / 旧客户端忽略新能力位 / 空仓库分支 | `crates/soxu-daemon/tests/workspace_registry.rs` 9 个 stub WS 用例 |
+| 点击入口 → 原生目录选择器 → 选中工作区 | Anode `seat_click` / picker / keyboard 实际动作；四张截图与四个真实交互 sidecar |
+| 成功后展开所属项目并选中工作区 | `ui::state::tests::reveal_workspace_expands_project_and_selects_the_row` + Anode 实测 |
+| 选择器为既有 `cx.prompt_for_paths` | `shell.rs::prompt_workspace_directory`（唯一调用点） |
+| 死锁与锁序 | `state::registry_lock_order_tests::*`、`concurrent_open_and_forget_with_running_script_completes_within_5s` |
+| 8.3 / verbatim / 大小写别名归并 | `path_identity_alias_matrix_holds_per_platform`（Windows 运行时探测） |
+| 无会话工作区可读 Diff / Files / Scripts | `workspace_without_sessions_can_read_diff_files_and_scripts` |
+| `ServerHello.capabilities` 字段缺席仍可解码 | `soxu-protocol/tests/workspace_wire.rs::server_hello_without_capabilities_field_decodes_as_unavailable` |
 
 ## 八、明确不做（未覆盖边界）
 
@@ -251,4 +275,20 @@ Soxu Daemon v0.1.0 (protocol v1, magpie=true)
 5. **不做路径持久化配置文件**：没有额外的「最近打开」索引文件，最近打开依赖 SQLite 行本身。
 6. **不做 Worktree 创建**：受控 Worktree 仍只能经宿主接入入口登记；`ForgetWorkspace`
    对这类行显式 `SafetyRedlineBlocked`。
-7. **不新增依赖、不新增错误码、不提升协议版本。**
+7. **不级联删除会话记录**（保留审计）：`ForgetWorkspace` 只把注册行移除，会话行原样保留；
+   因此重新打开同路径会恢复该行，而历史会话仍归属原来的 `workspace_id`。
+   阻断口径只统计**未归档且未到终态**的会话，已结束/已归档的会话不再阻止移除。
+8. **Issue #322 备选方案 2（CLI `soxu workspace add/ls`）未交付**：本 PR 只提供 daemon RPC +
+   桌面入口，CLI 侧工作区子命令属独立工作面。
+9. **不新增依赖、不新增错误码、不提升协议版本。**
+
+## 九、PR 正文不变量 × 用例全名 × 平台表（`REVIEW-TEMPLATE.md §2.4`）
+
+| 不变量 | 用例全名 / 证据 | 平台 |
+| :--- | :--- | :--- |
+| 原子性 + 锁序：事务闭包内只读判断/写入；活动脚本与 PTY 必须在 `order` 之外采集，锁序为 `workspace_lifecycle → domain snapshot → order + SQLite` | `state::registry_lock_order_tests::script_activity_snapshot_must_not_run_inside_the_event_order_lock`；`concurrent_open_and_forget_with_running_script_completes_within_5s`；`scripts/check-lock-order.ps1` exit 0 | Windows / Linux CI |
+| 工作区级唯一权威写入点：打开与移除统一进入 daemon registry handler；桌面选中统一经 `WorkbenchState::select_workspace`，会话激活跨工作区复用该入口 | `ui::state::tests::activating_a_session_from_another_workspace_rebinds_the_panel`；`ui::state::tests::switching_workspace_invalidates_panels_and_inflight_tokens` | Windows / Linux CI |
+| 路径身份矩阵：同一对象别名归并、真实不同目录新行；Windows verbatim/8.3 运行时探测，短名不可用时 stderr 说明 | `path_identity_alias_matrix_holds_per_platform`；`case_alias_spelling_reuses_rows_only_on_insensitive_volumes` | Windows / macOS / Linux |
+| 新代码接回旧端：`ServerHello.capabilities` 缺席解码为不可用；未知/未声明能力保持旧行为；`Uncommitted`/`BaseRef` 可空会话，Checkpoint 仍需会话 | `server_hello_without_capabilities_field_decodes_as_unavailable`；`capability_gate_is_fail_closed_and_legacy_clients_ignore_the_new_bit`；`workspace_without_sessions_can_read_diff_files_and_scripts` | Windows / Linux CI |
+| 每个拒绝都有允许路径：进行中会话/活动终端/脚本阻断移除，但归档会话可移除且记录不级联删除；Git 不可用 fail-closed，正常 Git 可登记 | `forget_is_refused_while_a_session_is_running`；`forget_is_refused_while_a_terminal_is_live`；`forget_after_archived_session_succeeds`；`unexecutable_git_program_fails_closed_with_actionable_error`；`open_workspace_registers_project_and_workspace` | Windows / Linux CI |
+| GUI 证据链：原生目录选择器真实选中后，右栏 Diff/Files/Scripts/Terminal 均可达；4 张截图、4 个 sidecar、SHA 与 manifest 一致 | `soxu-322-r2-evidence/manifest.md`；`verify-evidence.ps1 -FailOnMissingSidecar -RequireInteractionChain` exit 0 | Anode seat 4 / Windows |

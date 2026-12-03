@@ -15,9 +15,11 @@ use futures_util::{SinkExt, StreamExt};
 use soxu_daemon::{DaemonState, FeatureGate, build_router};
 use soxu_protocol::{
     ActionableError, ClientHello, ClientKind, ClosePtyRequest, DaemonEvent, DaemonFeature,
-    DaemonFeatureSet, ErrorCode, EventEnvelope, OpenPtyRequest, PtyCloseReason, PtyCommandResult,
-    PtySize, PtyWorkdirPolicy, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
-    StateSnapshot, WorkspaceSummary,
+    DaemonFeatureSet, ErrorCode, EventEnvelope, ListScriptsRequest, OpenPtyRequest, PtyCloseReason,
+    PtyCommandResult, PtySize, PtyWorkdirPolicy, RpcCommand, RpcRequest, RpcResponse,
+    RpcResultData, RunScriptRequest, ScriptCommandResult, ScriptId, ScriptUserArguments,
+    ServerHello, StateSnapshot, TurnLifecycleState, WorkspaceDiffBase, WorkspaceDiffRequest,
+    WorkspaceFileTreeRequest, WorkspaceSummary,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1081,6 +1083,356 @@ async fn forget_is_refused_while_a_terminal_is_live() {
     }
     assert!(removed.is_some(), "终端关闭后必须能移除工作区");
     assert_eq!(fixture.counts(&mut ws, "counts-2").await, (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// R2 阻断 5：会话阻断口径的「拒绝面 + 允许面」
+// ---------------------------------------------------------------------------
+
+fn workspace_session(
+    session_id: &str,
+    workspace_id: &str,
+    lifecycle: TurnLifecycleState,
+    archived: bool,
+) -> soxu_protocol::SessionSummary {
+    soxu_protocol::SessionSummary {
+        session_id: session_id.to_owned(),
+        target: soxu_protocol::SessionTarget::Workspace {
+            workspace_id: workspace_id.to_owned(),
+        },
+        title: "夹具会话".to_owned(),
+        agent_id: "codex".to_owned(),
+        model_id: "codex-default".to_owned(),
+        thinking: None,
+        permission: soxu_protocol::PermissionLevel::Ask,
+        lifecycle,
+        bucket: soxu_protocol::WorkspaceBucket::Done,
+        archived,
+        native_session_id: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    }
+}
+
+/// 拒绝面：进行中的会话必须阻断移除，且零行变更、零事件。
+#[tokio::test]
+async fn forget_is_refused_while_a_session_is_running() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    fixture
+        .state
+        .upsert_session(workspace_session(
+            "session:running",
+            &opened.workspace_id,
+            TurnLifecycleState::Running,
+            false,
+        ))
+        .expect("写入进行中会话");
+
+    let head = fixture.state.latest_seq().expect("读取事件头");
+    let error = error_of(
+        fixture
+            .rpc(
+                &mut ws,
+                "forget-running",
+                RpcCommand::ForgetWorkspace {
+                    workspace_id: opened.workspace_id.clone(),
+                },
+            )
+            .await,
+    );
+    assert_actionable(&error, ErrorCode::Conflict, "进行中的会话");
+    assert!(
+        error.summary_zh.contains("会话"),
+        "摘要必须点明会话：{}",
+        error.summary_zh
+    );
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
+    assert_eq!(fixture.state.latest_seq().expect("事件头"), head);
+}
+
+/// 允许面：已归档会话不再阻断移除——证明收窄口径后**真的能删**，
+/// 而不是把「不可用」藏进拒绝里；会话记录仍保留（不级联删除，留审计）。
+#[tokio::test]
+async fn forget_after_archived_session_succeeds() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    fixture
+        .state
+        .upsert_session(workspace_session(
+            "session:archived",
+            &opened.workspace_id,
+            TurnLifecycleState::Running,
+            true,
+        ))
+        .expect("写入已归档会话");
+
+    let response = fixture
+        .rpc(
+            &mut ws,
+            "forget-archived",
+            RpcCommand::ForgetWorkspace {
+                workspace_id: opened.workspace_id.clone(),
+            },
+        )
+        .await;
+    assert!(response.ok, "已归档会话不得阻断移除：{response:?}");
+    assert_eq!(fixture.counts(&mut ws, "counts-1").await, (0, 0));
+
+    // 会话行保留（审计），只是不再占用注册行的归属。
+    let snapshot = snapshot_of(
+        fixture
+            .rpc(&mut ws, "snap-1", RpcCommand::GetStateSnapshot)
+            .await,
+    );
+    assert_eq!(snapshot.sessions.len(), 1, "会话记录必须保留（不级联删除）");
+    assert_eq!(snapshot.workspaces.len(), 0, "注册行必须真的被移除");
+}
+
+// ---------------------------------------------------------------------------
+// R2 阻断 1：锁序与并发混合（打开 + 移除 + 脚本运行中移除）
+// ---------------------------------------------------------------------------
+
+/// 受控子进程桩：用测试二进制自身跑一个慢用例，不依赖宿主预装的 python/node。
+#[test]
+#[ignore = "仅供受管脚本用例作为子进程桩"]
+fn slow_script_stub() {
+    std::thread::sleep(std::time::Duration::from_secs(3));
+}
+
+fn stub_arguments(helper: &str) -> Vec<String> {
+    vec![
+        "--exact".to_owned(),
+        helper.to_owned(),
+        "--ignored".to_owned(),
+        "--nocapture".to_owned(),
+    ]
+}
+
+fn program_is_acceptable(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        !text.contains(' ')
+            && !text
+                .chars()
+                .any(|ch| matches!(ch, '&' | '|' | ';' | '<' | '>' | '"' | '\'' | '`' | '$'))
+    })
+}
+
+fn stub_program() -> String {
+    let current = std::env::current_exe().expect("当前测试二进制路径");
+    if program_is_acceptable(&current) {
+        return current.to_string_lossy().into_owned();
+    }
+    let fallback_dir = std::env::temp_dir().join("soxu-322-stub");
+    std::fs::create_dir_all(&fallback_dir).expect("创建桩目录");
+    let target = fallback_dir.join(if cfg!(windows) {
+        "soxu-322-stub.exe"
+    } else {
+        "soxu-322-stub"
+    });
+    std::fs::copy(&current, &target).expect("复制桩二进制");
+    assert!(
+        program_is_acceptable(&target),
+        "受控桩路径仍不满足协议对 program 的约束：{}",
+        target.display()
+    );
+    target.to_string_lossy().into_owned()
+}
+
+/// 写一份只含慢脚本的 `paseo.json`。
+fn write_slow_script_manifest(root: &Path) {
+    let entry = serde_json::json!({
+        "script_id": "slow",
+        "display_name": "慢脚本",
+        "program": stub_program(),
+        "argument_policy": {
+            "fixed_arguments": stub_arguments("slow_script_stub"),
+            "accepts_user_arguments": false,
+            "max_user_arguments": 0,
+            "max_user_argument_bytes": 4096
+        },
+        "workdir": { "kind": "workspace_root" },
+        "risk": "low"
+    });
+    let raw = serde_json::json!({ "scripts": [entry] });
+    std::fs::write(
+        root.join("paseo.json"),
+        serde_json::to_vec_pretty(&raw).expect("清单序列化"),
+    )
+    .expect("写入清单");
+}
+
+/// R2 阻断 1：脚本运行期间的「移除 + 重新打开 + 快照」并发混合必须在 5s 内收敛。
+///
+/// 旧实现会在持有事件顺序锁的事务闭包里取脚本生命周期锁，与脚本线程的
+/// 「lifecycle → order」形成 ABBA。这里用 `Barrier` 让三路同时起跑（最大化交错窗口），
+/// 再用 5s 超时兜底：真死锁时超时失败并明确报「疑似锁序死锁」，而不是把 CI 挂死。
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_open_and_forget_with_running_script_completes_within_5s() {
+    let fixture = std::sync::Arc::new(
+        RegistryFixture::new(vec![
+            DaemonFeature::WorkspaceRegistry,
+            DaemonFeature::ManagedScripts,
+        ])
+        .await,
+    );
+    write_slow_script_manifest(&fixture.repo);
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+
+    let started = fixture
+        .rpc(
+            &mut ws,
+            "run-slow",
+            RpcCommand::RunScript(RunScriptRequest {
+                workspace_id: opened.workspace_id.clone(),
+                script_id: ScriptId::try_from("slow".to_owned()).expect("脚本标识"),
+                user_arguments: ScriptUserArguments::default(),
+                idempotency_key: None,
+                approval_id: None,
+            }),
+        )
+        .await;
+    assert!(started.ok, "慢脚本必须能启动：{started:?}");
+    drop(ws);
+
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
+    let mut handles = Vec::new();
+    for lane in 0..3u32 {
+        let fixture = std::sync::Arc::clone(&fixture);
+        let barrier = std::sync::Arc::clone(&barrier);
+        let workspace_id = opened.workspace_id.clone();
+        handles.push(tokio::spawn(async move {
+            let mut ws = fixture.connect().await;
+            // 三路同时起跑：这是 ABBA 的触发条件。
+            barrier.wait().await;
+            for round in 0..5u32 {
+                match lane {
+                    0 => {
+                        let response = fixture
+                            .rpc(
+                                &mut ws,
+                                &format!("forget-{round}"),
+                                RpcCommand::ForgetWorkspace {
+                                    workspace_id: workspace_id.clone(),
+                                },
+                            )
+                            .await;
+                        assert!(!response.ok, "运行中的脚本必须阻断移除：{response:?}");
+                    }
+                    1 => {
+                        let _ = workspace_of(
+                            fixture
+                                .open(&mut ws, &format!("reopen-{round}"), &fixture.repo)
+                                .await,
+                        );
+                    }
+                    _ => {
+                        let _ = snapshot_of(
+                            fixture
+                                .rpc(
+                                    &mut ws,
+                                    &format!("snap-{round}"),
+                                    RpcCommand::GetStateSnapshot,
+                                )
+                                .await,
+                        );
+                    }
+                }
+            }
+        }));
+    }
+
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for handle in handles {
+            handle.await.expect("工作线程不得 panic");
+        }
+    })
+    .await;
+    if joined.is_err() {
+        panic!("疑似锁序死锁：并发 open/forget/snapshot 未在 5s 内完成");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// R2 阻断 7：#332 契约接回——无会话工作区也能读 Diff / Files / Scripts
+// ---------------------------------------------------------------------------
+
+/// 新登记但**没有会话**的工作区：三个只读入口都能按工作区维度取到结果。
+#[tokio::test]
+async fn workspace_without_sessions_can_read_diff_files_and_scripts() {
+    let fixture = RegistryFixture::new(vec![
+        DaemonFeature::WorkspaceRegistry,
+        DaemonFeature::WorkspaceDiff,
+        DaemonFeature::WorkspaceFileTree,
+        DaemonFeature::ManagedScripts,
+    ])
+    .await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+
+    // Diff：空 session_id 在 Uncommitted / BaseRef 下合法（#332）。
+    for base in [
+        WorkspaceDiffBase::Uncommitted,
+        WorkspaceDiffBase::BaseRef {
+            reference: "HEAD".to_owned(),
+        },
+    ] {
+        let response = fixture
+            .rpc(
+                &mut ws,
+                "diff-no-session",
+                RpcCommand::GetWorkspaceDiff(WorkspaceDiffRequest {
+                    workspace_id: opened.workspace_id.clone(),
+                    session_id: String::new(),
+                    base,
+                    paths: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(response.ok, "无会话工作区必须能读 Diff：{response:?}");
+        let RpcResultData::WorkspaceDiff(diff) = response.result.expect("必须带结果") else {
+            panic!("期望 workspace_diff");
+        };
+        assert_eq!(diff.session_id, "", "结果必须原样回填空会话");
+    }
+
+    // Files：只需要 workspace_id。
+    let files = fixture
+        .rpc(
+            &mut ws,
+            "files-no-session",
+            RpcCommand::ListWorkspaceFiles(WorkspaceFileTreeRequest {
+                workspace_id: opened.workspace_id.clone(),
+                directory_prefix: None,
+                max_entries: None,
+                max_depth: None,
+                include_ignored: false,
+                include_untracked: true,
+            }),
+        )
+        .await;
+    assert!(files.ok, "无会话工作区必须能读文件清单：{files:?}");
+
+    // Scripts：未声明清单时给空清单而不是拒绝。
+    let scripts = fixture
+        .rpc(
+            &mut ws,
+            "scripts-no-session",
+            RpcCommand::ListScripts(ListScriptsRequest {
+                workspace_id: opened.workspace_id.clone(),
+            }),
+        )
+        .await;
+    assert!(scripts.ok, "无会话工作区必须能读脚本清单：{scripts:?}");
+    let RpcResultData::ManagedScript(ScriptCommandResult::Listed(listing)) =
+        scripts.result.expect("必须带结果")
+    else {
+        panic!("期望脚本清单");
+    };
+    assert!(listing.scripts.is_empty(), "未声明脚本时清单应为空");
 }
 
 // ---------------------------------------------------------------------------

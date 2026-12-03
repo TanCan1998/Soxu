@@ -1109,9 +1109,7 @@ impl DaemonState {
     /// `CreateSession`。存在该入口的原因：`ForgetWorkspace` 的阻断口径需要能被
     /// 端到端验证（进行中会话阻断 / 已归档会话不阻断）。
     pub fn upsert_session(&self, session: SessionSummary) -> Result<(), ActionableError> {
-        self.store
-            .upsert_session(&session)
-            .map_err(internal_err)?;
+        self.store.upsert_session(&session).map_err(internal_err)?;
         self.emit(DaemonEvent::SessionUpdated(session))?;
         Ok(())
     }
