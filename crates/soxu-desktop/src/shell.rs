@@ -376,7 +376,7 @@ impl WorkbenchShell {
                 self.runtime.apply_snapshot(&snapshot);
                 self.record_chat_sessions(&snapshot);
                 self.daemon.status = status;
-                self.sync_snapshot_state();
+                self.sync_snapshot_state(cx);
                 self.pending_composer_snapshot = Some(snapshot);
                 self.timeline_dirty = true;
                 self.force_timeline_flush = true;
@@ -439,7 +439,7 @@ impl WorkbenchShell {
                     .applied_events
                     .saturating_add(u64::try_from(events.len()).unwrap_or(u64::MAX));
                 self.daemon.status = status;
-                self.sync_snapshot_state();
+                self.sync_snapshot_state(cx);
                 for session_id in idle_sessions {
                     self.on_session_idle(&session_id, cx);
                 }
@@ -470,13 +470,29 @@ impl WorkbenchShell {
     }
 
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
-    fn sync_snapshot_state(&mut self) {
+    ///
+    /// 同时做一次工作区对账：`ForgetWorkspace` 之后选中可能指向已消失的行，
+    /// 必须当场清选中并失效右栏，而不是等用户点到空行才发现。
+    fn sync_snapshot_state(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.daemon.projection.snapshot().map(Arc::clone) else {
             return;
         };
         self.state.tabs.sync_from_sessions(&snapshot.sessions);
         self.rebuild_rows(Some(&snapshot));
         self.rebuild_catalog(Some(&snapshot));
+        let known: Vec<String> = snapshot
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.workspace_id.clone())
+            .collect();
+        if self.state.reconcile_workspaces(&known) {
+            self.toasts_push(
+                ToastLevel::Info,
+                "选中的工作区已移除".to_owned(),
+                Some("已在左栏清除选中并失效右栏数据；需要时可以重新打开该目录".to_owned()),
+                cx,
+            );
+        }
     }
 
     /// 记录快速对话「页签 ID → 真实会话 ID」映射。
@@ -1139,6 +1155,19 @@ impl WorkbenchShell {
         WorkbenchGeometry::for_logical_size(viewport.0, viewport.1).plan
     }
 
+    /// 当前权威工作区的请求作用域：`(workspace_id, 会话 id)`。
+    ///
+    /// 会话 id 只有在「当前页签会话属于该工作区」时才非空；否则返回**空串**，
+    /// 由 #332 契约按工作区维度解析（空串只对 `Uncommitted` / `BaseRef` 合法）。
+    fn active_workspace_scope(&self) -> Option<(String, String)> {
+        let workspace_id = self.active_workspace_id()?;
+        let session_id = self
+            .active_workspace_session()
+            .map(|(_, session_id)| session_id)
+            .unwrap_or_default();
+        Some((workspace_id, session_id))
+    }
+
     /// 当前工作区 ID（文件清单只需要工作区，不需要会话）。
     fn active_workspace_id(&self) -> Option<String> {
         // 工作区级请求（文件清单 / 脚本 / 终端）只看选中，不靠会话推断：
@@ -1168,18 +1197,33 @@ impl WorkbenchShell {
             cx.notify();
             return;
         }
-        let Some((workspace_id, session_id)) = self.active_workspace_session() else {
+        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
                 crate::right_panel::DiffLoadState::Unavailable {
-                    summary: "该工作区还没有可用的会话".to_owned(),
-                    remediation: "先在该工作区创建会话再查看变更；无会话工作区的普通 Diff 由独立契约提供，当前版本暂不可读".to_owned(),
+                    summary: "尚未选中工作区".to_owned(),
+                    remediation: "在左栏选中工作区后重试；快速对话没有工作树".to_owned(),
                 },
             );
             cx.notify();
             return;
         };
+        // 契约（#332）：空会话只适用于不依赖会话作用域的基准；Checkpoint 仍需会话。
+        if session_id.is_empty() && matches!(base, crate::right_panel::DiffBase::Checkpoint(_)) {
+            self.state.right_panel.diff.begin_list(None);
+            self.state.right_panel.diff.fail_list(
+                &base,
+                crate::right_panel::DiffLoadState::Unavailable {
+                    summary: "Checkpoint 基准必须绑定会话".to_owned(),
+                    remediation:
+                        "切回「未提交」或「基准引用」可按工作区查看；Checkpoint 请在会话内查看"
+                            .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let command =
             crate::daemon::inspector::workspace_diff_command(&workspace_id, &session_id, &base);
         let context = RequestContext::DiffList {
@@ -1223,18 +1267,32 @@ impl WorkbenchShell {
             cx.notify();
             return;
         }
-        let Some((workspace_id, session_id)) = self.active_workspace_session() else {
+        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
                 crate::right_panel::PatchState::Unavailable {
-                    summary: "尚未选中工作区会话".to_owned(),
-                    remediation: "在左栏打开一个工作区会话后再查看补丁".to_owned(),
+                    summary: "尚未选中工作区".to_owned(),
+                    remediation: "在左栏选中工作区后重试".to_owned(),
                 },
             );
             cx.notify();
             return;
         };
+        if session_id.is_empty() && matches!(base, crate::right_panel::DiffBase::Checkpoint(_)) {
+            self.state.right_panel.diff.fail_review_unbound(
+                &base,
+                &path,
+                crate::right_panel::PatchState::Unavailable {
+                    summary: "Checkpoint 基准必须绑定会话".to_owned(),
+                    remediation:
+                        "切回「未提交」或「基准引用」可按工作区查看补丁；Checkpoint 请在会话内查看"
+                            .to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let command =
             crate::daemon::inspector::diff_review_command(&workspace_id, &session_id, &base, &path);
         let context = RequestContext::DiffReview {
@@ -1678,15 +1736,26 @@ impl WorkbenchShell {
         if !self.state.inspector.visible {
             return;
         }
-        let has_workspace_session = self.active_workspace_session().is_some();
         let has_workspace = self.active_workspace_id().is_some();
+        let has_workspace_session = self
+            .active_workspace_scope()
+            .is_some_and(|(_, session_id)| !session_id.is_empty());
+        // 契约（#332）：Checkpoint 基准必须有会话，其余基准只看工作区。
+        let diff_ready = if matches!(
+            self.state.right_panel.diff.base,
+            crate::right_panel::DiffBase::Checkpoint(_)
+        ) {
+            has_workspace_session
+        } else {
+            has_workspace
+        };
         match self.state.right_panel.active {
             crate::right_panel::RightPanelTab::Diff
                 if self.state.right_panel.diff.load == crate::right_panel::DiffLoadState::Idle
                     || (matches!(
                         self.state.right_panel.diff.load,
                         crate::right_panel::DiffLoadState::Unavailable { .. }
-                    ) && has_workspace_session) =>
+                    ) && diff_ready) =>
             {
                 self.state.right_panel.diff.begin_list(None);
                 self.request_diff_list(cx);

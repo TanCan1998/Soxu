@@ -740,7 +740,7 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::ActivateWorkspace(workspace_id) => self.select_workspace(workspace_id),
-            WorkbenchAction::ActivateSession(session_id) => self.activate_session(&session_id),
+            WorkbenchAction::ActivateSession(session_id) => self.activate_session(&session_id, ctx),
             WorkbenchAction::OpenTab(tab) => {
                 self.tabs.open(tab);
                 Vec::new()
@@ -1497,9 +1497,34 @@ impl WorkbenchState {
         }
     }
 
-    fn activate_session(&mut self, session_id: &str) -> Vec<Effect> {
+    /// 激活会话；若它属于另一个工作区，选中与右栏绑定**同步切过去**。
+    ///
+    /// 阻断 4：旧实现只切页签、不动 `active_workspace`，于是跨工作区切会话后右栏仍按
+    /// 旧选中取数（Files/Scripts 读旧数据，Diff 落到「没有可用会话」空态）。
+    /// 现在会话激活与「选中 → rebind」走同一个权威写入口 [`Self::select_workspace`]。
+    fn activate_session(&mut self, session_id: &str, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        let workspace_id = ctx
+            .snapshot
+            .and_then(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .find(|session| session.session_id == session_id)
+            })
+            .and_then(|session| match &session.target {
+                soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                    Some(workspace_id.clone())
+                }
+                soxu_protocol::SessionTarget::QuickChat { .. } => None,
+            });
+        let mut effects = Vec::new();
+        if let Some(workspace_id) = workspace_id
+            && self.active_workspace.as_deref() != Some(workspace_id.as_str())
+        {
+            effects.extend(self.select_workspace(workspace_id));
+        }
         if self.tabs.activate(session_id) {
-            return Vec::new();
+            return effects;
         }
         // 会话还不在页签里（例如左栏尚未同步快照）：给出可执行反馈而不是静默。
         self.toasts.push(
@@ -1508,7 +1533,7 @@ impl WorkbenchState {
             Some("先连接守护进程刷新工作台状态，再从命令面板重新打开".to_owned()),
             0,
         );
-        Vec::new()
+        effects
     }
 
     fn warn_locked(&mut self, what: &str, now_ms: u64) {
@@ -1601,6 +1626,23 @@ impl WorkbenchState {
         vec![Effect::PickWorkspaceDirectory]
     }
 
+    /// 对账：选中的工作区已不在快照里时，清选中并让右栏失效。
+    ///
+    /// `ForgetWorkspace` 只删注册行、不级联会话，因此工作区行消失后仍可能有旧会话；
+    /// 若不在此对账，选中会悬空指向一个不存在的行，Files/Scripts 读旧数据、
+    /// Diff 卡在「没有可用会话」空态。返回 `true` 表示发生了对账。
+    pub fn reconcile_workspaces(&mut self, known: &[String]) -> bool {
+        let Some(selected) = self.active_workspace.clone() else {
+            return false;
+        };
+        if known.iter().any(|workspace_id| workspace_id == &selected) {
+            return false;
+        }
+        self.active_workspace = None;
+        self.right_panel.rebind_workspace(None);
+        true
+    }
+
     /// 选中工作区：**工作区级请求的权威目标**。
     ///
     /// 切换选中时只做两件事：改写权威目标 + 让右栏旧数据与在途令牌失效，
@@ -1616,7 +1658,7 @@ impl WorkbenchState {
     /// 执行命令面板返回的语义动作。
     fn run_search_action(&mut self, action: SearchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
         match action {
-            SearchAction::OpenSession { session_id } => self.activate_session(&session_id),
+            SearchAction::OpenSession { session_id } => self.activate_session(&session_id, ctx),
             SearchAction::OpenFile { path } => {
                 self.inspector.visible = true;
                 self.toasts.push(
@@ -2039,6 +2081,132 @@ mod tests {
             state.dispatch(WorkbenchAction::OpenWorkspace, &ready),
             vec![Effect::PickWorkspaceDirectory]
         );
+    }
+
+    /// 阻断 4：切到属于另一工作区的会话时，选中与会话绑定必须同步切过去。
+    #[test]
+    fn activating_a_session_from_another_workspace_rebinds_the_panel() {
+        let catalog = catalog();
+        let snapshot = StateSnapshot {
+            sessions: vec![soxu_protocol::SessionSummary {
+                session_id: "session:b".to_owned(),
+                target: soxu_protocol::SessionTarget::Workspace {
+                    workspace_id: "workspace:b".to_owned(),
+                },
+                title: "B 工作区会话".to_owned(),
+                agent_id: "codex".to_owned(),
+                model_id: "codex-default".to_owned(),
+                thinking: None,
+                permission: soxu_protocol::PermissionLevel::Ask,
+                lifecycle: soxu_protocol::TurnLifecycleState::Idle,
+                bucket: soxu_protocol::WorkspaceBucket::Done,
+                archived: false,
+                native_session_id: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }],
+            ..StateSnapshot::default()
+        };
+        let context = ActionContext {
+            now_ms: 0,
+            catalog: &catalog,
+            connected: true,
+            snapshot: Some(&snapshot),
+            narrow: false,
+            capabilities: None,
+        };
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        // 夹具：右栏已经加载了 A 工作区的数据并持有在途令牌。
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-a".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(
+            state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/a.rs")], None)
+        );
+
+        // 会话属于 B 工作区：激活它必须把选中改到 B。
+        state.tabs.open(SessionTab::new(
+            "session:b",
+            "B 工作区会话",
+            "codex",
+            TabStatus::Idle,
+        ));
+        state.dispatch(
+            WorkbenchAction::ActivateSession("session:b".to_owned()),
+            &context,
+        );
+        assert_eq!(
+            state.active_workspace.as_deref(),
+            Some("workspace:b"),
+            "会话所属工作区必须是新的选中"
+        );
+        assert_eq!(
+            state.right_panel.bound_workspace.as_deref(),
+            Some("workspace:b"),
+            "右栏必须重新绑定到新工作区"
+        );
+        assert!(
+            state.right_panel.diff.files.is_empty() && state.right_panel.diff.list_token.is_none(),
+            "旧工作区的清单与令牌必须全部失效"
+        );
+    }
+
+    /// 阻断 5：选中的工作区被移除后，选中与右栏必须当场对账（不留悬空选中）。
+    #[test]
+    fn removed_active_workspace_clears_selection_and_panel() {
+        let catalog = catalog();
+        let context = ctx(0, &catalog);
+        let mut state = WorkbenchState::new();
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:a".to_owned(),
+                workspace_id: "workspace:a".to_owned(),
+            },
+            &context,
+        );
+        let token = crate::right_panel::DiffListToken {
+            request_id: "desktop-rpc-1".to_owned(),
+            base: crate::right_panel::DiffBase::Uncommitted,
+        };
+        state.right_panel.diff.begin_list(Some(token.clone()));
+        assert!(
+            state
+                .right_panel
+                .diff
+                .apply_list(&token, vec![diff_file("src/a.rs")], None)
+        );
+
+        // 快照里已经没这个工作区了。
+        assert!(state.reconcile_workspaces(&["workspace:b".to_owned()]));
+        assert_eq!(state.active_workspace, None, "悬空选中必须清掉");
+        assert_eq!(state.right_panel.bound_workspace, None);
+        assert!(
+            state.right_panel.diff.files.is_empty() && state.right_panel.diff.list_token.is_none(),
+            "右栏必须因对账而失效"
+        );
+
+        // 仍在快照里的工作区不得被误清。
+        state.dispatch(
+            WorkbenchAction::RevealWorkspace {
+                project_id: "project:b".to_owned(),
+                workspace_id: "workspace:b".to_owned(),
+            },
+            &context,
+        );
+        assert!(!state.reconcile_workspaces(&["workspace:b".to_owned()]));
+        assert_eq!(state.active_workspace.as_deref(), Some("workspace:b"));
     }
 
     /// 阻断 5：切换选中工作区必须失效已加载面板与在途令牌，并按当前页签重新取数。
