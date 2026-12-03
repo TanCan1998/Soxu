@@ -229,6 +229,18 @@
 
 > 用户已明确授权「缓存与工作树随回收一起清理，不用告知」。执行前均先确认无活动 `cargo`/`rustc` 与残留 `soxu-*` 进程。
 
+**常规工具（2026-12-03 起）**：用 `scripts/clean-targets.ps1` 盘点/回收，不再手写删除命令。
+
+```powershell
+pwsh -NoProfile -File scripts/clean-targets.ps1                       # 盘点：路径 / 大小 / 最近写入距今
+pwsh -NoProfile -File scripts/clean-targets.ps1 -Remove <path>        # 删单个（三道检查）
+pwsh -NoProfile -File scripts/clean-targets.ps1 -RemoveStale -StaleMinutes 60
+```
+
+三道检查缺一不可：无任何 `cargo`/`rustc` 进程、路径在允许根内（`D:/soxu-build/**`、`<worktree>/target`、主检出 `target`）、目标 30 秒内无写入。**不做归属推断**（哪个 target 属哪个代理容易误判），只接受显式路径或“长时间未写入”两个判据。
+
+**纪律**：PR 合入 / 工作树归档后，当批删除该树的 `target/` 与对应 `D:/soxu-build/<name>`；只保留当前活跃代理的缓存。2026-12-03 已回收 `feat-322-workspace-registry/target`（33.6 GiB，旧 F 盘构建残留），F 盘 17.8 → 48.4 GiB。
+
 **已完成**
 
 | 对象 | 处置 | 回收量 |
