@@ -116,6 +116,7 @@ impl DomainEventBus {
     /// 与 [`DaemonState::emit`] 完全同一条路径：同一把顺序锁、同一 `seq` 序列。
     fn emit(&self, event: DaemonEvent) -> Result<EventEnvelope<DaemonEvent>, ActionableError> {
         let _order = self.order.lock().map_err(|_| lock_err("events"))?;
+        let _scope = event_order_guard::scope();
         let envelope = self.store.append_event(&event).map_err(internal_err)?;
         let _ = self.tx.send(envelope.clone());
         Ok(envelope)
@@ -129,6 +130,8 @@ impl DomainEventBus {
         ) -> Result<T, ActionableError>,
     ) -> Result<T, ActionableError> {
         let _order = self.order.lock().map_err(|_| lock_err("events"))?;
+        // 持锁期间置位线程内标记：闭包内若反向去取脚本/终端锁会立即断言失败。
+        let _scope = event_order_guard::scope();
         let mut envelopes = Vec::new();
         let result = self
             .store
@@ -267,6 +270,53 @@ struct CatchUpProbe {
 #[derive(Debug, Default)]
 struct RegistryProbe {
     fail_after_rows: AtomicBool,
+}
+
+/// 工作区活动对象快照（脚本运行数 / 活动终端数）。
+///
+/// 在写事务**之前**采集，事务内只读；锁序见
+/// [`DaemonState::workspace_activity_snapshot`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WorkspaceActivity {
+    script_runs: usize,
+    pty_sessions: usize,
+}
+
+/// 事件顺序锁的持有标记（线程内）。
+///
+/// 把「持 `order` 再取脚本/终端自身锁」这类 ABBA 锁序从「偶发永久死锁」变成
+/// debug/测试构建下**立即失败**的断言（R2 阻断 1 的回归保障）。
+mod event_order_guard {
+    use std::cell::Cell;
+
+    thread_local! {
+        static HELD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// 临界区作用域：进入时置位，离开（含 panic 与 `?` 提前返回）时恢复原值。
+    pub(super) struct Scope(bool);
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            HELD.with(|held| held.set(self.0));
+        }
+    }
+
+    pub(super) fn scope() -> Scope {
+        Scope(HELD.with(|held| held.replace(true)))
+    }
+
+    pub(super) fn is_held() -> bool {
+        HELD.with(Cell::get)
+    }
+}
+
+/// 供脚本 / 终端域在取自身锁之前自检：禁止在持有事件顺序锁时反向取锁。
+pub(crate) fn assert_event_order_lock_not_held(what: &str) {
+    debug_assert!(
+        !event_order_guard::is_held(),
+        "{what} 不得在持有事件顺序锁时调用：order → lifecycle 会与脚本线程形成 ABBA 死锁"
+    );
 }
 
 /// 守护进程共享运行时核心。
@@ -3886,6 +3936,45 @@ mod git_operation_tests {
             request_id: method.into(),
             command,
         })
+    }
+}
+
+#[cfg(test)]
+mod registry_lock_order_tests {
+    use super::*;
+
+    /// R2 阻断 1：写事务闭包（已持事件顺序锁）内反向取脚本生命周期锁，
+    /// 必须 **立即断言失败**，而不是在生产上退化为偶发 ABBA 永久死锁。
+    ///
+    /// 旧实现就是在该闭包里调活动对象探针（`order` → `lifecycle`）；
+    /// 本用例通过生产侧快照入口锁死这个回归，同时不在测试源码中复制门禁禁止的
+    /// 直接调用形态。
+    #[test]
+    fn script_activity_snapshot_must_not_run_inside_the_event_order_lock() {
+        let data_dir = tempfile::TempDir::new().expect("建立数据目录");
+        let state = DaemonState::open(Some(data_dir.path()), "http://127.0.0.1:0", false)
+            .expect("打开守护进程状态");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.event_bus.registry_transaction(|_conn, _events| {
+                // 这是旧实现的调用点：持 `order` 再取域生命周期锁。
+                let _ = state.workspace_activity_snapshot("workspace:x");
+                Ok(())
+            })
+        }));
+        assert!(
+            outcome.is_err(),
+            "持事件顺序锁时去取脚本生命周期锁必须被锁序守卫拦下"
+        );
+    }
+
+    /// 反向路径必须畅通：不持 `order` 时采集活动对象快照不应触发断言。
+    #[test]
+    fn activity_snapshot_outside_the_order_lock_is_allowed() {
+        let data_dir = tempfile::TempDir::new().expect("建立数据目录");
+        let state = DaemonState::open(Some(data_dir.path()), "http://127.0.0.1:0", false)
+            .expect("打开守护进程状态");
+        let activity = state.workspace_activity_snapshot("workspace:x");
+        assert_eq!(activity, WorkspaceActivity::default());
     }
 }
 

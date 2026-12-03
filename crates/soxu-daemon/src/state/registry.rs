@@ -11,7 +11,7 @@
 //!   否则普通仓库永远打不开；
 //! - **不 panic**：分支读不到只降级为 `needs_recovery = true` + `recovery_reason`。
 
-use super::{DaemonState, internal_err, lock_err};
+use super::{DaemonState, WorkspaceActivity, internal_err, lock_err};
 use crate::store::SqliteStore;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -844,10 +844,18 @@ impl DaemonState {
     ) -> Result<RpcResultData, ActionableError> {
         self.feature_gate
             .require(DaemonFeature::WorkspaceRegistry)?;
+        // 锁序铁律（R2 阻断 1）：`workspace_lifecycle` → 活动对象快照 → (`order` + SQLite)。
+        //
+        // 脚本线程会「持 `ScriptRun::lifecycle` 下发事件 → 取 `order`」，因此**绝不能**
+        // 在持有 `order`（写事务闭包）时再去取 `lifecycle`；那是最典型的 ABBA。
+        // 活动对象快照必须在事务外采集，事务内只做条件判断 + 写。
         let _lifecycle = self
             .workspace_lifecycle
             .lock()
             .map_err(|_| lock_err("workspace_lifecycle"))?;
+        // `workspace_lifecycle` 同时被会话创建 / 脚本运行 / 终端打开持有，
+        // 因此快照与随后的事务之间不会有人“插队”启动新的活动对象。
+        let activity = self.workspace_activity_snapshot(workspace_id);
         let seed = self.snapshot_seed()?;
         self.event_bus.registry_transaction(|conn, events| {
             let workspace = SqliteStore::read_workspace(conn, workspace_id)
@@ -870,24 +878,18 @@ impl DaemonState {
                     "请使用宿主 Worktree 撤销入口回收该工作区",
                 ));
             }
-            // 阻断 6：普通工作区只要仍挂着活动对象（已登记的会话 / 运行中的脚本 /
-            // 活动终端），就显式拒绝并给出可执行错误，绝不静默删行留下悬空归属。
-            // 仓库尚未定义「移除时级联收尾」的生命周期契约，因此取保守的「拒绝」口径。
+            // 阻断 6 + R2 阻断 1：普通工作区只要仍挂着活动对象就显式拒绝；
+            // 活动脚本/终端数量在**事务外**已采集（见 `workspace_activity_snapshot`），
+            // 这里只做条件判断，避免在持有事件顺序锁时去取脚本生命周期锁。
             let mut blockers: Vec<String> = Vec::new();
             if SqliteStore::workspace_has_sessions(conn, workspace_id).map_err(internal_err)? {
-                blockers.push("已登记的会话".to_owned());
+                blockers.push("进行中的会话".to_owned());
             }
-            let script_runs = self
-                .domain
-                .scripts
-                .runner()
-                .active_runs_for_workspace(workspace_id);
-            if script_runs > 0 {
-                blockers.push(format!("{script_runs} 个运行中的受管脚本"));
+            if activity.script_runs > 0 {
+                blockers.push(format!("{} 个运行中的受管脚本", activity.script_runs));
             }
-            let pty_sessions = self.domain.pty.live_sessions_for_workspace(workspace_id);
-            if pty_sessions > 0 {
-                blockers.push(format!("{pty_sessions} 个活动终端会话"));
+            if activity.pty_sessions > 0 {
+                blockers.push(format!("{} 个活动终端会话", activity.pty_sessions));
             }
             if !blockers.is_empty() {
                 return Err(ActionableError::new(
@@ -920,6 +922,23 @@ impl DaemonState {
             );
             Ok(RpcResultData::Ack)
         })
+    }
+
+    /// 采集工作区的活动对象数量（脚本运行数 / 活动终端数）。
+    ///
+    /// **只能在进入写事务、且未持有事件顺序锁 `order` 时调用。**
+    /// 锁序：`workspace_lifecycle` → `ScriptRun::lifecycle` / `PtyTable::state`；
+    /// 脚本线程的反向路径是「`ScriptRun::lifecycle` → `order`」，两者只会在
+    /// 「先 `order` 再 `lifecycle`」时形成环，本函数永远不会特 `order`，因此不成环。
+    pub(super) fn workspace_activity_snapshot(&self, workspace_id: &str) -> WorkspaceActivity {
+        WorkspaceActivity {
+            script_runs: self
+                .domain
+                .scripts
+                .runner()
+                .active_runs_for_workspace(workspace_id),
+            pty_sessions: self.domain.pty.live_sessions_for_workspace(workspace_id),
+        }
     }
 
     /// 新工作区的默认 `agent_id` / `model_id`：与 `CreateSession` 共用同一套兜底规则

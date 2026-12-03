@@ -478,6 +478,9 @@ impl ScriptRunner {
     /// 否则运行中的进程会失去归属的工作区记录。
     #[must_use]
     pub fn active_runs_for_workspace(&self, workspace_id: &str) -> usize {
+        // 锁序守卫：本函数会逐个取 `ScriptRun::lifecycle`，而脚本线程在持有该锁时
+        // 会下发事件并取事件顺序锁；如果调用方已持 `order`，就是 ABBA。
+        crate::state::assert_event_order_lock_not_held("ScriptRunner::active_runs_for_workspace");
         // 先取出句柄、释放运行表锁，再逐个读生命周期锁，避免嵌套持锁。
         let runs: Vec<Arc<ScriptRun>> = {
             let state = lock(&self.state);

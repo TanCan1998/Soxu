@@ -551,6 +551,9 @@ impl PtyHost {
     /// 否则活动 PTY 会失去归属的工作区记录。
     #[must_use]
     pub fn live_sessions_for_workspace(&self, workspace_id: &str) -> usize {
+        // 锁序守卫：终端输出泵会在持有会话锁时下发事件（取事件顺序锁），
+        // 因此不得在持有 `order` 时反向取会话/会话表锁。
+        crate::state::assert_event_order_lock_not_held("PtyHost::live_sessions_for_workspace");
         self.table
             .live_sessions()
             .iter()
