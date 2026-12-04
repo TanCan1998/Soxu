@@ -59,6 +59,15 @@ impl SessionRuntime {
     /// 快照当前不携带对话消息与检查点；它们只能由增量补齐，因此这里保留既有
     /// 消息投影，不伪造空表，也不把快照当作消息表的权威来源。
     pub fn apply_snapshot(&mut self, snapshot: &StateSnapshot) {
+        self.replace_snapshot(snapshot, false);
+    }
+
+    /// 普通在线刷新只对账待处理项，已结算内容仍由实时事件提供。
+    pub fn reconcile_snapshot(&mut self, snapshot: &StateSnapshot) {
+        self.replace_snapshot(snapshot, true);
+    }
+
+    fn replace_snapshot(&mut self, snapshot: &StateSnapshot, keep_history: bool) {
         let live: BTreeSet<&str> = snapshot
             .sessions
             .iter()
@@ -75,24 +84,40 @@ impl SessionRuntime {
                 entry.summary = Some(summary.clone());
             }
             entry.approvals.clear();
-            entry.resolved_approvals.clear();
-            entry.approval_audits.clear();
-            entry.inputs.clear();
-            entry.submitted_inputs.clear();
+            if keep_history {
+                // 已回答的卡片仍需要原问题定义，未回答的部分由快照替换。
+                entry
+                    .inputs
+                    .retain(|id, _| entry.submitted_inputs.contains_key(id));
+            } else {
+                entry.resolved_approvals.clear();
+                entry.approval_audits.clear();
+                entry.inputs.clear();
+                entry.submitted_inputs.clear();
+            }
         }
         for approval in &snapshot.pending_approvals {
-            self.sessions
+            if keep_history && !live.contains(approval.session_id.as_str()) {
+                continue;
+            }
+            let entry = self
+                .sessions
                 .entry(approval.session_id.clone())
-                .or_default()
-                .approvals
-                .insert(approval.approval_id.clone(), approval.clone());
+                .or_default();
+            if !entry.approval_audits.contains_key(&approval.approval_id) {
+                entry
+                    .approvals
+                    .insert(approval.approval_id.clone(), approval.clone());
+            }
         }
         for input in &snapshot.pending_inputs {
-            self.sessions
-                .entry(input.session_id.clone())
-                .or_default()
-                .inputs
-                .insert(input.request_id.clone(), input.clone());
+            if keep_history && !live.contains(input.session_id.as_str()) {
+                continue;
+            }
+            let entry = self.sessions.entry(input.session_id.clone()).or_default();
+            if !entry.submitted_inputs.contains_key(&input.request_id) {
+                entry.inputs.insert(input.request_id.clone(), input.clone());
+            }
         }
     }
 
