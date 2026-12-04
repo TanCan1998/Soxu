@@ -41,6 +41,62 @@ $envPairs.Add("PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false")
 $envPairs.Add("PYTHONUTF8=1")
 $envPairs.Add("PYTHONIOENCODING=utf-8")
 
+function Resolve-InstalledNodeDir {
+  param(
+    [Parameter(Mandatory)][string]$WorkspaceRoot,
+    [Parameter(Mandatory)][object]$MiseEnv
+  )
+  $readScript = Join-Path $PSScriptRoot "read-mise-versions.ps1"
+  if (-not (Test-Path -LiteralPath $readScript -PathType Leaf)) {
+    return $null
+  }
+  $verRaw = & pwsh -NoProfile -File $readScript -RepoRoot $WorkspaceRoot -Json 2>$null
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($verRaw | Out-String))) {
+    return $null
+  }
+  $nodeVersion = [string]((($verRaw | Out-String) | ConvertFrom-Json).node.version)
+  if ([string]::IsNullOrWhiteSpace($nodeVersion)) {
+    return $null
+  }
+
+  $installRoots = [System.Collections.Generic.List[string]]::new()
+  if (-not [string]::IsNullOrWhiteSpace($env:MISE_INSTALLS_DIR)) {
+    $installRoots.Add($env:MISE_INSTALLS_DIR)
+  }
+  if (-not [string]::IsNullOrWhiteSpace($env:MISE_DATA_DIR)) {
+    $installRoots.Add((Join-Path $env:MISE_DATA_DIR "installs"))
+  }
+  $pnpmProp = $MiseEnv.PSObject.Properties["PNPM_HOME"]
+  if ($pnpmProp -and -not [string]::IsNullOrWhiteSpace([string]$pnpmProp.Value)) {
+    $dataDir = Split-Path -Parent (Split-Path -Parent ([string]$pnpmProp.Value))
+    if (-not [string]::IsNullOrWhiteSpace($dataDir)) {
+      $installRoots.Add((Join-Path $dataDir "installs"))
+    }
+  }
+  $cargoProp = $MiseEnv.PSObject.Properties["CARGO_HOME"]
+  if ($cargoProp -and -not [string]::IsNullOrWhiteSpace([string]$cargoProp.Value)) {
+    $dataDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent ([string]$cargoProp.Value)))
+    if (-not [string]::IsNullOrWhiteSpace($dataDir)) {
+      $installRoots.Add((Join-Path $dataDir "installs"))
+    }
+  }
+
+  $isWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+  foreach ($root in ($installRoots | Select-Object -Unique)) {
+    $verDir = Join-Path (Join-Path $root "node") $nodeVersion
+    $candidates = if ($isWin) { @($verDir, (Join-Path $verDir "bin")) } else { @((Join-Path $verDir "bin"), $verDir) }
+    foreach ($dir in $candidates) {
+      $exe = Join-Path $dir $(if ($isWin) { "node.exe" } else { "node" })
+      if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        return $dir
+      }
+    }
+  }
+  return $null
+}
+
+$installedNodeDir = Resolve-InstalledNodeDir -WorkspaceRoot $resolvedWorkspace -MiseEnv $miseEnv
+
 $allowedKeys = @(
   "CARGO_HOME",
   "RUSTUP_HOME",
@@ -60,7 +116,14 @@ foreach ($key in $allowedKeys) {
     if ($key -eq "CARGO_TARGET_DIR" -and -not [string]::IsNullOrWhiteSpace($TargetDir)) {
       $value = $TargetDir
     }
-    $envPairs.Add("$key=$value")
+    if ($key -eq "Path" -and -not [string]::IsNullOrWhiteSpace($installedNodeDir)) {
+      $sep = [System.IO.Path]::PathSeparator
+      $parts = @($value.Split($sep) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+      if (-not ($parts -contains $installedNodeDir)) {
+        $value = "$installedNodeDir$sep$value"
+      }
+    }
+    $envPairs.Add("$($prop.Name)=$value")
   }
 }
 
