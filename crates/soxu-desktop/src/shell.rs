@@ -54,7 +54,14 @@ use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::tree::SidebarRow;
 use crate::ui::views::{self, ShellFocusHandles, WorkbenchHost};
 use crate::ui::widgets::ease_out_expo;
-use crate::ui::window_controls::{WindowChromePlan, WindowControls, current_platform};
+pub(crate) mod chrome;
+mod overlays;
+
+use self::chrome::{
+    ChromeActions, SidebarSlide, SidebarView, StatusbarState, StatusbarView, TitlebarState,
+    TitlebarView,
+};
+use self::overlays::OverlayHost;
 
 use soxu_protocol::{
     ActiveTurnBehavior, ApprovalResolutionKind, DaemonFeature, PendingUserInputAnswer, RpcCommand,
@@ -159,8 +166,11 @@ pub struct WorkbenchShell {
     root_focus: gpui::FocusHandle,
     /// 首帧是否已完成根焦点接管。
     root_focused: bool,
-    /// 窗口 chrome 三键（Issue #316）：在 `new` 内创建（已持 `&mut Window`，可读平台能力与装饰归属）。
-    window_controls: Entity<WindowControls>,
+    titlebar: Entity<TitlebarView>,
+    sidebar: Entity<SidebarView>,
+    sidebar_slide: SidebarSlide,
+    statusbar: Entity<StatusbarView>,
+    overlay_host: Entity<OverlayHost>,
 }
 
 /// 守护进程连接的 UI 侧只读状态。
@@ -174,8 +184,11 @@ struct DaemonViewState {
 impl WorkbenchShell {
     /// 创建壳层状态。
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_global::<theme_state::ThemeState>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<theme_state::ThemeState>(|shell, cx| {
+            shell.sync_chrome(cx);
+            cx.notify();
+        })
+        .detach();
         let mut daemon = DaemonViewState::default();
         let connection = if cx.try_global::<PreviewTimeline>().is_some() {
             None
@@ -194,7 +207,33 @@ impl WorkbenchShell {
         let pairing_field = cx.new(|cx| TextField::new("6 位配对码或 #offer= 链接", cx));
         let composer = cx.new(|cx| ComposerView::new(window, cx));
         let timeline = cx.new(TimelineView::new);
-        let window_controls = cx.new(|cx| WindowControls::new(window, cx));
+        let actions = ChromeActions::new(cx);
+        let palette = theme_state::current(cx).palette();
+        let titlebar =
+            cx.new(|cx| TitlebarView::new(actions.clone(), focus_handles.clone(), window, cx));
+        let sidebar = cx.new(|_| SidebarView::new(actions.clone(), palette));
+        let statusbar = cx.new(|_| StatusbarView::new(actions.clone()));
+        let overlay_host = cx.new(|_| {
+            OverlayHost::new(
+                actions,
+                [
+                    search_field.clone(),
+                    settings_field.clone(),
+                    pairing_field.clone(),
+                ],
+                palette,
+            )
+        });
+        let geometry = WorkbenchGeometry::for_logical_size(
+            window.viewport_size().width.as_f32(),
+            window.viewport_size().height.as_f32(),
+        );
+        let sidebar_width = if rendered(geometry.plan.sidebar) {
+            crate::tokens::layout::SIDEBAR_DEFAULT_PX
+        } else {
+            0.0
+        };
+        let sidebar_slide = SidebarSlide::new(sidebar_width, palette, cx);
         let diff_focus = cx.focus_handle();
         let diff_filter_field = cx.new(|cx| TextField::new("过滤变更文件路径", cx));
         let file_filter_field = cx.new(|cx| TextField::new("过滤工作区文件路径", cx));
@@ -242,7 +281,11 @@ impl WorkbenchShell {
             pending_right_focus: None,
             root_focus: cx.focus_handle(),
             root_focused: false,
-            window_controls,
+            titlebar,
+            sidebar,
+            sidebar_slide,
+            statusbar,
+            overlay_host,
         };
 
         // 输入框 → reducer：所有输入都走同一条动作通道。
@@ -327,6 +370,8 @@ impl WorkbenchShell {
         })
         .detach();
 
+        shell.rebuild_rows(None);
+        shell.sync_chrome(cx);
         cx.notify();
         shell
     }
@@ -469,6 +514,7 @@ impl WorkbenchShell {
             self.daemon.status.counts = self.daemon.projection.counts();
         }
         self.sync_composer_connection(cx);
+        self.sync_chrome(cx);
     }
 
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
@@ -533,6 +579,45 @@ impl WorkbenchShell {
     fn rebuild_rows(&mut self, snapshot: Option<&StateSnapshot>) {
         let snapshot = snapshot.or_else(|| self.daemon.projection.snapshot().map(Arc::as_ref));
         self.sidebar_rows = views::build_sidebar_rows(&self.state, snapshot);
+    }
+
+    /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
+    fn sync_chrome(&mut self, cx: &mut Context<Self>) {
+        let palette = theme_state::current(cx).palette();
+        self.titlebar.update(cx, |titlebar, cx| {
+            titlebar.sync(
+                TitlebarState {
+                    sidebar_visible: self.state.sidebar.visible,
+                    inspector_visible: self.state.inspector.visible,
+                    workspace: self.state.active_workspace().map(str::to_owned),
+                    theme: self.state.theme,
+                    brand: self.i18n.t("app.name").to_string(),
+                    palette,
+                },
+                cx,
+            );
+        });
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.sync(&self.sidebar_rows, self.state.density, palette, cx);
+        });
+        self.sync_statusbar(cx);
+        self.overlay_host
+            .update(cx, |host, cx| host.sync(&self.state, palette, cx));
+    }
+
+    fn sync_statusbar(&self, cx: &mut Context<Self>) {
+        let palette = theme_state::current(cx).palette();
+        self.statusbar.update(cx, |statusbar, cx| {
+            statusbar.sync(
+                StatusbarState::new(
+                    &self.daemon.status,
+                    &self.i18n,
+                    self.requests.len(),
+                    palette,
+                ),
+                cx,
+            );
+        });
     }
 
     /// 命令面板目录：在 seeded 命令项之上追加真实会话与工作区。
@@ -891,6 +976,9 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         self.state.toasts.push(level, title, detail, self.now_ms);
+        let palette = theme_state::current(cx).palette();
+        self.overlay_host
+            .update(cx, |host, cx| host.sync(&self.state, palette, cx));
         cx.notify();
     }
 
@@ -927,6 +1015,7 @@ impl WorkbenchShell {
         self.apply_effects_without_window(effects, cx);
         self.rebuild_rows(None);
         self.sync_fields(cx);
+        self.sync_chrome(cx);
         cx.notify();
     }
 
@@ -2180,32 +2269,6 @@ impl WorkbenchShell {
         };
     }
 
-    /// 覆盖层打开时把键盘焦点交给它自己的输入框（否则输入事件无处可去）。
-    fn sync_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (entity, handle) = if self.state.overlay.palette().is_open() {
-            (
-                self.search_field.clone(),
-                self.search_field.read(cx).focus_handle(cx),
-            )
-        } else if self.state.overlay.settings().is_open() {
-            (
-                self.settings_field.clone(),
-                self.settings_field.read(cx).focus_handle(cx),
-            )
-        } else if self.state.overlay.modals().kind() == Some(crate::modals::ModalKind::Pairing) {
-            (
-                self.pairing_field.clone(),
-                self.pairing_field.read(cx).focus_handle(cx),
-            )
-        } else {
-            return;
-        };
-        let _ = entity;
-        if !handle.is_focused(window) {
-            handle.focus(window, cx);
-        }
-    }
-
     fn send_request(
         &mut self,
         kind: PendingRequestKind,
@@ -2239,6 +2302,7 @@ impl WorkbenchShell {
         match connection.request(command) {
             Ok(request_id) => {
                 self.requests.begin_with_context(request_id, kind, context);
+                self.sync_statusbar(cx);
             }
             Err(error) => {
                 let actionable = error.actionable();
@@ -2476,7 +2540,9 @@ impl WorkbenchShell {
                     composer.show_notice(message, cx);
                 });
                 self.toasts_push(ToastLevel::Warning, message.clone(), None, cx);
-                cx.notify();
+            }
+            ComposerEvent::OfflineNotice { message } => {
+                self.toasts_push(ToastLevel::Warning, (*message).to_owned(), None, cx);
             }
         }
     }
@@ -2693,6 +2759,9 @@ impl WorkbenchShell {
             .palette_mut()
             .poll(self.now_ms, &self.catalog);
         if expired > 0 || recomputed {
+            let palette = theme_state::current(cx).palette();
+            self.overlay_host
+                .update(cx, |host, cx| host.sync(&self.state, palette, cx));
             cx.notify();
         }
         if self.timeline_dirty
@@ -2770,7 +2839,7 @@ impl WorkbenchHost for WorkbenchShell {
         self.apply_effects(effects, window, cx);
         self.rebuild_rows(None);
         self.sync_fields(cx);
-        self.sync_overlay_focus(window, cx);
+        self.sync_chrome(cx);
         self.flush_runtime_bindings(window, cx);
         cx.notify();
     }
@@ -2861,10 +2930,6 @@ impl Render for WorkbenchShell {
             WorkbenchGeometry::for_logical_size(viewport.width.as_f32(), viewport.height.as_f32());
         let plan = geometry.plan;
         let tabs_empty = self.state.tabs.is_empty();
-        let modal_open = self.state.overlay.modals().is_open();
-        let palette_open = self.state.overlay.palette().is_open();
-        let settings_open = self.state.overlay.settings().is_open();
-        let any_overlay = self.state.any_overlay_open();
         let preview_mode = cx.try_global::<PreviewTimeline>().is_some();
 
         let mut root = div()
@@ -2875,28 +2940,15 @@ impl Render for WorkbenchShell {
             .text_color(palette.text_primary)
             .font_family(crate::font::UiFontPreset::InterNoto.primary_family());
 
-        // 窗口 chrome 三键（Issue #316）：取值并在本帧重算平台计划
-        // （装饰归属可能因全屏/装饰请求变化，故每帧从 `Window` 重读）。
-        let window_controls = self.window_controls.clone();
-        let chrome_plan = WindowChromePlan::resolve(
-            current_platform(),
-            matches!(
-                window.window_decorations(),
-                gpui::Decorations::Client { .. }
-            ),
+        let mut titlebar_bounds = div()
+            .w_full()
+            .h(px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX))
+            .flex_none();
+        root = root.child(
+            self.titlebar
+                .clone()
+                .cached(titlebar_bounds.style().clone()),
         );
-
-        root = root.child(views::render_titlebar(
-            &self.state,
-            &palette,
-            &self.i18n,
-            cfg!(target_os = "macos"),
-            viewport.width.as_f32(),
-            chrome_plan,
-            &self.focus_handles,
-            &window_controls,
-            cx,
-        ));
 
         let mut body = div()
             .flex()
@@ -2905,13 +2957,21 @@ impl Render for WorkbenchShell {
             .flex_shrink_0()
             .min_h_0();
 
-        if rendered(plan.sidebar) && self.state.sidebar.visible {
-            body = body.child(views::render_sidebar(
-                &self.state,
-                &self.sidebar_rows,
-                &palette,
-                cx,
-            ));
+        let sidebar_width = self.state.sidebar.width;
+        let sidebar_target = if rendered(plan.sidebar) && self.state.sidebar.visible {
+            sidebar_width
+        } else {
+            0.0
+        };
+        if let Some(sidebar) = self.sidebar_slide.render(
+            &self.sidebar,
+            sidebar_target,
+            sidebar_width,
+            self.state.reduce_motion,
+            window,
+            cx,
+        ) {
+            body = body.child(sidebar);
         }
 
         let mut canvas = div()
@@ -3041,42 +3101,24 @@ impl Render for WorkbenchShell {
             );
         }
 
-        root = root.child(views::render_statusbar(
-            &self.state,
-            &self.daemon.status,
-            &self.i18n,
-            &palette,
-            cx,
-        ));
+        let mut statusbar_bounds = div()
+            .w_full()
+            .h(px(crate::tokens::sizing::STATUSBAR_HEIGHT_PX))
+            .flex_none();
+        root = root.child(
+            self.statusbar
+                .clone()
+                .cached(statusbar_bounds.style().clone()),
+        );
 
-        if any_overlay {
-            if palette_open {
-                root = root.child(views::render_palette(
-                    &self.state,
-                    &self.search_field,
-                    &palette,
-                    cx,
-                ));
-            }
-            if settings_open {
-                root = root.child(views::render_settings(
-                    &self.state,
-                    &self.settings_field,
-                    &palette,
-                    cx,
-                ));
-            }
-            if modal_open {
-                root = root.child(views::render_modal(
-                    &self.state,
-                    &self.pairing_field,
-                    &palette,
-                    cx,
-                ));
-            }
+        if self.overlay_host.read(cx).is_visible() {
+            let mut overlay_bounds = div().absolute().inset_0();
+            root = root.child(
+                self.overlay_host
+                    .clone()
+                    .cached(overlay_bounds.style().clone()),
+            );
         }
-
-        root = root.child(views::render_toasts(&self.state, &palette, cx));
 
         root.children(soxu_ui::frame_probe::marker())
             .track_focus(&self.root_focus)
@@ -3138,8 +3180,9 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
-        let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
-        let action = match (cmd, keystroke.key.as_str()) {
+        let modifiers = keystroke.modifiers;
+        let secondary = modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1;
+        let action = match (secondary, keystroke.key.as_str()) {
             (true, "k") => Some(WorkbenchAction::OpenSearch),
             (true, "b") => Some(WorkbenchAction::ToggleSidebar),
             (true, "j") => Some(WorkbenchAction::ToggleInspector),
@@ -3147,9 +3190,14 @@ impl WorkbenchShell {
             (true, "w") => Some(WorkbenchAction::CloseActiveTab),
             (true, "pagedown") => Some(WorkbenchAction::CycleTab(1)),
             (true, "pageup") => Some(WorkbenchAction::CycleTab(-1)),
-            (false, "escape") => Some(WorkbenchAction::Escape),
+            (false, "escape") if !modifiers.modified() => Some(WorkbenchAction::Escape),
             _ => None,
         };
+        if matches!(action, Some(WorkbenchAction::Escape))
+            && self.composer.read(cx).is_composing(window, cx)
+        {
+            return;
+        }
         if let Some(action) = action {
             self.dispatch_workbench(action, window, cx);
             cx.stop_propagation();
@@ -3249,6 +3297,152 @@ mod tests {
     }
 
     /// 阻断 5：选中工作区是权威目标；别的会话不得替它作答。
+    #[gpui::test]
+    fn composer_typing_preserves_cached_chrome(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        cx.run_until_parked();
+        let (chrome, composer) = window
+            .update(cx, |shell, window, cx| {
+                shell
+                    .composer
+                    .update(cx, |composer, cx| composer.focus_editor(window, cx));
+                (
+                    [
+                        shell.titlebar.entity_id(),
+                        shell.sidebar.entity_id(),
+                        shell.statusbar.entity_id(),
+                    ],
+                    shell.composer.entity_id(),
+                )
+            })
+            .expect("完整工作台已挂载");
+        // GPUI 切换到键盘输入模式时全窗刷新一次以更新焦点环，先稳定该帧。
+        cx.simulate_keystrokes(*window, "end");
+        cx.run_until_parked();
+        let initial = chrome.map(soxu_ui::redraw::renders);
+        let composer_initial = soxu_ui::redraw::renders(composer);
+        assert!(initial.iter().all(|count| *count > 0));
+        assert!(composer_initial > 0);
+
+        for text in ["一", "轮", "文本"] {
+            cx.simulate_input(*window, text);
+            cx.run_until_parked();
+            assert_eq!(chrome.map(soxu_ui::redraw::renders), initial);
+        }
+        assert!(soxu_ui::redraw::renders(composer) >= composer_initial + 3);
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.composer.read(cx).draft_text(cx), "一轮文本")
+            })
+            .expect("输入舱可读");
+    }
+
+    #[gpui::test]
+    fn offline_refresh_mounts_and_expires_the_toast(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("workbench-toasts").is_none());
+
+        window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(WorkbenchAction::RetryDiff, window, cx);
+                assert_eq!(
+                    shell
+                        .state
+                        .toasts
+                        .latest()
+                        .map(|toast| toast.title.as_str()),
+                    Some("守护进程未连接")
+                );
+            })
+            .expect("刷新动作应进入工作台");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("workbench-toasts").is_some());
+
+        window
+            .update(cx, |shell, _, cx| {
+                shell.now_ms = ToastLevel::Warning.dwell_ms();
+                shell.tick(cx);
+            })
+            .expect("到期后应卸载提示容器");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("workbench-toasts").is_none());
+    }
+
+    #[gpui::test]
+    fn settings_reuses_overlay_and_restores_trigger_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_reduce_motion(true);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        for (width, height) in [(1280.0, 720.0), (800.0, 600.0), (480.0, 560.0)] {
+            let window = cx.open_window(gpui::size(px(width), px(height)), WorkbenchShell::new);
+            let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+            let (search, trigger) = window
+                .update(cx, |shell, window, cx| {
+                    shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+                    (
+                        shell.settings_field.read(cx).focus_handle(cx),
+                        shell.focus_handles.settings.clone(),
+                    )
+                })
+                .expect("设置可打开");
+            for _ in 0..3 {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                });
+            }
+            visual.run_until_parked();
+            visual.update(|window, _| assert!(search.is_focused(window)));
+            let panel = visual
+                .debug_bounds("settings-section")
+                .expect("内容区已布局");
+            let theme = visual
+                .debug_bounds("settings:主题模式")
+                .expect("外观设置行已布局");
+            let locale = visual
+                .debug_bounds("settings:界面语言")
+                .expect("语言设置行已布局");
+            assert!(theme.bottom() <= locale.top());
+            assert!(theme.left() >= panel.left() && theme.right() <= panel.right());
+
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.dispatch_workbench(
+                        WorkbenchAction::SelectSettingsSection(
+                            crate::settings::SettingsSection::Fonts,
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .expect("设置分区可切换");
+            visual.run_until_parked();
+            assert!(
+                visual
+                    .debug_bounds("settings:代码字体跟随界面字体")
+                    .is_some()
+            );
+            assert!(visual.debug_bounds("settings:主题模式").is_none());
+
+            visual.simulate_keystrokes("escape");
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("settings-section").is_none());
+            visual.update(|window, _| assert!(trigger.is_focused(window)));
+        }
+    }
+
     #[test]
     fn session_pair_follows_the_selected_workspace() {
         let target = soxu_protocol::SessionTarget::Workspace {

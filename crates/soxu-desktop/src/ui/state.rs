@@ -466,6 +466,8 @@ pub enum WorkbenchAction {
     CycleDensity,
     /// 切换减弱动效。
     ToggleReduceMotion,
+    /// 切换设置中的代码字体跟随选项。
+    ToggleCodeFollowsUi,
     /// 左栏 `+` 新建快速对话。
     CreateQuickChat,
     /// 切换右栏页签（鼠标点击或 `←/→`）。
@@ -690,6 +692,26 @@ impl WorkbenchState {
 
     /// 应用一条动作，返回需要壳层执行的副作用。
     pub fn dispatch(&mut self, action: WorkbenchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        if !ctx.connected
+            && matches!(
+                action,
+                WorkbenchAction::RefreshSnapshot
+                    | WorkbenchAction::RetryDiff
+                    | WorkbenchAction::RetryDiffReview
+                    | WorkbenchAction::RetryFiles
+                    | WorkbenchAction::RetryScripts
+                    | WorkbenchAction::RetryTerminal
+            )
+        {
+            self.toasts.push(
+                ToastLevel::Warning,
+                "守护进程未连接",
+                Some("请先启动守护进程或点击状态栏重连".to_owned()),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+
         match action {
             WorkbenchAction::ToggleSidebar => {
                 self.sidebar.visible = !self.sidebar.visible;
@@ -894,6 +916,10 @@ impl WorkbenchState {
             }
             WorkbenchAction::CycleDensity => {
                 self.density = self.density.cycled();
+                Vec::new()
+            }
+            WorkbenchAction::ToggleCodeFollowsUi => {
+                self.overlay.settings_mut().toggle_code_follows_ui();
                 Vec::new()
             }
             WorkbenchAction::ToggleReduceMotion => {
@@ -1824,6 +1850,45 @@ mod tests {
             narrow: false,
             capabilities: None,
         }
+    }
+
+    #[test]
+    fn refresh_reports_offline_and_dispatches_snapshot_when_online() {
+        let catalog = catalog();
+        let mut bus = ActionBus::new();
+        let mut state = WorkbenchState::new();
+        let online = ctx(100, &catalog);
+        let offline = ActionContext {
+            connected: false,
+            ..online
+        };
+
+        assert!(
+            bus.dispatch(&mut state, WorkbenchAction::RefreshSnapshot, &offline)
+                .is_empty()
+        );
+        let toast = state.toasts.latest().expect("离线刷新应立即产生 Toast");
+        assert_eq!(toast.title, "守护进程未连接");
+        assert_eq!(
+            toast.detail.as_deref(),
+            Some("请先启动守护进程或点击状态栏重连")
+        );
+        let expires_at_ms = toast.expires_at_ms;
+        bus.dispatch(
+            &mut state,
+            WorkbenchAction::TickToasts,
+            &ctx(expires_at_ms, &catalog),
+        );
+        assert!(state.toasts.is_empty());
+
+        assert_eq!(
+            bus.dispatch(&mut state, WorkbenchAction::RefreshSnapshot, &online),
+            vec![Effect::Daemon {
+                kind: PendingRequestKind::GetStateSnapshot,
+                command: RpcCommand::GetStateSnapshot,
+            }],
+        );
+        assert!(state.toasts.is_empty());
     }
 
     #[test]

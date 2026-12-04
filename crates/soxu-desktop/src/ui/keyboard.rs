@@ -43,8 +43,8 @@ pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: &str =
 ///
 /// `↑↓` 与 `Ctrl+P` / `Ctrl+N` 同义；`⇥` / `⇧⇥` 对应相邻分区跳转。
 pub fn palette_nav_key(keystroke: &Keystroke) -> Option<PaletteKey> {
-    let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
-    match (cmd, keystroke.key.as_str()) {
+    let control = keystroke.modifiers.control;
+    match (control, keystroke.key.as_str()) {
         (true, "p") => Some(PaletteKey::Up),
         (true, "n") => Some(PaletteKey::Down),
         (false, "up") => Some(PaletteKey::Up),
@@ -147,11 +147,11 @@ pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<Termina
     if composing {
         return None;
     }
-    let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
+    let control = keystroke.modifiers.control;
     let shift = keystroke.modifiers.shift;
     let key = keystroke.key.as_str();
     use crate::right_panel::terminal::keys;
-    match (cmd, shift, key) {
+    match (control, shift, key) {
         (true, true, "c") => return Some(TerminalAction::Copy),
         (true, false, "c") => return Some(TerminalAction::Write(keys::INTERRUPT.to_owned())),
         (true, false, "v") => return Some(TerminalAction::Paste),
@@ -208,7 +208,13 @@ pub fn right_panel_action(
     keystroke: &Keystroke,
     state: &RightPanelState,
 ) -> Option<WorkbenchAction> {
-    if keystroke.modifiers.platform || keystroke.modifiers.control {
+    let modifiers = keystroke.modifiers;
+    if (gpui::Modifiers {
+        shift: false,
+        ..modifiers
+    })
+    .modified()
+    {
         return None;
     }
     let filter_focused = state.filter_focus.is_some();

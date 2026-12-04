@@ -18,11 +18,15 @@ use soxu_protocol::{
     AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, SoxuPreferences,
     TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
 };
+use soxu_ui::components::SettingRow;
 
 use crate::focus::{FocusDecision, FocusLayer, FocusStack};
 use crate::font::{CodeFontPreset, FontConfig, UiFontPreset};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
+
+mod view;
+pub(crate) use view::render_interactive;
 
 /// 7 大设置分区数量。
 pub const SECTION_COUNT: usize = 7;
@@ -259,7 +263,7 @@ impl SettingsGeometry {
 }
 
 /// 设置弹窗状态（纯内存）。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsDialog {
     open: bool,
     active: SettingsSection,
@@ -441,6 +445,11 @@ impl SettingsDialog {
     /// 代码字体下拉框是否可用：`codeFollowsUi = true` 时置淡禁用（§3.3）。
     pub fn code_font_picker_enabled(&self) -> bool {
         !self.preferences.code_follows_ui
+    }
+
+    /// 切换代码字体跟随界面字体的内存偏好。
+    pub(crate) fn toggle_code_follows_ui(&mut self) {
+        self.preferences.code_follows_ui = !self.preferences.code_follows_ui;
     }
 
     /// 实际生效的代码字体族（跟随开关联动 `FontConfig::effective_code_family`）。
@@ -656,21 +665,8 @@ fn section_panel(dialog: &SettingsDialog, palette: &Palette) -> Div {
                 .text_color(palette.text_primary)
                 .child(section.label()),
         );
-    for field in section.fields() {
-        panel = panel.child(
-            div()
-                .flex()
-                .items_center()
-                .h(px(MOBILE_ROW_HEIGHT_PX))
-                .px(px(spacing::SPACE_3_PX))
-                .rounded(px(radius::RADIUS_SM_PX))
-                .bg(palette.surface_raised)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_secondary)
-                .child(field.to_string()),
-        );
+    for &field in section.fields() {
+        panel = panel.child(SettingRow::new(field, field));
     }
     // 代码字体跟随联动：跟随开启时独立字体选择置淡禁用（§3.3）。
     if section == SettingsSection::Fonts && !dialog.code_font_picker_enabled() {

@@ -31,3 +31,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 # 仅测试启用 test-support，以验证真实 App/Window 上下文中的输入和事件路径。
 gpui = { workspace = true, features = ["test-support"] }
+soxu-ui = { workspace = true, features = ["test-support"] }
