@@ -101,24 +101,6 @@ pub fn settings_action(
     })
 }
 
-/// 右栏 `/` 过滤框事件 → 动作（`Changed` 即时落位，`Esc`/`Enter` 退出并还焦）。
-///
-/// Enter 在这里没有提交语义，因此与 `Esc` 同路退出输入态，不伪装成成功提交。
-pub fn diff_filter_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
-    match event {
-        TextFieldEvent::Changed => WorkbenchAction::SetDiffFilter(text.to_owned()),
-        TextFieldEvent::Submitted | TextFieldEvent::Cancelled => WorkbenchAction::EscapeDiffFilter,
-    }
-}
-
-/// Files `/` 过滤框事件 → 动作（同上）。
-pub fn file_filter_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
-    match event {
-        TextFieldEvent::Changed => WorkbenchAction::SetFileFilter(text.to_owned()),
-        TextFieldEvent::Submitted | TextFieldEvent::Cancelled => WorkbenchAction::EscapeFileFilter,
-    }
-}
-
 /// 终端按键语义（单窗格）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalAction {
@@ -246,7 +228,8 @@ pub fn right_panel_action(
             match state.active {
                 RightPanelTab::Diff => Some(WorkbenchAction::FocusDiffFilter),
                 RightPanelTab::Files => Some(WorkbenchAction::FocusFileFilter),
-                RightPanelTab::Scripts | RightPanelTab::Terminal => None,
+                RightPanelTab::Scripts => Some(WorkbenchAction::FocusScriptFilter),
+                RightPanelTab::Terminal => None,
             }
         }
     }

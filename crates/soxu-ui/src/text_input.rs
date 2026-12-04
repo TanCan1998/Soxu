@@ -475,6 +475,13 @@ impl TextField {
             }
             "escape" => {
                 if composing {
+                    if let Some((text, selection)) = self.model.undo.pop() {
+                        self.model.content = text;
+                        self.model.selection = selection;
+                    }
+                    self.model.marked = None;
+                    cx.emit(TextInputEvent::Changed);
+                    cx.notify();
                     return true;
                 }
                 cx.emit(TextInputEvent::Cancelled);

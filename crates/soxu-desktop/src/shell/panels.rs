@@ -1,13 +1,10 @@
 //! 右栏的呈现投影和跨页签的窗口资源。实际动作仍由工作台归约。
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, IntoElement, Render, Role, ScrollHandle,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    Context, Entity, FocusHandle, IntoElement, Render, Role, ScrollHandle, WeakEntity,
+    Window, div, prelude::*, px,
 };
-use soxu_ui::{
-    a11y::A11yExt,
-    text_input::{TextField, TextInputEvent},
-};
+use soxu_ui::{a11y::A11yExt, text_input::TextField};
 
 use super::{WorkbenchHost, WorkbenchShell};
 use crate::right_panel::{self, PanelHost, RightPanelState, ScrollSet, TerminalGate};
@@ -188,10 +185,7 @@ pub(super) struct RightPanelView {
     shell: WeakEntity<WorkbenchShell>,
     focus: FocusHandle,
     terminal_focus: FocusHandle,
-    diff_filter: Entity<TextField>,
-    files_filter: Entity<TextField>,
-    scripts_filter: Entity<TextField>,
-    _scripts_filter_changed: Subscription,
+    filters: [Entity<TextField>; 3],
     state: RightPanelState,
     terminal_gate: TerminalGate,
     width: f32,
@@ -203,25 +197,15 @@ impl RightPanelView {
     pub(super) fn new(
         shell: WeakEntity<WorkbenchShell>,
         focus: FocusHandle,
-        diff_filter: Entity<TextField>,
-        files_filter: Entity<TextField>,
+        filters: [Entity<TextField>; 3],
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Self {
-        let scripts_filter = cx.new(|cx| TextField::new("过滤脚本名称或标识", cx));
-        let scripts_filter_changed = cx.subscribe(&scripts_filter, |_, _, event, cx| {
-            if *event == TextInputEvent::Changed {
-                cx.notify();
-            }
-        });
         Self {
             shell,
             focus,
             terminal_focus: cx.focus_handle(),
-            diff_filter,
-            files_filter,
-            scripts_filter,
-            _scripts_filter_changed: scripts_filter_changed,
+            filters,
             state: RightPanelState::default(),
             terminal_gate: TerminalGate::default(),
             width: 0.0,
@@ -348,7 +332,7 @@ impl Render for RightPanelView {
                 &self.state,
                 &self.palette,
                 self.width,
-                [&self.diff_filter, &self.files_filter, &self.scripts_filter],
+                self.filters.each_ref(),
                 self.terminal_gate,
                 &self.terminal_focus,
                 &scrolls,

@@ -709,6 +709,8 @@ pub enum FilterFocus {
     Diff,
     /// Files 页签的路径过滤。
     Files,
+    /// 脚本名称或标识过滤。
+    Scripts,
 }
 
 /// `Files` 页签点击一行的结果（由 reducer 转成副作用与可见反馈）。
@@ -831,7 +833,8 @@ impl RightPanelState {
         match self.active {
             RightPanelTab::Diff => Some(FilterFocus::Diff),
             RightPanelTab::Files => Some(FilterFocus::Files),
-            RightPanelTab::Scripts | RightPanelTab::Terminal => None,
+            RightPanelTab::Scripts => Some(FilterFocus::Scripts),
+            RightPanelTab::Terminal => None,
         }
     }
 
@@ -857,6 +860,7 @@ impl RightPanelState {
         let text = text.into();
         match self.filter_focus.or_else(|| self.filter_target()) {
             Some(FilterFocus::Diff) => self.diff.filter = text,
+            Some(FilterFocus::Scripts) => self.scripts.filter = text,
             Some(FilterFocus::Files) => {
                 self.file_filter = text;
                 // 过滤词变了，旧选中行可能已不在可见集合内。
@@ -871,12 +875,14 @@ impl RightPanelState {
         match target {
             FilterFocus::Diff => &self.diff.filter,
             FilterFocus::Files => &self.file_filter,
+            FilterFocus::Scripts => &self.scripts.filter,
         }
     }
 
     fn clear_filter(&mut self, target: FilterFocus) {
         match target {
             FilterFocus::Diff => self.diff.filter.clear(),
+            FilterFocus::Scripts => self.scripts.filter.clear(),
             FilterFocus::Files => {
                 self.file_filter.clear();
                 self.file_selected = None;
@@ -1729,6 +1735,7 @@ fn files_body<V: PanelHost>(
         };
         let mut element = div()
             .id(SharedString::from(format!("file-row:{}", row.path)))
+            .debug_selector(|| format!("file-row:{}", row.path))
             .a11y(gpui::Role::TreeItem, row.path.clone())
             .aria_selected(is_selected)
             .when(row.is_dir(), |element| {
@@ -1996,7 +2003,6 @@ fn scripts_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     scrolls: &ScrollSet<'_>,
-    filter: &str,
     cx: &mut Context<V>,
 ) -> Div {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
@@ -2030,25 +2036,17 @@ fn scripts_body<V: PanelHost>(
         .min_h_0()
         .track_scroll(scrolls.scripts);
     let selected = state.scripts.selected;
-    let needle = filter.trim().to_lowercase();
-    let mut has_match = false;
-    for (index, entry) in state.scripts.entries.iter().enumerate() {
-        if !entry.name().to_lowercase().contains(&needle)
-            && !entry
-                .script
-                .script_id
-                .as_str()
-                .to_lowercase()
-                .contains(&needle)
-        {
+    let visible = state.scripts.filtered_indices();
+    for &index in &visible {
+        let Some(entry) = state.scripts.entries.get(index) else {
             continue;
-        }
-        has_match = true;
+        };
         let is_selected = selected == Some(index);
         let active = entry.run_active();
         let hover_bg = palette.interaction_hover;
         let mut row = div()
             .id(SharedString::from(format!("script-row:{index}")))
+            .debug_selector(move || format!("script-row:{index}"))
             .flex()
             .flex_col()
             .gap(px(spacing::SPACE_HALF_PX))
@@ -2193,7 +2191,7 @@ fn scripts_body<V: PanelHost>(
         row = row.child(buttons.on_click(act(cx, WorkbenchAction::SelectScriptRow(index))));
         list = list.child(row);
     }
-    if !has_match && !needle.is_empty() {
+    if visible.is_empty() && !state.scripts.filter.trim().is_empty() {
         let empty = RightPanelEmpty {
             title: "没有匹配的脚本".to_owned(),
             description: "按名称或标识过滤。清空后可查看全部脚本。".to_owned(),
@@ -2553,10 +2551,7 @@ pub(crate) fn render<V: PanelHost>(
     let content = match state.active {
         RightPanelTab::Diff => diff_body(state, palette, scrolls, cx),
         RightPanelTab::Files => files_body(state, palette, scrolls, cx),
-        RightPanelTab::Scripts => {
-            let query = scripts_filter.read(cx).text().to_owned();
-            scripts_body(state, palette, scrolls, &query, cx)
-        }
+        RightPanelTab::Scripts => scripts_body(state, palette, scrolls, cx),
         RightPanelTab::Terminal => terminal_body(state, palette, scrolls, terminal_focus, cx),
     };
     panel.child(content)
@@ -2884,11 +2879,10 @@ mod tests {
     fn non_list_tabs_have_no_filter_target() {
         let mut state = RightPanelState::placeholder();
         state.activate(RightPanelTab::Scripts);
-        assert_eq!(state.filter_target(), None);
+        assert_eq!(state.begin_filter(), Some(FilterFocus::Scripts));
+        state.activate(RightPanelTab::Terminal);
         assert_eq!(state.begin_filter(), None);
         assert_eq!(state.filter_focus, None);
-
-        state.activate(RightPanelTab::Terminal);
         assert_eq!(state.filter_target(), None);
     }
 

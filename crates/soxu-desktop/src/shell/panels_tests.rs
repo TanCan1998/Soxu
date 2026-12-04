@@ -525,3 +525,127 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .expect("离开输入态后继续遍历");
     assert!(request().is_none(), "退出与遍历均不发送终端输入");
 }
+
+#[gpui::test]
+fn drawer_filters_share_escape_and_scripts_select_visible_rows(cx: &mut TestAppContext) {
+    use crate::right_panel::{FileTree, ScriptsLoadState};
+    use gpui::EntityInputHandler;
+    use soxu_protocol::{
+        ManagedScriptEntry, ScriptArgumentPolicy, ScriptEnvPolicy, ScriptFixedArguments, ScriptId,
+        ScriptManifestListing, ScriptProgram, ScriptRiskLevel, ScriptWorkdirPolicy,
+    };
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1000.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    click(visual, "right-tab:1");
+    window
+        .update(cx, |shell, _, cx| {
+            shell.state.right_panel.files = FileTree::from_paths(["中文.rs", "other.rs"]);
+            shell.publish_right_panel(cx);
+        })
+        .expect("文件清单夹具");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("file-row:other.rs").is_some());
+    click(visual, "files-filter");
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.file_filter_field.read(cx).is_empty())
+        })
+        .expect("初值为空");
+    visual.simulate_input("中文");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("file-row:中文.rs").is_some());
+    assert!(visual.debug_bounds("file-row:other.rs").is_none());
+    let field = window
+        .update(cx, |shell, _, _| shell.file_filter_field.clone())
+        .expect("文件输入框");
+    field.update_in(visual, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, "预编辑", None, window, cx)
+    });
+    visual.simulate_keystrokes("escape");
+    assert!(field.read_with(visual, |field, _| !field.is_composing()
+        && field.text() == "中文"));
+    visual.simulate_keystrokes("escape");
+    assert!(field.read_with(visual, |field, _| field.is_empty()));
+    assert!(visual.debug_bounds("file-row:other.rs").is_some());
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("right-drawer").is_none());
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    click(visual, "right-tab:2");
+    window
+        .update(cx, |shell, _, cx| {
+            let scripts = &mut shell.state.right_panel.scripts;
+            scripts.begin_list(Some("fixture".into()));
+            assert!(
+                scripts.apply_listing(
+                    "fixture",
+                    &ScriptManifestListing {
+                        workspace_id: "w".into(),
+                        manifest_file: "paseo.json".into(),
+                        scripts: ["first", "middle", "last"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, id)| ManagedScriptEntry {
+                                script_id: ScriptId::try_from(id.to_owned()).expect("合法脚本 ID"),
+                                display_name: if index == 1 {
+                                    "中文任务".into()
+                                } else {
+                                    id.into()
+                                },
+                                description: None,
+                                program: ScriptProgram::try_from("cargo".to_owned())
+                                    .expect("合法程序"),
+                                argument_policy: ScriptArgumentPolicy {
+                                    fixed_arguments: ScriptFixedArguments::try_from(Vec::new())
+                                        .expect("空参数"),
+                                    accepts_user_arguments: false,
+                                    max_user_arguments: 0,
+                                    max_user_argument_bytes: 1
+                                },
+                                workdir: ScriptWorkdirPolicy::WorkspaceRoot,
+                                env_policy: ScriptEnvPolicy::default(),
+                                risk: ScriptRiskLevel::Low,
+                                service: false,
+                                timeout_seconds: Some(60),
+                            })
+                            .collect(),
+                    }
+                )
+            );
+            assert_eq!(scripts.load, ScriptsLoadState::Ready);
+            shell.publish_right_panel(cx);
+        })
+        .expect("脚本清单夹具");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, window, cx| shell.diff_focus.focus(window, cx))
+        .expect("从检视器进入");
+    visual.simulate_keystrokes("/");
+    let field = window
+        .update(cx, |shell, _, _| shell.scripts_filter_field.clone())
+        .expect("脚本输入框");
+    assert!(field.read_with(visual, |field, _| field.is_empty()));
+    visual.simulate_input("中文");
+    visual.simulate_keystrokes("down down up");
+    assert!(visual.debug_bounds("script-row:1").is_some());
+    assert!(visual.debug_bounds("script-row:0").is_none());
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.right_panel.scripts.selected, Some(1))
+        })
+        .expect("只选可见项");
+    visual.simulate_keystrokes("ctrl-a backspace down");
+    assert!(field.read_with(visual, |field, _| field.is_empty()));
+    assert!(visual.debug_bounds("script-row:0").is_some());
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.right_panel.scripts.selected, Some(1))
+        })
+        .expect("清空后恢复全量导航");
+}

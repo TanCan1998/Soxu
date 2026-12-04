@@ -107,6 +107,7 @@ pub struct WorkbenchShell {
     diff_filter_field: Entity<FilterField>,
     /// Files `/` 过滤输入框。
     file_filter_field: Entity<FilterField>,
+    scripts_filter_field: Entity<FilterField>,
     /// 右栏的独立缓存视图，拥有滚动句柄；业务真值仍归工作台状态。
     right_panel: Entity<RightPanelView>,
     /// 命令面板输入框。
@@ -240,13 +241,17 @@ impl WorkbenchShell {
         let diff_focus = cx.focus_handle();
         let diff_filter_field = cx.new(|cx| FilterField::new("过滤变更文件路径", cx));
         let file_filter_field = cx.new(|cx| FilterField::new("过滤工作区文件路径", cx));
+        let scripts_filter_field = cx.new(|cx| FilterField::new("过滤脚本名称或标识", cx));
         let shell_handle = cx.weak_entity();
         let right_panel = cx.new(|cx| {
             RightPanelView::new(
                 shell_handle,
                 diff_focus.clone(),
-                diff_filter_field.clone(),
-                file_filter_field.clone(),
+                [
+                    diff_filter_field.clone(),
+                    file_filter_field.clone(),
+                    scripts_filter_field.clone(),
+                ],
                 palette,
                 cx,
             )
@@ -263,6 +268,7 @@ impl WorkbenchShell {
             diff_focus,
             diff_filter_field,
             file_filter_field,
+            scripts_filter_field,
             right_panel,
             search_field,
             settings_field,
@@ -339,23 +345,36 @@ impl WorkbenchShell {
                 this.on_timeline_event(event, window, cx);
             },
         );
-        // 右栏 `/` 过滤框：`Changed` 即时更新过滤词；`Esc`/`Enter` 退出输入态并还焦。
-        let diff_filter_sub = cx.subscribe(
-            &shell.diff_filter_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::diff_filter_action(filter_event(*event), &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        let file_filter_sub = cx.subscribe(
-            &shell.file_filter_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::file_filter_action(filter_event(*event), &text);
-                this.dispatch_action(action, cx);
-            },
-        );
+        use crate::right_panel::FilterFocus;
+        let filters = [
+            (FilterFocus::Diff, &shell.diff_filter_field),
+            (FilterFocus::Files, &shell.file_filter_field),
+            (FilterFocus::Scripts, &shell.scripts_filter_field),
+        ]
+        .map(|(target, field)| {
+            cx.subscribe_in(
+                field,
+                window,
+                move |this, entity, event: &TextInputEvent, window, cx| {
+                    if this.state.right_panel.filter_target() != Some(target) {
+                        return;
+                    }
+                    let text = entity.read(cx).text().to_owned();
+                    match event {
+                        TextInputEvent::Changed => {
+                            this.set_inspector_filter(target, text, window, cx)
+                        }
+                        TextInputEvent::Cancelled if !text.is_empty() => {
+                            this.set_inspector_filter(target, String::new(), window, cx)
+                        }
+                        TextInputEvent::Cancelled | TextInputEvent::Submitted => {
+                            this.state.right_panel.filter_focus = None;
+                            this.diff_focus.focus(window, cx);
+                        }
+                    }
+                },
+            )
+        });
         let cancel_drag = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.panel_drag.take().is_some() {
                 cx.notify();
@@ -366,11 +385,10 @@ impl WorkbenchShell {
             search_sub,
             settings_sub,
             pairing_sub,
-            diff_filter_sub,
-            file_filter_sub,
             composer_sub,
             timeline_sub,
         ];
+        shell._subscriptions.extend(filters);
 
         // 时钟：Toast 自动消退 + 命令面板 90ms 防抖推进。
         cx.spawn(async move |this, cx| {
@@ -1136,6 +1154,24 @@ impl WorkbenchShell {
             .update(cx, |field, cx| field.set_value(&panel.diff.filter, cx));
         self.file_filter_field
             .update(cx, |field, cx| field.set_value(&panel.file_filter, cx));
+        self.scripts_filter_field
+            .update(cx, |field, cx| field.set_value(&panel.scripts.filter, cx));
+    }
+
+    fn set_inspector_filter(
+        &mut self,
+        target: crate::right_panel::FilterFocus,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::right_panel::FilterFocus;
+        let action = match target {
+            FilterFocus::Diff => WorkbenchAction::SetDiffFilter(text),
+            FilterFocus::Files => WorkbenchAction::SetFileFilter(text),
+            FilterFocus::Scripts => WorkbenchAction::SetScriptFilter(text),
+        };
+        self.dispatch_workbench(action, window, cx);
     }
 
     fn apply_effects_without_window(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -2372,6 +2408,7 @@ impl WorkbenchShell {
             FocusTarget::RightPanelRoot => self.diff_focus.clone(),
             FocusTarget::DiffFilter => self.diff_filter_field.read(cx).focus_handle(cx),
             FocusTarget::FileFilter => self.file_filter_field.read(cx).focus_handle(cx),
+            FocusTarget::ScriptFilter => self.scripts_filter_field.read(cx).focus_handle(cx),
         }
     }
 
@@ -3059,14 +3096,6 @@ impl WorkbenchHost for WorkbenchShell {
     }
 }
 
-fn filter_event(event: TextInputEvent) -> TextFieldEvent {
-    match event {
-        TextInputEvent::Changed => TextFieldEvent::Changed,
-        TextInputEvent::Submitted => TextFieldEvent::Submitted,
-        TextInputEvent::Cancelled => TextFieldEvent::Cancelled,
-    }
-}
-
 /// 把 `PanelVisibility` 收敛为「是否并排渲染该面板」。
 fn rendered(vis: PanelVisibility) -> bool {
     matches!(vis, PanelVisibility::Docked)
@@ -3350,7 +3379,18 @@ impl WorkbenchShell {
         }
         // 第三优先：右栏键位。只有在焦点确实落在右栏（含 `/` 过滤框）时才裁决，
         // 否则输入舱里的 `←/→` 会被错误地当成页签切换。
-        if self.diff_focus.contains_focused(window, cx)
+        let filter_composing = [
+            &self.diff_filter_field,
+            &self.file_filter_field,
+            &self.scripts_filter_field,
+        ]
+        .iter()
+        .any(|field| {
+            let field = field.read(cx);
+            field.focus_handle(cx).is_focused(window) && field.is_composing()
+        });
+        if !filter_composing
+            && self.diff_focus.contains_focused(window, cx)
             && let Some(action) =
                 crate::ui::keyboard::right_panel_action(keystroke, &self.state.right_panel)
         {
