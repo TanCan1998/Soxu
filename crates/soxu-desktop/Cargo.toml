@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 soxu-core.workspace = true
 soxu-protocol.workspace = true
+soxu-ui.workspace = true
 # 只读守护进程连接层（#293）：专用后台线程 + current-thread 运行时。
 tokio.workspace = true
 tokio-tungstenite.workspace = true

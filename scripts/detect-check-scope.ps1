@@ -36,7 +36,7 @@ $PlanSchemaVersion = 1
 $RustBaselinePlatform = "windows"
 # 这些 Crate 的变更会影响跨宿主行为，需额外覆盖 Linux 与 ARM64 macOS。
 $CrossHostConsumerPackages = @(
-  "soxu-cli", "soxu-daemon", "soxu-desktop", "soxu-drivers", "soxu-git", "soxu-magpie"
+  "soxu-cli", "soxu-daemon", "soxu-desktop", "soxu-drivers", "soxu-git", "soxu-magpie", "soxu-ui"
 )
 
 # 平台目录是计划与证据共用的稳定身份表。计划只选择平台 id，runner 标签与 CPU 架构

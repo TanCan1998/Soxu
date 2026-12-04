@@ -8,6 +8,7 @@ members = [
     "crates/soxu-git",
     "crates/soxu-daemon",
     "crates/soxu-desktop",
+    "crates/soxu-ui",
     "crates/soxu-cli",
 ]
 
@@ -50,6 +51,7 @@ soxu-drivers = { path = "crates/soxu-drivers" }
 soxu-git = { path = "crates/soxu-git" }
 soxu-magpie = { path = "crates/soxu-magpie" }
 soxu-protocol = { path = "crates/soxu-protocol" }
+soxu-ui = { path = "crates/soxu-ui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

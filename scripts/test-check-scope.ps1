@@ -168,9 +168,18 @@ try {
   $daemon = Invoke-Detect @("crates/soxu-daemon/src/main.rs")
   Assert-Condition ($daemon.rust -and $daemon.rustScope -eq "crates" -and ($daemon.rustPackages -contains "soxu-daemon") -and (-not ($daemon.rustPackages -contains "soxu-git")) -and (-not $daemon.mobileWeb)) "顶层 soxu-daemon 变更不回跑上游独立 crates"
 
-  # 4. 修改协议基础层 soxu-protocol 传递覆盖全部工作区 crates
+  # 4. 独立 UI crate 不依赖协议，双方的反向闭包必须保持分离。
   $proto = Invoke-Detect @("crates/soxu-protocol/src/lib.rs")
-  Assert-Condition ($proto.rust -and $proto.rustScope -eq "workspace" -and $proto.rustPackages.Count -eq 8 -and ($proto.rustPackages -contains "soxu-git")) "soxu-protocol 变更传递展开并自动升级为整工作区 8 crates"
+  Assert-Condition ($proto.rust -and $proto.rustScope -eq "crates" -and $proto.rustPackages.Count -eq 8 -and ($proto.rustPackages -contains "soxu-git") -and ($proto.rustPackages -notcontains "soxu-ui")) "soxu-protocol 变更覆盖 8 个消费者包且不触及独立 soxu-ui"
+
+  $ui = Invoke-Detect @("crates/soxu-ui/assets/icons/check.svg")
+  Assert-Condition (
+    $ui.rust -and $ui.rustScope -eq "crates" -and
+    ($ui.seedPackages -join ',') -eq "soxu-ui" -and
+    ($ui.rustPackages -join ',') -eq "soxu-desktop,soxu-ui" -and
+    ($ui.platforms -join ',') -eq "windows,linux,macos-arm64" -and
+    (-not $ui.mobileWeb)
+  ) "soxu-ui 素材变更精确覆盖 UI 和桌面消费者，并要求三平台验证且跳过 PWA"
 
   $magpie = Invoke-Detect @("crates/soxu-magpie/src/lib.rs")
   Assert-Condition ($magpie.rust -and $magpie.rustScope -eq "crates" -and ($magpie.rustPackages -contains "soxu-magpie") -and ($magpie.rustPackages -contains "soxu-cli") -and ($magpie.rustPackages -contains "soxu-daemon") -and (-not ($magpie.rustPackages -contains "soxu-git")) -and (-not ($magpie.rustPackages -contains "soxu-core"))) "soxu-magpie 变更精确展开至 soxu-cli 与 soxu-daemon 而不波及 git/core"

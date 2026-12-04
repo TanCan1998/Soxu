@@ -1,0 +1,17 @@
+[package]
+name = "soxu-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# 与 GPUI 锁定的 0.24.1 同源：其节点回调不接受 AccessKit 0.25 的类型。
+accesskit = "=0.24.1"
+gpui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

@@ -195,16 +195,16 @@ for (const htmlRel of ["desktop.html", "index.html", "public/manifest.webmanifes
 
 // 6. 校验设计令牌 Rust 常量产物存在性，以及 sync 脚本“三产物 + --check 接线”
 //    本段只做存在性与接线检查，不用正则重算颜色/尺寸语义（语义唯一真相源仍是 tokens.json）。
-const rustTokensPath = path.join(repoRoot, "crates", "soxu-desktop", "src", "theme", "tokens.rs");
+const rustTokensPath = path.join(repoRoot, "crates", "soxu-ui", "src", "theme", "tokens.rs");
 if (!fs.existsSync(rustTokensPath)) {
   errors.push(
-    "缺失 Rust 设计令牌生成文件: crates/soxu-desktop/src/theme/tokens.rs（请执行 node scripts/sync-design-tokens.mjs --write）",
+    "缺失 Rust 设计令牌生成文件: crates/soxu-ui/src/theme/tokens.rs（请执行 node scripts/sync-design-tokens.mjs --write）",
   );
 } else {
   const rustHead = fs.readFileSync(rustTokensPath, "utf8").split(/\r?\n/).slice(0, 3).join("\n");
   if (!rustHead.includes("scripts/sync-design-tokens.mjs") || !rustHead.includes("禁止手改")) {
     errors.push(
-      "crates/soxu-desktop/src/theme/tokens.rs 文件头缺少“由 scripts/sync-design-tokens.mjs 生成，禁止手改”标注",
+      "crates/soxu-ui/src/theme/tokens.rs 文件头缺少“由 scripts/sync-design-tokens.mjs 生成，禁止手改”标注",
     );
   }
 }
@@ -216,8 +216,8 @@ if (!fs.existsSync(syncTokensScriptPath)) {
   const syncSource = fs.readFileSync(syncTokensScriptPath, "utf8");
   const wiringChecks = [
     {
-      ok: syncSource.includes('"theme", "tokens.rs"'),
-      message: "scripts/sync-design-tokens.mjs 未声明 Rust 常量产物路径 crates/soxu-desktop/src/theme/tokens.rs",
+      ok: syncSource.includes('"crates", "soxu-ui", "src", "theme", "tokens.rs"'),
+      message: "scripts/sync-design-tokens.mjs 未声明 Rust 常量产物路径 crates/soxu-ui/src/theme/tokens.rs",
     },
     {
       ok:
