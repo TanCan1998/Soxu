@@ -137,41 +137,34 @@ pub struct Leaving<T> {
     pub cue: Cue,
 }
 
-/// 会话运行状态圆点。将其作为独立实体挂载，父视图无需随脉冲刷新。
+/// 运行中的状态圆点。由原生场景更新透明度，不逐帧重渲染控件树。
 pub struct Pulse {
     color: Hsla,
     running: bool,
     reduced: bool,
-    clock: FrameClock,
-    epoch: Instant,
-    frame: u64,
-    alpha: f32,
+    _window: [gpui::Subscription; 2],
 }
 
 impl Pulse {
-    /// 创建静态圆点，进入运行状态后开始脉冲。
-    pub fn new(color: Hsla) -> Self {
+    /// 创建静态圆点，窗口关闭、隐藏或失活时不保留循环动效。
+    pub fn new(color: Hsla, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             color,
             running: false,
             reduced: false,
-            clock: FrameClock::default(),
-            epoch: Instant::now(),
-            frame: 0,
-            alpha: 1.0,
+            _window: [
+                cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+                cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
+            ],
         }
     }
 
-    /// 更新运行状态、有效减弱动效与颜色；禁用动效时立即归还租约。
+    /// 更新运行、减弱动效和主题色；减弱动效时移除场景中的循环动画。
     pub fn set(&mut self, running: bool, reduced: bool, color: Hsla, cx: &mut Context<Self>) {
-        if self.running != running || self.reduced != reduced || self.color != color {
+        if (self.running, self.reduced, self.color) != (running, reduced, color) {
             self.running = running;
             self.reduced = reduced;
             self.color = color;
-            if !running || reduced {
-                self.clock.release();
-                self.alpha = 1.0;
-            }
             cx.notify();
         }
     }
@@ -179,33 +172,31 @@ impl Pulse {
 
 impl Render for Pulse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        use gpui::{Easing, TimedTransformation, Transformation, svg};
+        const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 6"><circle cx="3" cy="3" r="3" /></svg>"#;
+        let dot = svg().data(DOT).size(px(6.0)).text_color(self.color);
         if self.running
             && !self.reduced
+            && !cx.reduce_motion()
             && window.is_visible()
             && window.is_window_active()
-            && !cx.reduce_motion()
         {
-            self.clock.lease(now);
-            if self.clock.tick(now, window, cx) {
-                self.frame = self.frame.wrapping_add(1);
-                let step = stride(
-                    window.refresh_interval(cx),
-                    crate::frame_probe::cpu_average(),
-                );
-                if self.frame.is_multiple_of(u64::from(step)) {
-                    let t = now.saturating_duration_since(self.epoch).as_secs_f32();
-                    self.alpha = 0.7 + 0.3 * (t * std::f32::consts::PI).cos();
-                }
+            let mut pulse = TimedTransformation::new(Duration::from_secs(1))
+                .from(Transformation::alpha(1.0))
+                .to(Transformation::alpha(0.4))
+                .with_easing(Easing::EaseInOut)
+                .alternate();
+            if let Some(refresh) = window.refresh_interval(cx)
+                && stride(Some(refresh), crate::frame_probe::cpu_average()) > 1
+            {
+                pulse =
+                    pulse.with_max_fps((1.0 / refresh.saturating_mul(2).as_secs_f32()).max(60.0));
             }
+            dot.with_timed_transformation(pulse)
+                .debug_selector(|| "pulse-animated".into())
         } else {
-            self.clock.release();
-            self.alpha = 1.0;
+            dot
         }
-        div()
-            .size(px(6.0))
-            .rounded_full()
-            .bg(self.color.opacity(self.alpha))
     }
 }
 

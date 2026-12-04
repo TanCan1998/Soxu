@@ -233,7 +233,7 @@ impl WorkbenchShell {
         } else {
             0.0
         };
-        let sidebar_slide = SidebarSlide::new(sidebar_width, palette, cx);
+        let sidebar_slide = SidebarSlide::new(sidebar_width, palette, window, cx);
         let diff_focus = cx.focus_handle();
         let diff_filter_field = cx.new(|cx| TextField::new("过滤变更文件路径", cx));
         let file_filter_field = cx.new(|cx| TextField::new("过滤工作区文件路径", cx));
@@ -2888,6 +2888,8 @@ fn rendered(vis: PanelVisibility) -> bool {
 
 impl Render for WorkbenchShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        soxu_ui::redraw::drawing(cx.entity_id());
         soxu_ui::a11y::sync(window);
         soxu_ui::frame_probe::frame_started();
         self.flush_pending_resolutions(window, cx);
@@ -3512,7 +3514,30 @@ mod tests {
             visuals.run_until_parked();
             pending
         };
-        assert!(frames(visuals) > 0, "运行中的会话应请求动画帧");
+        let is_animated = |visuals: &mut gpui::VisualTestContext| {
+            visuals.debug_bounds("pulse-animated").is_some()
+        };
+        // 清空窗口启动和首帧焦点同步的有限回调，再测稳态。
+        for _ in 0..3 {
+            frames(visuals);
+        }
+        assert!(is_animated(visuals), "运行中的会话应挂载原生场景动画");
+        let ids = window
+            .update(cx, |shell, _, cx| {
+                [
+                    cx.entity_id(),
+                    shell.composer.entity_id(),
+                    shell.titlebar.entity_id(),
+                    shell.sidebar.entity_id(),
+                    shell.statusbar.entity_id(),
+                ]
+            })
+            .expect("完整工作台已挂载");
+        let initial = ids.map(soxu_ui::redraw::renders);
+        for _ in 0..3 {
+            assert_eq!(frames(visuals), 0, "只有场景动画，不应有视图级回调");
+            assert_eq!(ids.map(soxu_ui::redraw::renders), initial);
+        }
         window
             .update(cx, |shell, window, cx| {
                 shell.dispatch_workbench(WorkbenchAction::ToggleReduceMotion, window, cx);
@@ -3521,8 +3546,8 @@ mod tests {
             })
             .expect("运行中打开应用内减弱动效");
         visuals.run_until_parked();
-        frames(visuals); // 已安排的最后一帧可能仍会送达。
-        assert_eq!(frames(visuals), 0, "开启偏好后不得继续租用动画帧");
+        assert!(!is_animated(visuals), "开启偏好后移除原生场景动画");
+        assert_eq!(frames(visuals), 0, "开启偏好后不得继续请求动画帧");
     }
 
     #[gpui::test]
