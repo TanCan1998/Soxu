@@ -245,7 +245,8 @@ impl SessionRuntime {
     pub fn apply_event(&mut self, event: &DaemonEvent) -> bool {
         match event {
             DaemonEvent::SnapshotSynced(snapshot) => {
-                self.apply_snapshot(snapshot);
+                // 同一连接的广播对账保留已结算历史和仍等待结算的原始载荷。
+                self.replace_snapshot(snapshot, true);
                 true
             }
             DaemonEvent::SessionUpdated(summary) => {

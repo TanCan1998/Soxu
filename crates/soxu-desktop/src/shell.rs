@@ -451,6 +451,10 @@ impl WorkbenchShell {
                         self.timeline_dirty = true;
                     }
                     match &event.payload {
+                        soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) => {
+                            idle_sessions
+                                .extend(self.pending_idle_sessions(snapshot).map(str::to_owned));
+                        }
                         soxu_protocol::DaemonEvent::SessionUpdated(summary) => {
                             self.composer.update(cx, |composer, cx| {
                                 composer.update_session(summary, cx);
@@ -553,12 +557,12 @@ impl WorkbenchShell {
         self.flush_runtime_bindings(window, cx);
         if matches!(source, SnapshotSource::Refresh { .. }) {
             // 副快照覆盖旧 SessionUpdated，空闲信号仍需驱动两阶段打断。
-            for session in &snapshot.sessions {
-                if session.lifecycle == TurnLifecycleState::Idle
-                    && self.interrupts.is_pending(&session.session_id)
-                {
-                    self.on_session_idle(&session.session_id, cx);
-                }
+            let idle_sessions = self
+                .pending_idle_sessions(&snapshot)
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            for session_id in idle_sessions {
+                self.on_session_idle(&session_id, cx);
             }
         }
     }
@@ -2491,6 +2495,20 @@ impl WorkbenchShell {
         );
     }
 
+    fn pending_idle_sessions<'a>(
+        &self,
+        snapshot: &'a StateSnapshot,
+    ) -> impl Iterator<Item = &'a str> {
+        snapshot
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.lifecycle == TurnLifecycleState::Idle
+                    && self.interrupts.is_pending(&session.session_id)
+            })
+            .map(|session| session.session_id.as_str())
+    }
+
     fn on_session_idle(&mut self, session_id: &str, cx: &mut Context<Self>) {
         if let Some(request) = self.interrupts.observe_idle(session_id) {
             self.send_interrupt_submit(request, cx);
@@ -3906,24 +3924,32 @@ mod tests {
     fn refresh_side_handshake_preserves_streams_and_ignores_covered_broadcasts(
         cx: &mut gpui::TestAppContext,
     ) {
-        refresh_with_late_events(cx, LateEvents::Pty);
-        refresh_with_late_events(cx, LateEvents::Queue);
+        refresh_with_late_events(cx, LateEvents::Pty, false);
+        refresh_with_late_events(cx, LateEvents::Queue, false);
     }
 
     #[gpui::test]
     fn covered_requests_rebuild_history_without_reopening_pending_items(
         cx: &mut gpui::TestAppContext,
     ) {
-        refresh_with_late_events(cx, LateEvents::Approval);
-        refresh_with_late_events(cx, LateEvents::Question);
+        refresh_with_late_events(cx, LateEvents::Approval, false);
+        refresh_with_late_events(cx, LateEvents::Question, false);
     }
 
     #[gpui::test]
     fn settlements_after_snapshot_floor_restore_history_without_reopening_pending(
         cx: &mut gpui::TestAppContext,
     ) {
-        refresh_with_late_events(cx, LateEvents::ApprovalAfterFloor);
-        refresh_with_late_events(cx, LateEvents::QuestionAfterFloor);
+        refresh_with_late_events(cx, LateEvents::ApprovalAfterFloor, false);
+        refresh_with_late_events(cx, LateEvents::QuestionAfterFloor, false);
+    }
+
+    #[gpui::test]
+    fn live_snapshot_broadcast_keeps_history_and_requests_awaiting_settlement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        refresh_with_late_events(cx, LateEvents::ApprovalAfterFloor, true);
+        refresh_with_late_events(cx, LateEvents::QuestionAfterFloor, true);
     }
 
     #[derive(Clone, Copy)]
@@ -3952,7 +3978,11 @@ mod tests {
         }
     }
 
-    fn refresh_with_late_events(cx: &mut gpui::TestAppContext, scenario: LateEvents) {
+    fn refresh_with_late_events(
+        cx: &mut gpui::TestAppContext,
+        scenario: LateEvents,
+        broadcast: bool,
+    ) {
         use crate::timeline::model::TimelineRowTarget;
         use futures_util::{SinkExt, StreamExt};
         use soxu_protocol::{
@@ -4028,6 +4058,7 @@ mod tests {
         let endpoint = DaemonEndpoint::parse(&listener.local_addr().expect("测试端口").to_string())
             .expect("端点合法");
         let (release, wait) = tokio::sync::oneshot::channel();
+        let settlement_seq = 6 + u64::from(scenario.crosses_floor()) + u64::from(broadcast);
         let (allow_settlement, wait_for_request) = tokio::sync::oneshot::channel();
         let mut allow_settlement = Some(allow_settlement);
         let server = std::thread::spawn(move || {
@@ -4052,13 +4083,6 @@ mod tests {
                         panic!("主连接应收到正在途的 PTY 写入")
                     };
 
-                    let mut side = accept(&listener).await;
-                    send(&mut side, &hello(6, registry("new"))).await;
-                    assert!(
-                        matches!(side.next().await, Some(Ok(Message::Close(_)))),
-                        "副连接只做握手并优雅关闭"
-                    );
-                    wait.await.expect("客户端先应用副握手快照");
                     // 每个回环用独立的一对主事件序号覆盖不同的快照外副作用。
                     let [five, six] = match scenario {
                         LateEvents::Pty => {
@@ -4136,7 +4160,29 @@ mod tests {
                             }),
                         ],
                     };
-                    send(&mut main, &EventEnvelope::new(5, five)).await;
+                    let five = if broadcast {
+                        send(&mut main, &EventEnvelope::new(5, five)).await;
+                        None
+                    } else {
+                        Some(five)
+                    };
+                    let mut side = accept(&listener).await;
+                    let mut refreshed = registry("new");
+                    if broadcast {
+                        refreshed.projects.extend(registry("unrelated").projects);
+                        refreshed
+                            .workspaces
+                            .extend(registry("unrelated").workspaces);
+                    }
+                    send(&mut side, &hello(6, refreshed)).await;
+                    assert!(
+                        matches!(side.next().await, Some(Ok(Message::Close(_)))),
+                        "副连接只做握手并优雅关闭"
+                    );
+                    wait.await.expect("客户端先应用副握手快照");
+                    if let Some(five) = five {
+                        send(&mut main, &EventEnvelope::new(5, five)).await;
+                    }
                     if scenario.crosses_floor() {
                         send(
                             &mut main,
@@ -4151,16 +4197,19 @@ mod tests {
                         )
                         .await;
                     }
+                    if broadcast {
+                        send(
+                            &mut main,
+                            &EventEnvelope::new(7, DaemonEvent::SnapshotSynced(registry("new"))),
+                        )
+                        .await;
+                    }
                     if scenario.waits_for_settlement() {
                         wait_for_request
                             .await
                             .expect("先核验请求帧及相应游标才放行结算");
                     }
-                    send(
-                        &mut main,
-                        &EventEnvelope::new(if scenario.crosses_floor() { 7 } else { 6 }, six),
-                    )
-                    .await;
+                    send(&mut main, &EventEnvelope::new(settlement_seq, six)).await;
                     send(
                         &mut main,
                         &RpcResponse::ok(
@@ -4178,7 +4227,7 @@ mod tests {
                     send(
                         &mut main,
                         &EventEnvelope::new(
-                            if scenario.crosses_floor() { 8 } else { 7 },
+                            settlement_seq + 1,
                             DaemonEvent::ProjectUpdated(next_project),
                         ),
                     )
@@ -4245,10 +4294,11 @@ mod tests {
         window
             .update(cx, |shell, window, cx| {
                 shell.connection = Some(connection);
-                shell
-                    .state
-                    .expanded
-                    .extend(["project:old".to_owned(), "project:new".to_owned()]);
+                shell.state.expanded.extend([
+                    "project:old".to_owned(),
+                    "project:new".to_owned(),
+                    "project:unrelated".to_owned(),
+                ]);
                 shell.apply_daemon_update(initial, window, cx);
                 assert_eq!(shell.daemon.status.last_applied, Some(4));
                 let terminal = &mut shell.state.right_panel.terminal;
@@ -4327,6 +4377,25 @@ mod tests {
             visual.simulate_click(button.center(), gpui::Modifiers::none());
         };
         assert!(visual.debug_bounds("sidebar-row:workspace:old").is_some());
+        if broadcast {
+            loop {
+                let update = next(&mut updates);
+                let request_applied = matches!(&update, DaemonUpdate::Events { events, .. } if events.iter().any(|event| event.seq == 5));
+                apply(update, cx);
+                if request_applied {
+                    break;
+                }
+            }
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.daemon.status.last_applied, Some(5));
+                    assert!(
+                        shell.runtime.pending_approval("late-approval").is_some()
+                            || shell.runtime.pending_input("late-question").is_some()
+                    );
+                })
+                .expect("刷新前已存在待办，副快照会将原载荷移入缓存");
+        }
         click_refresh(visual);
         assert!(visual.debug_bounds("workbench-toasts").is_none());
         loop {
@@ -4336,7 +4405,11 @@ mod tests {
                 ..
             } = &update
             {
-                assert_eq!(status.last_applied, Some(4), "副快照不能推进主游标");
+                assert_eq!(
+                    status.last_applied,
+                    Some(if broadcast { 5 } else { 4 }),
+                    "副快照不能推进主游标"
+                );
                 assert_eq!(status.latest_seq, Some(6));
                 true
             } else {
@@ -4350,6 +4423,13 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("sidebar-row:workspace:new").is_some());
         assert!(visual.debug_bounds("sidebar-row:workspace:old").is_none());
+        if broadcast {
+            assert!(
+                visual
+                    .debug_bounds("sidebar-row:workspace:unrelated")
+                    .is_some()
+            );
+        }
         assert!(visual.debug_bounds("workbench-toasts").is_some());
         window
             .update(cx, |shell, _, cx| {
@@ -4367,9 +4447,14 @@ mod tests {
             assert!(snapshot.pending_approvals.is_empty() && snapshot.pending_inputs.is_empty());
             assert_eq!(shell.daemon.status.counts.pending_approvals, 0);
         };
+        if broadcast {
+            window
+                .update(cx, |shell, _, _| assert_no_pending(shell))
+                .expect("副快照先清除待办");
+        }
         release.send(()).expect("投递主连接积压事件");
-        let final_seq = if scenario.crosses_floor() { 8 } else { 7 };
-        let release_at = if scenario.crosses_floor() { 6 } else { 5 };
+        let final_seq = settlement_seq + 1;
+        let release_at = settlement_seq - 1;
         let mut rpc_finished = false;
         let mut delivered_seqs = Vec::new();
         loop {
@@ -4404,7 +4489,17 @@ mod tests {
                 if delivered_seqs.last() == Some(&release_at)
                     && let Some(release) = allow_settlement.take()
                 {
-                    release.send(()).expect("达到指定水位后才发送结算帧");
+                    if broadcast {
+                        visual.run_until_parked();
+                        assert!(
+                            visual
+                                .debug_bounds("sidebar-row:workspace:unrelated")
+                                .is_none()
+                        );
+                    }
+                    release
+                        .send(())
+                        .expect("达到指定水位并应用广播后才发送结算帧");
                 }
             }
             if done {
@@ -4414,8 +4509,8 @@ mod tests {
         assert!(rpc_finished, "主连接在途 RPC 仍得到正常回包");
         assert_eq!(
             delivered_seqs,
-            if matches!(scenario, LateEvents::Queue) {
-                vec![6, 7]
+            if broadcast || matches!(scenario, LateEvents::Queue) {
+                (6..=final_seq).collect::<Vec<_>>()
             } else {
                 (5..=final_seq).collect::<Vec<_>>()
             }
@@ -4446,6 +4541,7 @@ mod tests {
                     assert_no_pending(shell);
                     shell.force_timeline_flush = true;
                     shell.flush_runtime_bindings(window, cx);
+                    confirm_history(shell, cx);
                     let timeline = shell.timeline.read(cx).snapshot();
                     let targets = timeline.rows().iter().filter_map(|row| timeline.target(row.id));
                     match scenario {

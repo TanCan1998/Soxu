@@ -58,11 +58,16 @@ fn interrupt_resubmits_once_when_idle_snapshot_and_stop_ack_arrive_in_either_ord
     cx: &mut TestAppContext,
 ) {
     for ack_first in [true, false] {
-        assert_interrupt_refresh(cx, ack_first);
+        assert_interrupt_refresh(cx, ack_first, false);
     }
 }
 
-fn assert_interrupt_refresh(cx: &mut TestAppContext, ack_first: bool) {
+#[gpui::test]
+fn interrupt_resubmits_once_when_idle_arrives_in_live_snapshot_broadcast(cx: &mut TestAppContext) {
+    assert_interrupt_refresh(cx, true, true);
+}
+
+fn assert_interrupt_refresh(cx: &mut TestAppContext, ack_first: bool, idle_from_broadcast: bool) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("隔离回环端口");
     listener.set_nonblocking(true).expect("非阻塞监听");
     let endpoint = DaemonEndpoint::parse(&listener.local_addr().expect("回环地址").to_string())
@@ -79,18 +84,22 @@ fn assert_interrupt_refresh(cx: &mut TestAppContext, ack_first: bool) {
                 let idle = super::tests::refresh_fixture("interrupt-session");
                 let mut running = idle.clone();
                 running.sessions[0].lifecycle = TurnLifecycleState::Running;
-                let mut main = handshake(&listener, 4, running).await;
+                let mut main = handshake(&listener, 4, running.clone()).await;
                 let stop = next_rpc(&mut main).await;
                 assert_eq!(stop.command, RpcCommand::StopTurn { session_id: "interrupt-session".into() });
                 let ack = RpcResponse::ok(stop.request_id, RpcResultData::Ack);
                 if ack_first { send(&mut main, &ack).await; }
 
-                let mut side = handshake(&listener, 6, idle.clone()).await;
+                let side_snapshot = if idle_from_broadcast { running } else { idle.clone() };
+                let mut side = handshake(&listener, 6, side_snapshot).await;
                 assert!(matches!(next_frame(&mut side).await, Message::Close(_)));
                 wait_for_idle.await.expect("UI 先应用 Idle 快照");
                 if !ack_first { send(&mut main, &ack).await; }
                 send(&mut main, &EventEnvelope::new(5, DaemonEvent::SessionUpdated(idle.sessions[0].clone()))).await;
                 send(&mut main, &EventEnvelope::new(6, DaemonEvent::CatchUpCompleted { from_seq: 6, to_seq: 6, count: 1 })).await;
+                if idle_from_broadcast {
+                    send(&mut main, &EventEnvelope::new(7, DaemonEvent::SnapshotSynced(idle))).await;
+                }
 
                 let submit = next_rpc(&mut main).await;
                 assert!(matches!(submit.command, RpcCommand::SubmitTurn { session_id, text, behavior: ActiveTurnBehavior::Queue, .. }
@@ -183,23 +192,19 @@ fn assert_interrupt_refresh(cx: &mut TestAppContext, ack_first: bool) {
         .update(cx, |shell, _, _| {
             assert_eq!(
                 shell.interrupts.is_pending("interrupt-session"),
-                !ack_first,
-                "副快照先到时必须等待 StopTurn 确认"
+                !ack_first || idle_from_broadcast,
+                "仍缺停止确认或 Idle 广播时必须继续等待"
             );
         })
         .expect("核对两个顺序的中间态");
     idle_applied.send(()).expect("允许后续主连接帧到达");
-    let (mut settled, mut saw_events) = (false, false);
-    while !settled || !saw_events {
+    let final_seq = if idle_from_broadcast { 7 } else { 6 };
+    let (mut settled, mut events_seen) = (false, Vec::new());
+    while !settled || events_seen.last() != Some(&final_seq) {
         let update = next();
         match &update {
             DaemonUpdate::Events { events, .. } => {
-                assert_eq!(
-                    events.iter().map(|event| event.seq).collect::<Vec<_>>(),
-                    vec![6],
-                    "水位内的旧 Idle 摘要必须被过滤"
-                );
-                saw_events = true;
+                events_seen.extend(events.iter().map(|event| event.seq));
             }
             DaemonUpdate::Response {
                 outcome: RequestOutcome::Ok(reply),
@@ -212,6 +217,11 @@ fn assert_interrupt_refresh(cx: &mut TestAppContext, ack_first: bool) {
         }
         apply(update, cx);
     }
+    assert_eq!(
+        events_seen,
+        (6..=final_seq).collect::<Vec<_>>(),
+        "水位内的旧 Idle 摘要必须被过滤"
+    );
     window
         .update(cx, |shell, _, cx| {
             assert!(!shell.interrupts.is_pending("interrupt-session"));
