@@ -24,8 +24,6 @@
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
-| `L-016` | 测试内子进程等待 | 观察“某子进程是否被派生”时，受测进程 stdin/stdout/stderr 全 `Stdio::null()`，证据只从 trace2 读；等待用 `spawn`+`try_wait`+截止+`kill`+回收窗口，五态可区分（成功/非零退出/超时/观察异常/回收未确认）；禁 `output()` 无界收集 | `L2 · Seen 1×` | 本文 / 波次验收 |
-| `L-018` | 测试夹具根与路径校验 | 断言“拒绝链接/重解析点”的夹具，其合法根必须先取自真实路径（`canonicalize`），再从该真实根派生资产、启动目录与重验目标；未规范化的系统临时目录会让正向构造先被拒绝、负向断言到不了被测分支。规范化**仅限 Unix**：Windows 的 `\\?\` 前缀会破坏 `cmd mklink /J` 与 Node `cwd` 契约。有意构造的链接/junction/逃逸路径一律原样交给被测函数 | `L2 · Seen 1×` | 本文 / 波次验收 |
 | `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 | `L-024` | 前端预览生成物越界 | `build:preview` / 设计门禁会重写 `design-system/soxu/preview.html`（常不在任务的 Owned Paths 内）：跑完必 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；确需更新预览页另开设计系统任务 | `L3 · Seen 3×` | 本文 / 波次验收（`CODE_STANDARDS.md` 与防呆脚本待主控落地） |
 | `L-025` | 工作树创建、回收与合入判定 | 创建时显式传 `--path` 并核对 `git worktree list`（Paseo 可能空 stdout 但已建树，重复调用会生成 `-1` 后缀）；`gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 4×` | 本文 / 波次验收 |
@@ -44,6 +42,8 @@
 | `L-038` | 拒绝语义可达性 | 新增「拒绝」分支时必须同时写一条**「允许路径可达」**用例：`#322` 的 `ForgetWorkspace` 先拒绝活动会话，而全仓会话只归档不删除 → 任何建过会话的工作区永久删不掉，两轮审核才发现 | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-039` | GPUI 跨平台键绑定与 Action-IME 护栏 | ① `gpui-pre-0.3.14` `KeyBinding::new` 以 `os = None` 解析键位串，传入 `"secondary-..."` 会运行期 panic：必走 `KeyBinding::load(..., cx)` 或 `#[cfg(target_os = "macos")]` + `keystroke.secondary(cx)`，禁写 `platform \|\| control`；② GPUI 先派发 `Action` 再走 `on_key_down`，`ConfirmEntry` 等 Action 须显式查 `marked_text_range().is_some()` 保护 IME | `L2 · Seen 1× (2026-12-04, #338)` | `.agents/skills/gpui-interaction-crossplatform/SKILL.md` / 本文 |
 | `L-040` | Paseo 快照缓存与 `coding-high` 档位 | ① 修复 Node/Pi 工具链后若 Paseo 毫秒级复现旧 PID 报错，须经用户授权执行 `paseo restart`（不杀终端）清空 `provider-snapshot-manager` 缓存；② `magpie/group/coding-high` 仅支持 `thinking=high`（禁传 `medium`），巡检简报通过任务书行数约束控上下文 | `L2 · Seen 1× (2026-12-04, #338)` | `scripts/paseo-run-pi.ps1` / 本文 |
+| `L-041` | GPUI `Entity::cached` 掩码边界与焦点环刷新 | ① `view.rs:544-585` 缓存键包含 `content_mask` 与 `bounds`，外层 `overflow_hidden` 宽度动效帧必 miss（仅保证内层恒宽不折行跳变），局部重绘 `0` 重绘断言须测静止与兄弟活动期；② `window.rs:6117-6126` 首次键盘切入触发焦点环全窗刷新，计数基线前须先稳定输入模态 | `L2 · Seen 1× (2026-12-05, #342)` | `shell.rs` / 本文 |
+| `L-042` | 副握手双轨水位线与跨广播历史保护 | 无游标 RPC 与广播存在跨通道乱序：改走只读副握手 `ServerHello { snapshot_seq }` 并**分离主 `EventCursor` 与快照水位 `snapshot_floor_seq`**（穷举事件无通配符，不吞 PTY/队列/流式/打断/审批载荷；同连接 `SnapshotSynced` 走对账，有界 64 条待结算缓存跨 `H` 不早清）；异步断线测试禁猜单条顺序 | `L2 · Seen 1× (2026-12-05, #342)` | `daemon/worker.rs` / `ui/session_runtime.rs` / 本文 |
 
 ---
 
@@ -286,6 +286,18 @@
 - **预防动作**：① 工具链修复后若 Paseo 毫秒级复现旧报错，经用户明确授权后执行 `paseo restart`（不加 `--kill-terminals`）清空内存快照；② 所有角色启动均通过 `scripts/paseo-run-pi.ps1` 固定 `-Model "magpie/group/coding-high" -Thinking "high"`，监督角色通过任务书行数与 `notify-master.ps1` 触发条件压缩主控上下文。
 - **验证方式**：`paseo restart` 后角色 A/B/C 首包恢复正常执行，Wave 1 全波稳定闭环。
 
+### `L-041` GPUI `Entity::cached` 掩码边界与首帧焦点环全窗刷新
+
+- **场景与根因**（`Seen 1× (2026-12-05, #342/PR #344)`）：① 本地 `gpui-pre-0.3.14/src/view.rs:544-585` 将 `(bounds, content_mask, text_style, opacity)` 全部纳入 `ViewElementCacheKey`；外层 `overflow_hidden` 宽度变化动画会更改子视图 `content_mask`，使内层恒宽 `.cached()` 在过渡帧 `cache miss` 并重新布局；② `window.rs:6117-6126` 首次从鼠标切入键盘模式时触发全窗刷新更新焦点环。
+- **预防动作**：① 侧栏/抽屉滑动动画采用「外层裁剪 + 内层恒宽 `.cached()`」，如实区分「过渡期恒宽无折行跳变」与「静止及兄弟面板活动期 `0` 次重绘」，不在动画过渡帧强行断言 cache hit；② 局部重绘计数 `#[gpui::test]` 先完成输入模态稳定后再采集 `renders(...)` 基线。
+- **验证方式**：`PR #344` `shell::tests::composer_typing_preserves_cached_chrome` 连续三轮中文输入时三大 Chrome 增量严格为 `0`。
+
+### `L-042` 桌面端副握手双轨水位线与跨水位/跨广播待结算保护
+
+- **场景与根因**（`Seen 1× (2026-12-05, #342/PR #344)`）：① `GetStateSnapshot` 线缆无 `seq` 且与服务端事件广播分通道到达；若改用只读副连接 `ServerHello { snapshot_seq }` 并直接前推主 `EventCursor` 至 `baseline` 或丢弃水位内事件，会漏掉快照不承载的 PTY 输出/队列/打断 `Idle`/请求原文；② 审批先写库清除待办再发布 `ApprovalResolved`，结算可落在 `seq > H` 或夹杂主连接 `SnapshotSynced(H+1)`；③ CI 慢机下断线结案 `Response(Transport)` 与 `RequestsFailed` 顺序不固定。
+- **预防动作**：① 严格分离主事件游标 `EventCursor`（逐帧不跳）与快照覆盖水位 `snapshot_floor_seq`（仅拦截水位内整表/摘要覆写，穷举 `DaemonEvent` 无 `_ =>` 通配符）；② 在线副快照、`SnapshotSynced` 广播与 `apply_snapshot` 分离（同连接广播走 `reconcile_snapshot`，首屏与重连才全量清理），待结算原载荷用有界 64 条缓存保留至同 ID 结算或会话移除；应用 `Idle` 副快照与广播均同步唤醒 `InterruptCoordinator`；③ 跨平台断线断言按 `request_id` 在有界循环匹配两种传输失败结局并串行复跑验证稳定。
+- **验证方式**：`PR #344` R1–R9（`b27e677`）本地 596 项复跑、跨水位/跨广播/两种打断顺序回环及远端三平台 CI 8/8 全绿。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -307,4 +319,6 @@
 - `L-010` PR 关联与防竞态合入：`L3 · Seen 1×`，已固化进 `CODE_STANDARDS.md` §三.2 与合入命令模板（`--match-head-commit <reviewed_sha>`），为给 `L-037` 腾出活跃位归档，正文保留在第三节。
 - `L-001` 并行隔离禁止 `mise run`，必须进程内注入环境并使用检出内 `CARGO_TARGET_DIR`：`L3 · Seen 3×`，已由 `mise.toml` 检出内 `target/`、`AGENTS.md` 第三章第 4 条与 `scripts/paseo-run-pi.ps1` 固化且连续多波零复发，为给 `L-039` 腾出活跃位归档，正文保留在第三节。
 - `L-007` 子代理遇冻结缺陷或两轮未果须即时上报：`L3 · Seen 3×`，已固化进 `AGENTS.md` 第三章第 4 条、`.agents/skills/paseo-orchestrator/SKILL.md` 与任务书 Fail-Fast 模板，Wave 1 已验证有效闭环，为给 `L-040` 腾出活跃位归档，正文保留在第三节。
-- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-016`、`L-018`、`L-020`、`L-024` ~ `L-040`（共 25 条，仍在上限；再加新条目前须先归档一条）
+- `L-016` 测试内子进程等待与 trace2 观测：`L2 · Seen 1×`，口诀与五态等待模式已固定且多波零复发，为给 `L-041` 腾出活跃位归档，详情保留在第三节。
+- `L-018` 测试夹具根与路径校验（Unix 规范化 vs Windows 原始路径）：`L2 · Seen 1×`，处置口径已固定且多波零复发，为给 `L-042` 腾出活跃位归档，详情保留在第三节。
+- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-020`、`L-024` ~ `L-042`（共 25 条，仍在上限；再加新条目前须先归档一条）
