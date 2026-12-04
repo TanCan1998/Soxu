@@ -226,3 +226,12 @@ crates/soxu-ui/
 ### Wave 3：中右栏深度收敛、高刷验证与 `#309` 完整验收
 - `TimelineView`、`RightPanelView`、`ComposerView` 全面对齐 `.cached()` 边界、`OverlayScrollbar`、`Splitter` 调宽、`ShortcutRecorder`、`CodeView` 语法高亮与虚拟化 `ShapedLine` 缓存调优；
 - 落地根治 **F2 / F4 / F5**，完成全窗口 `Tab` 焦点遍历、UIA/无障碍节点验证、`SOXU_FRAME_LOG` 高刷（90Hz+）采样验收、Anode 四视口端到端交互链取证并交付 `r4` 预览包，最终收口 `#305` 与 `#309`。
+
+### 8.1 低主控上下文的多角色调度与 F 盘随时清理纪律
+
+- **模型与构建盘约束**：全波统一使用 Pi 模型 **`magpie/group/coding-high`**（编码/审核 `high`，监督巡检 `medium`）；所有 Worktree 的 `CARGO_TARGET_DIR` 固定落于 **F 盘本工作树内 `target/`**（禁止使用 D 盘）。
+- **三角色低上下文分工**：
+  1. **角色 A · Wave 实施工程师（`high`）**：在独立 F 盘 Worktree 专职实现、单测与提交 PR，遇阻即发 `[BLOCKED / NEED-DECISION]` 停手等主控裁决。
+  2. **角色 B · 轻量监督与构建清理官（`medium` + 自动巡检心跳）**：承担高频巡检（代理卡死/异常、CPU > 85% 或 `cargo/rustc > 4` 时发 `steer` 降并发）、在无活动构建进程时运行 `scripts/clean-targets.ps1 -RemoveStale` 随时清理闲置缓存；无异常只输出 1 行摘要、PR 就绪或阻断才输出 ≤ 5 行浓缩简报，极大压缩主控上下文开销。
+  3. **角色 C · 独立只读审核员（`high`）**：**延迟至 PR 创建后按需派发**（零提前空耗），严格按 `REVIEW-TEMPLATE.md` 六段与不变量表独立复核并给出结构化 verdict。
+- **主控边界**：主控不轮询原始长编译日志、不直接改业务代码，只负责拍板阻塞、按需启动审核员及锁定 SHA 合入收口。

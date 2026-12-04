@@ -110,8 +110,8 @@
 
 ### 2.6 下一步队列（按可执行性排序）
 
-1. **GUI 重设计方案 PR（`#337`）与 Wave 1 报批（`#338`）**：设计文档 PR 已创建；Wave 1 任务书（新建 `crates/soxu-ui`、彻底移除 `gpui-component`、同步令牌与检查脚本）已就绪，**待用户同意后新建 Worktree 并派发 `pi` 子代理开工**。
-2. **GUI 重设计 Wave 2–3 与 `#309` 回归验收**：Wave 2 拆分 `WorkbenchShell` 为独立子实体并接入 `soxu-ui`（根治 F1/F3/F6）；Wave 3 收口中/右栏与无障碍（根治 F2/F4/F5），基于 `#330` 33 张基线做四视口对照并交付 r4 程序预览包。
+1. **GUI 重设计方案 PR（`#337`）与 Wave 1 多角色调度（`#338`）**：设计文档 PR `#339` 已更新高刷动效、`Entity::cached` 局部重绘与 `magpie/group/coding-high` + F 盘构建清理规范；采用低主控上下文三角色调度：**角色 A（Wave 1 实施工程师，`high`）∥ 角色 B（轻量监督与构建清理官，`medium` + 自动巡检心跳）**，待 PR 出现后再按需派发 **角色 C（独立只读审核员，`high`）**。
+2. **GUI 重设计 Wave 2–3 与 `#309` 回归验收**：Wave 2 拆分 `WorkbenchShell` 为独立 `.cached()` 子实体并接入 `soxu-ui`（根治 F1/F3/F6）；Wave 3 收口中/右栏与无障碍（根治 F2/F4/F5），基于 `#330` 33 张基线做四视口对照并交付 r4 程序预览包。
 3. **测试稳健性 PR**：修 `daemon_connect` 既有 flaky（`sleep(700ms)` → 确定性信号）。
 2. **真实非空 GPUI 长会话观测（剩余）**：真实 Daemon 只读连接 10 分钟与工具卡三态交互已完成；仍需真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证，未完成前不把短/中窗上修为会话级结论。
 3. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
@@ -205,8 +205,8 @@
 
 ## 4. 并发与构建策略
 
-- **派发与并发**：仅 `pi` agent + 经 `pi --list-models` 核实的 `magpie/group/jev-adaptive`（`high`），禁止新派发 `codex`/`claude`/`antigravity`；同波最多两路 Rust 编译（第三路待其一合入后放行），`CARGO_BUILD_JOBS=4`，并行前确认可用内存 ≥ 6.4 GB。
-- **构建缓存**：`CARGO_TARGET_DIR` 指向各工作树 `target/`（已登记 `.gitignore`），归档工作树即回收；不使用共享 target，并行时显式覆写独立目录（`L-001`）。
+- **派发与并发**：仅 `pi` agent + 经 `pi --list-models` 核实的 `magpie/group/coding-high`（编码/审核 `high`、监督巡检 `medium`），禁止新派发 `codex`/`claude`/`antigravity`；同波最多两路 Rust 编译（第三路待其一合入后放行），`CARGO_BUILD_JOBS=4`，并行前确认可用内存 ≥ 6.4 GB。
+- **构建缓存**：`CARGO_TARGET_DIR` 固定指向 **F 盘各自工作树内 `target/`**（已登记 `.gitignore`），**禁止写入 D 盘（`D:/soxu-build` 已停用并清零）**；并随时用 `scripts/clean-targets.ps1` 清理闲置/已完成工作树的构建缓存（`L-001`）。
 - **工作树纪律**：独立 Worktree + 分支 + Owned Paths；`workspace create` 必须显式传 `--path` 并以 `git worktree list` 核对唯一性；共享接线点只允许单行挂载；合入后 `workspace archive`、删本地分支、关闭 Issue（`L-025`）。
 - **前端产物**：`build` 与 `build:preview` 是两条产物线（`dist/` 与 `dist-preview/`），改完前端必须重建被伺服的那一条；`build:preview` 会重写受版本控制的 `design-system/soxu/preview.html`，跑完必须 `git restore`（`L-024`/`L-029`）。
 - **GUI 进程取证**：Windows 下采样/截图会锁住 `target\release\*.exe`，先复制到 `%TEMP%` 再从副本启动，禁止为解锁杀对端进程或另起 target 重编（`L-031`）。预览与 GUI 调试统一使用 Anode 后台 seat；不得抢占用户前台、移动现有窗口或回退到主桌面输入，调试后关闭自有窗口并释放 lease。
@@ -240,7 +240,7 @@ pwsh -NoProfile -File scripts/clean-targets.ps1 -RemoveStale -StaleMinutes 60
 
 三道检查缺一不可：无任何 `cargo`/`rustc` 进程、路径在允许根内（`D:/soxu-build/**`、`<worktree>/target`、主检出 `target`）、目标 30 秒内无写入。**不做归属推断**（哪个 target 属哪个代理容易误判），只接受显式路径或“长时间未写入”两个判据。
 
-**纪律**：PR 合入 / 工作树归档后，当批删除该树的 `target/` 与对应 `D:/soxu-build/<name>`；只保留当前活跃代理的缓存。2026-12-03 已回收 `feat-322-workspace-registry/target`（33.6 GiB，旧 F 盘构建残留），F 盘 17.8 → 48.4 GiB。
+**纪律**：构建缓存统一放在 **F 盘各自工作树内 `target/`**（不再使用 D 盘 `D:/soxu-build`）；波次进行期间由监督清理官在无 `cargo`/`rustc` 进程时通过 `scripts/clean-targets.ps1 -RemoveStale` 随时清理闲置缓存，PR 合入 / 工作树归档后当批删除该树 `target/`。2026-12-04 已清理 D 盘旧构建与主检出 `target` 共 **46.7 GiB**，F 盘可用 **72.76 GiB**。
 
 **已完成**
 

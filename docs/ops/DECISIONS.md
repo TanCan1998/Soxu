@@ -135,4 +135,5 @@
   2. **一步到位彻底移除 `gpui-component` 与 `theme/bridge.rs`**：Wave 1（`#338`）即自研单行 `TextInput`、多行 `TextEditor`、自绘 `OverlayScrollbar` 与 `PrepaintMeasure`，从根 `Cargo.toml` 与 `soxu-desktop` 移除 `gpui-component`，解耦皮肤双轨；继续保持原生 `gpui-pre =0.3.14` 线，不迁移 `bezel-gpui`，不引入 `third_party` patch。
   3. **保留集中归约 + `Entity::cached` 局部重绘 + 原生高刷动效**：保留 `WorkbenchState` + `ActionBus` 单点归约与已单测业务纯逻辑，按 Wave 2–3 将 `WorkbenchShell` 拆分为 8 个以 `Entity::cached` 挂载的独立子实体与微叶节点，配合分域 `cx.observe` 实现只渲染变动组件；前台动效默认跟随显示器原生 VSync（90Hz–144Hz+，极端 CPU 压力保底 ≥ 60Hz，无租约/后台自动停表，不以 15–30Hz 低帧阉割流畅度），内置 `SOXU_FRAME_LOG` 零开销帧探针，逐批用 `#330` 四视口基线与 `REVIEW-TEMPLATE §2.4` 不变量表对照回归。
 - **非目标 / 硬约束**：不改 `crates/soxu-protocol` 线缆、Daemon 服务端语义或 `apps/mobile-web` PWA；不改 `design-system/soxu/tokens.json` 值（仅更新 `sync-design-tokens.mjs` 输出路径至 `crates/soxu-ui/src/theme/tokens.rs`）。
+- **派发、构建盘与多角色调度约定**：重设计波次统一使用 Pi 模型 **`magpie/group/coding-high`**（编码/审核 `high`、监督巡检 `medium`）；构建缓存固定在 **F 盘各自工作树内 `target/`**（不用 D 盘）并由监督清理官通过 `scripts/clean-targets.ps1` 随时回收陈旧构建；采用「实施工程师 + 轻量监督清理官（心跳）+ PR 后按需派发独立审核员」三角色低上下文调度。
 - **与 `#322` 的关系**：`#322` 已于 `cd1492a`（PR `#328`）合入 `main`，后续 GUI 重设计直接复用其工作区注册与无会话 Diff 契约。

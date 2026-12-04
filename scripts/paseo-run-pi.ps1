@@ -2,7 +2,7 @@
   [Parameter(Mandatory)][string]$WorkspaceId,
   [Parameter(Mandatory)][string]$WorkspacePath,
   [Parameter(Mandatory)][string]$Prompt,
-  [string]$Model = "magpie/group/gpt-6.2-sol",
+  [string]$Model = "magpie/group/coding-high",
   [string]$Thinking = "high",
   [string]$Title,
   [string]$TargetDir,
@@ -27,11 +27,13 @@ if ($LASTEXITCODE -ne 0) {
 
 # 2. 按项目 mise.toml 导出干净环境（仅隔离 java/maven，保留 mise python 供子代理使用）
 $env:MISE_DISABLE_TOOLS = "java,maven"
-$miseEnvJson = (& $miseCmd.Source -C $resolvedWorkspace env --json 2>&1)
+$miseOutput = (& $miseCmd.Source -C $resolvedWorkspace env --json 2>&1)
 if ($LASTEXITCODE -ne 0) {
-  throw "读取目标工作区 mise env --json 失败：$($miseEnvJson | Out-String)"
+  throw "读取目标工作区 mise env --json 失败：$($miseOutput | Out-String)"
 }
-$miseEnv = ($miseEnvJson | Out-String) | ConvertFrom-Json -ErrorAction Stop
+# 仅提取标准输出文本，防止 `mise WARN` 等 stderr 行污染 JSON
+$miseStdout = (($miseOutput | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) | Out-String)
+$miseEnv = $miseStdout | ConvertFrom-Json -ErrorAction Stop
 
 $envPairs = [System.Collections.Generic.List[string]]::new()
 $envPairs.Add("MISE_DISABLE_TOOLS=java,maven")
