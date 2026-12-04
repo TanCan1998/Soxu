@@ -4327,11 +4327,35 @@ mod tests {
                     .expect("第三次刷新已登记")
             })
             .expect("读取刷新请求 ID");
-        let disconnected = next(&mut updates);
-        assert!(
-            matches!(&disconnected, DaemonUpdate::RequestsFailed { request_ids, outcome: RequestOutcome::Transport(_) } if request_ids.contains(&pending_id))
-        );
-        apply(disconnected, cx);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let update = reader.block_on(async {
+                tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), updates.recv())
+                    .await
+                    .expect("断线后必须在预算内结算指定刷新")
+                    .expect("结算前更新通道仍连接")
+            });
+            let outcome = match &update {
+                DaemonUpdate::RequestsFailed {
+                    request_ids,
+                    outcome,
+                } if request_ids.contains(&pending_id) => Some(outcome),
+                DaemonUpdate::Response {
+                    request_id,
+                    outcome,
+                } if request_id == &pending_id => Some(outcome),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                assert!(
+                    matches!(outcome, RequestOutcome::Transport(_)),
+                    "断线刷新只能以传输失败结算，实际为 {outcome:?}"
+                );
+                apply(update, cx);
+                break;
+            }
+            apply(update, cx);
+        }
         window
             .update(cx, |shell, _, _| {
                 assert!(shell.daemon.snapshot_refresh.is_none());
