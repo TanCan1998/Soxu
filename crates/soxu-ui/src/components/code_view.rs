@@ -1,12 +1,12 @@
 //! 代码视图槽位：14 个 `syntax.*` 令牌角色 + 按行缓存的 `ShapedLine`。
 //!
-//! 行缓存实体是独立微叶：只有文本或宽度变化时重新整形，其余帧直接复用已整形结果。
+//! 仅整形可见行，文本或色板改变才作废缓存；宽度变化只改变裁切，不强行重整形。
 
-use std::collections::HashMap;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, RenderOnce,
-    SharedString, Styled, TextRun, Window, canvas, div, font, point, px,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ShapedLine,
+    SharedString, Styled, TextAlign, TextRun, Window, canvas, div, font, point, px,
 };
 
 use crate::theme::{Palette, state, tokens};
@@ -96,15 +96,39 @@ impl CodeSpan {
 
 struct LineCache {
     revision: u64,
-    width: gpui::Pixels,
     dark: bool,
-    shaped: HashMap<u64, gpui::ShapedLine>,
+    lines: Vec<Vec<CodeSpan>>,
+    shaped: Vec<Option<ShapedLine>>,
 }
 
-impl Render for LineCache {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_0()
+/// 对一行按真实字宽整形；宽度裁切由容器负责，而不是强行改变测量宽度。
+fn shape_line(window: &Window, spans: &[CodeSpan], size: Pixels, palette: &Palette) -> ShapedLine {
+    let family = tokens::typography::FONT_MONO;
+    let mut text = String::new();
+    let mut runs = Vec::with_capacity(spans.len());
+    for span in spans.iter().filter(|span| !span.text.is_empty()) {
+        // GPUI 的单行整形拒绝换行；替换单字节换行，不改变 run 的长度。
+        text.extend(span.text.chars().map(|ch| match ch {
+            '\r' | '\n' => ' ',
+            ch => ch,
+        }));
+        runs.push(TextRun {
+            len: span.text.len(),
+            font: font(family),
+            color: if span.role.is_diff() {
+                CodeRole::Plain
+            } else {
+                span.role
+            }
+            .color(palette),
+            background_color: span.role.is_diff().then(|| span.role.color(palette)),
+            underline: None,
+            strikethrough: None,
+        });
     }
+    window
+        .text_system()
+        .shape_line(text.into(), size, &runs, None)
 }
 
 /// 只读代码表面：`lines` 的每一行由若干着色片段组成。
@@ -133,14 +157,16 @@ impl CodeView {
 impl RenderOnce for CodeView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let cache: Entity<LineCache> =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| LineCache {
-                revision: u64::MAX,
-                width: px(0.0),
+        let cache = window.use_keyed_state(self.id.clone(), cx, |_, _| {
+            Rc::new(RefCell::new(LineCache {
+                revision: 0,
                 dark: palette.is_dark,
-                shaped: HashMap::new(),
-            });
-        let lines = self.lines.clone();
+                lines: Vec::new(),
+                shaped: Vec::new(),
+            }))
+        });
+        let cache = cache.read(cx).clone();
+        let lines = self.lines;
         let revision = self.revision;
         let font_size = px(tokens::typography::FONT_CODE_SIZE_PX);
         let row = px(tokens::typography::FONT_CODE_SIZE_PX * 1.55);
@@ -151,67 +177,44 @@ impl RenderOnce for CodeView {
             .id(self.id.clone())
             .w_full()
             .h(height)
+            .min_w_0()
+            .overflow_hidden()
             .font_family(family)
             .text_size(font_size)
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
-                        let entity = cache.clone();
-                        let palette = palette;
-                        let lines = lines.clone();
-                        let need_reshape = entity.read(cx).revision != revision
-                            || entity.read(cx).width != bounds.size.width
-                            || entity.read(cx).dark != palette.is_dark;
-                        if need_reshape {
-                            entity.update(cx, |cache, _| {
-                                cache.revision = revision;
-                                cache.width = bounds.size.width;
-                                cache.dark = palette.is_dark;
-                                cache.shaped.clear();
-                                for (index, spans) in lines.iter().enumerate() {
-                                    let mut text = String::new();
-                                    let mut runs = Vec::new();
-                                    for span in spans {
-                                        text.push_str(&span.text);
-                                        runs.push(TextRun {
-                                            len: span.text.len(),
-                                            font: font(family),
-                                            color: if span.role.is_diff() {
-                                                CodeRole::Plain.color(&palette)
-                                            } else {
-                                                span.role.color(&palette)
-                                            },
-                                            background_color: span
-                                                .role
-                                                .is_diff()
-                                                .then(|| span.role.color(&palette)),
-                                            underline: None,
-                                            strikethrough: None,
-                                        });
-                                    }
-                                    let shaped = window.text_system().shape_line(
-                                        SharedString::from(text),
-                                        font_size,
-                                        &runs,
-                                        Some(bounds.size.width),
-                                    );
-                                    cache.shaped.insert(index as u64, shaped);
-                                }
-                            });
+                    move |bounds, window, _| {
+                        let mut cache = cache.borrow_mut();
+                        if cache.revision != revision
+                            || cache.dark != palette.is_dark
+                            || cache.lines != lines
+                        {
+                            cache.revision = revision;
+                            cache.dark = palette.is_dark;
+                            cache.shaped = vec![None; lines.len()];
+                            cache.lines = lines;
                         }
-                        let origin_y = bounds.origin.y;
-                        let lines_at_paint = entity
-                            .read(cx)
-                            .shaped
-                            .iter()
-                            .map(|(index, line)| (*index, line.clone()))
-                            .collect::<Vec<_>>();
-                        for (index, line) in lines_at_paint {
+                        let mask = window.content_mask().bounds;
+                        let top = ((mask.top() - bounds.top()) / row).floor().max(0.0) as usize;
+                        let end = (((mask.bottom() - bounds.top()) / row).ceil().max(0.0) as usize)
+                            .min(cache.lines.len());
+                        let LineCache { lines, shaped, .. } = &mut *cache;
+                        (top..end)
+                            .filter_map(|index| {
+                                let spans = lines.get(index)?;
+                                let line = shaped.get_mut(index)?.get_or_insert_with(|| {
+                                    shape_line(window, spans, font_size, &palette)
+                                });
+                                Some((index, line.clone()))
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    move |bounds, lines, window, cx| {
+                        for (index, line) in lines {
                             let _ = line.paint(
-                                point(bounds.origin.x, origin_y + row * index as f32),
+                                point(bounds.left(), bounds.top() + row * index as f32),
                                 row,
-                                gpui::TextAlign::Left,
+                                TextAlign::Left,
                                 None,
                                 window,
                                 cx,
