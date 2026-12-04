@@ -3879,16 +3879,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn refresh_side_handshake_rebases_live_worker_and_ignores_late_broadcasts(
+    fn refresh_side_handshake_preserves_streams_and_ignores_covered_broadcasts(
         cx: &mut gpui::TestAppContext,
     ) {
+        refresh_with_late_events(cx, true);
+        refresh_with_late_events(cx, false);
+    }
+
+    fn refresh_with_late_events(cx: &mut gpui::TestAppContext, pty_events: bool) {
         use crate::timeline::model::TimelineRowTarget;
         use futures_util::{SinkExt, StreamExt};
         use soxu_protocol::{
             ApprovalAuditRecord, ApprovalItemSnapshot, ClientHello, DaemonEvent, EventEnvelope,
-            PendingUserInputRequest, PtyCommandResult, PtyInputData, PtySessionId, RpcRequest,
-            RpcResponse, ServerHello, WorkspaceIsolation, WorkspaceSummary, WritePtyRequest,
-            WritePtyResponse,
+            PendingUserInputRequest, PtyCommandResult, PtyEvent, PtyExitStatus, PtyInputData,
+            PtyOutputChunk, PtySessionId, PtySessionSnapshot, PtySessionState, PtySize,
+            QueuedMessageItem, RpcRequest, RpcResponse, ServerHello, WorkspaceIsolation,
+            WorkspaceSummary, WritePtyRequest, WritePtyResponse,
         };
         use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
         type TestSocket = WebSocketStream<tokio::net::TcpStream>;
@@ -3985,18 +3991,41 @@ mod tests {
                         "副连接只做握手并优雅关闭"
                     );
                     wait.await.expect("客户端先应用副握手快照");
-                    let old = registry("old");
-                    let old_workspace = old.workspaces.first().expect("旧工作区").clone();
-                    send(
-                        &mut main,
-                        &EventEnvelope::new(5, DaemonEvent::SnapshotSynced(old)),
-                    )
-                    .await;
-                    send(
-                        &mut main,
-                        &EventEnvelope::new(6, DaemonEvent::WorkspaceUpdated(old_workspace)),
-                    )
-                    .await;
+                    // 每个事件序号唯一。两条回环分别覆盖旧摘要+队列、PTY 输出+退出。
+                    let [five, six] = if pty_events {
+                        let output =
+                            PtyOutputChunk::split_output(&pty_request.pty_id, 1, "输出保留")
+                                .pop()
+                                .expect("单个输出块");
+                        [
+                            DaemonEvent::PtyActivity(PtyEvent::Output(output)),
+                            DaemonEvent::PtyActivity(PtyEvent::Exited {
+                                pty_id: pty_request.pty_id.clone(),
+                                exit: PtyExitStatus {
+                                    exit_code: Some(4),
+                                    exit_signal: None,
+                                },
+                                last_sequence: 1,
+                            }),
+                        ]
+                    } else {
+                        [
+                            DaemonEvent::SnapshotSynced(registry("old")),
+                            DaemonEvent::QueueUpdated {
+                                session_id: "history".into(),
+                                queued: vec![QueuedMessageItem {
+                                    queue_id: "retained".into(),
+                                    session_id: "history".into(),
+                                    text: "待发消息保留".into(),
+                                    chips: Vec::new(),
+                                    behavior: ActiveTurnBehavior::Queue,
+                                    created_at: Utc::now(),
+                                }],
+                            },
+                        ]
+                    };
+                    send(&mut main, &EventEnvelope::new(5, five)).await;
+                    send(&mut main, &EventEnvelope::new(6, six)).await;
                     send(
                         &mut main,
                         &RpcResponse::ok(
@@ -4068,9 +4097,10 @@ mod tests {
             assert!(timeline.rows().iter().any(|row| matches!(timeline.target(row.id), Some(TimelineRowTarget::Ask(ask)) if ask.request_id == "known-answer" && ask.submitted_at.is_some())));
             assert!(timeline.rows().iter().any(|row| matches!(timeline.target(row.id), Some(TimelineRowTarget::Approval(approval)) if approval.approval_id == "known-approval" && approval.audit.is_some())));
         };
+        let pty_id = PtySessionId::try_from("pty-history".to_owned()).expect("合法 PTY 测试 ID");
         let rpc_id = connection
             .request(RpcCommand::WritePty(WritePtyRequest {
-                pty_id: PtySessionId::try_from("pty-history".to_owned()).expect("合法 PTY 测试 ID"),
+                pty_id: pty_id.clone(),
                 data: PtyInputData::try_from("x".to_owned()).expect("合法 PTY 输入"),
             }))
             .expect("队列接收在途 PTY 请求");
@@ -4083,6 +4113,23 @@ mod tests {
                     .extend(["project:old".to_owned(), "project:new".to_owned()]);
                 shell.apply_daemon_update(initial, window, cx);
                 assert_eq!(shell.daemon.status.last_applied, Some(4));
+                let terminal = &mut shell.state.right_panel.terminal;
+                terminal.begin_open("history");
+                assert!(terminal.apply_opened(
+                    "history",
+                    &PtySessionSnapshot {
+                        pty_id,
+                        workspace_id: "history".into(),
+                        state: PtySessionState::Running,
+                        size: PtySize {
+                            columns: 80,
+                            rows: 24
+                        },
+                        exit: None,
+                        created_at: Utc::now(),
+                        updated_at: Utc::now(),
+                    }
+                ));
                 shell
                     .runtime
                     .apply_event(&DaemonEvent::ApprovalRequested(ApprovalItemSnapshot {
@@ -4146,7 +4193,17 @@ mod tests {
         assert!(visual.debug_bounds("workbench-toasts").is_none());
         loop {
             let update = next(&mut updates);
-            let done = matches!(&update, DaemonUpdate::Response { outcome: RequestOutcome::SnapshotReconciled { status, .. }, .. } if status.last_applied == Some(6));
+            let done = if let DaemonUpdate::Response {
+                outcome: RequestOutcome::SnapshotReconciled { status, .. },
+                ..
+            } = &update
+            {
+                assert_eq!(status.last_applied, Some(4), "副快照不能推进主游标");
+                assert_eq!(status.latest_seq, Some(6));
+                true
+            } else {
+                false
+            };
             apply(update, cx);
             if done {
                 break;
@@ -4167,6 +4224,7 @@ mod tests {
             .expect("核对成功反馈与历史");
         release.send(()).expect("投递主连接积压事件");
         let mut rpc_finished = false;
+        let mut delivered_seqs = Vec::new();
         loop {
             let update = next(&mut updates);
             if let DaemonUpdate::Response {
@@ -4181,11 +4239,8 @@ mod tests {
                 rpc_finished = true;
             }
             let done = if let DaemonUpdate::Events { events, .. } = &update {
-                assert_eq!(
-                    events.iter().map(|event| event.seq).collect::<Vec<_>>(),
-                    vec![7]
-                );
-                true
+                delivered_seqs.extend(events.iter().map(|event| event.seq));
+                delivered_seqs.last() == Some(&7)
             } else {
                 false
             };
@@ -4195,6 +4250,37 @@ mod tests {
             }
         }
         assert!(rpc_finished, "主连接在途 RPC 仍得到正常回包");
+        assert_eq!(
+            delivered_seqs,
+            if pty_events {
+                vec![5, 6, 7]
+            } else {
+                vec![6, 7]
+            }
+        );
+        window
+            .update(cx, |shell, _, cx| {
+                if pty_events {
+                    let terminal = shell
+                        .state
+                        .right_panel
+                        .terminal
+                        .active()
+                        .expect("原 PTY 仍在");
+                    assert_eq!(terminal.buffer.text(), "输出保留");
+                    assert!(!terminal.state.accepts_input(), "退出后禁止输入");
+                    assert!(matches!(
+                        terminal.state,
+                        crate::right_panel::PtyState::Exited { .. }
+                    ));
+                } else {
+                    let queued = shell.composer.read(cx).queued_messages("history");
+                    assert_eq!(queued.len(), 1);
+                    assert_eq!(queued[0].queue_id, "retained");
+                    assert_eq!(queued[0].text, "待发消息保留");
+                }
+            })
+            .expect("快照未承载的事件实际更新了 UI 状态");
         visual.run_until_parked();
         assert!(visual.debug_bounds("sidebar-row:workspace:new").is_some());
         assert!(visual.debug_bounds("sidebar-row:workspace:old").is_none());

@@ -795,6 +795,7 @@ async fn open_session(
             sink,
             stream,
             cursor: EventCursor::new(baseline),
+            snapshot_floor_seq: baseline,
             inbox: EventBuffer::new(),
             pending: EventBuffer::new(),
             status: status.clone(),
@@ -818,6 +819,8 @@ struct Session {
     sink: SplitSink<Socket, Message>,
     stream: SplitStream<Socket>,
     cursor: EventCursor,
+    /// 快照只覆盖摘要状态；主游标仍须连续消费所有事件。
+    snapshot_floor_seq: u64,
     /// 已收到但尚未应用的事件（缺口期间积压，有界）。
     inbox: EventBuffer,
     /// 已应用但尚未投递 UI 的事件（有界）。
@@ -1066,18 +1069,17 @@ impl Session {
         }
     }
 
-    /// 在获得 UI 投递许可后一次性切换基线，避免游标领先于界面。
+    /// 取得 UI 投递许可后同步摘要覆盖水位，保留主游标及快照未承载的事件。
     fn reconcile_snapshot(&mut self, hello: ServerHello) -> RequestOutcome {
         if hello.daemon_fingerprint != self.daemon_fingerprint {
             return snapshot_refresh_failure("副连接与主连接不是同一守护进程");
         }
         let baseline = hello.snapshot_seq.unwrap_or(hello.latest_seq);
-        if baseline < self.cursor.last_applied() {
-            return snapshot_refresh_failure("主连接已收到更新的事件，本次快照未应用");
+        if baseline < self.cursor.last_applied().max(self.snapshot_floor_seq) {
+            return snapshot_refresh_failure("主连接已收到更新的事件或快照，本次快照未应用");
         }
-        self.cursor = EventCursor::new(baseline);
-        self.inbox.discard_through(baseline);
-        self.pending.discard_through(baseline);
+        self.snapshot_floor_seq = baseline;
+        self.pending.retain(|event| !is_covered_at(event, baseline));
         self.status.latest_seq = Some(
             self.status
                 .latest_seq
@@ -1086,14 +1088,10 @@ impl Session {
         self.status.counts = SnapshotCounts::from_snapshot(&hello.snapshot);
         self.refresh_status();
         self.last_sent = Some(self.status.clone());
-        let outcome = RequestOutcome::SnapshotReconciled {
+        RequestOutcome::SnapshotReconciled {
             snapshot: Arc::new(hello.snapshot),
             status: Box::new(self.status.clone()),
-        };
-        // 剩余 inbox 最多等于同容量的空 pending，连续帧可直接接在新基线后。
-        let overflow = self.pump();
-        debug_assert!(!overflow);
-        outcome
+        }
     }
 
     fn on_text(&mut self, raw: &str) -> TextEffect {
@@ -1122,8 +1120,7 @@ impl Session {
         while let Some(event) = self.inbox.pop_front() {
             match self.cursor.classify(event.seq) {
                 CursorDecision::Apply => {
-                    let _ = self.cursor.apply(event.seq);
-                    if self.pending.push(event) {
+                    if self.apply_contiguous_event(event) {
                         return true;
                     }
                 }
@@ -1137,6 +1134,12 @@ impl Session {
         false
     }
 
+    /// 实时和追平事件使用同一门控。可由快照覆盖的帧仍须推进主游标。
+    fn apply_contiguous_event(&mut self, event: EventEnvelope<DaemonEvent>) -> bool {
+        let _ = self.cursor.apply(event.seq);
+        !is_covered_at(&event, self.snapshot_floor_seq) && self.pending.push(event)
+    }
+
     fn catch_up_needed(&self) -> bool {
         self.inbox
             .front()
@@ -1148,13 +1151,9 @@ impl Session {
         commands: &mut mpsc::Receiver<WorkerCommand>,
         updates: &mpsc::Sender<DaemonUpdate>,
     ) -> Result<(), CatchUpError> {
-        for page in 0..CATCH_UP_MAX_PAGES {
+        for _ in 0..CATCH_UP_MAX_PAGES {
             // 单页应用前先排空上一页：保证 pending 水位不超过一页，不靠调大上限。
             self.deliver_all(commands, updates).await?;
-            if page == 0 && !self.catch_up_needed() {
-                // 待交付的握手快照已经覆盖缺口。
-                return Ok(());
-            }
 
             let after_seq = self.cursor.last_applied();
             let request_id = self.next_request_id();
@@ -1206,8 +1205,7 @@ impl Session {
             for event in events {
                 match self.cursor.classify(event.seq) {
                     CursorDecision::Apply => {
-                        let _ = self.cursor.apply(event.seq);
-                        if self.pending.push(event) {
+                        if self.apply_contiguous_event(event) {
                             return Err(CatchUpError::Reconnect(
                                 "追平期间已应用事件缓冲溢出".to_owned(),
                             ));
@@ -1404,6 +1402,40 @@ impl Session {
 
     async fn close(&mut self) {
         let _ = timeout(CLOSE_FLUSH_TIMEOUT, self.sink.send(Message::Close(None))).await;
+    }
+}
+
+fn is_covered_at(event: &EventEnvelope<DaemonEvent>, snapshot_floor_seq: u64) -> bool {
+    event.seq <= snapshot_floor_seq && is_snapshot_covered_event(&event.payload)
+}
+
+fn is_snapshot_covered_event(event: &DaemonEvent) -> bool {
+    match event {
+        DaemonEvent::SnapshotSynced(_)
+        | DaemonEvent::ProjectUpdated(_)
+        | DaemonEvent::WorkspaceUpdated(_)
+        | DaemonEvent::QuickChatUpdated(_)
+        | DaemonEvent::SessionUpdated(_)
+        | DaemonEvent::ApprovalRequested(_)
+        | DaemonEvent::UserInputRequested(_)
+        | DaemonEvent::SubagentUpdated(_)
+        | DaemonEvent::PreferencesChanged(_)
+        | DaemonEvent::PairingDeviceUpdated(_) => true,
+        DaemonEvent::CatchUpCompleted { .. }
+        | DaemonEvent::SessionTelemetryUpdated { .. }
+        | DaemonEvent::TurnMessageUpserted(_)
+        | DaemonEvent::TurnStreamDelta { .. }
+        | DaemonEvent::QueueUpdated { .. }
+        | DaemonEvent::DraftSaved(_)
+        | DaemonEvent::CapabilitiesLostControls { .. }
+        | DaemonEvent::ApprovalResolved { .. }
+        | DaemonEvent::UserInputSubmitted(_)
+        | DaemonEvent::ErrorRaised { .. }
+        | DaemonEvent::CheckpointRecorded(_)
+        | DaemonEvent::GitOperationProgressed { .. }
+        | DaemonEvent::ScriptLifecycleChanged(_)
+        | DaemonEvent::ScheduleActivity(_)
+        | DaemonEvent::PtyActivity(_) => false,
     }
 }
 

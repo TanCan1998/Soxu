@@ -528,6 +528,13 @@ impl ComposerView {
             .is_none_or(|session| !session.queue_seen)
     }
 
+    #[cfg(test)]
+    pub(crate) fn queued_messages(&self, session_id: &str) -> &[QueuedMessageItem] {
+        self.sessions
+            .get(session_id)
+            .map_or(&[], |session| session.queue.as_slice())
+    }
+
     fn current_session(&self) -> Option<&SessionComposer> {
         self.active_session
             .as_deref()
