@@ -4,7 +4,7 @@
 //! 渲染阶段再取 [`TimelineSnapshot`]；这样流式增量可以按 120ms 合批提交，
 //! 而不是每条 delta 都重建整棵视图。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use soxu_protocol::{
     ApprovalAuditRecord, ApprovalItemSnapshot, CheckpointRecordSummary, DaemonEvent,
@@ -27,21 +27,62 @@ struct RuntimeCheckpoint {
     coverage_note: String,
 }
 
+/// 单会话仅保留最近移出待办或迟到的 64 条未结算原载荷。
+const MAX_AWAITING_SETTLEMENT: usize = 64;
+
+#[derive(Debug)]
+enum AwaitingSettlement {
+    Approval(ApprovalItemSnapshot),
+    Input(PendingUserInputRequest),
+}
+
+impl AwaitingSettlement {
+    fn key(&self) -> (bool, &str) {
+        match self {
+            Self::Approval(approval) => (true, &approval.approval_id),
+            Self::Input(input) => (false, &input.request_id),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct SessionTimeline {
     summary: Option<SessionSummary>,
     messages: BTreeMap<String, TurnMessageSnapshot>,
     approvals: BTreeMap<String, ApprovalItemSnapshot>,
-    covered_approvals: BTreeMap<String, ApprovalItemSnapshot>,
+    awaiting_settlement: VecDeque<AwaitingSettlement>,
     resolved_approvals: BTreeMap<String, ApprovalItemSnapshot>,
     approval_audits: BTreeMap<String, ApprovalAuditRecord>,
     inputs: BTreeMap<String, PendingUserInputRequest>,
-    covered_inputs: BTreeMap<String, PendingUserInputRequest>,
     submitted_inputs: BTreeMap<String, PendingUserInputAnswer>,
     checkpoints: BTreeMap<String, RuntimeCheckpoint>,
     telemetry: SessionTelemetryStats,
     last_error: Option<String>,
     generation: u64,
+}
+
+impl SessionTimeline {
+    fn remember(&mut self, request: AwaitingSettlement) {
+        if self
+            .awaiting_settlement
+            .iter()
+            .any(|item| item.key() == request.key())
+        {
+            return;
+        }
+        if self.awaiting_settlement.len() == MAX_AWAITING_SETTLEMENT {
+            self.awaiting_settlement.pop_front();
+        }
+        self.awaiting_settlement.push_back(request);
+    }
+
+    fn take_awaiting(&mut self, is_approval: bool, id: &str) -> Option<AwaitingSettlement> {
+        let index = self
+            .awaiting_settlement
+            .iter()
+            .position(|item| item.key() == (is_approval, id))?;
+        self.awaiting_settlement.remove(index)
+    }
 }
 
 /// 全部会话的内存投影。
@@ -62,7 +103,7 @@ impl SessionRuntime {
     /// 快照当前不携带对话消息与检查点；它们只能由增量补齐，因此这里保留既有
     /// 消息投影，不伪造空表，也不把快照当作消息表的权威来源。
     pub fn apply_snapshot(&mut self, snapshot: &StateSnapshot) {
-        self.clear_covered_requests();
+        self.snapshot_floor_seq = None;
         self.replace_snapshot(snapshot, false);
     }
 
@@ -86,23 +127,19 @@ impl SessionRuntime {
             match event {
                 DaemonEvent::ApprovalRequested(approval) => {
                     if let Some(entry) = self.sessions.get_mut(&approval.session_id)
-                        && !entry.resolved_approvals.contains_key(&approval.approval_id)
+                        && !entry.approvals.contains_key(&approval.approval_id)
+                        && !entry.approval_audits.contains_key(&approval.approval_id)
                     {
-                        entry
-                            .covered_approvals
-                            .entry(approval.approval_id.clone())
-                            .or_insert_with(|| approval.clone());
+                        entry.remember(AwaitingSettlement::Approval(approval.clone()));
                     }
                     return false;
                 }
                 DaemonEvent::UserInputRequested(input) => {
                     if let Some(entry) = self.sessions.get_mut(&input.session_id)
+                        && !entry.inputs.contains_key(&input.request_id)
                         && !entry.submitted_inputs.contains_key(&input.request_id)
                     {
-                        entry
-                            .covered_inputs
-                            .entry(input.request_id.clone())
-                            .or_insert_with(|| input.clone());
+                        entry.remember(AwaitingSettlement::Input(input.clone()));
                     }
                     return false;
                 }
@@ -110,25 +147,6 @@ impl SessionRuntime {
             }
         }
         self.apply_event(event)
-    }
-
-    /// 更新与事件共用有序通道，到达水位后已没有该范围内的迟到结算。
-    pub fn finish_event_batch(&mut self, last_applied: Option<u64>) {
-        if self
-            .snapshot_floor_seq
-            .zip(last_applied)
-            .is_some_and(|(floor, last)| last >= floor)
-        {
-            self.clear_covered_requests();
-        }
-    }
-
-    fn clear_covered_requests(&mut self) {
-        self.snapshot_floor_seq = None;
-        for entry in self.sessions.values_mut() {
-            entry.covered_approvals.clear();
-            entry.covered_inputs.clear();
-        }
     }
 
     fn replace_snapshot(&mut self, snapshot: &StateSnapshot, keep_history: bool) {
@@ -141,6 +159,16 @@ impl SessionRuntime {
         self.sessions
             .retain(|session_id, _| live.contains(session_id.as_str()));
 
+        let pending_approvals: BTreeSet<_> = snapshot
+            .pending_approvals
+            .iter()
+            .map(|approval| (approval.session_id.as_str(), approval.approval_id.as_str()))
+            .collect();
+        let pending_inputs: BTreeSet<_> = snapshot
+            .pending_inputs
+            .iter()
+            .map(|input| (input.session_id.as_str(), input.request_id.as_str()))
+            .collect();
         for summary in snapshot.sessions.iter().filter(|session| !session.archived) {
             let entry = self.sessions.entry(summary.session_id.clone()).or_default();
             if entry.summary.as_ref() != Some(summary) {
@@ -148,18 +176,35 @@ impl SessionRuntime {
                 entry.summary = Some(summary.clone());
             }
             if keep_history {
-                // 刷新前已见的待办也可能等待水位内的结算；移出待办时仅保留历史元数据。
-                entry.covered_approvals.append(&mut entry.approvals);
-                let mut submitted = BTreeMap::new();
+                // 数据库先移除待办，结算事件可能在快照水位之后才发布。
+                let session_id = summary.session_id.as_str();
+                let approvals =
+                    std::mem::take(&mut entry.approvals)
+                        .into_values()
+                        .filter(|approval| {
+                            !pending_approvals
+                                .contains(&(session_id, approval.approval_id.as_str()))
+                        });
+                let mut removed = approvals
+                    .map(AwaitingSettlement::Approval)
+                    .collect::<Vec<_>>();
                 for (id, input) in std::mem::take(&mut entry.inputs) {
                     if entry.submitted_inputs.contains_key(&id) {
-                        submitted.insert(id, input);
-                    } else {
-                        entry.covered_inputs.insert(id, input);
+                        entry.inputs.insert(id, input);
+                    } else if !pending_inputs.contains(&(session_id, id.as_str())) {
+                        removed.push(AwaitingSettlement::Input(input));
                     }
                 }
-                entry.inputs = submitted;
+                // 同一快照移除多条待办时，先缓存较早发出的请求。
+                removed.sort_by_key(|item| match item {
+                    AwaitingSettlement::Approval(approval) => approval.created_at,
+                    AwaitingSettlement::Input(input) => input.created_at,
+                });
+                for item in removed {
+                    entry.remember(item);
+                }
             } else {
+                entry.awaiting_settlement.clear();
                 entry.approvals.clear();
                 entry.resolved_approvals.clear();
                 entry.approval_audits.clear();
@@ -175,6 +220,7 @@ impl SessionRuntime {
                 .sessions
                 .entry(approval.session_id.clone())
                 .or_default();
+            entry.take_awaiting(true, &approval.approval_id);
             if !entry.approval_audits.contains_key(&approval.approval_id) {
                 entry
                     .approvals
@@ -186,6 +232,7 @@ impl SessionRuntime {
                 continue;
             }
             let entry = self.sessions.entry(input.session_id.clone()).or_default();
+            entry.take_awaiting(false, &input.request_id);
             if !entry.submitted_inputs.contains_key(&input.request_id) {
                 entry.inputs.insert(input.request_id.clone(), input.clone());
             }
@@ -284,6 +331,7 @@ impl SessionRuntime {
                 if unchanged {
                     return false;
                 }
+                entry.take_awaiting(true, &approval.approval_id);
                 entry.resolved_approvals.remove(&approval.approval_id);
                 entry.approval_audits.remove(&approval.approval_id);
                 entry
@@ -300,7 +348,10 @@ impl SessionRuntime {
                     return false;
                 };
                 let mut changed = false;
-                let covered = entry.covered_approvals.remove(approval_id);
+                let covered = match entry.take_awaiting(true, approval_id) {
+                    Some(AwaitingSettlement::Approval(approval)) => Some(approval),
+                    _ => None,
+                };
                 if let Some(mut approval) = entry.approvals.remove(approval_id).or(covered) {
                     approval.audit = Some(audit.clone());
                     entry
@@ -328,13 +379,16 @@ impl SessionRuntime {
                 {
                     return false;
                 }
+                entry.take_awaiting(false, &input.request_id);
                 entry.submitted_inputs.remove(&input.request_id);
                 entry.inputs.insert(input.request_id.clone(), input.clone());
                 true
             }
             DaemonEvent::UserInputSubmitted(answer) => {
                 for entry in self.sessions.values_mut() {
-                    if let Some(input) = entry.covered_inputs.remove(&answer.request_id) {
+                    if let Some(AwaitingSettlement::Input(input)) =
+                        entry.take_awaiting(false, &answer.request_id)
+                    {
                         entry
                             .inputs
                             .entry(answer.request_id.clone())
@@ -924,6 +978,92 @@ mod tests {
         assert_eq!(snapshot.turns().len(), 1);
         assert_eq!(snapshot.rows().len(), 2);
         assert!(snapshot.rows()[0].title.contains("请检查"));
+    }
+
+    #[test]
+    fn stationary_refresh_does_not_copy_pending_payloads_into_settlement_cache() {
+        let now = Utc::now();
+        let approval = ApprovalItemSnapshot {
+            approval_id: "approval".into(),
+            session_id: "s1".into(),
+            target: SessionTarget::QuickChat {
+                chat_id: "s1".into(),
+            },
+            branch_label: "main".into(),
+            agent_id: "pi".into(),
+            tool_kind: "shell".into(),
+            command_or_target: "git status".into(),
+            risk_note: String::new(),
+            high_risk: false,
+            allow_session_permitted: true,
+            diff_preview: Vec::new(),
+            audit: None,
+            created_at: now,
+        };
+        let input = PendingUserInputRequest {
+            request_id: "question".into(),
+            session_id: "s1".into(),
+            title: "原题".into(),
+            questions: Vec::new(),
+            created_at: now,
+        };
+        let pending = StateSnapshot {
+            sessions: vec![session("s1")],
+            pending_approvals: vec![approval],
+            pending_inputs: vec![input],
+            ..StateSnapshot::default()
+        };
+        let mut runtime = SessionRuntime::new();
+        runtime.apply_snapshot(&pending);
+        // 主游标已等于副快照水位 6；不存在第二批事件来清理重复载荷。
+        runtime.reconcile_snapshot(&pending, 6);
+        assert!(runtime.pending_approval("approval").is_some());
+        assert!(runtime.pending_input("question").is_some());
+        assert!(runtime.sessions["s1"].awaiting_settlement.is_empty());
+
+        runtime.reconcile_snapshot(
+            &StateSnapshot {
+                sessions: pending.sessions.clone(),
+                ..StateSnapshot::default()
+            },
+            6,
+        );
+        assert_eq!(runtime.sessions["s1"].awaiting_settlement.len(), 2);
+        runtime.reconcile_snapshot(&pending, 6);
+        assert!(
+            runtime.sessions["s1"].awaiting_settlement.is_empty(),
+            "重新进入快照待办时移除同 ID 缓存"
+        );
+    }
+
+    #[test]
+    fn settlement_cache_evicts_oldest_and_is_cleared_by_full_snapshot() {
+        let snapshot = StateSnapshot {
+            sessions: vec![session("s1")],
+            ..StateSnapshot::default()
+        };
+        let mut runtime = SessionRuntime::new();
+        runtime.reconcile_snapshot(&snapshot, 100);
+        for i in 0..=MAX_AWAITING_SETTLEMENT {
+            runtime.apply_sequenced_event(
+                i as u64,
+                &DaemonEvent::UserInputRequested(PendingUserInputRequest {
+                    request_id: i.to_string(),
+                    session_id: "s1".into(),
+                    title: "原题".into(),
+                    questions: Vec::new(),
+                    created_at: Utc::now(),
+                }),
+            );
+        }
+        let cache = &runtime.sessions["s1"].awaiting_settlement;
+        assert_eq!(cache.len(), MAX_AWAITING_SETTLEMENT);
+        assert_eq!(
+            cache.front().map(AwaitingSettlement::key),
+            Some((false, "1"))
+        );
+        runtime.apply_snapshot(&snapshot);
+        assert!(runtime.sessions["s1"].awaiting_settlement.is_empty());
     }
 
     #[test]

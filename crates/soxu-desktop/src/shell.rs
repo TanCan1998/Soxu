@@ -496,7 +496,6 @@ impl WorkbenchShell {
                         _ => {}
                     }
                 }
-                self.runtime.finish_event_batch(status.last_applied);
                 self.daemon.status = status;
                 self.sync_snapshot_state(cx);
                 for session_id in idle_sessions {
@@ -504,7 +503,6 @@ impl WorkbenchShell {
                 }
             }
             DaemonUpdate::Status(status) => {
-                self.runtime.finish_event_batch(status.last_applied);
                 self.daemon.status = status;
             }
             DaemonUpdate::Response {
@@ -3920,12 +3918,38 @@ mod tests {
         refresh_with_late_events(cx, LateEvents::Question);
     }
 
+    #[gpui::test]
+    fn settlements_after_snapshot_floor_restore_history_without_reopening_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        refresh_with_late_events(cx, LateEvents::ApprovalAfterFloor);
+        refresh_with_late_events(cx, LateEvents::QuestionAfterFloor);
+    }
+
     #[derive(Clone, Copy)]
     enum LateEvents {
         Pty,
         Queue,
         Approval,
         Question,
+        ApprovalAfterFloor,
+        QuestionAfterFloor,
+    }
+
+    impl LateEvents {
+        fn waits_for_settlement(self) -> bool {
+            matches!(
+                self,
+                Self::Approval
+                    | Self::Question
+                    | Self::ApprovalAfterFloor
+                    | Self::QuestionAfterFloor
+            )
+        }
+
+        fn crosses_floor(self) -> bool {
+            matches!(self, Self::ApprovalAfterFloor | Self::QuestionAfterFloor)
+        }
     }
 
     fn refresh_with_late_events(cx: &mut gpui::TestAppContext, scenario: LateEvents) {
@@ -4068,7 +4092,7 @@ mod tests {
                                 }],
                             },
                         ],
-                        LateEvents::Approval => [
+                        LateEvents::Approval | LateEvents::ApprovalAfterFloor => [
                             DaemonEvent::ApprovalRequested(ApprovalItemSnapshot {
                                 approval_id: "late-approval".into(),
                                 session_id: "history".into(),
@@ -4097,7 +4121,7 @@ mod tests {
                                 },
                             },
                         ],
-                        LateEvents::Question => [
+                        LateEvents::Question | LateEvents::QuestionAfterFloor => [
                             DaemonEvent::UserInputRequested(PendingUserInputRequest {
                                 request_id: "late-question".into(),
                                 session_id: "history".into(),
@@ -4113,12 +4137,30 @@ mod tests {
                         ],
                     };
                     send(&mut main, &EventEnvelope::new(5, five)).await;
-                    if matches!(scenario, LateEvents::Approval | LateEvents::Question) {
+                    if scenario.crosses_floor() {
+                        send(
+                            &mut main,
+                            &EventEnvelope::new(
+                                6,
+                                DaemonEvent::CatchUpCompleted {
+                                    from_seq: 6,
+                                    to_seq: 6,
+                                    count: 1,
+                                },
+                            ),
+                        )
+                        .await;
+                    }
+                    if scenario.waits_for_settlement() {
                         wait_for_request
                             .await
-                            .expect("先独立检查迟到请求没有产生待办");
+                            .expect("先核验请求帧及相应游标才放行结算");
                     }
-                    send(&mut main, &EventEnvelope::new(6, six)).await;
+                    send(
+                        &mut main,
+                        &EventEnvelope::new(if scenario.crosses_floor() { 7 } else { 6 }, six),
+                    )
+                    .await;
                     send(
                         &mut main,
                         &RpcResponse::ok(
@@ -4135,7 +4177,10 @@ mod tests {
                     let next_project = registry("next").projects.pop().expect("新事件项目");
                     send(
                         &mut main,
-                        &EventEnvelope::new(7, DaemonEvent::ProjectUpdated(next_project)),
+                        &EventEnvelope::new(
+                            if scenario.crosses_floor() { 8 } else { 7 },
+                            DaemonEvent::ProjectUpdated(next_project),
+                        ),
                     )
                     .await;
 
@@ -4323,6 +4368,8 @@ mod tests {
             assert_eq!(shell.daemon.status.counts.pending_approvals, 0);
         };
         release.send(()).expect("投递主连接积压事件");
+        let final_seq = if scenario.crosses_floor() { 8 } else { 7 };
+        let release_at = if scenario.crosses_floor() { 6 } else { 5 };
         let mut rpc_finished = false;
         let mut delivered_seqs = Vec::new();
         loop {
@@ -4340,19 +4387,24 @@ mod tests {
             }
             let done = if let DaemonUpdate::Events { events, .. } = &update {
                 delivered_seqs.extend(events.iter().map(|event| event.seq));
-                delivered_seqs.last() == Some(&7)
+                delivered_seqs.last() == Some(&final_seq)
             } else {
                 false
             };
             apply(update, cx);
-            if matches!(scenario, LateEvents::Approval | LateEvents::Question) {
+            if scenario.waits_for_settlement() {
                 window
-                    .update(cx, |shell, _, _| assert_no_pending(shell))
-                    .expect("任何单帧都不会复活历史待办");
-                if delivered_seqs.last() == Some(&5)
+                    .update(cx, |shell, _, _| {
+                        assert_no_pending(shell);
+                        if delivered_seqs.last() == Some(&release_at) {
+                            assert_eq!(shell.daemon.status.last_applied, Some(release_at));
+                        }
+                    })
+                    .expect("校验迟到帧没有复活待办，并且主游标已达到预期水位");
+                if delivered_seqs.last() == Some(&release_at)
                     && let Some(release) = allow_settlement.take()
                 {
-                    release.send(()).expect("检查请求帧后才发送结算帧");
+                    release.send(()).expect("达到指定水位后才发送结算帧");
                 }
             }
             if done {
@@ -4365,7 +4417,7 @@ mod tests {
             if matches!(scenario, LateEvents::Queue) {
                 vec![6, 7]
             } else {
-                vec![5, 6, 7]
+                (5..=final_seq).collect::<Vec<_>>()
             }
         );
         window
@@ -4390,15 +4442,15 @@ mod tests {
                     assert_eq!(queued[0].queue_id, "retained");
                     assert_eq!(queued[0].text, "待发消息保留");
                 }
-                LateEvents::Approval | LateEvents::Question => {
+                LateEvents::Approval | LateEvents::Question | LateEvents::ApprovalAfterFloor | LateEvents::QuestionAfterFloor => {
                     assert_no_pending(shell);
                     shell.force_timeline_flush = true;
                     shell.flush_runtime_bindings(window, cx);
                     let timeline = shell.timeline.read(cx).snapshot();
                     let targets = timeline.rows().iter().filter_map(|row| timeline.target(row.id));
                     match scenario {
-                        LateEvents::Approval => assert!(targets.clone().any(|target| matches!(target, TimelineRowTarget::Approval(approval) if approval.approval_id == "late-approval" && approval.audit.is_some() && approval.command == "git status"))),
-                        LateEvents::Question => assert!(targets.clone().any(|target| matches!(target, TimelineRowTarget::Ask(ask) if ask.request_id == "late-question" && ask.submitted_at.is_some() && ask.title == "迟到的原题"))),
+                        LateEvents::Approval | LateEvents::ApprovalAfterFloor => assert!(targets.clone().any(|target| matches!(target, TimelineRowTarget::Approval(approval) if approval.approval_id == "late-approval" && approval.audit.is_some() && approval.command == "git status"))),
+                        LateEvents::Question | LateEvents::QuestionAfterFloor => assert!(targets.clone().any(|target| matches!(target, TimelineRowTarget::Ask(ask) if ask.request_id == "late-question" && ask.submitted_at.is_some() && ask.title == "迟到的原题"))),
                         LateEvents::Pty | LateEvents::Queue => unreachable!(),
                     }
                 }
@@ -4415,7 +4467,7 @@ mod tests {
         apply(failure, cx);
         window
             .update(cx, |shell, _, cx| {
-                assert_eq!(shell.daemon.status.last_applied, Some(7));
+                assert_eq!(shell.daemon.status.last_applied, Some(final_seq));
                 assert_eq!(
                     shell.daemon.status.counts.projects, 2,
                     "新连续事件已更新投影计数"
