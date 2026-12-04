@@ -1960,9 +1960,12 @@ impl WorkbenchShell {
             && !self.state.overlay.right_drawer_open()
     }
 
+    fn inspector_is_visible(&self) -> bool {
+        self.inspector_is_docked(self.current_plan()) || self.state.overlay.right_drawer_open()
+    }
+
     fn ensure_inspector_data(&mut self, cx: &mut Context<Self>) {
-        if !self.inspector_is_docked(self.current_plan()) && !self.state.overlay.right_drawer_open()
-        {
+        if !self.inspector_is_visible() {
             return;
         }
         let has_workspace = self.active_workspace_id().is_some();
@@ -2875,17 +2878,34 @@ impl WorkbenchShell {
         }
     }
 
+    fn terminal_accepts_keys(&self) -> bool {
+        self.state.right_panel.active == crate::right_panel::RightPanelTab::Terminal
+            && self.terminal_gate() == TerminalGate::Ready
+            && self.state.right_panel.terminal.accepts_input()
+    }
+
+    fn restore_inspector_focus(&self, window: &mut Window, cx: &mut App) {
+        let terminal_focused = self
+            .right_panel
+            .read(cx)
+            .terminal_focus()
+            .is_focused(window);
+        if !self.inspector_is_visible() {
+            if terminal_focused || self.diff_focus.contains_focused(window, cx) {
+                self.focus_handles.inspector.focus(window, cx);
+            }
+        } else if terminal_focused && !self.terminal_accepts_keys() {
+            self.diff_focus.focus(window, cx);
+        }
+    }
+
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
-        if !self.inspector_is_docked(self.current_plan())
-            && !self.state.overlay.right_drawer_open()
-            && self.diff_focus.contains_focused(window, cx)
-        {
-            self.focus_handles.inspector.focus(window, cx);
-        }
         // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
         self.ensure_inspector_data(cx);
+        // 在新一帧卸载或禁用终端输入节点前，将仍停在该句柄上的焦点送回可见控件。
+        self.restore_inspector_focus(window, cx);
         if let Some(snapshot) = self.pending_composer_snapshot.take() {
             self.composer.update(cx, |composer, cx| {
                 composer.sync_snapshot(&snapshot, window, cx);
@@ -3362,9 +3382,7 @@ impl WorkbenchShell {
             return;
         }
         // 第二优先：终端键位。终端页签里的方向键/Ctrl 组合属于 PTY，不是页签导航。
-        if self.state.right_panel.active == crate::right_panel::RightPanelTab::Terminal
-            && self.terminal_gate() == TerminalGate::Ready
-            && self.state.right_panel.terminal.accepts_input()
+        if self.terminal_accepts_keys()
             && self
                 .right_panel
                 .read(cx)

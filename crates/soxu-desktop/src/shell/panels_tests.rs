@@ -643,6 +643,159 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
 }
 
 #[gpui::test]
+fn terminal_focus_returns_to_visible_control_when_input_disappears(cx: &mut TestAppContext) {
+    enum Change {
+        Offline,
+        CapabilityLost,
+        WorkspaceRemoved,
+        CycleTab,
+        ProcessExited,
+        HideInspector,
+    }
+
+    for change in [
+        Change::Offline,
+        Change::CapabilityLost,
+        Change::WorkspaceRemoved,
+        Change::CycleTab,
+        Change::ProcessExited,
+        Change::HideInspector,
+    ] {
+        init(cx, TimelineSnapshot::default());
+        let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        let (connection, mut request) = DaemonConnection::recording();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                shell.apply_daemon_update(
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(pty_workspace(true, false, "w")),
+                        status: online_pty(),
+                    },
+                    window,
+                    cx,
+                );
+                shell.dispatch_workbench(
+                    WorkbenchAction::RevealWorkspace {
+                        project_id: "p".into(),
+                        workspace_id: "w".into(),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .expect("注册并选择有效工作区");
+        visual.run_until_parked();
+        click(visual, "right-tab:3");
+        let opening = request().expect("打开终端请求");
+        assert!(
+            matches!(opening.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(_)))
+        );
+        let pty_id = PtySessionId::try_from("pty-focus-fixture".to_owned()).expect("合法 PTY ID");
+        window
+            .update(cx, |shell, window, cx| {
+                shell.apply_daemon_update(
+                    DaemonUpdate::Response {
+                        request_id: opening.request_id,
+                        outcome: RequestOutcome::Ok(Box::new(RpcResultData::ControlledPty(
+                            PtyCommandResult::Opened(OpenPtyResponse {
+                                session: PtySessionSnapshot {
+                                    pty_id: pty_id.clone(),
+                                    workspace_id: "w".into(),
+                                    state: PtySessionState::Running,
+                                    size: PtySize::new(80, 24).expect("合法尺寸"),
+                                    exit: None,
+                                    created_at: Utc::now(),
+                                    updated_at: Utc::now(),
+                                },
+                            }),
+                        ))),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .expect("终端运行中");
+        visual.run_until_parked();
+        click(visual, "terminal-output-scroll");
+        let (terminal, expected) = window
+            .update(cx, |shell, window, cx| {
+                let input = shell.right_panel.read(cx).terminal_focus().clone();
+                assert!(input.is_focused(window));
+                let expected = if matches!(change, Change::HideInspector) {
+                    shell.focus_handles.inspector.clone()
+                } else {
+                    shell.diff_focus.clone()
+                };
+                match change {
+                    Change::Offline => shell.apply_daemon_update(
+                        DaemonUpdate::Status(DaemonStatus::offline()),
+                        window,
+                        cx,
+                    ),
+                    Change::CapabilityLost => shell.apply_daemon_update(
+                        DaemonUpdate::Status(DaemonStatus {
+                            capabilities: None,
+                            ..online_pty()
+                        }),
+                        window,
+                        cx,
+                    ),
+                    Change::WorkspaceRemoved => shell.apply_daemon_update(
+                        DaemonUpdate::Snapshot {
+                            snapshot: Arc::new(pty_workspace(false, false, "w")),
+                            status: online_pty(),
+                        },
+                        window,
+                        cx,
+                    ),
+                    Change::CycleTab => {
+                        shell.dispatch_workbench(WorkbenchAction::CycleRightPanelTab(1), window, cx)
+                    }
+                    Change::ProcessExited => shell.apply_daemon_update(
+                        DaemonUpdate::Events {
+                            events: vec![EventEnvelope::new(
+                                1,
+                                DaemonEvent::PtyActivity(PtyEvent::Exited {
+                                    pty_id,
+                                    exit: soxu_protocol::PtyExitStatus {
+                                        exit_code: Some(0),
+                                        exit_signal: None,
+                                    },
+                                    last_sequence: 0,
+                                }),
+                            )],
+                            status: online_pty(),
+                        },
+                        window,
+                        cx,
+                    ),
+                    Change::HideInspector => {
+                        shell.dispatch_workbench(WorkbenchAction::ToggleInspector, window, cx)
+                    }
+                }
+                (input, expected)
+            })
+            .expect("从实际运行并聚焦的终端切换状态");
+        visual.run_until_parked();
+        assert!(visual.update(|window, _| expected.is_focused(window)));
+        assert!(visual.update(|window, cx| expected.contains_focused(window, cx)));
+        visual.simulate_keystrokes("escape tab");
+        visual.run_until_parked();
+        assert!(visual.update(|window, cx| window.focused(cx).is_some()));
+        assert!(
+            !visual.update(|window, _| terminal.is_focused(window) || expected.is_focused(window))
+        );
+        while let Some(outgoing) = request() {
+            assert!(
+                !matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::WritePty(_)))
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn drawer_filters_share_escape_and_scripts_select_visible_rows(cx: &mut TestAppContext) {
     use crate::right_panel::{FileTree, ScriptsLoadState};
     use gpui::EntityInputHandler;
