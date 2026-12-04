@@ -55,6 +55,8 @@ use crate::ui::tree::SidebarRow;
 use crate::ui::views::{self, ShellFocusHandles, WorkbenchHost};
 use crate::ui::widgets::ease_out_expo;
 pub(crate) mod chrome;
+#[cfg(test)]
+mod interrupt_refresh_tests;
 mod overlays;
 
 use self::chrome::{
@@ -547,10 +549,20 @@ impl WorkbenchShell {
         }
         self.record_chat_sessions(&snapshot);
         self.sync_snapshot_state(cx);
-        self.pending_composer_snapshot = Some(snapshot);
+        self.pending_composer_snapshot = Some(Arc::clone(&snapshot));
         self.timeline_dirty = true;
         self.force_timeline_flush = true;
         self.flush_runtime_bindings(window, cx);
+        if matches!(source, SnapshotSource::Refresh { .. }) {
+            // 副快照覆盖旧 SessionUpdated，空闲信号仍需驱动两阶段打断。
+            for session in &snapshot.sessions {
+                if session.lifecycle == TurnLifecycleState::Idle
+                    && self.interrupts.is_pending(&session.session_id)
+                {
+                    self.on_session_idle(&session.session_id, cx);
+                }
+            }
+        }
     }
 
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
@@ -3566,7 +3578,7 @@ mod tests {
         assert!(visual.debug_bounds("workbench-toasts").is_some());
     }
 
-    fn refresh_fixture(id: &str) -> StateSnapshot {
+    pub(super) fn refresh_fixture(id: &str) -> StateSnapshot {
         StateSnapshot {
             projects: vec![soxu_protocol::ProjectSummary {
                 project_id: id.into(),
