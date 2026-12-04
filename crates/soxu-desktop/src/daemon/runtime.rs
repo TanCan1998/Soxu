@@ -114,8 +114,37 @@ impl DaemonConnection {
         retry: RetryPolicy,
         request_timeout: std::time::Duration,
     ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
-        let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (update_tx, update_rx) = mpsc::channel(UI_CHANNEL_CAPACITY);
+        let connection = Self::spawn_worker(endpoint, retry, request_timeout, update_tx)?;
+        Ok((connection, update_rx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_slot_worker(
+        endpoint: DaemonEndpoint,
+    ) -> (
+        Self,
+        mpsc::Sender<DaemonUpdate>,
+        mpsc::Receiver<DaemonUpdate>,
+    ) {
+        let (send, recv) = mpsc::channel(1);
+        let connection = Self::spawn_worker(
+            endpoint,
+            RetryPolicy::for_tests(),
+            REQUEST_TIMEOUT,
+            send.clone(),
+        )
+        .expect("启动测试后台线程");
+        (connection, send, recv)
+    }
+
+    fn spawn_worker(
+        endpoint: DaemonEndpoint,
+        retry: RetryPolicy,
+        request_timeout: std::time::Duration,
+        update_tx: mpsc::Sender<DaemonUpdate>,
+    ) -> Result<Self, DaemonConnectionError> {
+        let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let config = WorkerConfig {
             endpoint,
             retry,
@@ -129,14 +158,11 @@ impl DaemonConnection {
             .map_err(|error| DaemonConnectionError {
                 message: format!("无法创建守护进程连接线程：{error}"),
             })?;
-        Ok((
-            Self {
-                commands: command_tx,
-                thread: Some(thread),
-                request_ids: RequestIdGenerator::default(),
-            },
-            update_rx,
-        ))
+        Ok(Self {
+            commands: command_tx,
+            thread: Some(thread),
+            request_ids: RequestIdGenerator::default(),
+        })
     }
 
     /// 非阻塞提交一条 RPC 命令，返回请求 ID。

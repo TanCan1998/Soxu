@@ -785,7 +785,10 @@ impl Session {
     /// 会话结束时这些结局必须由上层继续交付，否则「响应刚到就断线」的请求会
     /// 随着 Session 一起被丢弃，UI 永远等不到结局。
     fn take_outcomes(&mut self) -> Vec<(String, RequestOutcome)> {
-        self.outcomes.drain(..).collect()
+        self.outcomes
+            .drain(..)
+            .map(|(id, outcome)| (id, discard_unordered_snapshot(outcome)))
+            .collect()
     }
 
     /// 把已超时的在途请求转成明确的传输失败（不无限等待）。
@@ -1127,8 +1130,9 @@ impl Session {
                             // 追平期间到达的 UI 请求响应也必须交付，不能当未知帧丢掉。
                             let id = response.request_id.clone();
                             if self.inflight.remove(&id).is_some() {
-                                self.outcomes
-                                    .push_back((id, RequestOutcome::from_response(response)));
+                                // 缺口尚未补齐，无游标快照不能越过 inbox 中的实时事件。
+                                let outcome = discard_unordered_snapshot(RequestOutcome::from_response(response));
+                                self.outcomes.push_back((id, outcome));
                             }
                         }
                         ParsedFrame::Event(event) => {
@@ -1164,10 +1168,16 @@ impl Session {
         self.last_sent.as_ref() != Some(&self.status)
     }
 
-    /// 用已预留的通道许可投递一批（事件优先，无事件时投递状态）。
+    /// 普通结局仍优先投递。无游标刷新须先让 UI 消费已推进游标的事件。
     fn deliver(&mut self, permit: mpsc::Permit<'_, DaemonUpdate>) {
         self.refresh_status();
-        if let Some((request_id, outcome)) = self.outcomes.pop_front() {
+        let snapshot_waits_for_events = !self.pending.is_empty()
+            && self
+                .outcomes
+                .front()
+                .is_some_and(|(_, outcome)| is_snapshot_outcome(outcome));
+        if !snapshot_waits_for_events && let Some((request_id, outcome)) = self.outcomes.pop_front()
+        {
             permit.send(DaemonUpdate::Response {
                 request_id,
                 outcome,
@@ -1233,6 +1243,21 @@ impl Session {
 
     async fn close(&mut self) {
         let _ = timeout(CLOSE_FLUSH_TIMEOUT, self.sink.send(Message::Close(None))).await;
+    }
+}
+
+fn is_snapshot_outcome(outcome: &RequestOutcome) -> bool {
+    matches!(outcome, RequestOutcome::Ok(result) if matches!(result.as_ref(), RpcResultData::StateSnapshot(_)))
+}
+
+fn discard_unordered_snapshot(outcome: RequestOutcome) -> RequestOutcome {
+    if is_snapshot_outcome(&outcome) {
+        RequestOutcome::Transport(Box::new(transport_error(
+            "连接正在重同步，本次刷新快照未应用",
+            "等待工作台状态更新后重新刷新",
+        )))
+    } else {
+        outcome
     }
 }
 
