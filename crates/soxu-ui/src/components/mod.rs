@@ -823,6 +823,8 @@ impl RenderOnce for SettingRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
         let title = self.title.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let selector = self.id.to_string();
         div()
             .id(self.id)
             .flex()
@@ -841,7 +843,12 @@ impl RenderOnce for SettingRow {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .debug_selector(|| "setting-row-label".into())
+                    .map(|label| {
+                        #[cfg(any(test, feature = "test-support"))]
+                        let label =
+                            label.debug_selector(|| format!("setting-row-label:{selector}"));
+                        label
+                    })
                     .gap(px(2.0))
                     .child(
                         div()
@@ -857,10 +864,10 @@ impl RenderOnce for SettingRow {
                     })),
             )
             .children(self.control.map(|control| {
-                div()
-                    .flex_none()
-                    .debug_selector(|| "setting-row-control".into())
-                    .child(control)
+                let slot = div().flex_none().child(control);
+                #[cfg(any(test, feature = "test-support"))]
+                let slot = slot.debug_selector(|| format!("setting-row-control:{selector}"));
+                slot
             }))
             .child(crate::a11y::end_label_scope())
     }
@@ -1524,8 +1531,8 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            let label = cx.debug_bounds("setting-row-label");
-            let control = cx.debug_bounds("setting-row-control");
+            let label = cx.debug_bounds("setting-row-label:setting");
+            let control = cx.debug_bounds("setting-row-control:setting");
             assert!(label.zip(control).is_some_and(|(label, control)| {
                 label.right() <= control.left()
                     && control.size.width == px(140.0)

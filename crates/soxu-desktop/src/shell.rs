@@ -3552,36 +3552,82 @@ mod tests {
             }
             visual.run_until_parked();
             visual.update(|window, _| assert!(search.is_focused(window)));
-            let panel = visual
-                .debug_bounds("settings-section")
-                .expect("内容区已布局");
-            let theme = visual
-                .debug_bounds("settings:主题模式")
-                .expect("外观设置行已布局");
-            let locale = visual
-                .debug_bounds("settings:界面语言")
-                .expect("语言设置行已布局");
-            assert!(theme.bottom() <= locale.top());
-            assert!(theme.left() >= panel.left() && theme.right() <= panel.right());
-
-            window
-                .update(cx, |shell, window, cx| {
-                    shell.dispatch_workbench(
-                        WorkbenchAction::SelectSettingsSection(
-                            crate::settings::SettingsSection::Fonts,
-                        ),
-                        window,
-                        cx,
+            use crate::settings::SettingsSection;
+            let sections = [
+                (
+                    SettingsSection::Appearance,
+                    "setting-row-label:主题模式",
+                    &[
+                        ("setting-row-label:主题模式", "setting-row-control:主题模式"),
+                        ("setting-row-label:界面语言", "setting-row-control:界面语言"),
+                        ("setting-row-label:减弱动效", "setting-row-control:减弱动效"),
+                    ][..],
+                ),
+                (
+                    SettingsSection::Fonts,
+                    "setting-row-label:界面字体",
+                    &[(
+                        "setting-row-label:代码字体跟随界面字体",
+                        "setting-row-control:代码字体跟随界面字体",
+                    )][..],
+                ),
+                (
+                    SettingsSection::Agents,
+                    "setting-row-label:协同与原生直连检测",
+                    &[][..],
+                ),
+                (
+                    SettingsSection::Workspace,
+                    "setting-row-label:默认基准分支",
+                    &[][..],
+                ),
+                (
+                    SettingsSection::Security,
+                    "setting-row-label:默认权限档位",
+                    &[][..],
+                ),
+                (
+                    SettingsSection::Remote,
+                    "setting-row-label:局域网直连服务",
+                    &[][..],
+                ),
+                (
+                    SettingsSection::Shortcuts,
+                    "setting-row-label:分类快捷键对照表",
+                    &[(
+                        "setting-row-label:分类快捷键对照表",
+                        "setting-row-control:分类快捷键对照表",
+                    )][..],
+                ),
+            ];
+            for (section, first, slots) in sections {
+                window
+                    .update(cx, |shell, window, cx| {
+                        shell.dispatch_workbench(
+                            WorkbenchAction::SelectSettingsSection(section),
+                            window,
+                            cx,
+                        );
+                    })
+                    .expect("设置分区可切换");
+                visual.run_until_parked();
+                let panel = visual
+                    .debug_bounds("settings-section")
+                    .expect("内容区已布局");
+                let first = visual
+                    .debug_bounds(first)
+                    .expect("该分区首行必须由 SettingRow 渲染");
+                assert!(first.left() >= panel.left() && first.right() <= panel.right());
+                for &(label, control) in slots {
+                    let label = visual.debug_bounds(label).expect(label);
+                    let control = visual.debug_bounds(control).expect(control);
+                    assert!(
+                        label.right() <= control.left() && control.right() <= panel.right(),
+                        "{width}×{height} · {section:?}"
                     );
-                })
-                .expect("设置分区可切换");
-            visual.run_until_parked();
-            assert!(
-                visual
-                    .debug_bounds("settings:代码字体跟随界面字体")
-                    .is_some()
-            );
-            assert!(visual.debug_bounds("settings:主题模式").is_none());
+                }
+            }
+            assert!(visual.debug_bounds("setting-row-label:主题模式").is_none());
 
             visual.simulate_keystrokes("escape");
             visual.run_until_parked();
