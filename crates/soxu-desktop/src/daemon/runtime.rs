@@ -86,6 +86,20 @@ pub struct DaemonConnection {
 }
 
 impl DaemonConnection {
+    #[cfg(test)]
+    pub(crate) fn recording() -> (Self, impl FnMut() -> Option<UiRequest>) {
+        let (commands, mut receiver) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let connection = Self {
+            commands,
+            thread: None,
+            request_ids: RequestIdGenerator::default(),
+        };
+        (connection, move || match receiver.try_recv().ok()? {
+            WorkerCommand::Request(request) => Some(*request),
+            _ => None,
+        })
+    }
+
     /// 启动后台连接线程，返回句柄与 UI 侧更新接收端。
     pub fn start(
         endpoint: DaemonEndpoint,

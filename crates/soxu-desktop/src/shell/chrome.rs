@@ -548,7 +548,22 @@ impl Render for StatusbarView {
             .bg(palette.surface_sidebar)
             .border_t_1()
             .border_color(palette.border_hairline)
-            .child(StatusDot::new(tone, state.message.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "statusbar-refresh".into())
+                    .child(
+                        Button::new("statusbar-refresh", "刷新")
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(self.actions.control(WorkbenchAction::RefreshSnapshot)),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(StatusDot::new(tone, state.message.clone())),
+            )
             .when(!online, |bar| {
                 bar.child(
                     Button::new("statusbar-reconnect", "重试连接")

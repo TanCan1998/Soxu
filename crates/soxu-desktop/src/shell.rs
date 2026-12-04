@@ -3342,7 +3342,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn offline_refresh_mounts_and_expires_the_toast(cx: &mut gpui::TestAppContext) {
+    fn refresh_button_reports_offline_and_enqueues_when_online(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             soxu_ui::init(cx);
             cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
@@ -3352,21 +3352,29 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("workbench-toasts").is_none());
 
+        let click_refresh = |visual: &mut gpui::VisualTestContext| {
+            let button = visual
+                .debug_bounds("statusbar-refresh")
+                .expect("状态栏刷新入口始终存在");
+            visual.simulate_click(button.center(), gpui::Modifiers::none());
+            visual.run_until_parked();
+        };
+        let (connection, mut request) = DaemonConnection::recording();
         window
-            .update(cx, |shell, window, cx| {
-                shell.dispatch_workbench(WorkbenchAction::RetryDiff, window, cx);
-                assert_eq!(
-                    shell
-                        .state
-                        .toasts
-                        .latest()
-                        .map(|toast| toast.title.as_str()),
-                    Some("守护进程未连接")
-                );
+            .update(cx, |shell, _, _| shell.connection = Some(connection))
+            .expect("安装通道夹具");
+        click_refresh(visual);
+        assert!(
+            visual.debug_bounds("workbench-toasts").is_some(),
+            "无需推进时钟即显示"
+        );
+        assert!(request().is_none());
+        window
+            .update(cx, |shell, _, _| {
+                let toast = shell.state.toasts.latest().expect("离线点击即时生成 Toast");
+                assert_eq!(toast.title, "守护进程未连接");
             })
-            .expect("刷新动作应进入工作台");
-        visual.run_until_parked();
-        assert!(visual.debug_bounds("workbench-toasts").is_some());
+            .expect("离线提示");
 
         window
             .update(cx, |shell, _, cx| {
@@ -3375,6 +3383,26 @@ mod tests {
             })
             .expect("到期后应卸载提示容器");
         visual.run_until_parked();
+        assert!(visual.debug_bounds("workbench-toasts").is_none());
+
+        window
+            .update(cx, |shell, _, cx| {
+                shell.apply_daemon_update(
+                    DaemonUpdate::Status(DaemonStatus {
+                        state: ConnectionState::Online,
+                        ..DaemonStatus::default()
+                    }),
+                    cx,
+                );
+            })
+            .expect("切换到在线状态");
+        visual.run_until_parked();
+        click_refresh(visual);
+        assert_eq!(
+            request().map(|request| request.command),
+            Some(RpcCommand::GetStateSnapshot)
+        );
+        assert!(request().is_none());
         assert!(visual.debug_bounds("workbench-toasts").is_none());
     }
 
