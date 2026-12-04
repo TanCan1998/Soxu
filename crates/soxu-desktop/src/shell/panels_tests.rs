@@ -262,6 +262,14 @@ fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppConte
     click(visual, "right-tab:0");
     window
         .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(pty_workspace(true, false, "w")),
+                    status: DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
             shell.dispatch_workbench(
                 WorkbenchAction::RevealWorkspace {
                     project_id: "p".into(),
@@ -278,6 +286,87 @@ fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppConte
         WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(args) if args.workspace_id == "w")));
     click(visual, "right-tab:3");
     assert!(request().is_none(), "在途打开请求不得重复");
+}
+
+fn pty_workspace(registered: bool, historical: bool, id: &str) -> StateSnapshot {
+    let mut snapshot = tests::refresh_fixture("pty-history");
+    if historical {
+        snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
+            workspace_id: id.into(),
+        };
+    } else {
+        snapshot.sessions.clear();
+    }
+    if registered {
+        snapshot.workspaces.push(soxu_protocol::WorkspaceSummary {
+            workspace_id: id.into(),
+            project_id: "p".into(),
+            project_name: "项目".into(),
+            display_path: "fixture".into(),
+            branch: "main".into(),
+            isolation: soxu_protocol::WorkspaceIsolation::Local,
+            agent_id: "pi".into(),
+            model_id: String::new(),
+            bucket: soxu_protocol::WorkspaceBucket::Done,
+            summary: String::new(),
+            diff_stat: String::new(),
+            label: None,
+            archived: false,
+            needs_recovery: false,
+            recovery_reason: None,
+            updated_at: Utc::now(),
+        });
+    }
+    snapshot
+}
+
+#[gpui::test]
+fn historical_workspace_tab_cannot_authorize_terminal(cx: &mut TestAppContext) {
+    for removed in [false, true] {
+        init(cx, TimelineSnapshot::default());
+        let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        let (connection, mut request) = DaemonConnection::recording();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                shell.apply_daemon_update(
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(pty_workspace(true, true, "w")),
+                        status: online_pty(),
+                    },
+                    window,
+                    cx,
+                );
+                if removed {
+                    shell.dispatch_workbench(
+                        WorkbenchAction::RevealWorkspace {
+                            project_id: "p".into(),
+                            workspace_id: "w".into(),
+                        },
+                        window,
+                        cx,
+                    );
+                    shell.apply_daemon_update(
+                        DaemonUpdate::Snapshot {
+                            snapshot: Arc::new(pty_workspace(false, true, "w")),
+                            status: online_pty(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                assert_eq!(shell.state.tabs.active_id(), Some("pty-history"));
+                assert!(shell.state.active_workspace().is_none());
+                assert_eq!(shell.terminal_gate(), TerminalGate::Workspace);
+            })
+            .expect("历史会话保留而工作区未选中");
+        visual.run_until_parked();
+        click(visual, "right-tab:3");
+        assert!(visual.debug_bounds("terminal-guide").is_some());
+        assert!(visual.debug_bounds("terminal-output-scroll").is_none());
+        assert!(request().is_none());
+    }
 }
 
 fn online_pty() -> DaemonStatus {
@@ -308,6 +397,14 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .update(cx, |shell, window, cx| {
             assert_eq!(shell.state.right_panel.active, RightPanelTab::Terminal);
             assert!(shell.state.right_panel.terminal.active_pty_id().is_none());
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(pty_workspace(true, false, "workspace-fixture")),
+                    status: DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
             shell.dispatch_workbench(
                 WorkbenchAction::RevealWorkspace {
                     project_id: "project-fixture".into(),

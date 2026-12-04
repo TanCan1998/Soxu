@@ -1978,7 +1978,7 @@ impl WorkbenchShell {
             crate::right_panel::RightPanelTab::Terminal
                 if self.terminal_gate() == TerminalGate::Ready =>
             {
-                if let Some((workspace_id, session_id)) = self.active_workspace_scope() {
+                if let Some((workspace_id, session_id)) = self.terminal_scope() {
                     // 工作区级终端不要求先发一轮对话。长度前缀隔离不同作用域；不进协议。
                     let key = format!("{}:{workspace_id}:{session_id}", workspace_id.len());
                     if self.state.right_panel.terminal.active_key() != Some(key.as_str()) {
@@ -2109,8 +2109,31 @@ impl WorkbenchShell {
         });
     }
 
+    fn terminal_workspace(&self) -> Option<&str> {
+        let selected = self.state.active_workspace()?;
+        self.daemon
+            .projection
+            .snapshot()?
+            .workspaces
+            .iter()
+            .any(|workspace| {
+                workspace.workspace_id == selected
+                    && !workspace.archived
+                    && !workspace.needs_recovery
+            })
+            .then_some(selected)
+    }
+
+    fn terminal_scope(&self) -> Option<(&str, String)> {
+        let workspace = self.terminal_workspace()?;
+        let session = self
+            .active_workspace_session()
+            .map_or_else(String::new, |(_, session)| session);
+        Some((workspace, session))
+    }
+
     fn terminal_gate(&self) -> TerminalGate {
-        if self.active_workspace_id().is_none() {
+        if self.terminal_workspace().is_none() {
             TerminalGate::Workspace
         } else if self.daemon.status.state != ConnectionState::Online {
             TerminalGate::Connection
@@ -2126,7 +2149,7 @@ impl WorkbenchShell {
         if self.terminal_gate() != TerminalGate::Ready {
             return;
         }
-        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
+        let Some((workspace_id, session_id)) = self.terminal_scope() else {
             return;
         };
         let expected = format!("{}:{workspace_id}:{session_id}", workspace_id.len());
@@ -2146,8 +2169,7 @@ impl WorkbenchShell {
             .terminal
             .view(&session_id)
             .map_or((80, 24), |view| (view.columns, view.rows));
-        let Some(command) =
-            crate::daemon::inspector::open_pty_command(&workspace_id, columns, rows)
+        let Some(command) = crate::daemon::inspector::open_pty_command(workspace_id, columns, rows)
         else {
             self.state.right_panel.terminal.fail(
                 &session_id,
