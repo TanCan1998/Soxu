@@ -1,12 +1,8 @@
-//! 代码视图槽位：14 个 `syntax.*` 令牌角色 + 按行缓存的 `ShapedLine`。
-//!
-//! 仅整形可见行，文本或色板改变才作废缓存；宽度变化只改变裁切，不强行重整形。
-
-use std::{cell::RefCell, rc::Rc};
+//! 代码视图：保留语法令牌，交给 GPUI 按真实宽度整形与换行。
 
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ShapedLine,
-    SharedString, Styled, TextAlign, TextRun, Window, canvas, div, font, point, px,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    StyledText, TextRun, Window, div, font, px,
 };
 
 use crate::theme::{Palette, state, tokens};
@@ -94,24 +90,12 @@ impl CodeSpan {
     }
 }
 
-struct LineCache {
-    revision: u64,
-    dark: bool,
-    lines: Vec<Vec<CodeSpan>>,
-    shaped: Vec<Option<ShapedLine>>,
-}
-
-/// 对一行按真实字宽整形；宽度裁切由容器负责，而不是强行改变测量宽度。
-fn shape_line(window: &Window, spans: &[CodeSpan], size: Pixels, palette: &Palette) -> ShapedLine {
+fn styled_line(spans: &[CodeSpan], palette: &Palette) -> (StyledText, usize) {
     let family = tokens::typography::FONT_MONO;
     let mut text = String::new();
     let mut runs = Vec::with_capacity(spans.len());
     for span in spans.iter().filter(|span| !span.text.is_empty()) {
-        // GPUI 的单行整形拒绝换行；替换单字节换行，不改变 run 的长度。
-        text.extend(span.text.chars().map(|ch| match ch {
-            '\r' | '\n' => ' ',
-            ch => ch,
-        }));
+        text.push_str(&span.text);
         runs.push(TextRun {
             len: span.text.len(),
             font: font(family),
@@ -126,9 +110,8 @@ fn shape_line(window: &Window, spans: &[CodeSpan], size: Pixels, palette: &Palet
             strikethrough: None,
         });
     }
-    window
-        .text_system()
-        .shape_line(text.into(), size, &runs, None)
+    let len = text.len();
+    (StyledText::new(text).with_runs(runs), len)
 }
 
 /// 只读代码表面：`lines` 的每一行由若干着色片段组成。
@@ -136,7 +119,6 @@ fn shape_line(window: &Window, spans: &[CodeSpan], size: Pixels, palette: &Palet
 pub struct CodeView {
     id: gpui::ElementId,
     lines: Vec<Vec<CodeSpan>>,
-    revision: u64,
 }
 
 impl CodeView {
@@ -144,85 +126,73 @@ impl CodeView {
         Self {
             id: id.into(),
             lines,
-            revision: 0,
         }
-    }
-
-    pub fn revision(mut self, revision: u64) -> Self {
-        self.revision = revision;
-        self
     }
 }
 
 impl RenderOnce for CodeView {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let cache = window.use_keyed_state(self.id.clone(), cx, |_, _| {
-            Rc::new(RefCell::new(LineCache {
-                revision: 0,
-                dark: palette.is_dark,
-                lines: Vec::new(),
-                shaped: Vec::new(),
-            }))
-        });
-        let cache = cache.read(cx).clone();
-        let lines = self.lines;
-        let revision = self.revision;
-        let font_size = px(tokens::typography::FONT_CODE_SIZE_PX);
-        let row = px(tokens::typography::FONT_CODE_SIZE_PX * 1.55);
-        let family = tokens::typography::FONT_MONO;
-        let height = row * lines.len() as f32;
-
         div()
-            .id(self.id.clone())
+            .id(self.id)
             .w_full()
-            .h(height)
             .min_w_0()
-            .overflow_hidden()
-            .font_family(family)
-            .text_size(font_size)
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let mut cache = cache.borrow_mut();
-                        if cache.revision != revision
-                            || cache.dark != palette.is_dark
-                            || cache.lines != lines
-                        {
-                            cache.revision = revision;
-                            cache.dark = palette.is_dark;
-                            cache.shaped = vec![None; lines.len()];
-                            cache.lines = lines;
-                        }
-                        let mask = window.content_mask().bounds;
-                        let top = ((mask.top() - bounds.top()) / row).floor().max(0.0) as usize;
-                        let end = (((mask.bottom() - bounds.top()) / row).ceil().max(0.0) as usize)
-                            .min(cache.lines.len());
-                        let LineCache { lines, shaped, .. } = &mut *cache;
-                        (top..end)
-                            .filter_map(|index| {
-                                let spans = lines.get(index)?;
-                                let line = shaped.get_mut(index)?.get_or_insert_with(|| {
-                                    shape_line(window, spans, font_size, &palette)
-                                });
-                                Some((index, line.clone()))
-                            })
-                            .collect::<Vec<_>>()
-                    },
-                    move |bounds, lines, window, cx| {
-                        for (index, line) in lines {
-                            let _ = line.paint(
-                                point(bounds.left(), bounds.top() + row * index as f32),
-                                row,
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                    },
-                )
-                .size_full(),
-            )
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .font_family(tokens::typography::FONT_MONO)
+            .text_size(px(tokens::typography::FONT_CODE_SIZE_PX))
+            .line_height(px(tokens::typography::FONT_CODE_SIZE_PX * 1.55))
+            .whitespace_normal()
+            .children(self.lines.iter().map(|spans| {
+                let (line, _) = styled_line(spans, &palette);
+                div().w_full().min_w_0().child(line)
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Fixture(Rc<Cell<bool>>);
+
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let prefix = "中英混排ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(8);
+            let spans = [
+                CodeSpan::new(prefix.clone(), CodeRole::Plain),
+                CodeSpan::new("可读末尾", CodeRole::Keyword),
+            ];
+            let (line, _) = styled_line(&spans, &state::current(cx).palette());
+            let layout = line.layout().clone();
+            let result = self.0.clone();
+            div()
+                .w(px(140.0))
+                .whitespace_normal()
+                .text_size(px(13.0))
+                .child(line)
+                .child(crate::measure::PrepaintMeasure::new(move |_, _, _| {
+                    if let (Some(first), Some(tail)) = (
+                        layout.position_for_index(0),
+                        layout.position_for_index(prefix.len()),
+                    ) {
+                        let bounds = layout.bounds();
+                        result.set(
+                            tail.y > first.y && tail.y < bounds.bottom() && tail.x < bounds.right(),
+                        );
+                    }
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn mixed_code_tail_wraps_inside_the_layout(cx: &mut gpui::TestAppContext) {
+        let wrapped = Rc::new(Cell::new(false));
+        let (_, window) = cx.add_window_view(|_, _| Fixture(wrapped.clone()));
+        window.run_until_parked();
+        assert!(wrapped.get());
     }
 }
