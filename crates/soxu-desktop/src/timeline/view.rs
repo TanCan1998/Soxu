@@ -15,8 +15,8 @@ use gpui::{
     AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Hsla, KeyDownEvent,
     Render, ScrollDelta, ScrollEvent, SharedString, Window, div, px,
 };
-use gpui_component::{ElementExt, scroll::ScrollableElement};
 use soxu_protocol::{ApprovalResolutionKind, PendingUserInputAnswerItem, ToolCallStatus};
+use soxu_ui::{measure::PrepaintMeasure, scrollbar::ScrollArea};
 
 use crate::composer::hsla_transparent;
 use crate::layout::WorkbenchGeometry;
@@ -72,7 +72,7 @@ struct AskUiState {
 /// 首帧布局前的保守高度估算。
 ///
 /// 输入舱的实际高度会随草稿、队列、状态提示和移交开关变化，只能通过
-/// [`gpui_component::ElementExt::on_prepaint`] 测量。这里仅用于首帧，且主动
+/// [`PrepaintMeasure`] 测量。这里仅用于首帧，且主动
 /// 扣除 Tab 条和默认输入舱，避免在实测值到达前高估虚拟视口。
 fn fallback_viewport_height(window_height: f32) -> f32 {
     (window_height
@@ -329,6 +329,8 @@ impl TimelineView {
             .unwrap_or_default();
         let expanded = HashMap::new();
         let (metrics, turn_tops) = layout_for(&snapshot, &expanded);
+        cx.observe_global::<theme_state::ThemeState>(|_, cx| cx.notify())
+            .detach();
         Self {
             snapshot,
             cadence: StreamCadence::new(),
@@ -955,21 +957,24 @@ impl TimelineView {
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .max_h(px(
-                                            crate::timeline::model::TOOL_DETAIL_MAX_HEIGHT_PX,
-                                        ))
-                                        .overflow_y_scrollbar()
-                                        .p(px(spacing::SPACE_2_PX))
-                                        .rounded(px(radius::RADIUS_XS_PX))
-                                        .bg(palette.surface_canvas)
-                                        .font_family(
-                                            crate::font::FontConfig::default()
-                                                .effective_code_family(),
-                                        )
-                                        .text_size(px(11.0))
-                                        .text_color(palette.text_primary)
-                                        .child(target.preview_lines.join("\n")),
+                                    ScrollArea::new(
+                                        ("tool-output-area", row.id as usize),
+                                        div()
+                                            .id("tool-output-content")
+                                            .p(px(spacing::SPACE_2_PX))
+                                            .rounded(px(radius::RADIUS_XS_PX))
+                                            .bg(palette.surface_canvas)
+                                            .font_family(
+                                                crate::font::FontConfig::default()
+                                                    .effective_code_family(),
+                                            )
+                                            .text_size(px(11.0))
+                                            .text_color(palette.text_primary)
+                                            .child(target.preview_lines.join("\n")),
+                                    )
+                                    .max_height(px(
+                                        crate::timeline::model::TOOL_DETAIL_MAX_HEIGHT_PX,
+                                    )),
                                 ),
                         );
                     }
@@ -1173,16 +1178,19 @@ impl TimelineView {
 
         card = card
             .child(
-                div()
-                    .max_h(px(crate::timeline::gate::DETAIL_MAX_HEIGHT_PX))
-                    .overflow_y_scrollbar()
-                    .p(px(spacing::SPACE_2_PX))
-                    .rounded(px(radius::RADIUS_XS_PX))
-                    .bg(palette.surface_canvas)
-                    .font_family(crate::font::FontConfig::default().effective_code_family())
-                    .text_size(px(11.5))
-                    .text_color(palette.text_primary)
-                    .child(target.command.clone()),
+                ScrollArea::new(
+                    ("approval-command-area", row_id as usize),
+                    div()
+                        .id("approval-command-content")
+                        .p(px(spacing::SPACE_2_PX))
+                        .rounded(px(radius::RADIUS_XS_PX))
+                        .bg(palette.surface_canvas)
+                        .font_family(crate::font::FontConfig::default().effective_code_family())
+                        .text_size(px(11.5))
+                        .text_color(palette.text_primary)
+                        .child(target.command.clone()),
+                )
+                .max_height(px(crate::timeline::gate::DETAIL_MAX_HEIGHT_PX)),
             )
             .child(
                 div()
@@ -2068,29 +2076,34 @@ impl Render for TimelineView {
                 )
             })
             .children(hover_preview)
-            .on_prepaint(move |bounds, window, cx| {
-                let height = bounds.size.height.as_f32();
-                let width = bounds.size.width.as_f32();
-                if height <= VIEWPORT_HEIGHT_EPSILON_PX || width <= f32::EPSILON {
-                    return;
-                }
-                let changed = weak_view
-                    .update(cx, |this, _| {
-                        let height_changed = this.measured_viewport_height.is_none_or(|previous| {
-                            (previous - height).abs() > VIEWPORT_HEIGHT_EPSILON_PX
-                        });
-                        let width_changed = this
-                            .measured_viewport_width
-                            .is_none_or(|previous| (previous - width).abs() > f32::EPSILON);
-                        this.measured_viewport_height = Some(height);
-                        this.measured_viewport_width = Some(width);
-                        height_changed || width_changed
-                    })
-                    .unwrap_or(false);
-                if changed {
-                    window.on_next_frame(move |_, cx| cx.notify(view_id));
-                }
-            })
+            .child(PrepaintMeasure::new(
+                move |bounds: gpui::Bounds<gpui::Pixels>,
+                      window: &mut Window,
+                      cx: &mut gpui::App| {
+                    let height = bounds.size.height.as_f32();
+                    let width = bounds.size.width.as_f32();
+                    if height <= VIEWPORT_HEIGHT_EPSILON_PX || width <= f32::EPSILON {
+                        return;
+                    }
+                    let changed = weak_view
+                        .update(cx, |this, _| {
+                            let height_changed =
+                                this.measured_viewport_height.is_none_or(|previous| {
+                                    (previous - height).abs() > VIEWPORT_HEIGHT_EPSILON_PX
+                                });
+                            let width_changed = this
+                                .measured_viewport_width
+                                .is_none_or(|previous| (previous - width).abs() > f32::EPSILON);
+                            this.measured_viewport_height = Some(height);
+                            this.measured_viewport_width = Some(width);
+                            height_changed || width_changed
+                        })
+                        .unwrap_or(false);
+                    if changed {
+                        window.on_next_frame(move |_, cx| cx.notify(view_id));
+                    }
+                },
+            ))
     }
 }
 

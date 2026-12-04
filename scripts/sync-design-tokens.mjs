@@ -4,7 +4,7 @@
  * 从唯一真相源 design-system/soxu/tokens.json 编译生成三份同源产物：
  *   1. design-system/soxu/tokens.css
  *   2. apps/mobile-web/src/tokens.generated.css
- *   3. crates/soxu-desktop/src/theme/tokens.rs
+ *   3. crates/soxu-ui/src/theme/tokens.rs
  *
  * 用法：
  *   node scripts/sync-design-tokens.mjs --write
@@ -20,7 +20,7 @@ const repoRoot = path.resolve(__dirname, "..");
 const tokensJsonPath = path.join(repoRoot, "design-system", "soxu", "tokens.json");
 const designCssPath = path.join(repoRoot, "design-system", "soxu", "tokens.css");
 const mobileCssPath = path.join(repoRoot, "apps", "mobile-web", "src", "tokens.generated.css");
-const rustTokensPath = path.join(repoRoot, "crates", "soxu-desktop", "src", "theme", "tokens.rs");
+const rustTokensPath = path.join(repoRoot, "crates", "soxu-ui", "src", "theme", "tokens.rs");
 
 const mode = process.argv.includes("--check") ? "check" : "write";
 
@@ -166,7 +166,7 @@ function buildCssDocument() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Rust 主题常量编译（crates/soxu-desktop/src/theme/tokens.rs）                 */
+/* Rust 主题常量编译（crates/soxu-ui/src/theme/tokens.rs）                      */
 /* -------------------------------------------------------------------------- */
 
 /** tokens.json 的键 → Rust SCREAMING_SNAKE_CASE 常量名主体。 */
@@ -559,6 +559,11 @@ if (mode === "check") {
 } else {
   for (const target of targets) {
     fs.mkdirSync(path.dirname(target.path), { recursive: true });
+    const current = fs.existsSync(target.path) ? fs.readFileSync(target.path, "utf8") : null;
+    if (current?.replace(/\r\n/g, "\n") === target.content) {
+      console.log(`[tokens:write] 无变化 ${relativeToRepo(target.path)}`);
+      continue;
+    }
     fs.writeFileSync(target.path, target.content, "utf8");
     console.log(`[tokens:write] 已生成 ${relativeToRepo(target.path)}`);
   }

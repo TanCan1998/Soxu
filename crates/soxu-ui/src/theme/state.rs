@@ -1,18 +1,15 @@
 //! 全局主题状态：明暗模式解析、切换与跟随系统。
 //!
-//! 颜色本体一律来自 [`crate::theme::gpui_colors::Palette`]（唯一真相源
+//! 颜色本体一律来自 [`super::Palette`]（唯一真相源
 //! `design-system/soxu/tokens.json`），本模块只持有「当前处于哪种模式」这一
 //! 可变状态，不复制任何色值。
 //!
 //! - [`ThemeMode::Dark`] / [`ThemeMode::Light`]：用户显式选择；
-//! - [`ThemeMode::System`]：跟随操作系统外观（由入口在窗口 appearance 变化时刷新）。
-//!
-//! gpui-component 的全局 `Theme`（组件皮肤层）与本状态在 M5 接入组件时对齐；
-//! 本阶段自绘骨架直接读 `Palette::dark()/light()`。
+//! - [`ThemeMode::System`]：跟随操作系统外观（由宿主在窗口外观变化时刷新）。
 
 use gpui::{App, BorrowAppContext, Global, WindowAppearance};
 
-use crate::theme::gpui_colors::Palette;
+use super::Palette;
 
 /// 用户可选择的主题模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,0 +1,251 @@
+//! 原生帧节奏、有限租约和可反向的宽度过渡。
+
+use std::time::{Duration, Instant};
+
+use gpui::{App, Context, Hsla, IntoElement, Render, Window, div, px};
+use gpui::{InteractiveElement as _, Styled as _};
+
+pub use gpui::{AnimationExt, SpringAnimation, SpringConfig};
+
+/// 续租间隔。宿主停止续租后，动画最多在当前租期内继续运行。
+pub const LEASE: Duration = Duration::from_millis(300);
+const SIXTY_HZ: Duration = Duration::from_nanos(16_666_667);
+
+/// 一个动画来源的租约。所有来源使用窗口原生 VSync，由 GPUI 合并帧请求。
+#[derive(Default)]
+pub struct FrameClock {
+    deadline: Option<Instant>,
+}
+
+impl FrameClock {
+    /// 将当前租约延长到 300ms 后。
+    pub fn lease(&mut self, now: Instant) {
+        self.deadline = Some(now + LEASE);
+    }
+
+    /// 结束当前租约。
+    pub fn release(&mut self) {
+        self.deadline = None;
+    }
+
+    /// 停表条件，包括尚未租用、租期结束、窗口停用和减弱动效。
+    pub fn idle(&self, now: Instant, window: &Window, cx: &App) -> bool {
+        !should_run(
+            self.deadline,
+            now,
+            cx.reduce_motion(),
+            window.is_window_active(),
+            window.is_visible(),
+        )
+    }
+
+    /// 请求本视图的下一帧。返回是否仍处于活跃租期。
+    pub fn tick(&self, now: Instant, window: &Window, cx: &App) -> bool {
+        if self.idle(now, window, cx) {
+            return false;
+        }
+        window.request_animation_frame();
+        true
+    }
+}
+
+fn should_run(
+    deadline: Option<Instant>,
+    now: Instant,
+    reduce_motion: bool,
+    active: bool,
+    visible: bool,
+) -> bool {
+    !reduce_motion && active && visible && deadline.is_some_and(|deadline| now <= deadline)
+}
+
+/// 非关键指示器允许的采样步长。仅当跳过一帧后仍至少有 60Hz 时才使用两帧步长。
+pub fn stride(refresh: Option<Duration>, average_cpu: Option<Duration>) -> u32 {
+    match (refresh, average_cpu) {
+        (Some(period), Some(cpu))
+            if period.saturating_mul(2) <= SIXTY_HZ && cpu >= period.mul_f32(0.85) =>
+        {
+            2
+        }
+        _ => 1,
+    }
+}
+
+/// 透明覆盖层，拦截退场期间传到底层的指针事件。
+pub fn inert() -> impl IntoElement {
+    div().absolute().inset_0().occlude()
+}
+
+/// 实际显示值可在动画中途重新定向。宿主以此设置裁剪外层宽度，内层保持恒宽。
+pub struct WidthTween {
+    from: f32,
+    target: f32,
+    started: Instant,
+    duration: Duration,
+}
+
+impl WidthTween {
+    /// 创建一个静止的宽度过渡。
+    pub fn new(width: f32, duration: Duration, now: Instant) -> Self {
+        Self {
+            from: width,
+            target: width,
+            started: now,
+            duration,
+        }
+    }
+
+    /// 从当前可见宽度开始过渡，反向时保持位置连续。
+    pub fn retarget(&mut self, width: f32, now: Instant) {
+        if width != self.target {
+            self.from = self.width(now, false);
+            self.target = width;
+            self.started = now;
+        }
+    }
+
+    /// 读取本帧宽度；减弱动效直接返回目标宽度。
+    pub fn width(&self, now: Instant, reduced: bool) -> f32 {
+        if reduced || self.duration.is_zero() {
+            return self.target;
+        }
+        let t = (now.saturating_duration_since(self.started).as_secs_f32()
+            / self.duration.as_secs_f32())
+        .min(1.0);
+        self.from + (self.target - self.from) * (1.0 - (1.0 - t).powi(3))
+    }
+}
+
+/// 有到期时间的短暂视觉线索。
+pub struct Cue(Instant);
+
+impl Cue {
+    /// 以当前时刻起算的持续时间创建线索。
+    pub fn new(now: Instant, duration: Duration) -> Self {
+        Self(now + duration)
+    }
+
+    /// 当前是否仍应显示。
+    pub fn active(&self, now: Instant) -> bool {
+        now < self.0
+    }
+}
+
+/// 退场期间保留的展示内容，与阻止穿透的遮罩搭配使用。
+pub struct Leaving<T> {
+    pub content: T,
+    pub cue: Cue,
+}
+
+/// 会话运行状态圆点。将其作为独立实体挂载，父视图无需随脉冲刷新。
+pub struct Pulse {
+    color: Hsla,
+    running: bool,
+    clock: FrameClock,
+    epoch: Instant,
+    frame: u64,
+    alpha: f32,
+}
+
+impl Pulse {
+    /// 创建静态圆点，进入运行状态后开始脉冲。
+    pub fn new(color: Hsla) -> Self {
+        Self {
+            color,
+            running: false,
+            clock: FrameClock::default(),
+            epoch: Instant::now(),
+            frame: 0,
+            alpha: 1.0,
+        }
+    }
+
+    /// 设置运行状态及当前主题颜色，仅在变化时使微叶失效。
+    pub fn set(&mut self, running: bool, color: Hsla, cx: &mut Context<Self>) {
+        if self.running != running || self.color != color {
+            self.running = running;
+            self.color = color;
+            if !running {
+                self.clock.release();
+            }
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Pulse {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        if self.running && window.is_visible() && window.is_window_active() && !cx.reduce_motion() {
+            self.clock.lease(now);
+            if self.clock.tick(now, window, cx) {
+                self.frame = self.frame.wrapping_add(1);
+                let step = stride(
+                    window.refresh_interval(cx),
+                    crate::frame_probe::cpu_average(),
+                );
+                if self.frame.is_multiple_of(u64::from(step)) {
+                    let t = now.saturating_duration_since(self.epoch).as_secs_f32();
+                    self.alpha = 0.7 + 0.3 * (t * std::f32::consts::PI).cos();
+                }
+            }
+        } else {
+            self.clock.release();
+            self.alpha = 1.0;
+        }
+        div()
+            .size(px(6.0))
+            .rounded_full()
+            .bg(self.color.opacity(self.alpha))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_stops_without_live_lease_motion_or_visibility() {
+        let now = Instant::now();
+        let mut clock = FrameClock::default();
+        assert!(!should_run(clock.deadline, now, false, true, true));
+        clock.lease(now);
+        assert!(should_run(clock.deadline, now, false, true, true));
+        assert!(!should_run(
+            clock.deadline,
+            now + LEASE + Duration::from_millis(1),
+            false,
+            true,
+            true
+        ));
+        assert!(!should_run(clock.deadline, now, true, true, true));
+        assert!(!should_run(clock.deadline, now, false, false, true));
+        assert!(!should_run(clock.deadline, now, false, true, false));
+        clock.release();
+        assert!(!should_run(clock.deadline, now, false, true, true));
+    }
+
+    #[test]
+    fn step_retains_at_least_sixty_hertz_on_high_refresh_displays() {
+        for hz in [60.0, 90.0, 120.0, 144.0] {
+            let period = Duration::from_secs_f64(1.0 / hz);
+            assert_eq!(stride(Some(period), None), 1);
+            let step = stride(Some(period), Some(period));
+            assert!(hz / f64::from(step) >= 60.0);
+            assert_eq!(step, if hz >= 120.0 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn width_reversal_has_no_position_jump() {
+        let now = Instant::now();
+        let duration = Duration::from_millis(200);
+        let mut tween = WidthTween::new(0.0, duration, now);
+        tween.retarget(100.0, now);
+        let midway = now + duration / 2;
+        let visible = tween.width(midway, false);
+        tween.retarget(0.0, midway);
+        assert_eq!(tween.width(midway, false), visible);
+        assert_eq!(tween.width(midway + duration, false), 0.0);
+    }
+}

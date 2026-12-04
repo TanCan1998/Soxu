@@ -1,11 +1,11 @@
 //! 可交互输入舱视图（Soxu #307）。
 //!
-//! 本模块把协议会话、`gpui-component` 多行输入、草稿、权限、移交、队列与
+//! 本模块把协议会话、`soxu-ui` 多行输入、草稿、权限、移交、队列与
 //! 请求反馈组合成一个可测试的 GPUI 实体。渲染线程只读内存状态；所有写命令
 //! 都通过 [`ComposerEvent`] 交给壳层发往守护进程。
 //!
 //! 输入原语边界（与 `crate::ui::text_field` 分工，禁止出现第三套编辑状态）：
-//! - 本模块的 `Textarea`/`TextareaState` **只承载多行文档输入**：自动增高到上限、
+//! - 本模块的 `TextEditor`/`TextEditorState` **只承载多行文档输入**：自动增高到上限、
 //!   内部滚动、选区/剪贴板/撤销重做与 IME 组合都由组件负责；
 //! - [`crate::ui::text_field::TextField`] 仍是**单行输入的唯一原语**（搜索、设置项、
 //!   审批拒绝指引、提问自定义补充），不得改用它渲染多行正文；
@@ -22,13 +22,13 @@ use gpui::{
     FocusHandle, IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Render,
     SharedString, Styled, Window, actions, div, prelude::*, px,
 };
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
-use gpui_component::scroll::ScrollableElement;
 use soxu_protocol::{
     ActiveTurnBehavior, AgentCapabilityDescriptor, ComposerChip, HandoffScopeOptions,
     HandoffSelection, ModelDescriptor, PermissionLevel, QueuedMessageItem, SessionSummary,
     SessionTarget, StateSnapshot, ThinkingEffort, TurnLifecycleState, WorkspaceSummary,
 };
+use soxu_ui::scrollbar::ScrollArea;
+use soxu_ui::text_editor::{TextEditor, TextEditorEvent, TextEditorState};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::composer::changes::ChangeSummary;
@@ -65,8 +65,7 @@ actions!(
 
 /// 注册输入舱补全键位。
 ///
-/// 必须在 `gpui_component::init` 之后调用：`Input` 自己绑定上下键，而带
-/// 父级上下文的 `ComposerAutocomplete > Input` 需要更具体的匹配。
+/// 补全打开时，父级 `ComposerAutocomplete` 与编辑器 `Input` 共同限定这些键。
 pub fn init_autocomplete_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("down", SelectNextEntry, Some(AUTOCOMPLETE_CONTEXT)),
@@ -177,7 +176,7 @@ impl Default for SessionComposer {
 
 /// 输入舱 GPUI 实体。
 pub struct ComposerView {
-    editor: Entity<TextareaState>,
+    editor: Entity<TextEditorState>,
     sessions: BTreeMap<String, SessionComposer>,
     active_session: Option<String>,
     sessionless_draft: String,
@@ -197,23 +196,22 @@ impl ComposerView {
     /// 创建多行输入与事件订阅。
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 11)
+            TextEditorState::new(window, cx)
+                .auto_grow(1, 9)
                 .placeholder(PLACEHOLDER)
-                .submit_on_enter(true)
         });
         cx.subscribe_in(
             &editor,
             window,
-            |this, editor, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
+            |this, editor, event: &TextEditorEvent, window, cx| match event {
+                TextEditorEvent::Change => {
                     let text = editor.read(cx).value().to_string();
                     this.on_text_changed(text, cx);
                 }
-                InputEvent::PressEnter { secondary, shift } => {
+                TextEditorEvent::PressEnter { secondary, shift } => {
                     this.on_input_press_enter(*secondary, *shift, window, cx);
                 }
-                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                TextEditorEvent::Focus | TextEditorEvent::Blur => cx.notify(),
             },
         )
         .detach();
@@ -752,6 +750,11 @@ impl ComposerView {
     }
 
     fn apply_autocomplete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // GPUI 先派发匹配的 Action，再派发键盘事件，必须在动作本身保护组合态。
+        if self.editor.read(cx).marked_text_range(cx).is_some() {
+            cx.propagate();
+            return false;
+        }
         let Some(auto) = self.autocomplete.clone() else {
             return false;
         };
@@ -794,6 +797,10 @@ impl ComposerView {
     }
 
     fn move_autocomplete(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.editor.read(cx).marked_text_range(cx).is_some() {
+            cx.propagate();
+            return;
+        }
         let Some(auto) = self.autocomplete.as_mut() else {
             return;
         };
@@ -802,6 +809,10 @@ impl ComposerView {
     }
 
     fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
+        if self.editor.read(cx).marked_text_range(cx).is_some() {
+            cx.propagate();
+            return;
+        }
         if self.autocomplete.take().is_some() {
             cx.notify();
         }
@@ -1345,7 +1356,7 @@ fn interrupt_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
         .then(KeyStroke::alt_enter)
 }
 
-/// 捕获阶段识别 `Ctrl/Cmd+Enter`（热纠偏）：`Textarea` 只上报 secondary/shift，
+/// 捕获阶段识别 `Ctrl/Cmd+Enter`（热纠偏）：`TextEditor` 只上报 secondary/shift，
 /// 且不带 Alt 时不会产出 `PressEnter`，必须在捕获阶段补上。
 fn ctrl_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
     let modifiers = keystroke.modifiers;
@@ -1751,18 +1762,11 @@ impl Render for ComposerView {
             div()
                 .min_h(px(44.0))
                 .max_h(px(220.0))
-                .overflow_y_scrollbar()
                 .px(px(spacing::SPACE_3_PX))
                 .py(px(spacing::SPACE_2_PX))
                 .text_size(px(typography::TEXT_BODY_PX))
                 .text_color(palette.text_primary)
-                .child(
-                    Textarea::new(&self.editor)
-                        .appearance(false)
-                        .bordered(false)
-                        .aria_label("输入指令")
-                        .w_full(),
-                ),
+                .child(TextEditor::new("composer-editor", &self.editor)),
         );
 
         if let Some(auto) = &autocomplete {
@@ -2253,11 +2257,10 @@ fn render_menu(
     cx: &mut Context<ComposerView>,
 ) -> gpui::AnyElement {
     let mut panel = div()
+        .id("composer-menu-content")
         .mx(px(spacing::SPACE_2_PX))
         .mb(px(spacing::SPACE_1_PX))
         .p(px(spacing::SPACE_2_PX))
-        .max_h(px(300.0))
-        .overflow_y_scrollbar()
         .rounded(px(radius::RADIUS_MD_PX))
         .bg(palette.surface_floating)
         .border_1()
@@ -2535,7 +2538,9 @@ fn render_menu(
                 );
             } else {
                 let TelemetryView::Rows(rows) = telemetry else {
-                    return panel.into_any_element();
+                    return ScrollArea::new("composer-menu-area", panel)
+                        .max_height(px(300.0))
+                        .into_any_element();
                 };
                 for row in rows.iter().take(11) {
                     panel = panel.child(telemetry_line(row, palette));
@@ -2544,7 +2549,9 @@ fn render_menu(
         }
         ComposerMenu::None => {}
     }
-    panel.into_any_element()
+    ScrollArea::new("composer-menu-area", panel)
+        .max_height(px(300.0))
+        .into_any_element()
 }
 
 fn telemetry_line(row: &TelemetryRow, palette: &Palette) -> Div {
@@ -2606,12 +2613,11 @@ mod tests {
     use gpui::{EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, WindowHandle};
     use soxu_protocol::{ComposerChipKind, QueuedMessageItem, WorkspaceBucket};
 
-    /// 建立带一个空闲会话、已连接且 gpui-component 已初始化的真实输入舱窗口。
+    /// 建立带一个空闲会话且已连接的真实输入舱窗口。
     fn open_composer(cx: &mut TestAppContext) -> WindowHandle<ComposerView> {
         cx.update(|cx| {
-            if !cx.has_global::<gpui_component::Theme>() {
-                gpui_component::init(cx);
-            }
+            soxu_ui::init(cx);
+            init_autocomplete_keys(cx);
         });
         let handle = cx.add_window(ComposerView::new);
         handle
@@ -2659,6 +2665,62 @@ mod tests {
                 window,
                 cx,
             );
+        });
+    }
+
+    #[gpui::test]
+    fn autocomplete_actions_preserve_ime_preedit_until_commit(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            init_autocomplete_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(ComposerView::new);
+        view.update_in(cx, |view, window, cx| {
+            view.editor.update(cx, |editor, cx| {
+                editor.set_value("/", window, cx);
+                editor.focus_handle(cx).focus(window, cx);
+            });
+            begin_composition(view, "pl", window, cx);
+            view.autocomplete = Some(Autocomplete {
+                kind: AutocompleteKind::Slash,
+                query: "pl".to_owned(),
+                selected: 0,
+                rows: vec![
+                    ("/plan".to_owned(), String::new()),
+                    ("/review".to_owned(), String::new()),
+                ],
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ConfirmEntry);
+        cx.dispatch_action(SelectNextEntry);
+        cx.dispatch_action(DismissMenu);
+        cx.simulate_keystrokes("enter down tab escape");
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.draft_text(cx), "/pl");
+            assert_eq!(view.editor.read(cx).marked_text_range(cx), Some(1..3));
+            assert_eq!(
+                view.autocomplete.as_ref().map(|auto| auto.selected),
+                Some(0)
+            );
+            finish_composition(view, window, cx);
+        });
+        // 显式恢复同一候选夹具，避免依赖开发机上的技能配置。
+        view.update(cx, |view, cx| {
+            view.autocomplete = Some(Autocomplete {
+                kind: AutocompleteKind::Slash,
+                query: "pl".to_owned(),
+                selected: 0,
+                rows: vec![("/plan".to_owned(), String::new())],
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.draft_text(cx), "/plan ");
+            assert!(view.autocomplete.is_none());
         });
     }
 

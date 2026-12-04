@@ -8,6 +8,7 @@ members = [
     "crates/soxu-git",
     "crates/soxu-daemon",
     "crates/soxu-desktop",
+    "crates/soxu-ui",
     "crates/soxu-cli",
 ]
 
@@ -25,11 +26,8 @@ base64 = "0.23.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.9", features = ["derive"] }
 futures-util = "0.3.34"
-# GPUI 与组件库：crates.io 上 `gpui` 最新稳定版为 0.2.2，而 `gpui-component` 0.11.0
-# 硬绑定 Zed gpui 0.3.x 线并以 `gpui-pre` 之名发行（package 重命名）。取二者可共存的
-# 最新组合：gpui-pre 0.3.14 + gpui-component 0.11.0，避免同树出现两套互不兼容的 gpui 类型。
+# 桌面与自绘组件库共享同一套原生 GPUI 类型。
 gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui-component = "0.11.0"
 rand = "0.10.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rust-embed = "8.14.0"
@@ -50,6 +48,7 @@ soxu-drivers = { path = "crates/soxu-drivers" }
 soxu-git = { path = "crates/soxu-git" }
 soxu-magpie = { path = "crates/soxu-magpie" }
 soxu-protocol = { path = "crates/soxu-protocol" }
+soxu-ui = { path = "crates/soxu-ui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -63,7 +62,7 @@ unwrap_used = "warn"
 [profile.release]
 strip = "symbols"
 
-# GPUI 开发期提速：依赖包（含 gpui / gpui-component）以优化级别编译，避免界面交互在
+# GPUI 开发期提速：依赖包（含 GPUI）以优化级别编译，避免界面交互在
 # debug 未优化构建下明显卡顿。仅作用于 `dev` profile 的依赖包，不影响本工作区成员，
 # 也不改变 release 行为。
 [profile.dev.package."*"]

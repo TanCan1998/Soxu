@@ -1,12 +1,11 @@
 //! 真实 GPUI 文本输入控件（Soxu #306）：UTF-16 选区 + 中文 IME 组合护栏。
 //!
 //! 原语边界：本控件是**单行输入的唯一原语**（搜索、配对码、设置搜索、审批拒绝指引、
-//! 提问自定义补充）。多行正文由 `crate::composer::view` 的 `gpui-component`
-//! `Textarea`/`TextareaState` 承载，两者不互相替代，也不新建第三套编辑状态：
+//! 提问自定义补充）。多行正文由 `soxu_ui::text_editor` 承载，两者不互相替代：
 //! 事件仍由 `ui::state::WorkbenchState` / `ActionBus` 归约。
 //!
 //! 为什么自己实现：[`gpui`] 本身不提供文本输入元素，任何输入框都必须实现
-//! [`EntityInputHandler`]（`gpui-component` 的 `InputState` 也是这么做的）。这里只需要
+//! [`EntityInputHandler`]。这里只需要
 //! 单行检索/配对码/设置搜索三种用途，因此实现一个可完整单测的精简模型：
 //!
 //! - **UTF-16 偏移**：平台（Windows IMM32 / macOS NSTextInputClient）传进来的范围都是
