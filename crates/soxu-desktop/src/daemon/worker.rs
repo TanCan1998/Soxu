@@ -1091,6 +1091,7 @@ impl Session {
         RequestOutcome::SnapshotReconciled {
             snapshot: Arc::new(hello.snapshot),
             status: Box::new(self.status.clone()),
+            snapshot_floor_seq: baseline,
         }
     }
 
@@ -1416,8 +1417,6 @@ fn is_snapshot_covered_event(event: &DaemonEvent) -> bool {
         | DaemonEvent::WorkspaceUpdated(_)
         | DaemonEvent::QuickChatUpdated(_)
         | DaemonEvent::SessionUpdated(_)
-        | DaemonEvent::ApprovalRequested(_)
-        | DaemonEvent::UserInputRequested(_)
         | DaemonEvent::SubagentUpdated(_)
         | DaemonEvent::PreferencesChanged(_)
         | DaemonEvent::PairingDeviceUpdated(_) => true,
@@ -1428,7 +1427,9 @@ fn is_snapshot_covered_event(event: &DaemonEvent) -> bool {
         | DaemonEvent::QueueUpdated { .. }
         | DaemonEvent::DraftSaved(_)
         | DaemonEvent::CapabilitiesLostControls { .. }
+        | DaemonEvent::ApprovalRequested(_)
         | DaemonEvent::ApprovalResolved { .. }
+        | DaemonEvent::UserInputRequested(_)
         | DaemonEvent::UserInputSubmitted(_)
         | DaemonEvent::ErrorRaised { .. }
         | DaemonEvent::CheckpointRecorded(_)

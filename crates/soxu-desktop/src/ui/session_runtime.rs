@@ -32,9 +32,11 @@ struct SessionTimeline {
     summary: Option<SessionSummary>,
     messages: BTreeMap<String, TurnMessageSnapshot>,
     approvals: BTreeMap<String, ApprovalItemSnapshot>,
+    covered_approvals: BTreeMap<String, ApprovalItemSnapshot>,
     resolved_approvals: BTreeMap<String, ApprovalItemSnapshot>,
     approval_audits: BTreeMap<String, ApprovalAuditRecord>,
     inputs: BTreeMap<String, PendingUserInputRequest>,
+    covered_inputs: BTreeMap<String, PendingUserInputRequest>,
     submitted_inputs: BTreeMap<String, PendingUserInputAnswer>,
     checkpoints: BTreeMap<String, RuntimeCheckpoint>,
     telemetry: SessionTelemetryStats,
@@ -46,6 +48,7 @@ struct SessionTimeline {
 #[derive(Debug, Default)]
 pub struct SessionRuntime {
     sessions: BTreeMap<String, SessionTimeline>,
+    snapshot_floor_seq: Option<u64>,
 }
 
 impl SessionRuntime {
@@ -59,12 +62,73 @@ impl SessionRuntime {
     /// 快照当前不携带对话消息与检查点；它们只能由增量补齐，因此这里保留既有
     /// 消息投影，不伪造空表，也不把快照当作消息表的权威来源。
     pub fn apply_snapshot(&mut self, snapshot: &StateSnapshot) {
+        self.clear_covered_requests();
         self.replace_snapshot(snapshot, false);
     }
 
     /// 普通在线刷新只对账待处理项，已结算内容仍由实时事件提供。
-    pub fn reconcile_snapshot(&mut self, snapshot: &StateSnapshot) {
+    pub fn reconcile_snapshot(&mut self, snapshot: &StateSnapshot, snapshot_floor_seq: u64) {
+        self.snapshot_floor_seq = Some(snapshot_floor_seq);
         self.replace_snapshot(snapshot, true);
+    }
+
+    /// 水位以内的旧请求仅用于重建历史，不能改变待办及其计数。
+    pub fn is_covered_request(&self, seq: u64, event: &DaemonEvent) -> bool {
+        self.snapshot_floor_seq.is_some_and(|floor| seq <= floor)
+            && matches!(
+                event,
+                DaemonEvent::ApprovalRequested(_) | DaemonEvent::UserInputRequested(_)
+            )
+    }
+
+    pub fn apply_sequenced_event(&mut self, seq: u64, event: &DaemonEvent) -> bool {
+        if self.is_covered_request(seq, event) {
+            match event {
+                DaemonEvent::ApprovalRequested(approval) => {
+                    if let Some(entry) = self.sessions.get_mut(&approval.session_id)
+                        && !entry.resolved_approvals.contains_key(&approval.approval_id)
+                    {
+                        entry
+                            .covered_approvals
+                            .entry(approval.approval_id.clone())
+                            .or_insert_with(|| approval.clone());
+                    }
+                    return false;
+                }
+                DaemonEvent::UserInputRequested(input) => {
+                    if let Some(entry) = self.sessions.get_mut(&input.session_id)
+                        && !entry.submitted_inputs.contains_key(&input.request_id)
+                    {
+                        entry
+                            .covered_inputs
+                            .entry(input.request_id.clone())
+                            .or_insert_with(|| input.clone());
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        self.apply_event(event)
+    }
+
+    /// 更新与事件共用有序通道，到达水位后已没有该范围内的迟到结算。
+    pub fn finish_event_batch(&mut self, last_applied: Option<u64>) {
+        if self
+            .snapshot_floor_seq
+            .zip(last_applied)
+            .is_some_and(|(floor, last)| last >= floor)
+        {
+            self.clear_covered_requests();
+        }
+    }
+
+    fn clear_covered_requests(&mut self) {
+        self.snapshot_floor_seq = None;
+        for entry in self.sessions.values_mut() {
+            entry.covered_approvals.clear();
+            entry.covered_inputs.clear();
+        }
     }
 
     fn replace_snapshot(&mut self, snapshot: &StateSnapshot, keep_history: bool) {
@@ -83,13 +147,20 @@ impl SessionRuntime {
                 entry.generation = entry.generation.saturating_add(1);
                 entry.summary = Some(summary.clone());
             }
-            entry.approvals.clear();
             if keep_history {
-                // 已回答的卡片仍需要原问题定义，未回答的部分由快照替换。
-                entry
-                    .inputs
-                    .retain(|id, _| entry.submitted_inputs.contains_key(id));
+                // 刷新前已见的待办也可能等待水位内的结算；移出待办时仅保留历史元数据。
+                entry.covered_approvals.append(&mut entry.approvals);
+                let mut submitted = BTreeMap::new();
+                for (id, input) in std::mem::take(&mut entry.inputs) {
+                    if entry.submitted_inputs.contains_key(&id) {
+                        submitted.insert(id, input);
+                    } else {
+                        entry.covered_inputs.insert(id, input);
+                    }
+                }
+                entry.inputs = submitted;
             } else {
+                entry.approvals.clear();
                 entry.resolved_approvals.clear();
                 entry.approval_audits.clear();
                 entry.inputs.clear();
@@ -229,7 +300,8 @@ impl SessionRuntime {
                     return false;
                 };
                 let mut changed = false;
-                if let Some(mut approval) = entry.approvals.remove(approval_id) {
+                let covered = entry.covered_approvals.remove(approval_id);
+                if let Some(mut approval) = entry.approvals.remove(approval_id).or(covered) {
                     approval.audit = Some(audit.clone());
                     entry
                         .resolved_approvals
@@ -262,6 +334,12 @@ impl SessionRuntime {
             }
             DaemonEvent::UserInputSubmitted(answer) => {
                 for entry in self.sessions.values_mut() {
+                    if let Some(input) = entry.covered_inputs.remove(&answer.request_id) {
+                        entry
+                            .inputs
+                            .entry(answer.request_id.clone())
+                            .or_insert(input);
+                    }
                     if entry.inputs.contains_key(&answer.request_id) {
                         if entry.submitted_inputs.get(&answer.request_id) == Some(answer) {
                             return false;

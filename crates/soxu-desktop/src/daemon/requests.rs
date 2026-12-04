@@ -46,6 +46,7 @@ pub enum RequestOutcome {
     SnapshotReconciled {
         snapshot: std::sync::Arc<soxu_protocol::StateSnapshot>,
         status: Box<super::status::DaemonStatus>,
+        snapshot_floor_seq: u64,
     },
     /// 守护进程返回可执行错误（三要素中文文案）。
     Failed(Box<ActionableError>),

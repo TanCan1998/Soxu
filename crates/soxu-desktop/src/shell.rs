@@ -172,7 +172,7 @@ pub struct WorkbenchShell {
 
 enum SnapshotSource {
     Handshake,
-    Refresh,
+    Refresh { snapshot_floor_seq: u64 },
 }
 
 /// 守护进程连接的 UI 侧只读状态。
@@ -439,8 +439,13 @@ impl WorkbenchShell {
             DaemonUpdate::Events { events, status } => {
                 let mut idle_sessions = Vec::new();
                 for event in &events {
-                    self.daemon.projection.apply_event(&event.payload);
-                    if self.runtime.apply_event(&event.payload) {
+                    if !self.runtime.is_covered_request(event.seq, &event.payload) {
+                        self.daemon.projection.apply_event(&event.payload);
+                    }
+                    if self
+                        .runtime
+                        .apply_sequenced_event(event.seq, &event.payload)
+                    {
                         self.timeline_dirty = true;
                     }
                     match &event.payload {
@@ -489,6 +494,7 @@ impl WorkbenchShell {
                         _ => {}
                     }
                 }
+                self.runtime.finish_event_batch(status.last_applied);
                 self.daemon.status = status;
                 self.sync_snapshot_state(cx);
                 for session_id in idle_sessions {
@@ -496,6 +502,7 @@ impl WorkbenchShell {
                 }
             }
             DaemonUpdate::Status(status) => {
+                self.runtime.finish_event_batch(status.last_applied);
                 self.daemon.status = status;
             }
             DaemonUpdate::Response {
@@ -534,7 +541,9 @@ impl WorkbenchShell {
         self.daemon.status.counts = self.daemon.projection.counts();
         match source {
             SnapshotSource::Handshake => self.runtime.apply_snapshot(&snapshot),
-            SnapshotSource::Refresh => self.runtime.reconcile_snapshot(&snapshot),
+            SnapshotSource::Refresh { snapshot_floor_seq } => self
+                .runtime
+                .reconcile_snapshot(&snapshot, snapshot_floor_seq),
         }
         self.record_chat_sessions(&snapshot);
         self.sync_snapshot_state(cx);
@@ -699,11 +708,15 @@ impl WorkbenchShell {
                 self.daemon.snapshot_refresh = None;
             }
             match resolution.outcome {
-                RequestOutcome::SnapshotReconciled { snapshot, status } => {
+                RequestOutcome::SnapshotReconciled {
+                    snapshot,
+                    status,
+                    snapshot_floor_seq,
+                } => {
                     self.daemon.status = *status;
                     self.apply_authoritative_snapshot(
                         snapshot,
-                        SnapshotSource::Refresh,
+                        SnapshotSource::Refresh { snapshot_floor_seq },
                         window,
                         cx,
                     );
@@ -3596,6 +3609,7 @@ mod tests {
         DaemonUpdate::Response {
             request_id: request.request_id,
             outcome: RequestOutcome::SnapshotReconciled {
+                snapshot_floor_seq: baseline,
                 snapshot: Arc::new(snapshot),
                 status: Box::new(DaemonStatus {
                     state: ConnectionState::Online,
@@ -3882,11 +3896,27 @@ mod tests {
     fn refresh_side_handshake_preserves_streams_and_ignores_covered_broadcasts(
         cx: &mut gpui::TestAppContext,
     ) {
-        refresh_with_late_events(cx, true);
-        refresh_with_late_events(cx, false);
+        refresh_with_late_events(cx, LateEvents::Pty);
+        refresh_with_late_events(cx, LateEvents::Queue);
     }
 
-    fn refresh_with_late_events(cx: &mut gpui::TestAppContext, pty_events: bool) {
+    #[gpui::test]
+    fn covered_requests_rebuild_history_without_reopening_pending_items(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        refresh_with_late_events(cx, LateEvents::Approval);
+        refresh_with_late_events(cx, LateEvents::Question);
+    }
+
+    #[derive(Clone, Copy)]
+    enum LateEvents {
+        Pty,
+        Queue,
+        Approval,
+        Question,
+    }
+
+    fn refresh_with_late_events(cx: &mut gpui::TestAppContext, scenario: LateEvents) {
         use crate::timeline::model::TimelineRowTarget;
         use futures_util::{SinkExt, StreamExt};
         use soxu_protocol::{
@@ -3962,6 +3992,8 @@ mod tests {
         let endpoint = DaemonEndpoint::parse(&listener.local_addr().expect("测试端口").to_string())
             .expect("端点合法");
         let (release, wait) = tokio::sync::oneshot::channel();
+        let (allow_settlement, wait_for_request) = tokio::sync::oneshot::channel();
+        let mut allow_settlement = Some(allow_settlement);
         let server = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -3991,25 +4023,26 @@ mod tests {
                         "副连接只做握手并优雅关闭"
                     );
                     wait.await.expect("客户端先应用副握手快照");
-                    // 每个事件序号唯一。两条回环分别覆盖旧摘要+队列、PTY 输出+退出。
-                    let [five, six] = if pty_events {
-                        let output =
-                            PtyOutputChunk::split_output(&pty_request.pty_id, 1, "输出保留")
-                                .pop()
-                                .expect("单个输出块");
-                        [
-                            DaemonEvent::PtyActivity(PtyEvent::Output(output)),
-                            DaemonEvent::PtyActivity(PtyEvent::Exited {
-                                pty_id: pty_request.pty_id.clone(),
-                                exit: PtyExitStatus {
-                                    exit_code: Some(4),
-                                    exit_signal: None,
-                                },
-                                last_sequence: 1,
-                            }),
-                        ]
-                    } else {
-                        [
+                    // 每个回环用独立的一对主事件序号覆盖不同的快照外副作用。
+                    let [five, six] = match scenario {
+                        LateEvents::Pty => {
+                            let output =
+                                PtyOutputChunk::split_output(&pty_request.pty_id, 1, "输出保留")
+                                    .pop()
+                                    .expect("单个输出块");
+                            [
+                                DaemonEvent::PtyActivity(PtyEvent::Output(output)),
+                                DaemonEvent::PtyActivity(PtyEvent::Exited {
+                                    pty_id: pty_request.pty_id.clone(),
+                                    exit: PtyExitStatus {
+                                        exit_code: Some(4),
+                                        exit_signal: None,
+                                    },
+                                    last_sequence: 1,
+                                }),
+                            ]
+                        }
+                        LateEvents::Queue => [
                             DaemonEvent::SnapshotSynced(registry("old")),
                             DaemonEvent::QueueUpdated {
                                 session_id: "history".into(),
@@ -4022,9 +4055,57 @@ mod tests {
                                     created_at: Utc::now(),
                                 }],
                             },
-                        ]
+                        ],
+                        LateEvents::Approval => [
+                            DaemonEvent::ApprovalRequested(ApprovalItemSnapshot {
+                                approval_id: "late-approval".into(),
+                                session_id: "history".into(),
+                                target: soxu_protocol::SessionTarget::QuickChat {
+                                    chat_id: "history".into(),
+                                },
+                                branch_label: "main".into(),
+                                agent_id: "pi".into(),
+                                tool_kind: "shell".into(),
+                                command_or_target: "git status".into(),
+                                risk_note: String::new(),
+                                high_risk: false,
+                                allow_session_permitted: true,
+                                diff_preview: Vec::new(),
+                                audit: None,
+                                created_at: Utc::now(),
+                            }),
+                            DaemonEvent::ApprovalResolved {
+                                approval_id: "late-approval".into(),
+                                session_id: "history".into(),
+                                audit: ApprovalAuditRecord {
+                                    resolution: ApprovalResolutionKind::ApproveOnce,
+                                    resolved_by: "fixture".into(),
+                                    guidance_note: None,
+                                    resolved_at: Utc::now(),
+                                },
+                            },
+                        ],
+                        LateEvents::Question => [
+                            DaemonEvent::UserInputRequested(PendingUserInputRequest {
+                                request_id: "late-question".into(),
+                                session_id: "history".into(),
+                                title: "迟到的原题".into(),
+                                questions: Vec::new(),
+                                created_at: Utc::now(),
+                            }),
+                            DaemonEvent::UserInputSubmitted(PendingUserInputAnswer {
+                                request_id: "late-question".into(),
+                                answers: Vec::new(),
+                                submitted_at: Utc::now(),
+                            }),
+                        ],
                     };
                     send(&mut main, &EventEnvelope::new(5, five)).await;
+                    if matches!(scenario, LateEvents::Approval | LateEvents::Question) {
+                        wait_for_request
+                            .await
+                            .expect("先独立检查迟到请求没有产生待办");
+                    }
                     send(&mut main, &EventEnvelope::new(6, six)).await;
                     send(
                         &mut main,
@@ -4222,6 +4303,13 @@ mod tests {
                 );
             })
             .expect("核对成功反馈与历史");
+        let assert_no_pending = |shell: &WorkbenchShell| {
+            assert!(shell.runtime.pending_approval("late-approval").is_none());
+            assert!(shell.runtime.pending_input("late-question").is_none());
+            let snapshot = shell.daemon.projection.snapshot().expect("快照已应用");
+            assert!(snapshot.pending_approvals.is_empty() && snapshot.pending_inputs.is_empty());
+            assert_eq!(shell.daemon.status.counts.pending_approvals, 0);
+        };
         release.send(()).expect("投递主连接积压事件");
         let mut rpc_finished = false;
         let mut delivered_seqs = Vec::new();
@@ -4245,6 +4333,16 @@ mod tests {
                 false
             };
             apply(update, cx);
+            if matches!(scenario, LateEvents::Approval | LateEvents::Question) {
+                window
+                    .update(cx, |shell, _, _| assert_no_pending(shell))
+                    .expect("任何单帧都不会复活历史待办");
+                if delivered_seqs.last() == Some(&5)
+                    && let Some(release) = allow_settlement.take()
+                {
+                    release.send(()).expect("检查请求帧后才发送结算帧");
+                }
+            }
             if done {
                 break;
             }
@@ -4252,15 +4350,15 @@ mod tests {
         assert!(rpc_finished, "主连接在途 RPC 仍得到正常回包");
         assert_eq!(
             delivered_seqs,
-            if pty_events {
-                vec![5, 6, 7]
-            } else {
+            if matches!(scenario, LateEvents::Queue) {
                 vec![6, 7]
+            } else {
+                vec![5, 6, 7]
             }
         );
         window
-            .update(cx, |shell, _, cx| {
-                if pty_events {
+            .update(cx, |shell, window, cx| match scenario {
+                LateEvents::Pty => {
                     let terminal = shell
                         .state
                         .right_panel
@@ -4273,11 +4371,24 @@ mod tests {
                         terminal.state,
                         crate::right_panel::PtyState::Exited { .. }
                     ));
-                } else {
+                }
+                LateEvents::Queue => {
                     let queued = shell.composer.read(cx).queued_messages("history");
                     assert_eq!(queued.len(), 1);
                     assert_eq!(queued[0].queue_id, "retained");
                     assert_eq!(queued[0].text, "待发消息保留");
+                }
+                LateEvents::Approval | LateEvents::Question => {
+                    assert_no_pending(shell);
+                    shell.force_timeline_flush = true;
+                    shell.flush_runtime_bindings(window, cx);
+                    let timeline = shell.timeline.read(cx).snapshot();
+                    let targets = timeline.rows().iter().filter_map(|row| timeline.target(row.id));
+                    match scenario {
+                        LateEvents::Approval => assert!(targets.clone().any(|target| matches!(target, TimelineRowTarget::Approval(approval) if approval.approval_id == "late-approval" && approval.audit.is_some() && approval.command == "git status"))),
+                        LateEvents::Question => assert!(targets.clone().any(|target| matches!(target, TimelineRowTarget::Ask(ask) if ask.request_id == "late-question" && ask.submitted_at.is_some() && ask.title == "迟到的原题"))),
+                        LateEvents::Pty | LateEvents::Queue => unreachable!(),
+                    }
                 }
             })
             .expect("快照未承载的事件实际更新了 UI 状态");
