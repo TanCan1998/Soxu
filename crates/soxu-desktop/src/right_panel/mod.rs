@@ -2340,6 +2340,23 @@ fn term_color(color: terminal::TermColor) -> Hsla {
     .into()
 }
 
+#[cfg(test)]
+pub(crate) type TerminalTextLayout = (
+    String,
+    gpui::Bounds<gpui::Pixels>,
+    gpui::Bounds<gpui::Pixels>,
+);
+
+#[cfg(test)]
+thread_local! {
+    static TERMINAL_TEXT_LAYOUTS: std::cell::RefCell<Vec<TerminalTextLayout>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
+    TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
+}
+
 /// Terminal 页签内容区：等宽黑底 + 追加输出（单窗格）。
 fn terminal_body<V: PanelHost>(
     state: &RightPanelState,
@@ -2452,6 +2469,8 @@ fn terminal_body<V: PanelHost>(
                 cx.stop_propagation();
             }
         });
+    #[cfg(test)]
+    TERMINAL_TEXT_LAYOUTS.with_borrow_mut(Vec::clear);
     for (index, line) in terminal::render_lines(view.buffer.text())
         .into_iter()
         .enumerate()
@@ -2468,13 +2487,21 @@ fn terminal_body<V: PanelHost>(
             .min_h(px(16.0))
             .w_full();
         for span in line {
-            let mut text = div()
+            let glyphs = gpui::StyledText::new(span.text);
+            #[cfg(test)]
+            let layout = glyphs.layout().clone();
+            let text = div()
                 .text_size(px(typography::TEXT_CODE_PX))
                 .text_color(term_color(span.color))
-                .child(span.text);
-            if span.bold {
-                text = text.font_weight(gpui::FontWeight::BOLD);
-            }
+                .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
+                .child(glyphs);
+            #[cfg(test)]
+            let text = text.child(PrepaintMeasure::new(move |_, window, _| {
+                let bounds = layout.bounds();
+                TERMINAL_TEXT_LAYOUTS.with_borrow_mut(|spans| {
+                    spans.push((layout.text(), bounds, window.content_mask().bounds));
+                });
+            }));
             row = row.child(text);
         }
         output = output.child(row);

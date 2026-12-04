@@ -52,12 +52,13 @@ type AssistantLayout = (
 
 #[cfg(test)]
 thread_local! {
-    static ASSISTANT_LAYOUT: Cell<Option<AssistantLayout>> = const { Cell::new(None) };
+    static ASSISTANT_LAYOUTS: std::cell::RefCell<BTreeMap<RowId, AssistantLayout>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
 #[cfg(test)]
-pub(crate) fn last_assistant_layout() -> Option<AssistantLayout> {
-    ASSISTANT_LAYOUT.get()
+pub(crate) fn assistant_layout(row_id: RowId) -> Option<AssistantLayout> {
+    ASSISTANT_LAYOUTS.with_borrow(|rows| rows.get(&row_id).copied())
 }
 
 /// 时间线卡片对壳层发出的写命令或只读动作。
@@ -772,7 +773,7 @@ impl TimelineView {
                 .when_some(row.subtitle.clone(), |column, subtitle| {
                     let text = gpui::StyledText::new(subtitle);
                     #[cfg(test)]
-                    let layout = text.layout().clone();
+                    let (row_id, layout) = (row.id, text.layout().clone());
                     let body = div()
                         .text_size(px(14.0))
                         .text_color(palette.text_primary)
@@ -780,11 +781,12 @@ impl TimelineView {
                     #[cfg(test)]
                     let body = body.child(PrepaintMeasure::new(move |_, window, _| {
                         if let Some(origin) = layout.position_for_index(0) {
-                            ASSISTANT_LAYOUT.set(Some((
-                                origin,
-                                layout.bounds(),
-                                window.content_mask().bounds,
-                            )));
+                            ASSISTANT_LAYOUTS.with_borrow_mut(|rows| {
+                                rows.insert(
+                                    row_id,
+                                    (origin, layout.bounds(), window.content_mask().bounds),
+                                );
+                            });
                         }
                     }));
                     column.child(body)
@@ -1901,7 +1903,10 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
-        soxu_ui::redraw::drawing(cx.entity_id());
+        {
+            soxu_ui::redraw::drawing(cx.entity_id());
+            ASSISTANT_LAYOUTS.with_borrow_mut(BTreeMap::clear);
+        }
         let palette = theme_state::current(cx).palette();
         let size = window.viewport_size();
         let canvas_width = self.measured_viewport_width.unwrap_or_else(|| {
