@@ -144,7 +144,8 @@ pub enum TerminalAction {
 /// 上屏的文本不会逐字进入 PTY；请用粘贴或 `Ctrl+V` 送入。见
 /// `docs/dev/desktop-inspector-2026-12-02.md`。
 pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<TerminalAction> {
-    if composing {
+    // macOS 的 Cmd（以及其它平台的系统修饰键）留给宿主；物理 Ctrl 仍可发 SIGINT。
+    if composing || keystroke.modifiers.platform {
         return None;
     }
     let control = keystroke.modifiers.control;
@@ -300,6 +301,23 @@ mod tests {
 
     fn catalog() -> SearchCatalog {
         SearchCatalog::seeded()
+    }
+
+    #[test]
+    fn terminal_preserves_macos_command_and_physical_control() {
+        for key in ["k", "j"] {
+            let mut chord = ks(if key == "k" { "cmd-k" } else { "cmd-j" });
+            chord.key_char = Some(key.to_owned());
+            assert_eq!(terminal_action(&chord, false), None);
+        }
+        assert_eq!(
+            terminal_action(&ks("ctrl-c"), false),
+            Some(TerminalAction::Write("\x03".into()))
+        );
+        assert_eq!(
+            terminal_action(&ks("k"), false),
+            Some(TerminalAction::Write("k".into()))
+        );
     }
 
     /// 四个导航键族（含同义 `Ctrl+P` / `Ctrl+N`）一一映射到既有 `PaletteKey`。
