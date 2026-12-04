@@ -4229,19 +4229,49 @@ mod tests {
                 assert!(detail.is_some_and(|detail| detail.contains("↑↓ 切换分区，Tab 遍历控件")));
             })
             .expect("检查键位提示");
-        visual.simulate_keystrokes("tab");
-        window
-            .update(cx, |shell, window, cx| {
-                assert!(window.focused(cx).is_some());
-                assert!(!search.is_focused(window));
-                assert_eq!(
-                    shell.state.overlay.settings().active_section(),
-                    SettingsSection::Appearance
+        let walk = |visual: &mut gpui::VisualTestContext, section| {
+            let mut focused = Vec::new();
+            for _ in 0..30 {
+                visual.simulate_keystrokes("tab");
+                visual.run_until_parked();
+                assert!(
+                    visual.debug_bounds("focused-dialog").is_some(),
+                    "焦点留在设置窗口"
                 );
-            })
-            .expect("Tab 只移焦");
+                if visual.update(|window, _| search.is_focused(window)) {
+                    return focused;
+                }
+                if let Some(control) = visual.debug_bounds("focused-control") {
+                    focused.push(control);
+                }
+            }
+            panic!("{section:?} 的控件未回绕到搜索框");
+        };
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        let close = visual
+            .debug_bounds("focused-control")
+            .expect("搜索框之后是关闭按钮");
+        let panel = visual.debug_bounds("settings-section").expect("设置内容区");
+        assert!(close.bottom() <= panel.top() && close.left() >= panel.left());
         visual.simulate_keystrokes("shift-tab");
         visual.update(|window, _| assert!(search.is_focused(window)));
+        let appearance = walk(visual, SettingsSection::Appearance);
+        for (selector, count) in [
+            ("setting-row-control:主题模式", 3),
+            ("setting-row-control:界面语言", 1),
+            ("setting-row-control:减弱动效", 1),
+        ] {
+            let slot = visual.debug_bounds(selector).expect(selector);
+            assert_eq!(
+                appearance
+                    .iter()
+                    .filter(|focus| slot.contains(&focus.center()))
+                    .count(),
+                count,
+                "{selector}"
+            );
+        }
         visual.simulate_keystrokes("down");
         window
             .update(cx, |shell, window, _| {
@@ -4252,6 +4282,32 @@ mod tests {
                 );
             })
             .expect("方向键切换分区且保留焦点");
+        window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(WorkbenchAction::ToggleCodeFollowsUi, window, cx);
+            })
+            .expect("开启代码字体跟随以展示禁用值");
+        visual.run_until_parked();
+        let fonts = walk(visual, SettingsSection::Fonts);
+        let checkbox = visual
+            .debug_bounds("setting-row-control:代码字体跟随界面字体")
+            .expect("字体复选框");
+        let disabled = visual
+            .debug_bounds("setting-row-control:代码字体")
+            .expect("禁用的独立字体值");
+        assert_eq!(
+            fonts
+                .iter()
+                .filter(|focus| checkbox.contains(&focus.center()))
+                .count(),
+            1
+        );
+        assert!(
+            fonts
+                .iter()
+                .all(|focus| !disabled.contains(&focus.center())),
+            "跳过禁用字体控件"
+        );
     }
 
     #[gpui::test]

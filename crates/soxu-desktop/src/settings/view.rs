@@ -170,6 +170,15 @@ pub(crate) fn render_interactive(
                     .on_change(move |_, window, cx| toggle(window, cx)),
                 )
             }
+            (SettingsSection::Fonts, "代码字体") if !dialog.code_font_picker_enabled() => row
+                .control(
+                    Button::new(
+                        "settings-code-font-inherited",
+                        dialog.effective_code_family(),
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .disabled(true),
+                ),
             (SettingsSection::Fonts, "代码字体") => {
                 row.description(dialog.effective_code_family())
             }

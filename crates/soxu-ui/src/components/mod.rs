@@ -107,6 +107,14 @@ fn pressable(
         })
 }
 
+fn focused_control_selector(focus: &FocusHandle, window: &Window) -> String {
+    if focus.is_focused(window) {
+        "focused-control".into()
+    } else {
+        String::new()
+    }
+}
+
 type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -250,7 +258,8 @@ impl RenderOnce for Button {
             })
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .font_family(tokens::typography::FONT_SANS)
-            .track_focus(&focus.tab_stop(!disabled))
+            .track_focus(&focus.clone().tab_stop(!disabled))
+            .debug_selector(|| focused_control_selector(&focus, window))
             .a11y_button(label.clone());
 
         button = pressable(button, &state, palette.border_focus_ring, disabled);
@@ -354,7 +363,8 @@ impl RenderOnce for IconButton {
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
             .border_color(transparent_black())
-            .track_focus(&focus.tab_stop(!disabled))
+            .track_focus(&focus.clone().tab_stop(!disabled))
+            .debug_selector(|| focused_control_selector(&focus, window))
             .bg(if state.read(cx).pressed {
                 palette.interaction_pressed
             } else if self.selected {
@@ -448,7 +458,8 @@ impl RenderOnce for Switch {
                 palette.border_subtle
             })
             .bg(track)
-            .track_focus(&focus.tab_stop(!disabled))
+            .track_focus(&focus.clone().tab_stop(!disabled))
+            .debug_selector(|| focused_control_selector(&focus, window))
             .a11y(gpui::Role::Switch, self.label.clone())
             .a11y_switch(on)
             .child(
@@ -542,7 +553,8 @@ impl RenderOnce for Checkbox {
             .items_center()
             .gap(px(8.0))
             .key_stop(palette.border_focus_ring)
-            .track_focus(&focus.tab_stop(!disabled))
+            .track_focus(&focus.clone().tab_stop(!disabled))
+            .debug_selector(|| focused_control_selector(&focus, window))
             .cursor_pointer()
             .a11y_toggle(label.clone(), checked)
             .a11y_disabled(disabled)
@@ -674,6 +686,7 @@ impl RenderOnce for Segmented {
             let control = control_state(&id, window, cx);
             let picked = index == selected;
             let disabled = self.disabled.contains(&index);
+            let focus = control.read(cx).focus.clone();
             let mut cell = div()
                 .id(id)
                 .relative()
@@ -684,13 +697,8 @@ impl RenderOnce for Segmented {
                 .h_full()
                 .border_1()
                 .border_color(transparent_black())
-                .track_focus(
-                    &control
-                        .read(cx)
-                        .focus
-                        .clone()
-                        .tab_stop(!disabled && self.change.is_some()),
-                )
+                .track_focus(&focus.clone().tab_stop(!disabled && self.change.is_some()))
+                .debug_selector(|| focused_control_selector(&focus, window))
                 .text_size(px(tokens::typography::TEXT_CAPTION_PX))
                 .text_color(if picked {
                     palette.text_primary
@@ -1126,6 +1134,13 @@ impl RenderOnce for Dialog {
             .justify_center()
             .bg(palette.surface_scrim)
             .occlude()
+            .debug_selector(|| {
+                if focus.contains_focused(window, cx) {
+                    "focused-dialog".into()
+                } else {
+                    String::new()
+                }
+            })
             .track_focus(&focus)
             .tab_group()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1284,7 +1299,8 @@ impl RenderOnce for Dropdown {
             .bg(palette.surface_control)
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .text_color(palette.text_primary)
-            .track_focus(&focus.tab_stop(toggle.is_some()))
+            .track_focus(&focus.clone().tab_stop(toggle.is_some()))
+            .debug_selector(|| focused_control_selector(&focus, window))
             .a11y(gpui::Role::ComboBox, self.label)
             .a11y_combo(value.clone(), open)
             .child(value)
