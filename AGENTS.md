@@ -40,7 +40,7 @@
 1. **核心技术路线不可偏离**：
    - **纯原生 CLI 复用**：通过 `soxu-drivers` 直接驱动用户本机已装原生 CLI（`claude`、`codex`、`pi`、`opencode`、`agy`、`copilot`、`qwen`），**当前阶段不引入 ACP（Agent Client Protocol）**。
    - **Magpie 双态自适应**：通过 `soxu-magpie` 自动识别本机是否安装 Magpie（感知模型网关、`shared`/`direct` MCP Router、`routed`/`direct` Skill Router）；未安装时必须无缝降级至原生目录扫描，确保 100% 独立可用。
-   - **UI/UX 设计同源**：桌面端（`soxu-desktop`，GPUI + `gpui-component`）与移动端（`apps/mobile-web`，Daemon 内嵌响应式 PWA）任何界面开发必须先读取并严格遵循 `design-system/soxu/MASTER.md`、`tokens.json` 及 `design-system/soxu/pages/` 下的分页面规范。
+   - **UI/UX 设计同源**：桌面端（`soxu-desktop`，GPUI `gpui-pre =0.3.14` + 自研 `crates/soxu-ui`；移除 `gpui-component`）与移动端（`apps/mobile-web`，Daemon 内嵌响应式 PWA）任何界面开发必须先读取并严格遵循 `design-system/soxu/MASTER.md`、`tokens.json` 及 `design-system/soxu/pages/` 下的分页面规范。
 2. **Paseo Worktree 隔离与路径白名单（Owned Paths）**：
    - 并行开发任务一律在独立 Git Worktree（`feat/<issue>-<slug>` 等分支）中进行。
    - 每个子任务必须严格遵守 Issue 中声明的 **Owned Paths 写入白名单**。未经主控协调，具体业务 Crate 的开发任务**禁止擅自修改根 `Cargo.toml`、`crates/soxu-protocol` 或其他并行分支负责的 Crate**（跨模块公共契约变更须先走独立契约 PR 合入 `main`）。
@@ -86,6 +86,44 @@
    pwsh -NoProfile -File scripts/check-all.ps1
    # 强制全仓验收：pwsh -NoProfile -File scripts/check-all.ps1 -Full
    ```
+
+---
+
+## 附：GPUI 组件库（`soxu-ui` / `soxu-desktop`）工程速查与 Skill 路由
+
+1. **GUI Crate 目录速览**：
+   - `crates/soxu-ui`：零业务依赖自定义 GPUI 组件与原语库（`theme`、`assets`、`a11y`、`keynav`、`measure`、`motion`、`popup`、`scrollbar`、`splitter`、`text_input`、`text_editor`、`frame_probe`、`components`）。
+   - `crates/soxu-desktop`：桌面端业务视图与宿主壳（单向依赖 `soxu-ui` / `soxu-core` / `soxu-protocol`）。
+2. **锁定版本与本地源码查阅**：
+   - 锁定版本：`gpui = { package = "gpui-pre", version = "=0.3.14" }`、`gpui-pre-platform = "=0.3.14"`、`accesskit = "=0.24.1"`。
+   - 本地源码检索（禁用个人路径硬编码，动态定位 `$env:CARGO_HOME`）：
+     ```powershell
+     $gpuiSrc = Get-ChildItem "$env:CARGO_HOME/registry/src/*/gpui-pre-0.3.14/src" -Directory | Select-Object -First 1 -ExpandProperty FullName
+     rg -n "pub trait Render|EntityInputHandler|KeyBinding" $gpuiSrc
+     ```
+3. **常用 GUI 构建与测试命令**（进程内注入 `mise env --json`、禁止 `mise run`、构建留在本工作树内 `target/`）：
+   ```powershell
+   node scripts/verify-design-system.mjs
+   pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo clippy -p soxu-ui -p soxu-desktop --all-targets --jobs 2 -- -D warnings"
+   pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo test -p soxu-ui -p soxu-desktop --jobs 2"
+   # [待确认：Gallery 示例结构] 若后续立项独立示例：cargo run -p soxu-ui --example gallery
+   ```
+4. **GPUI 全局不可违背红线（6 条）**：
+   - 查本地 `gpui-pre-0.3.14` 源码先于写代码，严禁编造 API 或照搬私有 patch 原语；
+   - `crates/soxu-ui` 保持零业务依赖、零 `.unwrap()`/`.expect()`/`unsafe`，UTF-16 索引安全切片；
+   - 禁止同帧重入 `Entity` 更新，变更必 `cx.notify()`，`Subscription`/`Task` 必持有或 `.detach()`；
+   - 禁止滥用 `window.refresh()` 击穿 `Entity::cached`，动效跟随原生 VSync 并在 `cx.reduce_motion()` 降级；
+   - 嵌套滚动必配 `.min_h_0()` / `.min_w_0()`，浮层必用 `deferred` + `anchored` + `.occlude()` + `.on_mouse_down_out`；
+   - 禁止硬编码 `"cmd-"`，且**禁止把 `"secondary-"` 传入 `KeyBinding::new`**（必走 `KeyBinding::load(..., cx)` 或 `cfg(target_os)`）。
+5. **5 个 GPUI Skill 触发路由表**：
+
+| 场景 / 任务类型 | 必读 Skill 路径 |
+| --- | --- |
+| 核对 GPUI Trait/Entity/Task/Window 真实签名与踩坑 | [gpui-api-truth](.agents/skills/gpui-api-truth/SKILL.md) |
+| 设计或拆解 `soxu-ui` 组件、Builder、`Entity`/`RenderOnce` 边界 | [gpui-component-arch](.agents/skills/gpui-component-arch/SKILL.md) |
+| 设计令牌、Taffy 滚动/截断布局、浮层、大列表与高刷局部重绘 | [gpui-layout-theming](.agents/skills/gpui-layout-theming/SKILL.md) |
+| 焦点、`KeyContext`、`actions!`、中文 IME 与跨平台快捷键 | [gpui-interaction-crossplatform](.agents/skills/gpui-interaction-crossplatform/SKILL.md) |
+| 新增/迁移组件交付闭环、`#[gpui::test]`、`redraw` 与错误排查 SOP | [gpui-component-workflow](.agents/skills/gpui-component-workflow/SKILL.md) |
 
 ---
 

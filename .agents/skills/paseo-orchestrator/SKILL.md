@@ -115,6 +115,8 @@ pwsh -NoProfile -File scripts/paseo-reference-context.ps1 `
 
 检查清单的 `issues`、`aoci.statusChecked` 与 `codegraph.statusChecked`，把选中参考的根、资产摘要、查询参数及明确回退完整写进任务书；清单本身不证明子代理已经读懂参考。资产缺失或状态异常不能隐藏，也不自动重建。若需开工前强制所有参考可查询，给盘点脚本加 `-RequireReady`。子代理开工后应回报参考根与 HEAD、AOCI 实际读取/校验状态、CodeGraph 实际查询与源码定位，PR 保留证据及取舍。
 
+**挂载 GPUI 组件工程 Skill（涉及 `crates/soxu-ui` 或 `crates/soxu-desktop` 时必选）。** 任务书须明确要求编码与审查子代理按任务类型读取对应仓库内 Skill（严禁照搬未在本地 `gpui-pre-0.3.14` 源码查证的 API）：`gpui-api-truth`（Trait/Entity 签名防幻觉）、`gpui-component-arch`（分层与 Builder）、`gpui-layout-theming`（Tokens/Taffy/浮层/局部重绘）、`gpui-interaction-crossplatform`（焦点/IME/跨平台快捷键）与 `gpui-component-workflow`（五步闭环与增量门禁）。
+
 **启动（仅限 `pi` agent + 绑定 `mise` 环境）。** 从主控仓库根执行。以下变量使用本次已核实的实际值（`$model` 须为 `pi --list-models` 验证过的 `magpie/...` 模型，当前默认 `magpie/group/coding-high`，编码/审核用 `high`，监督巡检用 `medium`；所有工作树 `CARGO_TARGET_DIR` 固定落于 F 盘各自工作树内 `target/`，不用 D 盘，并随时用 `scripts/clean-targets.ps1` 清理闲置构建）。首条可见消息用短单行写明 Issue、参考项目名称、AOCI 和 CodeGraph、规定 `mise` 环境，并说明随后还有完整任务书。当前 `run --help` 只提供位置参数 `<prompt>`，禁止经 `run` 的位置参数传递多行任务书。统一通过 `scripts/paseo-run-pi.ps1` 启动，自动注入工作区 `mise env --json` 工具链前置 `PATH`、`MISE_DISABLE_TOOLS=java,maven`、`PYTHONUTF8=1` 与锁定变量：
 
 ```powershell
