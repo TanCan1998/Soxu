@@ -3329,13 +3329,24 @@ impl WorkbenchShell {
         if self.state.right_panel.active == crate::right_panel::RightPanelTab::Terminal
             && self.terminal_gate() == TerminalGate::Ready
             && self.state.right_panel.terminal.accepts_input()
-            && self.diff_focus.is_focused(window)
-            && keystroke.key != "tab"
-            && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
+            && self
+                .right_panel
+                .read(cx)
+                .terminal_focus()
+                .is_focused(window)
         {
-            self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
-            cx.stop_propagation();
-            return;
+            if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+                self.diff_focus.focus(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !(keystroke.key == "tab" && keystroke.modifiers.modified())
+                && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
+            {
+                self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         // 第三优先：右栏键位。只有在焦点确实落在右栏（含 `/` 过滤框）时才裁决，
         // 否则输入舱里的 `←/→` 会被错误地当成页签切换。

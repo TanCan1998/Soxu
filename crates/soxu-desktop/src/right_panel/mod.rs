@@ -60,7 +60,6 @@ pub(crate) trait PanelHost: Render {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
-    fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn measure_terminal(
         &mut self,
         width: f32,
@@ -2325,6 +2324,7 @@ fn terminal_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     scrolls: &ScrollSet<'_>,
+    terminal_focus: &gpui::FocusHandle,
     cx: &mut Context<V>,
 ) -> Div {
     let Some(view) = state.terminal.active() else {
@@ -2362,6 +2362,14 @@ fn terminal_body<V: PanelHost>(
         .py(px(spacing::SPACE_1_5_PX))
         .font_family(crate::font::FontConfig::default().effective_code_family());
 
+    if view.is_running() {
+        body = body.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_secondary)
+                .child("Tab 补全 · Esc 返回检视器"),
+        );
+    }
     if let Some(notice) = &view.notice {
         body = body.child(
             div()
@@ -2397,10 +2405,18 @@ fn terminal_body<V: PanelHost>(
         );
     }
 
+    let running = view.is_running();
+    let focus = terminal_focus.clone();
     let mut output = div()
         .id("terminal-output-scroll")
         .debug_selector(|| "terminal-output-scroll".into())
-        .a11y(gpui::Role::Log, "受控终端输出")
+        .a11y(gpui::Role::Log, "受控终端。Tab 补全，Esc 返回检视器")
+        .track_focus(terminal_focus)
+        .tab_index(0)
+        .tab_stop(view.is_running())
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(palette.border_focus_ring))
         .flex()
         .flex_col()
         .flex_1()
@@ -2409,12 +2425,12 @@ fn terminal_body<V: PanelHost>(
         // 自动跟随最新输出：句柄由壳层持有，输出增长时滚到底。
         .track_scroll(scrolls.terminal)
         // 可滚动区域会吞掉点击事件，这里显式把焦点交回右栏，保证按键能进 PTY。
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_panel(window, cx);
-            }),
-        );
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            if running {
+                focus.focus(window, cx);
+                cx.stop_propagation();
+            }
+        });
     for line in terminal::render_lines(view.buffer.text()) {
         let mut row = div().flex().flex_row().min_h(px(16.0)).w_full();
         for span in line {
@@ -2497,6 +2513,7 @@ pub(crate) fn render<V: PanelHost>(
     panel_width: f32,
     filters: [&Entity<TextField>; 3],
     terminal_gate: TerminalGate,
+    terminal_focus: &gpui::FocusHandle,
     scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
@@ -2540,7 +2557,7 @@ pub(crate) fn render<V: PanelHost>(
             let query = scripts_filter.read(cx).text().to_owned();
             scripts_body(state, palette, scrolls, &query, cx)
         }
-        RightPanelTab::Terminal => terminal_body(state, palette, scrolls, cx),
+        RightPanelTab::Terminal => terminal_body(state, palette, scrolls, terminal_focus, cx),
     };
     panel.child(content)
 }

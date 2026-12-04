@@ -187,6 +187,7 @@ struct PanelScrolls {
 pub(super) struct RightPanelView {
     shell: WeakEntity<WorkbenchShell>,
     focus: FocusHandle,
+    terminal_focus: FocusHandle,
     diff_filter: Entity<TextField>,
     files_filter: Entity<TextField>,
     scripts_filter: Entity<TextField>,
@@ -216,6 +217,7 @@ impl RightPanelView {
         Self {
             shell,
             focus,
+            terminal_focus: cx.focus_handle(),
             diff_filter,
             files_filter,
             scripts_filter,
@@ -226,6 +228,10 @@ impl RightPanelView {
             palette,
             scrolls: PanelScrolls::default(),
         }
+    }
+
+    pub(super) fn terminal_focus(&self) -> &FocusHandle {
+        &self.terminal_focus
     }
 
     pub(super) fn sync_state(
@@ -289,10 +295,6 @@ impl PanelHost for RightPanelView {
         });
     }
 
-    fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
-    }
-
     fn measure_terminal(
         &mut self,
         width: f32,
@@ -338,7 +340,7 @@ impl Render for RightPanelView {
                     // 已由子控件取得的焦点不得冒泡到面板根。
                     if this.state.filter_focus.is_none() && !this.focus.contains_focused(window, cx)
                     {
-                        this.focus_panel(window, cx);
+                        this.focus.focus(window, cx);
                     }
                 }),
             )
@@ -348,6 +350,7 @@ impl Render for RightPanelView {
                 self.width,
                 [&self.diff_filter, &self.files_filter, &self.scripts_filter],
                 self.terminal_gate,
+                &self.terminal_focus,
                 &scrolls,
                 cx,
             ))

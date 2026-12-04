@@ -494,4 +494,34 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
             );
         })
         .expect("终端接收回显");
+    while let Some(outgoing) = request() {
+        assert!(
+            matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::ResizePty(_)))
+        );
+    }
+    click(visual, "terminal-output-scroll");
+    visual.simulate_keystrokes("tab");
+    let written = request().expect("Tab 应发送 PTY 补全");
+    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+        if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
+    visual.simulate_keystrokes("escape");
+    window
+        .update(cx, |shell, window, _| {
+            assert!(shell.diff_focus.is_focused(window))
+        })
+        .expect("Esc 返回检视器");
+    visual.simulate_keystrokes("tab");
+    window
+        .update(cx, |shell, window, cx| {
+            assert!(!shell.diff_focus.is_focused(window));
+            assert!(
+                !shell
+                    .right_panel
+                    .read(cx)
+                    .terminal_focus()
+                    .is_focused(window)
+            );
+        })
+        .expect("离开输入态后继续遍历");
+    assert!(request().is_none(), "退出与遍历均不发送终端输入");
 }
