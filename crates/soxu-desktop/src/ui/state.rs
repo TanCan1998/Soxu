@@ -318,6 +318,8 @@ pub enum Effect {
         /// 协议命令。
         command: RpcCommand,
     },
+    /// 经只读副握手同步快照与主连接游标。
+    ResyncSnapshot,
     /// 把真实焦点还给某个控件。
     RestoreFocus(FocusReturn),
     /// 把焦点送进右栏内部目标（无窗口路径先登记，下一帧执行）。
@@ -1152,12 +1154,7 @@ impl WorkbenchState {
             WorkbenchAction::RevealCheckpointDiff { checkpoint_id } => {
                 self.reveal_checkpoint_diff(checkpoint_id, ctx)
             }
-            WorkbenchAction::RefreshSnapshot => {
-                vec![Effect::Daemon {
-                    kind: PendingRequestKind::GetStateSnapshot,
-                    command: RpcCommand::GetStateSnapshot,
-                }]
-            }
+            WorkbenchAction::RefreshSnapshot => vec![Effect::ResyncSnapshot],
             WorkbenchAction::Escape => {
                 let outcome = self.overlay.escape(ctx.catalog);
                 focus_effect(outcome)
@@ -1883,10 +1880,7 @@ mod tests {
 
         assert_eq!(
             bus.dispatch(&mut state, WorkbenchAction::RefreshSnapshot, &online),
-            vec![Effect::Daemon {
-                kind: PendingRequestKind::GetStateSnapshot,
-                command: RpcCommand::GetStateSnapshot,
-            }],
+            vec![Effect::ResyncSnapshot],
         );
         assert!(state.toasts.is_empty());
     }

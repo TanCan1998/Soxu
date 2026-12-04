@@ -31,7 +31,11 @@ pub use requests::{
     busy_error, not_connected_error, timeout_error, transport_error,
 };
 pub use retry::{RetryLadder, RetryPolicy};
+#[cfg(test)]
+pub(crate) use runtime::RecordedRequest;
 pub use runtime::{
     DaemonConnection, DaemonConnectionError, DaemonUpdate, UI_CHANNEL_CAPACITY, UiRequest,
 };
 pub use status::{ConnectionState, DaemonStatus};
+#[cfg(test)]
+pub(crate) use worker::WorkerRequest;

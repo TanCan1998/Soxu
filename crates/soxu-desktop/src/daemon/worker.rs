@@ -16,6 +16,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -64,7 +66,16 @@ pub(crate) enum WorkerCommand {
     /// 退出后台线程。
     Shutdown,
     /// UI 提交的一次 RPC 请求（`request_id` 已由 UI 侧生成）。
-    Request(Box<UiRequest>),
+    Request {
+        request_id: String,
+        operation: WorkerRequest,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum WorkerRequest {
+    Rpc(Box<RpcCommand>),
+    ResyncSnapshot,
 }
 
 /// 后台线程配置。
@@ -242,11 +253,11 @@ async fn connect_loop(
                         ladder.reset();
                         break;
                     }
-                    Some(WorkerCommand::Request(request)) => {
+                    Some(WorkerCommand::Request { request_id, .. }) => {
                         let _ = deliver_failures(
                             updates,
                             commands,
-                            vec![request.request_id],
+                            vec![request_id],
                             RequestOutcome::Transport(Box::new(not_connected_error())),
                         )
                         .await;
@@ -267,11 +278,11 @@ async fn park(
         match commands.recv().await {
             Some(WorkerCommand::ReconnectNow) => return true,
             Some(WorkerCommand::Shutdown) | None => return false,
-            Some(WorkerCommand::Request(request)) => {
+            Some(WorkerCommand::Request { request_id, .. }) => {
                 let _ = deliver_failures(
                     updates,
                     commands,
-                    vec![request.request_id],
+                    vec![request_id],
                     RequestOutcome::Transport(Box::new(not_connected_error())),
                 )
                 .await;
@@ -310,7 +321,7 @@ async fn deliver_failures(
             command = commands.recv() => match command {
                 Some(WorkerCommand::ReconnectNow) => reconnect = true,
                 Some(WorkerCommand::Shutdown) | None => return FailureDelivery::Stop,
-                Some(WorkerCommand::Request(request)) => request_ids.push(request.request_id),
+                Some(WorkerCommand::Request { request_id, .. }) => request_ids.push(request_id),
             },
             permit = updates.reserve() => match permit {
                 Ok(permit) => {
@@ -343,8 +354,8 @@ async fn deliver_outcomes(
             command = commands.recv() => match command {
                 Some(WorkerCommand::ReconnectNow) => reconnect = true,
                 Some(WorkerCommand::Shutdown) | None => return FailureDelivery::Stop,
-                Some(WorkerCommand::Request(request)) => queue.push_back((
-                    request.request_id,
+                Some(WorkerCommand::Request { request_id, .. }) => queue.push_back((
+                    request_id,
                     RequestOutcome::Transport(Box::new(not_connected_error())),
                 )),
             },
@@ -410,12 +421,12 @@ async fn send_status_reliable(
             command = commands.recv() => match command {
                 Some(WorkerCommand::ReconnectNow) => return StatusDelivery::ReconnectRequested,
                 Some(WorkerCommand::Shutdown) | None => return StatusDelivery::Closed,
-                Some(WorkerCommand::Request(request)) => {
+                Some(WorkerCommand::Request { request_id, .. }) => {
                     // 终态不再服务新请求：立即给出可执行失败，不挂起。
                     let _ = deliver_failures(
                         updates,
                         commands,
-                        vec![request.request_id],
+                        vec![request_id],
                         RequestOutcome::Transport(Box::new(not_connected_error())),
                     )
                     .await;
@@ -512,12 +523,12 @@ where
                     return Err(ConnectFailure::ReconnectRequested);
                 }
                 Some(WorkerCommand::Shutdown) | None => return Err(ConnectFailure::Closed),
-                Some(WorkerCommand::Request(request)) => {
+                Some(WorkerCommand::Request { request_id, .. }) => {
                     // 握手尚未完成，无法为该请求建立响应通道：立即失败而不是挂起等待。
                     let _ = deliver_failures(
                         updates,
                         commands,
-                        vec![request.request_id],
+                        vec![request_id],
                         RequestOutcome::Transport(Box::new(not_connected_error())),
                     )
                     .await;
@@ -595,6 +606,64 @@ fn classify_ws_error(error: WsError) -> ConnectFailure {
     }
 }
 
+fn client_hello_text(client_version: &str) -> Result<String, ConnectFailure> {
+    serde_json::to_string(&ClientHello {
+        client_kind: ClientKind::Desktop,
+        client_version: client_version.to_owned(),
+        protocol_version: PROTOCOL_VERSION,
+        // 快照已覆盖基线内的事件，握手不请求重复回放。
+        after_seq: None,
+        device_id: None,
+    })
+    .map_err(|error| ConnectFailure::Rejected(format!("握手帧序列化失败：{error}")))
+}
+
+async fn read_refresh_snapshot(
+    endpoint: DaemonEndpoint,
+    client_version: String,
+    budget: Duration,
+) -> Result<ServerHello, String> {
+    let (mut socket, hello) = timeout(budget, async {
+        let (mut socket, _) = connect_async(endpoint.ws_url())
+            .await
+            .map_err(|error| error.to_string())?;
+        let hello = client_hello_text(&client_version).map_err(|error| match error {
+            ConnectFailure::Rejected(message) => message,
+            _ => "无法构造刷新握手".to_owned(),
+        })?;
+        socket
+            .send(Message::Text(hello.into()))
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(frame) = socket.next().await {
+            match frame.map_err(|error| error.to_string())? {
+                Message::Text(raw) => match parse_frame(raw.as_str()) {
+                    ParsedFrame::Hello(hello) if hello.protocol_version == PROTOCOL_VERSION => {
+                        return Ok((socket, hello));
+                    }
+                    ParsedFrame::Hello(_) => return Err("副连接协议版本与客户端不一致".to_owned()),
+                    ParsedFrame::Response(response) if !response.ok => {
+                        return Err(response.error.map_or_else(
+                            || "守护进程拒绝副连接握手".to_owned(),
+                            |error| error.summary_zh,
+                        ));
+                    }
+                    _ => {}
+                },
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        Err("守护进程在副连接握手期间关闭连接".to_owned())
+    })
+    .await
+    .map_err(|_| "等待副连接刷新握手超时".to_owned())??;
+    let _ = timeout(CLOSE_FLUSH_TIMEOUT, socket.send(Message::Close(None))).await;
+    Ok(hello)
+}
+
+type RefreshHandshake = Pin<Box<dyn Future<Output = Result<ServerHello, String>> + Send>>;
+
 async fn open_session(
     config: &WorkerConfig,
     status: &mut DaemonStatus,
@@ -619,17 +688,7 @@ async fn open_session(
     };
     let (mut sink, mut stream) = socket.split();
 
-    let hello = ClientHello {
-        client_kind: ClientKind::Desktop,
-        client_version: config.client_version.clone(),
-        protocol_version: PROTOCOL_VERSION,
-        // 每次建连都以新快照为基线：重放 `[after_seq, H]` 只会与快照重复，
-        // 由游标基线统一忽略，因此不携带上次游标（也避免为重复帧付费）。
-        after_seq: None,
-        device_id: None,
-    };
-    let hello_raw = serde_json::to_string(&hello)
-        .map_err(|error| ConnectFailure::Rejected(format!("握手帧序列化失败：{error}")))?;
+    let hello_raw = client_hello_text(&config.client_version)?;
     match handshake_step(
         commands,
         updates,
@@ -744,6 +803,12 @@ async fn open_session(
             inflight: BTreeMap::new(),
             outcomes: VecDeque::new(),
             request_timeout: config.request_timeout,
+            endpoint: config.endpoint.clone(),
+            client_version: config.client_version.clone(),
+            daemon_fingerprint: server_hello.daemon_fingerprint,
+            handshake_timeout: config.handshake_timeout,
+            refresh_handshake: None,
+            refresh_ready: None,
         },
         Instant::now(),
     ))
@@ -766,6 +831,12 @@ struct Session {
     outcomes: VecDeque<(String, RequestOutcome)>,
     /// 单个请求的绝对等待上限（默认 [`REQUEST_TIMEOUT`]，测试可注入短预算）。
     request_timeout: Duration,
+    endpoint: DaemonEndpoint,
+    client_version: String,
+    daemon_fingerprint: String,
+    handshake_timeout: Duration,
+    refresh_handshake: Option<(String, RefreshHandshake)>,
+    refresh_ready: Option<(String, ServerHello)>,
 }
 
 impl Session {
@@ -775,8 +846,13 @@ impl Session {
 
     /// 取走所有在途请求 ID（会话结束时由上层统一失败）。
     fn take_inflight(&mut self) -> Vec<String> {
-        let ids: Vec<String> = self.inflight.keys().cloned().collect();
-        self.inflight.clear();
+        let mut ids: Vec<String> = std::mem::take(&mut self.inflight).into_keys().collect();
+        if let Some((id, _)) = self.refresh_handshake.take() {
+            ids.push(id);
+        }
+        if let Some((id, _)) = self.refresh_ready.take() {
+            ids.push(id);
+        }
         ids
     }
 
@@ -816,10 +892,13 @@ impl Session {
     ///
     /// 返回 `false` 表示写入失败（连接已坏），调用方应走断线重连。
     async fn dispatch_request(&mut self, request: UiRequest) -> bool {
-        let request_id = request.request_id.clone();
+        let UiRequest {
+            request_id,
+            command,
+        } = request;
         let frame = RpcRequest {
             request_id: request_id.clone(),
-            command: request.command,
+            command,
         };
         let raw = match serde_json::to_string(&frame) {
             Ok(raw) => raw,
@@ -865,6 +944,7 @@ impl Session {
         loop {
             self.expire_requests();
             self.refresh_status();
+            let refresh_ready = self.refresh_ready.is_some();
             let deliverable =
                 !self.pending.is_empty() || !self.outcomes.is_empty() || self.status_dirty();
             // 连接安静时也必须有定时器唤醒：否则在途请求的截止时间永远不会被检查。
@@ -888,8 +968,11 @@ impl Session {
                         self.close().await;
                         return SessionOutcome::Shutdown;
                     }
-                    Some(WorkerCommand::Request(request)) => {
-                        if !self.dispatch_request(*request).await {
+                    Some(WorkerCommand::Request { request_id, operation: WorkerRequest::ResyncSnapshot }) => {
+                        self.start_snapshot_refresh(request_id);
+                    }
+                    Some(WorkerCommand::Request { request_id, operation: WorkerRequest::Rpc(command) }) => {
+                        if !self.dispatch_request(UiRequest { request_id, command: *command }).await {
                             self.close().await;
                             return SessionOutcome::Disconnect(
                                 "请求写入失败，连接已重建".to_owned(),
@@ -898,9 +981,22 @@ impl Session {
                     }
                 },
                 // 守护进程不再来帧时，UI 排空通道也必须能唤醒投递。
-                permit = updates.reserve(), if deliverable => match permit {
+                permit = updates.reserve(), if deliverable && !refresh_ready => match permit {
                     Ok(permit) => self.deliver(permit),
                     Err(_) => return SessionOutcome::Shutdown,
+                },
+                result = async {
+                    match &mut self.refresh_handshake {
+                        Some((_, handshake)) => handshake.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some((request_id, _)) = self.refresh_handshake.take() {
+                        match result {
+                            Ok(hello) => self.refresh_ready = Some((request_id, hello)),
+                            Err(reason) => self.outcomes.push_back((request_id, snapshot_refresh_failure(reason))),
+                        }
+                    }
                 },
                 frame = self.stream.next() => match frame {
                     Some(Ok(Message::Text(raw))) => {
@@ -933,6 +1029,11 @@ impl Session {
                     }
                     _ => {}
                 },
+                // 主连接若已可读，先处理 Close 或新事件，再决定副快照是否仍可应用。
+                permit = updates.reserve(), if refresh_ready => match permit {
+                    Ok(permit) => self.deliver(permit),
+                    Err(_) => return SessionOutcome::Shutdown,
+                },
             }
 
             if self.catch_up_needed() {
@@ -949,6 +1050,50 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn start_snapshot_refresh(&mut self, request_id: String) {
+        if self.refresh_handshake.is_some() || self.refresh_ready.is_some() {
+            self.outcomes
+                .push_back((request_id, snapshot_refresh_failure("已有刷新正在进行")));
+        } else {
+            let handshake = read_refresh_snapshot(
+                self.endpoint.clone(),
+                self.client_version.clone(),
+                self.handshake_timeout,
+            );
+            self.refresh_handshake = Some((request_id, Box::pin(handshake)));
+        }
+    }
+
+    /// 在获得 UI 投递许可后一次性切换基线，避免游标领先于界面。
+    fn reconcile_snapshot(&mut self, hello: ServerHello) -> RequestOutcome {
+        if hello.daemon_fingerprint != self.daemon_fingerprint {
+            return snapshot_refresh_failure("副连接与主连接不是同一守护进程");
+        }
+        let baseline = hello.snapshot_seq.unwrap_or(hello.latest_seq);
+        if baseline < self.cursor.last_applied() {
+            return snapshot_refresh_failure("主连接已收到更新的事件，本次快照未应用");
+        }
+        self.cursor = EventCursor::new(baseline);
+        self.inbox.discard_through(baseline);
+        self.pending.discard_through(baseline);
+        self.status.latest_seq = Some(
+            self.status
+                .latest_seq
+                .map_or(hello.latest_seq, |old| old.max(hello.latest_seq)),
+        );
+        self.status.counts = SnapshotCounts::from_snapshot(&hello.snapshot);
+        self.refresh_status();
+        self.last_sent = Some(self.status.clone());
+        let outcome = RequestOutcome::SnapshotReconciled {
+            snapshot: Arc::new(hello.snapshot),
+            status: Box::new(self.status.clone()),
+        };
+        // 剩余 inbox 最多等于同容量的空 pending，连续帧可直接接在新基线后。
+        let overflow = self.pump();
+        debug_assert!(!overflow);
+        outcome
     }
 
     fn on_text(&mut self, raw: &str) -> TextEffect {
@@ -1003,9 +1148,13 @@ impl Session {
         commands: &mut mpsc::Receiver<WorkerCommand>,
         updates: &mpsc::Sender<DaemonUpdate>,
     ) -> Result<(), CatchUpError> {
-        for _ in 0..CATCH_UP_MAX_PAGES {
+        for page in 0..CATCH_UP_MAX_PAGES {
             // 单页应用前先排空上一页：保证 pending 水位不超过一页，不靠调大上限。
             self.deliver_all(commands, updates).await?;
+            if page == 0 && !self.catch_up_needed() {
+                // 待交付的握手快照已经覆盖缺口。
+                return Ok(());
+            }
 
             let after_seq = self.cursor.last_applied();
             let request_id = self.next_request_id();
@@ -1110,11 +1259,11 @@ impl Session {
                             CatchUpError::Reconnect("已请求重连".to_owned())
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
-                        Some(WorkerCommand::Request(request)) => {
+                        Some(WorkerCommand::Request { request_id, .. }) => {
                             // 追平期间不插入写帧（会与分页响应交错），也不为此重连：
                             // 以明确的「不可服务」错误结案，下一次交互可正常重试。
                             self.outcomes.push_back((
-                                request.request_id,
+                                request_id,
                                 RequestOutcome::Transport(Box::new(busy_error())),
                             ));
                             continue;
@@ -1171,6 +1320,14 @@ impl Session {
     /// 普通结局仍优先投递。无游标刷新须先让 UI 消费已推进游标的事件。
     fn deliver(&mut self, permit: mpsc::Permit<'_, DaemonUpdate>) {
         self.refresh_status();
+        if let Some((request_id, hello)) = self.refresh_ready.take() {
+            let outcome = self.reconcile_snapshot(hello);
+            permit.send(DaemonUpdate::Response {
+                request_id,
+                outcome,
+            });
+            return;
+        }
         let snapshot_waits_for_events = !self.pending.is_empty()
             && self
                 .outcomes
@@ -1207,7 +1364,11 @@ impl Session {
     ) -> Result<(), CatchUpError> {
         loop {
             self.refresh_status();
-            if self.pending.is_empty() && self.outcomes.is_empty() && !self.status_dirty() {
+            if self.refresh_ready.is_none()
+                && self.pending.is_empty()
+                && self.outcomes.is_empty()
+                && !self.status_dirty()
+            {
                 return Ok(());
             }
             tokio::select! {
@@ -1218,10 +1379,10 @@ impl Session {
                             CatchUpError::Reconnect("已请求重连".to_owned())
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
-                        Some(WorkerCommand::Request(request)) => {
+                        Some(WorkerCommand::Request { request_id, .. }) => {
                             // 同上：追平期间不插入写帧，也不为单个 UI 请求重启连接。
                             self.outcomes.push_back((
-                                request.request_id,
+                                request_id,
                                 RequestOutcome::Transport(Box::new(busy_error())),
                             ));
                             continue;
@@ -1244,6 +1405,13 @@ impl Session {
     async fn close(&mut self) {
         let _ = timeout(CLOSE_FLUSH_TIMEOUT, self.sink.send(Message::Close(None))).await;
     }
+}
+
+fn snapshot_refresh_failure(reason: impl Into<String>) -> RequestOutcome {
+    RequestOutcome::Transport(Box::new(transport_error(
+        reason,
+        "保持主连接，等待状态稳定后重新刷新",
+    )))
 }
 
 fn is_snapshot_outcome(outcome: &RequestOutcome) -> bool {
@@ -1322,6 +1490,30 @@ mod tests {
             client_version: "test".to_owned(),
             handshake_timeout,
             request_timeout: REQUEST_TIMEOUT,
+        }
+    }
+
+    #[tokio::test]
+    async fn side_refresh_hello_has_an_absolute_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("隔离回环地址");
+        let endpoint = DaemonEndpoint::parse(&listener.local_addr().expect("监听地址").to_string())
+            .expect("合法端点");
+        let stalled = async {
+            let (stream, _) = listener.accept().await.expect("接收副连接");
+            let mut socket = accept_async(stream).await.expect("接受 WebSocket");
+            assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+            while socket.send(Message::Text("{}".into())).await.is_ok() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let refresh = read_refresh_snapshot(endpoint, "fixture".into(), Duration::from_millis(160));
+        tokio::pin!(stalled, refresh);
+        tokio::select! {
+            result = &mut refresh => assert_eq!(result.expect_err("未知帧不能延长副握手"), "等待副连接刷新握手超时"),
+            () = &mut stalled => panic!("夹具应保持连接直到刷新超时"),
+            () = sleep(Duration::from_secs(3)) => panic!("副握手未按预算结束"),
         }
     }
 

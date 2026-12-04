@@ -16,7 +16,7 @@ use super::requests::{
 };
 use super::retry::RetryPolicy;
 use super::status::DaemonStatus;
-use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig};
+use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig, WorkerRequest};
 
 /// 后台 → UI 更新通道容量（任务书要求 64–256 的有界通道）。
 pub const UI_CHANNEL_CAPACITY: usize = 128;
@@ -27,13 +27,20 @@ pub const UI_CHANNEL_CAPACITY: usize = 128;
 /// 因此留出 32 个槽位，避免连接繁忙时把用户操作误判为「通道已满」。
 const COMMAND_CHANNEL_CAPACITY: usize = 32;
 
-/// UI 提交的一次 RPC 请求。
+/// UI 提交的一次普通 RPC 请求。
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiRequest {
+    pub request_id: String,
+    pub command: RpcCommand,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RecordedRequest {
     /// 由 [`DaemonConnection::request`] 生成并立即返回给调用方的关联 ID。
     pub request_id: String,
     /// 待发送的协议命令。
-    pub command: RpcCommand,
+    pub operation: WorkerRequest,
 }
 
 /// 后台线程投递给 UI 的更新。
@@ -87,7 +94,7 @@ pub struct DaemonConnection {
 
 impl DaemonConnection {
     #[cfg(test)]
-    pub(crate) fn recording() -> (Self, impl FnMut() -> Option<UiRequest>) {
+    pub(crate) fn recording() -> (Self, impl FnMut() -> Option<RecordedRequest>) {
         let (commands, mut receiver) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let connection = Self {
             commands,
@@ -95,7 +102,13 @@ impl DaemonConnection {
             request_ids: RequestIdGenerator::default(),
         };
         (connection, move || match receiver.try_recv().ok()? {
-            WorkerCommand::Request(request) => Some(*request),
+            WorkerCommand::Request {
+                request_id,
+                operation,
+            } => Some(RecordedRequest {
+                request_id,
+                operation,
+            }),
             _ => None,
         })
     }
@@ -171,13 +184,20 @@ impl DaemonConnection {
     /// 与事件、追平响应共用后台同一条读循环；本方法不等待、不阻塞渲染线程。
     /// 命令通道已满或后台线程已退出时立即返回可执行错误（绝不假装已发出）。
     pub fn request(&self, command: RpcCommand) -> Result<String, RequestError> {
+        self.enqueue(WorkerRequest::Rpc(Box::new(command)))
+    }
+
+    /// 请求带游标的在线快照同步，主连接继续处理在途请求。
+    pub(crate) fn resync_snapshot(&self) -> Result<String, RequestError> {
+        self.enqueue(WorkerRequest::ResyncSnapshot)
+    }
+
+    fn enqueue(&self, operation: WorkerRequest) -> Result<String, RequestError> {
         let request_id = self.request_ids.next_id();
-        match self
-            .commands
-            .try_send(WorkerCommand::Request(Box::new(UiRequest {
-                request_id: request_id.clone(),
-                command,
-            }))) {
+        match self.commands.try_send(WorkerCommand::Request {
+            request_id: request_id.clone(),
+            operation,
+        }) {
             Ok(()) => Ok(request_id),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 Err(RequestError::new("命令通道已满，请稍后重试"))

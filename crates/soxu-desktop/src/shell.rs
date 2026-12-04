@@ -180,10 +180,8 @@ enum SnapshotSource {
 struct DaemonViewState {
     status: DaemonStatus,
     projection: DaemonProjection,
-    /// 本地投影修订号，跨重连也不重用；普通快照不携带服务端游标。
-    projection_revision: u64,
     /// 同一时间只允许一次全量刷新，按请求 ID 结算。
-    snapshot_refresh: Option<(String, u64)>,
+    snapshot_refresh: Option<String>,
 }
 
 impl WorkbenchShell {
@@ -439,9 +437,6 @@ impl WorkbenchShell {
                 self.apply_authoritative_snapshot(snapshot, SnapshotSource::Handshake, window, cx);
             }
             DaemonUpdate::Events { events, status } => {
-                if !events.is_empty() {
-                    self.daemon.projection_revision += 1;
-                }
                 let mut idle_sessions = Vec::new();
                 for event in &events {
                     self.daemon.projection.apply_event(&event.payload);
@@ -501,12 +496,6 @@ impl WorkbenchShell {
                 }
             }
             DaemonUpdate::Status(status) => {
-                if status.last_applied != self.daemon.status.last_applied
-                    || matches!(status.state, ConnectionState::Online)
-                        != matches!(self.daemon.status.state, ConnectionState::Online)
-                {
-                    self.daemon.projection_revision += 1;
-                }
                 self.daemon.status = status;
             }
             DaemonUpdate::Response {
@@ -541,7 +530,6 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.daemon.projection_revision += 1;
         self.daemon.projection.apply_snapshot(Arc::clone(&snapshot));
         self.daemon.status.counts = self.daemon.projection.counts();
         match source {
@@ -707,7 +695,26 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         for resolution in resolutions {
+            if self.daemon.snapshot_refresh.as_deref() == Some(resolution.request_id.as_str()) {
+                self.daemon.snapshot_refresh = None;
+            }
             match resolution.outcome {
+                RequestOutcome::SnapshotReconciled { snapshot, status } => {
+                    self.daemon.status = *status;
+                    self.apply_authoritative_snapshot(
+                        snapshot,
+                        SnapshotSource::Refresh,
+                        window,
+                        cx,
+                    );
+                    self.sync_chrome(cx);
+                    self.toasts_push(
+                        ToastLevel::Success,
+                        resolution.kind.success_label().to_owned(),
+                        None,
+                        cx,
+                    );
+                }
                 RequestOutcome::Ok(result) => self.on_request_ok(
                     resolution.kind,
                     result.as_ref(),
@@ -743,15 +750,6 @@ impl WorkbenchShell {
         error: &soxu_protocol::ActionableError,
         cx: &mut Context<Self>,
     ) {
-        if kind == PendingRequestKind::GetStateSnapshot
-            && self
-                .daemon
-                .snapshot_refresh
-                .as_ref()
-                .is_some_and(|(id, _)| Some(id.as_str()) == request_id)
-        {
-            self.daemon.snapshot_refresh = None;
-        }
         let message = format!(
             "{}；{}",
             error.summary_zh.trim(),
@@ -849,48 +847,11 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         if kind == PendingRequestKind::GetStateSnapshot {
-            let Some((id, projection_revision)) = &self.daemon.snapshot_refresh else {
-                return;
-            };
-            if id != request_id {
-                return;
-            }
-            let projection_revision = *projection_revision;
-            self.daemon.snapshot_refresh = None;
-            let RpcResultData::StateSnapshot(snapshot) = result else {
-                let error = unexpected_result_error();
-                self.push_error_toast(
-                    kind.failure_title(),
-                    error.summary_zh,
-                    error.remediation_zh,
-                    cx,
-                );
-                return;
-            };
-            // 回包自身没有 seq。若期间收到任何事件或权威快照，无法证明此回包更新，
-            // 宁可保留现有投影并允许重试，也不拿 latest_seq 冒充回包的版本。
-            if projection_revision != self.daemon.projection_revision
-                || !matches!(self.daemon.status.state, ConnectionState::Online)
-            {
-                self.toasts_push(
-                    ToastLevel::Info,
-                    "已保留更新的工作台状态".to_owned(),
-                    Some("刷新期间状态已改变，本次快照未应用；需要时可重新刷新".to_owned()),
-                    cx,
-                );
-                return;
-            }
-            self.apply_authoritative_snapshot(
-                Arc::new(snapshot.clone()),
-                SnapshotSource::Refresh,
-                window,
-                cx,
-            );
-            self.sync_chrome(cx);
-            self.toasts_push(
-                ToastLevel::Success,
-                kind.success_label().to_owned(),
-                None,
+            let error = unexpected_result_error();
+            self.push_error_toast(
+                kind.failure_title(),
+                error.summary_zh,
+                error.remediation_zh,
                 cx,
             );
             return;
@@ -1143,6 +1104,7 @@ impl WorkbenchShell {
     fn apply_effects_without_window(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
         for effect in effects {
             match effect {
+                Effect::ResyncSnapshot => self.resync_snapshot(cx),
                 Effect::Daemon { kind, command } => self.send_request(kind, command, cx),
                 Effect::RestoreFocus(target) => {
                     let handle = match target {
@@ -1225,6 +1187,7 @@ impl WorkbenchShell {
     fn apply_effects(&mut self, effects: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         for effect in effects {
             match effect {
+                Effect::ResyncSnapshot => self.resync_snapshot(cx),
                 Effect::Daemon { kind, command } => self.send_request(kind, command, cx),
                 Effect::RestoreFocus(target) => {
                     let handle = match target {
@@ -2377,10 +2340,39 @@ impl WorkbenchShell {
         command: RpcCommand,
         cx: &mut Context<Self>,
     ) {
-        if kind == PendingRequestKind::GetStateSnapshot && self.daemon.snapshot_refresh.is_some() {
+        self.send_request_with_context(kind, command, None, cx);
+    }
+
+    fn resync_snapshot(&mut self, cx: &mut Context<Self>) {
+        if self.daemon.snapshot_refresh.is_some() {
             return;
         }
-        self.send_request_with_context(kind, command, None, cx);
+        let kind = PendingRequestKind::GetStateSnapshot;
+        let Some(connection) = &self.connection else {
+            self.push_error_toast(
+                kind.failure_title(),
+                "守护进程连接线程未启动".to_owned(),
+                "请尝试重新连接守护进程".to_owned(),
+                cx,
+            );
+            return;
+        };
+        match connection.resync_snapshot() {
+            Ok(request_id) => {
+                self.daemon.snapshot_refresh = Some(request_id.clone());
+                self.requests.begin_with_context(request_id, kind, None);
+                self.sync_statusbar(cx);
+            }
+            Err(error) => {
+                let error = error.actionable();
+                self.push_error_toast(
+                    kind.failure_title(),
+                    error.summary_zh,
+                    error.remediation_zh,
+                    cx,
+                );
+            }
+        }
     }
 
     fn send_request_with_context(
@@ -2406,10 +2398,6 @@ impl WorkbenchShell {
         };
         match connection.request(command) {
             Ok(request_id) => {
-                if kind == PendingRequestKind::GetStateSnapshot {
-                    self.daemon.snapshot_refresh =
-                        Some((request_id.clone(), self.daemon.projection_revision));
-                }
                 self.requests.begin_with_context(request_id, kind, context);
                 self.sync_statusbar(cx);
             }
@@ -3534,10 +3522,13 @@ mod tests {
         click_refresh(visual);
         assert!(visual.debug_bounds("sidebar-row:project:before").is_some());
         let outgoing = request().expect("按钮实际投递命令");
-        assert_eq!(outgoing.command, RpcCommand::GetStateSnapshot);
+        assert_eq!(
+            outgoing.operation,
+            crate::daemon::WorkerRequest::ResyncSnapshot
+        );
         assert!(request().is_none());
         assert!(visual.debug_bounds("workbench-toasts").is_none());
-        feed.try_send(snapshot_response(outgoing, refresh_fixture("after")))
+        feed.try_send(reconciled_response(outgoing, refresh_fixture("after"), 12))
             .expect("后台发送刷新回包");
         visual.run_until_parked();
         window
@@ -3546,8 +3537,8 @@ mod tests {
                 assert_eq!(shell.composer.read(cx).active_session(), Some("after"));
                 assert_eq!(
                     shell.daemon.status.last_applied,
-                    Some(10),
-                    "无游标回包不推进事件游标"
+                    Some(12),
+                    "投影跟随同步快照的游标"
                 );
                 let toast = shell.state.toasts.latest().expect("应用之后才显示成功");
                 assert_eq!(
@@ -3593,13 +3584,26 @@ mod tests {
         }
     }
 
-    fn snapshot_response(
-        request: crate::daemon::UiRequest,
+    fn reconciled_response(
+        request: crate::daemon::RecordedRequest,
         snapshot: StateSnapshot,
+        baseline: u64,
     ) -> DaemonUpdate {
+        assert_eq!(
+            request.operation,
+            crate::daemon::WorkerRequest::ResyncSnapshot
+        );
         DaemonUpdate::Response {
             request_id: request.request_id,
-            outcome: RequestOutcome::Ok(Box::new(RpcResultData::StateSnapshot(snapshot))),
+            outcome: RequestOutcome::SnapshotReconciled {
+                snapshot: Arc::new(snapshot),
+                status: Box::new(DaemonStatus {
+                    state: ConnectionState::Online,
+                    latest_seq: Some(baseline),
+                    last_applied: Some(baseline),
+                    ..DaemonStatus::default()
+                }),
+            },
         }
     }
 
@@ -3660,7 +3664,12 @@ mod tests {
                     cx,
                 );
                 shell.apply_daemon_update(
-                    snapshot_response(outgoing, refresh_fixture("stale")),
+                    DaemonUpdate::Response {
+                        request_id: outgoing.request_id,
+                        outcome: RequestOutcome::Ok(Box::new(RpcResultData::StateSnapshot(
+                            refresh_fixture("stale"),
+                        ))),
+                    },
                     window,
                     cx,
                 );
@@ -3817,10 +3826,16 @@ mod tests {
             .expect("占满唯一投递槽");
         let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
         visual.run_until_parked();
-        let button = visual
-            .debug_bounds("statusbar-refresh")
-            .expect("状态栏刷新入口");
-        visual.simulate_click(button.center(), gpui::Modifiers::none());
+        window
+            .update(cx, |shell, _, cx| {
+                // 保留普通 RPC 的背压顺序回归。状态栏刷新另行覆盖带游标的副握手。
+                shell.send_request(
+                    PendingRequestKind::GetStateSnapshot,
+                    RpcCommand::GetStateSnapshot,
+                    cx,
+                );
+            })
+            .expect("直接发送普通 RPC");
         pong.recv_timeout(Duration::from_secs(3))
             .expect("放开 UI 通道前，worker 已读完事件与回包");
         assert_eq!(backpressure.capacity(), 0);
@@ -3861,6 +3876,392 @@ mod tests {
         assert!(visual.debug_bounds("sidebar-row:project:newer").is_some());
         assert!(visual.debug_bounds("sidebar-row:project:stale").is_none());
         server.join().expect("测试服务正常结束");
+    }
+
+    #[gpui::test]
+    fn refresh_side_handshake_rebases_live_worker_and_ignores_late_broadcasts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::timeline::model::TimelineRowTarget;
+        use futures_util::{SinkExt, StreamExt};
+        use soxu_protocol::{
+            ApprovalAuditRecord, ApprovalItemSnapshot, ClientHello, DaemonEvent, EventEnvelope,
+            PendingUserInputRequest, PtyCommandResult, PtyInputData, PtySessionId, RpcRequest,
+            RpcResponse, ServerHello, WorkspaceIsolation, WorkspaceSummary, WritePtyRequest,
+            WritePtyResponse,
+        };
+        use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+        type TestSocket = WebSocketStream<tokio::net::TcpStream>;
+
+        async fn send(socket: &mut TestSocket, value: &impl serde::Serialize) {
+            let raw = serde_json::to_string(value).expect("测试帧可序列化");
+            socket
+                .send(Message::Text(raw.into()))
+                .await
+                .expect("发送测试帧");
+        }
+        async fn accept(listener: &tokio::net::TcpListener) -> TestSocket {
+            let (stream, _) = listener.accept().await.expect("回环连接");
+            let mut socket = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("WebSocket 握手");
+            let hello = socket
+                .next()
+                .await
+                .expect("ClientHello")
+                .expect("读取 ClientHello");
+            let hello: ClientHello =
+                serde_json::from_str(hello.to_text().expect("握手文本")).expect("解析 ClientHello");
+            assert_eq!(hello.after_seq, None);
+            socket
+        }
+        fn hello(seq: u64, snapshot: StateSnapshot) -> ServerHello {
+            ServerHello {
+                daemon_version: "fixture".into(),
+                daemon_fingerprint: "same-daemon".into(),
+                protocol_version: soxu_protocol::PROTOCOL_VERSION,
+                magpie_detected: false,
+                capabilities: None,
+                snapshot_seq: Some(seq),
+                latest_seq: seq,
+                snapshot,
+            }
+        }
+        fn registry(id: &str) -> StateSnapshot {
+            let mut snapshot = refresh_fixture(id);
+            snapshot.sessions = refresh_fixture("history").sessions;
+            snapshot.workspaces.push(WorkspaceSummary {
+                workspace_id: id.into(),
+                project_id: id.into(),
+                project_name: id.into(),
+                display_path: "~/fixture".into(),
+                branch: "main".into(),
+                isolation: WorkspaceIsolation::Local,
+                agent_id: "pi".into(),
+                model_id: "fixture".into(),
+                bucket: soxu_protocol::WorkspaceBucket::Done,
+                summary: String::new(),
+                diff_stat: String::new(),
+                label: None,
+                archived: false,
+                needs_recovery: false,
+                recovery_reason: None,
+                updated_at: Utc::now(),
+            });
+            snapshot
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("隔离回环端口");
+        listener.set_nonblocking(true).expect("非阻塞监听");
+        let endpoint = DaemonEndpoint::parse(&listener.local_addr().expect("测试端口").to_string())
+            .expect("端点合法");
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let server = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("回环服务运行时");
+            runtime.block_on(async move {
+                tokio::time::timeout(Duration::from_secs(12), async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).expect("回环监听");
+                    let mut main = accept(&listener).await;
+                    send(&mut main, &hello(4, registry("old"))).await;
+                    let request = main
+                        .next()
+                        .await
+                        .expect("主连接保留普通请求")
+                        .expect("读取在途请求");
+                    let request: RpcRequest =
+                        serde_json::from_str(request.to_text().expect("RPC 文本"))
+                            .expect("RPC 请求");
+                    let RpcCommand::WritePty(pty_request) = request.command else {
+                        panic!("主连接应收到正在途的 PTY 写入")
+                    };
+
+                    let mut side = accept(&listener).await;
+                    send(&mut side, &hello(6, registry("new"))).await;
+                    assert!(
+                        matches!(side.next().await, Some(Ok(Message::Close(_)))),
+                        "副连接只做握手并优雅关闭"
+                    );
+                    wait.await.expect("客户端先应用副握手快照");
+                    let old = registry("old");
+                    let old_workspace = old.workspaces.first().expect("旧工作区").clone();
+                    send(
+                        &mut main,
+                        &EventEnvelope::new(5, DaemonEvent::SnapshotSynced(old)),
+                    )
+                    .await;
+                    send(
+                        &mut main,
+                        &EventEnvelope::new(6, DaemonEvent::WorkspaceUpdated(old_workspace)),
+                    )
+                    .await;
+                    send(
+                        &mut main,
+                        &RpcResponse::ok(
+                            request.request_id,
+                            RpcResultData::ControlledPty(PtyCommandResult::Written(
+                                WritePtyResponse {
+                                    pty_id: pty_request.pty_id,
+                                    accepted_bytes: 1,
+                                },
+                            )),
+                        ),
+                    )
+                    .await;
+                    let next_project = registry("next").projects.pop().expect("新事件项目");
+                    send(
+                        &mut main,
+                        &EventEnvelope::new(7, DaemonEvent::ProjectUpdated(next_project)),
+                    )
+                    .await;
+
+                    // 第二次副握手返回落后于主连接的头部，必须可重试失败。
+                    let mut stale_side = accept(&listener).await;
+                    send(&mut stale_side, &hello(6, registry("old"))).await;
+                    assert!(matches!(
+                        stale_side.next().await,
+                        Some(Ok(Message::Close(_)))
+                    ));
+                    // 第三次副握手挂起时主动关闭主连接，刷新必须以原请求 ID 失败。
+                    let _waiting_side = accept(&listener).await;
+                    main.send(Message::Close(None))
+                        .await
+                        .expect("夹具关闭主连接");
+                })
+                .await
+                .expect("回环测试在预算内完成");
+            });
+        });
+        let (connection, _producer, mut updates) = DaemonConnection::single_slot_worker(endpoint);
+        let reader = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("接收运行时");
+        let next = |updates: &mut tokio::sync::mpsc::Receiver<DaemonUpdate>| {
+            reader.block_on(async {
+                tokio::time::timeout(Duration::from_secs(4), updates.recv())
+                    .await
+                    .expect("收到后台更新")
+                    .expect("后台仍连接")
+            })
+        };
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+        assert!(matches!(next(&mut updates), DaemonUpdate::Status(_)));
+        let initial = next(&mut updates);
+        assert!(matches!(initial, DaemonUpdate::Snapshot { .. }));
+        let apply = |update, cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.apply_daemon_update(update, window, cx)
+                })
+                .expect("投递到完整工作台");
+        };
+        let confirm_history = |shell: &WorkbenchShell, cx: &App| {
+            let timeline = shell.timeline.read(cx).snapshot();
+            assert!(timeline.rows().iter().any(|row| matches!(timeline.target(row.id), Some(TimelineRowTarget::Ask(ask)) if ask.request_id == "known-answer" && ask.submitted_at.is_some())));
+            assert!(timeline.rows().iter().any(|row| matches!(timeline.target(row.id), Some(TimelineRowTarget::Approval(approval)) if approval.approval_id == "known-approval" && approval.audit.is_some())));
+        };
+        let rpc_id = connection
+            .request(RpcCommand::WritePty(WritePtyRequest {
+                pty_id: PtySessionId::try_from("pty-history".to_owned()).expect("合法 PTY 测试 ID"),
+                data: PtyInputData::try_from("x".to_owned()).expect("合法 PTY 输入"),
+            }))
+            .expect("队列接收在途 PTY 请求");
+        window
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                shell
+                    .state
+                    .expanded
+                    .extend(["project:old".to_owned(), "project:new".to_owned()]);
+                shell.apply_daemon_update(initial, window, cx);
+                assert_eq!(shell.daemon.status.last_applied, Some(4));
+                shell
+                    .runtime
+                    .apply_event(&DaemonEvent::ApprovalRequested(ApprovalItemSnapshot {
+                        approval_id: "known-approval".into(),
+                        session_id: "history".into(),
+                        target: soxu_protocol::SessionTarget::QuickChat {
+                            chat_id: "history".into(),
+                        },
+                        branch_label: "main".into(),
+                        agent_id: "pi".into(),
+                        tool_kind: "shell".into(),
+                        command_or_target: "git status".into(),
+                        risk_note: String::new(),
+                        high_risk: false,
+                        allow_session_permitted: true,
+                        diff_preview: Vec::new(),
+                        audit: None,
+                        created_at: Utc::now(),
+                    }));
+                shell.runtime.apply_event(&DaemonEvent::ApprovalResolved {
+                    approval_id: "known-approval".into(),
+                    session_id: "history".into(),
+                    audit: ApprovalAuditRecord {
+                        resolution: ApprovalResolutionKind::ApproveOnce,
+                        resolved_by: "fixture".into(),
+                        guidance_note: None,
+                        resolved_at: Utc::now(),
+                    },
+                });
+                shell.runtime.apply_event(&DaemonEvent::UserInputRequested(
+                    PendingUserInputRequest {
+                        request_id: "known-answer".into(),
+                        session_id: "history".into(),
+                        title: "先前已答问题".into(),
+                        questions: Vec::new(),
+                        created_at: Utc::now(),
+                    },
+                ));
+                shell.runtime.apply_event(&DaemonEvent::UserInputSubmitted(
+                    PendingUserInputAnswer {
+                        request_id: "known-answer".into(),
+                        answers: Vec::new(),
+                        submitted_at: Utc::now(),
+                    },
+                ));
+                shell.timeline_dirty = true;
+                shell.force_timeline_flush = true;
+                shell.flush_runtime_bindings(window, cx);
+                confirm_history(shell, cx);
+            })
+            .expect("装载初始投影和会话历史");
+        visual.run_until_parked();
+        let click_refresh = |visual: &mut gpui::VisualTestContext| {
+            let button = visual
+                .debug_bounds("statusbar-refresh")
+                .expect("状态栏刷新入口");
+            visual.simulate_click(button.center(), gpui::Modifiers::none());
+        };
+        assert!(visual.debug_bounds("sidebar-row:workspace:old").is_some());
+        click_refresh(visual);
+        assert!(visual.debug_bounds("workbench-toasts").is_none());
+        loop {
+            let update = next(&mut updates);
+            let done = matches!(&update, DaemonUpdate::Response { outcome: RequestOutcome::SnapshotReconciled { status, .. }, .. } if status.last_applied == Some(6));
+            apply(update, cx);
+            if done {
+                break;
+            }
+        }
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-row:workspace:new").is_some());
+        assert!(visual.debug_bounds("sidebar-row:workspace:old").is_none());
+        assert!(visual.debug_bounds("workbench-toasts").is_some());
+        window
+            .update(cx, |shell, _, cx| {
+                confirm_history(shell, cx);
+                assert_eq!(
+                    shell.state.toasts.latest().expect("快照已应用").title,
+                    "已刷新工作台状态"
+                );
+            })
+            .expect("核对成功反馈与历史");
+        release.send(()).expect("投递主连接积压事件");
+        let mut rpc_finished = false;
+        loop {
+            let update = next(&mut updates);
+            if let DaemonUpdate::Response {
+                request_id,
+                outcome,
+            } = &update
+                && *request_id == rpc_id
+            {
+                assert!(
+                    matches!(outcome, RequestOutcome::Ok(result) if matches!(result.as_ref(), RpcResultData::ControlledPty(PtyCommandResult::Written(reply)) if reply.accepted_bytes == 1))
+                );
+                rpc_finished = true;
+            }
+            let done = if let DaemonUpdate::Events { events, .. } = &update {
+                assert_eq!(
+                    events.iter().map(|event| event.seq).collect::<Vec<_>>(),
+                    vec![7]
+                );
+                true
+            } else {
+                false
+            };
+            apply(update, cx);
+            if done {
+                break;
+            }
+        }
+        assert!(rpc_finished, "主连接在途 RPC 仍得到正常回包");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-row:workspace:new").is_some());
+        assert!(visual.debug_bounds("sidebar-row:workspace:old").is_none());
+        click_refresh(visual);
+        let failure = next(&mut updates);
+        assert!(
+            matches!(&failure, DaemonUpdate::Response { outcome: RequestOutcome::Transport(error), .. } if error.summary_zh.contains("主连接已收到更新"))
+        );
+        apply(failure, cx);
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.daemon.status.last_applied, Some(7));
+                assert_eq!(
+                    shell.daemon.status.counts.projects, 2,
+                    "新连续事件已更新投影计数"
+                );
+                assert_eq!(
+                    shell
+                        .daemon
+                        .projection
+                        .snapshot()
+                        .expect("刷新投影")
+                        .workspaces[0]
+                        .workspace_id,
+                    "new"
+                );
+                assert!(
+                    shell
+                        .state
+                        .toasts
+                        .latest()
+                        .is_some_and(|toast| toast.level == ToastLevel::Danger)
+                );
+                confirm_history(shell, cx);
+            })
+            .expect("拒绝落后副握手并保持主连接的新投影");
+        click_refresh(visual);
+        let pending_id = window
+            .update(cx, |shell, _, _| {
+                shell
+                    .daemon
+                    .snapshot_refresh
+                    .clone()
+                    .expect("第三次刷新已登记")
+            })
+            .expect("读取刷新请求 ID");
+        let disconnected = next(&mut updates);
+        assert!(
+            matches!(&disconnected, DaemonUpdate::RequestsFailed { request_ids, outcome: RequestOutcome::Transport(_) } if request_ids.contains(&pending_id))
+        );
+        apply(disconnected, cx);
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.daemon.snapshot_refresh.is_none());
+                assert!(
+                    shell
+                        .state
+                        .toasts
+                        .latest()
+                        .is_some_and(|toast| toast.level == ToastLevel::Danger)
+                );
+                if let Some(mut connection) = shell.connection.take() {
+                    connection.shutdown();
+                }
+            })
+            .expect("主连接断开明确结算副握手请求");
+        server.join().expect("回环服务正常结束");
     }
 
     #[gpui::test]
@@ -3982,7 +4383,7 @@ mod tests {
         visual.simulate_click(button.center(), gpui::Modifiers::none());
         let outgoing = request().expect("同会话在线刷新");
         window.update(cx, |shell, window, cx| {
-            shell.apply_daemon_update(snapshot_response(outgoing, refreshed), window, cx);
+            shell.apply_daemon_update(reconciled_response(outgoing, refreshed, 12), window, cx);
             assert_history(shell, cx);
             assert!(!shell.runtime.has_session("removed"));
             assert!(shell.runtime.pending_approval("obsolete").is_none());

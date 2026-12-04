@@ -135,6 +135,11 @@ impl EventBuffer {
         self.events.front()
     }
 
+    /// 丢弃已由新快照覆盖的帧，不计入溢出丢失。
+    pub(crate) fn discard_through(&mut self, baseline: u64) {
+        self.events.retain(|event| event.seq > baseline);
+    }
+
     /// 取走全部事件（调用方已确认通道有空位）。
     pub fn drain(&mut self) -> Vec<EventEnvelope<DaemonEvent>> {
         self.events.drain(..).collect()
