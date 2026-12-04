@@ -113,17 +113,26 @@ foreach ($key in $allowedKeys) {
   $prop = $miseEnv.PSObject.Properties[$key]
   if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
     $value = [string]$prop.Value
+    $outKey = $key
     if ($key -eq "CARGO_TARGET_DIR" -and -not [string]::IsNullOrWhiteSpace($TargetDir)) {
       $value = $TargetDir
     }
-    if ($key -eq "Path" -and -not [string]::IsNullOrWhiteSpace($installedNodeDir)) {
-      $sep = [System.IO.Path]::PathSeparator
-      $parts = @($value.Split($sep) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-      if (-not ($parts -contains $installedNodeDir)) {
-        $value = "$installedNodeDir$sep$value"
+    if ($key -eq "Path") {
+      $isWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+      # Paseo 服务端使用大小写敏感的 Object.assign({}, process.env, overlay)；
+      # Windows 上守护进程 baseEnv 键名通常为 Path，必须输出 Path 才能精确覆写。
+      $outKey = if ($isWin) { "Path" } else { "PATH" }
+      if (-not [string]::IsNullOrWhiteSpace($installedNodeDir)) {
+        $sep = [System.IO.Path]::PathSeparator
+        $parts = @($value.Split($sep) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $normNode = $installedNodeDir.Replace('\', '/').TrimEnd('/')
+        $alreadyHas = $parts | Where-Object { $_.Replace('\', '/').TrimEnd('/') -ieq $normNode } | Select-Object -First 1
+        if (-not $alreadyHas) {
+          $value = "$installedNodeDir$sep$value"
+        }
       }
     }
-    $envPairs.Add("$($prop.Name)=$value")
+    $envPairs.Add("$outKey=$value")
   }
 }
 
