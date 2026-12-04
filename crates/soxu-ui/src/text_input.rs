@@ -35,16 +35,17 @@ pub fn utf16_len(text: &str) -> usize {
 pub fn byte_index_of_utf16(text: &str, utf16_index: usize) -> usize {
     let mut seen = 0usize;
     for (byte, ch) in text.char_indices() {
-        if seen >= utf16_index {
+        seen += ch.len_utf16();
+        if seen > utf16_index {
             return byte;
         }
-        seen += ch.len_utf16();
     }
     text.len()
 }
 
 pub fn utf16_index_of_byte(text: &str, byte_index: usize) -> usize {
-    text[..byte_index.min(text.len())].encode_utf16().count()
+    text.get(..text.floor_char_boundary(byte_index.min(text.len())))
+        .map_or(0, utf16_len)
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -116,7 +117,7 @@ impl TextModel {
         let len = utf16_len(&self.content);
         let start = byte_index_of_utf16(&self.content, range.start.min(len));
         let end = byte_index_of_utf16(&self.content, range.end.min(len).max(range.start.min(len)));
-        self.content[start..end].to_owned()
+        self.content.get(start..end).unwrap_or_default().to_owned()
     }
 
     /// 整段替换（`set_value` 语义）：不进入撤销栈，也不代表用户编辑。
@@ -125,11 +126,17 @@ impl TextModel {
         let end = utf16_len(text);
         self.selection = end..end;
         self.marked = None;
+        self.undo.clear();
+        self.redo.clear();
     }
 
     pub fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
-        let target = range.unwrap_or_else(|| self.selection.clone());
-        self.snapshot();
+        let target = range
+            .or_else(|| self.marked_range())
+            .unwrap_or_else(|| self.selection.clone());
+        if !self.has_marked() {
+            self.snapshot();
+        }
         self.splice(target, text);
         self.marked = None;
     }
@@ -140,9 +147,16 @@ impl TextModel {
         text: &str,
         selected: Option<Range<usize>>,
     ) {
-        let target = range.unwrap_or_else(|| self.selection.clone());
-        let start = target.start.min(utf16_len(&self.content));
-        self.snapshot();
+        let target = range
+            .or_else(|| self.marked_range())
+            .unwrap_or_else(|| self.selection.clone());
+        let start = utf16_index_of_byte(
+            &self.content,
+            byte_index_of_utf16(&self.content, target.start),
+        );
+        if !self.has_marked() {
+            self.snapshot();
+        }
         self.splice(target, text);
         let inserted = utf16_len(text);
         self.marked = Some(start..start + inserted);
@@ -320,7 +334,7 @@ impl TextModel {
         let start_byte = byte_index_of_utf16(&self.content, start);
         let end_byte = byte_index_of_utf16(&self.content, end);
         self.content.replace_range(start_byte..end_byte, text);
-        let caret = start + utf16_len(text);
+        let caret = utf16_index_of_byte(&self.content, start_byte) + utf16_len(text);
         self.selection = caret..caret;
     }
 }

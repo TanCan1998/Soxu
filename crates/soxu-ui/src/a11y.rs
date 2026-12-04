@@ -61,6 +61,23 @@ pub fn end_label_scope() -> impl IntoElement {
     .size_0()
 }
 
+#[cfg(test)]
+pub(crate) fn push_scope(name: &str, description: Option<&str>) {
+    SCOPES.with_borrow_mut(|scopes| {
+        scopes.push(Label {
+            name: SharedString::from(name.to_owned()),
+            description: description.map(|value| SharedString::from(value.to_owned())),
+        });
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn pop_scope() {
+    SCOPES.with_borrow_mut(|scopes| {
+        scopes.pop();
+    });
+}
+
 fn scoped_name(node: &mut Node, suffix: Option<&str>) {
     SCOPES.with_borrow(|scopes| {
         if let Some(scope) = scopes.last() {
@@ -149,3 +166,38 @@ pub trait A11yExt: StatefulInteractiveElement {
 }
 
 impl<T: StatefulInteractiveElement> A11yExt for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_nest_lifo_and_compose_row_names() {
+        ACTIVE.set(true);
+        push_scope("外观与主题", Some("跟随系统外观"));
+        let mut node = Node::new(Role::Switch);
+        scoped_name(&mut node, None);
+        assert_eq!(node.label(), Some("外观与主题"));
+        assert_eq!(node.description(), Some("跟随系统外观"));
+
+        push_scope("内层分组", None);
+        let mut inner = Node::new(Role::Button);
+        scoped_name(&mut inner, Some("展开"));
+        assert_eq!(
+            inner.label(),
+            Some("内层分组, 展开"),
+            "行内按钮必须读作「行标题, 按钮」"
+        );
+
+        pop_scope();
+        let mut back = Node::new(Role::Switch);
+        scoped_name(&mut back, None);
+        assert_eq!(back.label(), Some("外观与主题"), "弹出后必须回到外层作用域");
+
+        pop_scope();
+        let mut outside = Node::new(Role::Switch);
+        scoped_name(&mut outside, None);
+        assert_eq!(outside.label(), None, "作用域结束后不得残留名称");
+        ACTIVE.set(false);
+    }
+}

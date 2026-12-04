@@ -4,17 +4,21 @@
 //! 不派发；`PressEnter` 只在非组合态派发，Shift+Enter 由编辑器自己插入换行；组合期
 //! `Enter` / `Shift+Enter` / `Mod+Enter` / `Esc` 全部吞掉，绝不提交或取消。
 
-use std::ops::Range;
+mod layout;
+
+use std::{cell::Cell, ops::Range, rc::Rc};
+
+use layout::Layout;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, div, fill, point, px, size,
 };
 
 use crate::popup;
-use crate::text_input::{MoveDir, TextModel, byte_index_of_utf16, utf16_len};
+use crate::text_input::{MoveDir, TextModel, byte_index_of_utf16, utf16_index_of_byte, utf16_len};
 use crate::theme::state;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,18 +34,44 @@ pub enum TextEditorEvent {
     Blur,
 }
 
-thread_local! {
-    /// 供 IME 上屏判断使用：组合期的 `Change` 不视为提交信号。
-    static LAST_EDIT_WAS_IME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// 轻量视图壳。输入内容、滚动与焦点均保存在跨帧的 `TextEditorState` 实体中。
+#[derive(gpui::IntoElement)]
+pub struct TextEditor {
+    id: gpui::ElementId,
+    state: Entity<TextEditorState>,
 }
 
+impl TextEditor {
+    /// 挂载既有编辑器实体；同一父容器下的 id 必须唯一。
+    pub fn new(id: impl Into<gpui::ElementId>, state: &Entity<TextEditorState>) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+        }
+    }
+}
+
+impl RenderOnce for TextEditor {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().id(self.id).min_w_0().w_full().child(self.state)
+    }
+}
+
+/// 多行编辑状态、IME 平台输入处理和原生 GPUI 渲染。
 pub struct TextEditorState {
     model: TextModel,
+    placeholder: SharedString,
     focus: FocusHandle,
     scroll: gpui::ScrollHandle,
     min_rows: usize,
     max_rows: usize,
     menu: Option<gpui::Point<Pixels>>,
+    layout: Option<Rc<Layout>>,
+    width: Pixels,
+    text_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    drag_anchor: Option<usize>,
+    composition_start: Option<String>,
+    bar: Rc<crate::scrollbar::ScrollbarState>,
     /// 保持焦点订阅存活；丢掉它们会静默丢失 Focus/Blur 事件。
     _focus_subs: Vec<gpui::Subscription>,
 }
@@ -59,15 +89,27 @@ impl TextEditorState {
         let focus = cx.focus_handle();
         let subs = vec![
             cx.on_focus(&focus, window, |_, _, cx| cx.emit(TextEditorEvent::Focus)),
-            cx.on_blur(&focus, window, |_, _, cx| cx.emit(TextEditorEvent::Blur)),
+            cx.on_blur(&focus, window, |this, _, cx| {
+                this.drag_anchor = None;
+                this.menu = None;
+                cx.emit(TextEditorEvent::Blur);
+                cx.notify();
+            }),
         ];
         Self {
             model: TextModel::new(),
+            placeholder: SharedString::default(),
             focus,
             scroll: gpui::ScrollHandle::new(),
             min_rows: 1,
             max_rows: 8,
             menu: None,
+            layout: None,
+            width: px(0.0),
+            text_bounds: Rc::default(),
+            drag_anchor: None,
+            composition_start: None,
+            bar: crate::scrollbar::ScrollbarState::new(),
             _focus_subs: subs,
         }
     }
@@ -84,6 +126,7 @@ impl TextEditorState {
             return;
         }
         self.model.set_text(&text);
+        self.composition_start = None;
         cx.notify();
     }
 
@@ -117,6 +160,12 @@ impl TextEditorState {
 
     pub fn selected_range(&self) -> Range<usize> {
         self.model.selection()
+    }
+
+    /// 空文档的提示文案，不进入实际文本、选区或撤销历史。
+    pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = text.into();
+        self
     }
 
     pub fn auto_grow(mut self, min_rows: usize, max_rows: usize) -> Self {
@@ -169,7 +218,7 @@ impl TextEditorState {
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let composing = self.model.has_marked();
-        let secondary = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let secondary = keystroke.modifiers.secondary(cx);
         let shift = keystroke.modifiers.shift;
         if composing {
             // 组合期所有可能表达「提交/取消」的键都被输入法占用。
@@ -213,13 +262,20 @@ impl TextEditorState {
                 self.model.move_caret(MoveDir::Right, shift, false);
                 cx.notify();
             }
-            "up" => {
-                self.model.move_caret(MoveDir::Home, shift, true);
-                cx.notify();
-            }
-            "down" => {
-                self.model.move_caret(MoveDir::End, shift, true);
-                cx.notify();
+            "up" | "down" => {
+                if let Some(layout) = &self.layout {
+                    let selection = self.model.selection();
+                    let caret = byte_index_of_utf16(self.value(), selection.end);
+                    let mut position = layout.position(caret);
+                    if keystroke.key == "up" {
+                        position.y -= self.row_height();
+                    } else {
+                        position.y += self.row_height();
+                    }
+                    let target = utf16_index_of_byte(self.value(), layout.index(position));
+                    self.select_to(target, shift.then_some(selection.start));
+                    cx.notify();
+                }
             }
             "home" => {
                 self.model.move_caret(MoveDir::Home, shift, true);
@@ -290,8 +346,15 @@ impl EntityInputHandler for TextEditorState {
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.unmark() {
             window.notify_text_input_changed(&self.focus);
-            LAST_EDIT_WAS_IME.with(|flag| flag.set(true));
-            self.edited(cx);
+            let changed = self
+                .composition_start
+                .take()
+                .is_some_and(|previous| previous != self.value());
+            if changed {
+                self.edited(cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
@@ -302,9 +365,18 @@ impl EntityInputHandler for TextEditorState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model.replace(range, text);
+        let previous = self
+            .composition_start
+            .take()
+            .unwrap_or_else(|| self.value().to_owned());
+        self.model
+            .replace(range.or_else(|| self.model.marked_range()), text);
         window.notify_text_input_changed(&self.focus);
-        self.edited(cx);
+        if previous != self.value() {
+            self.edited(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -315,11 +387,16 @@ impl EntityInputHandler for TextEditorState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model
-            .replace_and_mark(range, new_text, new_selected_range);
+        if self.composition_start.is_none() {
+            self.composition_start = Some(self.value().to_owned());
+        }
+        self.model.replace_and_mark(
+            range.or_else(|| self.model.marked_range()),
+            new_text,
+            new_selected_range,
+        );
         window.notify_text_input_changed(&self.focus);
-        LAST_EDIT_WAS_IME.with(|flag| flag.set(true));
-        self.edited(cx);
+        cx.notify();
     }
 
     fn bounds_for_range(
@@ -329,14 +406,10 @@ impl EntityInputHandler for TextEditorState {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let row = self.row_height();
-        let (line, column) = self.caret_layout(range_utf16.start, element_bounds.size.width);
+        let position = self.caret_position(range_utf16.start);
         Some(Bounds::new(
-            point(
-                element_bounds.origin.x + column,
-                element_bounds.origin.y + row * line as f32,
-            ),
-            size(px(1.0), row),
+            element_bounds.origin + position,
+            size(px(1.0), self.row_height()),
         ))
     }
 
@@ -346,35 +419,30 @@ impl EntityInputHandler for TextEditorState {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let width = px(7.0);
-        let text = self.model.text();
-        let target = (point.x.max(px(0.0)) / width).round() as usize;
-        let line = (point.y.max(px(0.0)) / self.row_height()).floor() as usize;
-        let mut index = 0usize;
-        for (line_no, line_text) in text.split('\n').enumerate() {
-            if line_no == line {
-                let take = target.min(line_text.chars().count());
-                let byte = line_text
-                    .char_indices()
-                    .nth(take)
-                    .map_or(line_text.len(), |(index, _)| index);
-                return Some(utf16_len(&text[..index]) + utf16_len(&line_text[..byte]));
-            }
-            index += line_text.len() + 1;
-        }
-        Some(utf16_len(text))
+        Some(self.index_at(point))
     }
 }
 
 impl TextEditorState {
-    /// 光标所在行号与其在行内的近似横向偏移（以 7px/字符估算）。
-    fn caret_layout(&self, caret: usize, _width: Pixels) -> (usize, Pixels) {
-        let text = self.model.text();
-        let byte = byte_index_of_utf16(text, caret);
-        let line = text[..byte].matches('\n').count();
-        let line_start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
-        let column = text[line_start..byte].chars().count();
-        (line, px(column as f32 * 7.0))
+    fn caret_position(&self, offset: usize) -> gpui::Point<Pixels> {
+        self.layout
+            .as_ref()
+            .map_or_else(gpui::Point::default, |layout| {
+                layout.position(byte_index_of_utf16(self.value(), offset))
+            })
+    }
+
+    fn index_at(&self, position: gpui::Point<Pixels>) -> usize {
+        if let (Some(bounds), Some(layout)) = (self.text_bounds.get(), &self.layout) {
+            return utf16_index_of_byte(self.value(), layout.index(position - bounds.origin));
+        }
+        0
+    }
+
+    fn select_to(&mut self, target: usize, anchor: Option<usize>) {
+        let anchor = anchor.unwrap_or(target);
+        self.model
+            .set_selection(anchor.min(target)..anchor.max(target));
     }
 }
 
@@ -382,16 +450,46 @@ impl Render for TextEditorState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = state::current(cx).palette();
         let focused = self.focus.is_focused(window);
-        let text = SharedString::from(self.model.text().to_owned());
+        let empty = self.model.is_empty();
+        let text = if empty {
+            self.placeholder.clone()
+        } else {
+            SharedString::from(self.model.text().to_owned())
+        };
         let row = self.row_height();
-        let min_h = row * self.min_rows as f32;
-        let max_h = row * self.max_rows as f32;
+        let width = if self.width > px(0.0) {
+            self.width
+        } else {
+            window.viewport_size().width.max(px(1.0))
+        };
+        let color = if empty {
+            palette.text_ghost
+        } else {
+            palette.text_primary
+        };
+        let layout =
+            if let Some(cached) = self.layout.as_ref().filter(|cached| {
+                cached.width == width && cached.text == text && cached.color == color
+            }) {
+                Rc::clone(cached)
+            } else {
+                let layout = Rc::new(Layout::new(text, width, color, row, window));
+                self.layout = Some(layout.clone());
+                layout
+            };
+        let height = if empty { row } else { layout.height() };
+        let editor_height = height.clamp(row * self.min_rows, row * self.max_rows);
         let entity = cx.entity().clone();
         let focus = self.focus.clone();
-        let (caret_line, caret_x) = self.caret_layout(self.model.selection().end, px(0.0));
-
-        let caret_color = palette.text_primary;
-        let marked = self.model.marked_range().is_some();
+        let selection = self.model.selection();
+        let to_bytes = |range: Range<usize>| {
+            byte_index_of_utf16(self.value(), range.start)
+                ..byte_index_of_utf16(self.value(), range.end)
+        };
+        let caret = layout.position(byte_index_of_utf16(self.value(), selection.end));
+        let selection = to_bytes(selection);
+        let marked = self.model.marked_range().map(to_bytes);
+        let text_bounds = self.text_bounds.clone();
         let menu = self.menu;
         let menu_palette = palette;
 
@@ -399,23 +497,33 @@ impl Render for TextEditorState {
             .id("soxu-text-editor")
             .relative()
             .w_full()
-            .min_h(min_h)
-            .max_h(max_h)
+            .h(editor_height)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .track_focus(&self.focus)
+            .tab_stop(true)
+            .key_context("Input")
+            .role(gpui::Role::MultilineTextInput)
+            .aria_label("输入指令")
             .cursor_text()
             .font_family(crate::theme::tokens::typography::FONT_SANS)
             .text_size(px(crate::theme::tokens::typography::TEXT_BODY_PX))
             .line_height(row)
-            .text_color(palette.text_primary)
-            .when(marked, |this| this.text_color(palette.semantic_accent))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     this.menu = None;
                     this.focus.focus(window, cx);
-                    let _ = event;
+                    if !this.model.has_marked() {
+                        let target = this.index_at(event.position);
+                        let anchor = if event.modifiers.shift {
+                            this.model.selection().start
+                        } else {
+                            target
+                        };
+                        this.drag_anchor = Some(anchor);
+                        this.select_to(target, Some(anchor));
+                    }
                     cx.notify();
                 }),
             )
@@ -427,6 +535,22 @@ impl Render for TextEditorState {
                     cx.notify();
                 }),
             )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left)
+                    && let Some(anchor) = this.drag_anchor
+                {
+                    this.select_to(this.index_at(event.position), Some(anchor));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag_anchor = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag_anchor = None),
+            )
             .on_scroll(
                 cx.listener(|this, _event: &gpui::ScrollEvent, _window, cx| {
                     crate::scrollbar::contain_scroll(&this.scroll, cx);
@@ -435,31 +559,50 @@ impl Render for TextEditorState {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key(event, window, cx);
             }))
-            .child(div().w_full().whitespace_normal().child(text))
-            .when(focused, |this| {
-                this.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, cx| {
-                            let y = bounds.origin.y + row * caret_line as f32;
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        text_bounds.set(Some(bounds));
+                        if focused {
+                            layout.paint_range(
+                                bounds.origin,
+                                selection,
+                                false,
+                                palette.interaction_selection,
+                                window,
+                            );
+                        }
+                        layout.paint(bounds.origin, window, cx);
+                        if let Some(marked) = marked {
+                            layout.paint_range(
+                                bounds.origin,
+                                marked,
+                                true,
+                                palette.semantic_accent,
+                                window,
+                            );
+                        }
+                        if focused {
                             window.paint_quad(fill(
                                 Bounds::new(
-                                    point(bounds.origin.x + caret_x, y + px(2.0)),
+                                    bounds.origin + caret + point(px(0.0), px(2.0)),
                                     size(px(1.5), row - px(4.0)),
                                 ),
-                                caret_color,
+                                palette.text_primary,
                             ));
                             window.handle_input(
                                 &focus,
-                                ElementInputHandler::new(bounds, entity.clone()),
+                                ElementInputHandler::new(bounds, entity),
                                 cx,
                             );
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
+                        }
+                    },
                 )
-            });
+                .w_full()
+                .h(height)
+                .flex_shrink_0(),
+            );
 
         if let Some(position) = menu {
             let items = [
@@ -505,7 +648,26 @@ impl Render for TextEditorState {
             ));
         }
 
-        root
+        let weak = cx.weak_entity();
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(root)
+            .child(crate::measure::PrepaintMeasure::new(
+                move |bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut App| {
+                    let measured = bounds.size.width;
+                    if measured > px(0.0) && measured != width {
+                        window.on_next_frame(move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.width = measured;
+                                cx.notify();
+                            });
+                        });
+                    }
+                },
+            ))
+            .child(crate::scrollbar::vertical(&self.scroll, &self.bar))
     }
 }
 
@@ -547,6 +709,80 @@ pub fn set_value_without_change(state: &mut TextEditorState, text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
+
+    struct Harness {
+        editor: Entity<TextEditorState>,
+        events: Vec<TextEditorEvent>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(180.0))
+                .child(TextEditor::new("test-editor", &self.editor))
+        }
+    }
+
+    #[gpui::test]
+    fn ime_preedit_blocks_shortcuts_and_emits_one_change_on_commit(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| TextEditorState::new(window, cx).placeholder("提示文案"));
+            cx.subscribe(
+                &editor,
+                |this: &mut Harness, _, event: &TextEditorEvent, _| this.events.push(*event),
+            )
+            .detach();
+            Harness {
+                editor,
+                events: Vec::new(),
+            }
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            assert_eq!(editor.value(), "");
+            editor.focus_handle(cx).focus(window, cx);
+            editor.set_value("前😀\n", window, cx);
+            editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            assert_eq!(
+                EntityInputHandler::marked_text_range(editor, window, cx),
+                Some(4..6)
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter shift-enter ctrl-enter escape");
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.value().to_owned()),
+            "前😀\nni"
+        );
+        assert!(view.read_with(cx, |view, _| {
+            view.events
+                .iter()
+                .all(|event| matches!(event, TextEditorEvent::Focus | TextEditorEvent::Blur))
+        }));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(None, "你好", window, cx);
+            assert_eq!(editor.value(), "前😀\n你好");
+        });
+        cx.simulate_keystrokes("enter");
+        let events = view.read_with(cx, |view, _| {
+            view.events
+                .iter()
+                .copied()
+                .filter(|event| !matches!(event, TextEditorEvent::Focus | TextEditorEvent::Blur))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            events,
+            [
+                TextEditorEvent::Change,
+                TextEditorEvent::PressEnter {
+                    secondary: false,
+                    shift: false
+                }
+            ]
+        );
+    }
 
     #[test]
     fn composition_state_blocks_enter_and_escape() {

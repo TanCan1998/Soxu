@@ -174,6 +174,8 @@ struct DaemonViewState {
 impl WorkbenchShell {
     /// 创建壳层状态。
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<theme_state::ThemeState>(|_, cx| cx.notify())
+            .detach();
         let mut daemon = DaemonViewState::default();
         let connection = if cx.try_global::<PreviewTimeline>().is_some() {
             None
@@ -2167,10 +2169,7 @@ impl WorkbenchShell {
         let from = self.last_palette;
         theme_state::set_preference(mode, cx);
         let to = theme_state::current(cx).palette();
-        // 用户偏好路径：过渡一开始就按目标模式同步 gpui-component，
-        // 不能等 340ms 过渡结束，也不使用过渡中间值。
-        crate::theme::bridge::sync_component_theme(theme_state::current(cx).is_dark(), cx);
-        self.theme_transition = if self.state.reduce_motion || from == to {
+        self.theme_transition = if cx.reduce_motion() || self.state.reduce_motion || from == to {
             None
         } else {
             Some(ThemeTransition {
@@ -2820,6 +2819,8 @@ fn rendered(vis: PanelVisibility) -> bool {
 
 impl Render for WorkbenchShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        soxu_ui::a11y::sync(window);
+        soxu_ui::frame_probe::frame_started();
         self.flush_pending_resolutions(window, cx);
         self.flush_runtime_bindings(window, cx);
         if let Some(handle) = self.pending_focus.take().and_then(|t| self.handle_for(t)) {
@@ -2931,7 +2932,8 @@ impl Render for WorkbenchShell {
                     cx,
                 ));
             }
-            canvas = canvas.child(self.timeline.clone());
+            let mut layout = div().flex_1().min_h_0().min_w_0();
+            canvas = canvas.child(self.timeline.clone().cached(layout.style().clone()));
         }
         canvas = canvas.child(self.composer.clone());
         body = body.child(canvas);
@@ -3076,11 +3078,11 @@ impl Render for WorkbenchShell {
 
         root = root.child(views::render_toasts(&self.state, &palette, cx));
 
-        root.track_focus(&self.root_focus).on_key_down(cx.listener(
-            |this, event: &gpui::KeyDownEvent, window, cx| {
+        root.children(soxu_ui::frame_probe::marker())
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.on_key_down(event, window, cx);
-            },
-        ))
+            }))
     }
 }
 

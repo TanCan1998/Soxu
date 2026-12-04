@@ -20,10 +20,13 @@ pub enum CodeRole {
     String,
     Number,
     Comment,
+    Operator,
     Property,
     Macro,
     DiffAdd,
+    DiffAddGutter,
     DiffDelete,
+    DiffDeleteGutter,
 }
 
 impl CodeRole {
@@ -45,6 +48,8 @@ impl CodeRole {
             (Self::Number, false) => light::SYNTAX_NUMBER,
             (Self::Comment, true) => dark::SYNTAX_COMMENT,
             (Self::Comment, false) => light::SYNTAX_COMMENT,
+            (Self::Operator, true) => dark::SYNTAX_OPERATOR,
+            (Self::Operator, false) => light::SYNTAX_OPERATOR,
             (Self::Property, true) => dark::SYNTAX_PROPERTY,
             (Self::Property, false) => light::SYNTAX_PROPERTY,
             (Self::Macro, true) => dark::SYNTAX_MACRO,
@@ -53,8 +58,23 @@ impl CodeRole {
             (Self::DiffAdd, false) => light::SYNTAX_DIFF_ADD_BG,
             (Self::DiffDelete, true) => dark::SYNTAX_DIFF_DEL_BG,
             (Self::DiffDelete, false) => light::SYNTAX_DIFF_DEL_BG,
+            (Self::DiffAddGutter, true) => dark::SYNTAX_DIFF_ADD_GUTTER,
+            (Self::DiffAddGutter, false) => light::SYNTAX_DIFF_ADD_GUTTER,
+            (Self::DiffDeleteGutter, true) => dark::SYNTAX_DIFF_DEL_GUTTER,
+            (Self::DiffDeleteGutter, false) => light::SYNTAX_DIFF_DEL_GUTTER,
         };
-        crate::theme::palette::translucent_hsla(token)
+        if self.is_diff() {
+            crate::theme::palette::translucent_hsla(token)
+        } else {
+            crate::theme::palette::solid_hsla(token)
+        }
+    }
+
+    fn is_diff(self) -> bool {
+        matches!(
+            self,
+            Self::DiffAdd | Self::DiffAddGutter | Self::DiffDelete | Self::DiffDeleteGutter
+        )
     }
 }
 
@@ -77,6 +97,7 @@ impl CodeSpan {
 struct LineCache {
     revision: u64,
     width: gpui::Pixels,
+    dark: bool,
     shaped: HashMap<u64, gpui::ShapedLine>,
 }
 
@@ -116,6 +137,7 @@ impl RenderOnce for CodeView {
             window.use_keyed_state(self.id.clone(), cx, |_, _| LineCache {
                 revision: u64::MAX,
                 width: px(0.0),
+                dark: palette.is_dark,
                 shaped: HashMap::new(),
             });
         let lines = self.lines.clone();
@@ -131,61 +153,73 @@ impl RenderOnce for CodeView {
             .h(height)
             .font_family(family)
             .text_size(font_size)
-            .child(canvas(
-                |_, _, _| (),
-                move |bounds, (), window, cx| {
-                    let entity = cache.clone();
-                    let palette = palette;
-                    let lines = lines.clone();
-                    let need_reshape = entity.read(cx).revision != revision
-                        || entity.read(cx).width != bounds.size.width;
-                    if need_reshape {
-                        entity.update(cx, |cache, _| {
-                            cache.revision = revision;
-                            cache.width = bounds.size.width;
-                            cache.shaped.clear();
-                            for (index, spans) in lines.iter().enumerate() {
-                                let mut text = String::new();
-                                let mut runs = Vec::new();
-                                for span in spans {
-                                    text.push_str(&span.text);
-                                    runs.push(TextRun {
-                                        len: span.text.len(),
-                                        font: font(family),
-                                        color: span.role.color(&palette),
-                                        background_color: None,
-                                        underline: None,
-                                        strikethrough: None,
-                                    });
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        let entity = cache.clone();
+                        let palette = palette;
+                        let lines = lines.clone();
+                        let need_reshape = entity.read(cx).revision != revision
+                            || entity.read(cx).width != bounds.size.width
+                            || entity.read(cx).dark != palette.is_dark;
+                        if need_reshape {
+                            entity.update(cx, |cache, _| {
+                                cache.revision = revision;
+                                cache.width = bounds.size.width;
+                                cache.dark = palette.is_dark;
+                                cache.shaped.clear();
+                                for (index, spans) in lines.iter().enumerate() {
+                                    let mut text = String::new();
+                                    let mut runs = Vec::new();
+                                    for span in spans {
+                                        text.push_str(&span.text);
+                                        runs.push(TextRun {
+                                            len: span.text.len(),
+                                            font: font(family),
+                                            color: if span.role.is_diff() {
+                                                CodeRole::Plain.color(&palette)
+                                            } else {
+                                                span.role.color(&palette)
+                                            },
+                                            background_color: span
+                                                .role
+                                                .is_diff()
+                                                .then(|| span.role.color(&palette)),
+                                            underline: None,
+                                            strikethrough: None,
+                                        });
+                                    }
+                                    let shaped = window.text_system().shape_line(
+                                        SharedString::from(text),
+                                        font_size,
+                                        &runs,
+                                        Some(bounds.size.width),
+                                    );
+                                    cache.shaped.insert(index as u64, shaped);
                                 }
-                                let shaped = window.text_system().shape_line(
-                                    SharedString::from(text),
-                                    font_size,
-                                    &runs,
-                                    Some(bounds.size.width),
-                                );
-                                cache.shaped.insert(index as u64, shaped);
-                            }
-                        });
-                    }
-                    let origin_y = bounds.origin.y;
-                    let lines_at_paint = entity
-                        .read(cx)
-                        .shaped
-                        .iter()
-                        .map(|(index, line)| (*index, line.clone()))
-                        .collect::<Vec<_>>();
-                    for (index, line) in lines_at_paint {
-                        let _ = line.paint(
-                            point(bounds.origin.x, origin_y + row * index as f32),
-                            row,
-                            gpui::TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                },
-            ))
+                            });
+                        }
+                        let origin_y = bounds.origin.y;
+                        let lines_at_paint = entity
+                            .read(cx)
+                            .shaped
+                            .iter()
+                            .map(|(index, line)| (*index, line.clone()))
+                            .collect::<Vec<_>>();
+                        for (index, line) in lines_at_paint {
+                            let _ = line.paint(
+                                point(bounds.origin.x, origin_y + row * index as f32),
+                                row,
+                                gpui::TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
     }
 }

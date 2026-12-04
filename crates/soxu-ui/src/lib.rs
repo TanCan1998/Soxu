@@ -20,9 +20,8 @@ pub mod theme;
 pub use assets::{Icon, SoxuAssets};
 pub use theme::{Palette, ThemeMode, ThemeState, px, sp};
 
-/// 应用级初始化：注册帧探针；资源源由宿主在构建 `Application` 时挂载。
+/// 应用级初始化：注册唯一的主题状态。宿主另行挂载资源与可选帧探针。
 pub fn init(cx: &mut gpui::App) {
-    frame_probe::init();
     if !cx.has_global::<ThemeState>() {
         cx.set_global(ThemeState::with_preference(
             ThemeMode::System,

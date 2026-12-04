@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, IntoElement, Styled, canvas, deferred, px};
 
@@ -12,6 +12,7 @@ struct Probe {
     origin: Instant,
     started: Option<Instant>,
     previous: Option<Instant>,
+    cpu: std::collections::VecDeque<Duration>,
 }
 
 thread_local! {
@@ -45,6 +46,7 @@ pub fn init() {
             origin: Instant::now(),
             started: None,
             previous: None,
+            cpu: std::collections::VecDeque::with_capacity(8),
         }));
     }
 }
@@ -68,12 +70,27 @@ fn frame_painted() {
         let interval = probe.previous.replace(started).map_or(0.0, |previous| {
             started.duration_since(previous).as_secs_f64() * 1000.0
         });
+        let cpu = now.duration_since(started);
+        if probe.cpu.len() == 8 {
+            probe.cpu.pop_front();
+        }
+        probe.cpu.push_back(cpu);
         let _ = probe.tx.send(format!(
             "{:.2}\t{interval:.2}\t{:.2}",
             started.duration_since(probe.origin).as_secs_f64() * 1000.0,
-            now.duration_since(started).as_secs_f64() * 1000.0
+            cpu.as_secs_f64() * 1000.0
         ));
     });
+}
+
+/// 探针取得连续 8 帧后的平均 CPU 耗时。探针关闭时从不采样。
+pub fn cpu_average() -> Option<Duration> {
+    PROBE.with_borrow(|probe| {
+        probe
+            .as_ref()
+            .filter(|probe| probe.cpu.len() == 8)
+            .map(|probe| probe.cpu.iter().copied().sum::<Duration>() / 8)
+    })
 }
 
 /// 放在根视图最后：延迟到最高优先级，标记绘画结束。

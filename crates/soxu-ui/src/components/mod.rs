@@ -10,7 +10,7 @@ use gpui::{
 
 mod code_view;
 mod dock;
-pub use self::code_view::{CodeRole, CodeView};
+pub use self::code_view::{CodeRole, CodeSpan, CodeView};
 pub use self::dock::HoverExpandDock;
 
 use crate::a11y::A11yExt;
@@ -30,19 +30,73 @@ pub enum ButtonVariant {
 struct Press {
     pressed: bool,
     focus: FocusHandle,
+    last_toggle: Option<bool>,
+    _subscriptions: [gpui::Subscription; 2],
 }
 
-/// 每个控件一个稳定焦点与按压态：同 id 重绘不重建焦点，也不残留按下色。
+/// 每个控件持有稳定焦点，并在焦点或窗口激活丢失时清除按压。
 fn control_state(id: &ElementId, window: &mut Window, cx: &mut App) -> gpui::Entity<Press> {
-    window.use_keyed_state(id.clone(), cx, |_, cx| Press {
-        pressed: false,
-        focus: cx.focus_handle(),
+    window.use_keyed_state(id.clone(), cx, |window, cx| {
+        let focus = cx.focus_handle();
+        let blur = cx.on_blur(&focus, window, |state: &mut Press, _, cx| {
+            state.set_pressed(false, cx)
+        });
+        let activation = cx.observe_window_activation(window, |state: &mut Press, window, cx| {
+            if !window.is_window_active() {
+                state.set_pressed(false, cx);
+            }
+        });
+        Press {
+            pressed: false,
+            focus,
+            last_toggle: None,
+            _subscriptions: [blur, activation],
+        }
     })
+}
+
+impl Press {
+    fn set_pressed(&mut self, pressed: bool, cx: &mut gpui::Context<Self>) {
+        if self.pressed != pressed {
+            self.pressed = pressed;
+            cx.notify();
+        }
+    }
+}
+
+fn pressable(
+    control: Stateful<Div>,
+    state: &gpui::Entity<Press>,
+    ring: Hsla,
+    disabled: bool,
+) -> Stateful<Div> {
+    if disabled {
+        return control.tab_stop(false).a11y_disabled(true);
+    }
+    let down = state.downgrade();
+    let up = down.clone();
+    let outside = down.clone();
+    control
+        .key_stop(ring)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let _ = down.update(cx, |state, cx| {
+                state.focus.focus(window, cx);
+                state.set_pressed(true, cx);
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            let _ = up.update(cx, |state, cx| state.set_pressed(false, cx));
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            let _ = outside.update(cx, |state, cx| state.set_pressed(false, cx));
+        })
 }
 
 type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type RecordHandler = Rc<dyn Fn(Option<gpui::Keystroke>, &mut Window, &mut App)>;
 
 /// 主按钮：`leading` / `trailing` / `kbd` 徽标与四种变体。
 #[derive(gpui::IntoElement)]
@@ -153,33 +207,28 @@ impl RenderOnce for Button {
             // 1px 透明边：悬停只换颜色，绝不改变布局。
             .border_1()
             .border_color(transparent_black())
-            .bg(if pressed { hover_bg } else { bg })
-            .text_color(fg)
+            .bg(if disabled {
+                palette.action_disabled_bg
+            } else if pressed {
+                hover_bg
+            } else {
+                bg
+            })
+            .text_color(if disabled {
+                palette.action_disabled_fg
+            } else {
+                fg
+            })
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .font_family(tokens::typography::FONT_SANS)
-            .cursor_pointer()
-            .key_stop(palette.border_focus_ring)
             .track_focus(&focus)
-            .hover(move |style| style.bg(hover_bg).border_color(palette.border_subtle))
-            .on_mouse_down(MouseButton::Left, {
-                let press = state.clone();
-                move |_, _, _cx| press.update(_cx, |state, _| state.pressed = true)
-            })
-            .on_mouse_up(MouseButton::Left, {
-                let press = state.clone();
-                move |_, _, cx| {
-                    press.update(cx, |state, _| state.pressed = false);
-                }
-            })
-            .on_mouse_up_out(MouseButton::Left, {
-                let press = state.clone();
-                move |_, _, cx| {
-                    press.update(cx, |state, _| state.pressed = false);
-                }
-            })
-            .a11y_button(label.clone())
-            .a11y_disabled(disabled);
+            .a11y_button(label.clone());
 
+        button = pressable(button, &state, palette.border_focus_ring, disabled);
+        if !disabled {
+            button =
+                button.hover(move |style| style.bg(hover_bg).border_color(palette.border_subtle));
+        }
         if let Some(click) = click
             && !disabled
         {
@@ -257,31 +306,18 @@ impl RenderOnce for IconButton {
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
             .border_color(transparent_black())
-            .key_stop(palette.border_focus_ring)
             .track_focus(&focus)
-            .cursor_pointer()
-            .hover(move |style| style.bg(palette.interaction_hover))
-            .on_mouse_down(MouseButton::Left, {
-                let press = state.clone();
-                move |_, _, cx| {
-                    press.update(cx, |state, _| state.pressed = true);
-                }
-            })
-            .on_mouse_up(MouseButton::Left, {
-                let press = state.clone();
-                move |_, _, cx| {
-                    press.update(cx, |state, _| state.pressed = false);
-                }
-            })
-            .on_mouse_up_out(MouseButton::Left, {
-                let press = state.clone();
-                move |_, _, cx| {
-                    press.update(cx, |state, _| state.pressed = false);
-                }
+            .bg(if state.read(cx).pressed {
+                palette.interaction_pressed
+            } else {
+                transparent_black()
             })
             .a11y_button(label)
-            .a11y_disabled(disabled)
             .child(self.icon.render(16.0, palette.text_secondary));
+        bar = pressable(bar, &state, palette.border_focus_ring, disabled);
+        if !disabled {
+            bar = bar.hover(move |style| style.bg(palette.interaction_hover));
+        }
         if let Some(click) = click
             && !disabled
         {
@@ -330,7 +366,13 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let focus = control_state(&self.id, window, cx).read(cx).focus.clone();
+        let control = control_state(&self.id, window, cx);
+        let focus = control.read(cx).focus.clone();
+        control.update(cx, |state, _| {
+            if state.last_toggle == Some(self.on) {
+                state.last_toggle = None;
+            }
+        });
         let on = self.on;
         let disabled = self.disabled;
         let toggle = self.toggle.clone();
@@ -352,12 +394,9 @@ impl RenderOnce for Switch {
                 palette.border_subtle
             })
             .bg(track)
-            .key_stop(palette.border_focus_ring)
             .track_focus(&focus)
-            .cursor_pointer()
             .a11y(gpui::Role::Switch, self.label.clone())
             .a11y_switch(on)
-            .a11y_disabled(disabled)
             .child(
                 div()
                     .absolute()
@@ -371,10 +410,25 @@ impl RenderOnce for Switch {
                         palette.text_tertiary
                     }),
             );
+        knob = pressable(knob, &control, palette.border_focus_ring, disabled);
         if let Some(toggle) = toggle
             && !disabled
         {
-            knob = knob.on_activate(move |window, cx| toggle(!on, window, cx));
+            let control = control.downgrade();
+            knob = knob.on_activate(move |window, cx| {
+                let accepted = control
+                    .update(cx, |state, _| {
+                        if !should_toggle(state.last_toggle, !on) {
+                            return false;
+                        }
+                        state.last_toggle = Some(!on);
+                        true
+                    })
+                    .unwrap_or(false);
+                if accepted {
+                    toggle(!on, window, cx);
+                }
+            });
         }
         knob
     }
@@ -512,22 +566,14 @@ pub fn indicator_offset(index: usize, count: usize, width: Pixels) -> Pixels {
 }
 
 impl RenderOnce for Segmented {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui::{Animation, AnimationExt, Div};
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::motion::{AnimationExt, SpringAnimation, SpringConfig};
         let palette = state::current(cx).palette();
         let count = self.items.len();
-        let seg_width = if count == 0 {
-            self.width
-        } else {
-            self.width / count as f32
-        };
-        let disabled = self.disabled.clone();
-        let change = self.change.clone();
         let selected = self.selected.min(count.saturating_sub(1));
-        let id = self.id.clone();
-        let items = self.items;
+        let segment_width = self.width / count.max(1) as f32;
         let mut bar = div()
-            .id(id.clone())
+            .id(self.id.clone())
             .relative()
             .flex()
             .items_center()
@@ -538,62 +584,90 @@ impl RenderOnce for Segmented {
             .border_1()
             .border_color(palette.border_hairline)
             .a11y(gpui::Role::RadioGroup, "分段选择");
-        for (index, item) in items.into_iter().enumerate() {
-            let is_disabled = disabled.contains(&index);
-            let selected_here = index == selected;
+        if count == 0 {
+            return bar;
+        }
+        bar = bar.child(
+            div()
+                .absolute()
+                .top(px(2.0))
+                .left(px(2.0))
+                .w((segment_width - px(4.0)).max(px(0.0)))
+                .h(px(24.0))
+                .rounded(px(tokens::radius::RADIUS_SM_PX))
+                .bg(palette.surface_raised)
+                .with_spring(
+                    "indicator",
+                    SpringAnimation::new(SpringConfig::new(400.0, 34.0, 1.0))
+                        .to(indicator_offset(selected, count, self.width)),
+                    |indicator, x| indicator.ml(x),
+                ),
+        );
+        let group = self.id.to_string();
+        let enabled: Rc<Vec<_>> = Rc::new(
+            (0..count)
+                .filter(|ix| !self.disabled.contains(ix))
+                .collect(),
+        );
+        for (index, title) in self.items.into_iter().enumerate() {
+            let id = ElementId::from(SharedString::from(format!("{group}-item-{index}")));
+            let control = control_state(&id, window, cx);
+            let picked = index == selected;
+            let disabled = self.disabled.contains(&index);
             let mut cell = div()
-                .id(("soxu-segmented-cell", index))
+                .id(id)
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(seg_width)
+                .w(segment_width)
                 .h_full()
+                .border_1()
+                .border_color(transparent_black())
+                .track_focus(&control.read(cx).focus)
                 .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                .text_color(if selected_here {
+                .text_color(if picked {
                     palette.text_primary
                 } else {
-                    palette.text_tertiary
+                    palette.text_secondary
                 })
-                .a11y_toggle(item.clone(), selected_here)
-                .a11y_disabled(is_disabled)
-                .child(item);
-            if let Some(change) = change.clone()
-                && !is_disabled
-            {
-                cell = cell
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| change(index, window, cx));
+                .a11y(gpui::Role::RadioButton, title.clone())
+                .aria_selected(picked)
+                .child(title);
+            if let Some(choose) = self.change.clone().filter(|_| !disabled) {
+                let keyboard = choose.clone();
+                let enabled = enabled.clone();
+                cell = pressable(cell, &control, palette.border_focus_ring, false)
+                    .hover(move |style| style.bg(palette.interaction_hover))
+                    .on_activate(move |window, cx| choose(index, window, cx))
+                    .on_key_down(move |event, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        let position = enabled.iter().position(|ix| *ix == index).unwrap_or(0);
+                        let next = match event.keystroke.key.as_str() {
+                            "left" => enabled.get(if position == 0 {
+                                enabled.len().saturating_sub(1)
+                            } else {
+                                position - 1
+                            }),
+                            "right" => enabled.get((position + 1) % enabled.len().max(1)),
+                            "home" => enabled.first(),
+                            "end" => enabled.last(),
+                            _ => None,
+                        };
+                        if let Some(next) = next {
+                            keyboard(*next, window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+            } else {
+                cell = cell.a11y_disabled(disabled).tab_stop(false);
             }
             bar = bar.child(cell);
         }
-        let start = indicator_offset(selected, count, self.width);
-        let indicator: Div = div()
-            .absolute()
-            .top(px(2.0))
-            .left(px(2.0))
-            .w(seg_width - px(4.0))
-            .h(px(24.0))
-            .rounded(px(tokens::radius::RADIUS_SM_PX))
-            .bg(palette.surface_raised);
-        bar.child(
-            indicator.ml(px(0.0)).with_animation(
-                SharedString::from("soxu-segmented-indicator"),
-                Animation::new(std::time::Duration::from_millis(
-                    tokens::motion::PANEL_DURATION_MS,
-                ))
-                .with_easing(spring_ease),
-                move |element, delta| element.ml(start * delta),
-            ),
-        )
+        bar
     }
-}
-
-/// 与 `motion.easeOutExpo` 同族的弹簧近似：先冲过头再回落，但仍单调收敛到 1。
-pub fn spring_ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let c = 1.7f32;
-    let c3 = c + 1.0;
-    1.0 + c3 * (t - 1.0).powi(3) + c * (t - 1.0).powi(2)
 }
 
 #[derive(gpui::IntoElement)]
@@ -950,9 +1024,12 @@ pub struct Dropdown {
     items: Vec<SharedString>,
     open: bool,
     selected: Option<usize>,
+    toggle: Option<ToggleHandler>,
+    select: Option<SelectHandler>,
 }
 
 impl Dropdown {
+    /// 创建由宿主控制展开与选中状态的下拉框。
     pub fn new(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -964,72 +1041,182 @@ impl Dropdown {
             items: items.into_iter().map(Into::into).collect(),
             open: false,
             selected: None,
+            toggle: None,
+            select: None,
         }
     }
 
+    /// 设置展开状态。
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
         self
     }
 
+    /// 设置当前选中项。
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = Some(index);
+        self
+    }
+
+    /// 设置打开、关闭请求的回调。
+    pub fn on_toggle(mut self, toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.toggle = Some(Rc::new(toggle));
+        self
+    }
+
+    /// 设置确认选项的回调。
+    pub fn on_select(mut self, select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.select = Some(Rc::new(select));
         self
     }
 }
 
 impl RenderOnce for Dropdown {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
         let value = self
             .selected
             .and_then(|index| self.items.get(index).cloned())
             .unwrap_or_else(|| self.label.clone());
-        let mut menu = div()
-            .id(self.id.clone())
+        let control = control_state(&self.id, window, cx);
+        let focus = control.read(cx).focus.clone();
+        let open = self.open;
+        let toggle = self.toggle.clone();
+        let count = self.items.len();
+        let cursor_id = SharedString::from(format!("{}-menu-highlight", self.id));
+        let cursor = window.use_keyed_state(cursor_id, cx, |_, _| self.selected.unwrap_or(0));
+        let highlighted = *cursor.read(cx);
+        let cursor = cursor.downgrade();
+        let select = self.select.clone();
+        let dismiss = self.toggle.clone();
+        let group = div()
+            .id(self.id)
             .relative()
+            .track_focus(&focus)
+            .tab_group()
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified() || !open {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        if let Some(toggle) = &dismiss {
+                            toggle(false, window, cx);
+                        }
+                    }
+                    "up" | "down" | "home" | "end" if count > 0 => {
+                        let _ = cursor.update(cx, |ix, cx| {
+                            *ix = match event.keystroke.key.as_str() {
+                                "up" => {
+                                    if *ix == 0 {
+                                        count - 1
+                                    } else {
+                                        *ix - 1
+                                    }
+                                }
+                                "down" => (*ix + 1) % count,
+                                "end" => count - 1,
+                                _ => 0,
+                            };
+                            cx.notify();
+                        });
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            });
+        let trigger = div()
+            .id("trigger")
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .h(px(tokens::sizing::DOCK_PILL_HEIGHT_PX))
-            .px(px(10.0))
+            .px(px(12.0))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.surface_control)
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .text_color(palette.text_primary)
-            .a11y_combo(value.clone(), self.open)
+            .a11y(gpui::Role::ComboBox, self.label)
+            .a11y_combo(value.clone(), open)
             .child(value)
             .child(Icon::ChevronDown.render(14.0, palette.text_tertiary));
-        if self.open {
-            menu = menu.child(
+        let can_toggle = toggle.is_some();
+        let trigger = pressable(trigger, &control, palette.border_focus_ring, !can_toggle)
+            .on_activate(move |window, cx| {
+                if open && count > 0 {
+                    if let Some(select) = &select {
+                        select(highlighted.min(count - 1), window, cx);
+                    }
+                    if let Some(toggle) = &toggle {
+                        toggle(false, window, cx);
+                    }
+                } else if let Some(toggle) = &toggle {
+                    toggle(true, window, cx);
+                }
+            });
+        let mut group = group.child(trigger);
+        if open {
+            let dismiss = self.toggle.clone();
+            let panel = div()
+                .id("options")
+                .occlude()
+                .key_context("Menu")
+                .role(gpui::Role::ListBox)
+                .min_w(px(136.0))
+                .rounded(px(tokens::radius::RADIUS_MD_PX))
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.surface_floating)
+                .on_mouse_down_out(move |_, window, cx| {
+                    if let Some(dismiss) = &dismiss {
+                        dismiss(false, window, cx);
+                    }
+                })
+                .children(self.items.into_iter().enumerate().map(|(index, item)| {
+                    let select = self.select.clone();
+                    let close = self.toggle.clone();
+                    let option = div()
+                        .id(("option", index))
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .a11y(gpui::Role::ListBoxOption, item.clone())
+                        .aria_selected(self.selected == Some(index))
+                        .text_size(px(tokens::typography::TEXT_BODY_PX))
+                        .text_color(palette.text_primary)
+                        .bg(if index == highlighted {
+                            palette.interaction_selected
+                        } else {
+                            transparent_black()
+                        })
+                        .hover(move |style| style.bg(palette.interaction_hover))
+                        .cursor_pointer()
+                        .child(item);
+                    option.on_click(move |_, window, cx| {
+                        if let Some(select) = &select {
+                            select(index, window, cx);
+                        }
+                        if let Some(close) = &close {
+                            close(false, window, cx);
+                        }
+                        cx.stop_propagation();
+                    })
+                }));
+            group = group.child(
                 div()
                     .absolute()
-                    .top(px(tokens::sizing::DOCK_PILL_HEIGHT_PX + 4.0))
+                    .top(px(tokens::sizing::DOCK_PILL_HEIGHT_PX))
                     .left_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(tokens::radius::RADIUS_MD_PX))
-                    .border_1()
-                    .border_color(palette.border_strong)
-                    .bg(palette.surface_floating)
-                    .children(self.items.into_iter().enumerate().map(|(index, item)| {
-                        div()
-                            .id(("soxu-dropdown-item", index))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .text_size(px(tokens::typography::TEXT_BODY_PX))
-                            .text_color(palette.text_primary)
-                            .a11y_toggle(item.clone(), self.selected == Some(index))
-                            .hover(move |style| style.bg(palette.interaction_hover))
-                            .child(item)
-                    })),
+                    .child(gpui::deferred(
+                        gpui::anchored()
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(panel),
+                    )),
             );
         }
-        menu
+        group
     }
 }
 
@@ -1082,6 +1269,7 @@ pub struct ShortcutRecorder {
     id: ElementId,
     keys: SharedString,
     recording: bool,
+    capture: Option<RecordHandler>,
 }
 
 impl ShortcutRecorder {
@@ -1090,9 +1278,20 @@ impl ShortcutRecorder {
             id: id.into(),
             keys: keys.into(),
             recording: false,
+            capture: None,
         }
     }
 
+    /// 把录制到的按键交给宿主。Escape 用 `None` 表示取消。
+    pub fn on_record(
+        mut self,
+        record: impl Fn(Option<gpui::Keystroke>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.capture = Some(Rc::new(record));
+        self
+    }
+
+    /// 按宿主状态启用录制。
     pub fn recording(mut self, recording: bool) -> Self {
         self.recording = recording;
         self
@@ -1103,6 +1302,7 @@ impl RenderOnce for ShortcutRecorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
         let focus = control_state(&self.id, window, cx).read(cx).focus.clone();
+        let capture = self.capture;
         div()
             .id(self.id)
             .flex()
@@ -1121,6 +1321,18 @@ impl RenderOnce for ShortcutRecorder {
             .bg(palette.surface_inset)
             .key_stop(palette.border_focus_ring)
             .track_focus(&focus)
+            .on_key_down(move |event, window, cx| {
+                if self.recording {
+                    if !event.is_held
+                        && let Some(record) = &capture
+                    {
+                        let key =
+                            (event.keystroke.key != "escape").then(|| event.keystroke.clone());
+                        record(key, window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
             .a11y_button(if self.recording {
                 SharedString::from("正在录制快捷键")
             } else {
@@ -1153,3 +1365,23 @@ pub fn release(pressed: &mut bool) -> bool {
 
 #[allow(dead_code)]
 fn _assert_stateful(_: Stateful<Div>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_only_emits_on_a_real_state_change() {
+        assert!(should_toggle(None, true));
+        assert!(!should_toggle(Some(true), true), "同值重播必须被拦下");
+        assert!(should_toggle(Some(true), false));
+    }
+
+    #[test]
+    fn segmented_indicator_offsets_are_evenly_divided() {
+        assert_eq!(indicator_offset(0, 3, px(300.0)), px(0.0));
+        assert_eq!(indicator_offset(1, 3, px(300.0)), px(100.0));
+        assert_eq!(indicator_offset(2, 3, px(300.0)), px(200.0));
+        assert_eq!(indicator_offset(0, 0, px(300.0)), px(0.0), "空集合不得除零");
+    }
+}

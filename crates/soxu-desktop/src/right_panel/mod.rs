@@ -34,8 +34,8 @@ pub mod scripts;
 pub mod terminal;
 
 use gpui::{AnyElement, Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
-use gpui_component::{ElementExt, scroll::ScrollableElement};
 use soxu_protocol::GitPathChange;
+use soxu_ui::{measure::PrepaintMeasure, scrollbar::ScrollArea};
 
 use crate::focus::FocusLayer;
 use crate::modals::ModalKind;
@@ -1590,7 +1590,11 @@ fn diff_body<V: WorkbenchHost>(
             cx,
         ));
     }
-    body = body.child(list.overflow_y_scrollbar());
+    body = body.child(
+        ScrollArea::new("diff-files-area", list)
+            .track(scrolls.diff_list)
+            .max_height(px(240.0)),
+    );
 
     // 选中文件的补丁区。
     if state.diff.patch != PatchState::Ready {
@@ -1619,7 +1623,7 @@ fn diff_body<V: WorkbenchHost>(
                 .child(notice),
         );
     }
-    body.child(patch.overflow_y_scrollbar())
+    body.child(ScrollArea::new("diff-patch-area", patch).track(scrolls.diff_patch))
 }
 
 /// `Files` 页签内容区：目录树、加载/失败/降级态、截断提示与过滤无结果态。
@@ -1771,7 +1775,7 @@ fn files_body<V: WorkbenchHost>(
         };
         list = list.child(element);
     }
-    body.child(list)
+    body.child(ScrollArea::new("files-tree-area", list).track(scrolls.files))
 }
 
 /// Scripts 工具栏：清单文件名 + 刷新。
@@ -2167,7 +2171,7 @@ fn scripts_body<V: WorkbenchHost>(
         row = row.child(buttons.on_click(act(cx, WorkbenchAction::SelectScriptRow(index))));
         list = list.child(row);
     }
-    body.child(list.overflow_y_scrollbar())
+    body.child(ScrollArea::new("scripts-list-area", list).track(scrolls.scripts))
 }
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。
@@ -2391,17 +2395,23 @@ fn terminal_body<V: WorkbenchHost>(
     }
     // 尺寸变化即换算列×行（去抖在状态层）：372px 宽的抽屉不会被当成 80 列。
     let weak = cx.weak_entity();
-    let measured = output.on_prepaint(move |bounds, window, cx| {
-        let width = bounds.size.width.as_f32();
-        let height = bounds.size.height.as_f32();
-        if width <= 0.0 || height <= 0.0 {
-            return;
-        }
-        let _ = weak.update(cx, |this, cx| {
-            this.terminal_measured(width, height, window, cx);
-        });
-    });
-    body.child(measured.overflow_y_scrollbar())
+    let measured = PrepaintMeasure::new(
+        move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut gpui::Window, cx: &mut gpui::App| {
+            let width = bounds.size.width.as_f32();
+            let height = bounds.size.height.as_f32();
+            if width <= 0.0 || height <= 0.0 {
+                return;
+            }
+            let _ = weak.update(cx, |this, cx| {
+                this.terminal_measured(width, height, window, cx);
+            });
+        },
+    );
+    body.child(
+        ScrollArea::new("terminal-area", output)
+            .track(scrolls.terminal)
+            .measure(measured),
+    )
 }
 
 /// 渲染右栏（页签头 + 工具栏 + 内容区）。

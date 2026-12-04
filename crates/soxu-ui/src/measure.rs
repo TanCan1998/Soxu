@@ -3,9 +3,10 @@
 use gpui::{App, Bounds, IntoElement, Pixels, RenderOnce, Styled, Window, canvas};
 
 /// 放在 `relative()` 容器中的绝对定位测量层。
-pub struct PrepaintMeasure<F>(F);
+#[derive(gpui::IntoElement)]
+pub struct PrepaintMeasure<F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static>(F);
 
-impl<F> PrepaintMeasure<F> {
+impl<F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static> PrepaintMeasure<F> {
     pub fn new(measure: F) -> Self {
         Self(measure)
     }

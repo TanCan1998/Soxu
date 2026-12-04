@@ -13,7 +13,6 @@ anyhow.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 gpui.workspace = true
-gpui-component.workspace = true
 # GPUI 官方应用入口（Application::with_platform 的宿主平台实现），与 gpui-pre 0.3.14
 # 同一快照线（ADR-012）。Windows 无需额外 feature；任务书第 1 条 main.rs 挂载 gpui App
 # 的必要入口。
@@ -30,6 +29,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-# 仅测试启用 gpui 的 test-support：主题桥接与 ComposerView 事件路径需要在真实
-# App/Window 上下文中断言，而不是只测纯函数。不新增 crate，沿用 workspace 已锁定的 gpui。
+# 仅测试启用 test-support，以验证真实 App/Window 上下文中的输入和事件路径。
 gpui = { workspace = true, features = ["test-support"] }

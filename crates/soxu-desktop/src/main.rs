@@ -17,7 +17,7 @@ use soxu_protocol::PROTOCOL_VERSION;
 use soxu_desktop::layout::compute_default_window_bounds;
 use soxu_desktop::preview::{PreviewTimeline, load_fixture, parse_preview_fixture_args};
 use soxu_desktop::shell::WorkbenchShell;
-use soxu_desktop::theme::theme_state::{ThemeMode, ThemeState};
+use soxu_ui::{SoxuAssets, ThemeState};
 
 /// 主窗口默认逻辑尺寸（宽 × 高，px）。
 ///
@@ -69,78 +69,61 @@ fn run(preview: Option<PreviewTimeline>) {
         "Soxu 桌面工作台启动"
     );
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        // gpui-component 必须先于任何 Textarea/InputState 构造初始化：
-        // 它注册输入法、编辑快捷键、剪贴板与撤销重做等全局能力。
-        gpui_component::init(cx);
-        soxu_desktop::composer::init_autocomplete_keys(cx);
-        if let Some(preview) = preview.clone() {
-            cx.set_global(preview);
-        }
-        // 初始主题：跟随系统（读系统 app appearance）。默认深色是
-        // `tokens.json` 的 defaultMode，但跟随系统优先——与设置页「外观与主题」一致。
-        cx.set_global(ThemeState::with_preference(
-            ThemeMode::System,
-            cx.window_appearance(),
-        ));
-        // 启动路径：把已解析的初始模式同步到 gpui-component 皮肤层。
-        soxu_desktop::theme::bridge::sync_component_theme(
-            soxu_desktop::theme::theme_state::current(cx).is_dark(),
-            cx,
-        );
+    gpui_platform::application()
+        .with_assets(SoxuAssets)
+        .run(move |cx: &mut App| {
+            soxu_ui::init(cx);
+            soxu_ui::frame_probe::init();
+            soxu_desktop::composer::init_autocomplete_keys(cx);
+            if let Some(preview) = preview.clone() {
+                cx.set_global(preview);
+            }
+            // 窗口边界（Issue #316 D6）：按当前活动显示器的可见区（扣除任务栏/坞）
+            // 以 90% / 88% 为偏好尺寸并居中钳制；无显示器信息时退回居中默认值。
+            let bounds = match cx.primary_display() {
+                Some(display) => compute_default_window_bounds(
+                    display.visible_bounds(),
+                    DEFAULT_WINDOW_WIDTH,
+                    DEFAULT_WINDOW_HEIGHT,
+                    MIN_WINDOW_WIDTH,
+                    MIN_WINDOW_HEIGHT,
+                ),
+                None => Bounds::centered(
+                    None,
+                    size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                    cx,
+                ),
+            };
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(WINDOW_TITLE.into()),
+                        // Windows 上透明标题栏以延续自绘 48px Titlebar（MASTER sizing.titlebarHeight）。
+                        appears_transparent: cfg!(any(target_os = "windows", target_os = "macos")),
+                        traffic_light_position: cfg!(target_os = "macos")
+                            .then(|| point(px(16.0), px(17.0))),
+                    }),
+                    window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    ..Default::default()
+                },
+                |window: &mut Window, cx: &mut App| {
+                    window.set_rem_size(px(soxu_ui::theme::tokens::typography::FONT_UI_SIZE_PX));
+                    window
+                        .observe_window_appearance(|window, cx| {
+                            cx.update_global::<ThemeState, _>(|state, _| {
+                                state.set_system_appearance(window.appearance());
+                            });
+                        })
+                        .detach();
+                    cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(window, cx))
+                },
+            )
+            .expect("Soxu 主窗口创建失败");
 
-        // 窗口边界（Issue #316 D6）：按当前活动显示器的可见区（扣除任务栏/坞）
-        // 以 90% / 88% 为偏好尺寸并居中钳制；无显示器信息时退回居中默认值。
-        let bounds = match cx.primary_display() {
-            Some(display) => compute_default_window_bounds(
-                display.visible_bounds(),
-                DEFAULT_WINDOW_WIDTH,
-                DEFAULT_WINDOW_HEIGHT,
-                MIN_WINDOW_WIDTH,
-                MIN_WINDOW_HEIGHT,
-            ),
-            None => Bounds::centered(
-                None,
-                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-                cx,
-            ),
-        };
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(WINDOW_TITLE.into()),
-                    // Windows 上透明标题栏以延续自绘 48px Titlebar（MASTER sizing.titlebarHeight）。
-                    appears_transparent: cfg!(any(target_os = "windows", target_os = "macos")),
-                    traffic_light_position: cfg!(target_os = "macos")
-                        .then(|| point(px(16.0), px(17.0))),
-                }),
-                window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
-                window_background: WindowBackgroundAppearance::Opaque,
-                ..Default::default()
-            },
-            |window: &mut Window, cx: &mut App| {
-                // 系统明暗变化时同步全局主题状态（跟随系统模式）。
-                // `observe_window_appearance` 返回的 Subscription 随窗口存活，无需持有。
-                let _subscription = window.observe_window_appearance(|window, cx| {
-                    let appearance = window.appearance();
-                    cx.update_global::<ThemeState, _>(|state, _| {
-                        state.set_system_appearance(appearance);
-                    });
-                    // 系统外观路径：该回调不经 shell，必须在这里同步 gpui-component，
-                    // 否则「跟随系统」时切系统明暗，组件层不会跟随。
-                    soxu_desktop::theme::bridge::sync_component_theme(
-                        soxu_desktop::theme::theme_state::current(cx).is_dark(),
-                        cx,
-                    );
-                });
-                cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(window, cx))
-            },
-        )
-        .expect("Soxu 主窗口创建失败");
-
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
 }
 
 /// 供 `FocusLayer` 枚举与窗口几何常量的编译期完整性检查。

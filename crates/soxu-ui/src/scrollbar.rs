@@ -26,6 +26,71 @@ const TRACK_INSET: f32 = 2.0;
 pub const HOLD: Duration = Duration::from_millis(900);
 pub const FADE: Duration = Duration::from_millis(350);
 
+/// 独立于滚动内容的滚动条叠加层，随宿主 id 保留滚动条与原生滚动句柄。
+#[derive(gpui::IntoElement)]
+pub struct ScrollArea {
+    id: gpui::ElementId,
+    content: gpui::Stateful<gpui::Div>,
+    handle: Option<ScrollHandle>,
+    max_height: Option<Pixels>,
+    measure: Option<gpui::AnyElement>,
+}
+
+impl ScrollArea {
+    /// 填满父容器剩余高度；可用 `max_height` 改为按内容增高。
+    pub fn new(id: impl Into<gpui::ElementId>, content: gpui::Stateful<gpui::Div>) -> Self {
+        Self {
+            id: id.into(),
+            content,
+            handle: None,
+            max_height: None,
+            measure: None,
+        }
+    }
+
+    /// 复用宿主持有的句柄，例如终端自动滚到底。
+    pub fn track(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+
+    /// 高度随内容增长，达到上限后开启内部滚动。
+    pub fn max_height(mut self, max_height: Pixels) -> Self {
+        self.max_height = Some(max_height);
+        self
+    }
+
+    /// 在与滚动内容隔离的外层测量可视区。
+    pub fn measure(mut self, measure: impl IntoElement) -> Self {
+        self.measure = Some(measure.into_any_element());
+        self
+    }
+}
+
+impl gpui::RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
+        let saved = window.use_keyed_state(self.id.clone(), cx, |_, _| {
+            (ScrollHandle::new(), ScrollbarState::new())
+        });
+        let (saved_handle, state) = saved.read(cx);
+        let handle = self.handle.unwrap_or_else(|| saved_handle.clone());
+        let mut content = self.content.overflow_y_scroll().track_scroll(&handle);
+        let mut viewport = gpui::div().relative().w_full().min_w_0();
+        if let Some(height) = self.max_height {
+            content = content.max_h(height);
+        } else {
+            viewport = viewport.flex_1().min_h_0().flex().flex_col();
+            content = content.flex_1().min_h_0();
+        }
+        let wheel = handle.clone();
+        viewport
+            .child(content.on_scroll(move |_, _, cx| contain_scroll(&wheel, cx)))
+            .children(self.measure)
+            .child(vertical(&handle, state))
+    }
+}
+
 /// 每个可滚动区域持有一个，跨帧保存拖拽、悬停与揭示计时。
 #[derive(Debug, Default)]
 pub struct ScrollbarState {
@@ -215,7 +280,7 @@ impl HorizontalScrollable for ScrollHandle {
     }
 }
 
-fn thirst(state: &Rc<ScrollbarState>, view: gpui::EntityId, delay: Duration, cx: &mut App) {
+fn wake_for_fade(state: &Rc<ScrollbarState>, view: gpui::EntityId, delay: Duration, cx: &mut App) {
     if state.fade_armed.replace(true) {
         return;
     }
@@ -250,6 +315,11 @@ where
         move |track: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
             let palette = crate::theme::state::current(cx).palette();
             let now = Instant::now();
+            let owner = window.current_view();
+            if !window.is_window_active() {
+                bar.grab_offset.set(None);
+                bar.hovered.set(false);
+            }
             bar.observe(surface.scrolled(), now);
             let active = bar.hovered.get() || bar.is_grabbed();
             let thumb_width = px(if active {
@@ -285,30 +355,36 @@ where
                 if !active {
                     match since {
                         Some(elapsed) if elapsed < HOLD => {
-                            thirst(&bar, window.current_view(), HOLD - elapsed, cx)
+                            wake_for_fade(&bar, window.current_view(), HOLD - elapsed, cx)
                         }
                         // 淡出期间逐帧重绘，透明度归零后自然停表。
-                        _ => window.request_animation_frame(),
+                        _ if !cx.reduce_motion()
+                            && window.is_window_active()
+                            && window.is_visible() =>
+                        {
+                            window.request_animation_frame();
+                        }
+                        _ => {}
                     }
                 }
             }
 
             window.on_mouse_event({
                 let bar = bar.clone();
-                move |event: &MouseMoveEvent, phase, window, _| {
+                move |event: &MouseMoveEvent, phase, _window, cx| {
                     if phase != gpui::DispatchPhase::Bubble {
                         return;
                     }
                     let hovering = track.contains(&event.position);
                     if bar.hovered.replace(hovering) != hovering {
-                        window.refresh();
+                        cx.notify(owner);
                     }
                 }
             });
             window.on_mouse_event({
                 let bar = bar.clone();
                 let surface = surface.clone();
-                move |event: &MouseDownEvent, phase, window, _| {
+                move |event: &MouseDownEvent, phase, _window, cx| {
                     if phase != gpui::DispatchPhase::Bubble
                         || event.button != MouseButton::Left
                         || !track.contains(&event.position)
@@ -326,33 +402,39 @@ where
                                 .clamp(Pixels::ZERO, geometry.max_offset),
                         );
                     }
-                    window.refresh();
+                    cx.notify(owner);
                 }
             });
             window.on_mouse_event({
                 let bar = bar.clone();
                 let surface = surface.clone();
-                move |event: &MouseMoveEvent, phase, window, _| {
+                move |event: &MouseMoveEvent, phase, _window, cx| {
                     if phase != gpui::DispatchPhase::Bubble {
                         return;
                     }
                     let Some(grab) = bar.grab_offset.get() else {
                         return;
                     };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        bar.grab_offset.set(None);
+                        cx.notify(owner);
+                        return;
+                    }
                     surface.scroll_to(
                         offset_at(track.top(), event.position.y - px(grab), &geometry)
                             .clamp(Pixels::ZERO, geometry.max_offset),
                     );
-                    window.refresh();
+                    cx.notify(owner);
                 }
             });
             window.on_mouse_event({
                 let bar = bar.clone();
-                move |_: &MouseUpEvent, phase, window, _| {
-                    if phase == gpui::DispatchPhase::Bubble
+                move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && event.button == MouseButton::Left
                         && bar.grab_offset.replace(None).is_some()
                     {
-                        window.refresh();
+                        cx.notify(owner);
                     }
                 }
             });
@@ -377,6 +459,11 @@ where
         move |track: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
             let palette = crate::theme::state::current(cx).palette();
             let now = Instant::now();
+            let owner = window.current_view();
+            if !window.is_window_active() {
+                bar.grab_offset.set(None);
+                bar.hovered.set(false);
+            }
             bar.observe(surface.scrolled_x(), now);
             let active = bar.hovered.get() || bar.is_grabbed();
             let thickness = px(if active {
@@ -412,28 +499,34 @@ where
                 if !active {
                     match since {
                         Some(elapsed) if elapsed < HOLD => {
-                            thirst(&bar, window.current_view(), HOLD - elapsed, cx)
+                            wake_for_fade(&bar, window.current_view(), HOLD - elapsed, cx)
                         }
-                        _ => window.request_animation_frame(),
+                        _ if !cx.reduce_motion()
+                            && window.is_window_active()
+                            && window.is_visible() =>
+                        {
+                            window.request_animation_frame();
+                        }
+                        _ => {}
                     }
                 }
             }
             window.on_mouse_event({
                 let bar = bar.clone();
-                move |event: &MouseMoveEvent, phase, window, _| {
+                move |event: &MouseMoveEvent, phase, _window, cx| {
                     if phase != gpui::DispatchPhase::Bubble {
                         return;
                     }
                     let hovering = track.contains(&event.position);
                     if bar.hovered.replace(hovering) != hovering {
-                        window.refresh();
+                        cx.notify(owner);
                     }
                 }
             });
             window.on_mouse_event({
                 let bar = bar.clone();
                 let surface = surface.clone();
-                move |event: &MouseDownEvent, phase, window, _| {
+                move |event: &MouseDownEvent, phase, _window, cx| {
                     if phase != gpui::DispatchPhase::Bubble
                         || event.button != MouseButton::Left
                         || !track.contains(&event.position)
@@ -451,33 +544,39 @@ where
                                 .clamp(Pixels::ZERO, geometry.max_offset),
                         );
                     }
-                    window.refresh();
+                    cx.notify(owner);
                 }
             });
             window.on_mouse_event({
                 let bar = bar.clone();
                 let surface = surface.clone();
-                move |event: &MouseMoveEvent, phase, window, _| {
+                move |event: &MouseMoveEvent, phase, _window, cx| {
                     if phase != gpui::DispatchPhase::Bubble {
                         return;
                     }
                     let Some(grab) = bar.grab_offset.get() else {
                         return;
                     };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        bar.grab_offset.set(None);
+                        cx.notify(owner);
+                        return;
+                    }
                     surface.scroll_to_x(
                         offset_at(track.left(), event.position.x - px(grab), &geometry)
                             .clamp(Pixels::ZERO, geometry.max_offset),
                     );
-                    window.refresh();
+                    cx.notify(owner);
                 }
             });
             window.on_mouse_event({
                 let bar = bar.clone();
-                move |_: &MouseUpEvent, phase, window, _| {
-                    if phase == gpui::DispatchPhase::Bubble
+                move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && event.button == MouseButton::Left
                         && bar.grab_offset.replace(None).is_some()
                     {
-                        window.refresh();
+                        cx.notify(owner);
                     }
                 }
             });
@@ -534,7 +633,7 @@ pub fn contain_horizontal_scroll(
     }
     handle.set_offset(point(-next, offset.y));
     cx.stop_propagation();
-    window.refresh();
+    window.request_animation_frame();
 }
 
 fn consumed(offset: Pixels, max: Pixels) -> bool {

@@ -1,7 +1,7 @@
 //! 可拖拽分栏条：捕获期起拖、仅拖拽期间挂全窗监听、移出释放兜底、双击重置。
 
+use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui::{
     App, CursorStyle, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -22,7 +22,6 @@ pub struct Splitter {
     double_click: Option<Handler<MouseDownEvent>>,
     drag: Option<Handler<MouseMoveEvent>>,
     end: Option<Handler<()>>,
-    last_press: Rc<std::cell::Cell<Option<Instant>>>,
 }
 
 impl Splitter {
@@ -36,7 +35,6 @@ impl Splitter {
             double_click: None,
             drag: None,
             end: None,
-            last_press: Rc::new(std::cell::Cell::new(None)),
         }
     }
 
@@ -73,7 +71,7 @@ impl Splitter {
     }
 
     /// 命中区 `hit` 包住可见线 `line`，悬停只改线的颜色。
-    pub fn render(self, hit: Div, line: Div) -> Stateful<Div> {
+    pub fn render(self, hit: Div, line: Div, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let Self {
             id,
             cursor,
@@ -83,17 +81,34 @@ impl Splitter {
             double_click,
             drag,
             end,
-            last_press,
         } = self;
-        let released = end.clone();
-        let up_id = id.clone();
-        let hovered = Rc::new(std::cell::Cell::new(false));
-        let hover_flag = hovered.clone();
-        hit.id(id.clone())
+        let owner = window.current_view();
+        let palette = crate::theme::state::current(cx).palette();
+        let state = window.use_keyed_state(id.clone(), cx, |_, _| {
+            (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)))
+        });
+        let (hover_flag, grabbed) = state.read(cx).clone();
+        let hovered = hover_flag.get();
+        let release = Rc::new(move |window: &mut Window, cx: &mut App| {
+            if grabbed.replace(false) {
+                if let Some(end) = &end {
+                    end(&(), window, cx);
+                }
+                cx.notify(owner);
+            }
+        });
+        if dragging && !window.is_window_active() {
+            let release = release.clone();
+            window.on_next_frame(move |window, cx| release(window, cx));
+        }
+        let state = state.read(cx).1.clone();
+        let released_here = release.clone();
+        let released_outside = release.clone();
+        hit.id(id)
             .cursor(cursor)
-            .on_hover(move |is_hovered, window, _| {
+            .on_hover(move |is_hovered, _, cx| {
                 if hover_flag.replace(*is_hovered) != *is_hovered {
-                    window.refresh();
+                    cx.notify(owner);
                 }
             })
             .capture_any_mouse_down(move |event, window, cx| {
@@ -101,68 +116,57 @@ impl Splitter {
                     return;
                 }
                 cx.stop_propagation();
-                let now = Instant::now();
-                let twice = last_press.replace(Some(now)).is_some_and(|previous| {
-                    press::within_double_click_window(now.duration_since(previous))
-                });
-                if twice {
+                if press::is_double_click(event.click_count) {
+                    release(window, cx);
                     if let Some(f) = &double_click {
                         f(event, window, cx);
                     }
                 } else if let Some(f) = &start {
+                    state.set(true);
                     f(event, window, cx);
                 }
-                window.refresh();
+                cx.notify(owner);
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                if let Some(f) = &released {
-                    f(&(), window, cx);
-                    window.refresh();
-                }
-                let _ = &up_id;
+                released_here(window, cx)
             })
-            .child(draw_line(dragging, hovered, line, thickness))
-            .when(dragging, |d| d.child(drag_listeners(cursor, drag, end)))
+            .on_mouse_up_out(MouseButton::Left, {
+                let release = released_outside.clone();
+                move |_, window, cx| release(window, cx)
+            })
+            .child(
+                line.bg(if dragging {
+                    palette.semantic_accent
+                } else if hovered {
+                    palette.semantic_accent_border
+                } else {
+                    palette.border_subtle
+                })
+                .w(px(thickness))
+                .h_full(),
+            )
+            .when(dragging, |d| {
+                d.child(drag_listeners(drag, released_outside))
+            })
     }
 }
 
-fn draw_line(dragging: bool, hovered: Rc<std::cell::Cell<bool>>, line: Div, thickness: f32) -> Div {
-    let palette_dark = crate::theme::Palette::dark();
-    let accent = palette_dark.semantic_accent;
-    let subtle = palette_dark.border_subtle;
-    let color = if dragging {
-        accent
-    } else if hovered.get() {
-        palette_dark.semantic_accent_border
-    } else {
-        subtle
-    };
-    line.bg(color).w(px(thickness)).h_full()
-}
+type Release = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 拖拽期间才存在的全窗监听：任何位置松开都结束，指针移出窗口也结束。
-fn drag_listeners(
-    cursor: CursorStyle,
-    drag: Option<Handler<MouseMoveEvent>>,
-    end: Option<Handler<()>>,
-) -> impl IntoElement {
+fn drag_listeners(drag: Option<Handler<MouseMoveEvent>>, release: Release) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, (), window: &mut Window, _cx: &mut App| {
-            let _ = cursor;
             window.on_mouse_event({
-                let drag = drag.clone();
-                let end = end.clone();
+                let release = release.clone();
                 move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Bubble {
+                    if phase != gpui::DispatchPhase::Capture {
                         return;
                     }
-                    if event.pressed_button != Some(MouseButton::Left) {
-                        // 指针移出窗口后松开，移动事件才先到：这里兜底结束。
-                        if let Some(f) = &end {
-                            f(&(), window, cx);
-                            window.refresh();
-                        }
+                    if event.pressed_button != Some(MouseButton::Left) || !window.is_window_active()
+                    {
+                        release(window, cx);
                         return;
                     }
                     if let Some(f) = &drag {
@@ -170,16 +174,9 @@ fn drag_listeners(
                     }
                 }
             });
-            window.on_mouse_event({
-                let end = end.clone();
-                move |_: &MouseUpEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Bubble {
-                        return;
-                    }
-                    if let Some(f) = &end {
-                        f(&(), window, cx);
-                        window.refresh();
-                    }
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
+                    release(window, cx);
                 }
             });
         },
