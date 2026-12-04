@@ -239,6 +239,58 @@ fn tab_and_shift_tab_traverse_the_workbench(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (connection, mut request) = DaemonConnection::recording();
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("right-tab:3").is_none());
+    visual.simulate_resize(size(px(1000.0), px(720.0)));
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    window
+        .update(cx, |shell, _, _| shell.connection = Some(connection))
+        .expect("隔离记录连接");
+    click(visual, "right-tab:3");
+    assert!(visual.debug_bounds("terminal-guide").is_some());
+    assert!(request().is_none());
+    click(visual, "right-tab:0");
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::RevealWorkspace {
+                    project_id: "p".into(),
+                    workspace_id: "w".into(),
+                },
+                window,
+                cx,
+            );
+            shell.apply_daemon_update(DaemonUpdate::Status(online_pty()), window, cx);
+        })
+        .expect("抽屉打开后选择工作区并完成握手");
+    click(visual, "right-tab:3");
+    assert!(matches!(request().expect("抽屉内必须打开终端").operation,
+        WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(args) if args.workspace_id == "w")));
+    click(visual, "right-tab:3");
+    assert!(request().is_none(), "在途打开请求不得重复");
+}
+
+fn online_pty() -> DaemonStatus {
+    DaemonStatus {
+        state: ConnectionState::Online,
+        capabilities: Some(DaemonFeatureSet::from_features([
+            DaemonFeature::ControlledPty,
+        ])),
+        ..DaemonStatus::default()
+    }
+}
+
+#[gpui::test]
 fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut TestAppContext) {
     init(cx, TimelineSnapshot::default());
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);

@@ -1918,8 +1918,15 @@ impl WorkbenchShell {
     /// 1. 从未加载过（`Idle` / 无根清单）；
     /// 2. 上次因「还没有工作区会话/工作区」而降级，但**现在有了** → 自动重试一次。
     ///    首屏快照可能晚于右栏渲染，不重试就会一直停在降级空态（真实缺陷，实机复现过）。
+    fn inspector_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
+        rendered(plan.inspector)
+            && self.state.inspector.visible
+            && !self.state.overlay.right_drawer_open()
+    }
+
     fn ensure_inspector_data(&mut self, cx: &mut Context<Self>) {
-        if !self.state.inspector.visible {
+        if !self.inspector_is_docked(self.current_plan()) && !self.state.overlay.right_drawer_open()
+        {
             return;
         }
         let has_workspace = self.active_workspace_id().is_some();
@@ -2810,6 +2817,8 @@ impl WorkbenchShell {
     }
 
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
         // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
         self.ensure_inspector_data(cx);
         if let Some(snapshot) = self.pending_composer_snapshot.take() {
@@ -3062,15 +3071,12 @@ impl Render for WorkbenchShell {
         }
         self.schedule_theme_frame(window, cx);
         let palette = theme_state::current(cx).palette();
-        let viewport = window.viewport_size();
-        self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
         let drawer_open = self.state.overlay.right_drawer_open();
         let geometry =
             WorkbenchGeometry::for_logical_size(self.last_viewport.0, self.last_viewport.1);
         let plan = geometry.plan;
         let sidebar_docked = rendered(plan.sidebar) && self.state.sidebar.visible;
-        let inspector_docked =
-            rendered(plan.inspector) && self.state.inspector.visible && !drawer_open;
+        let inspector_docked = self.inspector_is_docked(plan);
         let (left_width, right_width) =
             self.docked_widths(self.last_viewport.0, sidebar_docked, inspector_docked);
         let inspector_width = if drawer_open {
