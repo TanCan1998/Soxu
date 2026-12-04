@@ -133,6 +133,6 @@
 - **决策**：**冻结现有增量修补，转向以纯自研 GPUI 组件库为核心的分批重设计**：
   1. **新建独立零业务依赖 crate `crates/soxu-ui`**（吸收 `arke-ui` 分层）：只依赖原生 `gpui-pre =0.3.14` 与纯基础库，沉淀 `theme`（`tokens.rs`、`Palette`、`sp()`/`px()`）、SVG `assets`、`a11y`、`keynav`、`motion`（`PulseClock` 30fps+lease+stride、`WidthTween`、`Cue`/`Leaving`）、`measure`、`scrollbar`、`splitter`、`popup`/`menu`、`text_input`、`text_editor` 与全套复用控件；`soxu-desktop` 单向依赖并薄层重导出令牌。
   2. **一步到位彻底移除 `gpui-component` 与 `theme/bridge.rs`**：Wave 1（`#338`）即自研单行 `TextInput`、多行 `TextEditor`、自绘 `OverlayScrollbar` 与 `PrepaintMeasure`，从根 `Cargo.toml` 与 `soxu-desktop` 移除 `gpui-component`，解耦皮肤双轨；继续保持原生 `gpui-pre =0.3.14` 线，不迁移 `bezel-gpui`，不引入 `third_party` patch。
-  3. **保留集中归约 + 拆分 8 个独立 `Entity`**：保留 `WorkbenchState` + `ActionBus` 单点归约与已单测业务纯逻辑，按 Wave 2–3 将 `WorkbenchShell` 拆分为 8 个子实体消除整树重绘，逐批用 `#330` 四视口基线与 `REVIEW-TEMPLATE §2.4` 不变量表对照回归。
+  3. **保留集中归约 + `Entity::cached` 局部重绘 + 原生高刷动效**：保留 `WorkbenchState` + `ActionBus` 单点归约与已单测业务纯逻辑，按 Wave 2–3 将 `WorkbenchShell` 拆分为 8 个以 `Entity::cached` 挂载的独立子实体与微叶节点，配合分域 `cx.observe` 实现只渲染变动组件；前台动效默认跟随显示器原生 VSync（90Hz–144Hz+，极端 CPU 压力保底 ≥ 60Hz，无租约/后台自动停表，不以 15–30Hz 低帧阉割流畅度），内置 `SOXU_FRAME_LOG` 零开销帧探针，逐批用 `#330` 四视口基线与 `REVIEW-TEMPLATE §2.4` 不变量表对照回归。
 - **非目标 / 硬约束**：不改 `crates/soxu-protocol` 线缆、Daemon 服务端语义或 `apps/mobile-web` PWA；不改 `design-system/soxu/tokens.json` 值（仅更新 `sync-design-tokens.mjs` 输出路径至 `crates/soxu-ui/src/theme/tokens.rs`）。
 - **与 `#322` 的关系**：`#322` 已于 `cd1492a`（PR `#328`）合入 `main`，后续 GUI 重设计直接复用其工作区注册与无会话 Diff 契约。
