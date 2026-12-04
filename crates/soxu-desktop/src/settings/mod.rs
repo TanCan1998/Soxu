@@ -26,7 +26,7 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 
 mod view;
-pub(crate) use view::render_interactive;
+pub(crate) use view::{is_recorded_search_chord, render_interactive};
 
 /// 7 大设置分区数量。
 pub const SECTION_COUNT: usize = 7;

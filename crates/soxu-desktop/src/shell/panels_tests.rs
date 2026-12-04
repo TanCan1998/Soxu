@@ -1,0 +1,348 @@
+use super::*;
+use crate::daemon::WorkerRequest;
+use crate::right_panel::{DiffFile, DiffLoadState, RightPanelTab};
+use crate::timeline::model::{TimelineRow, TimelineRowKind, TurnSnapshot};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use soxu_protocol::{
+    DaemonEvent, DaemonFeatureSet, EventEnvelope, GitPathChange, GitPathChangeKind,
+    OpenPtyResponse, PtyCommandResult, PtyEvent, PtyOutputChunk, PtySessionId, PtySessionSnapshot,
+    PtySessionState, PtySize,
+};
+
+fn init(cx: &mut TestAppContext, timeline: TimelineSnapshot) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(timeline));
+    });
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Windows,
+        target: gpui::PlatformTarget::Native,
+    });
+}
+
+fn click(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .expect("真实布局中存在操作目标");
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppContext) {
+    let turns = (0..4)
+        .map(|index| TurnSnapshot::new(index as u64 + 1, index, "问题", index))
+        .collect();
+    let rows = (0..4)
+        .map(|index| TimelineRow::new(index, TimelineRowKind::AssistantMessage, "实际正文", 1))
+        .collect();
+    init(cx, TimelineSnapshot::new(turns, rows, None));
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let assert_layout = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        let canvas = visual.debug_bounds("workbench-canvas").expect("中栏布局");
+        let content = visual
+            .debug_bounds("timeline-content")
+            .expect("非空时间线布局");
+        let row = visual.debug_bounds("timeline-row:0").expect("首行布局");
+        let rail = visual.debug_bounds("timeline-rail").expect("多轮导航轨");
+        assert_eq!(content.left() - canvas.left(), px(16.0));
+        assert_eq!(row.left(), content.left());
+        assert!(row.right() <= rail.left(), "正文不得越过导航轨");
+        assert_eq!(rail.right(), canvas.right());
+    };
+    assert_layout(visual);
+    visual.simulate_resize(size(px(1120.0), px(720.0)));
+    assert_layout(visual);
+    visual.simulate_resize(size(px(1000.0), px(720.0)));
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            );
+        })
+        .expect("工作台可打开抽屉");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            );
+        })
+        .expect("工作台可关闭抽屉");
+    visual.simulate_resize(size(px(1120.0), px(720.0)));
+    assert_layout(visual);
+    assert!(visual.debug_bounds("right-drawer").is_none());
+}
+
+#[gpui::test]
+fn right_filter_accepts_chinese_and_does_not_repaint_siblings(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (siblings, right) = window
+        .update(cx, |shell, _, cx| {
+            let diff = &mut shell.state.right_panel.diff;
+            diff.load = DiffLoadState::Ready;
+            diff.set_files(
+                ["src/中文.rs", "src/other.rs"]
+                    .into_iter()
+                    .map(|path| {
+                        DiffFile::new(
+                            GitPathChange {
+                                path: path.to_owned(),
+                                previous_path: None,
+                                kind: GitPathChangeKind::Modified,
+                            },
+                            1,
+                            0,
+                        )
+                    })
+                    .collect(),
+            );
+            cx.notify();
+            (
+                [
+                    shell.titlebar.entity_id(),
+                    shell.sidebar.entity_id(),
+                    shell.statusbar.entity_id(),
+                    shell.timeline.entity_id(),
+                    shell.composer.entity_id(),
+                ],
+                shell.right_panel.entity_id(),
+            )
+        })
+        .expect("挂载非空差异夹具");
+    visual.run_until_parked();
+    click(visual, "diff-filter");
+    visual.simulate_keystrokes("end");
+    visual.run_until_parked();
+    let baseline = siblings.map(soxu_ui::redraw::renders);
+    let right_before = soxu_ui::redraw::renders(right);
+    assert!(baseline.iter().all(|count| *count > 0));
+    let assert_filter = |cx: &mut TestAppContext, value: &str, count: usize| {
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.diff_filter_field.read(cx).text(), value);
+                assert_eq!(shell.state.right_panel.diff.filter, value);
+                assert_eq!(shell.state.right_panel.diff.filtered_files().len(), count);
+            })
+            .expect("过滤值由实际编辑事件提交");
+    };
+    assert_filter(cx, "", 2);
+    visual.simulate_input("中文");
+    visual.run_until_parked();
+    assert_filter(cx, "中文", 1);
+    assert!(soxu_ui::redraw::renders(right) > right_before);
+    assert_eq!(siblings.map(soxu_ui::redraw::renders), baseline);
+    visual.simulate_keystrokes("ctrl-a backspace");
+    visual.run_until_parked();
+    assert_filter(cx, "", 2);
+    assert_eq!(siblings.map(soxu_ui::redraw::renders), baseline);
+
+    window
+        .update(cx, |shell, window, cx| shell.diff_focus.focus(window, cx))
+        .expect("右栏焦点");
+    visual.run_until_parked();
+    let stable = siblings.map(soxu_ui::redraw::renders);
+    visual.simulate_keystrokes("right");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.right_panel.active, RightPanelTab::Files)
+        })
+        .expect("按键已切换页签");
+    assert!(visual.debug_bounds("files-filter").is_some());
+    assert_eq!(siblings.map(soxu_ui::redraw::renders), stable);
+}
+
+#[gpui::test]
+fn splitters_drag_clamp_and_release_outside(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活测试窗口");
+    let drag = |visual: &mut VisualTestContext, selector, delta| {
+        let center = visual
+            .debug_bounds(selector)
+            .expect("分隔条已布局")
+            .center();
+        let outside = center + gpui::point(px(delta), px(0.0));
+        visual.simulate_mouse_move(center, None, Modifiers::none());
+        visual.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        assert!(visual.update(|window, _| window.is_window_active()));
+        visual.simulate_mouse_move(outside, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+    };
+    visual.run_until_parked();
+    drag(visual, "sidebar-splitter", 76.0);
+    drag(visual, "inspector-splitter", -300.0);
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.sidebar.width, 336.0);
+            assert!(shell.state.inspector.width > PanelId::Inspector.default_width());
+            assert!(shell.panel_drag.is_none(), "移出命中区释放要结束两次拖拽");
+        })
+        .expect("稳定宽度");
+    assert!(
+        visual
+            .debug_bounds("workbench-canvas")
+            .expect("中栏存在")
+            .size
+            .width
+            >= px(380.0)
+    );
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ResetPanelWidth(PanelId::Sidebar),
+                window,
+                cx,
+            );
+            assert_eq!(shell.state.sidebar.width, PanelId::Sidebar.default_width());
+        })
+        .expect("设置页使用的同一动作重置宽度");
+}
+
+#[gpui::test]
+fn tab_and_shift_tab_traverse_the_workbench(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let focused = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |_, window, cx| window.focused(cx))
+            .expect("当前焦点")
+    };
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    let first = focused(cx).expect("首个停靠点");
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    assert_ne!(focused(cx), Some(first.clone()));
+    visual.simulate_keystrokes("shift-tab");
+    visual.run_until_parked();
+    assert_eq!(focused(cx), Some(first));
+}
+
+#[gpui::test]
+fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (connection, mut request) = DaemonConnection::recording();
+    window
+        .update(cx, |shell, _, _| shell.connection = Some(connection))
+        .expect("隔离记录连接");
+    visual.run_until_parked();
+    click(visual, "right-tab:3");
+    assert!(visual.debug_bounds("terminal-guide").is_some());
+    assert!(visual.debug_bounds("terminal-output-scroll").is_none());
+    assert!(request().is_none());
+    window
+        .update(cx, |shell, window, cx| {
+            assert_eq!(shell.state.right_panel.active, RightPanelTab::Terminal);
+            assert!(shell.state.right_panel.terminal.active_pty_id().is_none());
+            shell.dispatch_workbench(
+                WorkbenchAction::RevealWorkspace {
+                    project_id: "project-fixture".into(),
+                    workspace_id: "workspace-fixture".into(),
+                },
+                window,
+                cx,
+            );
+            shell.apply_daemon_update(
+                DaemonUpdate::Status(DaemonStatus {
+                    state: ConnectionState::Online,
+                    ..DaemonStatus::default()
+                }),
+                window,
+                cx,
+            );
+        })
+        .expect("选择工作区但尚未协商终端");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-guide").is_some());
+    assert!(request().is_none());
+    let online = DaemonStatus {
+        state: ConnectionState::Online,
+        capabilities: Some(DaemonFeatureSet::from_features([
+            DaemonFeature::ControlledPty,
+        ])),
+        ..DaemonStatus::default()
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(online.clone()), window, cx)
+        })
+        .expect("能力协商完成");
+    visual.run_until_parked();
+    let opening = request().expect("允许路径必须实际请求 OpenPty");
+    assert!(
+        matches!(opening.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(args) if args.workspace_id == "workspace-fixture"))
+    );
+    let pty_id = PtySessionId::try_from("pty-fixture".to_owned()).expect("合法 PTY ID");
+    let session = PtySessionSnapshot {
+        pty_id: pty_id.clone(),
+        workspace_id: "workspace-fixture".into(),
+        size: PtySize::new(80, 24).expect("合法尺寸"),
+        state: PtySessionState::Running,
+        exit: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Response {
+                    request_id: opening.request_id,
+                    outcome: RequestOutcome::Ok(Box::new(RpcResultData::ControlledPty(
+                        PtyCommandResult::Opened(OpenPtyResponse { session }),
+                    ))),
+                },
+                window,
+                cx,
+            );
+            let echo = PtyOutputChunk::split_output(&pty_id, 0, "受控终端回显");
+            shell.apply_daemon_update(
+                DaemonUpdate::Events {
+                    events: echo
+                        .into_iter()
+                        .map(|chunk| {
+                            EventEnvelope::new(1, DaemonEvent::PtyActivity(PtyEvent::Output(chunk)))
+                        })
+                        .collect(),
+                    status: online,
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("类型化回包与回显进入真实窗口");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-guide").is_none());
+    assert!(visual.debug_bounds("terminal-output-scroll").is_some());
+    window
+        .update(cx, |shell, _, _| {
+            let terminal = &shell.state.right_panel.terminal;
+            assert!(terminal.accepts_input());
+            assert_eq!(
+                terminal.active().map(|view| view.buffer.text()),
+                Some("受控终端回显")
+            );
+        })
+        .expect("终端接收回显");
+}

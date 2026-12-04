@@ -27,9 +27,13 @@ use soxu_protocol::{
     HandoffSelection, ModelDescriptor, PermissionLevel, QueuedMessageItem, SessionSummary,
     SessionTarget, StateSnapshot, ThinkingEffort, TurnLifecycleState, WorkspaceSummary,
 };
-use soxu_ui::scrollbar::ScrollArea;
 use soxu_ui::text_editor::{TextEditor, TextEditorEvent, TextEditorState};
-use std::collections::{BTreeMap, BTreeSet};
+use soxu_ui::{measure::PrepaintMeasure, scrollbar::ScrollArea};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use crate::composer::changes::ChangeSummary;
 use crate::composer::chips::{ChipSet, PLUS_MENU_ITEMS, PlusMenuSection, filter_slash_commands};
@@ -176,6 +180,12 @@ impl Default for SessionComposer {
     }
 }
 
+#[derive(Clone)]
+struct CacheSlot {
+    shell: gpui::EntityId,
+    height: Rc<Cell<gpui::Pixels>>,
+}
+
 /// 输入舱 GPUI 实体。
 pub struct ComposerView {
     editor: Entity<TextEditorState>,
@@ -190,6 +200,8 @@ pub struct ComposerView {
     switch_pending: BTreeSet<String>,
     inline_status: Option<(bool, String)>,
     control_focuses: BTreeMap<String, FocusHandle>,
+    cache_slot: Option<CacheSlot>,
+    panel_geometry: Option<ComposerGeometry>,
 }
 
 impl EventEmitter<ComposerEvent> for ComposerView {}
@@ -230,6 +242,30 @@ impl ComposerView {
             switch_pending: BTreeSet::new(),
             inline_status: None,
             control_focuses: BTreeMap::new(),
+            cache_slot: None,
+            panel_geometry: None,
+        }
+    }
+
+    /// 绑定壳层的缓存占位；真实高度在预绘制阶段测得。
+    pub(crate) fn with_cache_slot(mut self, shell: gpui::EntityId) -> Self {
+        self.cache_slot = Some(CacheSlot {
+            shell,
+            height: Rc::new(Cell::new(px(112.0))),
+        });
+        self
+    }
+
+    pub(crate) fn cached_height(&self) -> gpui::Pixels {
+        self.cache_slot
+            .as_ref()
+            .map_or(px(112.0), |slot| slot.height.get())
+    }
+
+    pub(crate) fn sync_geometry(&mut self, geometry: ComposerGeometry, cx: &mut Context<Self>) {
+        if self.panel_geometry != Some(geometry) {
+            self.panel_geometry = Some(geometry);
+            cx.notify();
         }
     }
 
@@ -1492,7 +1528,9 @@ impl Render for ComposerView {
         let viewport = window.viewport_size();
         let width = viewport.width.as_f32();
         let plan = LayoutPlan::for_width(width);
-        let geometry = ComposerGeometry::for_default_panels(width, &plan);
+        let geometry = self
+            .panel_geometry
+            .unwrap_or_else(|| ComposerGeometry::for_default_panels(width, &plan));
         let active_id = self.active_session.clone();
         let current = self.current_session();
         let active_known = current.is_some();
@@ -2227,10 +2265,21 @@ impl Render for ComposerView {
         column = column.child(frame);
 
         div()
+            .relative()
             .w_full()
             .flex()
+            .flex_none()
             .justify_center()
             .child(column)
+            .when_some(self.cache_slot.clone(), |root, slot| {
+                root.child(PrepaintMeasure::new(move |bounds, window, _| {
+                    let height = bounds.size.height;
+                    if height > px(0.0) && (height - slot.height.get()).abs() > px(0.5) {
+                        slot.height.set(height);
+                        window.on_next_frame(move |_, cx| cx.notify(slot.shell));
+                    }
+                }))
+            })
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.handle_capture_key(event, window, cx) {
                     cx.stop_propagation();

@@ -8,15 +8,25 @@
 //! 轮次跳转（[`TimelineView::jump_to_turn`]）、行展开（[`TimelineView::toggle_row`]）、
 //! 合批提交（[`TimelineView::commit_due`]）。视图层只负责把状态画出来。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use gpui::prelude::*;
 use gpui::{
-    AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Hsla, KeyDownEvent,
-    Render, ScrollDelta, ScrollEvent, SharedString, Window, div, px,
+    AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Hsla, KeyDownEvent, Render,
+    ScrollDelta, ScrollEvent, SharedString, Window, div, px,
 };
 use soxu_protocol::{ApprovalResolutionKind, PendingUserInputAnswerItem, ToolCallStatus};
-use soxu_ui::{measure::PrepaintMeasure, scrollbar::ScrollArea};
+use soxu_ui::{
+    a11y::A11yExt,
+    components::{CodeRole, CodeSpan, CodeView},
+    keynav::ActivationExt,
+    measure::PrepaintMeasure,
+    scrollbar::{self, ScrollArea, Scrollable, ScrollbarState},
+};
 
 use crate::composer::hsla_transparent;
 use crate::layout::WorkbenchGeometry;
@@ -184,12 +194,7 @@ fn tool_status_label(status: ToolCallStatus) -> &'static str {
     }
 }
 
-/// 键盘激活只接受 Enter / Space，避免普通字符输入误触按钮。
-fn is_activation_key(event: &KeyDownEvent) -> bool {
-    matches!(event.keystroke.key.as_str(), "enter" | "space")
-}
-
-/// 同时支持鼠标点击与 Enter / Space 的卡片可交互元素。
+/// 为卡片动作统一提供鼠标、键盘和辅助技术的激活入口。
 fn activate<F>(
     element: gpui::Stateful<Div>,
     cx: &mut Context<TimelineView>,
@@ -198,18 +203,7 @@ fn activate<F>(
 where
     F: Fn(&mut TimelineView, &mut Window, &mut Context<TimelineView>) + Clone + 'static,
 {
-    let click_action = action.clone();
-    element
-        .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
-            click_action(this, window, cx);
-            cx.stop_propagation();
-        }))
-        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            if is_activation_key(event) {
-                action(this, window, cx);
-                cx.stop_propagation();
-            }
-        }))
+    element.on_activation(cx, action)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -275,8 +269,32 @@ fn card_button(
                 .active(move |style| style.bg(pressed_bg))
         })
         .focus_visible(move |style| style.border_color(focus_ring))
-        .aria_label(SharedString::from(label.to_owned()))
+        .a11y_button(label.to_owned())
+        .a11y_disabled(!enabled)
         .child(SharedString::from(label.to_owned()))
+}
+
+#[derive(Clone)]
+struct TimelineScroll {
+    viewport: gpui::Pixels,
+    maximum: gpui::Pixels,
+    offset: gpui::Pixels,
+    requested: Rc<Cell<Option<gpui::Pixels>>>,
+}
+
+impl Scrollable for TimelineScroll {
+    fn viewport_height(&self) -> gpui::Pixels {
+        self.viewport
+    }
+    fn max_offset(&self) -> gpui::Pixels {
+        self.maximum
+    }
+    fn scrolled(&self) -> gpui::Pixels {
+        self.offset
+    }
+    fn scroll_to(&self, offset: gpui::Pixels) {
+        self.requested.set(Some(offset));
+    }
 }
 
 /// 主对话画布时间线视图。
@@ -290,6 +308,8 @@ pub struct TimelineView {
     cadence: StreamCadence,
     /// 滚动偏移（px）。
     scroll_offset: f32,
+    scrollbar: Rc<ScrollbarState>,
+    scroll_request: Rc<Cell<Option<gpui::Pixels>>>,
     /// 最近一次渲染时的中栏可用高度（px）。
     viewport_height: f32,
     /// 时间线容器实测高度；首帧尚未测量时为 `None`。
@@ -335,6 +355,8 @@ impl TimelineView {
             snapshot,
             cadence: StreamCadence::new(),
             scroll_offset: 0.0,
+            scrollbar: ScrollbarState::new(),
+            scroll_request: Rc::default(),
             viewport_height: 0.0,
             measured_viewport_height: None,
             measured_viewport_width: None,
@@ -747,6 +769,7 @@ impl TimelineView {
                 let id = checkpoint_id.clone();
                 let pill = div()
                     .id(("timeline-checkpoint", row.id as usize))
+                    .a11y_button(format!("预览{}", row.title))
                     .track_focus(&focus)
                     .tab_index(0)
                     .tab_stop(true)
@@ -811,6 +834,8 @@ impl TimelineView {
                 let status_label = tool_status_label(target.status);
                 let header = div()
                     .id(("tool-head", row_id as usize))
+                    .a11y_button(row.title.clone())
+                    .aria_expanded(expanded)
                     .track_focus(&head_focus)
                     .tab_index(0)
                     .tab_stop(true)
@@ -970,7 +995,19 @@ impl TimelineView {
                                             )
                                             .text_size(px(11.0))
                                             .text_color(palette.text_primary)
-                                            .child(target.preview_lines.join("\n")),
+                                            .child(CodeView::new(
+                                                ("tool-output-code", row.id as usize),
+                                                target
+                                                    .preview_lines
+                                                    .iter()
+                                                    .map(|line| {
+                                                        vec![CodeSpan::new(
+                                                            line.clone(),
+                                                            CodeRole::Plain,
+                                                        )]
+                                                    })
+                                                    .collect(),
+                                            )),
                                     )
                                     .max_height(px(
                                         crate::timeline::model::TOOL_DETAIL_MAX_HEIGHT_PX,
@@ -1030,6 +1067,8 @@ impl TimelineView {
         let focus = self.focus_for(&format!("generic-card:{row_id}"), cx);
         let clickable = div()
             .id(("timeline-card", row_id as usize))
+            .role(gpui::Role::Button)
+            .aria_expanded(expanded)
             .track_focus(&focus)
             .tab_index(0)
             .tab_stop(true)
@@ -1127,6 +1166,8 @@ impl TimelineView {
         let head_focus = self.focus_for(&head_key, cx);
         let header = div()
             .id(("approval-head", row_id as usize))
+            .a11y_button(row.title.clone())
+            .aria_expanded(expanded)
             .track_focus(&head_focus)
             .tab_index(0)
             .tab_stop(true)
@@ -1460,6 +1501,8 @@ impl TimelineView {
         let head_focus = self.focus_for(&head_key, cx);
         let header = div()
             .id(("ask-head", row_id as usize))
+            .a11y_button(row.title.clone())
+            .aria_expanded(expanded)
             .track_focus(&head_focus)
             .tab_index(0)
             .tab_stop(true)
@@ -1555,6 +1598,9 @@ impl TimelineView {
             let shortcut_question_id = question.question_id.clone();
             let row = div()
                 .id(SharedString::from(format!("ask-option-{row_id}-{index}")))
+                .role(gpui::Role::ListBoxOption)
+                .aria_selected(is_selected)
+                .a11y_disabled(disabled)
                 .track_focus(&focus)
                 .tab_index(index as isize)
                 .tab_stop(!disabled)
@@ -1825,14 +1871,21 @@ impl TimelineView {
 
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        soxu_ui::redraw::drawing(cx.entity_id());
         let palette = theme_state::current(cx).palette();
         let size = window.viewport_size();
-        let width = size.width.as_f32();
-        let canvas_width = self.measured_viewport_width.unwrap_or(width);
+        let canvas_width = self.measured_viewport_width.unwrap_or_else(|| {
+            WorkbenchGeometry::for_logical_size(size.width.as_f32(), size.height.as_f32())
+                .canvas_width
+        });
         let available = self
             .measured_viewport_height
             .unwrap_or_else(|| fallback_viewport_height(size.height.as_f32()));
         self.sync_viewport_height(available);
+        if let Some(offset) = self.scroll_request.take() {
+            self.scroll_by(offset.as_f32() - self.scroll_offset);
+        }
         let rail_layout = rail::layout(self.snapshot.turns().len(), available);
         // 导航轨与阅读列同排占宽，先扣除再钳制，避免 760px 固定宽度在中栏变窄时两侧溢出被裁。
         let rail_gutter = if rail_layout.visible {
@@ -1840,8 +1893,9 @@ impl Render for TimelineView {
         } else {
             0.0
         };
-        let measure = WorkbenchGeometry::for_logical_size(width, size.height.as_f32())
-            .canvas_content_width(rail_gutter);
+        let gutter = spacing::SPACE_4_PX;
+        let measure = (canvas_width - rail_gutter - 2.0 * gutter)
+            .clamp(0.0, crate::tokens::layout::TRANSCRIPT_MAX_WIDTH_PX);
 
         let (virtual_window, at_bottom) = {
             let metrics = &self.metrics;
@@ -1879,11 +1933,14 @@ impl Render for TimelineView {
         // 放到它在完整对话流中的真实位置。缺少这一步时，首行会被推出容器，
         // 窗口越小越容易表现为整块空白。
         let mut column = div()
+            .debug_selector(|| "timeline-content".into())
             .relative()
             .top(px(-self.scroll_offset))
             .flex()
             .flex_col()
-            .w(px(measure));
+            .w_full()
+            .min_w_0()
+            .max_w(px(measure));
         if let Some(label) = self.snapshot.live_steps() {
             column = column.child(
                 div()
@@ -1914,7 +1971,9 @@ impl Render for TimelineView {
         for (index, row) in window_rows.iter().enumerate() {
             let global_index = start + index;
             let mut rendered = div()
+                .debug_selector(move || format!("timeline-row:{global_index}"))
                 .w_full()
+                .min_w_0()
                 .child(self.row_element(window, &palette, row, measure, cx));
             if global_index + 1 < total_rows {
                 rendered = rendered.pb(px(TURN_GAP_PX));
@@ -1953,6 +2012,7 @@ impl Render for TimelineView {
                 .tab_stop(true)
                 .focus_visible(move |style| style.bg(focus_ring))
                 .cursor_pointer()
+                .role(gpui::Role::Button)
                 .aria_label(format!("跳转到第 {} 轮", index + 1))
                 .w(px(tick_width))
                 .h(px(rail_layout.tick_height))
@@ -2038,9 +2098,17 @@ impl Render for TimelineView {
 
         let weak_view = cx.weak_entity();
         let view_id = cx.entity_id();
+        let scroll_surface = TimelineScroll {
+            viewport: px(available),
+            maximum: px((self.metrics.total_height() - available).max(0.0)),
+            offset: px(self.scroll_offset),
+            requested: self.scroll_request.clone(),
+        };
 
         div()
+            .debug_selector(|| "timeline-viewport".into())
             .relative()
+            .size_full()
             .flex()
             .flex_row()
             .flex_1()
@@ -2049,6 +2117,8 @@ impl Render for TimelineView {
             .bg(palette.surface_canvas)
             .child(
                 div()
+                    .relative()
+                    .px(px(gutter))
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -2059,11 +2129,13 @@ impl Render for TimelineView {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
                         this.on_scroll(event, cx);
                     }))
-                    .child(column),
+                    .child(column)
+                    .child(scrollbar::vertical(&scroll_surface, &self.scrollbar)),
             )
             .when(rail_layout.visible, |root| {
                 root.child(
                     div()
+                        .debug_selector(|| "timeline-rail".into())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -2121,6 +2193,8 @@ mod tests {
             snapshot,
             cadence: StreamCadence::new(),
             scroll_offset: 0.0,
+            scrollbar: ScrollbarState::new(),
+            scroll_request: Rc::default(),
             viewport_height: 300.0,
             measured_viewport_height: Some(300.0),
             measured_viewport_width: Some(800.0),
