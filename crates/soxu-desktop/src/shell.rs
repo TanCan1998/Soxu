@@ -119,8 +119,6 @@ pub struct WorkbenchShell {
     requests: RequestTracker,
     /// 运行中打断的客户端两阶段协调（停止确认 + 空闲事件）。
     interrupts: InterruptCoordinator,
-    /// 从后台读循环收下、等待下一帧在有窗口上下文里回滚/回填的请求结局。
-    pending_resolutions: Vec<RequestResolution>,
     /// 快照到达后待应用给输入舱的会话/权限/能力。
     pending_composer_snapshot: Option<Arc<StateSnapshot>>,
     /// 已应用到输入舱的会话 ID，用于检测页签切换。
@@ -177,7 +175,10 @@ pub struct WorkbenchShell {
 struct DaemonViewState {
     status: DaemonStatus,
     projection: DaemonProjection,
-    applied_events: u64,
+    /// 本地投影修订号，跨重连也不重用；普通快照不携带服务端游标。
+    projection_revision: u64,
+    /// 同一时间只允许一次全量刷新，按请求 ID 结算。
+    snapshot_refresh: Option<(String, u64)>,
 }
 
 impl WorkbenchShell {
@@ -192,7 +193,7 @@ impl WorkbenchShell {
         let connection = if cx.try_global::<PreviewTimeline>().is_some() {
             None
         } else {
-            Self::start_daemon(&mut daemon, cx)
+            Self::start_daemon(&mut daemon, window, cx)
         };
 
         let focus_handles = ShellFocusHandles {
@@ -258,7 +259,6 @@ impl WorkbenchShell {
             connection,
             requests: RequestTracker::new(),
             interrupts: InterruptCoordinator::new(),
-            pending_resolutions: Vec::new(),
             pending_composer_snapshot: None,
             composer_session: None,
             chat_sessions: std::collections::BTreeMap::new(),
@@ -378,6 +378,7 @@ impl WorkbenchShell {
     /// 启动后台连接线程并把更新泵入 UI。
     fn start_daemon(
         daemon: &mut DaemonViewState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<DaemonConnection> {
         let endpoint = match DaemonEndpoint::from_env() {
@@ -387,21 +388,29 @@ impl WorkbenchShell {
                 return None;
             }
         };
-        let (connection, mut updates) =
-            match DaemonConnection::start(endpoint, RetryPolicy::default()) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    daemon.status.last_error = Some(error.to_string());
-                    return None;
-                }
-            };
+        let (connection, updates) = match DaemonConnection::start(endpoint, RetryPolicy::default())
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                daemon.status.last_error = Some(error.to_string());
+                return None;
+            }
+        };
 
-        cx.spawn(async move |this, cx| {
+        Self::pump_daemon_updates(updates, window, cx);
+        Some(connection)
+    }
+
+    fn pump_daemon_updates(
+        mut updates: tokio::sync::mpsc::Receiver<DaemonUpdate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, window| {
             while let Some(update) = updates.recv().await {
                 let alive = this
-                    .update(cx, |shell: &mut Self, cx| {
-                        shell.apply_daemon_update(update, cx);
-                        cx.notify();
+                    .update_in(window, |shell: &mut Self, window, cx| {
+                        shell.apply_daemon_update(update, window, cx);
                     })
                     .is_ok();
                 if !alive {
@@ -410,24 +419,24 @@ impl WorkbenchShell {
             }
         })
         .detach();
-
-        Some(connection)
     }
 
     /// 应用一批后台更新（纯内存，无阻塞调用）。
-    fn apply_daemon_update(&mut self, update: DaemonUpdate, cx: &mut Context<Self>) {
+    fn apply_daemon_update(
+        &mut self,
+        update: DaemonUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match update {
             DaemonUpdate::Snapshot { snapshot, status } => {
-                self.daemon.projection.apply_snapshot(Arc::clone(&snapshot));
-                self.runtime.apply_snapshot(&snapshot);
-                self.record_chat_sessions(&snapshot);
                 self.daemon.status = status;
-                self.sync_snapshot_state(cx);
-                self.pending_composer_snapshot = Some(snapshot);
-                self.timeline_dirty = true;
-                self.force_timeline_flush = true;
+                self.apply_authoritative_snapshot(snapshot, window, cx);
             }
             DaemonUpdate::Events { events, status } => {
+                if !events.is_empty() {
+                    self.daemon.projection_revision += 1;
+                }
                 let mut idle_sessions = Vec::new();
                 for event in &events {
                     self.daemon.projection.apply_event(&event.payload);
@@ -480,10 +489,6 @@ impl WorkbenchShell {
                         _ => {}
                     }
                 }
-                self.daemon.applied_events = self
-                    .daemon
-                    .applied_events
-                    .saturating_add(u64::try_from(events.len()).unwrap_or(u64::MAX));
                 self.daemon.status = status;
                 self.sync_snapshot_state(cx);
                 for session_id in idle_sessions {
@@ -491,6 +496,12 @@ impl WorkbenchShell {
                 }
             }
             DaemonUpdate::Status(status) => {
+                if status.last_applied != self.daemon.status.last_applied
+                    || matches!(status.state, ConnectionState::Online)
+                        != matches!(self.daemon.status.state, ConnectionState::Online)
+                {
+                    self.daemon.projection_revision += 1;
+                }
                 self.daemon.status = status;
             }
             DaemonUpdate::Response {
@@ -498,7 +509,7 @@ impl WorkbenchShell {
                 outcome,
             } => {
                 if let Some(resolution) = self.requests.resolve(&request_id, outcome) {
-                    self.pending_resolutions.push(resolution);
+                    self.report_resolutions(std::iter::once(resolution), window, cx);
                 }
             }
             DaemonUpdate::RequestsFailed {
@@ -506,7 +517,7 @@ impl WorkbenchShell {
                 outcome,
             } => {
                 let resolutions = self.requests.resolve_many(&request_ids, outcome);
-                self.pending_resolutions.extend(resolutions);
+                self.report_resolutions(resolutions, window, cx);
             }
         }
         if self.daemon.projection.has_snapshot() {
@@ -514,6 +525,26 @@ impl WorkbenchShell {
         }
         self.sync_composer_connection(cx);
         self.sync_chrome(cx);
+        cx.notify();
+    }
+
+    /// 建连首屏和已通过修订号校验的刷新共享同一快照应用路径。
+    fn apply_authoritative_snapshot(
+        &mut self,
+        snapshot: Arc<StateSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.daemon.projection_revision += 1;
+        self.daemon.projection.apply_snapshot(Arc::clone(&snapshot));
+        self.daemon.status.counts = self.daemon.projection.counts();
+        self.runtime.apply_snapshot(&snapshot);
+        self.record_chat_sessions(&snapshot);
+        self.sync_snapshot_state(cx);
+        self.pending_composer_snapshot = Some(snapshot);
+        self.timeline_dirty = true;
+        self.force_timeline_flush = true;
+        self.flush_runtime_bindings(window, cx);
     }
 
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
@@ -660,16 +691,9 @@ impl WorkbenchShell {
         self.catalog = catalog;
     }
 
-    fn flush_pending_resolutions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let resolutions = std::mem::take(&mut self.pending_resolutions);
-        if !resolutions.is_empty() {
-            self.report_resolutions(resolutions, window, cx);
-        }
-    }
-
     fn report_resolutions(
         &mut self,
-        resolutions: Vec<RequestResolution>,
+        resolutions: impl IntoIterator<Item = RequestResolution>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -710,6 +734,15 @@ impl WorkbenchShell {
         error: &soxu_protocol::ActionableError,
         cx: &mut Context<Self>,
     ) {
+        if kind == PendingRequestKind::GetStateSnapshot
+            && self
+                .daemon
+                .snapshot_refresh
+                .as_ref()
+                .is_some_and(|(id, _)| Some(id.as_str()) == request_id)
+        {
+            self.daemon.snapshot_refresh = None;
+        }
         let message = format!(
             "{}；{}",
             error.summary_zh.trim(),
@@ -806,6 +839,48 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == PendingRequestKind::GetStateSnapshot {
+            let Some((id, projection_revision)) = &self.daemon.snapshot_refresh else {
+                return;
+            };
+            if id != request_id {
+                return;
+            }
+            let projection_revision = *projection_revision;
+            self.daemon.snapshot_refresh = None;
+            let RpcResultData::StateSnapshot(snapshot) = result else {
+                let error = unexpected_result_error();
+                self.push_error_toast(
+                    kind.failure_title(),
+                    error.summary_zh,
+                    error.remediation_zh,
+                    cx,
+                );
+                return;
+            };
+            // 回包自身没有 seq。若期间收到任何事件或权威快照，无法证明此回包更新，
+            // 宁可保留现有投影并允许重试，也不拿 latest_seq 冒充回包的版本。
+            if projection_revision != self.daemon.projection_revision
+                || !matches!(self.daemon.status.state, ConnectionState::Online)
+            {
+                self.toasts_push(
+                    ToastLevel::Info,
+                    "已保留更新的工作台状态".to_owned(),
+                    Some("刷新期间状态已改变，本次快照未应用；需要时可重新刷新".to_owned()),
+                    cx,
+                );
+                return;
+            }
+            self.apply_authoritative_snapshot(Arc::new(snapshot.clone()), window, cx);
+            self.sync_chrome(cx);
+            self.toasts_push(
+                ToastLevel::Success,
+                kind.success_label().to_owned(),
+                None,
+                cx,
+            );
+            return;
+        }
         if let RpcResultData::QuickChatCreated(chat) = result {
             self.state.tabs.open(SessionTab::new(
                 chat.chat_id.clone(),
@@ -2288,6 +2363,9 @@ impl WorkbenchShell {
         command: RpcCommand,
         cx: &mut Context<Self>,
     ) {
+        if kind == PendingRequestKind::GetStateSnapshot && self.daemon.snapshot_refresh.is_some() {
+            return;
+        }
         self.send_request_with_context(kind, command, None, cx);
     }
 
@@ -2314,6 +2392,10 @@ impl WorkbenchShell {
         };
         match connection.request(command) {
             Ok(request_id) => {
+                if kind == PendingRequestKind::GetStateSnapshot {
+                    self.daemon.snapshot_refresh =
+                        Some((request_id.clone(), self.daemon.projection_revision));
+                }
                 self.requests.begin_with_context(request_id, kind, context);
                 self.sync_statusbar(cx);
             }
@@ -2925,7 +3007,6 @@ impl Render for WorkbenchShell {
         soxu_ui::redraw::drawing(cx.entity_id());
         soxu_ui::a11y::sync(window);
         soxu_ui::frame_probe::frame_started();
-        self.flush_pending_resolutions(window, cx);
         self.flush_runtime_bindings(window, cx);
         if let Some(handle) = self.pending_focus.take().and_then(|t| self.handle_for(t)) {
             handle.focus(window, cx);
@@ -3378,7 +3459,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn refresh_button_reports_offline_and_enqueues_when_online(cx: &mut gpui::TestAppContext) {
+    fn refresh_button_reports_offline_and_applies_online_snapshots(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             soxu_ui::init(cx);
             cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
@@ -3396,9 +3477,13 @@ mod tests {
             visual.run_until_parked();
         };
         let (connection, mut request) = DaemonConnection::recording();
+        let (feed, updates) = tokio::sync::mpsc::channel(4);
         window
-            .update(cx, |shell, _, _| shell.connection = Some(connection))
-            .expect("安装通道夹具");
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                WorkbenchShell::pump_daemon_updates(updates, window, cx);
+            })
+            .expect("安装双向通道夹具");
         click_refresh(visual);
         assert!(
             visual.debug_bounds("workbench-toasts").is_some(),
@@ -3421,25 +3506,172 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("workbench-toasts").is_none());
 
+        feed.try_send(DaemonUpdate::Snapshot {
+            snapshot: Arc::new(refresh_fixture("before")),
+            status: DaemonStatus {
+                state: ConnectionState::Online,
+                latest_seq: Some(10),
+                last_applied: Some(10),
+                ..DaemonStatus::default()
+            },
+        })
+        .expect("后台发送在线首屏");
+        visual.run_until_parked();
+        click_refresh(visual);
+        assert!(visual.debug_bounds("sidebar-row:project:before").is_some());
+        let outgoing = request().expect("按钮实际投递命令");
+        assert_eq!(outgoing.command, RpcCommand::GetStateSnapshot);
+        assert!(request().is_none());
+        assert!(visual.debug_bounds("workbench-toasts").is_none());
+        feed.try_send(snapshot_response(outgoing, refresh_fixture("after")))
+            .expect("后台发送刷新回包");
+        visual.run_until_parked();
         window
             .update(cx, |shell, _, cx| {
+                assert_eq!(shell.state.tabs.active_id(), Some("after"));
+                assert_eq!(shell.composer.read(cx).active_session(), Some("after"));
+                assert_eq!(
+                    shell.daemon.status.last_applied,
+                    Some(10),
+                    "无游标回包不推进事件游标"
+                );
+                let toast = shell.state.toasts.latest().expect("应用之后才显示成功");
+                assert_eq!(
+                    (toast.level, toast.title.as_str()),
+                    (ToastLevel::Success, "已刷新工作台状态")
+                );
+            })
+            .expect("回包进入真实结算路径");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-row:project:before").is_none());
+        assert!(visual.debug_bounds("sidebar-row:project:after").is_some());
+        assert!(visual.debug_bounds("workbench-toasts").is_some());
+    }
+
+    fn refresh_fixture(id: &str) -> StateSnapshot {
+        StateSnapshot {
+            projects: vec![soxu_protocol::ProjectSummary {
+                project_id: id.into(),
+                name: format!("测试项目 {id}"),
+                display_path: "~/fixture".into(),
+                root_path: "fixture".into(),
+                is_git_repo: false,
+                default_branch: None,
+                aggregated_bucket: soxu_protocol::WorkspaceBucket::Done,
+                workspace_count: 0,
+            }],
+            sessions: vec![soxu_protocol::SessionSummary {
+                session_id: id.into(),
+                target: soxu_protocol::SessionTarget::QuickChat { chat_id: id.into() },
+                title: format!("测试会话 {id}"),
+                agent_id: "pi".into(),
+                model_id: String::new(),
+                thinking: None,
+                permission: Default::default(),
+                lifecycle: TurnLifecycleState::Idle,
+                bucket: soxu_protocol::WorkspaceBucket::Done,
+                archived: false,
+                native_session_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            }],
+            ..StateSnapshot::default()
+        }
+    }
+
+    fn snapshot_response(
+        request: crate::daemon::UiRequest,
+        snapshot: StateSnapshot,
+    ) -> DaemonUpdate {
+        DaemonUpdate::Response {
+            request_id: request.request_id,
+            outcome: RequestOutcome::Ok(Box::new(RpcResultData::StateSnapshot(snapshot))),
+        }
+    }
+
+    #[gpui::test]
+    fn late_snapshot_response_cannot_overwrite_newer_event_projection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+        let (connection, mut request) = DaemonConnection::recording();
+        let status = DaemonStatus {
+            state: ConnectionState::Online,
+            latest_seq: Some(10),
+            last_applied: Some(10),
+            ..DaemonStatus::default()
+        };
+        window
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
                 shell.apply_daemon_update(
-                    DaemonUpdate::Status(DaemonStatus {
-                        state: ConnectionState::Online,
-                        ..DaemonStatus::default()
-                    }),
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(refresh_fixture("before")),
+                        status: status.clone(),
+                    },
+                    window,
                     cx,
                 );
             })
-            .expect("切换到在线状态");
+            .expect("先建立 seq=10 的投影");
         visual.run_until_parked();
-        click_refresh(visual);
-        assert_eq!(
-            request().map(|request| request.command),
-            Some(RpcCommand::GetStateSnapshot)
-        );
-        assert!(request().is_none());
-        assert!(visual.debug_bounds("workbench-toasts").is_none());
+        let refresh = visual
+            .debug_bounds("statusbar-refresh")
+            .expect("存在刷新入口");
+        visual.simulate_click(refresh.center(), gpui::Modifiers::none());
+        let outgoing = request().expect("点击触发刷新");
+        window
+            .update(cx, |shell, window, cx| {
+                let mut updated = refresh_fixture("newer");
+                // 同批保留现行输入会话，验证晚到快照不会改写侧栏/会话。
+                updated.sessions = refresh_fixture("before").sessions;
+                shell.apply_daemon_update(
+                    DaemonUpdate::Events {
+                        events: vec![soxu_protocol::EventEnvelope::new(
+                            11,
+                            soxu_protocol::DaemonEvent::SnapshotSynced(updated),
+                        )],
+                        status: DaemonStatus {
+                            last_applied: Some(11),
+                            latest_seq: Some(11),
+                            ..status
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                shell.apply_daemon_update(
+                    snapshot_response(outgoing, refresh_fixture("stale")),
+                    window,
+                    cx,
+                );
+                assert_eq!(shell.daemon.status.last_applied, Some(11));
+                assert_eq!(shell.state.tabs.active_id(), Some("before"));
+                let projection = shell.daemon.projection.snapshot().expect("仍有有效投影");
+                assert_eq!(
+                    projection
+                        .projects
+                        .first()
+                        .map(|project| project.project_id.as_str()),
+                    Some("newer")
+                );
+                assert!(
+                    shell
+                        .state
+                        .toasts
+                        .iter()
+                        .all(|toast| toast.level != ToastLevel::Success)
+                );
+            })
+            .expect("更高 seq 到达后，原刷新结果不可覆盖");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-row:project:newer").is_some());
+        assert!(visual.debug_bounds("sidebar-row:project:stale").is_none());
     }
 
     #[gpui::test]

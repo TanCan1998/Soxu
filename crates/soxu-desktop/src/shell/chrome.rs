@@ -394,6 +394,7 @@ fn sidebar_row(
         });
     }
     div()
+        .debug_selector(|| format!("sidebar-row:{}", row.id()))
         .h(px(density.row_height()))
         .flex()
         .items_center()
