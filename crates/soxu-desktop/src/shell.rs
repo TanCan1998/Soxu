@@ -238,7 +238,7 @@ impl WorkbenchShell {
             0.0
         };
         let sidebar_slide = SidebarSlide::new(sidebar_width, palette, window, cx);
-        let diff_focus = cx.focus_handle();
+        let diff_focus = cx.focus_handle().tab_stop(true);
         let diff_filter_field = cx.new(|cx| FilterField::new("过滤变更文件路径", cx));
         let file_filter_field = cx.new(|cx| FilterField::new("过滤工作区文件路径", cx));
         let scripts_filter_field = cx.new(|cx| FilterField::new("过滤脚本名称或标识", cx));
@@ -2878,6 +2878,12 @@ impl WorkbenchShell {
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
+        if !self.inspector_is_docked(self.current_plan())
+            && !self.state.overlay.right_drawer_open()
+            && self.diff_focus.contains_focused(window, cx)
+        {
+            self.focus_handles.inspector.focus(window, cx);
+        }
         // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
         self.ensure_inspector_data(cx);
         if let Some(snapshot) = self.pending_composer_snapshot.take() {

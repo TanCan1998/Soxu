@@ -632,7 +632,7 @@ mod tests {
             Some(WorkbenchAction::FocusFileFilter)
         );
 
-        // 脚本页签：`↑/↓` 走脚本列表（此前是死路径），`/` 不接管。
+        // 脚本页签：`↑/↓` 走可见列表，`/` 进入过滤。
         state.activate(RightPanelTab::Scripts);
         assert_eq!(
             right_panel_action(&ks("down"), &state),
@@ -642,7 +642,10 @@ mod tests {
             right_panel_action(&ks("up"), &state),
             Some(WorkbenchAction::MoveScriptSelection(-1))
         );
-        assert_eq!(right_panel_action(&ks("/"), &state), None);
+        assert_eq!(
+            right_panel_action(&ks("/"), &state),
+            Some(WorkbenchAction::FocusScriptFilter)
+        );
 
         // 终端页签：`↑/↓` 属于 PTY，本层不接管。
         state.activate(RightPanelTab::Terminal);

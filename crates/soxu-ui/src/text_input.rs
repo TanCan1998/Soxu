@@ -413,7 +413,7 @@ impl TextField {
         Self {
             model: TextModel::new(),
             placeholder: placeholder.into(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             font_size: crate::theme::tokens::typography::TEXT_BODY_PX,
             shaped: None,
             bounds: Rc::default(),

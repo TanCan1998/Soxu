@@ -2427,12 +2427,12 @@ fn terminal_body<V: PanelHost>(
     }
 
     let running = view.is_running();
-    let focus = terminal_focus.clone();
+    let focus = terminal_focus.clone().tab_stop(running);
     let mut output = div()
         .id("terminal-output-scroll")
         .debug_selector(|| "terminal-output-scroll".into())
         .a11y(gpui::Role::Log, "受控终端。Tab 补全，Esc 返回检视器")
-        .track_focus(terminal_focus)
+        .track_focus(&focus)
         .tab_index(0)
         .tab_stop(view.is_running())
         .border_1()
