@@ -9,7 +9,7 @@ pub mod measure;
 pub mod motion;
 pub mod popup;
 pub mod press;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod redraw;
 pub mod scrollbar;
 pub mod splitter;

@@ -41,8 +41,17 @@ struct Press {
 
 /// 每个控件持有稳定焦点，并在焦点或窗口激活丢失时清除按压。
 fn control_state(id: &ElementId, window: &mut Window, cx: &mut App) -> gpui::Entity<Press> {
+    control_state_with_focus(id, None, window, cx)
+}
+
+fn control_state_with_focus(
+    id: &ElementId,
+    focus: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Entity<Press> {
     window.use_keyed_state(id.clone(), cx, |window, cx| {
-        let focus = cx.focus_handle();
+        let focus = focus.unwrap_or_else(|| cx.focus_handle());
         let blur = cx.on_blur(&focus, window, |state: &mut Press, _, cx| {
             state.set_pressed(false, cx)
         });
@@ -112,6 +121,7 @@ pub struct Button {
     leading: Option<Icon>,
     trailing: Option<Icon>,
     kbd: Option<SharedString>,
+    focus: Option<FocusHandle>,
     disabled: bool,
     click: Option<ClickHandler>,
 }
@@ -126,6 +136,7 @@ impl Button {
             leading: None,
             trailing: None,
             kbd: None,
+            focus: None,
             disabled: false,
             click: None,
         }
@@ -152,6 +163,12 @@ impl Button {
     /// 附加可见的快捷键提示。
     pub fn kbd(mut self, kbd: impl Into<SharedString>) -> Self {
         self.kbd = Some(kbd.into());
+        self
+    }
+
+    /// 使用宿主提供的稳定焦点句柄，供浮层关闭时还焦。
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
         self
     }
 
@@ -196,7 +213,7 @@ fn variant_colors(palette: &Palette, variant: ButtonVariant) -> (Hsla, Hsla, Hsl
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let state = control_state(&self.id, window, cx);
+        let state = control_state_with_focus(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let (bg, fg, hover_bg) = variant_colors(&palette, self.variant);
         let disabled = self.disabled;
@@ -275,6 +292,8 @@ pub struct IconButton {
     id: ElementId,
     icon: Icon,
     label: SharedString,
+    focus: Option<FocusHandle>,
+    selected: bool,
     disabled: bool,
     click: Option<ClickHandler>,
 }
@@ -286,9 +305,23 @@ impl IconButton {
             id: id.into(),
             icon,
             label: label.into(),
+            focus: None,
+            selected: false,
             disabled: false,
             click: None,
         }
+    }
+
+    /// 使用宿主提供的稳定焦点句柄，供浮层关闭时还焦。
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
+    /// 切换按钮在对应面板显示时的选中外观。
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
     }
 
     /// 设置图标按钮是否禁用。
@@ -307,7 +340,7 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let state = control_state(&self.id, window, cx);
+        let state = control_state_with_focus(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let disabled = self.disabled;
         let click = self.click.clone();
@@ -324,6 +357,8 @@ impl RenderOnce for IconButton {
             .track_focus(&focus)
             .bg(if state.read(cx).pressed {
                 palette.interaction_pressed
+            } else if self.selected {
+                palette.interaction_selected
             } else {
                 transparent_black()
             })
@@ -804,6 +839,9 @@ impl RenderOnce for SettingRow {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .debug_selector(|| "setting-row-label".into())
                     .gap(px(2.0))
                     .child(
                         div()
@@ -818,7 +856,12 @@ impl RenderOnce for SettingRow {
                             .child(description)
                     })),
             )
-            .children(self.control)
+            .children(self.control.map(|control| {
+                div()
+                    .flex_none()
+                    .debug_selector(|| "setting-row-control".into())
+                    .child(control)
+            }))
             .child(crate::a11y::end_label_scope())
     }
 }
@@ -985,6 +1028,7 @@ impl RenderOnce for Tooltip {
 pub struct Dialog {
     id: ElementId,
     body: Option<AnyElement>,
+    initial_focus: Option<FocusHandle>,
     open: bool,
     dismiss: Option<ClickHandler>,
 }
@@ -995,6 +1039,7 @@ impl Dialog {
         Self {
             id: id.into(),
             body: None,
+            initial_focus: None,
             open: false,
             dismiss: None,
         }
@@ -1009,6 +1054,12 @@ impl Dialog {
     /// 设置对话框内容。
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.body = Some(child.into_any_element());
+        self
+    }
+
+    /// 打开时聚焦内容区内指定的输入框或按钮。
+    pub fn initial_focus(mut self, focus: FocusHandle) -> Self {
+        self.initial_focus = Some(focus);
         self
     }
 
@@ -1039,7 +1090,8 @@ impl RenderOnce for Dialog {
                 state.open = self.open;
                 if self.open {
                     state.previously_focused = window.focused(cx);
-                    crate::popup::focus_after_layout(focus.clone(), window);
+                    let initial = self.initial_focus.unwrap_or_else(|| focus.clone());
+                    crate::popup::focus_after_layout(initial, window);
                 } else if let Some(previous) = state.previously_focused.take()
                     && (focus.contains_focused(window, cx) || window.focused(cx).is_none())
                 {
@@ -1169,42 +1221,42 @@ impl RenderOnce for Dropdown {
         let cursor = cursor.downgrade();
         let select = self.select.clone();
         let dismiss = self.toggle.clone();
-        let group = div()
-            .id(self.id)
-            .relative()
-            .track_focus(&focus)
-            .tab_group()
-            .on_key_down(move |event, window, cx| {
-                if event.keystroke.modifiers.modified() || !open {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        if let Some(toggle) = &dismiss {
-                            toggle(false, window, cx);
+        let group =
+            div()
+                .id(self.id)
+                .relative()
+                .tab_group()
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.modifiers.modified() || !open {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            if let Some(toggle) = &dismiss {
+                                toggle(false, window, cx);
+                            }
                         }
-                    }
-                    "up" | "down" | "home" | "end" if count > 0 => {
-                        let _ = cursor.update(cx, |ix, cx| {
-                            *ix = match event.keystroke.key.as_str() {
-                                "up" => {
-                                    if *ix == 0 {
-                                        count - 1
-                                    } else {
-                                        *ix - 1
+                        "up" | "down" | "home" | "end" if count > 0 => {
+                            let _ = cursor.update(cx, |ix, cx| {
+                                *ix = match event.keystroke.key.as_str() {
+                                    "up" => {
+                                        if *ix == 0 {
+                                            count - 1
+                                        } else {
+                                            *ix - 1
+                                        }
                                     }
-                                }
-                                "down" => (*ix + 1) % count,
-                                "end" => count - 1,
-                                _ => 0,
-                            };
-                            cx.notify();
-                        });
+                                    "down" => (*ix + 1) % count,
+                                    "end" => count - 1,
+                                    _ => 0,
+                                };
+                                cx.notify();
+                            });
+                        }
+                        _ => return,
                     }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
+                    cx.stop_propagation();
+                });
         let trigger = div()
             .id("trigger")
             .flex()
@@ -1219,6 +1271,7 @@ impl RenderOnce for Dropdown {
             .bg(palette.surface_control)
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .text_color(palette.text_primary)
+            .track_focus(&focus)
             .a11y(gpui::Role::ComboBox, self.label)
             .a11y_combo(value.clone(), open)
             .child(value)
@@ -1451,6 +1504,35 @@ fn _assert_stateful(_: Stateful<Div>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn setting_row_keeps_label_and_fixed_control_disjoint(cx: &mut gpui::TestAppContext) {
+        struct Fixture(f32);
+        impl gpui::Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().w(px(self.0)).child(
+                    SettingRow::new("setting", "Theme and appearance with a long setting label")
+                        .description("Description that wraps when the row is narrow")
+                        .control(div().w(px(140.0)).h(px(32.0))),
+                )
+            }
+        }
+        let (fixture, cx) = cx.add_window_view(|_, _| Fixture(520.0));
+        for width in [520.0, 216.0] {
+            fixture.update(cx, |fixture, cx| {
+                fixture.0 = width;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let label = cx.debug_bounds("setting-row-label");
+            let control = cx.debug_bounds("setting-row-control");
+            assert!(label.zip(control).is_some_and(|(label, control)| {
+                label.right() <= control.left()
+                    && control.size.width == px(140.0)
+                    && control.right() <= px(width)
+            }));
+        }
+    }
 
     #[gpui::test]
     fn dialog_focuses_on_open_and_dismisses_only_for_escape_or_scrim(

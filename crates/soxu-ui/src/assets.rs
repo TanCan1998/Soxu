@@ -12,6 +12,14 @@ pub enum Icon {
     ChevronRight,
     Copy,
     Info,
+    /// 展开工具坞的网格。
+    LayoutGrid,
+    /// 最小化窗口。
+    Minus,
+    /// 左侧面板。
+    PanelLeft,
+    /// 右侧面板。
+    PanelRight,
     Plus,
     Search,
     Settings,
@@ -22,12 +30,16 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 16] = [
         Self::Check,
         Self::ChevronDown,
         Self::ChevronRight,
         Self::Copy,
         Self::Info,
+        Self::LayoutGrid,
+        Self::Minus,
+        Self::PanelLeft,
+        Self::PanelRight,
         Self::Plus,
         Self::Search,
         Self::Settings,
@@ -44,6 +56,10 @@ impl Icon {
             Self::ChevronRight => "chevron-right",
             Self::Copy => "copy",
             Self::Info => "info",
+            Self::LayoutGrid => "layout-grid",
+            Self::Minus => "minus",
+            Self::PanelLeft => "panel-left",
+            Self::PanelRight => "panel-right",
             Self::Plus => "plus",
             Self::Search => "search",
             Self::Settings => "settings",
@@ -61,6 +77,10 @@ impl Icon {
             Self::ChevronRight => "icons/chevron-right.svg",
             Self::Copy => "icons/copy.svg",
             Self::Info => "icons/info.svg",
+            Self::LayoutGrid => "icons/layout-grid.svg",
+            Self::Minus => "icons/minus.svg",
+            Self::PanelLeft => "icons/panel-left.svg",
+            Self::PanelRight => "icons/panel-right.svg",
             Self::Plus => "icons/plus.svg",
             Self::Search => "icons/search.svg",
             Self::Settings => "icons/settings.svg",
@@ -78,6 +98,10 @@ impl Icon {
             Self::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
             Self::Copy => include_bytes!("../assets/icons/copy.svg"),
             Self::Info => include_bytes!("../assets/icons/info.svg"),
+            Self::LayoutGrid => include_bytes!("assets/layout-grid.svg"),
+            Self::Minus => include_bytes!("assets/minus.svg"),
+            Self::PanelLeft => include_bytes!("assets/panel-left.svg"),
+            Self::PanelRight => include_bytes!("assets/panel-right.svg"),
             Self::Plus => include_bytes!("../assets/icons/plus.svg"),
             Self::Search => include_bytes!("../assets/icons/search.svg"),
             Self::Settings => include_bytes!("../assets/icons/settings.svg"),
