@@ -292,6 +292,8 @@ pub struct ScriptDetail {
 /// 脚本页签完整状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptsState {
+    /// 当前按脚本名称或标识筛选的内容。
+    pub filter: String,
     /// 展示用清单文件名（服务端给出，固定 `paseo.json`）。
     pub manifest_file: String,
     /// 清单加载态。
@@ -533,18 +535,42 @@ impl ScriptsState {
         self.selected.and_then(|index| self.entries.get(index))
     }
 
-    /// 选择移动（夹紧）。
+    /// 可见脚本在原始清单中的下标，供绘制与键盘导航共享。
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        let needle = self.filter.trim().to_lowercase();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                (entry.name().to_lowercase().contains(&needle)
+                    || entry
+                        .script
+                        .script_id
+                        .as_str()
+                        .to_lowercase()
+                        .contains(&needle))
+                .then_some(index)
+            })
+            .collect()
+    }
+
+    /// 选择移动（仅在可见结果中夹紧）。
     pub fn select_step(&mut self, delta: i32) {
-        if self.entries.is_empty() {
+        let visible = self.filtered_indices();
+        if visible.is_empty() {
             self.selected = None;
             return;
         }
-        let last = i32::try_from(self.entries.len() - 1).unwrap_or(i32::MAX);
         let current = self
             .selected
-            .map_or(0, |index| index.min(self.entries.len() - 1));
-        let next = (i32::try_from(current).unwrap_or(0) + delta).clamp(0, last);
-        self.selected = Some(usize::try_from(next).unwrap_or(0));
+            .and_then(|selected| visible.iter().position(|index| *index == selected));
+        let next = match current {
+            Some(current) => current
+                .saturating_add_signed(delta as isize)
+                .min(visible.len() - 1),
+            None => (delta.max(0) as usize).min(visible.len() - 1),
+        };
+        self.selected = visible.get(next).copied();
     }
 
     /// 请求启动：高风险先进入确认态（**不**产生副作用），否则落乐观态并返回脚本标识。

@@ -32,6 +32,7 @@ pub struct ScrollArea {
     id: gpui::ElementId,
     content: gpui::Stateful<gpui::Div>,
     handle: Option<ScrollHandle>,
+    state: Option<Rc<ScrollbarState>>,
     max_height: Option<Pixels>,
     measure: Option<gpui::AnyElement>,
 }
@@ -43,6 +44,7 @@ impl ScrollArea {
             id: id.into(),
             content,
             handle: None,
+            state: None,
             max_height: None,
             measure: None,
         }
@@ -51,6 +53,12 @@ impl ScrollArea {
     /// 复用宿主持有的句柄，例如终端自动滚到底。
     pub fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
+        self
+    }
+
+    /// 绑定宿主持久持有的滚动条状态，跨卸载保留滚动反馈。
+    pub fn scrollbar_state(mut self, state: &Rc<ScrollbarState>) -> Self {
+        self.state = Some(state.clone());
         self
     }
 
@@ -75,6 +83,7 @@ impl gpui::RenderOnce for ScrollArea {
         });
         let (saved_handle, state) = saved.read(cx);
         let handle = self.handle.unwrap_or_else(|| saved_handle.clone());
+        let state = self.state.as_ref().unwrap_or(state);
         let mut content = self.content.overflow_y_scroll().track_scroll(&handle);
         let mut viewport = gpui::div().relative().w_full().min_w_0();
         if let Some(height) = self.max_height {

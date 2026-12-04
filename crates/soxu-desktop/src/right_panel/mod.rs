@@ -33,17 +33,48 @@ pub mod files;
 pub mod scripts;
 pub mod terminal;
 
-use gpui::{AnyElement, Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, Entity, Hsla, Render, SharedString, Stateful,
+    Window, div, prelude::*, px,
+};
 use soxu_protocol::GitPathChange;
-use soxu_ui::{measure::PrepaintMeasure, scrollbar::ScrollArea};
+use soxu_ui::{
+    a11y::A11yExt,
+    components::{CodeRole, CodeSpan, CodeView},
+    measure::PrepaintMeasure,
+    scrollbar::{ScrollArea, ScrollbarState},
+    text_input::TextField,
+};
 
 use crate::focus::FocusLayer;
 use crate::modals::ModalKind;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
-use crate::ui::text_field::TextField;
-use crate::ui::views::{WorkbenchHost, act};
+
+/// 右栏渲染只依赖动作、还焦和终端尺寸，不依赖工作台全量状态。
+pub(crate) trait PanelHost: Render {
+    fn dispatch_panel(
+        &mut self,
+        action: WorkbenchAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
+    fn measure_terminal(
+        &mut self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
+}
+
+fn act<V: PanelHost>(
+    cx: &mut Context<V>,
+    action: WorkbenchAction,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, _, window, cx| this.dispatch_panel(action.clone(), window, cx))
+}
 
 pub use diff::{
     DiffLine, DiffLineKind, DiffListToken, DiffReviewToken, MAX_DIFF_LINES, ParsedDiff, PatchState,
@@ -678,6 +709,8 @@ pub enum FilterFocus {
     Diff,
     /// Files 页签的路径过滤。
     Files,
+    /// 脚本名称或标识过滤。
+    Scripts,
 }
 
 /// `Files` 页签点击一行的结果（由 reducer 转成副作用与可见反馈）。
@@ -706,22 +739,33 @@ pub enum FileRowAction {
     },
 }
 
-/// 右栏各滚动容器的持久句柄。
-///
-/// 句柄由壳层持有并跨帧复用，因此**滚动位置在切换页签后自然保留**
-/// （`gpui-pre 0.3.14`：`elements/div.rs:1596 track_scroll`、`:4362 offset`、
-/// `:4498 set_offset`、`:4490 scroll_to_bottom`）。
-pub struct ScrollSet<'a> {
-    /// Diff 文件清单。
-    pub diff_list: &'a gpui::ScrollHandle,
-    /// Diff 补丁区。
-    pub diff_patch: &'a gpui::ScrollHandle,
-    /// Files 树。
-    pub files: &'a gpui::ScrollHandle,
-    /// 脚本列表。
-    pub scripts: &'a gpui::ScrollHandle,
-    /// 终端输出（输出增长时自动滚到底）。
-    pub terminal: &'a gpui::ScrollHandle,
+/// 单个右栏滚动区的逻辑位置与滚动条状态，均随检视器持有。
+pub(crate) struct PanelScroll {
+    pub(crate) handle: gpui::ScrollHandle,
+    bar: std::rc::Rc<ScrollbarState>,
+}
+
+impl Default for PanelScroll {
+    fn default() -> Self {
+        Self {
+            handle: gpui::ScrollHandle::new(),
+            bar: ScrollbarState::new(),
+        }
+    }
+}
+
+impl PanelScroll {
+    fn attach(&self, area: ScrollArea) -> ScrollArea {
+        area.track(&self.handle).scrollbar_state(&self.bar)
+    }
+}
+
+pub(crate) struct ScrollSet<'a> {
+    pub diff_list: &'a PanelScroll,
+    pub diff_patch: &'a PanelScroll,
+    pub files: &'a PanelScroll,
+    pub scripts: &'a PanelScroll,
+    pub terminal: &'a PanelScroll,
 }
 
 /// 右栏整体状态。
@@ -800,7 +844,8 @@ impl RightPanelState {
         match self.active {
             RightPanelTab::Diff => Some(FilterFocus::Diff),
             RightPanelTab::Files => Some(FilterFocus::Files),
-            RightPanelTab::Scripts | RightPanelTab::Terminal => None,
+            RightPanelTab::Scripts => Some(FilterFocus::Scripts),
+            RightPanelTab::Terminal => None,
         }
     }
 
@@ -826,6 +871,7 @@ impl RightPanelState {
         let text = text.into();
         match self.filter_focus.or_else(|| self.filter_target()) {
             Some(FilterFocus::Diff) => self.diff.filter = text,
+            Some(FilterFocus::Scripts) => self.scripts.filter = text,
             Some(FilterFocus::Files) => {
                 self.file_filter = text;
                 // 过滤词变了，旧选中行可能已不在可见集合内。
@@ -840,12 +886,14 @@ impl RightPanelState {
         match target {
             FilterFocus::Diff => &self.diff.filter,
             FilterFocus::Files => &self.file_filter,
+            FilterFocus::Scripts => &self.scripts.filter,
         }
     }
 
     fn clear_filter(&mut self, target: FilterFocus) {
         match target {
             FilterFocus::Diff => self.diff.filter.clear(),
+            FilterFocus::Scripts => self.scripts.filter.clear(),
             FilterFocus::Files => {
                 self.file_filter.clear();
                 self.file_selected = None;
@@ -987,7 +1035,7 @@ fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
 ///
 /// 所有「没有数据」的形态都从这里出，保证读起来是同一套语言：
 /// 加载骨架不说成空、能力缺失不说成失败、失败必须带修复路径。
-fn empty_card<V: WorkbenchHost>(
+fn empty_card<V: PanelHost>(
     empty: &RightPanelEmpty,
     palette: &Palette,
     retry: Option<WorkbenchAction>,
@@ -1076,7 +1124,7 @@ fn notice_banner(notice: &RightPanelEmpty, palette: &Palette) -> Div {
 /// 禁用态是真实状态（例如终端未运行时清屏/复制没有意义），不是「画了不响应」：
 /// 它同时带 `aria_label`，让读屏用户知道这个控件现在不可用。
 #[allow(clippy::too_many_arguments)]
-fn toolbar_chip_state<V: WorkbenchHost>(
+fn toolbar_chip_state<V: PanelHost>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     emphasis: bool,
@@ -1095,13 +1143,18 @@ fn toolbar_chip_state<V: WorkbenchHost>(
         .py(px(spacing::SPACE_HALF_PX))
         .rounded(px(radius::RADIUS_XS_PX))
         .text_size(px(typography::TEXT_MICRO_PX))
-        .aria_label(label.to_string())
+        .a11y_button(label.clone())
+        .a11y_disabled(!enabled)
+        .tab_index(0)
+        .tab_stop(enabled)
+        .border_1()
+        .border_color(gpui::transparent_black())
         .child(label);
     if enabled {
         chip = chip
             .hover(move |style| style.bg(hover_bg))
             .active(move |style| style.bg(pressed_bg))
-            .focus_visible(|style| style.border_1().border_color(palette.border_focus_ring))
+            .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .cursor_pointer();
         if let Some(action) = action {
             chip = chip.on_click(act(cx, action));
@@ -1123,7 +1176,7 @@ fn toolbar_chip_state<V: WorkbenchHost>(
 }
 
 /// 工具栏药丸按钮：点击触发 `action`，带 hover / pressed 反馈。
-fn toolbar_chip<V: WorkbenchHost>(
+fn toolbar_chip<V: PanelHost>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     emphasis: bool,
@@ -1134,61 +1187,28 @@ fn toolbar_chip<V: WorkbenchHost>(
     toolbar_chip_state(id, label, emphasis, true, palette, Some(action), cx)
 }
 
-/// `/` 过滤槽：输入态渲染真实文本输入框，非输入态渲染可点击的提示条。
-fn filter_slot<V: WorkbenchHost>(
-    slot_id: &'static str,
-    target: FilterFocus,
-    state: &RightPanelState,
-    field: &Entity<TextField>,
-    palette: &Palette,
-    cx: &mut Context<V>,
-) -> AnyElement {
-    if state.filter_focus == Some(target) {
-        return div()
-            .flex_1()
-            .min_w_0()
-            .child(field.clone())
-            .into_any_element();
-    }
-    let hint = state.filter_text(target);
-    let is_empty = hint.trim().is_empty();
-    let label = if is_empty {
-        "/ 过滤路径".to_string()
-    } else {
-        format!("/ {hint}")
-    };
-    let hover_bg = palette.interaction_hover;
-    let action = match target {
-        FilterFocus::Diff => WorkbenchAction::FocusDiffFilter,
-        FilterFocus::Files => WorkbenchAction::FocusFileFilter,
-    };
+/// 输入始终可聚焦；占位文案只由输入原语绘制。
+fn filter_slot(slot_id: &'static str, field: &Entity<TextField>) -> Stateful<Div> {
     div()
         .id(slot_id)
+        .debug_selector(move || slot_id.into())
         .flex_1()
         .min_w_0()
-        .py(px(spacing::SPACE_HALF_PX))
-        .rounded(px(radius::RADIUS_XS_PX))
-        .text_size(px(typography::TEXT_MICRO_PX))
-        .text_color(if is_empty {
-            palette.text_ghost
-        } else {
-            palette.text_secondary
-        })
-        .hover(move |style| style.bg(hover_bg))
-        .on_click(act(cx, action))
-        .child(label)
-        .into_any_element()
+        .child(field.clone())
 }
 
 /// 页签头（`44px`，选中项浮起一档表面海拔）。
 ///
 /// 四个页签都有真实点击处理器：点击立即切换，不做「画了不响应」的占位。
-fn tab_header<V: WorkbenchHost>(
+fn tab_header<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> Div {
     let mut header = div()
+        .id("right-tabs")
+        .a11y(gpui::Role::TabList, "检视器页签")
+        .tab_group()
         .flex()
         .flex_row()
         .items_center()
@@ -1203,7 +1223,14 @@ fn tab_header<V: WorkbenchHost>(
         let hover_bg = palette.interaction_hover;
         let pressed_bg = palette.interaction_pressed;
         let mut button = div()
-            .id(SharedString::from(format!("right-tab:{}", tab.index())))
+            .id(("right-tab", tab.index()))
+            .debug_selector(move || format!("right-tab:{}", tab.index()))
+            .a11y(gpui::Role::Tab, tab.label())
+            .aria_selected(selected)
+            .tab_index(0)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .flex()
             .items_center()
             .h(px(spacing::SPACE_6_PX))
@@ -1225,11 +1252,11 @@ fn tab_header<V: WorkbenchHost>(
         };
         header = header.child(button);
     }
-    header
+    div().flex_none().child(header)
 }
 
 /// Diff 工具栏：基准切换、单双栏切换、`/` 过滤、刷新与提交入口（只开模态）。
-fn diff_toolbar<V: WorkbenchHost>(
+fn diff_toolbar<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     panel_width: f32,
@@ -1267,14 +1294,7 @@ fn diff_toolbar<V: WorkbenchHost>(
             WorkbenchAction::ToggleDiffViewMode,
             cx,
         ))
-        .child(filter_slot(
-            "diff-filter",
-            FilterFocus::Diff,
-            state,
-            field,
-            palette,
-            cx,
-        ))
+        .child(filter_slot("diff-filter", field))
         .child(toolbar_chip(
             "diff-refresh",
             "刷新",
@@ -1302,7 +1322,7 @@ fn diff_toolbar<V: WorkbenchHost>(
 }
 
 /// Files 工具栏：条目计数 + `/` 过滤 + 刷新（无右键菜单与写操作）。
-fn files_toolbar<V: WorkbenchHost>(
+fn files_toolbar<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     field: &Entity<TextField>,
@@ -1325,14 +1345,7 @@ fn files_toolbar<V: WorkbenchHost>(
                 .text_color(palette.text_tertiary)
                 .child(format!("{} 项", state.files.total_entries())),
         )
-        .child(filter_slot(
-            "files-filter",
-            FilterFocus::Files,
-            state,
-            field,
-            palette,
-            cx,
-        ))
+        .child(filter_slot("files-filter", field))
         .child(toolbar_chip(
             "files-refresh",
             "刷新",
@@ -1344,28 +1357,24 @@ fn files_toolbar<V: WorkbenchHost>(
 }
 
 /// 单行 Diff：右侧行号槽（右对齐） + 增删删标记 + 等宽行文本。
-fn diff_row(line: &DiffLine, palette: &Palette) -> Div {
-    let (row_bg, text_color, gutter_color) = match line.kind {
+fn diff_row(index: usize, line: &DiffLine, palette: &Palette) -> Div {
+    let (row_bg, role, gutter_color) = match line.kind {
         DiffLineKind::Addition => (
             with_alpha(palette.semantic_success, 0.10),
-            palette.text_primary,
+            CodeRole::Plain,
             palette.semantic_success,
         ),
         DiffLineKind::Removal => (
             with_alpha(palette.semantic_danger, 0.10),
-            palette.text_primary,
+            CodeRole::Plain,
             palette.semantic_danger,
         ),
         DiffLineKind::Hunk => (
             palette.surface_card,
-            palette.text_tertiary,
+            CodeRole::Comment,
             palette.text_tertiary,
         ),
-        DiffLineKind::Context => (
-            palette.surface_canvas,
-            palette.text_secondary,
-            palette.text_ghost,
-        ),
+        DiffLineKind::Context => (palette.surface_canvas, CodeRole::Plain, palette.text_ghost),
     };
 
     div()
@@ -1400,19 +1409,14 @@ fn diff_row(line: &DiffLine, palette: &Palette) -> Div {
                 .text_color(gutter_color)
                 .child(line.kind.marker()),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_nowrap()
-                .text_size(px(typography::TEXT_CODE_PX))
-                .text_color(text_color)
-                .child(line.text.clone()),
-        )
+        .child(div().flex_1().min_w_0().child(CodeView::new(
+            ("diff-code-line", index),
+            vec![vec![CodeSpan::new(line.text.clone(), role)]],
+        )))
 }
 
 /// 文件清单行：路径 + 行统计（点击选中该文件）。
-fn diff_file_row<V: WorkbenchHost>(
+fn diff_file_row<V: PanelHost>(
     index: usize,
     file: &DiffFile,
     selected: bool,
@@ -1423,6 +1427,12 @@ fn diff_file_row<V: WorkbenchHost>(
     let pressed_bg = palette.interaction_pressed;
     let mut row = div()
         .id(SharedString::from(format!("diff-file:{index}")))
+        .a11y(gpui::Role::ListBoxOption, file.path().to_owned())
+        .aria_selected(selected)
+        .tab_index(0)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(palette.border_focus_ring))
         .flex()
         .flex_row()
         .items_center()
@@ -1456,7 +1466,7 @@ fn diff_file_row<V: WorkbenchHost>(
 }
 
 /// 补丁区的空/错状态。
-fn patch_card<V: WorkbenchHost>(patch: &PatchState, palette: &Palette, cx: &mut Context<V>) -> Div {
+fn patch_card<V: PanelHost>(patch: &PatchState, palette: &Palette, cx: &mut Context<V>) -> Div {
     let (empty, retry) = match patch {
         PatchState::Idle => (
             RightPanelEmpty {
@@ -1531,7 +1541,7 @@ fn patch_card<V: WorkbenchHost>(patch: &PatchState, palette: &Palette, cx: &mut 
 }
 
 /// Diff 页签内容区：空态 / 错误态 / 文件清单 + 行列表 + 截断提示。
-fn diff_body<V: WorkbenchHost>(
+fn diff_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     scrolls: &ScrollSet<'_>,
@@ -1576,7 +1586,7 @@ fn diff_body<V: WorkbenchHost>(
         .flex_none()
         .w_full()
         .max_h(px(240.0))
-        .track_scroll(scrolls.diff_list);
+        .track_scroll(&scrolls.diff_list.handle);
     let selected_index = state.diff.selected;
     for (index, file) in state.diff.files.iter().enumerate() {
         if !state.diff.matches_filter(file) {
@@ -1591,9 +1601,9 @@ fn diff_body<V: WorkbenchHost>(
         ));
     }
     body = body.child(
-        ScrollArea::new("diff-files-area", list)
-            .track(scrolls.diff_list)
-            .max_height(px(240.0)),
+        scrolls
+            .diff_list
+            .attach(ScrollArea::new("diff-files-area", list).max_height(px(240.0))),
     );
 
     // 选中文件的补丁区。
@@ -1607,11 +1617,11 @@ fn diff_body<V: WorkbenchHost>(
         .flex_1()
         .min_h_0()
         .w_full()
-        .track_scroll(scrolls.diff_patch)
+        .track_scroll(&scrolls.diff_patch.handle)
         .bg(palette.surface_canvas)
         .font_family(crate::font::FontConfig::default().effective_code_family());
-    for line in &state.diff.parsed.lines {
-        patch = patch.child(diff_row(line, palette));
+    for (index, line) in state.diff.parsed.lines.iter().enumerate() {
+        patch = patch.child(diff_row(index, line, palette));
     }
     if let Some(notice) = state.diff.parsed.truncation_notice() {
         patch = patch.child(
@@ -1623,11 +1633,15 @@ fn diff_body<V: WorkbenchHost>(
                 .child(notice),
         );
     }
-    body.child(ScrollArea::new("diff-patch-area", patch).track(scrolls.diff_patch))
+    body.child(
+        scrolls
+            .diff_patch
+            .attach(ScrollArea::new("diff-patch-area", patch)),
+    )
 }
 
 /// `Files` 页签内容区：目录树、加载/失败/降级态、截断提示与过滤无结果态。
-fn files_body<V: WorkbenchHost>(
+fn files_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     scrolls: &ScrollSet<'_>,
@@ -1716,7 +1730,7 @@ fn files_body<V: WorkbenchHost>(
         .w_full()
         .flex_1()
         .min_h_0()
-        .track_scroll(scrolls.files);
+        .track_scroll(&scrolls.files.handle);
     let selected = state.file_selected;
     for (index, row) in rows.iter().enumerate() {
         let is_selected = selected == Some(index);
@@ -1735,7 +1749,17 @@ fn files_body<V: WorkbenchHost>(
             FileRowKind::Submodule => "▣",
         };
         let mut element = div()
-            .id(SharedString::from(format!("file-row:{index}")))
+            .id(SharedString::from(format!("file-row:{}", row.path)))
+            .debug_selector(|| format!("file-row:{}", row.path))
+            .a11y(gpui::Role::TreeItem, row.path.clone())
+            .aria_selected(is_selected)
+            .when(row.is_dir(), |element| {
+                element.aria_expanded(state.files.is_expanded(&row.path))
+            })
+            .tab_index(0)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .flex()
             .flex_row()
             .items_center()
@@ -1775,20 +1799,21 @@ fn files_body<V: WorkbenchHost>(
         };
         list = list.child(element);
     }
-    body.child(ScrollArea::new("files-tree-area", list).track(scrolls.files))
+    body.child(
+        scrolls
+            .files
+            .attach(ScrollArea::new("files-tree-area", list)),
+    )
 }
 
 /// Scripts 工具栏：清单文件名 + 刷新。
-fn scripts_toolbar<V: WorkbenchHost>(
+fn scripts_toolbar<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
+    filter: &Entity<TextField>,
     cx: &mut Context<V>,
 ) -> Div {
-    let manifest = if state.scripts.manifest_file.is_empty() {
-        "paseo.json"
-    } else {
-        state.scripts.manifest_file.as_str()
-    };
+    let manifest = state.scripts.manifest_file.as_str();
     div()
         .flex()
         .flex_row()
@@ -1800,14 +1825,15 @@ fn scripts_toolbar<V: WorkbenchHost>(
         .border_b_1()
         .border_color(palette.border_hairline)
         .text_size(px(typography::TEXT_MICRO_PX))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(palette.text_tertiary)
-                .child(manifest.to_owned()),
-        )
+        .child(filter_slot("scripts-filter", filter))
+        .when(!manifest.is_empty(), |bar| {
+            bar.child(
+                div()
+                    .flex_none()
+                    .text_color(palette.text_tertiary)
+                    .child(manifest.to_owned()),
+            )
+        })
         .child(toolbar_chip(
             "scripts-refresh",
             "刷新",
@@ -1819,7 +1845,7 @@ fn scripts_toolbar<V: WorkbenchHost>(
 }
 
 /// 确认栏：高风险启动 / 强制停止必须先看后果再决定。
-fn confirm_bar<V: WorkbenchHost>(
+fn confirm_bar<V: PanelHost>(
     title: String,
     detail: String,
     palette: &Palette,
@@ -1875,7 +1901,7 @@ fn confirm_bar<V: WorkbenchHost>(
 ///
 /// 字段缺失一律显示「未知」，不补默认值；`InspectScript` 的结果按 `request_id` 回填，
 /// 陈旧响应由 `ScriptsState::apply_inspected` 丢弃。
-fn script_detail_panel<V: WorkbenchHost>(
+fn script_detail_panel<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     cx: &mut Context<V>,
@@ -1992,7 +2018,7 @@ fn script_detail_panel<V: WorkbenchHost>(
 }
 
 /// Scripts 页签内容区：空态 / 确认栏 / 脚本行（含运行态与操作）。
-fn scripts_body<V: WorkbenchHost>(
+fn scripts_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     scrolls: &ScrollSet<'_>,
@@ -2027,14 +2053,19 @@ fn scripts_body<V: WorkbenchHost>(
         .w_full()
         .flex_1()
         .min_h_0()
-        .track_scroll(scrolls.scripts);
+        .track_scroll(&scrolls.scripts.handle);
     let selected = state.scripts.selected;
-    for (index, entry) in state.scripts.entries.iter().enumerate() {
+    let visible = state.scripts.filtered_indices();
+    for &index in &visible {
+        let Some(entry) = state.scripts.entries.get(index) else {
+            continue;
+        };
         let is_selected = selected == Some(index);
         let active = entry.run_active();
         let hover_bg = palette.interaction_hover;
         let mut row = div()
             .id(SharedString::from(format!("script-row:{index}")))
+            .debug_selector(move || format!("script-row:{index}"))
             .flex()
             .flex_col()
             .gap(px(spacing::SPACE_HALF_PX))
@@ -2046,7 +2077,15 @@ fn scripts_body<V: WorkbenchHost>(
             .hover(move |style| style.bg(hover_bg))
             .child(
                 div()
-                    .id(SharedString::from(format!("script-head:{index}")))
+                    .id(SharedString::from(format!(
+                        "script-head:{}",
+                        entry.script.script_id.as_str()
+                    )))
+                    .a11y_button(format!("查看脚本{}详情", entry.name()))
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|style| style.border_color(palette.border_focus_ring))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -2171,11 +2210,26 @@ fn scripts_body<V: WorkbenchHost>(
         row = row.child(buttons.on_click(act(cx, WorkbenchAction::SelectScriptRow(index))));
         list = list.child(row);
     }
-    body.child(ScrollArea::new("scripts-list-area", list).track(scrolls.scripts))
+    if visible.is_empty() && !state.scripts.filter.trim().is_empty() {
+        let empty = RightPanelEmpty {
+            title: "没有匹配的脚本".to_owned(),
+            description: "按名称或标识过滤。清空后可查看全部脚本。".to_owned(),
+            is_error: false,
+            remediation: None,
+        };
+        return body
+            .p(px(spacing::SPACE_3_PX))
+            .child(empty_card(&empty, palette, None, cx));
+    }
+    body.child(
+        scrolls
+            .scripts
+            .attach(ScrollArea::new("scripts-list-area", list)),
+    )
 }
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。
-fn terminal_toolbar<V: WorkbenchHost>(
+fn terminal_toolbar<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     cx: &mut Context<V>,
@@ -2286,11 +2340,29 @@ fn term_color(color: terminal::TermColor) -> Hsla {
     .into()
 }
 
+#[cfg(test)]
+pub(crate) type TerminalTextLayout = (
+    String,
+    gpui::Bounds<gpui::Pixels>,
+    gpui::Bounds<gpui::Pixels>,
+);
+
+#[cfg(test)]
+thread_local! {
+    static TERMINAL_TEXT_LAYOUTS: std::cell::RefCell<Vec<TerminalTextLayout>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
+    TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
+}
+
 /// Terminal 页签内容区：等宽黑底 + 追加输出（单窗格）。
-fn terminal_body<V: WorkbenchHost>(
+fn terminal_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     scrolls: &ScrollSet<'_>,
+    terminal_focus: &gpui::FocusHandle,
     cx: &mut Context<V>,
 ) -> Div {
     let Some(view) = state.terminal.active() else {
@@ -2328,6 +2400,14 @@ fn terminal_body<V: WorkbenchHost>(
         .py(px(spacing::SPACE_1_5_PX))
         .font_family(crate::font::FontConfig::default().effective_code_family());
 
+    if view.is_running() {
+        body = body.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_secondary)
+                .child("Tab 补全 · Esc 返回检视器"),
+        );
+    }
     if let Some(notice) = &view.notice {
         body = body.child(
             div()
@@ -2363,32 +2443,65 @@ fn terminal_body<V: WorkbenchHost>(
         );
     }
 
+    let running = view.is_running();
+    let focus = terminal_focus.clone().tab_stop(running);
     let mut output = div()
         .id("terminal-output-scroll")
+        .debug_selector(|| "terminal-output-scroll".into())
+        .a11y(gpui::Role::Log, "受控终端。Tab 补全，Esc 返回检视器")
+        .track_focus(&focus)
+        .tab_index(0)
+        .tab_stop(view.is_running())
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(palette.border_focus_ring))
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .w_full()
         // 自动跟随最新输出：句柄由壳层持有，输出增长时滚到底。
-        .track_scroll(scrolls.terminal)
+        .track_scroll(&scrolls.terminal.handle)
         // 可滚动区域会吞掉点击事件，这里显式把焦点交回右栏，保证按键能进 PTY。
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_right_panel(window, cx);
-            }),
-        );
-    for line in terminal::render_lines(view.buffer.text()) {
-        let mut row = div().flex().flex_row().min_h(px(16.0)).w_full();
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            if running {
+                focus.focus(window, cx);
+                cx.stop_propagation();
+            }
+        });
+    #[cfg(test)]
+    TERMINAL_TEXT_LAYOUTS.with_borrow_mut(Vec::clear);
+    for (index, line) in terminal::render_lines(view.buffer.text())
+        .into_iter()
+        .enumerate()
+    {
+        let text: String = line.iter().map(|span| span.text.as_str()).collect();
+        let selector = format!("terminal-line:{text}");
+        let mut row = div()
+            .id(("terminal-output-line", index))
+            .debug_selector(move || selector)
+            .role(gpui::Role::Label)
+            .aria_label(text)
+            .flex()
+            .flex_row()
+            .min_h(px(16.0))
+            .w_full();
         for span in line {
-            let mut text = div()
+            let glyphs = gpui::StyledText::new(span.text);
+            #[cfg(test)]
+            let layout = glyphs.layout().clone();
+            let text = div()
                 .text_size(px(typography::TEXT_CODE_PX))
                 .text_color(term_color(span.color))
-                .child(span.text);
-            if span.bold {
-                text = text.font_weight(gpui::FontWeight::BOLD);
-            }
+                .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
+                .child(glyphs);
+            #[cfg(test)]
+            let text = text.child(PrepaintMeasure::new(move |_, window, _| {
+                let bounds = layout.bounds();
+                TERMINAL_TEXT_LAYOUTS.with_borrow_mut(|spans| {
+                    spans.push((layout.text(), bounds, window.content_mask().bounds));
+                });
+            }));
             row = row.child(text);
         }
         output = output.child(row);
@@ -2403,15 +2516,51 @@ fn terminal_body<V: WorkbenchHost>(
                 return;
             }
             let _ = weak.update(cx, |this, cx| {
-                this.terminal_measured(width, height, window, cx);
+                this.measure_terminal(width, height, window, cx);
             });
         },
     );
     body.child(
-        ScrollArea::new("terminal-area", output)
-            .track(scrolls.terminal)
-            .measure(measured),
+        scrolls
+            .terminal
+            .attach(ScrollArea::new("terminal-area", output).measure(measured)),
     )
+}
+
+/// 受控终端尚缺的启动条件。页签本身始终可访问。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TerminalGate {
+    #[default]
+    Workspace,
+    Connection,
+    Capability,
+    Ready,
+}
+
+impl TerminalGate {
+    fn empty(self) -> Option<RightPanelEmpty> {
+        let (description, remediation) = match self {
+            Self::Workspace => (
+                "尚未选中工作区，当前没有可输入的终端。",
+                "请在左栏选中工作区。",
+            ),
+            Self::Connection => (
+                "守护进程未连接，暂时不能打开受控终端。",
+                "请在状态栏重连守护进程。",
+            ),
+            Self::Capability => (
+                "守护进程未协商 controlled_pty 能力。",
+                "请在宿主启用受控终端能力并重启守护进程。",
+            ),
+            Self::Ready => return None,
+        };
+        Some(RightPanelEmpty {
+            title: "暂不能打开终端".to_owned(),
+            description: description.to_owned(),
+            is_error: false,
+            remediation: Some(remediation.to_owned()),
+        })
+    }
 }
 
 /// 渲染右栏（页签头 + 工具栏 + 内容区）。
@@ -2419,12 +2568,13 @@ fn terminal_body<V: WorkbenchHost>(
 /// `panel_width` 用于「窄屏强制单栏」的实际形态推导；宽度约束由壳层外层承担的
 /// 容器提供，本函数不重复写死宽度。
 #[allow(clippy::too_many_arguments)]
-pub fn render<V: WorkbenchHost>(
+pub(crate) fn render<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     panel_width: f32,
-    diff_filter_field: &Entity<TextField>,
-    file_filter_field: &Entity<TextField>,
+    filters: [&Entity<TextField>; 3],
+    terminal_gate: TerminalGate,
+    terminal_focus: &gpui::FocusHandle,
     scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
@@ -2440,23 +2590,32 @@ pub fn render<V: WorkbenchHost>(
         .border_color(palette.border_hairline)
         .child(tab_header(state, palette, cx));
 
+    if state.active == RightPanelTab::Terminal
+        && let Some(empty) = terminal_gate.empty()
+    {
+        return panel.child(
+            div()
+                .id("terminal-guide")
+                .debug_selector(|| "terminal-guide".into())
+                .a11y(gpui::Role::Group, empty.title.clone())
+                .p(px(spacing::SPACE_3_PX))
+                .child(empty_card(&empty, palette, None, cx)),
+        );
+    }
+    let [diff_filter, file_filter, scripts_filter] = filters;
     panel = match state.active {
-        RightPanelTab::Diff => panel.child(diff_toolbar(
-            state,
-            palette,
-            panel_width,
-            diff_filter_field,
-            cx,
-        )),
-        RightPanelTab::Files => panel.child(files_toolbar(state, palette, file_filter_field, cx)),
-        RightPanelTab::Scripts => panel.child(scripts_toolbar(state, palette, cx)),
+        RightPanelTab::Diff => {
+            panel.child(diff_toolbar(state, palette, panel_width, diff_filter, cx))
+        }
+        RightPanelTab::Files => panel.child(files_toolbar(state, palette, file_filter, cx)),
+        RightPanelTab::Scripts => panel.child(scripts_toolbar(state, palette, scripts_filter, cx)),
         RightPanelTab::Terminal => panel.child(terminal_toolbar(state, palette, cx)),
     };
     let content = match state.active {
         RightPanelTab::Diff => diff_body(state, palette, scrolls, cx),
         RightPanelTab::Files => files_body(state, palette, scrolls, cx),
         RightPanelTab::Scripts => scripts_body(state, palette, scrolls, cx),
-        RightPanelTab::Terminal => terminal_body(state, palette, scrolls, cx),
+        RightPanelTab::Terminal => terminal_body(state, palette, scrolls, terminal_focus, cx),
     };
     panel.child(content)
 }
@@ -2783,11 +2942,10 @@ mod tests {
     fn non_list_tabs_have_no_filter_target() {
         let mut state = RightPanelState::placeholder();
         state.activate(RightPanelTab::Scripts);
-        assert_eq!(state.filter_target(), None);
+        assert_eq!(state.begin_filter(), Some(FilterFocus::Scripts));
+        state.activate(RightPanelTab::Terminal);
         assert_eq!(state.begin_filter(), None);
         assert_eq!(state.filter_focus, None);
-
-        state.activate(RightPanelTab::Terminal);
         assert_eq!(state.filter_target(), None);
     }
 

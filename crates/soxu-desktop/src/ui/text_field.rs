@@ -637,6 +637,7 @@ impl Render for TextField {
         let focus = self.focus.clone();
 
         div()
+            .id("desktop-single-line")
             .relative()
             .w_full()
             .h(px(20.0))
@@ -646,6 +647,12 @@ impl Render for TextField {
             .text_size(font_size)
             .text_color(text_color)
             .track_focus(&self.focus)
+            .tab_index(0)
+            .role(gpui::Role::TextInput)
+            .aria_label(self.placeholder.clone())
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -660,51 +667,44 @@ impl Render for TextField {
                 }
             }))
             .child(div().child(text))
-            .when_focused(
-                focused,
-                canvas(
-                    move |_bounds, _window, _cx| (),
-                    move |bounds, _, window, cx| {
-                        // 光标（1.5px 竖线）与 IME 组合下划线。
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                gpui::point(bounds.origin.x + caret_x, bounds.origin.y + px(2.0)),
-                                size(px(1.5), px(16.0)),
-                            ),
-                            caret_color,
-                        ));
-                        if composing {
+            .when(focused, |field| {
+                field.child(
+                    canvas(
+                        move |_bounds, _window, _cx| (),
+                        move |bounds, _, window, cx| {
+                            // 光标（1.5px 竖线）与 IME 组合下划线。
                             window.paint_quad(fill(
                                 Bounds::new(
-                                    gpui::point(bounds.origin.x, bounds.origin.y + px(18.0)),
-                                    size(composing_width, px(1.0)),
+                                    gpui::point(
+                                        bounds.origin.x + caret_x,
+                                        bounds.origin.y + px(2.0),
+                                    ),
+                                    size(px(1.5), px(16.0)),
                                 ),
-                                composing_color,
+                                caret_color,
                             ));
-                        }
-                        window.handle_input(
-                            &focus,
-                            ElementInputHandler::new(bounds, entity.clone()),
-                            cx,
-                        );
-                    },
+                            if composing {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        gpui::point(bounds.origin.x, bounds.origin.y + px(18.0)),
+                                        size(composing_width, px(1.0)),
+                                    ),
+                                    composing_color,
+                                ));
+                            }
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, entity.clone()),
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .size_full(),
                 )
-                .absolute()
-                .left_0()
-                .top_0()
-                .size_full(),
-            )
-    }
-}
-
-/// 局部 trait：仅在聚焦时插入光标/输入层（避免引入第二套构建器语义）。
-trait WhenFocused: Sized {
-    fn when_focused(self, condition: bool, child: impl IntoElement) -> Self;
-}
-
-impl WhenFocused for gpui::Div {
-    fn when_focused(self, condition: bool, child: impl IntoElement) -> Self {
-        if condition { self.child(child) } else { self }
+            })
     }
 }
 

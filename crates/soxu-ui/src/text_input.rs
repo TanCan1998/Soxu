@@ -5,11 +5,14 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 use gpui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Render, ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, Window,
-    canvas, div, fill, font, point, px, size,
+    Pixels, Render, Role, ShapedLine, SharedString, StatefulInteractiveElement, Styled, TextAlign,
+    TextRun, UTF16Selection, Window, canvas, div, fill, font, point, px, size,
 };
 
-use crate::theme::{Palette, state};
+use crate::{
+    a11y::A11yExt,
+    theme::{Palette, state},
+};
 
 /// 单行输入事件：组合期绝不派发 `Submitted` / `Cancelled`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,7 +413,7 @@ impl TextField {
         Self {
             model: TextModel::new(),
             placeholder: placeholder.into(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             font_size: crate::theme::tokens::typography::TEXT_BODY_PX,
             shaped: None,
             bounds: Rc::default(),
@@ -426,6 +429,14 @@ impl TextField {
     /// 返回实际输入内容。
     pub fn text(&self) -> &str {
         self.model.text()
+    }
+
+    /// 用宿主值替换文档，不派发编辑事件。相同值不会重置选区或撤销历史。
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        if self.model.text() != value {
+            self.model.set_text(value);
+            cx.notify();
+        }
     }
 
     /// 当前是否正在 IME 预编辑。
@@ -464,6 +475,13 @@ impl TextField {
             }
             "escape" => {
                 if composing {
+                    if let Some((text, selection)) = self.model.undo.pop() {
+                        self.model.content = text;
+                        self.model.selection = selection;
+                    }
+                    self.model.marked = None;
+                    cx.emit(TextInputEvent::Changed);
+                    cx.notify();
                     return true;
                 }
                 cx.emit(TextInputEvent::Cancelled);
@@ -682,11 +700,18 @@ impl Render for TextField {
             .map_or(px(0.0), ShapedLine::width)
             .max(caret_x);
         div()
+            .id("text-input")
             .relative()
             .w_full()
             .h(px(20.0))
             .overflow_hidden()
             .track_focus(&self.focus)
+            .tab_index(0)
+            .a11y(Role::TextInput, self.placeholder.clone())
+            .aria_value(SharedString::from(text.to_owned()))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -824,6 +849,30 @@ mod tests {
         assert!(!model.platform_selection().reversed);
         model.move_caret(MoveDir::Left, false, false);
         assert_eq!(model.selection(), 1..1);
+    }
+
+    #[gpui::test]
+    fn placeholder_never_enters_the_edit_buffer(cx: &mut gpui::TestAppContext) {
+        cx.set_platform_info(gpui::PlatformInfo {
+            os: gpui::OperatingSystem::Windows,
+            target: gpui::PlatformTarget::Native,
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new("过滤文件路径", cx));
+        field.update_in(cx, |field, window, cx| field.focus.focus(window, cx));
+        cx.run_until_parked();
+        assert!(field.read_with(cx, |field, _| field.is_empty()));
+        cx.simulate_input("中文.rs");
+        assert_eq!(
+            field.read_with(cx, |field, _| field.text().to_owned()),
+            "中文.rs"
+        );
+        cx.simulate_keystrokes("ctrl-a backspace");
+        assert!(field.read_with(cx, |field, _| field.is_empty()));
+        cx.simulate_input("源文件");
+        assert_eq!(
+            field.read_with(cx, |field, _| field.text().to_owned()),
+            "源文件"
+        );
     }
 
     #[gpui::test]

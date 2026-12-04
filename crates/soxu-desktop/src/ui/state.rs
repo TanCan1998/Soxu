@@ -306,6 +306,8 @@ pub enum FocusTarget {
     DiffFilter,
     /// Files `/` 过滤输入框。
     FileFilter,
+    /// 脚本过滤输入框。
+    ScriptFilter,
 }
 
 /// reducer 产出的副作用（由壳层执行，reducer 自身不做 I/O）。
@@ -538,6 +540,10 @@ pub enum WorkbenchAction {
     },
     /// 脚本列表内选择移动（`↑/↓`）。
     MoveScriptSelection(i32),
+    /// 进入脚本过滤框。
+    FocusScriptFilter,
+    /// 更新脚本筛选词。
+    SetScriptFilter(String),
     /// 请求启动脚本（高风险先进入确认态）。
     RequestScriptRun(usize),
     /// 请求停止脚本；`force = true` 时先进入强制停止确认。
@@ -1026,6 +1032,12 @@ impl WorkbenchState {
                 self.right_panel.scripts.close_detail();
                 Vec::new()
             }
+            WorkbenchAction::FocusScriptFilter => self.focus_filter(FilterFocus::Scripts),
+            WorkbenchAction::SetScriptFilter(text) => {
+                self.right_panel.scripts.filter = text;
+                self.right_panel.scripts.selected = None;
+                Vec::new()
+            }
             WorkbenchAction::MoveScriptSelection(delta) => {
                 self.right_panel.scripts.select_step(delta);
                 Vec::new()
@@ -1491,6 +1503,7 @@ impl WorkbenchState {
         let expected = match target {
             FilterFocus::Diff => RightPanelTab::Diff,
             FilterFocus::Files => RightPanelTab::Files,
+            FilterFocus::Scripts => RightPanelTab::Scripts,
         };
         if self.right_panel.active != expected {
             self.right_panel.activate(expected);
@@ -1501,6 +1514,7 @@ impl WorkbenchState {
         vec![Effect::Focus(match target {
             FilterFocus::Diff => FocusTarget::DiffFilter,
             FilterFocus::Files => FocusTarget::FileFilter,
+            FilterFocus::Scripts => FocusTarget::ScriptFilter,
         })]
     }
 

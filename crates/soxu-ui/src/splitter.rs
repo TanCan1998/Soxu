@@ -13,6 +13,7 @@ use crate::press;
 
 type Handler<E> = Rc<dyn Fn(&E, &mut Window, &mut App)>;
 
+/// 宿主控制尺寸与拖拽状态的分隔条，绘制线与命中区可分别布局。
 pub struct Splitter {
     id: ElementId,
     cursor: CursorStyle,
@@ -88,6 +89,12 @@ impl Splitter {
             (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)))
         });
         let (hover_flag, grabbed) = state.read(cx).clone();
+        if !window.is_window_active() {
+            hover_flag.set(false);
+        }
+        if !dragging {
+            grabbed.set(false);
+        }
         let hovered = hover_flag.get();
         let release = Rc::new(move |window: &mut Window, cx: &mut App| {
             if grabbed.replace(false) {
@@ -104,10 +111,14 @@ impl Splitter {
         let state = state.read(cx).1.clone();
         let released_here = release.clone();
         let released_outside = release.clone();
-        hit.id(id)
+        let outside_hover = hover_flag.clone();
+        let name = id.to_string();
+        hit.debug_selector(move || name)
+            .id(id)
             .cursor(cursor)
-            .on_hover(move |is_hovered, _, cx| {
-                if hover_flag.replace(*is_hovered) != *is_hovered {
+            .on_hover(move |is_hovered, window, cx| {
+                let is_hovered = *is_hovered && window.is_window_active();
+                if hover_flag.replace(is_hovered) != is_hovered {
                     cx.notify(owner);
                 }
             })
@@ -132,7 +143,12 @@ impl Splitter {
             })
             .on_mouse_up_out(MouseButton::Left, {
                 let release = released_outside.clone();
-                move |_, window, cx| release(window, cx)
+                move |_, window, cx| {
+                    if outside_hover.replace(false) {
+                        cx.notify(owner);
+                    }
+                    release(window, cx);
+                }
             })
             .child(
                 line.bg(if dragging {

@@ -37,7 +37,7 @@ use crate::daemon::{
 use crate::i18n::I18n;
 use crate::layout::{PanelVisibility, WorkbenchGeometry};
 use crate::preview::PreviewTimeline;
-use crate::right_panel;
+use crate::right_panel::TerminalGate;
 use crate::search::{SearchAction, SearchCatalog, SearchItem, SearchSection};
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::{self};
@@ -47,23 +47,29 @@ use crate::ui::overlay::OverlayKind;
 use crate::ui::requests::{PendingRequestKind, RequestContext, RequestResolution, RequestTracker};
 use crate::ui::session_runtime::SessionRuntime;
 use crate::ui::state::{
-    ActionBus, ActionContext, Effect, FocusTarget, ToastLevel, WorkbenchAction, WorkbenchState,
+    ActionBus, ActionContext, Effect, FocusTarget, PanelId, ToastLevel, WorkbenchAction,
+    WorkbenchState,
 };
 use crate::ui::tabs::{SessionTab, TabStatus};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::tree::SidebarRow;
 use crate::ui::views::{self, ShellFocusHandles, WorkbenchHost};
 use crate::ui::widgets::ease_out_expo;
+use soxu_ui::text_input::{TextField as FilterField, TextInputEvent};
 pub(crate) mod chrome;
 #[cfg(test)]
 mod interrupt_refresh_tests;
 mod overlays;
+mod panels;
+#[cfg(test)]
+mod panels_tests;
 
 use self::chrome::{
     ChromeActions, SidebarSlide, SidebarView, StatusbarState, StatusbarView, TitlebarState,
     TitlebarView,
 };
 use self::overlays::OverlayHost;
+use self::panels::{PanelDrag, RightPanelView};
 
 use soxu_protocol::{
     ActiveTurnBehavior, ApprovalResolutionKind, DaemonFeature, PendingUserInputAnswer, RpcCommand,
@@ -98,9 +104,12 @@ pub struct WorkbenchShell {
     /// 右栏根焦点句柄。
     diff_focus: FocusHandle,
     /// Diff `/` 过滤输入框（真实 IME 输入）。
-    diff_filter_field: Entity<TextField>,
+    diff_filter_field: Entity<FilterField>,
     /// Files `/` 过滤输入框。
-    file_filter_field: Entity<TextField>,
+    file_filter_field: Entity<FilterField>,
+    scripts_filter_field: Entity<FilterField>,
+    /// 右栏的独立缓存视图，拥有滚动句柄；业务真值仍归工作台状态。
+    right_panel: Entity<RightPanelView>,
     /// 命令面板输入框。
     search_field: Entity<TextField>,
     /// 设置面板搜索框。
@@ -143,19 +152,7 @@ pub struct WorkbenchShell {
     now_ms: u64,
     /// 最近一帧的逻辑视口（宽, 高），供 reducer 判定窄屏与抽屉形态。
     last_viewport: (f32, f32),
-    /// 终端输出滚动句柄：输出增长时滚到底，保证新内容始终可见。
-    terminal_scroll: gpui::ScrollHandle,
-    /// Diff 文件清单滚动句柄（跨帧复用，切页签后位置保留）。
-    diff_list_scroll: gpui::ScrollHandle,
-    /// Diff 补丁区滚动句柄。
-    diff_patch_scroll: gpui::ScrollHandle,
-    /// Files 树滚动句柄。
-    files_scroll: gpui::ScrollHandle,
-    /// 脚本列表滚动句柄。
-    scripts_scroll: gpui::ScrollHandle,
-    /// 上一帧终端缓冲字节数（用于检测新输出）。
-    terminal_seen_len: usize,
-    /// 上一帧测得的终端尺寸（连续两帧一致才下发，避免布局抖动引发 resize 风暴）。
+    /// 最近测得的终端尺寸。布局缓存命中时无需重复测量。
     pending_terminal_size: Option<(u16, u16)>,
     /// 待还焦目标（无窗口路径登记，下一帧 render 执行）。
     pending_focus: Option<crate::ui::overlay::FocusReturn>,
@@ -168,6 +165,7 @@ pub struct WorkbenchShell {
     titlebar: Entity<TitlebarView>,
     sidebar: Entity<SidebarView>,
     sidebar_slide: SidebarSlide,
+    panel_drag: Option<PanelDrag>,
     statusbar: Entity<StatusbarView>,
     overlay_host: Entity<OverlayHost>,
 }
@@ -210,7 +208,8 @@ impl WorkbenchShell {
         let search_field = cx.new(|cx| TextField::new("搜索会话 / 文件 / 命令...", cx));
         let settings_field = cx.new(|cx| TextField::new("搜索设置分区与配置项", cx));
         let pairing_field = cx.new(|cx| TextField::new("6 位配对码或 #offer= 链接", cx));
-        let composer = cx.new(|cx| ComposerView::new(window, cx));
+        let owner = cx.entity_id();
+        let composer = cx.new(|cx| ComposerView::new(window, cx).with_cache_slot(owner));
         let timeline = cx.new(TimelineView::new);
         let actions = ChromeActions::new(cx);
         let palette = theme_state::current(cx).palette();
@@ -239,9 +238,24 @@ impl WorkbenchShell {
             0.0
         };
         let sidebar_slide = SidebarSlide::new(sidebar_width, palette, window, cx);
-        let diff_focus = cx.focus_handle();
-        let diff_filter_field = cx.new(|cx| TextField::new("过滤变更文件路径", cx));
-        let file_filter_field = cx.new(|cx| TextField::new("过滤工作区文件路径", cx));
+        let diff_focus = cx.focus_handle().tab_stop(true);
+        let diff_filter_field = cx.new(|cx| FilterField::new("过滤变更文件路径", cx));
+        let file_filter_field = cx.new(|cx| FilterField::new("过滤工作区文件路径", cx));
+        let scripts_filter_field = cx.new(|cx| FilterField::new("过滤脚本名称或标识", cx));
+        let shell_handle = cx.weak_entity();
+        let right_panel = cx.new(|cx| {
+            RightPanelView::new(
+                shell_handle,
+                diff_focus.clone(),
+                [
+                    diff_filter_field.clone(),
+                    file_filter_field.clone(),
+                    scripts_filter_field.clone(),
+                ],
+                palette,
+                cx,
+            )
+        });
 
         let mut shell = Self {
             state: WorkbenchState::new(),
@@ -254,6 +268,8 @@ impl WorkbenchShell {
             diff_focus,
             diff_filter_field,
             file_filter_field,
+            scripts_filter_field,
+            right_panel,
             search_field,
             settings_field,
             pairing_field,
@@ -274,12 +290,6 @@ impl WorkbenchShell {
             theme_frame_pending: false,
             now_ms: 0,
             last_viewport: (1280.0, 720.0),
-            terminal_scroll: gpui::ScrollHandle::new(),
-            diff_list_scroll: gpui::ScrollHandle::new(),
-            diff_patch_scroll: gpui::ScrollHandle::new(),
-            files_scroll: gpui::ScrollHandle::new(),
-            scripts_scroll: gpui::ScrollHandle::new(),
-            terminal_seen_len: 0,
             pending_terminal_size: None,
             pending_focus: None,
             pending_right_focus: None,
@@ -288,6 +298,7 @@ impl WorkbenchShell {
             titlebar,
             sidebar,
             sidebar_slide,
+            panel_drag: None,
             statusbar,
             overlay_host,
         };
@@ -334,32 +345,50 @@ impl WorkbenchShell {
                 this.on_timeline_event(event, window, cx);
             },
         );
-        // 右栏 `/` 过滤框：`Changed` 即时更新过滤词；`Esc`/`Enter` 退出输入态并还焦。
-        let diff_filter_sub = cx.subscribe(
-            &shell.diff_filter_field,
-            |this, entity, event: &TextFieldEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::diff_filter_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        let file_filter_sub = cx.subscribe(
-            &shell.file_filter_field,
-            |this, entity, event: &TextFieldEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::file_filter_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
+        use crate::right_panel::FilterFocus;
+        let filters = [
+            (FilterFocus::Diff, &shell.diff_filter_field),
+            (FilterFocus::Files, &shell.file_filter_field),
+            (FilterFocus::Scripts, &shell.scripts_filter_field),
+        ]
+        .map(|(target, field)| {
+            cx.subscribe_in(
+                field,
+                window,
+                move |this, entity, event: &TextInputEvent, window, cx| {
+                    if this.state.right_panel.filter_target() != Some(target) {
+                        return;
+                    }
+                    let text = entity.read(cx).text().to_owned();
+                    match event {
+                        TextInputEvent::Changed => {
+                            this.set_inspector_filter(target, text, window, cx)
+                        }
+                        TextInputEvent::Cancelled if !text.is_empty() => {
+                            this.set_inspector_filter(target, String::new(), window, cx)
+                        }
+                        TextInputEvent::Cancelled | TextInputEvent::Submitted => {
+                            this.state.right_panel.filter_focus = None;
+                            this.diff_focus.focus(window, cx);
+                        }
+                    }
+                },
+            )
+        });
+        let cancel_drag = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.panel_drag.take().is_some() {
+                cx.notify();
+            }
+        });
         shell._subscriptions = vec![
+            cancel_drag,
             search_sub,
             settings_sub,
             pairing_sub,
-            diff_filter_sub,
-            file_filter_sub,
             composer_sub,
             timeline_sub,
         ];
+        shell._subscriptions.extend(filters);
 
         // 时钟：Toast 自动消退 + 命令面板 90ms 防抖推进。
         cx.spawn(async move |this, cx| {
@@ -530,6 +559,7 @@ impl WorkbenchShell {
         }
         self.sync_composer_connection(cx);
         self.sync_chrome(cx);
+        self.publish_right_panel(cx);
         cx.notify();
     }
 
@@ -1099,6 +1129,7 @@ impl WorkbenchShell {
         self.rebuild_rows(None);
         self.sync_fields(cx);
         self.sync_chrome(cx);
+        self.publish_right_panel(cx);
         cx.notify();
     }
 
@@ -1117,15 +1148,30 @@ impl WorkbenchShell {
             let field = self.pairing_field.clone();
             field.update(cx, |field, cx| field.clear(cx));
         }
-        // 右栏 `/` 过滤框：退出输入态后清空，避免下次 `/` 带着看不见的旧词。
-        if self.state.right_panel.filter_focus != Some(crate::right_panel::FilterFocus::Diff) {
-            let field = self.diff_filter_field.clone();
-            field.update(cx, |field, cx| field.clear(cx));
-        }
-        if self.state.right_panel.filter_focus != Some(crate::right_panel::FilterFocus::Files) {
-            let field = self.file_filter_field.clone();
-            field.update(cx, |field, cx| field.clear(cx));
-        }
+        // reducer 的过滤词是权威值；程序化回填不派发第二次 Changed 事件。
+        let panel = &self.state.right_panel;
+        self.diff_filter_field
+            .update(cx, |field, cx| field.set_value(&panel.diff.filter, cx));
+        self.file_filter_field
+            .update(cx, |field, cx| field.set_value(&panel.file_filter, cx));
+        self.scripts_filter_field
+            .update(cx, |field, cx| field.set_value(&panel.scripts.filter, cx));
+    }
+
+    fn set_inspector_filter(
+        &mut self,
+        target: crate::right_panel::FilterFocus,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::right_panel::FilterFocus;
+        let action = match target {
+            FilterFocus::Diff => WorkbenchAction::SetDiffFilter(text),
+            FilterFocus::Files => WorkbenchAction::SetFileFilter(text),
+            FilterFocus::Scripts => WorkbenchAction::SetScriptFilter(text),
+        };
+        self.dispatch_workbench(action, window, cx);
     }
 
     fn apply_effects_without_window(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -1908,8 +1954,18 @@ impl WorkbenchShell {
     /// 1. 从未加载过（`Idle` / 无根清单）；
     /// 2. 上次因「还没有工作区会话/工作区」而降级，但**现在有了** → 自动重试一次。
     ///    首屏快照可能晚于右栏渲染，不重试就会一直停在降级空态（真实缺陷，实机复现过）。
+    fn inspector_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
+        rendered(plan.inspector)
+            && self.state.inspector.visible
+            && !self.state.overlay.right_drawer_open()
+    }
+
+    fn inspector_is_visible(&self) -> bool {
+        self.inspector_is_docked(self.current_plan()) || self.state.overlay.right_drawer_open()
+    }
+
     fn ensure_inspector_data(&mut self, cx: &mut Context<Self>) {
-        if !self.state.inspector.visible {
+        if !self.inspector_is_visible() {
             return;
         }
         let has_workspace = self.active_workspace_id().is_some();
@@ -1959,23 +2015,25 @@ impl WorkbenchShell {
                 self.request_scripts_list(cx);
             }
             crate::right_panel::RightPanelTab::Terminal
-                if self
-                    .state
-                    .right_panel
-                    .terminal
-                    .active()
-                    .is_some_and(|view| view.state == crate::right_panel::PtyState::Idle)
-                    && has_workspace =>
+                if self.terminal_gate() == TerminalGate::Ready =>
             {
-                if let Some(session_id) = self
-                    .state
-                    .right_panel
-                    .terminal
-                    .active_key()
-                    .map(str::to_owned)
-                {
-                    self.state.right_panel.terminal.begin_open(&session_id);
-                    self.request_open_pty(cx);
+                if let Some((workspace_id, session_id)) = self.terminal_scope() {
+                    // 工作区级终端不要求先发一轮对话。长度前缀隔离不同作用域；不进协议。
+                    let key = format!("{}:{workspace_id}:{session_id}", workspace_id.len());
+                    if self.state.right_panel.terminal.active_key() != Some(key.as_str()) {
+                        self.pending_terminal_size = None;
+                        self.state.right_panel.terminal.activate(&key);
+                    }
+                    if self
+                        .state
+                        .right_panel
+                        .terminal
+                        .active()
+                        .is_some_and(|view| view.state == crate::right_panel::PtyState::Idle)
+                    {
+                        self.state.right_panel.terminal.begin_open(&key);
+                        self.request_open_pty(cx);
+                    }
                 }
             }
             _ => {}
@@ -2082,48 +2140,75 @@ impl WorkbenchShell {
         cx.notify();
     }
 
-    /// 打开（或重连）当前会话的终端。
+    fn publish_right_panel(&self, cx: &mut Context<Self>) {
+        let gate = self.terminal_gate();
+        let palette = theme_state::current(cx).palette();
+        self.right_panel.update(cx, |panel, cx| {
+            panel.sync_state(&self.state.right_panel, gate, palette, cx)
+        });
+    }
+
+    fn terminal_workspace(&self) -> Option<&str> {
+        let selected = self.state.active_workspace()?;
+        self.daemon
+            .projection
+            .snapshot()?
+            .workspaces
+            .iter()
+            .any(|workspace| {
+                workspace.workspace_id == selected
+                    && !workspace.archived
+                    && !workspace.needs_recovery
+            })
+            .then_some(selected)
+    }
+
+    fn terminal_scope(&self) -> Option<(&str, String)> {
+        let workspace = self.terminal_workspace()?;
+        let session = self
+            .active_workspace_session()
+            .map_or_else(String::new, |(_, session)| session);
+        Some((workspace, session))
+    }
+
+    fn terminal_gate(&self) -> TerminalGate {
+        if self.terminal_workspace().is_none() {
+            TerminalGate::Workspace
+        } else if self.daemon.status.state != ConnectionState::Online {
+            TerminalGate::Connection
+        } else if !self.daemon.status.supports(DaemonFeature::ControlledPty) {
+            TerminalGate::Capability
+        } else {
+            TerminalGate::Ready
+        }
+    }
+
+    /// 打开（或重连）当前作用域的终端。
     fn request_open_pty(&mut self, cx: &mut Context<Self>) {
+        if self.terminal_gate() != TerminalGate::Ready {
+            return;
+        }
+        let Some((workspace_id, session_id)) = self.terminal_scope() else {
+            return;
+        };
+        let expected = format!("{}:{workspace_id}:{session_id}", workspace_id.len());
         let Some(session_id) = self
             .state
             .right_panel
             .terminal
             .active_key()
+            .filter(|key| *key == expected.as_str())
             .map(str::to_owned)
         else {
             return;
         };
-        let Some(workspace_id) = self.active_workspace_id() else {
-            self.state.right_panel.terminal.fail(
-                &session_id,
-                crate::right_panel::PtyState::Unavailable {
-                    summary: "尚未选中工作区".to_owned(),
-                    remediation: "在左栏选中工作区后重试；终端按工作区打开".to_owned(),
-                },
-            );
-            cx.notify();
-            return;
-        };
-        if !self.daemon.status.supports(DaemonFeature::ControlledPty) {
-            self.state.right_panel.terminal.fail(
-                &session_id,
-                crate::right_panel::PtyState::Unavailable {
-                    summary: "守护进程未协商受控终端能力".to_owned(),
-                    remediation: "请在宿主配置中声明 controlled_pty 能力位后重启守护进程"
-                        .to_owned(),
-                },
-            );
-            cx.notify();
-            return;
-        }
         let (columns, rows) = self
             .state
             .right_panel
             .terminal
             .view(&session_id)
             .map_or((80, 24), |view| (view.columns, view.rows));
-        let Some(command) =
-            crate::daemon::inspector::open_pty_command(&workspace_id, columns, rows)
+        let Some(command) = crate::daemon::inspector::open_pty_command(workspace_id, columns, rows)
         else {
             self.state.right_panel.terminal.fail(
                 &session_id,
@@ -2252,12 +2337,14 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let measured = crate::right_panel::terminal::size_for_area(width, height);
-        // 布局在同一帧内可能因滚动条/抽屉出现两种宽度交替；只接受连续两帧一致的尺寸，
-        // 否则反复 resize 会让 ConPTY 重绘当前输入行（现象类似“输入重复”）。
-        if self.pending_terminal_size != Some(measured) {
-            self.pending_terminal_size = Some(measured);
+        // 缓存命中没有第二次预绘制；只对新尺寸派发，近似尺寸由 reducer 死区滤除。
+        if !self.state.right_panel.terminal.accepts_input()
+            || !self.state.overlay.right_drawer_open() && !self.state.inspector.visible
+            || self.pending_terminal_size == Some(measured)
+        {
             return;
         }
+        self.pending_terminal_size = Some(measured);
         let (columns, rows) = measured;
         self.dispatch_workbench(
             WorkbenchAction::TerminalResize { columns, rows },
@@ -2318,23 +2405,13 @@ impl WorkbenchShell {
         }
     }
 
-    /// 把焦点送进右栏目标的统一入口：`/` 过滤框进入时先清空旧文本。
-    ///
-    /// 清空必须在这里做：`sync_fields` 只在**退出**输入态时清空，
-    /// 否则重新按 `/` 会带着上一次不可见的过滤词继续输入。
-    fn prepare_right_focus(&mut self, target: FocusTarget, cx: &mut Context<Self>) -> FocusHandle {
+    /// 把焦点送进右栏目标，由 reducer 单独裁决是否清空过滤值。
+    fn prepare_right_focus(&self, target: FocusTarget, cx: &App) -> FocusHandle {
         match target {
             FocusTarget::RightPanelRoot => self.diff_focus.clone(),
-            FocusTarget::DiffFilter => {
-                let field = self.diff_filter_field.clone();
-                field.update(cx, |field, cx| field.clear(cx));
-                field.read(cx).focus_handle(cx)
-            }
-            FocusTarget::FileFilter => {
-                let field = self.file_filter_field.clone();
-                field.update(cx, |field, cx| field.clear(cx));
-                field.read(cx).focus_handle(cx)
-            }
+            FocusTarget::DiffFilter => self.diff_filter_field.read(cx).focus_handle(cx),
+            FocusTarget::FileFilter => self.file_filter_field.read(cx).focus_handle(cx),
+            FocusTarget::ScriptFilter => self.scripts_filter_field.read(cx).focus_handle(cx),
         }
     }
 
@@ -2801,9 +2878,34 @@ impl WorkbenchShell {
         }
     }
 
+    fn terminal_accepts_keys(&self) -> bool {
+        self.state.right_panel.active == crate::right_panel::RightPanelTab::Terminal
+            && self.terminal_gate() == TerminalGate::Ready
+            && self.state.right_panel.terminal.accepts_input()
+    }
+
+    fn restore_inspector_focus(&self, window: &mut Window, cx: &mut App) {
+        let terminal_focused = self
+            .right_panel
+            .read(cx)
+            .terminal_focus()
+            .is_focused(window);
+        if !self.inspector_is_visible() {
+            if terminal_focused || self.diff_focus.contains_focused(window, cx) {
+                self.focus_handles.inspector.focus(window, cx);
+            }
+        } else if terminal_focused && !self.terminal_accepts_keys() {
+            self.diff_focus.focus(window, cx);
+        }
+    }
+
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
         // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
         self.ensure_inspector_data(cx);
+        // 在新一帧卸载或禁用终端输入节点前，将仍停在该句柄上的焦点送回可见控件。
+        self.restore_inspector_focus(window, cx);
         if let Some(snapshot) = self.pending_composer_snapshot.take() {
             self.composer.update(cx, |composer, cx| {
                 composer.sync_snapshot(&snapshot, window, cx);
@@ -2826,27 +2928,7 @@ impl WorkbenchShell {
             self.composer_session = active.clone();
             self.timeline_dirty = true;
             self.force_timeline_flush = true;
-            // 终端按会话隔离：切走保留缓冲，切回恢复视图（不重开、不串台）。
-            if let Some(session_id) = active.as_deref()
-                && self.state.right_panel.terminal.active_key() != Some(session_id)
-            {
-                let effects = {
-                    let ctx = ActionContext {
-                        now_ms: self.now_ms,
-                        catalog: &self.catalog,
-                        connected: matches!(self.daemon.status.state, ConnectionState::Online),
-                        snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
-                        narrow: self.narrow_viewport(),
-                        capabilities: self.daemon.status.capabilities.as_ref(),
-                    };
-                    self.bus.dispatch(
-                        &mut self.state,
-                        WorkbenchAction::SyncTerminalSession(session_id.to_owned()),
-                        &ctx,
-                    )
-                };
-                self.apply_effects(effects, window, cx);
-            }
+            // 终端只在终端页签内位于可用作用域时打开，不随输入舱切换后台建窗。
         }
 
         let due = self.force_timeline_flush
@@ -2999,6 +3081,7 @@ impl WorkbenchHost for WorkbenchShell {
         self.sync_fields(cx);
         self.sync_chrome(cx);
         self.flush_runtime_bindings(window, cx);
+        self.publish_right_panel(cx);
         cx.notify();
     }
 
@@ -3065,30 +3148,36 @@ impl Render for WorkbenchShell {
         }
         self.schedule_theme_frame(window, cx);
         let palette = theme_state::current(cx).palette();
-        let viewport = window.viewport_size();
-        self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
-        // 终端输出增长即跟随到底（不依赖用户手动滚动）。
-        let terminal_len = self
-            .state
-            .right_panel
-            .terminal
-            .active()
-            .map_or(0, |view| view.buffer.len());
-        if terminal_len != self.terminal_seen_len {
-            self.terminal_seen_len = terminal_len;
-            self.terminal_scroll.scroll_to_bottom();
-        }
-        // 句柄跨帧复用：切页签再切回时，`ScrollHandle` 内的偏移自然保留。
-        let scrolls = right_panel::ScrollSet {
-            diff_list: &self.diff_list_scroll,
-            diff_patch: &self.diff_patch_scroll,
-            files: &self.files_scroll,
-            scripts: &self.scripts_scroll,
-            terminal: &self.terminal_scroll,
-        };
+        let drawer_open = self.state.overlay.right_drawer_open();
         let geometry =
-            WorkbenchGeometry::for_logical_size(viewport.width.as_f32(), viewport.height.as_f32());
+            WorkbenchGeometry::for_logical_size(self.last_viewport.0, self.last_viewport.1);
         let plan = geometry.plan;
+        let sidebar_docked = rendered(plan.sidebar) && self.state.sidebar.visible;
+        let inspector_docked = self.inspector_is_docked(plan);
+        let (left_width, right_width) =
+            self.docked_widths(self.last_viewport.0, sidebar_docked, inspector_docked);
+        let inspector_width = if drawer_open {
+            // 抽屉在最窄窗口也不得超过视口；选择宽度不写回并排偏好。
+            let max = (self.last_viewport.0 - 380.0).max(crate::tokens::layout::INSPECTOR_MIN_PX);
+            self.state
+                .inspector
+                .width
+                .min(max)
+                .min(self.last_viewport.0)
+        } else {
+            right_width
+        };
+        let terminal_gate = self.terminal_gate();
+        self.right_panel.update(cx, |panel, cx| {
+            panel.sync(
+                &self.state.right_panel,
+                terminal_gate,
+                inspector_width,
+                drawer_open,
+                palette,
+                cx,
+            )
+        });
         let tabs_empty = self.state.tabs.is_empty();
         let preview_mode = cx.try_global::<PreviewTimeline>().is_some();
 
@@ -3117,29 +3206,35 @@ impl Render for WorkbenchShell {
             .flex_shrink_0()
             .min_h_0();
 
-        let sidebar_width = self.state.sidebar.width;
-        let sidebar_target = if rendered(plan.sidebar) && self.state.sidebar.visible {
-            sidebar_width
+        let sidebar_width = if sidebar_docked {
+            left_width
         } else {
-            0.0
+            self.state.sidebar.width
         };
         if let Some(sidebar) = self.sidebar_slide.render(
             &self.sidebar,
-            sidebar_target,
+            left_width,
             sidebar_width,
-            self.state.reduce_motion,
+            self.state.reduce_motion || self.panel_drag.is_some(),
             window,
             cx,
         ) {
-            body = body.child(sidebar);
+            let mut slot = div().relative().flex_none().h_full().child(sidebar);
+            if sidebar_docked {
+                slot = slot.child(self.splitter(PanelId::Sidebar, left_width, window, cx));
+            }
+            body = body.child(slot);
         }
 
         let mut canvas = div()
+            .debug_selector(|| "workbench-canvas".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .px(px(0.0))
+            .overflow_hidden()
             .bg(palette.surface_canvas);
         if tabs_empty && !preview_mode {
             canvas = canvas.child(views::render_empty_canvas(&palette));
@@ -3148,62 +3243,58 @@ impl Render for WorkbenchShell {
                 canvas = canvas.child(views::render_tab_strip(
                     &self.state.tabs,
                     &palette,
-                    geometry.canvas_width,
+                    (geometry.logical_width - left_width - right_width).max(0.0),
                     cx,
                 ));
             }
             let mut layout = div().flex_1().min_h_0().min_w_0();
             canvas = canvas.child(self.timeline.clone().cached(layout.style().clone()));
         }
-        canvas = canvas.child(self.composer.clone());
+        let composer_geometry = crate::composer::ComposerGeometry::new(
+            geometry.logical_width,
+            &plan,
+            left_width,
+            right_width,
+        );
+        let composer_height = self.composer.update(cx, |composer, cx| {
+            composer.sync_geometry(composer_geometry, cx);
+            composer.cached_height()
+        });
+        let mut composer_bounds = div()
+            .w_full()
+            .h(composer_height.min(px(geometry.body_height)))
+            .flex_none()
+            .min_w_0();
+        canvas = canvas.child(
+            self.composer
+                .clone()
+                .cached(composer_bounds.style().clone()),
+        );
         body = body.child(canvas);
 
-        if rendered(plan.inspector) && self.state.inspector.visible {
+        let mut inspector_bounds = div().w(px(inspector_width)).h_full().flex_none();
+        let inspector_style = inspector_bounds.style().clone();
+        if inspector_docked {
             body = body.child(
                 div()
-                    .id("right-panel")
-                    .w(px(self.state.inspector.width))
+                    .relative()
+                    .w(px(right_width))
                     .h_full()
-                    .track_focus(&self.diff_focus)
-                    .tab_index(0)
-                    .tab_stop(true)
-                    .focus_visible(|style| style.border_1().border_color(palette.border_focus_ring))
-                    // 点击右栏空白处拿回键盘焦点；但 `/` 过滤输入中不得抢走输入框焦点。
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _event, window, cx| {
-                            if this.state.right_panel.filter_focus.is_none() {
-                                this.diff_focus.focus(window, cx);
-                            }
-                        }),
-                    )
-                    .child(right_panel::render(
-                        &self.state.right_panel,
-                        &palette,
-                        self.state.inspector.width,
-                        &self.diff_filter_field,
-                        &self.file_filter_field,
-                        &scrolls,
-                        cx,
-                    )),
+                    .flex_none()
+                    .child(self.right_panel.clone().cached(inspector_style.clone()))
+                    .child(self.splitter(PanelId::Inspector, right_width, window, cx)),
             );
         }
         root = root.child(body);
 
         // 窄屏：右栏以抽屉覆盖层出现（遮罩点击或 Esc 关闭，焦点由覆盖层宿主统一裁决）。
-        if self.state.overlay.right_drawer_open() {
-            // 中栏不得低于 380px：抽屉宽度取默认宽度，但不超过「视口 - 380」。
-            let max_width =
-                (viewport.width.as_f32() - 380.0).max(crate::tokens::layout::INSPECTOR_MIN_PX);
-            let width = self
-                .state
-                .inspector
-                .width
-                .clamp(crate::tokens::layout::INSPECTOR_MIN_PX, max_width);
+        if drawer_open {
             let close = WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer);
             root = root.child(
                 div()
                     .id("right-drawer")
+                    .debug_selector(|| "right-drawer".into())
+                    .occlude()
                     .absolute()
                     .top_0()
                     .right_0()
@@ -3223,41 +3314,7 @@ impl Render for WorkbenchShell {
                                 },
                             )),
                     )
-                    .child(
-                        div()
-                            .id("right-drawer-panel")
-                            .w(px(width))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .bg(palette.surface_sidebar)
-                            .border_l_1()
-                            .border_color(palette.border_hairline)
-                            .track_focus(&self.diff_focus)
-                            .tab_index(0)
-                            .tab_stop(true)
-                            .focus_visible(|style| {
-                                style.border_1().border_color(palette.border_focus_ring)
-                            })
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _event, window, cx| {
-                                    if this.state.right_panel.filter_focus.is_none() {
-                                        this.diff_focus.focus(window, cx);
-                                    }
-                                }),
-                            )
-                            .child(right_panel::render(
-                                &self.state.right_panel,
-                                &palette,
-                                width,
-                                &self.diff_filter_field,
-                                &self.file_filter_field,
-                                &scrolls,
-                                cx,
-                            )),
-                    ),
+                    .child(self.right_panel.clone().cached(inspector_style)),
             );
         }
 
@@ -3281,6 +3338,9 @@ impl Render for WorkbenchShell {
         }
 
         root.children(soxu_ui::frame_probe::marker())
+            .id("workbench-root")
+            .role(gpui::Role::Main)
+            .aria_label("Soxu 工作台")
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.on_key_down(event, window, cx);
@@ -3322,19 +3382,46 @@ impl WorkbenchShell {
             return;
         }
         // 第二优先：终端键位。终端页签里的方向键/Ctrl 组合属于 PTY，不是页签导航。
-        if self.state.right_panel.active == crate::right_panel::RightPanelTab::Terminal
-            && self.diff_focus.contains_focused(window, cx)
-            && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
+        if self.terminal_accepts_keys()
+            && self
+                .right_panel
+                .read(cx)
+                .terminal_focus()
+                .is_focused(window)
         {
-            self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
-            cx.stop_propagation();
-            return;
+            if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+                self.diff_focus.focus(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !(keystroke.key == "tab" && keystroke.modifiers.modified())
+                && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
+            {
+                self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         // 第三优先：右栏键位。只有在焦点确实落在右栏（含 `/` 过滤框）时才裁决，
         // 否则输入舱里的 `←/→` 会被错误地当成页签切换。
+        use crate::right_panel::FilterFocus;
+        let panel = &self.state.right_panel;
+        let focused_filter = panel.filter_target().and_then(|target| {
+            let field = match target {
+                FilterFocus::Diff => &self.diff_filter_field,
+                FilterFocus::Files => &self.file_filter_field,
+                FilterFocus::Scripts => &self.scripts_filter_field,
+            }
+            .read(cx);
+            field.focus_handle(cx).is_focused(window).then_some(field)
+        });
         if self.diff_focus.contains_focused(window, cx)
-            && let Some(action) =
-                crate::ui::keyboard::right_panel_action(keystroke, &self.state.right_panel)
+            && !focused_filter.is_some_and(FilterField::is_composing)
+            && let Some(action) = crate::ui::keyboard::right_panel_action(
+                keystroke,
+                panel.active,
+                focused_filter.is_some(),
+            )
         {
             self.dispatch_workbench(action, window, cx);
             cx.stop_propagation();
@@ -3344,6 +3431,9 @@ impl WorkbenchShell {
         let secondary = modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1;
         let action = match (secondary, keystroke.key.as_str()) {
             (true, "k") => Some(WorkbenchAction::OpenSearch),
+            _ if crate::settings::is_recorded_search_chord(keystroke, cx) => {
+                Some(WorkbenchAction::OpenSearch)
+            }
             (true, "b") => Some(WorkbenchAction::ToggleSidebar),
             (true, "j") => Some(WorkbenchAction::ToggleInspector),
             (true, ",") => Some(WorkbenchAction::OpenSettings),
@@ -3360,6 +3450,19 @@ impl WorkbenchShell {
         }
         if let Some(action) = action {
             self.dispatch_workbench(action, window, cx);
+            cx.stop_propagation();
+        } else if keystroke.key == "tab"
+            && !(gpui::Modifiers {
+                shift: false,
+                ..modifiers
+            })
+            .modified()
+        {
+            if modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -3465,7 +3568,7 @@ mod tests {
         });
         let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
         cx.run_until_parked();
-        let (chrome, composer) = window
+        let (siblings, composer) = window
             .update(cx, |shell, window, cx| {
                 shell
                     .composer
@@ -3475,6 +3578,8 @@ mod tests {
                         shell.titlebar.entity_id(),
                         shell.sidebar.entity_id(),
                         shell.statusbar.entity_id(),
+                        shell.timeline.entity_id(),
+                        shell.right_panel.entity_id(),
                     ],
                     shell.composer.entity_id(),
                 )
@@ -3483,7 +3588,7 @@ mod tests {
         // GPUI 切换到键盘输入模式时全窗刷新一次以更新焦点环，先稳定该帧。
         cx.simulate_keystrokes(*window, "end");
         cx.run_until_parked();
-        let initial = chrome.map(soxu_ui::redraw::renders);
+        let initial = siblings.map(soxu_ui::redraw::renders);
         let composer_initial = soxu_ui::redraw::renders(composer);
         assert!(initial.iter().all(|count| *count > 0));
         assert!(composer_initial > 0);
@@ -3491,7 +3596,7 @@ mod tests {
         for text in ["一", "轮", "文本"] {
             cx.simulate_input(*window, text);
             cx.run_until_parked();
-            assert_eq!(chrome.map(soxu_ui::redraw::renders), initial);
+            assert_eq!(siblings.map(soxu_ui::redraw::renders), initial);
         }
         assert!(soxu_ui::redraw::renders(composer) >= composer_initial + 3);
         window
