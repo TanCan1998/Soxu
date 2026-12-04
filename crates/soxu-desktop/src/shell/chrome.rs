@@ -450,8 +450,9 @@ impl SidebarSlide {
             .iter()
             .any(|row| row.active && row.status == TreeStatus::Running);
         let color = tree.read(cx).palette.semantic_success;
+        let reduced = reduced || cx.reduce_motion();
         self.pulse
-            .update(cx, |pulse, cx| pulse.set(active, color, cx));
+            .update(cx, |pulse, cx| pulse.set(active, reduced, color, cx));
         let mut fixed = div().w(px(content_width)).h_full().flex_none();
         // GPUI 裁剪掩码随过渡变化，恒宽保持文本布局的宽度，静止后才复用缓存。
         Some(

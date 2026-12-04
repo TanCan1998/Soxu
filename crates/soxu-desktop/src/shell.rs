@@ -3476,6 +3476,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn application_reduce_motion_stops_running_sidebar_pulse(cx: &mut gpui::TestAppContext) {
+        use crate::ui::tree::SidebarRowKind;
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_reduce_motion(false);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visuals = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+        let running = SidebarRow {
+            kind: SidebarRowKind::QuickChat {
+                chat_id: "running".into(),
+            },
+            label: "运行中".into(),
+            subtitle: None,
+            status: TabStatus::Running,
+            depth: 1,
+            expandable: false,
+            expanded: false,
+            badge: None,
+            active: true,
+            archived: false,
+        };
+        window
+            .update(cx, |shell, window, cx| {
+                window.activate_window();
+                shell.sidebar_rows = vec![running.clone()];
+                shell.sync_chrome(cx);
+            })
+            .expect("运行中的侧栏");
+        visuals.run_until_parked();
+        let frames = |visuals: &mut gpui::VisualTestContext| {
+            let pending = visuals.update(|window, cx| window.simulate_next_frame(cx));
+            visuals.run_until_parked();
+            pending
+        };
+        assert!(frames(visuals) > 0, "运行中的会话应请求动画帧");
+        window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(WorkbenchAction::ToggleReduceMotion, window, cx);
+                shell.sidebar_rows = vec![running];
+                shell.sync_chrome(cx);
+            })
+            .expect("运行中打开应用内减弱动效");
+        visuals.run_until_parked();
+        frames(visuals); // 已安排的最后一帧可能仍会送达。
+        assert_eq!(frames(visuals), 0, "开启偏好后不得继续租用动画帧");
+    }
+
+    #[gpui::test]
     fn settings_reuses_overlay_and_restores_trigger_focus(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             soxu_ui::init(cx);

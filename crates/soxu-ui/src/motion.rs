@@ -141,6 +141,7 @@ pub struct Leaving<T> {
 pub struct Pulse {
     color: Hsla,
     running: bool,
+    reduced: bool,
     clock: FrameClock,
     epoch: Instant,
     frame: u64,
@@ -153,6 +154,7 @@ impl Pulse {
         Self {
             color,
             running: false,
+            reduced: false,
             clock: FrameClock::default(),
             epoch: Instant::now(),
             frame: 0,
@@ -160,13 +162,15 @@ impl Pulse {
         }
     }
 
-    /// 设置运行状态及当前主题颜色，仅在变化时使微叶失效。
-    pub fn set(&mut self, running: bool, color: Hsla, cx: &mut Context<Self>) {
-        if self.running != running || self.color != color {
+    /// 更新运行状态、有效减弱动效与颜色；禁用动效时立即归还租约。
+    pub fn set(&mut self, running: bool, reduced: bool, color: Hsla, cx: &mut Context<Self>) {
+        if self.running != running || self.reduced != reduced || self.color != color {
             self.running = running;
+            self.reduced = reduced;
             self.color = color;
-            if !running {
+            if !running || reduced {
                 self.clock.release();
+                self.alpha = 1.0;
             }
             cx.notify();
         }
@@ -176,7 +180,12 @@ impl Pulse {
 impl Render for Pulse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
-        if self.running && window.is_visible() && window.is_window_active() && !cx.reduce_motion() {
+        if self.running
+            && !self.reduced
+            && window.is_visible()
+            && window.is_window_active()
+            && !cx.reduce_motion()
+        {
             self.clock.lease(now);
             if self.clock.tick(now, window, cx) {
                 self.frame = self.frame.wrapping_add(1);
