@@ -3730,17 +3730,31 @@ mod tests {
                 });
             })
             .expect("逆向跳转并开始输入法组合");
-        visual.simulate_keystrokes("tab shift-tab");
-        window
-            .update(cx, |shell, window, cx| {
-                assert_eq!(
-                    shell.state.overlay.palette().active_id(),
-                    initial.as_deref()
-                );
-                assert!(field.read(cx).is_composing());
-                assert!(focus.is_focused(window));
-            })
-            .expect("组合期间不跳分区也不移动焦点");
+        let jump_count = |shell: &WorkbenchShell| {
+            shell
+                .bus
+                .history()
+                .filter(|action| matches!(action, WorkbenchAction::SearchSectionJump(_)))
+                .count()
+        };
+        let before = window
+            .update(cx, |shell, _, _| jump_count(shell))
+            .expect("已记录组合前的导航动作");
+        for key in ["tab", "shift-tab"] {
+            visual.simulate_keystrokes(key);
+            window
+                .update(cx, |shell, window, cx| {
+                    assert_eq!(
+                        shell.state.overlay.palette().active_id(),
+                        initial.as_deref(),
+                        "{key}"
+                    );
+                    assert_eq!(jump_count(shell), before, "{key} 不应派发分区动作");
+                    assert!(field.read(cx).is_composing());
+                    assert!(focus.is_focused(window));
+                })
+                .expect("组合期间每次按键均不跳分区也不移动焦点");
+        }
     }
 
     #[gpui::test]
