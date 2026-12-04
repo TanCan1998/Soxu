@@ -46,16 +46,19 @@ pub fn dismissible(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .occlude()
         .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
         .child(panel)
 }
 
 /// 两帧后再取焦：首帧完成布局，第二帧焦点才稳定落在浮层内部。
 pub fn focus_after_layout(focus: FocusHandle, window: &mut Window) {
-    let inner = focus.clone();
     window.on_next_frame(move |window, _| {
-        let inner = inner.clone();
-        window.on_next_frame(move |window, cx| inner.focus(window, cx));
+        window.on_next_frame(move |window, cx| {
+            if focus.is_rendered(window) && !focus.contains_focused(window, cx) {
+                focus.focus(window, cx);
+            }
+        });
     });
 }
 
@@ -66,6 +69,66 @@ mod tests {
 
     fn area() -> Bounds<Pixels> {
         Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)))
+    }
+
+    #[gpui::test]
+    fn floating_menu_blocks_clicks_and_scroll_at_the_underlying_surface(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{
+            Context, Modifiers, MouseButton, Render, ScrollDelta, ScrollEvent, ScrollSource,
+            Styled, TouchPhase,
+        };
+
+        #[derive(Default)]
+        struct Host {
+            clicks: usize,
+            scrolls: usize,
+            dismissed: usize,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let host = cx.weak_entity();
+                div()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.clicks += 1),
+                    )
+                    .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| this.scrolls += 1))
+                    .child(floating(
+                        point(px(50.0), px(50.0)),
+                        dismissible("test-menu", div().size(px(80.0)), move |_, cx| {
+                            let _ = host.update(cx, |host, _| host.dismissed += 1);
+                        }),
+                    ))
+            }
+        }
+        let (host, cx) = cx.add_window_view(|_, _| Host::default());
+        let inside = point(px(70.0), px(70.0));
+        let outside = point(px(10.0), px(10.0));
+        let wheel = |cx: &mut gpui::VisualTestContext, position| {
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            });
+        };
+        cx.simulate_click(inside, Modifiers::default());
+        wheel(cx, inside);
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.clicks, host.scrolls, host.dismissed)),
+            (0, 0, 0)
+        );
+        wheel(cx, outside);
+        cx.simulate_click(outside, Modifiers::default());
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.clicks, host.scrolls, host.dismissed)),
+            (1, 1, 1)
+        );
     }
 
     #[test]

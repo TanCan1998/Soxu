@@ -18,6 +18,7 @@ use crate::assets::Icon;
 use crate::keynav::{self, ActivationExt, KeyStop};
 use crate::theme::{Palette, state, tokens};
 
+/// 按钮的语义样式，决定背景、前景和悬停色。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
     #[default]
@@ -112,6 +113,7 @@ pub struct Button {
 }
 
 impl Button {
+    /// 以稳定 id 和可见文案创建主按钮。
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -972,15 +974,39 @@ impl Dialog {
     }
 }
 
+struct DialogFocus {
+    focus: FocusHandle,
+    previously_focused: Option<FocusHandle>,
+    open: bool,
+}
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let root = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = root.read(cx).clone();
+        let root = window.use_keyed_state(self.id.clone(), cx, |_, cx| DialogFocus {
+            focus: cx.focus_handle(),
+            previously_focused: None,
+            open: false,
+        });
+        let focus = root.read(cx).focus.clone();
+        if root.read(cx).open != self.open {
+            root.update(cx, |state, cx| {
+                state.open = self.open;
+                if self.open {
+                    state.previously_focused = window.focused(cx);
+                    crate::popup::focus_after_layout(focus.clone(), window);
+                } else if let Some(previous) = state.previously_focused.take()
+                    && (focus.contains_focused(window, cx) || window.focused(cx).is_none())
+                {
+                    previous.focus(window, cx);
+                }
+            });
+        }
         if !self.open {
             return div().id(self.id).size_0();
         }
         let dismiss = self.dismiss.clone();
+        let dismiss_with_key = self.dismiss;
         div()
             .id(self.id)
             .absolute()
@@ -991,6 +1017,7 @@ impl RenderOnce for Dialog {
             .bg(palette.surface_scrim)
             .occlude()
             .track_focus(&focus)
+            .tab_group()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if let Some(dismiss) = &dismiss {
                     dismiss(window, cx);
@@ -1000,11 +1027,19 @@ impl RenderOnce for Dialog {
                 if event.keystroke.key == "tab" {
                     keynav::step_within(&focus, !event.keystroke.modifiers.shift, window, cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && !event.keystroke.modifiers.modified()
+                    && let Some(dismiss) = &dismiss_with_key
+                {
+                    dismiss(window, cx);
+                    cx.stop_propagation();
                 }
             })
             .child(
                 div()
                     .id("soxu-dialog-panel")
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .p(px(tokens::spacing::SPACE_4_PX))
                     .rounded(px(tokens::radius::RADIUS_LG_PX))
                     .bg(palette.surface_floating)
@@ -1369,6 +1404,74 @@ fn _assert_stateful(_: Stateful<Div>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn dialog_focuses_on_open_and_dismisses_only_for_escape_or_scrim(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Host {
+            open: bool,
+            dismissed: usize,
+            trigger: FocusHandle,
+        }
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let host = cx.weak_entity();
+                div().size_full().track_focus(&self.trigger).child(
+                    Dialog::new("modal")
+                        .open(self.open)
+                        .child(div().size(px(100.0)))
+                        .on_dismiss(move |_, cx| {
+                            let _ = host.update(cx, |host, cx| {
+                                host.open = false;
+                                host.dismissed += 1;
+                                cx.notify();
+                            });
+                        }),
+                )
+            }
+        }
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let trigger = cx.focus_handle();
+            trigger.focus(window, cx);
+            Host {
+                open: false,
+                dismissed: 0,
+                trigger,
+            }
+        });
+        let open = |host: &gpui::Entity<Host>, cx: &mut gpui::VisualTestContext| {
+            host.update(cx, |host, cx| {
+                host.open = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        open(&host, cx);
+        let trigger = host.read_with(cx, |host, _| host.trigger.clone());
+        let center = cx.update(|window, cx| {
+            let focus = window.focused(cx).expect("弹窗打开应取得焦点");
+            assert_ne!(focus, trigger);
+            let size = window.viewport_size();
+            gpui::point(size.width / 2.0, size.height / 2.0)
+        });
+        cx.simulate_click(center, gpui::Modifiers::default());
+        assert_eq!(host.read_with(cx, |host, _| host.dismissed), 0);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(host.read_with(cx, |host, _| host.dismissed), 1);
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| trigger.is_focused(window)));
+
+        open(&host, cx);
+        cx.simulate_click(gpui::point(px(8.0), px(8.0)), gpui::Modifiers::default());
+        assert_eq!(host.read_with(cx, |host, _| host.dismissed), 2);
+    }
 
     #[test]
     fn switch_only_emits_on_a_real_state_change() {

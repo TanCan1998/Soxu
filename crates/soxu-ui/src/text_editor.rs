@@ -18,7 +18,7 @@ use gpui::{
 };
 
 use crate::popup;
-use crate::text_input::{MoveDir, TextModel, byte_index_of_utf16, utf16_index_of_byte, utf16_len};
+use crate::text_input::{MoveDir, TextModel, byte_index_of_utf16, utf16_index_of_byte};
 use crate::theme::state;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,7 @@ pub struct TextEditorState {
     width: Pixels,
     text_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     drag_anchor: Option<usize>,
+    reveal_caret: bool,
     composition_start: Option<String>,
     bar: Rc<crate::scrollbar::ScrollbarState>,
     /// 保持焦点订阅存活；丢掉它们会静默丢失 Focus/Blur 事件。
@@ -88,7 +89,10 @@ impl TextEditorState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let subs = vec![
-            cx.on_focus(&focus, window, |_, _, cx| cx.emit(TextEditorEvent::Focus)),
+            cx.on_focus(&focus, window, |this, _, cx| {
+                cx.emit(TextEditorEvent::Focus);
+                this.caret_changed(cx);
+            }),
             cx.on_blur(&focus, window, |this, _, cx| {
                 this.drag_anchor = None;
                 this.menu = None;
@@ -108,6 +112,7 @@ impl TextEditorState {
             width: px(0.0),
             text_bounds: Rc::default(),
             drag_anchor: None,
+            reveal_caret: true,
             composition_start: None,
             bar: crate::scrollbar::ScrollbarState::new(),
             _focus_subs: subs,
@@ -127,7 +132,7 @@ impl TextEditorState {
         }
         self.model.set_text(&text);
         self.composition_start = None;
-        cx.notify();
+        self.caret_changed(cx);
     }
 
     pub fn value(&self) -> &str {
@@ -180,7 +185,25 @@ impl TextEditorState {
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         cx.emit(TextEditorEvent::Change);
+        self.caret_changed(cx);
+    }
+
+    fn caret_changed(&mut self, cx: &mut Context<Self>) {
+        self.reveal_caret = true;
         cx.notify();
+    }
+
+    fn ensure_cursor_visible(&self, y: Pixels, row: Pixels, height: Pixels, viewport: Pixels) {
+        let offset = self.scroll.offset();
+        let max = (height - viewport).max(px(0.0));
+        let top = (-offset.y).clamp(px(0.0), max);
+        let visible_top = if y < top {
+            y
+        } else {
+            top.max(y + row - viewport)
+        };
+        self.scroll
+            .set_offset(point(offset.x, -visible_top.clamp(px(0.0), max)));
     }
 
     fn row_height(&self) -> Pixels {
@@ -221,8 +244,8 @@ impl TextEditorState {
         let secondary = keystroke.modifiers.secondary(cx);
         let shift = keystroke.modifiers.shift;
         if composing {
-            // 组合期所有可能表达「提交/取消」的键都被输入法占用。
-            if matches!(keystroke.key.as_str(), "enter" | "escape") {
+            // 输入法先处理按键。应用若仍收到 Tab，不能让 GPUI 把它作为文本写进组合区。
+            if matches!(keystroke.key.as_str(), "enter" | "escape" | "tab") {
                 cx.stop_propagation();
             }
             return;
@@ -256,16 +279,15 @@ impl TextEditorState {
             }
             "left" => {
                 self.model.move_caret(MoveDir::Left, shift, false);
-                cx.notify();
+                self.caret_changed(cx);
             }
             "right" => {
                 self.model.move_caret(MoveDir::Right, shift, false);
-                cx.notify();
+                self.caret_changed(cx);
             }
             "up" | "down" => {
                 if let Some(layout) = &self.layout {
-                    let selection = self.model.selection();
-                    let caret = byte_index_of_utf16(self.value(), selection.end);
+                    let caret = byte_index_of_utf16(self.value(), self.model.caret());
                     let mut position = layout.position(caret);
                     if keystroke.key == "up" {
                         position.y -= self.row_height();
@@ -273,21 +295,21 @@ impl TextEditorState {
                         position.y += self.row_height();
                     }
                     let target = utf16_index_of_byte(self.value(), layout.index(position));
-                    self.select_to(target, shift.then_some(selection.start));
-                    cx.notify();
+                    self.select_to(target, shift.then_some(self.model.anchor()));
+                    self.caret_changed(cx);
                 }
             }
             "home" => {
                 self.model.move_caret(MoveDir::Home, shift, true);
-                cx.notify();
+                self.caret_changed(cx);
             }
             "end" => {
                 self.model.move_caret(MoveDir::End, shift, true);
-                cx.notify();
+                self.caret_changed(cx);
             }
             "a" if secondary => {
                 self.model.select_all();
-                cx.notify();
+                self.caret_changed(cx);
             }
             "c" if secondary => {
                 self.copy(cx);
@@ -317,10 +339,9 @@ impl EntityInputHandler for TextEditorState {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let len = utf16_len(self.model.text());
-        let clamped = range.start.min(len)..range.end.min(len).max(range.start.min(len));
-        *adjusted_range = Some(clamped.clone());
-        Some(self.model.text_for(clamped))
+        let (text, actual) = self.model.text_with_adjusted_range(range);
+        *adjusted_range = Some(actual);
+        Some(text)
     }
 
     fn selected_text_range(
@@ -329,10 +350,7 @@ impl EntityInputHandler for TextEditorState {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: self.model.selection(),
-            reversed: false,
-        })
+        Some(self.model.platform_selection())
     }
 
     fn marked_text_range(
@@ -396,7 +414,7 @@ impl EntityInputHandler for TextEditorState {
             new_selected_range,
         );
         window.notify_text_input_changed(&self.focus);
-        cx.notify();
+        self.caret_changed(cx);
     }
 
     fn bounds_for_range(
@@ -486,9 +504,13 @@ impl Render for TextEditorState {
             byte_index_of_utf16(self.value(), range.start)
                 ..byte_index_of_utf16(self.value(), range.end)
         };
-        let caret = layout.position(byte_index_of_utf16(self.value(), selection.end));
+        let caret = layout.position(byte_index_of_utf16(self.value(), self.model.caret()));
         let selection = to_bytes(selection);
         let marked = self.model.marked_range().map(to_bytes);
+        if std::mem::take(&mut self.reveal_caret) {
+            // 在 GPUI 计算内容偏移之前使用本帧的换行布局与限高。
+            self.ensure_cursor_visible(caret.y, row, height, editor_height);
+        }
         let text_bounds = self.text_bounds.clone();
         let menu = self.menu;
         let menu_palette = palette;
@@ -517,14 +539,14 @@ impl Render for TextEditorState {
                     if !this.model.has_marked() {
                         let target = this.index_at(event.position);
                         let anchor = if event.modifiers.shift {
-                            this.model.selection().start
+                            this.model.anchor()
                         } else {
                             target
                         };
                         this.drag_anchor = Some(anchor);
                         this.select_to(target, Some(anchor));
                     }
-                    cx.notify();
+                    this.caret_changed(cx);
                 }),
             )
             .on_mouse_down(
@@ -540,7 +562,7 @@ impl Render for TextEditorState {
                     && let Some(anchor) = this.drag_anchor
                 {
                     this.select_to(this.index_at(event.position), Some(anchor));
-                    cx.notify();
+                    this.caret_changed(cx);
                 }
             }))
             .on_mouse_up(
@@ -550,11 +572,6 @@ impl Render for TextEditorState {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.drag_anchor = None),
-            )
-            .on_scroll(
-                cx.listener(|this, _event: &gpui::ScrollEvent, _window, cx| {
-                    crate::scrollbar::contain_scroll(&this.scroll, cx);
-                }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key(event, window, cx);
@@ -604,6 +621,7 @@ impl Render for TextEditorState {
                 .flex_shrink_0(),
             );
 
+        root = crate::scrollbar::chain_vertical(root, &self.scroll);
         if let Some(position) = menu {
             let items = [
                 ("剪切", Action::Cut),
@@ -661,7 +679,7 @@ impl Render for TextEditorState {
                         window.on_next_frame(move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.width = measured;
-                                cx.notify();
+                                this.caret_changed(cx);
                             });
                         });
                     }
@@ -690,7 +708,7 @@ impl TextEditorState {
             Action::Paste => self.paste(cx),
             Action::SelectAll => {
                 self.model.select_all();
-                cx.notify();
+                self.caret_changed(cx);
             }
             Action::Undo => {
                 if self.model.undo() {
@@ -704,6 +722,7 @@ impl TextEditorState {
 /// 宿主回填草稿时使用：不触发 `Change`。
 pub fn set_value_without_change(state: &mut TextEditorState, text: String) {
     state.model.set_text(&text);
+    state.reveal_caret = true;
 }
 
 #[cfg(test)]
@@ -782,6 +801,63 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[gpui::test]
+    fn long_draft_keeps_the_caret_visible_after_insert_paste_and_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            editor: cx.new(|cx| TextEditorState::new(window, cx).auto_grow(1, 9)),
+            events: Vec::new(),
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+            editor.insert_text(&"a\n".repeat(12), window, cx);
+        });
+        cx.run_until_parked();
+        let offset = |editor: &TextEditorState| editor.scroll.offset().y;
+        let row = editor.read_with(cx, |editor, _| editor.row_height());
+        assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 4.0);
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 5.0);
+        cx.simulate_keystrokes(&vec!["up"; 13].join(" "));
+        assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), px(0.0));
+        cx.simulate_keystrokes(&vec!["down"; 13].join(" "));
+        assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 5.0);
+        editor.update_in(cx, |editor, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("\n粘贴".repeat(4)));
+            editor.paste(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 9.0);
+    }
+
+    #[gpui::test]
+    fn editor_reports_the_active_end_and_adjusted_surrogate_range(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(TextEditorState::new);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_value("😀abc", window, cx);
+            editor.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-left shift-left");
+        editor.update_in(cx, |editor, window, cx| {
+            let selection = editor
+                .selected_text_range(false, window, cx)
+                .expect("应返回平台选区");
+            assert_eq!(selection.range, 3..5);
+            assert!(selection.reversed);
+            let mut adjusted = None;
+            assert_eq!(
+                editor
+                    .text_for_range(1..2, &mut adjusted, window, cx)
+                    .as_deref(),
+                Some("😀")
+            );
+            assert_eq!(adjusted, Some(0..2));
+        });
     }
 
     #[test]

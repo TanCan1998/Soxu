@@ -750,6 +750,11 @@ impl ComposerView {
     }
 
     fn apply_autocomplete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // GPUI 先派发匹配的 Action，再派发键盘事件，必须在动作本身保护组合态。
+        if self.editor.read(cx).marked_text_range(cx).is_some() {
+            cx.propagate();
+            return false;
+        }
         let Some(auto) = self.autocomplete.clone() else {
             return false;
         };
@@ -792,6 +797,10 @@ impl ComposerView {
     }
 
     fn move_autocomplete(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.editor.read(cx).marked_text_range(cx).is_some() {
+            cx.propagate();
+            return;
+        }
         let Some(auto) = self.autocomplete.as_mut() else {
             return;
         };
@@ -800,6 +809,10 @@ impl ComposerView {
     }
 
     fn dismiss_autocomplete(&mut self, cx: &mut Context<Self>) {
+        if self.editor.read(cx).marked_text_range(cx).is_some() {
+            cx.propagate();
+            return;
+        }
         if self.autocomplete.take().is_some() {
             cx.notify();
         }
@@ -2652,6 +2665,62 @@ mod tests {
                 window,
                 cx,
             );
+        });
+    }
+
+    #[gpui::test]
+    fn autocomplete_actions_preserve_ime_preedit_until_commit(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            init_autocomplete_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(ComposerView::new);
+        view.update_in(cx, |view, window, cx| {
+            view.editor.update(cx, |editor, cx| {
+                editor.set_value("/", window, cx);
+                editor.focus_handle(cx).focus(window, cx);
+            });
+            begin_composition(view, "pl", window, cx);
+            view.autocomplete = Some(Autocomplete {
+                kind: AutocompleteKind::Slash,
+                query: "pl".to_owned(),
+                selected: 0,
+                rows: vec![
+                    ("/plan".to_owned(), String::new()),
+                    ("/review".to_owned(), String::new()),
+                ],
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ConfirmEntry);
+        cx.dispatch_action(SelectNextEntry);
+        cx.dispatch_action(DismissMenu);
+        cx.simulate_keystrokes("enter down tab escape");
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.draft_text(cx), "/pl");
+            assert_eq!(view.editor.read(cx).marked_text_range(cx), Some(1..3));
+            assert_eq!(
+                view.autocomplete.as_ref().map(|auto| auto.selected),
+                Some(0)
+            );
+            finish_composition(view, window, cx);
+        });
+        // 显式恢复同一候选夹具，避免依赖开发机上的技能配置。
+        view.update(cx, |view, cx| {
+            view.autocomplete = Some(Autocomplete {
+                kind: AutocompleteKind::Slash,
+                query: "pl".to_owned(),
+                selected: 0,
+                rows: vec![("/plan".to_owned(), String::new())],
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.draft_text(cx), "/plan ");
+            assert!(view.autocomplete.is_none());
         });
     }
 

@@ -69,7 +69,7 @@ impl ScrollArea {
 
 impl gpui::RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
+        use gpui::{ParentElement as _, StatefulInteractiveElement as _};
         let saved = window.use_keyed_state(self.id.clone(), cx, |_, _| {
             (ScrollHandle::new(), ScrollbarState::new())
         });
@@ -83,9 +83,8 @@ impl gpui::RenderOnce for ScrollArea {
             viewport = viewport.flex_1().min_h_0().flex().flex_col();
             content = content.flex_1().min_h_0();
         }
-        let wheel = handle.clone();
         viewport
-            .child(content.on_scroll(move |_, _, cx| contain_scroll(&wheel, cx)))
+            .child(chain_vertical(content, &handle))
             .children(self.measure)
             .child(vertical(&handle, state))
     }
@@ -589,11 +588,53 @@ where
     .h(px(TRACK_WIDTH))
 }
 
-/// 嵌套滚轮：内层到边界或内容不足一屏时继续冒泡，否则由内层消费。
-pub fn contain_scroll(handle: &ScrollHandle, cx: &mut App) {
-    if consumed(handle.offset().y, handle.max_offset().y) {
+/// 为原生纵向滚动容器启用边界传递。内层只要在本次滚动方向上还有余量，就独占整个事件。
+pub fn chain_vertical(
+    content: gpui::Stateful<gpui::Div>,
+    handle: &ScrollHandle,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{DispatchPhase, InteractiveElement as _, ParentElement as _};
+
+    let start = Rc::new(Cell::new(px(0.0)));
+    let capture_start = start.clone();
+    let capture_handle = handle.clone();
+    let bubble_handle = handle.clone();
+    content
+        .relative()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                        if phase == DispatchPhase::Capture {
+                            capture_start.set(capture_handle.offset().y);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
+        .on_scroll(move |_, _, cx| contain_scroll(&bubble_handle, start.get(), cx))
+}
+
+fn contain_scroll(handle: &ScrollHandle, before: Pixels, cx: &mut App) {
+    // GPUI 的原生滚动先在冒泡阶段应用未裁剪的增量，下一次布局才钳制。捕获阶段保存
+    // 原始偏移，因此一笔滚到端点仍由内层消费，下一笔向外滚才交给父容器。
+    let mut offset = handle.offset();
+    let (next, consumed) = scroll_result(before, offset.y, handle.max_offset().y);
+    if next != offset.y {
+        offset.y = next;
+        handle.set_offset(offset);
+    }
+    if consumed {
         cx.stop_propagation();
     }
+}
+
+fn scroll_result(before: Pixels, native: Pixels, max: Pixels) -> (Pixels, bool) {
+    let next = native.clamp(-max, px(0.0));
+    (next, next != before.clamp(-max, px(0.0)))
 }
 
 /// 横向滚动面的边界传递：仅当这次手势确实由本面消费时才拦截。
@@ -634,11 +675,6 @@ pub fn contain_horizontal_scroll(
     handle.set_offset(point(-next, offset.y));
     cx.stop_propagation();
     window.request_animation_frame();
-}
-
-fn consumed(offset: Pixels, max: Pixels) -> bool {
-    // 只有「既没到顶也没到底」时内层才真正消费这次滚动，两端都必须交回外层。
-    max > px(0.5) && offset < px(0.0) && offset > -max
 }
 
 #[cfg(test)]
@@ -735,11 +771,82 @@ mod tests {
         assert_eq!(geometry.thumb.bottom(), track.bottom() - px(TRACK_INSET));
     }
 
+    #[gpui::test]
+    fn wheel_reaching_inner_edge_does_not_move_the_outer_surface(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            Context, InteractiveElement as _, Modifiers, ParentElement as _, Render, ScrollDelta,
+            StatefulInteractiveElement as _, TouchPhase, div,
+        };
+
+        struct Host {
+            outer: ScrollHandle,
+            inner: ScrollHandle,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let inner = div()
+                    .id("inner")
+                    .h(px(100.0))
+                    .w(px(120.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.inner)
+                    .child(div().h(px(400.0)));
+                div()
+                    .id("outer")
+                    .h(px(160.0))
+                    .w(px(160.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.outer)
+                    .child(chain_vertical(inner, &self.inner))
+                    .child(div().h(px(350.0)))
+            }
+        }
+
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            outer: ScrollHandle::new(),
+            inner: ScrollHandle::new(),
+        });
+        let (outer, inner) = host.read_with(cx, |host, _| (host.outer.clone(), host.inner.clone()));
+        let position = point(px(20.0), px(20.0));
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        let scroll = |cx: &mut gpui::VisualTestContext, delta: f32| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            })
+        };
+        scroll(cx, -50.0);
+        assert_eq!(inner.offset().y, px(-50.0));
+        scroll(cx, -400.0);
+        assert_eq!(inner.offset().y, -inner.max_offset().y);
+        assert_eq!(outer.offset().y, px(0.0));
+        scroll(cx, -40.0);
+        assert_eq!(inner.offset().y, -inner.max_offset().y);
+        assert_eq!(outer.offset().y, px(-40.0), "下一笔向外滚应交给外层");
+    }
+
     #[test]
     fn nesting_chains_only_at_the_boundary() {
-        assert!(consumed(px(-100.0), px(400.0)), "内层还能滚，必须消费");
-        assert!(!consumed(px(0.0), px(400.0)), "已到顶，交回外层");
-        assert!(!consumed(px(-400.0), px(400.0)), "已到底，交回外层");
-        assert!(!consumed(px(0.0), px(0.0)), "内容不足一屏不得制造死区");
+        let max = px(400.0);
+        assert_eq!(
+            scroll_result(px(-100.0), px(-900.0), max),
+            (px(-400.0), true)
+        );
+        assert_eq!(
+            scroll_result(px(-400.0), px(-900.0), max),
+            (px(-400.0), false)
+        );
+        assert_eq!(
+            scroll_result(px(-400.0), px(-300.0), max),
+            (px(-300.0), true)
+        );
+        assert_eq!(scroll_result(px(0.0), px(200.0), max), (px(0.0), false));
+        assert_eq!(
+            scroll_result(px(0.0), px(-200.0), px(0.0)),
+            (px(0.0), false)
+        );
     }
 }

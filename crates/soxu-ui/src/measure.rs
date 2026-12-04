@@ -7,6 +7,7 @@ use gpui::{App, Bounds, IntoElement, Pixels, RenderOnce, Styled, Window, canvas}
 pub struct PrepaintMeasure<F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static>(F);
 
 impl<F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static> PrepaintMeasure<F> {
+    /// 在预绘制时将容器的逻辑像素边界交给回调。
     pub fn new(measure: F) -> Self {
         Self(measure)
     }
