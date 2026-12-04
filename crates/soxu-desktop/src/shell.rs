@@ -3407,6 +3407,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn search_tab_jumps_sections_without_stealing_focus_or_ime(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+        let (field, initial) = window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(WorkbenchAction::OpenSearch, window, cx);
+                (
+                    shell.search_field.clone(),
+                    shell.state.overlay.palette().active_id().map(str::to_owned),
+                )
+            })
+            .expect("搜索已打开");
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+        }
+        visual.run_until_parked();
+        let focus = field.read_with(visual, |field, cx| field.focus_handle(cx));
+        visual.simulate_keystrokes("tab");
+        window
+            .update(cx, |shell, window, _| {
+                assert_ne!(
+                    shell.state.overlay.palette().active_id(),
+                    initial.as_deref()
+                );
+                assert!(matches!(
+                    shell.bus.history().last(),
+                    Some(WorkbenchAction::SearchSectionJump(1))
+                ));
+                assert!(focus.is_focused(window));
+            })
+            .expect("正向分区跳转");
+        visual.simulate_keystrokes("shift-tab");
+        window
+            .update(cx, |shell, window, cx| {
+                assert_eq!(
+                    shell.state.overlay.palette().active_id(),
+                    initial.as_deref()
+                );
+                assert!(matches!(
+                    shell.bus.history().last(),
+                    Some(WorkbenchAction::SearchSectionJump(-1))
+                ));
+                field.update(cx, |field, cx| {
+                    field.replace_and_mark_text_in_range(None, "中", Some(1..1), window, cx);
+                });
+            })
+            .expect("逆向跳转并开始输入法组合");
+        visual.simulate_keystrokes("tab shift-tab");
+        window
+            .update(cx, |shell, window, cx| {
+                assert_eq!(
+                    shell.state.overlay.palette().active_id(),
+                    initial.as_deref()
+                );
+                assert!(field.read(cx).is_composing());
+                assert!(focus.is_focused(window));
+            })
+            .expect("组合期间不跳分区也不移动焦点");
+    }
+
+    #[gpui::test]
     fn settings_reuses_overlay_and_restores_trigger_focus(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             soxu_ui::init(cx);

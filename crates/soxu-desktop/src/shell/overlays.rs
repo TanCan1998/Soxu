@@ -299,7 +299,40 @@ fn render_palette(
                 .border_b_1()
                 .border_color(palette.border_hairline)
                 .child(Icon::Search.render(sizing::ICON_MD_PX, palette.text_tertiary))
-                .child(div().flex_1().min_w_0().child(field.clone())),
+                .child({
+                    let actions = actions.clone();
+                    let input = field.downgrade();
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .on_key_down(move |event, window, cx| {
+                            let key = &event.keystroke;
+                            if key.key != "tab"
+                                || (gpui::Modifiers {
+                                    shift: false,
+                                    ..key.modifiers
+                                })
+                                .modified()
+                            {
+                                return;
+                            }
+                            let Some(input) = input.upgrade() else {
+                                return;
+                            };
+                            let input = input.read(cx);
+                            if !input.focus_handle(cx).is_focused(window) {
+                                return;
+                            }
+                            // 搜索输入持焦时，Tab 属于分区导航，不进入 Dialog 的焦点遍历。
+                            if let Some(action) =
+                                crate::ui::keyboard::palette_action(key, true, input.is_composing())
+                            {
+                                actions.send(action, window, cx);
+                            }
+                            cx.stop_propagation();
+                        })
+                        .child(field.clone())
+                }),
         )
         .child(results)
         .child(
