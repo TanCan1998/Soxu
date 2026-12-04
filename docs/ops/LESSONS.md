@@ -24,12 +24,10 @@
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
-| `L-020` | 同因扩围裁决 | 发现不在 Owned Paths 的同因缺陷时，先按 `[BLOCKED / NEED-DECISION]` 上报复现证据与目标执行顺序，由主控裁决把同因点并入同一 PR 扩白名单；不得自行越权修改，也不另开碎片化热修复 PR | `L2 · Seen 1×` | 本文 / `SKILL.md` |
 | `L-024` | 前端预览生成物越界 | `build:preview` / 设计门禁会重写 `design-system/soxu/preview.html`（常不在任务的 Owned Paths 内）：跑完必 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；确需更新预览页另开设计系统任务 | `L3 · Seen 3×` | 本文 / 波次验收（`CODE_STANDARDS.md` 与防呆脚本待主控落地） |
 | `L-025` | 工作树创建、回收与合入判定 | 创建时显式传 `--path` 并核对 `git worktree list`（Paseo 可能空 stdout 但已建树，重复调用会生成 `-1` 后缀）；`gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 4×` | 本文 / 波次验收 |
 | `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
 | `L-027` | ConPTY 读泵与取消证据 | Windows ConPTY 读端不保证 EOF；进程树证明与输出泵收敛必须分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据。取消路径必用读终态判据：`CancelSynchronousIo` 成功 ≠ 读被中止，`ERROR_OPERATION_ABORTED(995)` 才算中止，`ERROR_BROKEN_PIPE(109)` 是 EOF；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台，`CreateProcess` 期间须临时清空并恢复 std 句柄 | `L3 · Seen 2×` | `pty/backend.rs` / 本文 / 波次验收 |
-| `L-028` | 门禁退出判据 | 本地 `check-all` 被外层超时终止时，日志可能停在某个 `running N tests`，既无通过标记也非测试失败：先跑 `detect-check-scope.ps1 -IncludeWorkingTree -Json` 看计划与 `fallbackReasons`、确认无活动 `cargo`/`rustc`、读完整日志尾部与退出证据；新增只读脚本先修归因（`#260` 已于 `1c64da6` 把只读运维脚本登记为治理级门禁范围），确有全量需求则后台运行并捕获真实退出码，禁止用截断日志或末尾 `running` 冒充全绿/失败 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 | `L-029` | 预览伺服旧产物 | `dist/` 与 `dist-preview/` 是**两条独立产物**：4176 只读 `dist-preview/desktop.html`、4177 只读 `dist/`，改完前端必须重建**被伺服的那一条**；只看「页面能打开」会连续伺服旧构建。验收前必比对伺服产物与当前基线的字节/SHA，差异要写清是「无可见影响」还是「视觉已变」 | `L3 · Seen 3× (2026-11-30，#270/#276/#279)` | 本文 / 波次验收 / 预览验收文档 |
 | `L-030` | PR 正文与最终 diff | 向已开 PR 追加提交后，正文里的范围/文件清单/证据会与最终 diff 脱节：每次追加提交都要重写正文的「改动范围/证据/已知边界」，合入前以 `gh pr diff --name-only` 对照正文自检，禁止沿用首版描述 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 | `L-031` | GPUI 程序预览取证与并发锁 | 七点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸；④ 阅读列宽必须是 `min(760, 实际中栏宽 − 导航轨占宽)`，空态不能暴露裁切，必须用非空夹具在右栏 Docked 验证；⑤ Windows GUI 采样会锁住 `target\release\*.exe`：先复制到 `%TEMP%` 再启动，禁止为解锁杀对端进程或另起 target 重编；⑥ `PrintWindow(PW_RENDERFULLCONTENT)` 若按 **client 尺寸**建图，窗口边框（本机 DPI 144 为 11 px）会让画面整体右移并把紧贴右缘的 UI 伪装成「右侧裁切」：必须按 **window 尺寸**建图，再用 `ClientToScreen(0,0)` 相对窗口原点的偏移裁出客户区，旧 client 尺寸图的 SHA 不得用于裁切判定；⑦ 结论更正后必须同批刷新 README、findings、manifest 与压缩包文件名，旧图只标记历史并退出验收；重新打包后逐文件复核字节/SHA，禁止沿用旧清单；⑧ 同场景重复取证 SHA 必须一致，与上一轮包同场景逐字节一致才能声称「渲染零回归」；⑨ `gpui-pre-windows 0.3.14` 关闭期打印无效句柄日志（`0x80070578`/`0x80040102`）属上游 `Drop` 关闭顺序噪声：只有 exit 0 + residual 0 + 句柄/线程从峰值回落三者同时成立才可如此判定，不得据此声称无泄漏，也不得靠升级依赖掩盖 | `L2 · Seen 5× (2026-11-30，#288/#290/#294 + 独立复核 + r3)` | 本文 / 程序预览验收（`CODE_STANDARDS.md` 晋升待主控落地） |
@@ -44,6 +42,8 @@
 | `L-040` | Paseo 快照缓存与 `coding-high` 档位 | ① 修复 Node/Pi 工具链后若 Paseo 毫秒级复现旧 PID 报错，须经用户授权执行 `paseo restart`（不杀终端）清空 `provider-snapshot-manager` 缓存；② `magpie/group/coding-high` 仅支持 `thinking=high`（禁传 `medium`），巡检简报通过任务书行数约束控上下文 | `L2 · Seen 1× (2026-12-04, #338)` | `scripts/paseo-run-pi.ps1` / 本文 |
 | `L-041` | GPUI `Entity::cached` 掩码边界与焦点环刷新 | ① `view.rs:544-585` 缓存键包含 `content_mask` 与 `bounds`，外层 `overflow_hidden` 宽度动效帧必 miss（仅保证内层恒宽不折行跳变），局部重绘 `0` 重绘断言须测静止与兄弟活动期；② `window.rs:6117-6126` 首次键盘切入触发焦点环全窗刷新，计数基线前须先稳定输入模态 | `L2 · Seen 1× (2026-12-05, #342)` | `shell.rs` / 本文 |
 | `L-042` | 副握手双轨水位线与跨广播历史保护 | 无游标 RPC 与广播存在跨通道乱序：改走只读副握手 `ServerHello { snapshot_seq }` 并**分离主 `EventCursor` 与快照水位 `snapshot_floor_seq`**（穷举事件无通配符，不吞 PTY/队列/流式/打断/审批载荷；同连接 `SnapshotSynced` 走对账，有界 64 条待结算缓存跨 `H` 不早清）；异步断线测试禁猜单条顺序 | `L2 · Seen 1× (2026-12-05, #342)` | `daemon/worker.rs` / `ui/session_runtime.rs` / 本文 |
+| `L-043` | GPUI 焦点单一事实源与节点卸载还焦 | ① 过滤框快捷键（`/`）与 `Escape` 路由禁止用异步/局部布尔标记 `filter_focus` 替代真实 `FocusHandle::is_focused(window)`，否则鼠标或 `Tab` 进出后会吞字清空或让导航脱节；② 终端/子输入节点因断线、失能、工作区移除或非鼠标切页卸载时，即便外层容器仍可见，也必须在同步阶段检测实际焦点句柄并集中还焦至可见控件 | `L2 · Seen 1× (2026-12-05, #345)` | `shell.rs` / `ui/keyboard.rs` / 本文 |
+| `L-044` | Pi 缓存门禁隔离、锁进程回收与 `clean-targets` 单位 | ① 工作树运行 `pi` 生成 `.pi/agent/.agentrouter-*` 若未入 `.gitignore` 会被 `detect-check-scope` 判为未归因并回退全仓：已将两项精确加入 `.gitignore`，严禁随手删运行期缓存；② Anode 测试进程锁住 `target/debug/*.exe` 时先精确核验 `ExecutablePath` 与 Session 后仅回收该孤立测试 PID；③ `scripts/clean-targets.ps1:91` 误把 30 秒静置保护传成 `Test-Idle $Path 30`（实为 30 分钟），待后续工具小 PR 修复 | `L2 · Seen 1× (2026-12-05, #345)` | `.gitignore` / `scripts/clean-targets.ps1` / 本文 |
 
 ---
 
@@ -298,6 +298,18 @@
 - **预防动作**：① 严格分离主事件游标 `EventCursor`（逐帧不跳）与快照覆盖水位 `snapshot_floor_seq`（仅拦截水位内整表/摘要覆写，穷举 `DaemonEvent` 无 `_ =>` 通配符）；② 在线副快照、`SnapshotSynced` 广播与 `apply_snapshot` 分离（同连接广播走 `reconcile_snapshot`，首屏与重连才全量清理），待结算原载荷用有界 64 条缓存保留至同 ID 结算或会话移除；应用 `Idle` 副快照与广播均同步唤醒 `InterruptCoordinator`；③ 跨平台断线断言按 `request_id` 在有界循环匹配两种传输失败结局并串行复跑验证稳定。
 - **验证方式**：`PR #344` R1–R9（`b27e677`）本地 596 项复跑、跨水位/跨广播/两种打断顺序回环及远端三平台 CI 8/8 全绿。
 
+### `L-043` GPUI 焦点单一事实源与终端/子控件卸载集中还焦
+
+- **场景与根因**（`Seen 1× (2026-12-05, #345/PR #347)`）：① 过滤框依赖快捷键触发时手动置位的 `filter_focus` 布尔标记，鼠标点击或 `Tab` 进出过滤框不会更新它，导致键入 `src/` 被壳层误拦截清空已有文本，或 `Tab` 移出后导航状态脱节；② 仅在整栏隐藏时还焦，当断线、PTY 能力丢失、当前选中工作区被移除或非鼠标切页卸载终端输出节点时，外层检视器仍可见导致终端焦点掉进 GPUI 回退根节点。
+- **预防动作**：① 所有冒泡快捷键与输入路由一律以真实 `FocusHandle::is_focused(window)` + `marked_text_range().is_some()` 为唯一事实源，禁止旁路布尔副本；② 受控交互子控件因状态/权限变化或页签切换即将卸载时，在渲染同步期依据真实句柄集中还焦到检视器根或开关按钮。
+- **验证方式**：`PR #347` R3（`fd5ef9a`）`real_filter_focus_preserves_slash_and_releases_tab_navigation` 与 `terminal_focus_returns_to_visible_control_when_input_disappears` 覆盖三种入口与六种失焦场景全绿。
+
+### `L-044` Pi 缓存门禁隔离、孤立测试进程锁回收与 `clean-targets` 单位修正
+
+- **场景与根因**（`Seen 1× (2026-12-05, #345/PR #347)`）：① 工作树中 `pi` 运行生成的 `.pi/agent/.agentrouter-models-cache.json` 与 `.agentrouter-pacing` 不在 `.gitignore`，触发 `detect-check-scope -IncludeWorkingTree` 判为未归因路径并回退全仓 Rust + PWA 构建；② Anode 预览失败遗留孤立测试进程 `soxu-desktop.exe`（PID 66316）导致 Cargo 覆写报 `os error 5`；③ `scripts/clean-targets.ps1` 第 91 行报错提示写「最近 30 秒内仍有写入」，实际传入的 `Test-Idle $Path 30` 参数单位为分钟，刚完成复跑的 `target/` 需等满 30 分钟才能经该脚本回收。
+- **预防动作**：① 已将上述两个 `.agentrouter-*` 运行期缓存精确纳入根 `.gitignore`（保留不删宿主缓存，临时门禁时亦可用进程级 `$env:TEMP` `core.excludesFile`）；② 遇 `os error 5` 先核验 `Win32_Process` `ExecutablePath` 精确匹配本工作树测试程序且经报批裁决后再仅停该 PID；③ 后续治理小 PR 修正 `clean-targets.ps1` `Test-Idle` 秒/分钟单位一致。
+- **验证方式**：PR `#347` 进程级隔离门禁精确收敛至 `soxu-desktop` / `soxu-ui`（614 项全绿），主检出 `8.6 GiB` `target/` 于空闲窗口由 `clean-targets.ps1` 清理后 F 盘回升至 `88.5 GiB`。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -321,4 +333,6 @@
 - `L-007` 子代理遇冻结缺陷或两轮未果须即时上报：`L3 · Seen 3×`，已固化进 `AGENTS.md` 第三章第 4 条、`.agents/skills/paseo-orchestrator/SKILL.md` 与任务书 Fail-Fast 模板，Wave 1 已验证有效闭环，为给 `L-040` 腾出活跃位归档，正文保留在第三节。
 - `L-016` 测试内子进程等待与 trace2 观测：`L2 · Seen 1×`，口诀与五态等待模式已固定且多波零复发，为给 `L-041` 腾出活跃位归档，详情保留在第三节。
 - `L-018` 测试夹具根与路径校验（Unix 规范化 vs Windows 原始路径）：`L2 · Seen 1×`，处置口径已固定且多波零复发，为给 `L-042` 腾出活跃位归档，详情保留在第三节。
-- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-020`、`L-024` ~ `L-042`（共 25 条，仍在上限；再加新条目前须先归档一条）
+- `L-020` 同因扩围由主控裁决并入同一 PR：`L2 · Seen 1×`，扩白名单与停机上报流程已纳入 `AGENTS.md` 与 `SKILL.md` 常规协议，为给 `L-043` 腾出活跃位归档，详情保留在第三节。
+- `L-028` 本地门禁被外层超时终止时先查作用域计划：`L2 · Seen 1×`，`detect-check-scope` 与退出码判据已稳定多波且仅留存低频参考，为给 `L-044` 腾出活跃位归档，详情保留在第三节。
+- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024` ~ `L-027`、`L-029` ~ `L-044`（共 25 条，仍在上限；再加新条目前须先归档一条）
