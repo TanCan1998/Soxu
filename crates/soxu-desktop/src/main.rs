@@ -8,6 +8,8 @@
 //! 业务视图（对话流、输入舱、审阅栏等）在 M5 落地；本阶段窗口内容为
 //! [`soxu_desktop::shell::WorkbenchShell`] 四栏自适应骨架 + 占位面板。
 
+use std::{ffi::OsStr, path::PathBuf};
+
 use gpui::{
     App, Bounds, Context, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, point, prelude::*, px, size,
@@ -17,7 +19,7 @@ use soxu_protocol::PROTOCOL_VERSION;
 use soxu_desktop::layout::compute_default_window_bounds;
 use soxu_desktop::preview::{PreviewTimeline, load_fixture, parse_preview_fixture_args};
 use soxu_desktop::shell::WorkbenchShell;
-use soxu_ui::{SoxuAssets, ThemeState};
+use soxu_ui::{SoxuAssets, ThemeState, frame_probe};
 
 /// 主窗口默认逻辑尺寸（宽 × 高，px）。
 ///
@@ -53,6 +55,27 @@ fn main() {
     run(preview);
 }
 
+fn frame_log_destination(value: Option<&OsStr>) -> Option<frame_probe::Destination> {
+    let value = value?;
+    if let Some(flag) = value.to_str().map(str::trim) {
+        if flag.is_empty()
+            || ["0", "off", "false", "no"]
+                .iter()
+                .any(|disabled| flag.eq_ignore_ascii_case(disabled))
+        {
+            return None;
+        }
+        if ["1", "on", "true", "yes"]
+            .iter()
+            .any(|enabled| flag.eq_ignore_ascii_case(enabled))
+        {
+            return Some(frame_probe::Destination::Stderr);
+        }
+    }
+    // 路径不是开关：保留原始 OS 字符串（包括非 UTF-8 以及首尾空格）。
+    Some(frame_probe::Destination::File(PathBuf::from(value)))
+}
+
 fn run(preview: Option<PreviewTimeline>) {
     // 日志行为与 CLI 侧一致：env-filter 由 `SOXU_LOG`/RUST_LOG 控制，缺省 info。
     // 初始化失败不 panic——桌面壳层的日志缺失不应破坏 doctor 等用例的退出码语义。
@@ -69,11 +92,12 @@ fn run(preview: Option<PreviewTimeline>) {
         "Soxu 桌面工作台启动"
     );
 
+    let frame_log = frame_log_destination(std::env::var_os("SOXU_FRAME_LOG").as_deref());
     gpui_platform::application()
         .with_assets(SoxuAssets)
         .run(move |cx: &mut App| {
             soxu_ui::init(cx);
-            soxu_ui::frame_probe::init();
+            frame_probe::init(frame_log);
             soxu_desktop::composer::init_autocomplete_keys(cx);
             if let Some(preview) = preview.clone() {
                 cx.set_global(preview);
@@ -147,3 +171,31 @@ const _: () = {
                 + soxu_desktop::tokens::sizing::STATUSBAR_HEIGHT_PX
     );
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_log_is_off_unless_explicitly_requested() {
+        assert_eq!(frame_log_destination(None), None);
+        for flag in ["", " \t", "0", "OFF", " False ", "no"] {
+            assert_eq!(frame_log_destination(Some(OsStr::new(flag))), None);
+        }
+    }
+
+    #[test]
+    fn frame_log_accepts_stderr_flags_or_preserves_the_path() {
+        for flag in ["1", "On", " true ", "YES"] {
+            assert_eq!(
+                frame_log_destination(Some(OsStr::new(flag))),
+                Some(frame_probe::Destination::Stderr)
+            );
+        }
+        let path = OsStr::new("采样目录/另一份帧记录.tsv");
+        assert_eq!(
+            frame_log_destination(Some(path)),
+            Some(frame_probe::Destination::File(PathBuf::from(path)))
+        );
+    }
+}
