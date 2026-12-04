@@ -37,7 +37,7 @@ use crate::ui::text_field::TextFieldEvent;
 pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = "设置搜索不支持 Enter 提交";
 /// 设置搜索框 `Enter` 的边界说明（给用户可执行的替代路径）。
 pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: &str =
-    "分区过滤随输入即时生效；用 ↑↓ 或 ⇥ 切换分区、Esc 关闭设置";
+    "分区过滤随输入即时生效；↑↓ 切换分区，Tab 遍历控件，Esc 关闭设置";
 
 /// 列表导航键族的物理键位 → [`PaletteKey`]（`enter` / `escape` 故意不在其中）。
 ///
@@ -80,10 +80,8 @@ pub fn palette_action(
     })
 }
 
-/// 设置弹窗 7 分区导航键裁决：`↑`/`Ctrl+P` 与 `⇧⇥` 向前，`↓`/`Ctrl+N` 与 `⇥` 向后。
-///
-/// 设置搜索框是单行输入，`↑↓` / `⇥` 原本没有任何文本语义，
-/// 因此在设置打开期间接管它们是安全的；`enter` / `escape` 同样留给输入框事件链。
+/// 设置弹窗分区导航：`↑`/`Ctrl+P` 向前，`↓`/`Ctrl+N` 向后。
+/// `Tab` 留给 Dialog 遍历控件；`enter` / `escape` 仍走输入框事件链。
 pub fn settings_action(
     keystroke: &Keystroke,
     settings_open: bool,
@@ -95,9 +93,11 @@ pub fn settings_action(
     Some(match palette_nav_key(keystroke)? {
         PaletteKey::Up => WorkbenchAction::SettingsNavigate(-1),
         PaletteKey::Down => WorkbenchAction::SettingsNavigate(1),
-        PaletteKey::NextSection => WorkbenchAction::SettingsNavigate(1),
-        PaletteKey::PrevSection => WorkbenchAction::SettingsNavigate(-1),
-        PaletteKey::Toggle | PaletteKey::Escape | PaletteKey::Confirm => return None,
+        PaletteKey::NextSection
+        | PaletteKey::PrevSection
+        | PaletteKey::Toggle
+        | PaletteKey::Escape
+        | PaletteKey::Confirm => return None,
     })
 }
 
@@ -405,9 +405,9 @@ mod tests {
         }
     }
 
-    /// 设置弹窗：`↑↓` 与 `⇥`/`⇧⇥` 两组都接通分区导航；关闭时不消费。
+    /// 设置弹窗：方向键切换分区，Tab 归 Dialog；关闭时不消费。
     #[test]
-    fn settings_navigation_covers_arrows_and_tabs() {
+    fn settings_navigation_leaves_tab_for_dialog() {
         assert_eq!(
             settings_action(&ks("down"), true, false),
             Some(WorkbenchAction::SettingsNavigate(1))
@@ -416,14 +416,8 @@ mod tests {
             settings_action(&ks("up"), true, false),
             Some(WorkbenchAction::SettingsNavigate(-1))
         );
-        assert_eq!(
-            settings_action(&ks("tab"), true, false),
-            Some(WorkbenchAction::SettingsNavigate(1))
-        );
-        assert_eq!(
-            settings_action(&ks("shift-tab"), true, false),
-            Some(WorkbenchAction::SettingsNavigate(-1))
-        );
+        assert_eq!(settings_action(&ks("tab"), true, false), None);
+        assert_eq!(settings_action(&ks("shift-tab"), true, false), None);
         assert_eq!(settings_action(&ks("enter"), true, false), None);
         assert_eq!(settings_action(&ks("escape"), true, false), None);
         for source in ["up", "down", "tab", "shift-tab"] {
@@ -695,9 +689,8 @@ mod tests {
         for (source, expected) in [
             ("down", crate::settings::SettingsSection::Fonts),
             ("down", crate::settings::SettingsSection::Agents),
-            ("tab", crate::settings::SettingsSection::Workspace),
-            ("up", crate::settings::SettingsSection::Agents),
-            ("shift-tab", crate::settings::SettingsSection::Fonts),
+            ("up", crate::settings::SettingsSection::Fonts),
+            ("ctrl-p", crate::settings::SettingsSection::Appearance),
         ] {
             let action = settings_action(&ks(source), state.overlay.settings().is_open(), false)
                 .expect("设置打开时导航键必须产出动作");

@@ -3874,6 +3874,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_keyboard_tab_traverses_controls_but_arrows_change_section(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::settings::SettingsSection;
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+        let search = window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+                shell.settings_field.read(cx).focus_handle(cx)
+            })
+            .expect("设置打开");
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+        }
+        visual.run_until_parked();
+        visual.update(|window, _| assert!(search.is_focused(window)));
+        visual.simulate_keystrokes("enter");
+        window
+            .update(cx, |shell, _, _| {
+                let detail = shell
+                    .state
+                    .toasts
+                    .latest()
+                    .and_then(|toast| toast.detail.as_deref());
+                assert!(detail.is_some_and(|detail| detail.contains("↑↓ 切换分区，Tab 遍历控件")));
+            })
+            .expect("检查键位提示");
+        visual.simulate_keystrokes("tab");
+        window
+            .update(cx, |shell, window, cx| {
+                assert!(window.focused(cx).is_some());
+                assert!(!search.is_focused(window));
+                assert_eq!(
+                    shell.state.overlay.settings().active_section(),
+                    SettingsSection::Appearance
+                );
+            })
+            .expect("Tab 只移焦");
+        visual.simulate_keystrokes("shift-tab");
+        visual.update(|window, _| assert!(search.is_focused(window)));
+        visual.simulate_keystrokes("down");
+        window
+            .update(cx, |shell, window, _| {
+                assert!(search.is_focused(window));
+                assert_eq!(
+                    shell.state.overlay.settings().active_section(),
+                    SettingsSection::Fonts
+                );
+            })
+            .expect("方向键切换分区且保留焦点");
+    }
+
+    #[gpui::test]
     fn settings_reuses_overlay_and_restores_trigger_focus(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             soxu_ui::init(cx);

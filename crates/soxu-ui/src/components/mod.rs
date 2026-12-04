@@ -250,7 +250,7 @@ impl RenderOnce for Button {
             })
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .font_family(tokens::typography::FONT_SANS)
-            .track_focus(&focus)
+            .track_focus(&focus.tab_stop(!disabled))
             .a11y_button(label.clone());
 
         button = pressable(button, &state, palette.border_focus_ring, disabled);
@@ -354,7 +354,7 @@ impl RenderOnce for IconButton {
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
             .border_color(transparent_black())
-            .track_focus(&focus)
+            .track_focus(&focus.tab_stop(!disabled))
             .bg(if state.read(cx).pressed {
                 palette.interaction_pressed
             } else if self.selected {
@@ -448,7 +448,7 @@ impl RenderOnce for Switch {
                 palette.border_subtle
             })
             .bg(track)
-            .track_focus(&focus)
+            .track_focus(&focus.tab_stop(!disabled))
             .a11y(gpui::Role::Switch, self.label.clone())
             .a11y_switch(on)
             .child(
@@ -542,7 +542,7 @@ impl RenderOnce for Checkbox {
             .items_center()
             .gap(px(8.0))
             .key_stop(palette.border_focus_ring)
-            .track_focus(&focus)
+            .track_focus(&focus.tab_stop(!disabled))
             .cursor_pointer()
             .a11y_toggle(label.clone(), checked)
             .a11y_disabled(disabled)
@@ -684,7 +684,13 @@ impl RenderOnce for Segmented {
                 .h_full()
                 .border_1()
                 .border_color(transparent_black())
-                .track_focus(&control.read(cx).focus)
+                .track_focus(
+                    &control
+                        .read(cx)
+                        .focus
+                        .clone()
+                        .tab_stop(!disabled && self.change.is_some()),
+                )
                 .text_size(px(tokens::typography::TEXT_CAPTION_PX))
                 .text_color(if picked {
                     palette.text_primary
@@ -1278,7 +1284,7 @@ impl RenderOnce for Dropdown {
             .bg(palette.surface_control)
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .text_color(palette.text_primary)
-            .track_focus(&focus)
+            .track_focus(&focus.tab_stop(toggle.is_some()))
             .a11y(gpui::Role::ComboBox, self.label)
             .a11y_combo(value.clone(), open)
             .child(value)

@@ -365,7 +365,7 @@ impl TextField {
         Self {
             model: TextFieldModel::new(),
             placeholder: placeholder.into(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             font_size: typography::TEXT_BODY_PX,
         }
     }
