@@ -393,6 +393,7 @@ pub struct TextField {
     font_size: f32,
     shaped: Option<(Hsla, ShapedLine)>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    scroll_x: Rc<Cell<Pixels>>,
 }
 
 impl EventEmitter<TextInputEvent> for TextField {}
@@ -413,6 +414,7 @@ impl TextField {
             font_size: crate::theme::tokens::typography::TEXT_BODY_PX,
             shaped: None,
             bounds: Rc::default(),
+            scroll_x: Rc::default(),
         }
     }
 
@@ -450,7 +452,7 @@ impl TextField {
     pub fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keystroke = &event.keystroke;
         let composing = self.model.has_marked();
-        let modified = keystroke.modifiers.platform || keystroke.modifiers.control;
+        let modified = keystroke.modifiers.secondary(cx);
         match keystroke.key.as_str() {
             "enter" => {
                 if composing {
@@ -607,9 +609,11 @@ impl EntityInputHandler for TextField {
             .shaped
             .as_ref()
             .map_or(px(0.0), |(_, line)| line.x_for_index(byte));
+        let width = px(1.0).min(bounds.size.width);
+        let visible_x = (x - self.scroll_x.get()).clamp(px(0.0), bounds.size.width - width);
         Some(Bounds::new(
-            point(bounds.origin.x + x, bounds.origin.y),
-            size(px(1.0), bounds.size.height),
+            point(bounds.origin.x + visible_x, bounds.origin.y),
+            size(width, bounds.size.height),
         ))
     }
 
@@ -621,7 +625,7 @@ impl EntityInputHandler for TextField {
     ) -> Option<usize> {
         let bounds = self.bounds.get()?;
         let (_, line) = self.shaped.as_ref()?;
-        let index = line.closest_index_for_x(position.x - bounds.origin.x);
+        let index = line.closest_index_for_x(position.x - bounds.origin.x + self.scroll_x.get());
         Some(utf16_index_of_byte(self.model.text(), index))
     }
 }
@@ -668,6 +672,15 @@ impl Render for TextField {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let measured = self.bounds.clone();
+        let scroll_x = self.scroll_x.clone();
+        let empty = self.model.is_empty();
+        let caret_x = shaped
+            .as_ref()
+            .map_or(px(0.0), |line| line.x_for_index(caret));
+        let content_width = shaped
+            .as_ref()
+            .map_or(px(0.0), ShapedLine::width)
+            .max(caret_x);
         div()
             .relative()
             .w_full()
@@ -700,11 +713,27 @@ impl Render for TextField {
             }))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
+                    move |bounds, _, _| {
                         measured.set(Some(bounds));
+                        let usable_width = (bounds.size.width - px(1.5)).max(px(0.0));
+                        let max_scroll = (content_width - usable_width).max(px(0.0));
+                        let offset = if empty {
+                            px(0.0)
+                        } else if focused {
+                            // 只滚到活动端刚好可见，给整个光标留出绘制宽度。
+                            scroll_x
+                                .get()
+                                .clamp((caret_x - usable_width).max(px(0.0)), caret_x)
+                        } else {
+                            scroll_x.get()
+                        }
+                        .clamp(px(0.0), max_scroll);
+                        scroll_x.set(offset);
+                        offset
+                    },
+                    move |bounds, offset, window, cx| {
                         if let Some(line) = shaped {
-                            let origin = bounds.origin;
+                            let origin = bounds.origin - point(offset, px(0.0));
                             let mut paint =
                                 |range: Range<usize>, y: Pixels, height: Pixels, color: Hsla| {
                                     let left = line.x_for_index(range.start);
@@ -855,6 +884,102 @@ mod tests {
                 Some(2)
             );
         });
+    }
+
+    #[gpui::test]
+    fn long_single_line_scrolls_to_typing_selection_and_ime_geometry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new("占位", cx));
+        cx.simulate_resize(size(px(118.0), px(80.0)));
+        field.update_in(cx, |field, window, cx| field.focus.focus(window, cx));
+        cx.simulate_input(&"中文😀Wi".repeat(18));
+        let assert_geometry =
+            |field: &mut TextField, window: &mut Window, cx: &mut Context<TextField>| {
+                let bounds = field.bounds.get().expect("输入框已布局");
+                let caret = field.model.caret();
+                let candidate = field
+                    .bounds_for_range(caret..caret, bounds, window, cx)
+                    .expect("应返回候选框坐标");
+                assert!(candidate.left() >= bounds.left());
+                assert!(candidate.right() <= bounds.right());
+                assert_eq!(
+                    field.character_index_for_point(candidate.origin, window, cx),
+                    Some(caret)
+                );
+            };
+        let initial_scroll = field.read_with(cx, |field, _| field.scroll_x.get());
+        assert!(initial_scroll > px(0.0));
+        field.update_in(cx, assert_geometry);
+
+        cx.simulate_input("继续输入");
+        assert!(field.read_with(cx, |field, _| field.scroll_x.get()) > initial_scroll);
+        cx.simulate_keystrokes("shift-home");
+        assert_eq!(
+            field.read_with(cx, |field, _| field.scroll_x.get()),
+            px(0.0)
+        );
+        assert!(field.read_with(cx, |field, _| field.model.platform_selection().reversed));
+        field.update_in(cx, assert_geometry);
+
+        cx.simulate_keystrokes("end");
+        field.update_in(cx, |field, window, cx| {
+            field.replace_and_mark_text_in_range(None, "组合", None, window, cx);
+        });
+        cx.run_until_parked();
+        field.update_in(cx, |field, window, cx| {
+            assert_geometry(field, window, cx);
+            let bounds = field.bounds.get().expect("输入框已布局");
+            let marked = field.model.marked_range().expect("仍处于组合态");
+            let candidate = field
+                .bounds_for_range(marked, bounds, window, cx)
+                .expect("应返回组合区间坐标");
+            assert!(candidate.left() >= bounds.left());
+            assert!(candidate.right() <= bounds.right());
+            let clipped_range = field
+                .bounds_for_range(0..0, bounds, window, cx)
+                .expect("应提供可见区边缘坐标");
+            assert_eq!(clipped_range.left(), bounds.left());
+        });
+    }
+
+    #[gpui::test]
+    fn single_line_shortcuts_use_the_platform_secondary_modifier(cx: &mut gpui::TestAppContext) {
+        cx.set_platform_info(gpui::PlatformInfo {
+            os: gpui::OperatingSystem::Mac,
+            target: gpui::PlatformTarget::Native,
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new("占位", cx));
+        let insert = |field: &mut TextField, window: &mut Window, cx: &mut Context<TextField>| {
+            field.focus.focus(window, cx);
+            field.replace_text_in_range(None, "abc", window, cx);
+        };
+        field.update_in(cx, insert);
+        cx.simulate_keystrokes("ctrl-a ctrl-z");
+        field.read_with(cx, |field, _| {
+            assert_eq!(field.text(), "abc");
+            assert_eq!(field.model.selection(), 3..3);
+        });
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(
+            field.read_with(cx, |field, _| field.model.selection()),
+            0..3
+        );
+        cx.simulate_keystrokes("cmd-z");
+        assert!(field.read_with(cx, |field, _| field.is_empty()));
+
+        cx.set_platform_info(gpui::PlatformInfo {
+            os: gpui::OperatingSystem::Windows,
+            target: gpui::PlatformTarget::Native,
+        });
+        field.update_in(cx, insert);
+        cx.simulate_keystrokes("ctrl-a");
+        assert_eq!(
+            field.read_with(cx, |field, _| field.model.selection()),
+            0..3
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert!(field.read_with(cx, |field, _| field.is_empty()));
     }
 
     #[test]

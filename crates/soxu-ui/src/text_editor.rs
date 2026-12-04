@@ -21,16 +21,21 @@ use crate::popup;
 use crate::text_input::{MoveDir, TextModel, byte_index_of_utf16, utf16_index_of_byte};
 use crate::theme::state;
 
+/// 多行编辑器发出的编辑、按键及焦点事件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextEditorEvent {
     /// 真实编辑发生；`set_value` 不触发。
     Change,
     /// 非组合态下按下 Enter；`secondary` 为 Ctrl/Cmd。
     PressEnter {
+        /// 是否按下当前平台的主快捷键修饰键。
         secondary: bool,
+        /// 是否同时按下 Shift。
         shift: bool,
     },
+    /// 焦点进入编辑器。
     Focus,
+    /// 焦点离开编辑器。
     Blur,
 }
 
@@ -86,6 +91,7 @@ impl Focusable for TextEditorState {
 }
 
 impl TextEditorState {
+    /// 创建编辑状态与随窗口管理的焦点订阅。
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let subs = vec![
@@ -135,10 +141,12 @@ impl TextEditorState {
         self.caret_changed(cx);
     }
 
+    /// 返回编辑器内容。空文档的占位文案不属于内容。
     pub fn value(&self) -> &str {
         self.model.text()
     }
 
+    /// 在当前选区插入文本并派发编辑事件。
     pub fn insert_text(&mut self, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
@@ -147,6 +155,7 @@ impl TextEditorState {
         self.edited(cx);
     }
 
+    /// 清空文档并派发编辑事件。
     pub fn clear(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.model.is_empty() {
             return;
@@ -155,14 +164,17 @@ impl TextEditorState {
         self.edited(cx);
     }
 
+    /// 返回可用于聚焦编辑区的稳定句柄。
     pub fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
 
+    /// 以 UTF-16 偏移返回当前 IME 预编辑区间。
     pub fn marked_text_range(&self, _cx: &App) -> Option<Range<usize>> {
         self.model.marked_range()
     }
 
+    /// 以 UTF-16 偏移返回排序后的选区范围。
     pub fn selected_range(&self) -> Range<usize> {
         self.model.selection()
     }
@@ -173,12 +185,14 @@ impl TextEditorState {
         self
     }
 
+    /// 设置可见行数范围，超出上限后在编辑区内滚动。
     pub fn auto_grow(mut self, min_rows: usize, max_rows: usize) -> Self {
         self.min_rows = min_rows.max(1);
         self.max_rows = max_rows.max(self.min_rows);
         self
     }
 
+    /// 判断文档是否为空或只含空白。
     pub fn is_empty(&self) -> bool {
         self.model.text().trim().is_empty()
     }

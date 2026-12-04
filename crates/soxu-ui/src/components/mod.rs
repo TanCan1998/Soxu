@@ -21,10 +21,14 @@ use crate::theme::{Palette, state, tokens};
 /// 按钮的语义样式，决定背景、前景和悬停色。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
+    /// 反色主操作。
     #[default]
     Primary,
+    /// 有底色的次要操作。
     Secondary,
+    /// 透明底色的轻量操作。
     Ghost,
+    /// 需要危险语义的操作。
     Danger,
 }
 
@@ -127,31 +131,37 @@ impl Button {
         }
     }
 
+    /// 设置按钮的语义样式。
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
     }
 
+    /// 在文案前显示图标。
     pub fn leading(mut self, icon: Icon) -> Self {
         self.leading = Some(icon);
         self
     }
 
+    /// 在文案后显示图标。
     pub fn trailing(mut self, icon: Icon) -> Self {
         self.trailing = Some(icon);
         self
     }
 
+    /// 附加可见的快捷键提示。
     pub fn kbd(mut self, kbd: impl Into<SharedString>) -> Self {
         self.kbd = Some(kbd.into());
         self
     }
 
+    /// 设置禁用状态；禁用时忽略激活。
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// 设置按下按钮后调用的处理器。
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.click = Some(Rc::new(handler));
         self
@@ -270,6 +280,7 @@ pub struct IconButton {
 }
 
 impl IconButton {
+    /// 创建带无障碍名称的图标按钮。
     pub fn new(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -280,11 +291,13 @@ impl IconButton {
         }
     }
 
+    /// 设置图标按钮是否禁用。
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// 设置鼠标、键盘或读屏激活时的处理器。
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.click = Some(Rc::new(handler));
         self
@@ -334,6 +347,7 @@ pub fn should_toggle(last: Option<bool>, next: bool) -> bool {
     last != Some(next)
 }
 
+/// 由宿主控制开关值，并为辅助技术提供名称和状态。
 #[derive(gpui::IntoElement)]
 pub struct Switch {
     id: ElementId,
@@ -344,6 +358,7 @@ pub struct Switch {
 }
 
 impl Switch {
+    /// 以宿主提供的开关状态创建控件。
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Self {
         Self {
             id: id.into(),
@@ -354,11 +369,13 @@ impl Switch {
         }
     }
 
+    /// 设置开关是否可操作。
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// 监听用户请求切换到的新状态。
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.toggle = Some(Rc::new(handler));
         self
@@ -447,6 +464,7 @@ pub struct Checkbox {
 }
 
 impl Checkbox {
+    /// 以稳定 id、文案和选中状态创建复选框。
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
         Self {
             id: id.into(),
@@ -457,11 +475,13 @@ impl Checkbox {
         }
     }
 
+    /// 设置复选框是否可操作。
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// 监听用户请求的新选中状态。
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.change = Some(Rc::new(handler));
         self
@@ -532,6 +552,7 @@ pub struct Segmented {
 }
 
 impl Segmented {
+    /// 创建等宽分段控件，选中序号由宿主提供。
     pub fn new(
         id: impl Into<ElementId>,
         items: impl IntoIterator<Item = impl Into<SharedString>>,
@@ -548,11 +569,13 @@ impl Segmented {
         }
     }
 
+    /// 禁用指定序号，键盘导航也会跳过该项。
     pub fn disabled(mut self, index: usize) -> Self {
         self.disabled.push(index);
         self
     }
 
+    /// 监听用户选中的分段序号。
     pub fn on_change(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.change = Some(Rc::new(handler));
         self
@@ -672,6 +695,7 @@ impl RenderOnce for Segmented {
     }
 }
 
+/// 承载一个内容槽位的视觉卡片。
 #[derive(gpui::IntoElement)]
 pub struct Card {
     id: ElementId,
@@ -680,6 +704,7 @@ pub struct Card {
 }
 
 impl Card {
+    /// 创建带稳定 id 的卡片容器。
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -688,11 +713,13 @@ impl Card {
         }
     }
 
+    /// 设置卡片的选中外观。
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
+    /// 设置卡片主体。
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.body = Some(child.into_any_element());
         self
@@ -734,6 +761,7 @@ pub struct SettingRow {
 }
 
 impl SettingRow {
+    /// 创建带标题和无障碍标签作用域的设置行。
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -743,11 +771,13 @@ impl SettingRow {
         }
     }
 
+    /// 设置标题下的补充说明。
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
     }
 
+    /// 设置右侧控件槽位。
     pub fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
         self
@@ -800,6 +830,7 @@ pub struct Keycap {
 }
 
 impl Keycap {
+    /// 以已格式化的按键文案创建键帽。
     pub fn new(keys: impl Into<SharedString>) -> Self {
         Self { keys: keys.into() }
     }
@@ -822,15 +853,22 @@ impl RenderOnce for Keycap {
     }
 }
 
+/// 徽标和状态点使用的语义色调。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeTone {
+    /// 常规中性状态。
     Neutral,
+    /// 当前主题强调色。
     Accent,
+    /// 成功或已完成。
     Success,
+    /// 需要注意或确认。
     Warning,
+    /// 失败或危险状态。
     Danger,
 }
 
+/// 带文字和语义色调的状态徽标。
 #[derive(gpui::IntoElement)]
 pub struct Badge {
     label: SharedString,
@@ -838,6 +876,7 @@ pub struct Badge {
 }
 
 impl Badge {
+    /// 以文本和语义色调创建徽标。
     pub fn new(label: impl Into<SharedString>, tone: BadgeTone) -> Self {
         Self {
             label: label.into(),
@@ -877,6 +916,7 @@ pub struct StatusDot {
 }
 
 impl StatusDot {
+    /// 创建带可见标签的状态点。
     pub fn new(tone: BadgeTone, label: impl Into<SharedString>) -> Self {
         Self {
             tone,
@@ -917,6 +957,7 @@ pub struct Tooltip {
 }
 
 impl Tooltip {
+    /// 创建文本提示气泡。
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self { text: text.into() }
     }
@@ -949,6 +990,7 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    /// 创建初始关闭的模态对话框。
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -958,16 +1000,19 @@ impl Dialog {
         }
     }
 
+    /// 根据宿主状态显示或隐藏对话框。
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
         self
     }
 
+    /// 设置对话框内容。
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.body = Some(child.into_any_element());
         self
     }
 
+    /// 处理 Escape 或点击遮罩触发的关闭请求。
     pub fn on_dismiss(mut self, dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.dismiss = Some(Rc::new(dismiss));
         self
@@ -1263,6 +1308,7 @@ pub struct Toast {
 }
 
 impl Toast {
+    /// 创建提示消息；警报模式会立即通过读屏播报。
     pub fn new(message: impl Into<SharedString>, alert: bool) -> Self {
         Self {
             message: message.into(),
@@ -1308,6 +1354,7 @@ pub struct ShortcutRecorder {
 }
 
 impl ShortcutRecorder {
+    /// 创建快捷键录制器并展示已有按键组合。
     pub fn new(id: impl Into<ElementId>, keys: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
