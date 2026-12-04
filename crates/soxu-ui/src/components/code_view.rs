@@ -1,8 +1,8 @@
 //! 代码视图：保留语法令牌，交给 GPUI 按真实宽度整形与换行。
 
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    StyledText, TextRun, Window, div, font, px,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div, font, px,
 };
 
 use crate::theme::{Palette, state, tokens};
@@ -90,7 +90,7 @@ impl CodeSpan {
     }
 }
 
-fn styled_line(spans: &[CodeSpan], palette: &Palette) -> (StyledText, usize) {
+fn styled_line(spans: &[CodeSpan], palette: &Palette) -> (StyledText, SharedString) {
     let family = tokens::typography::FONT_MONO;
     let mut text = String::new();
     let mut runs = Vec::with_capacity(spans.len());
@@ -110,8 +110,8 @@ fn styled_line(spans: &[CodeSpan], palette: &Palette) -> (StyledText, usize) {
             strikethrough: None,
         });
     }
-    let len = text.len();
-    (StyledText::new(text).with_runs(runs), len)
+    let text = SharedString::from(text);
+    (StyledText::new(text.clone()).with_runs(runs), text)
 }
 
 /// 只读代码表面：`lines` 的每一行由若干着色片段组成。
@@ -144,9 +144,15 @@ impl RenderOnce for CodeView {
             .text_size(px(tokens::typography::FONT_CODE_SIZE_PX))
             .line_height(px(tokens::typography::FONT_CODE_SIZE_PX * 1.55))
             .whitespace_normal()
-            .children(self.lines.iter().map(|spans| {
-                let (line, _) = styled_line(spans, &palette);
-                div().w_full().min_w_0().child(line)
+            .children(self.lines.iter().enumerate().map(|(index, spans)| {
+                let (line, text) = styled_line(spans, &palette);
+                div()
+                    .id(("code-logical-line", index))
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .w_full()
+                    .min_w_0()
+                    .child(line)
             }))
     }
 }

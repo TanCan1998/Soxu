@@ -34,12 +34,15 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
         .map(|index| TurnSnapshot::new(index as u64 + 1, index, "问题", index))
         .collect();
     let rows = (0..4)
-        .map(|index| TimelineRow::new(index, TimelineRowKind::AssistantMessage, "实际正文", 1))
+        .map(|index| {
+            TimelineRow::new(index, TimelineRowKind::AssistantMessage, "助手", 3)
+                .with_subtitle("真实正文 中英混排 0123456789 ABCDEFGH ".repeat(8))
+        })
         .collect();
     init(cx, TimelineSnapshot::new(turns, rows, None));
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
-    let assert_layout = |visual: &mut VisualTestContext| {
+    let assert_layout = |visual: &mut VisualTestContext, docked| {
         visual.run_until_parked();
         let canvas = visual.debug_bounds("workbench-canvas").expect("中栏布局");
         let content = visual
@@ -47,14 +50,23 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
             .expect("非空时间线布局");
         let row = visual.debug_bounds("timeline-row:0").expect("首行布局");
         let rail = visual.debug_bounds("timeline-rail").expect("多轮导航轨");
-        assert_eq!(content.left() - canvas.left(), px(16.0));
+        let (first, text, mask) =
+            crate::timeline::view::last_assistant_layout().expect("预绘制真实助手正文");
+        assert_eq!(first.x, text.left());
+        assert!(first.x >= canvas.left() + px(16.0));
+        if docked {
+            assert_eq!(first.x - canvas.left(), px(16.0));
+        }
+        assert!(mask.left() <= first.x && text.right() <= mask.right());
+        assert!(text.right() <= rail.left());
+        assert!(content.left() >= canvas.left() + px(16.0));
         assert_eq!(row.left(), content.left());
         assert!(row.right() <= rail.left(), "正文不得越过导航轨");
         assert_eq!(rail.right(), canvas.right());
     };
-    assert_layout(visual);
+    assert_layout(visual, true);
     visual.simulate_resize(size(px(1120.0), px(720.0)));
-    assert_layout(visual);
+    assert_layout(visual, true);
     visual.simulate_resize(size(px(1000.0), px(720.0)));
     visual.run_until_parked();
     window
@@ -68,6 +80,7 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
         .expect("工作台可打开抽屉");
     visual.run_until_parked();
     assert!(visual.debug_bounds("right-drawer").is_some());
+    assert_layout(visual, false);
     window
         .update(cx, |shell, window, cx| {
             shell.dispatch_workbench(
@@ -78,7 +91,7 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
         })
         .expect("工作台可关闭抽屉");
     visual.simulate_resize(size(px(1120.0), px(720.0)));
-    assert_layout(visual);
+    assert_layout(visual, true);
     assert!(visual.debug_bounds("right-drawer").is_none());
 }
 
@@ -222,20 +235,49 @@ fn tab_and_shift_tab_traverse_the_workbench(cx: &mut TestAppContext) {
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
     visual.run_until_parked();
+    use gpui::Focusable;
     let focused = |cx: &mut TestAppContext| {
         window
             .update(cx, |_, window, cx| window.focused(cx))
             .expect("当前焦点")
     };
+    let named = window
+        .update(cx, |shell, _, cx| {
+            [
+                shell.focus_handles.sidebar.clone(),
+                shell.focus_handles.search_trigger.clone(),
+                shell.focus_handles.settings.clone(),
+                shell.focus_handles.inspector.clone(),
+                shell.diff_filter_field.read(cx).focus_handle(cx),
+            ]
+        })
+        .expect("常驻命名控件");
     visual.simulate_keystrokes("tab");
-    visual.run_until_parked();
     let first = focused(cx).expect("首个停靠点");
-    visual.simulate_keystrokes("tab");
-    visual.run_until_parked();
-    assert_ne!(focused(cx), Some(first.clone()));
-    visual.simulate_keystrokes("shift-tab");
-    visual.run_until_parked();
+    let mut seen = Vec::new();
+    loop {
+        let current = focused(cx).expect("遍历中存在当前焦点");
+        if seen.contains(&current) {
+            break;
+        }
+        seen.push(current);
+        assert!(seen.len() < 100, "Tab 顺序必须闭环");
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+    }
+    for (name, handle) in ["左栏开关", "搜索", "设置", "右栏开关", "过滤框"]
+        .into_iter()
+        .zip(named)
+    {
+        assert!(
+            seen.contains(&handle),
+            "Tab 未到达{name}，共遍历 {} 项",
+            seen.len()
+        );
+    }
     assert_eq!(focused(cx), Some(first));
+    visual.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx).as_ref(), seen.last());
 }
 
 #[gpui::test]
@@ -483,7 +525,13 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .expect("类型化回包与回显进入真实窗口");
     visual.run_until_parked();
     assert!(visual.debug_bounds("terminal-guide").is_none());
-    assert!(visual.debug_bounds("terminal-output-scroll").is_some());
+    let output = visual
+        .debug_bounds("terminal-output-scroll")
+        .expect("终端输出区已挂载");
+    let echo = visual
+        .debug_bounds("terminal-line:受控终端回显")
+        .expect("回显节点已绘制并具有可访问名称");
+    assert!(echo.top() >= output.top() && echo.bottom() <= output.bottom());
     window
         .update(cx, |shell, _, _| {
             let terminal = &shell.state.right_panel.terminal;
@@ -648,4 +696,58 @@ fn drawer_filters_share_escape_and_scripts_select_visible_rows(cx: &mut TestAppC
             assert_eq!(shell.state.right_panel.scripts.selected, Some(1))
         })
         .expect("清空后恢复全量导航");
+}
+
+#[gpui::test]
+fn files_scroll_restores_docked_position_after_tab_and_drawer_round_trip(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    click(visual, "right-tab:1");
+    window
+        .update(cx, |shell, _, cx| {
+            let paths = (0..100)
+                .map(|index| format!("{index:03}.rs"))
+                .collect::<Vec<_>>();
+            shell.state.right_panel.files =
+                crate::right_panel::FileTree::from_paths(paths.iter().map(String::as_str));
+            shell.publish_right_panel(cx);
+        })
+        .expect("长文件树");
+    visual.run_until_parked();
+    let docked = window
+        .update(cx, |shell, _, cx| shell.right_panel.read(cx).files_scroll())
+        .expect("并排滚动句柄");
+    assert!(docked.max_offset().y > px(40.0));
+    let near_bottom = px(12.0) - docked.max_offset().y;
+    window
+        .update(cx, |shell, _, cx| {
+            docked.set_offset(gpui::point(px(0.0), near_bottom));
+            shell.right_panel.update(cx, |_, cx| cx.notify());
+        })
+        .expect("滚至近底部");
+    visual.run_until_parked();
+    click(visual, "right-tab:2");
+    click(visual, "right-tab:1");
+    assert_eq!(docked.offset().y, near_bottom);
+    visual.simulate_resize(size(px(1000.0), px(960.0)));
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, window, cx| shell.root_focus.focus(window, cx))
+        .expect("恢复工作台快捷键焦点");
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    let drawer = window
+        .update(cx, |shell, _, cx| shell.right_panel.read(cx).files_scroll())
+        .expect("抽屉滚动句柄");
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    assert_ne!(drawer.bounds().size.height, docked.bounds().size.height);
+    drawer.set_offset(gpui::point(px(0.0), px(0.0)));
+    assert_eq!(docked.offset().y, near_bottom, "抽屉滚动不能覆盖并排位置");
+    visual.simulate_keystrokes("escape");
+    visual.simulate_resize(size(px(1280.0), px(720.0)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("files-filter").is_some());
+    assert_eq!(docked.offset().y, near_bottom);
 }

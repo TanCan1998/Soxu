@@ -1,13 +1,13 @@
 //! 右栏的呈现投影和跨页签的窗口资源。实际动作仍由工作台归约。
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, Render, Role, ScrollHandle, WeakEntity,
-    Window, div, prelude::*, px,
+    Context, Entity, FocusHandle, IntoElement, Render, Role, WeakEntity, Window, div, prelude::*,
+    px,
 };
 use soxu_ui::{a11y::A11yExt, text_input::TextField};
 
 use super::{WorkbenchHost, WorkbenchShell};
-use crate::right_panel::{self, PanelHost, RightPanelState, ScrollSet, TerminalGate};
+use crate::right_panel::{self, PanelHost, PanelScroll, RightPanelState, ScrollSet, TerminalGate};
 use crate::theme::gpui_colors::Palette;
 use crate::ui::state::{PanelId, WorkbenchAction};
 
@@ -174,11 +174,11 @@ impl WorkbenchShell {
 
 #[derive(Default)]
 struct PanelScrolls {
-    diff_list: ScrollHandle,
-    diff_patch: ScrollHandle,
-    files: ScrollHandle,
-    scripts: ScrollHandle,
-    terminal: ScrollHandle,
+    diff_list: PanelScroll,
+    diff_patch: PanelScroll,
+    files: PanelScroll,
+    scripts: PanelScroll,
+    terminal: PanelScroll,
 }
 
 pub(super) struct RightPanelView {
@@ -190,7 +190,8 @@ pub(super) struct RightPanelView {
     terminal_gate: TerminalGate,
     width: f32,
     palette: Palette,
-    scrolls: PanelScrolls,
+    scrolls: [PanelScrolls; 2],
+    drawer: bool,
 }
 
 impl RightPanelView {
@@ -210,8 +211,14 @@ impl RightPanelView {
             terminal_gate: TerminalGate::default(),
             width: 0.0,
             palette,
-            scrolls: PanelScrolls::default(),
+            scrolls: Default::default(),
+            drawer: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_scroll(&self) -> gpui::ScrollHandle {
+        self.scrolls[usize::from(self.drawer)].files.handle.clone()
     }
 
     pub(super) fn terminal_focus(&self) -> &FocusHandle {
@@ -225,7 +232,7 @@ impl RightPanelView {
         palette: Palette,
         cx: &mut Context<Self>,
     ) {
-        self.sync(state, gate, self.width, palette, cx);
+        self.sync(state, gate, self.width, self.drawer, palette, cx);
     }
 
     pub(super) fn sync(
@@ -233,12 +240,14 @@ impl RightPanelView {
         state: &RightPanelState,
         terminal_gate: TerminalGate,
         width: f32,
+        drawer: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) {
         let changed = self.state != *state;
         if !changed
             && self.width == width
+            && self.drawer == drawer
             && self.palette == palette
             && self.terminal_gate == terminal_gate
         {
@@ -255,11 +264,14 @@ impl RightPanelView {
                 .active()
                 .map(|view| view.buffer.last_sequence);
             if old != next && self.state.terminal.active_key() == state.terminal.active_key() {
-                self.scrolls.terminal.scroll_to_bottom();
+                for scrolls in &self.scrolls {
+                    scrolls.terminal.handle.scroll_to_bottom();
+                }
             }
             self.state = state.clone();
         }
         self.width = width;
+        self.drawer = drawer;
         self.palette = palette;
         self.terminal_gate = terminal_gate;
         cx.notify();
@@ -299,12 +311,13 @@ impl Render for RightPanelView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         soxu_ui::redraw::drawing(cx.entity_id());
+        let current = &self.scrolls[usize::from(self.drawer)];
         let scrolls = ScrollSet {
-            diff_list: &self.scrolls.diff_list,
-            diff_patch: &self.scrolls.diff_patch,
-            files: &self.scrolls.files,
-            scripts: &self.scrolls.scripts,
-            terminal: &self.scrolls.terminal,
+            diff_list: &current.diff_list,
+            diff_patch: &current.diff_patch,
+            files: &current.files,
+            scripts: &current.scripts,
+            terminal: &current.terminal,
         };
         div()
             .id("right-panel")

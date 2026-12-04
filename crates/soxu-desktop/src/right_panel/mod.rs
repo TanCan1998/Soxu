@@ -42,7 +42,7 @@ use soxu_ui::{
     a11y::A11yExt,
     components::{CodeRole, CodeSpan, CodeView},
     measure::PrepaintMeasure,
-    scrollbar::ScrollArea,
+    scrollbar::{ScrollArea, ScrollbarState},
     text_input::TextField,
 };
 
@@ -739,22 +739,33 @@ pub enum FileRowAction {
     },
 }
 
-/// 右栏各滚动容器的持久句柄。
-///
-/// 句柄由壳层持有并跨帧复用，因此**滚动位置在切换页签后自然保留**
-/// （`gpui-pre 0.3.14`：`elements/div.rs:1596 track_scroll`、`:4362 offset`、
-/// `:4498 set_offset`、`:4490 scroll_to_bottom`）。
-pub struct ScrollSet<'a> {
-    /// Diff 文件清单。
-    pub diff_list: &'a gpui::ScrollHandle,
-    /// Diff 补丁区。
-    pub diff_patch: &'a gpui::ScrollHandle,
-    /// Files 树。
-    pub files: &'a gpui::ScrollHandle,
-    /// 脚本列表。
-    pub scripts: &'a gpui::ScrollHandle,
-    /// 终端输出（输出增长时自动滚到底）。
-    pub terminal: &'a gpui::ScrollHandle,
+/// 单个右栏滚动区的逻辑位置与滚动条状态，均随检视器持有。
+pub(crate) struct PanelScroll {
+    pub(crate) handle: gpui::ScrollHandle,
+    bar: std::rc::Rc<ScrollbarState>,
+}
+
+impl Default for PanelScroll {
+    fn default() -> Self {
+        Self {
+            handle: gpui::ScrollHandle::new(),
+            bar: ScrollbarState::new(),
+        }
+    }
+}
+
+impl PanelScroll {
+    fn attach(&self, area: ScrollArea) -> ScrollArea {
+        area.track(&self.handle).scrollbar_state(&self.bar)
+    }
+}
+
+pub(crate) struct ScrollSet<'a> {
+    pub diff_list: &'a PanelScroll,
+    pub diff_patch: &'a PanelScroll,
+    pub files: &'a PanelScroll,
+    pub scripts: &'a PanelScroll,
+    pub terminal: &'a PanelScroll,
 }
 
 /// 右栏整体状态。
@@ -1575,7 +1586,7 @@ fn diff_body<V: PanelHost>(
         .flex_none()
         .w_full()
         .max_h(px(240.0))
-        .track_scroll(scrolls.diff_list);
+        .track_scroll(&scrolls.diff_list.handle);
     let selected_index = state.diff.selected;
     for (index, file) in state.diff.files.iter().enumerate() {
         if !state.diff.matches_filter(file) {
@@ -1590,9 +1601,9 @@ fn diff_body<V: PanelHost>(
         ));
     }
     body = body.child(
-        ScrollArea::new("diff-files-area", list)
-            .track(scrolls.diff_list)
-            .max_height(px(240.0)),
+        scrolls
+            .diff_list
+            .attach(ScrollArea::new("diff-files-area", list).max_height(px(240.0))),
     );
 
     // 选中文件的补丁区。
@@ -1606,7 +1617,7 @@ fn diff_body<V: PanelHost>(
         .flex_1()
         .min_h_0()
         .w_full()
-        .track_scroll(scrolls.diff_patch)
+        .track_scroll(&scrolls.diff_patch.handle)
         .bg(palette.surface_canvas)
         .font_family(crate::font::FontConfig::default().effective_code_family());
     for (index, line) in state.diff.parsed.lines.iter().enumerate() {
@@ -1622,7 +1633,11 @@ fn diff_body<V: PanelHost>(
                 .child(notice),
         );
     }
-    body.child(ScrollArea::new("diff-patch-area", patch).track(scrolls.diff_patch))
+    body.child(
+        scrolls
+            .diff_patch
+            .attach(ScrollArea::new("diff-patch-area", patch)),
+    )
 }
 
 /// `Files` 页签内容区：目录树、加载/失败/降级态、截断提示与过滤无结果态。
@@ -1715,7 +1730,7 @@ fn files_body<V: PanelHost>(
         .w_full()
         .flex_1()
         .min_h_0()
-        .track_scroll(scrolls.files);
+        .track_scroll(&scrolls.files.handle);
     let selected = state.file_selected;
     for (index, row) in rows.iter().enumerate() {
         let is_selected = selected == Some(index);
@@ -1784,7 +1799,11 @@ fn files_body<V: PanelHost>(
         };
         list = list.child(element);
     }
-    body.child(ScrollArea::new("files-tree-area", list).track(scrolls.files))
+    body.child(
+        scrolls
+            .files
+            .attach(ScrollArea::new("files-tree-area", list)),
+    )
 }
 
 /// Scripts 工具栏：清单文件名 + 刷新。
@@ -2034,7 +2053,7 @@ fn scripts_body<V: PanelHost>(
         .w_full()
         .flex_1()
         .min_h_0()
-        .track_scroll(scrolls.scripts);
+        .track_scroll(&scrolls.scripts.handle);
     let selected = state.scripts.selected;
     let visible = state.scripts.filtered_indices();
     for &index in &visible {
@@ -2202,7 +2221,11 @@ fn scripts_body<V: PanelHost>(
             .p(px(spacing::SPACE_3_PX))
             .child(empty_card(&empty, palette, None, cx));
     }
-    body.child(ScrollArea::new("scripts-list-area", list).track(scrolls.scripts))
+    body.child(
+        scrolls
+            .scripts
+            .attach(ScrollArea::new("scripts-list-area", list)),
+    )
 }
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。
@@ -2421,7 +2444,7 @@ fn terminal_body<V: PanelHost>(
         .min_h_0()
         .w_full()
         // 自动跟随最新输出：句柄由壳层持有，输出增长时滚到底。
-        .track_scroll(scrolls.terminal)
+        .track_scroll(&scrolls.terminal.handle)
         // 可滚动区域会吞掉点击事件，这里显式把焦点交回右栏，保证按键能进 PTY。
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             if running {
@@ -2429,8 +2452,21 @@ fn terminal_body<V: PanelHost>(
                 cx.stop_propagation();
             }
         });
-    for line in terminal::render_lines(view.buffer.text()) {
-        let mut row = div().flex().flex_row().min_h(px(16.0)).w_full();
+    for (index, line) in terminal::render_lines(view.buffer.text())
+        .into_iter()
+        .enumerate()
+    {
+        let text: String = line.iter().map(|span| span.text.as_str()).collect();
+        let selector = format!("terminal-line:{text}");
+        let mut row = div()
+            .id(("terminal-output-line", index))
+            .debug_selector(move || selector)
+            .role(gpui::Role::Label)
+            .aria_label(text)
+            .flex()
+            .flex_row()
+            .min_h(px(16.0))
+            .w_full();
         for span in line {
             let mut text = div()
                 .text_size(px(typography::TEXT_CODE_PX))
@@ -2458,9 +2494,9 @@ fn terminal_body<V: PanelHost>(
         },
     );
     body.child(
-        ScrollArea::new("terminal-area", output)
-            .track(scrolls.terminal)
-            .measure(measured),
+        scrolls
+            .terminal
+            .attach(ScrollArea::new("terminal-area", output).measure(measured)),
     )
 }
 

@@ -3147,6 +3147,7 @@ impl Render for WorkbenchShell {
                 &self.state.right_panel,
                 terminal_gate,
                 inspector_width,
+                drawer_open,
                 palette,
                 cx,
             )

@@ -43,6 +43,23 @@ use crate::timeline::{cards, rail, text, window};
 use crate::tokens::typography;
 use crate::ui::text_field::TextField;
 
+#[cfg(test)]
+type AssistantLayout = (
+    gpui::Point<gpui::Pixels>,
+    gpui::Bounds<gpui::Pixels>,
+    gpui::Bounds<gpui::Pixels>,
+);
+
+#[cfg(test)]
+thread_local! {
+    static ASSISTANT_LAYOUT: Cell<Option<AssistantLayout>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn last_assistant_layout() -> Option<AssistantLayout> {
+    ASSISTANT_LAYOUT.get()
+}
+
 /// 时间线卡片对壳层发出的写命令或只读动作。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimelineEvent {
@@ -753,12 +770,24 @@ impl TimelineView {
                         .child(row.title.clone()),
                 )
                 .when_some(row.subtitle.clone(), |column, subtitle| {
-                    column.child(
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(palette.text_primary)
-                            .child(subtitle),
-                    )
+                    let text = gpui::StyledText::new(subtitle);
+                    #[cfg(test)]
+                    let layout = text.layout().clone();
+                    let body = div()
+                        .text_size(px(14.0))
+                        .text_color(palette.text_primary)
+                        .child(text);
+                    #[cfg(test)]
+                    let body = body.child(PrepaintMeasure::new(move |_, window, _| {
+                        if let Some(origin) = layout.position_for_index(0) {
+                            ASSISTANT_LAYOUT.set(Some((
+                                origin,
+                                layout.bounds(),
+                                window.content_mask().bounds,
+                            )));
+                        }
+                    }));
+                    column.child(body)
                 }),
             (
                 TimelineRowKind::Checkpoint,
