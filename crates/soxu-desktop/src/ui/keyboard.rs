@@ -28,7 +28,7 @@
 
 use gpui::Keystroke;
 
-use crate::right_panel::{RightPanelState, RightPanelTab};
+use crate::right_panel::RightPanelTab;
 use crate::search::PaletteKey;
 use crate::ui::state::{ToastLevel, WorkbenchAction};
 use crate::ui::text_field::TextFieldEvent;
@@ -177,9 +177,9 @@ pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<Termina
 
 /// 右栏页签 / 工具栏 / 列表键位（Soxu #308）。
 ///
-/// 路由规则（单一来源，壳层只负责判断「焦点是否在右栏内」）：
+/// 路由规则（单一来源，壳层传入当前页签和真实过滤焦点）：
 /// - `←/→`：相邻页签循环；`Home/End`：首/末页签；
-/// - `/`：进入当前页签的路径过滤（仅 `Diff` / `Files`）；
+/// - `/`：进入当前页签的过滤框（Diff、Files 或 Scripts）；
 /// - `↑/↓`：当前页签列表内的选择移动。
 ///
 /// 两条边界：
@@ -189,7 +189,8 @@ pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<Termina
 ///    不能在这里被截成页签循环。
 pub fn right_panel_action(
     keystroke: &Keystroke,
-    state: &RightPanelState,
+    active: RightPanelTab,
+    filter_focused: bool,
 ) -> Option<WorkbenchAction> {
     let modifiers = keystroke.modifiers;
     if (gpui::Modifiers {
@@ -200,12 +201,11 @@ pub fn right_panel_action(
     {
         return None;
     }
-    let filter_focused = state.filter_focus.is_some();
     let key = keystroke.key.as_str();
     match key {
         "up" | "down" => {
             let delta = if key == "up" { -1 } else { 1 };
-            match state.active {
+            match active {
                 RightPanelTab::Diff => Some(WorkbenchAction::MoveDiffSelection(delta)),
                 RightPanelTab::Files => Some(WorkbenchAction::MoveFileSelection(delta)),
                 // 脚本列表与 Diff/Files 共用同一套夹紧语义（`ScriptsState::select_step`）。
@@ -225,7 +225,7 @@ pub fn right_panel_action(
             if !slash {
                 return None;
             }
-            match state.active {
+            match active {
                 RightPanelTab::Diff => Some(WorkbenchAction::FocusDiffFilter),
                 RightPanelTab::Files => Some(WorkbenchAction::FocusFileFilter),
                 RightPanelTab::Scripts => Some(WorkbenchAction::FocusScriptFilter),
@@ -598,58 +598,58 @@ mod tests {
 
         let mut state = RightPanelState::placeholder();
         assert_eq!(
-            right_panel_action(&ks("right"), &state),
+            right_panel_action(&ks("right"), state.active, false),
             Some(WorkbenchAction::CycleRightPanelTab(1))
         );
         assert_eq!(
-            right_panel_action(&ks("left"), &state),
+            right_panel_action(&ks("left"), state.active, false),
             Some(WorkbenchAction::CycleRightPanelTab(-1))
         );
         assert_eq!(
-            right_panel_action(&ks("home"), &state),
+            right_panel_action(&ks("home"), state.active, false),
             Some(WorkbenchAction::RightPanelTabBoundary { last: false })
         );
         assert_eq!(
-            right_panel_action(&ks("end"), &state),
+            right_panel_action(&ks("end"), state.active, false),
             Some(WorkbenchAction::RightPanelTabBoundary { last: true })
         );
         assert_eq!(
-            right_panel_action(&ks("down"), &state),
+            right_panel_action(&ks("down"), state.active, false),
             Some(WorkbenchAction::MoveDiffSelection(1))
         );
         assert_eq!(
-            right_panel_action(&ks("/"), &state),
+            right_panel_action(&ks("/"), state.active, false),
             Some(WorkbenchAction::FocusDiffFilter)
         );
 
         state.activate(RightPanelTab::Files);
         assert_eq!(
-            right_panel_action(&ks("up"), &state),
+            right_panel_action(&ks("up"), state.active, false),
             Some(WorkbenchAction::MoveFileSelection(-1))
         );
         assert_eq!(
-            right_panel_action(&ks("/"), &state),
+            right_panel_action(&ks("/"), state.active, false),
             Some(WorkbenchAction::FocusFileFilter)
         );
 
         // 脚本页签：`↑/↓` 走可见列表，`/` 进入过滤。
         state.activate(RightPanelTab::Scripts);
         assert_eq!(
-            right_panel_action(&ks("down"), &state),
+            right_panel_action(&ks("down"), state.active, false),
             Some(WorkbenchAction::MoveScriptSelection(1))
         );
         assert_eq!(
-            right_panel_action(&ks("up"), &state),
+            right_panel_action(&ks("up"), state.active, false),
             Some(WorkbenchAction::MoveScriptSelection(-1))
         );
         assert_eq!(
-            right_panel_action(&ks("/"), &state),
+            right_panel_action(&ks("/"), state.active, false),
             Some(WorkbenchAction::FocusScriptFilter)
         );
 
         // 终端页签：`↑/↓` 属于 PTY，本层不接管。
         state.activate(RightPanelTab::Terminal);
-        assert_eq!(right_panel_action(&ks("down"), &state), None);
+        assert_eq!(right_panel_action(&ks("down"), state.active, false), None);
     }
 
     /// 真实链路（映射 → reducer）：设置弹窗 7 分区键盘导航与 Esc 关闭。

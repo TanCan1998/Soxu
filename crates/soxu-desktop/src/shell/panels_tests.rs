@@ -177,6 +177,74 @@ fn right_filter_accepts_chinese_and_does_not_repaint_siblings(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn real_filter_focus_preserves_slash_and_releases_tab_navigation(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    for (tab, tab_selector, field_selector) in [
+        (RightPanelTab::Diff, "right-tab:0", "diff-filter"),
+        (RightPanelTab::Files, "right-tab:1", "files-filter"),
+        (RightPanelTab::Scripts, "right-tab:2", "scripts-filter"),
+    ] {
+        click(visual, tab_selector);
+        let (field, root) = window
+            .update(cx, |shell, _, _| {
+                let field = match tab {
+                    RightPanelTab::Diff => &shell.diff_filter_field,
+                    RightPanelTab::Files => &shell.file_filter_field,
+                    RightPanelTab::Scripts => &shell.scripts_filter_field,
+                    RightPanelTab::Terminal => unreachable!(),
+                };
+                (field.clone(), shell.diff_focus.clone())
+            })
+            .expect("检视器与当前页签过滤框");
+        let focus = field.read_with(visual, |field, cx| field.focus_handle(cx));
+        for entry in ["点击", "Tab", "/"] {
+            visual.update(|window, cx| root.focus(window, cx));
+            visual.run_until_parked();
+            match entry {
+                "点击" => click(visual, field_selector),
+                "Tab" => {
+                    for _ in 0..24 {
+                        if visual.update(|window, _| focus.is_focused(window)) {
+                            break;
+                        }
+                        visual.simulate_keystrokes("tab");
+                        visual.run_until_parked();
+                    }
+                }
+                _ => visual.simulate_keystrokes("/"),
+            }
+            assert!(
+                visual.update(|window, _| focus.is_focused(window)),
+                "{tab:?} {entry} 应进入过滤框"
+            );
+            visual.simulate_keystrokes("ctrl-a backspace");
+            visual.simulate_input("src/中文");
+            assert_eq!(
+                field.read_with(visual, |field, _| field.text().to_owned()),
+                "src/中文",
+                "{tab:?} {entry} 不得吞斜杠"
+            );
+        }
+        // 此时入口是 `/`，恰可揭露历史标记在 Tab 移出后仍拦截导航。
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        assert!(!visual.update(|window, _| focus.is_focused(window)));
+        assert!(visual.update(|window, cx| root.contains_focused(window, cx)));
+        visual.simulate_keystrokes("right");
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.state.right_panel.active, tab.cycle(1))
+            })
+            .expect("Tab 离开过滤框后恢复右栏页签导航");
+    }
+}
+
+#[gpui::test]
 fn splitters_drag_clamp_and_release_outside(cx: &mut TestAppContext) {
     init(cx, TimelineSnapshot::default());
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);

@@ -3386,20 +3386,24 @@ impl WorkbenchShell {
         }
         // 第三优先：右栏键位。只有在焦点确实落在右栏（含 `/` 过滤框）时才裁决，
         // 否则输入舱里的 `←/→` 会被错误地当成页签切换。
-        let filter_composing = [
-            &self.diff_filter_field,
-            &self.file_filter_field,
-            &self.scripts_filter_field,
-        ]
-        .iter()
-        .any(|field| {
-            let field = field.read(cx);
-            field.focus_handle(cx).is_focused(window) && field.is_composing()
+        use crate::right_panel::FilterFocus;
+        let panel = &self.state.right_panel;
+        let focused_filter = panel.filter_target().and_then(|target| {
+            let field = match target {
+                FilterFocus::Diff => &self.diff_filter_field,
+                FilterFocus::Files => &self.file_filter_field,
+                FilterFocus::Scripts => &self.scripts_filter_field,
+            }
+            .read(cx);
+            field.focus_handle(cx).is_focused(window).then_some(field)
         });
-        if !filter_composing
-            && self.diff_focus.contains_focused(window, cx)
-            && let Some(action) =
-                crate::ui::keyboard::right_panel_action(keystroke, &self.state.right_panel)
+        if self.diff_focus.contains_focused(window, cx)
+            && !focused_filter.is_some_and(FilterField::is_composing)
+            && let Some(action) = crate::ui::keyboard::right_panel_action(
+                keystroke,
+                panel.active,
+                focused_filter.is_some(),
+            )
         {
             self.dispatch_workbench(action, window, cx);
             cx.stop_propagation();

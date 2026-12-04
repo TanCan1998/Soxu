@@ -334,9 +334,8 @@ impl Render for RightPanelView {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    // 已由子控件取得的焦点不得冒泡到面板根。
-                    if this.state.filter_focus.is_none() && !this.focus.contains_focused(window, cx)
-                    {
+                    // 已由子控件取得的真实焦点无需交回面板根。
+                    if !this.focus.contains_focused(window, cx) {
                         this.focus.focus(window, cx);
                     }
                 }),
