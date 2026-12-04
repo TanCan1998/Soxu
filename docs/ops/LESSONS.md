@@ -19,11 +19,9 @@
 
 | ID | 适用环节 | 强制动作 / 禁忌 | 级别 / 计数 | 当前落点 |
 | :--- | :--- | :--- | :--- | :--- |
-| `L-001` | 并行构建 | 禁用 `mise run`，须注入 `mise env --json`（`MISE_DISABLE_TOOLS=java,maven`）再覆写独立 `$env:CARGO_TARGET_DIR` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
 | `L-002` | WSL/Linux 复验 | 前置真实 Rust/Node `bin` 绕开 `mise` shims 并独立 cache；不在 WSL 内跑 `git` | `L3 · Seen 2×` | `SKILL.md` / 本文 |
 | `L-004` | AOCI stdio MCP | `$env:TEMP` 独立 `.mjs` 首包发 `id: 1` `initialize`；**Overview/Maintain 遇宿主单条结果上限截断即停该链**（禁读落地溢出/Search/Entry/scope/源码补 Challenge）；只允许对**同一机器签发批次**做保留 `candidate_id`/`source_sha256`/批次身份的只读分段搬运；source-bound 续做与完整认知验证严格区分 | `L3 · Seen 4×` | `SKILL.md` / 本文 |
 | `L-006` | 双平台真机门禁 | 含条件编译/文件系统/工作树/进程语义的变更，合入前必跑 WSL 全仓 Clippy + 目标集成测试 | `L3 · Seen 2×` | `CODE_STANDARDS.md` / 本文 |
-| `L-007` | 阻塞即时上报 | 遇冻结模块缺陷或两轮排查未果立刻发 `[BLOCKED / NEED-DECISION]`，主控拆单或 `steer` | `L3 · Seen 3×` | `AGENTS.md` / `SKILL.md` / `CODE_STANDARDS.md` |
 | `L-013` | 平台矩阵告警 | `-D warnings` 只译当前平台分支，且覆盖范围必须是全 workspace `--all-targets`（含集成测试目标）；平台专用符号的 `use` **与测试辅助方法**（如 `RecordingSink::text`）都必须与用例同 `cfg` 门控，合并导入时逐符号按最窄使用点拆分；缺 Darwin C 工具链时可用已装 Darwin ARM64 target 跑 `--workspace --exclude <C 依赖 crate> --all-targets` 交叉，并**单列排除范围与原生待办**；不加 `#[allow]`、不移栽 Linux 原语 | `L2 · Seen 5×` | 本文 / 波次验收 |
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
 | `L-016` | 测试内子进程等待 | 观察“某子进程是否被派生”时，受测进程 stdin/stdout/stderr 全 `Stdio::null()`，证据只从 trace2 读；等待用 `spawn`+`try_wait`+截止+`kill`+回收窗口，五态可区分（成功/非零退出/超时/观察异常/回收未确认）；禁 `output()` 无界收集 | `L2 · Seen 1×` | 本文 / 波次验收 |
@@ -44,6 +42,8 @@
 | `L-036` | GUI 证据流水线 | 截图必须落盘 + sidecar（`method / request_id / behavior / result`），SHA 表由 `scripts/verify-evidence.ps1` 生成，作者不手写 SHA；自测用 `-SelfTest` | `L2 · Seen 1×` | `scripts/verify-evidence.ps1` / 本文 |
 | `L-037` | 修复轮提交粒度 | 一条阻断 = 一个可回退提交，禁止把多条阻断压进单个巨提交：否则下轮只能整块重验、无法分条归因（`#322` R1 的 `a044f03` 一次改 22 文件，直接导致 R2 冒出 3 条新缺陷却无法定位来源） | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-038` | 拒绝语义可达性 | 新增「拒绝」分支时必须同时写一条**「允许路径可达」**用例：`#322` 的 `ForgetWorkspace` 先拒绝活动会话，而全仓会话只归档不删除 → 任何建过会话的工作区永久删不掉，两轮审核才发现 | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
+| `L-039` | GPUI 跨平台键绑定与 Action-IME 护栏 | ① `gpui-pre-0.3.14` `KeyBinding::new` 以 `os = None` 解析键位串，传入 `"secondary-..."` 会运行期 panic：必走 `KeyBinding::load(..., cx)` 或 `#[cfg(target_os = "macos")]` + `keystroke.secondary(cx)`，禁写 `platform \|\| control`；② GPUI 先派发 `Action` 再走 `on_key_down`，`ConfirmEntry` 等 Action 须显式查 `marked_text_range().is_some()` 保护 IME | `L2 · Seen 1× (2026-12-04, #338)` | `.agents/skills/gpui-interaction-crossplatform/SKILL.md` / 本文 |
+| `L-040` | Paseo 快照缓存与 `coding-high` 档位 | ① 修复 Node/Pi 工具链后若 Paseo 毫秒级复现旧 PID 报错，须经用户授权执行 `paseo restart`（不杀终端）清空 `provider-snapshot-manager` 缓存；② `magpie/group/coding-high` 仅支持 `thinking=high`（禁传 `medium`），巡检简报通过任务书行数约束控上下文 | `L2 · Seen 1× (2026-12-04, #338)` | `scripts/paseo-run-pi.ps1` / 本文 |
 
 ---
 
@@ -274,6 +274,18 @@
 - **做法**：每写一个 `ErrorCode` 拒绝分支，同时补一条「条件满足时真的能成功」的用例（如 `forget_after_archived_session_succeeds`）。
 - **判据**：`docs/ops/REVIEW-TEMPLATE.md` §2.4 第 5 行；缺该用例即 REQUEST-CHANGES。
 
+### `L-039` GPUI `KeyBinding::new("secondary-...")` panic 与 Action-before-key_down IME 护栏
+
+- **场景与根因**（`Seen 1× (2026-12-04, #338/PR #341)`）：① `gpui-pre-0.3.14` 中 `KeyBinding::new` 内部以 `os = None` 解析按键串，传入 `"secondary-..."` 会直接运行期 panic；若改为 `keystroke.modifiers.platform || keystroke.modifiers.control`，在 macOS 上又会把 `Control+A/Z` 误判为主修饰键；② GPUI 事件分发先匹配 `Action`（如补全 `ConfirmEntry`）再进入 `capture_key_down` / `on_key_down`，仅在键盘回调检查 IME 组合状态会被 Action 绕过。
+- **预防动作**：① 跨平台主修饰键绑定一律走 `KeyBinding::load(..., cx)`（推荐）或 `#[cfg(target_os = "macos")]`，事件判定用 `keystroke.secondary(cx)` 或平台显式分支；② 凡可能在输入焦点激活的 `Action` 处理器（如 `ConfirmEntry` / `DismissMenu`）必须首先检查编辑器的 `marked_text_range().is_some()`，组合态下让位给系统 IME。
+- **验证方式**：`crates/soxu-ui` 平台键位与 `ConfirmEntry` IME 组合护栏单测全绿（`PR #341` `55b43a5`）。
+
+### `L-040` Paseo 快照缓存清理与 `magpie/group/coding-high` 档位约束
+
+- **场景与根因**（`Seen 1× (2026-12-04, #338)`）：① 修复本机 Node/Pi 工具链后 Paseo 仍在毫秒级复用旧 `pid` 失败信息，根因是 `provider-snapshot-manager` 在内存中缓存了上次失败快照，且 `paseo reload` 不清内存状态；② 路由组 `magpie/group/coding-high` 仅允许 `thinkingOptionIds: ["high"]`，传入 `medium` 会被网关直接拒绝。
+- **预防动作**：① 工具链修复后若 Paseo 毫秒级复现旧报错，经用户明确授权后执行 `paseo restart`（不加 `--kill-terminals`）清空内存快照；② 所有角色启动均通过 `scripts/paseo-run-pi.ps1` 固定 `-Model "magpie/group/coding-high" -Thinking "high"`，监督角色通过任务书行数与 `notify-master.ps1` 触发条件压缩主控上下文。
+- **验证方式**：`paseo restart` 后角色 A/B/C 首包恢复正常执行，Wave 1 全波稳定闭环。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -293,4 +305,6 @@
 - `L-019` 平台能力夹具：`L2 · Seen 1×`，属一次性平台差异结论，已由 `#311`/`#316` 的跨平台 CI 矩阵覆盖，为给 `L-036` 腾出活跃位而归档，正文保留在第三节。
 - `L-009` `.ps1` 测试退出码：`L2 · Seen 1×`，现已由各脚本末尾显式 `exit $LASTEXITCODE` / `exit 0` 与 CI 结构固定，为给 `L-037` 腾出活跃位归档，正文保留在第三节。
 - `L-010` PR 关联与防竞态合入：`L3 · Seen 1×`，已固化进 `CODE_STANDARDS.md` §三.2 与合入命令模板（`--match-head-commit <reviewed_sha>`），为给 `L-037` 腾出活跃位归档，正文保留在第三节。
-- 当前活跃表为 `L-001`、`L-002`、`L-004`、`L-006`、`L-007`、`L-013`、`L-014`、`L-016`、`L-018`、`L-020`、`L-024` ~ `L-038`（共 25 条，仍在上限；再加新条目前须先归档一条）
+- `L-001` 并行隔离禁止 `mise run`，必须进程内注入环境并使用检出内 `CARGO_TARGET_DIR`：`L3 · Seen 3×`，已由 `mise.toml` 检出内 `target/`、`AGENTS.md` 第三章第 4 条与 `scripts/paseo-run-pi.ps1` 固化且连续多波零复发，为给 `L-039` 腾出活跃位归档，正文保留在第三节。
+- `L-007` 子代理遇冻结缺陷或两轮未果须即时上报：`L3 · Seen 3×`，已固化进 `AGENTS.md` 第三章第 4 条、`.agents/skills/paseo-orchestrator/SKILL.md` 与任务书 Fail-Fast 模板，Wave 1 已验证有效闭环，为给 `L-040` 腾出活跃位归档，正文保留在第三节。
+- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-016`、`L-018`、`L-020`、`L-024` ~ `L-040`（共 25 条，仍在上限；再加新条目前须先归档一条）
