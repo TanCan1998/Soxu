@@ -138,6 +138,7 @@ pub struct WorkbenchShell {
     force_timeline_flush: bool,
     /// 主题过渡（`None` 表示无过渡）。
     theme_transition: Option<ThemeTransition>,
+    theme_frame_pending: bool,
     /// 当前毫秒时钟（由定时器推进）。
     now_ms: u64,
     /// 最近一帧的逻辑视口（宽, 高），供 reducer 判定窄屏与抽屉形态。
@@ -156,8 +157,6 @@ pub struct WorkbenchShell {
     terminal_seen_len: usize,
     /// 上一帧测得的终端尺寸（连续两帧一致才下发，避免布局抖动引发 resize 风暴）。
     pending_terminal_size: Option<(u16, u16)>,
-    /// 最近一次渲染用的色板（主题过渡起点）。
-    last_palette: Palette,
     /// 待还焦目标（无窗口路径登记，下一帧 render 执行）。
     pending_focus: Option<crate::ui::overlay::FocusReturn>,
     /// 右栏内部待焦目标（`/` 聚焦与 `Esc` 还焦的无窗口路径）。
@@ -267,6 +266,7 @@ impl WorkbenchShell {
             last_timeline_flush_ms: 0,
             force_timeline_flush: true,
             theme_transition: None,
+            theme_frame_pending: false,
             now_ms: 0,
             last_viewport: (1280.0, 720.0),
             terminal_scroll: gpui::ScrollHandle::new(),
@@ -276,7 +276,6 @@ impl WorkbenchShell {
             scripts_scroll: gpui::ScrollHandle::new(),
             terminal_seen_len: 0,
             pending_terminal_size: None,
-            last_palette: theme_state::current(cx).palette(),
             pending_focus: None,
             pending_right_focus: None,
             root_focus: cx.focus_handle(),
@@ -583,6 +582,13 @@ impl WorkbenchShell {
 
     /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
     fn sync_chrome(&mut self, cx: &mut Context<Self>) {
+        if (self.state.reduce_motion || cx.reduce_motion())
+            && self.theme_transition.take().is_some()
+        {
+            cx.update_global::<theme_state::ThemeState, _>(|state, _| {
+                state.set_display_palette(None)
+            });
+        }
         let palette = theme_state::current(cx).palette();
         self.titlebar.update(cx, |titlebar, cx| {
             titlebar.sync(
@@ -2255,9 +2261,9 @@ impl WorkbenchShell {
 
     /// 开始主题短过渡：记录旧/新色板与起始时刻（减弱动效时直接跳过）。
     fn begin_theme_transition(&mut self, mode: crate::theme::theme_state::ThemeMode, cx: &mut App) {
-        let from = self.last_palette;
+        let from = theme_state::current(cx).palette();
         theme_state::set_preference(mode, cx);
-        let to = theme_state::current(cx).palette();
+        let to = theme_state::current(cx).resolved_palette();
         self.theme_transition = if cx.reduce_motion() || self.state.reduce_motion || from == to {
             None
         } else {
@@ -2267,6 +2273,13 @@ impl WorkbenchShell {
                 started: Instant::now(),
             })
         };
+        let initial = self
+            .theme_transition
+            .as_ref()
+            .map(|transition| transition.from);
+        cx.update_global::<theme_state::ThemeState, _>(|state, _| {
+            state.set_display_palette(initial)
+        });
     }
 
     fn send_request(
@@ -2787,30 +2800,50 @@ impl WorkbenchShell {
         })
     }
 
-    /// 当前帧使用的色板（主题短过渡在此逐帧混合）。
-    fn palette_for_frame(&mut self, window: &mut Window, cx: &App) -> Palette {
-        let base = theme_state::current(cx).palette();
+    /// 在布局前推进全窗共享色板，缓存实体和组件读取同一个值。
+    fn advance_theme_frame(&mut self, now: Instant, cx: &mut Context<Self>) {
         let Some(transition) = &self.theme_transition else {
-            self.last_palette = base;
-            return base;
+            return;
         };
-        if self.state.reduce_motion {
-            self.theme_transition = None;
-            self.last_palette = base;
-            return base;
-        }
-        let elapsed_ms = transition.started.elapsed().as_secs_f32() * 1000.0;
+        let elapsed_ms = now
+            .saturating_duration_since(transition.started)
+            .as_secs_f32()
+            * 1000.0;
         let ratio = (elapsed_ms / crate::ui::widgets::THEME_MS as f32).clamp(0.0, 1.0);
-        if ratio >= 1.0 {
+        let target = theme_state::current(cx).resolved_palette();
+        let palette = if ratio >= 1.0
+            || cx.reduce_motion()
+            || self.state.reduce_motion
+            || target != transition.to
+        {
             self.theme_transition = None;
-            self.last_palette = base;
-            return base;
+            None
+        } else {
+            Some(Palette::lerp(
+                &transition.from,
+                &transition.to,
+                ease_out_expo(ratio),
+            ))
+        };
+        cx.update_global::<theme_state::ThemeState, _>(|state, _| {
+            state.set_display_palette(palette)
+        });
+        self.sync_chrome(cx);
+        cx.notify();
+    }
+
+    fn schedule_theme_frame(&mut self, window: &Window, cx: &Context<Self>) {
+        if self.theme_transition.is_none() || self.theme_frame_pending {
+            return;
         }
-        // 请求下一帧：形成 340ms 的真实短过渡，而不是瞬时切换。
-        window.request_animation_frame();
-        let blended = Palette::lerp(&transition.from, &transition.to, ease_out_expo(ratio));
-        self.last_palette = blended;
-        blended
+        self.theme_frame_pending = true;
+        let shell = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.theme_frame_pending = false;
+                shell.advance_theme_frame(Instant::now(), cx);
+            });
+        });
     }
 }
 
@@ -2906,7 +2939,8 @@ impl Render for WorkbenchShell {
             self.root_focused = true;
             self.root_focus.focus(window, cx);
         }
-        let palette = self.palette_for_frame(window, cx);
+        self.schedule_theme_frame(window, cx);
+        let palette = theme_state::current(cx).palette();
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
         // 终端输出增长即跟随到底（不依赖用户手动滚动）。
@@ -3548,6 +3582,49 @@ mod tests {
         visuals.run_until_parked();
         assert!(!is_animated(visuals), "开启偏好后移除原生场景动画");
         assert_eq!(frames(visuals), 0, "开启偏好后不得继续请求动画帧");
+    }
+
+    #[gpui::test]
+    fn theme_frame_updates_all_chrome_and_snaps_when_motion_is_reduced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::theme::theme_state::ThemeMode;
+        cx.update(|cx| {
+            soxu_ui::init(cx);
+            cx.set_reduce_motion(false);
+            theme_state::set_preference(ThemeMode::Dark, cx);
+            cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        });
+        let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        window
+            .update(cx, |shell, window, cx| {
+                fn assert_shared(shell: &WorkbenchShell, cx: &App, palette: Palette) {
+                    assert_eq!(theme_state::current(cx).palette(), palette);
+                    assert_eq!(shell.titlebar.read(cx).displayed_palette(), Some(palette));
+                    assert_eq!(shell.sidebar.read(cx).displayed_palette(), palette);
+                    assert_eq!(shell.statusbar.read(cx).displayed_palette(), Some(palette));
+                    assert_eq!(shell.overlay_host.read(cx).displayed_palette(), palette);
+                }
+                shell.dispatch_workbench(WorkbenchAction::SetTheme(ThemeMode::Light), window, cx);
+                assert_shared(shell, cx, Palette::dark());
+                let start = shell.theme_transition.as_ref().expect("应启动过渡").started;
+                shell.advance_theme_frame(
+                    start + Duration::from_millis(crate::ui::widgets::THEME_MS / 2),
+                    cx,
+                );
+                assert_shared(
+                    shell,
+                    cx,
+                    Palette::lerp(&Palette::dark(), &Palette::light(), ease_out_expo(0.5)),
+                );
+                shell.dispatch_workbench(WorkbenchAction::ToggleReduceMotion, window, cx);
+                assert!(shell.theme_transition.is_none());
+                assert_shared(shell, cx, Palette::light());
+                shell.dispatch_workbench(WorkbenchAction::SetTheme(ThemeMode::Dark), window, cx);
+                assert!(shell.theme_transition.is_none());
+                assert_shared(shell, cx, Palette::dark());
+            })
+            .expect("测试工作台可用");
     }
 
     #[gpui::test]

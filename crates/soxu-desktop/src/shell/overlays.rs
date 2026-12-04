@@ -97,6 +97,11 @@ impl OverlayHost {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn displayed_palette(&self) -> Palette {
+        self.palette
+    }
+
     pub(super) fn is_visible(&self) -> bool {
         !self.layers.is_empty() || !self.toasts.is_empty()
     }

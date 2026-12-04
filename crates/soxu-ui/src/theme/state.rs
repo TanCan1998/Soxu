@@ -2,7 +2,7 @@
 //!
 //! 颜色本体一律来自 [`super::Palette`]（唯一真相源
 //! `design-system/soxu/tokens.json`），本模块只持有「当前处于哪种模式」这一
-//! 可变状态，不复制任何色值。
+//! 可变偏好与宿主发布的短暂显示色板，不定义任何额外色值。
 //!
 //! - [`ThemeMode::Dark`] / [`ThemeMode::Light`]：用户显式选择；
 //! - [`ThemeMode::System`]：跟随操作系统外观（由宿主在窗口外观变化时刷新）。
@@ -56,6 +56,7 @@ pub struct ThemeState {
     pub preference: ThemeMode,
     /// 最近一次已解析的系统外观（System 模式刷新来源）。
     system_appearance: WindowAppearance,
+    display_palette: Option<Palette>,
 }
 
 impl Global for ThemeState {}
@@ -68,10 +69,7 @@ impl ThemeState {
             ThemeMode::Dark => WindowAppearance::Dark,
             _ => WindowAppearance::Light,
         };
-        Self {
-            preference,
-            system_appearance,
-        }
+        Self::with_preference(preference, system_appearance)
     }
 
     /// 直接以偏好 + 系统外观创建（测试与入口共用）。
@@ -79,6 +77,7 @@ impl ThemeState {
         Self {
             preference,
             system_appearance,
+            display_palette: None,
         }
     }
 
@@ -92,8 +91,19 @@ impl ThemeState {
         self.preference.resolves_to_dark(self.system_appearance)
     }
 
-    /// 当前生效色板。
+    /// 当帧供全部控件使用的统一色板。
     pub fn palette(&self) -> Palette {
+        self.display_palette
+            .unwrap_or_else(|| self.resolved_palette())
+    }
+
+    /// 设置当帧过渡色板；结束过渡时回到由偏好解析的色板。
+    pub fn set_display_palette(&mut self, palette: Option<Palette>) {
+        self.display_palette = palette;
+    }
+
+    /// 不含过渡的目标色板。
+    pub fn resolved_palette(&self) -> Palette {
         if self.is_dark() {
             Palette::dark()
         } else {

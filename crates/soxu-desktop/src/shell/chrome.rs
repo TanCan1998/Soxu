@@ -83,6 +83,11 @@ impl TitlebarView {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn displayed_palette(&self) -> Option<Palette> {
+        self.state.as_ref().map(|state| state.palette)
+    }
+
     pub(super) fn sync(&mut self, state: TitlebarState, cx: &mut Context<Self>) {
         if self.state.as_ref() != Some(&state) {
             self.state = Some(state);
@@ -258,6 +263,11 @@ impl SidebarView {
             density: Density::default(),
             palette,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn displayed_palette(&self) -> Palette {
+        self.palette
     }
 
     pub(super) fn sync(
@@ -514,6 +524,11 @@ impl StatusbarView {
             actions,
             state: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn displayed_palette(&self) -> Option<Palette> {
+        self.state.as_ref().map(|state| state.palette)
     }
 
     pub(super) fn sync(&mut self, state: StatusbarState, cx: &mut Context<Self>) {
