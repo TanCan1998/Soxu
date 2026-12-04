@@ -37,14 +37,14 @@ use crate::ui::text_field::TextFieldEvent;
 pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = "设置搜索不支持 Enter 提交";
 /// 设置搜索框 `Enter` 的边界说明（给用户可执行的替代路径）。
 pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: &str =
-    "分区过滤随输入即时生效；用 ↑↓ 或 ⇥ 切换分区、Esc 关闭设置";
+    "分区过滤随输入即时生效；↑↓ 切换分区，Tab 遍历控件，Esc 关闭设置";
 
 /// 列表导航键族的物理键位 → [`PaletteKey`]（`enter` / `escape` 故意不在其中）。
 ///
 /// `↑↓` 与 `Ctrl+P` / `Ctrl+N` 同义；`⇥` / `⇧⇥` 对应相邻分区跳转。
 pub fn palette_nav_key(keystroke: &Keystroke) -> Option<PaletteKey> {
-    let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
-    match (cmd, keystroke.key.as_str()) {
+    let control = keystroke.modifiers.control;
+    match (control, keystroke.key.as_str()) {
         (true, "p") => Some(PaletteKey::Up),
         (true, "n") => Some(PaletteKey::Down),
         (false, "up") => Some(PaletteKey::Up),
@@ -80,10 +80,8 @@ pub fn palette_action(
     })
 }
 
-/// 设置弹窗 7 分区导航键裁决：`↑`/`Ctrl+P` 与 `⇧⇥` 向前，`↓`/`Ctrl+N` 与 `⇥` 向后。
-///
-/// 设置搜索框是单行输入，`↑↓` / `⇥` 原本没有任何文本语义，
-/// 因此在设置打开期间接管它们是安全的；`enter` / `escape` 同样留给输入框事件链。
+/// 设置弹窗分区导航：`↑`/`Ctrl+P` 向前，`↓`/`Ctrl+N` 向后。
+/// `Tab` 留给 Dialog 遍历控件；`enter` / `escape` 仍走输入框事件链。
 pub fn settings_action(
     keystroke: &Keystroke,
     settings_open: bool,
@@ -95,9 +93,11 @@ pub fn settings_action(
     Some(match palette_nav_key(keystroke)? {
         PaletteKey::Up => WorkbenchAction::SettingsNavigate(-1),
         PaletteKey::Down => WorkbenchAction::SettingsNavigate(1),
-        PaletteKey::NextSection => WorkbenchAction::SettingsNavigate(1),
-        PaletteKey::PrevSection => WorkbenchAction::SettingsNavigate(-1),
-        PaletteKey::Toggle | PaletteKey::Escape | PaletteKey::Confirm => return None,
+        PaletteKey::NextSection
+        | PaletteKey::PrevSection
+        | PaletteKey::Toggle
+        | PaletteKey::Escape
+        | PaletteKey::Confirm => return None,
     })
 }
 
@@ -144,14 +144,15 @@ pub enum TerminalAction {
 /// 上屏的文本不会逐字进入 PTY；请用粘贴或 `Ctrl+V` 送入。见
 /// `docs/dev/desktop-inspector-2026-12-02.md`。
 pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<TerminalAction> {
-    if composing {
+    // macOS 的 Cmd（以及其它平台的系统修饰键）留给宿主；物理 Ctrl 仍可发 SIGINT。
+    if composing || keystroke.modifiers.platform {
         return None;
     }
-    let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
+    let control = keystroke.modifiers.control;
     let shift = keystroke.modifiers.shift;
     let key = keystroke.key.as_str();
     use crate::right_panel::terminal::keys;
-    match (cmd, shift, key) {
+    match (control, shift, key) {
         (true, true, "c") => return Some(TerminalAction::Copy),
         (true, false, "c") => return Some(TerminalAction::Write(keys::INTERRUPT.to_owned())),
         (true, false, "v") => return Some(TerminalAction::Paste),
@@ -208,7 +209,13 @@ pub fn right_panel_action(
     keystroke: &Keystroke,
     state: &RightPanelState,
 ) -> Option<WorkbenchAction> {
-    if keystroke.modifiers.platform || keystroke.modifiers.control {
+    let modifiers = keystroke.modifiers;
+    if (gpui::Modifiers {
+        shift: false,
+        ..modifiers
+    })
+    .modified()
+    {
         return None;
     }
     let filter_focused = state.filter_focus.is_some();
@@ -296,6 +303,23 @@ mod tests {
         SearchCatalog::seeded()
     }
 
+    #[test]
+    fn terminal_preserves_macos_command_and_physical_control() {
+        for key in ["k", "j"] {
+            let mut chord = ks(if key == "k" { "cmd-k" } else { "cmd-j" });
+            chord.key_char = Some(key.to_owned());
+            assert_eq!(terminal_action(&chord, false), None);
+        }
+        assert_eq!(
+            terminal_action(&ks("ctrl-c"), false),
+            Some(TerminalAction::Write("\x03".into()))
+        );
+        assert_eq!(
+            terminal_action(&ks("k"), false),
+            Some(TerminalAction::Write("k".into()))
+        );
+    }
+
     /// 四个导航键族（含同义 `Ctrl+P` / `Ctrl+N`）一一映射到既有 `PaletteKey`。
     #[test]
     fn navigation_keys_map_to_existing_palette_keys() {
@@ -381,9 +405,9 @@ mod tests {
         }
     }
 
-    /// 设置弹窗：`↑↓` 与 `⇥`/`⇧⇥` 两组都接通分区导航；关闭时不消费。
+    /// 设置弹窗：方向键切换分区，Tab 归 Dialog；关闭时不消费。
     #[test]
-    fn settings_navigation_covers_arrows_and_tabs() {
+    fn settings_navigation_leaves_tab_for_dialog() {
         assert_eq!(
             settings_action(&ks("down"), true, false),
             Some(WorkbenchAction::SettingsNavigate(1))
@@ -392,14 +416,8 @@ mod tests {
             settings_action(&ks("up"), true, false),
             Some(WorkbenchAction::SettingsNavigate(-1))
         );
-        assert_eq!(
-            settings_action(&ks("tab"), true, false),
-            Some(WorkbenchAction::SettingsNavigate(1))
-        );
-        assert_eq!(
-            settings_action(&ks("shift-tab"), true, false),
-            Some(WorkbenchAction::SettingsNavigate(-1))
-        );
+        assert_eq!(settings_action(&ks("tab"), true, false), None);
+        assert_eq!(settings_action(&ks("shift-tab"), true, false), None);
         assert_eq!(settings_action(&ks("enter"), true, false), None);
         assert_eq!(settings_action(&ks("escape"), true, false), None);
         for source in ["up", "down", "tab", "shift-tab"] {
@@ -671,9 +689,8 @@ mod tests {
         for (source, expected) in [
             ("down", crate::settings::SettingsSection::Fonts),
             ("down", crate::settings::SettingsSection::Agents),
-            ("tab", crate::settings::SettingsSection::Workspace),
-            ("up", crate::settings::SettingsSection::Agents),
-            ("shift-tab", crate::settings::SettingsSection::Fonts),
+            ("up", crate::settings::SettingsSection::Fonts),
+            ("ctrl-p", crate::settings::SettingsSection::Appearance),
         ] {
             let action = settings_action(&ks(source), state.overlay.settings().is_open(), false)
                 .expect("设置打开时导航键必须产出动作");

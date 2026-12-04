@@ -14,11 +14,10 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Decorations, Div, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, LineCap, LineJoin, MouseButton, MouseDownEvent,
-    MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Window, WindowControlArea,
-    canvas, div, hsla, point, prelude::*, px, white,
+    AnyView, App, ClickEvent, Context, CursorStyle, Decorations, Div, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowControlArea, div, hsla, prelude::*, px, white,
 };
 
 use crate::layout::chrome;
@@ -302,7 +301,7 @@ pub struct WindowControls {
     focus_min: FocusHandle,
     focus_max: FocusHandle,
     focus_close: FocusHandle,
-    _bounds_observer: Option<Subscription>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl WindowControls {
@@ -318,13 +317,19 @@ impl WindowControls {
                 cx.notify();
             }
         });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.pointer != PointerState::default() {
+                this.pointer = PointerState::default();
+                cx.notify();
+            }
+        });
         Self {
             pointer: PointerState::default(),
             maximized,
             focus_min: cx.focus_handle(),
             focus_max: cx.focus_handle(),
             focus_close: cx.focus_handle(),
-            _bounds_observer: Some(bounds_observer),
+            _subscriptions: [bounds_observer, activation],
         }
     }
 
@@ -555,77 +560,15 @@ fn tooltip_view(label: SharedString, palette: Palette, cx: &mut App) -> AnyView 
     cx.new(|_cx| ControlTooltip { label, palette }).into()
 }
 
-/// 12×12 线性图标（`PathBuilder` 描边 1.75px，圆头端点）。
+/// 使用组件库内嵌的 12px 矢量图标，命中区仍由原生窗口控制处理。
 fn glyph_element(glyph: WindowGlyph, color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_bounds: Bounds<Pixels>, _window: &mut Window, _cx: &mut App| {},
-        move |bounds: Bounds<Pixels>, _state: (), window: &mut Window, _cx: &mut App| {
-            if let Some(path) = glyph_path(glyph, bounds) {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .flex_shrink_0()
-    .w(px(sizing::WINDOW_CONTROL_GLYPH_PX))
-    .h(px(sizing::WINDOW_CONTROL_GLYPH_PX))
-}
-
-/// 在 `bounds` 内构造线性图标路径（12×12 盒，内缩 1.75 避免描边被裁切）。
-fn glyph_path(glyph: WindowGlyph, bounds: Bounds<Pixels>) -> Option<Path> {
-    let ox = bounds.origin.x.as_f32();
-    let oy = bounds.origin.y.as_f32();
-    let at = |x: f32, y: f32| point(px(ox + x), px(oy + y));
-
-    let mut builder =
-        PathBuilder::stroke(px(GLYPH_STROKE_PX)).with_style(PathStyle::Stroke(StrokeOptions {
-            line_width: GLYPH_STROKE_PX,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            miter_limit: 4.0,
-        }));
-
-    match glyph {
-        WindowGlyph::Minus => {
-            builder.move_to(at(1.75, 6.0));
-            builder.line_to(at(10.25, 6.0));
-        }
-        WindowGlyph::Square => {
-            builder.add_polygon(
-                &[
-                    at(1.75, 1.75),
-                    at(10.25, 1.75),
-                    at(10.25, 10.25),
-                    at(1.75, 10.25),
-                ],
-                true,
-            );
-        }
-        WindowGlyph::Restore => {
-            // 前框完整，后框只描上、右两段（两枚叠方）。
-            builder.add_polygon(
-                &[
-                    at(1.75, 4.75),
-                    at(7.25, 4.75),
-                    at(7.25, 10.25),
-                    at(1.75, 10.25),
-                ],
-                true,
-            );
-            builder.move_to(at(4.75, 4.75));
-            builder.line_to(at(4.75, 1.75));
-            builder.line_to(at(10.25, 1.75));
-            builder.line_to(at(10.25, 7.25));
-            builder.line_to(at(7.25, 7.25));
-        }
-        WindowGlyph::Cross => {
-            builder.move_to(at(2.0, 2.0));
-            builder.line_to(at(10.0, 10.0));
-            builder.move_to(at(10.0, 2.0));
-            builder.line_to(at(2.0, 10.0));
-        }
-    }
-
-    builder.build().ok()
+    let icon = match glyph {
+        WindowGlyph::Minus => soxu_ui::Icon::Minus,
+        WindowGlyph::Square => soxu_ui::Icon::Square,
+        WindowGlyph::Restore => soxu_ui::Icon::Copy,
+        WindowGlyph::Cross => soxu_ui::Icon::X,
+    };
+    icon.render(sizing::WINDOW_CONTROL_GLYPH_PX, color)
 }
 
 /// 标题栏拖拽槽（D4）：只挂在**非交互空白**上，绝不包裹按钮或搜索触发条。

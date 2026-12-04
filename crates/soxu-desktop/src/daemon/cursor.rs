@@ -135,6 +135,11 @@ impl EventBuffer {
         self.events.front()
     }
 
+    /// 按调用方的投影规则保留已缓冲帧，不计入溢出丢失。
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&EventEnvelope<DaemonEvent>) -> bool) {
+        self.events.retain(keep);
+    }
+
     /// 取走全部事件（调用方已确认通道有空位）。
     pub fn drain(&mut self) -> Vec<EventEnvelope<DaemonEvent>> {
         self.events.drain(..).collect()

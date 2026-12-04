@@ -16,7 +16,7 @@ use super::requests::{
 };
 use super::retry::RetryPolicy;
 use super::status::DaemonStatus;
-use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig};
+use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig, WorkerRequest};
 
 /// 后台 → UI 更新通道容量（任务书要求 64–256 的有界通道）。
 pub const UI_CHANNEL_CAPACITY: usize = 128;
@@ -27,13 +27,20 @@ pub const UI_CHANNEL_CAPACITY: usize = 128;
 /// 因此留出 32 个槽位，避免连接繁忙时把用户操作误判为「通道已满」。
 const COMMAND_CHANNEL_CAPACITY: usize = 32;
 
-/// UI 提交的一次 RPC 请求。
+/// UI 提交的一次普通 RPC 请求。
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiRequest {
+    pub request_id: String,
+    pub command: RpcCommand,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RecordedRequest {
     /// 由 [`DaemonConnection::request`] 生成并立即返回给调用方的关联 ID。
     pub request_id: String,
     /// 待发送的协议命令。
-    pub command: RpcCommand,
+    pub operation: WorkerRequest,
 }
 
 /// 后台线程投递给 UI 的更新。
@@ -86,6 +93,26 @@ pub struct DaemonConnection {
 }
 
 impl DaemonConnection {
+    #[cfg(test)]
+    pub(crate) fn recording() -> (Self, impl FnMut() -> Option<RecordedRequest>) {
+        let (commands, mut receiver) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let connection = Self {
+            commands,
+            thread: None,
+            request_ids: RequestIdGenerator::default(),
+        };
+        (connection, move || match receiver.try_recv().ok()? {
+            WorkerCommand::Request {
+                request_id,
+                operation,
+            } => Some(RecordedRequest {
+                request_id,
+                operation,
+            }),
+            _ => None,
+        })
+    }
+
     /// 启动后台连接线程，返回句柄与 UI 侧更新接收端。
     pub fn start(
         endpoint: DaemonEndpoint,
@@ -100,8 +127,37 @@ impl DaemonConnection {
         retry: RetryPolicy,
         request_timeout: std::time::Duration,
     ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
-        let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (update_tx, update_rx) = mpsc::channel(UI_CHANNEL_CAPACITY);
+        let connection = Self::spawn_worker(endpoint, retry, request_timeout, update_tx)?;
+        Ok((connection, update_rx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_slot_worker(
+        endpoint: DaemonEndpoint,
+    ) -> (
+        Self,
+        mpsc::Sender<DaemonUpdate>,
+        mpsc::Receiver<DaemonUpdate>,
+    ) {
+        let (send, recv) = mpsc::channel(1);
+        let connection = Self::spawn_worker(
+            endpoint,
+            RetryPolicy::for_tests(),
+            REQUEST_TIMEOUT,
+            send.clone(),
+        )
+        .expect("启动测试后台线程");
+        (connection, send, recv)
+    }
+
+    fn spawn_worker(
+        endpoint: DaemonEndpoint,
+        retry: RetryPolicy,
+        request_timeout: std::time::Duration,
+        update_tx: mpsc::Sender<DaemonUpdate>,
+    ) -> Result<Self, DaemonConnectionError> {
+        let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let config = WorkerConfig {
             endpoint,
             retry,
@@ -115,14 +171,11 @@ impl DaemonConnection {
             .map_err(|error| DaemonConnectionError {
                 message: format!("无法创建守护进程连接线程：{error}"),
             })?;
-        Ok((
-            Self {
-                commands: command_tx,
-                thread: Some(thread),
-                request_ids: RequestIdGenerator::default(),
-            },
-            update_rx,
-        ))
+        Ok(Self {
+            commands: command_tx,
+            thread: Some(thread),
+            request_ids: RequestIdGenerator::default(),
+        })
     }
 
     /// 非阻塞提交一条 RPC 命令，返回请求 ID。
@@ -131,13 +184,20 @@ impl DaemonConnection {
     /// 与事件、追平响应共用后台同一条读循环；本方法不等待、不阻塞渲染线程。
     /// 命令通道已满或后台线程已退出时立即返回可执行错误（绝不假装已发出）。
     pub fn request(&self, command: RpcCommand) -> Result<String, RequestError> {
+        self.enqueue(WorkerRequest::Rpc(Box::new(command)))
+    }
+
+    /// 请求带游标的在线快照同步，主连接继续处理在途请求。
+    pub(crate) fn resync_snapshot(&self) -> Result<String, RequestError> {
+        self.enqueue(WorkerRequest::ResyncSnapshot)
+    }
+
+    fn enqueue(&self, operation: WorkerRequest) -> Result<String, RequestError> {
         let request_id = self.request_ids.next_id();
-        match self
-            .commands
-            .try_send(WorkerCommand::Request(Box::new(UiRequest {
-                request_id: request_id.clone(),
-                command,
-            }))) {
+        match self.commands.try_send(WorkerCommand::Request {
+            request_id: request_id.clone(),
+            operation,
+        }) {
             Ok(()) => Ok(request_id),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 Err(RequestError::new("命令通道已满，请稍后重试"))

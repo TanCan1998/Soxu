@@ -42,6 +42,12 @@ impl RequestIdGenerator {
 pub enum RequestOutcome {
     /// 守护进程成功返回结果载荷。
     Ok(Box<RpcResultData>),
+    /// 副连接握手快照已与主连接游标对齐，沿用主连接的状态与能力。
+    SnapshotReconciled {
+        snapshot: std::sync::Arc<soxu_protocol::StateSnapshot>,
+        status: Box<super::status::DaemonStatus>,
+        snapshot_floor_seq: u64,
+    },
     /// 守护进程返回可执行错误（三要素中文文案）。
     Failed(Box<ActionableError>),
     /// 传输层失败（断线/超时/未连接）；`code` 固定为传输类错误码。
@@ -70,13 +76,13 @@ impl RequestOutcome {
 
     /// 是否为成功结局。
     pub fn is_ok(&self) -> bool {
-        matches!(self, Self::Ok(_))
+        matches!(self, Self::Ok(_) | Self::SnapshotReconciled { .. })
     }
 
     /// 用于 Toast 的错误体（成功为 `None`）。
     pub fn error(&self) -> Option<&ActionableError> {
         match self {
-            Self::Ok(_) => None,
+            Self::Ok(_) | Self::SnapshotReconciled { .. } => None,
             Self::Failed(error) | Self::Transport(error) => Some(error),
         }
     }

@@ -120,6 +120,8 @@ pub enum ComposerEvent {
     FocusDiff,
     /// 明确不可用或需要用户处理的内联提示。
     Notice { message: String },
+    /// 断线时无法发送的操作，连接提示仍由连接状态派生。
+    OfflineNotice { message: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,12 +237,6 @@ impl ComposerView {
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected != connected {
             self.connected = connected;
-            if !connected {
-                self.inline_status = Some((
-                    false,
-                    "守护进程未连接；草稿保留，恢复连接后可重试".to_owned(),
-                ));
-            }
             cx.notify();
         }
     }
@@ -253,6 +249,18 @@ impl ComposerView {
     /// 当前草稿文本（测试与壳层请求上下文使用）。
     pub fn draft_text(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
+    }
+
+    /// 输入法组合期间保留窗口级取消键给正在聚焦的编辑器。
+    pub(crate) fn is_composing(&self, window: &Window, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        editor.focus_handle(cx).is_focused(window) && editor.marked_text_range(cx).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.editor.read(cx).focus_handle(cx);
+        focus.focus(window, cx);
     }
 
     /// 切换活动会话并把上一会话草稿保存到内存。
@@ -520,6 +528,13 @@ impl ComposerView {
             .is_none_or(|session| !session.queue_seen)
     }
 
+    #[cfg(test)]
+    pub(crate) fn queued_messages(&self, session_id: &str) -> &[QueuedMessageItem] {
+        self.sessions
+            .get(session_id)
+            .map_or(&[], |session| session.queue.as_slice())
+    }
+
     fn current_session(&self) -> Option<&SessionComposer> {
         self.active_session
             .as_deref()
@@ -630,11 +645,9 @@ impl ComposerView {
             return;
         }
         if !self.connected {
-            self.inline_status = Some((false, "守护进程未连接，指令未发出；草稿已保留".to_owned()));
-            cx.emit(ComposerEvent::Notice {
-                message: "守护进程未连接，指令未发出；草稿已保留".to_owned(),
+            cx.emit(ComposerEvent::OfflineNotice {
+                message: "守护进程未连接，指令未发出；草稿已保留",
             });
-            cx.notify();
             return;
         }
         let behavior = if session.lifecycle == TurnLifecycleState::Running {
@@ -660,8 +673,8 @@ impl ComposerView {
 
     fn emit_stop(&mut self, session_id: &str, cx: &mut Context<Self>) {
         if !self.connected {
-            cx.emit(ComposerEvent::Notice {
-                message: "守护进程未连接，停止请求未发出".to_owned(),
+            cx.emit(ComposerEvent::OfflineNotice {
+                message: "守护进程未连接，停止请求未发出",
             });
             return;
         }
@@ -683,8 +696,8 @@ impl ComposerView {
             return;
         };
         if !connected {
-            cx.emit(ComposerEvent::Notice {
-                message: "守护进程未连接，权限未切换".to_owned(),
+            cx.emit(ComposerEvent::OfflineNotice {
+                message: "守护进程未连接，权限未切换",
             });
             return;
         }
@@ -981,11 +994,11 @@ impl ComposerView {
         if composing {
             return false;
         }
-        if let Some(stroke) = ctrl_shift_enter_stroke(&event.keystroke) {
+        if let Some(stroke) = ctrl_shift_enter_stroke(&event.keystroke, cx) {
             self.submit_from_stroke(&stroke, cx);
             return true;
         }
-        if let Some(stroke) = ctrl_enter_stroke(&event.keystroke) {
+        if let Some(stroke) = ctrl_enter_stroke(&event.keystroke, cx) {
             self.submit_from_stroke(&stroke, cx);
             return true;
         }
@@ -1358,22 +1371,16 @@ fn interrupt_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
 
 /// 捕获阶段识别 `Ctrl/Cmd+Enter`（热纠偏）：`TextEditor` 只上报 secondary/shift，
 /// 且不带 Alt 时不会产出 `PressEnter`，必须在捕获阶段补上。
-fn ctrl_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
+fn ctrl_enter_stroke(keystroke: &gpui::Keystroke, cx: &App) -> Option<KeyStroke> {
     let modifiers = keystroke.modifiers;
-    (keystroke.key == "enter"
-        && (modifiers.control || modifiers.platform)
-        && !modifiers.shift
-        && !modifiers.alt)
+    (keystroke.key == "enter" && modifiers.secondary(cx) && !modifiers.shift && !modifiers.alt)
         .then(KeyStroke::ctrl_enter)
 }
 
 /// 捕获阶段识别 `Ctrl/Cmd+Shift+Enter`，避免输入器未产出 `PressEnter`。
-fn ctrl_shift_enter_stroke(keystroke: &gpui::Keystroke) -> Option<KeyStroke> {
+fn ctrl_shift_enter_stroke(keystroke: &gpui::Keystroke, cx: &App) -> Option<KeyStroke> {
     let modifiers = keystroke.modifiers;
-    (keystroke.key == "enter"
-        && (modifiers.control || modifiers.platform)
-        && modifiers.shift
-        && !modifiers.alt)
+    (keystroke.key == "enter" && modifiers.secondary(cx) && modifiers.shift && !modifiers.alt)
         .then(KeyStroke::ctrl_shift_enter)
 }
 
@@ -1478,6 +1485,9 @@ use gpui::ElementId;
 
 impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        soxu_ui::redraw::drawing(cx.entity_id());
+
         let palette = theme_state::current(cx).palette();
         let viewport = window.viewport_size();
         let width = viewport.width.as_f32();
@@ -1585,6 +1595,18 @@ impl Render for ComposerView {
                         .child("等待当前会话的 QueueUpdated 队列事件"),
                 );
             }
+        }
+
+        if !self.connected {
+            column = column.child(
+                div()
+                    .debug_selector(|| "composer-disconnected".into())
+                    .w(px(geometry.content_width))
+                    .px(px(spacing::SPACE_3_PX))
+                    .text_size(px(typography::TEXT_MICRO_PX))
+                    .text_color(palette.semantic_danger)
+                    .child("守护进程未连接；草稿保留，恢复连接后可重试"),
+            );
         }
 
         if let Some(status) = &inline_status {
@@ -2647,6 +2669,26 @@ mod tests {
         handle
     }
 
+    #[gpui::test]
+    fn connection_banner_tracks_disconnect_and_reconnect(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(ComposerView::new);
+        let connected = |view: &mut ComposerView, value, cx: &mut Context<ComposerView>| {
+            view.set_connected(value, cx);
+            assert!(view.inline_status.is_none());
+        };
+        view.update(cx, |view, cx| connected(view, true, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("composer-disconnected").is_none());
+
+        view.update(cx, |view, cx| connected(view, false, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("composer-disconnected").is_some());
+
+        view.update(cx, |view, cx| connected(view, true, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("composer-disconnected").is_none());
+    }
+
     /// 真实 `EntityInputHandler` 组合期标记（等价于平台 IME 开始选词）。
     fn begin_composition(
         view: &mut ComposerView,
@@ -3028,28 +3070,36 @@ mod tests {
             .expect("测试窗口应可更新");
     }
 
-    #[test]
-    fn ctrl_enter_is_recognized_as_steer_without_shift_or_alt() {
-        for chord in ["ctrl-enter", "cmd-enter"] {
-            assert_eq!(
-                ctrl_enter_stroke(&gpui::Keystroke::parse(chord).expect("组合键应可解析")),
-                Some(KeyStroke::ctrl_enter()),
-                "{chord} 应映射为热纠偏"
-            );
-        }
-        for chord in [
-            "enter",
-            "shift-enter",
-            "ctrl-shift-enter",
-            "alt-enter",
-            "ctrl-alt-enter",
-        ] {
-            assert_eq!(
-                ctrl_enter_stroke(&gpui::Keystroke::parse(chord).expect("测试键位应可解析")),
-                None,
-                "{chord} 不应被当作 Ctrl+Enter"
-            );
-        }
+    #[gpui::test]
+    fn ctrl_enter_is_recognized_as_steer_without_shift_or_alt(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for (chord, enabled) in [
+                ("ctrl-enter", !cx.platform_info().is_mac()),
+                ("cmd-enter", cx.platform_info().is_mac()),
+            ] {
+                assert_eq!(
+                    ctrl_enter_stroke(&gpui::Keystroke::parse(chord).expect("组合键应可解析"), cx),
+                    enabled.then(KeyStroke::ctrl_enter),
+                    "{chord} 应映射为热纠偏"
+                );
+            }
+            for chord in [
+                "enter",
+                "shift-enter",
+                "ctrl-shift-enter",
+                "alt-enter",
+                "ctrl-alt-enter",
+            ] {
+                assert_eq!(
+                    ctrl_enter_stroke(
+                        &gpui::Keystroke::parse(chord).expect("测试键位应可解析"),
+                        cx
+                    ),
+                    None,
+                    "{chord} 不应被当作 Ctrl+Enter"
+                );
+            }
+        });
     }
 
     #[test]
@@ -3076,32 +3126,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ctrl_shift_enter_is_recognized_only_with_primary_and_shift() {
-        for keystroke in ["ctrl-shift-enter", "cmd-shift-enter"] {
-            assert_eq!(
-                ctrl_shift_enter_stroke(
-                    &gpui::Keystroke::parse(keystroke).expect("测试键位应可解析")
-                ),
-                Some(KeyStroke::ctrl_shift_enter()),
-                "{keystroke} 应走 Ctrl/Cmd+Shift+Enter 捕获路径"
-            );
-        }
-        for keystroke in [
-            "enter",
-            "shift-enter",
-            "ctrl-enter",
-            "cmd-enter",
-            "ctrl-alt-shift-enter",
-            "cmd-alt-shift-enter",
-        ] {
-            assert_eq!(
-                ctrl_shift_enter_stroke(
-                    &gpui::Keystroke::parse(keystroke).expect("测试键位应可解析")
-                ),
-                None,
-                "{keystroke} 不应走 Ctrl/Cmd+Shift+Enter 捕获路径"
-            );
-        }
+    #[gpui::test]
+    fn ctrl_shift_enter_is_recognized_only_with_primary_and_shift(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for (keystroke, enabled) in [
+                ("ctrl-shift-enter", !cx.platform_info().is_mac()),
+                ("cmd-shift-enter", cx.platform_info().is_mac()),
+            ] {
+                assert_eq!(
+                    ctrl_shift_enter_stroke(
+                        &gpui::Keystroke::parse(keystroke).expect("测试键位应可解析"),
+                        cx,
+                    ),
+                    enabled.then(KeyStroke::ctrl_shift_enter),
+                    "{keystroke} 应走 Ctrl/Cmd+Shift+Enter 捕获路径"
+                );
+            }
+            for keystroke in [
+                "enter",
+                "shift-enter",
+                "ctrl-enter",
+                "cmd-enter",
+                "ctrl-alt-shift-enter",
+                "cmd-alt-shift-enter",
+            ] {
+                assert_eq!(
+                    ctrl_shift_enter_stroke(
+                        &gpui::Keystroke::parse(keystroke).expect("测试键位应可解析"),
+                        cx,
+                    ),
+                    None,
+                    "{keystroke} 不应走 Ctrl/Cmd+Shift+Enter 捕获路径"
+                );
+            }
+        });
     }
 }
