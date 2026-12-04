@@ -21,11 +21,11 @@
 
 ---
 
-## 2. 当前阶段（2026-11-30）
+## 2. 当前阶段（2026-12-04）
 
 ### 2.1 主线与交付口径
 
-- **主线基线**：`main` = `3642861`（= `origin/main`），UI 波次 `#307`/`#308`/`#316` 与 PTY 修复、开发工具链均已收口；当前 **0 个 open PR**。`#299`（GPUI 只读 Daemon 连接）由 `#300` 收口；`#301` 收口 AOCI 跨 PR 认知欠账与机器基线；`#302` 收口 r3 程序预览、M6 边界与 AOCI 看板；`#303` 刷新合入后看板并登记 Anode 与工作树纪律；`#310` 登记 UI 产品化真实缺口；`#312` 把依赖顺序固定为 `#306 →（#307 ∥ #311）→ #308 → #309`。Issue `#293` 已关闭；`#294` 已确认是 `PrintWindow` 取证伪影并关闭，更正文档由 `#296` 合入。UI 产品化波次在 `#305` 下推进，`#311` 已补登为 `#308` 的协议前置；工作树与角色见 §2.5。
+- **主线基线**：`main` = `cd1492a`（= `origin/main`，已合入 `#322` / PR `#328` 工作区注册、`#332` 无会话 Diff、`#334` 复盘门禁、`#335` 缓存脚本、`#330` 改前基线）。UI 转向以 `crates/soxu-ui` 为核心的自定义 GPUI 组件架构重设计（`ADR-015` / `#337`）。
 - **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
 - **可交付程序版 r3（当前）**：`target/preview-evidence/package-20261130-r3/`，24 文件；维护清单 23 项合计 16,422,146 B，目录含 `manifest.json` 共 16,426,557 B。一键包 `target/preview-evidence/soxu-gpui-preview-20261130-r3.zip`，6,315,700 B，SHA-256 `140520F5E367418522EBDCBD6ED7F913A4791C95B7EDFCE51D07DB0F0D581251`；包内 `soxu-desktop-preview.exe` 15,791,104 B，SHA-256 `497A366C874D2890C63AF8018728544143444DAB05BC1A362FFF0FE00F576273`，夹具 `session-preview.json` 2,192 B / `67B74292…E648`，`README.md` 9,212 B / `1F97B29D…034D`。源码提交 `b1ca332`（交付时 `main`），且 `b1ca332..6755ce5` 对 `crates/**`/`apps/**` 零差异，故该二进制对应当前主线源码。双击 `启动预览.cmd` / `启动空态.cmd` 即起窗；静态夹具不依赖 Daemon，空态入口只建立 `127.0.0.1:7698` 只读连接，不依赖 4176/4177 或任何 Web 产物。
 - **历史预览包 r2 / r1（仅保留入口）**：r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430`（包内二进制 `1FB60BE0…7F3` 构建于 `e4d5f68`，`#299` 已改动 `crates/soxu-desktop`，**不再对应当前主线源码**）；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。两者只作历史入口，不再是当前交付。
@@ -96,7 +96,8 @@
 
 ### 2.5 进行中与未闭合
 
-- **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316`（`#319`/`bef0c5f`）、`#308` 右栏（`#324`/`3642861`）均已合入。**仅剩 `#309`**（设计还原、动效、无障碍、Anode 四视口端到端验收 + r4 包），其真实端到端依赖 `#322`（项目/工作区注册入口）。
+- **【2026-12-04 GUI 重设计推进】自定义组件库架构与 Wave 1 准备就绪**：依据 `ADR-015` 与 [`docs/dev/gui-redesign-2026-12-04.md`](../dev/gui-redesign-2026-12-04.md)，已拍板新建独立零业务依赖 crate `crates/soxu-ui`（融合 `arke` + `padu` 自定义组件架构优势）并在 Wave 1（`#338`）一步到位移除 `gpui-component` 与 `theme/bridge.rs`。`#322` 已于 `cd1492a` 合入主线；原 `#309` Lane A/B 计划暂停，保留 `#330`（33 张基线与 F1–F6）作前后回归对照。
+- **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316`（`#319`/`bef0c5f`）、`#308` 右栏（`#324`/`3642861`）均已合入；工作区注册入口 `#322`（`#328`/`cd1492a`）已合入。**`#309` 实现与验收转为重设计 Wave 1–3 收口**。
 - **本波收口状态（2026-12-02）**：`main = 3642861`，open PR 0，`git worktree list` 仅主检出，F 盘可用 50.3 GiB；监督心跳 `bb3ebfe2` 已随波次收口删除。审核侧共 5 轮（`#324` R1–R5），修掉 6 个实机缺陷；流程侧新增构建槽位、证据脚本、审核模板与「提交前自审表」。
 - **`#308` 遗留缺口（如实）**：终端 VT 仅最小子集（`ESC[J` 只消费不清屏、滚动区/制表位/全屏 TUI 不支持）；`Split` 只切形态未并排渲染；Checkpoint 基准候选未接会话检查点列表；滚动保位已实现但缺 Anode 实机证据（`seat_scroll` 报 `screen did not change`）；列表无虚拟滚动。
 - **`#319`/`#324` 遗留非阻断项**：① `daemon_connect::pending_overflow_forces_resync_snapshot` 是既有 flaky（`sleep(700ms)` 假设慢机不成立），须独立测试稳健性 PR；② 启动日志 `a11y: focused element ... has no accessibility node` 与行级 `focus-visible` 缺失归 `#309`；③ 证据必须落盘并贴脚本生成的 SHA 表。
@@ -109,8 +110,8 @@
 
 ### 2.6 下一步队列（按可执行性排序）
 
-1. **`#322` 项目/工作区注册入口（前置）**：daemon 无任何 project/workspace 创建路径（`RpcCommand` 70 变体无注册命令），导致右栏与 `#309` 端到端只能在预置环境验证。建议协议加法 `OpenWorkspace`/`ForgetWorkspace` + 能力位。
-2. **`#309` 设计还原与验收**：按双 lane 拆分（标题栏/左栏/状态栏 ∥ 时间线/输入舱/右栏）+ 独立 QA 取证代理；动效使用已核实的 `AnimationExt::with_animation` + `ease_out_quint` + `with_max_fps(30)`，减弱动效走 `App::reduce_motion()`。
+1. **GUI 重设计方案 PR（`#337`）与 Wave 1 多角色调度（`#338`）**：设计文档 PR `#339` 已更新高刷动效、`Entity::cached` 局部重绘与 `magpie/group/coding-high` + F 盘构建清理规范；采用低主控上下文三角色调度：**角色 A（Wave 1 实施工程师，`high`）∥ 角色 B（轻量监督与构建清理官，`medium` + 自动巡检心跳）**，待 PR 出现后再按需派发 **角色 C（独立只读审核员，`high`）**。
+2. **GUI 重设计 Wave 2–3 与 `#309` 回归验收**：Wave 2 拆分 `WorkbenchShell` 为独立 `.cached()` 子实体并接入 `soxu-ui`（根治 F1/F3/F6）；Wave 3 收口中/右栏与无障碍（根治 F2/F4/F5），基于 `#330` 33 张基线做四视口对照并交付 r4 程序预览包。
 3. **测试稳健性 PR**：修 `daemon_connect` 既有 flaky（`sleep(700ms)` → 确定性信号）。
 2. **真实非空 GPUI 长会话观测（剩余）**：真实 Daemon 只读连接 10 分钟与工具卡三态交互已完成；仍需真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证，未完成前不把短/中窗上修为会话级结论。
 3. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
@@ -204,8 +205,8 @@
 
 ## 4. 并发与构建策略
 
-- **派发与并发**：仅 `pi` agent + 经 `pi --list-models` 核实的 `magpie/group/jev-adaptive`（`high`），禁止新派发 `codex`/`claude`/`antigravity`；同波最多两路 Rust 编译（第三路待其一合入后放行），`CARGO_BUILD_JOBS=4`，并行前确认可用内存 ≥ 6.4 GB。
-- **构建缓存**：`CARGO_TARGET_DIR` 指向各工作树 `target/`（已登记 `.gitignore`），归档工作树即回收；不使用共享 target，并行时显式覆写独立目录（`L-001`）。
+- **派发与并发**：仅 `pi` agent + 经 `pi --list-models` 核实的 `magpie/group/coding-high`（编码/审核 `high`、监督巡检 `medium`），禁止新派发 `codex`/`claude`/`antigravity`；同波最多两路 Rust 编译（第三路待其一合入后放行），`CARGO_BUILD_JOBS=4`，并行前确认可用内存 ≥ 6.4 GB。
+- **构建缓存**：`CARGO_TARGET_DIR` 固定指向 **F 盘各自工作树内 `target/`**（已登记 `.gitignore`），**禁止写入 D 盘（`D:/soxu-build` 已停用并清零）**；并随时用 `scripts/clean-targets.ps1` 清理闲置/已完成工作树的构建缓存（`L-001`）。
 - **工作树纪律**：独立 Worktree + 分支 + Owned Paths；`workspace create` 必须显式传 `--path` 并以 `git worktree list` 核对唯一性；共享接线点只允许单行挂载；合入后 `workspace archive`、删本地分支、关闭 Issue（`L-025`）。
 - **前端产物**：`build` 与 `build:preview` 是两条产物线（`dist/` 与 `dist-preview/`），改完前端必须重建被伺服的那一条；`build:preview` 会重写受版本控制的 `design-system/soxu/preview.html`，跑完必须 `git restore`（`L-024`/`L-029`）。
 - **GUI 进程取证**：Windows 下采样/截图会锁住 `target\release\*.exe`，先复制到 `%TEMP%` 再从副本启动，禁止为解锁杀对端进程或另起 target 重编（`L-031`）。预览与 GUI 调试统一使用 Anode 后台 seat；不得抢占用户前台、移动现有窗口或回退到主桌面输入，调试后关闭自有窗口并释放 lease。
@@ -239,7 +240,7 @@ pwsh -NoProfile -File scripts/clean-targets.ps1 -RemoveStale -StaleMinutes 60
 
 三道检查缺一不可：无任何 `cargo`/`rustc` 进程、路径在允许根内（`D:/soxu-build/**`、`<worktree>/target`、主检出 `target`）、目标 30 秒内无写入。**不做归属推断**（哪个 target 属哪个代理容易误判），只接受显式路径或“长时间未写入”两个判据。
 
-**纪律**：PR 合入 / 工作树归档后，当批删除该树的 `target/` 与对应 `D:/soxu-build/<name>`；只保留当前活跃代理的缓存。2026-12-03 已回收 `feat-322-workspace-registry/target`（33.6 GiB，旧 F 盘构建残留），F 盘 17.8 → 48.4 GiB。
+**纪律**：构建缓存统一放在 **F 盘各自工作树内 `target/`**（不再使用 D 盘 `D:/soxu-build`）；波次进行期间由监督清理官在无 `cargo`/`rustc` 进程时通过 `scripts/clean-targets.ps1 -RemoveStale` 随时清理闲置缓存，PR 合入 / 工作树归档后当批删除该树 `target/`。2026-12-04 已清理 D 盘旧构建与主检出 `target` 共 **46.7 GiB**，F 盘可用 **72.76 GiB**。
 
 **已完成**
 

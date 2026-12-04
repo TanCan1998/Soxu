@@ -125,3 +125,15 @@
   - `ERROR_BROKEN_PIPE(109)` 是 Windows 匿名管道 EOF，`filedescriptor 0.8.3` 映射为 `Ok(0)`。
 - **回滚**：删除 `scripts/experiments/conpty-cancel/` 即完全回滚；未改 `crates/**`、依赖或默认路径。
 - **未覆盖**：20+20、故障注入、24H2 之前系统、ETW 因果、`#248` 稳定复现、多机器/CI 真机。
+
+## ADR-015：GUI 重新设计与纯自研 GPUI 组件库（`crates/soxu-ui`）（2026-12-04）
+
+- **状态**：已采纳并细化（用户 2026-12-03 裁定转向重设计，2026-12-04 拍板一步到位方案；局部修订 `ADR-012` 中保留 `gpui-component` 的条款；完整方案见 [`docs/dev/gui-redesign-2026-12-04.md`](../dev/gui-redesign-2026-12-04.md)）
+- **背景**：`#309` 改前基线（`#330`）实机取证暴露 6 条缺陷（F1 重连告警滞留、F2 宽断点时间线左缘裁切、F3 设置行错行、F4 脚本过滤框预填 `paseo.json`、F5 终端页签点击无响应且无禁用态、F6 未连接刷新无反馈）。对标 `arke` 与 `padu` 后发现，Soxu 仅在 3 处使用 `gpui-component 0.11.0`，却为此维护双轨皮肤桥接并受限于版本 pin；同时缺少独立复用的组件层、SVG 图标管线、共享帧调度层与系统化无障碍原语，且单一巨型 `WorkbenchShell` 导致整树重绘。
+- **决策**：**冻结现有增量修补，转向以纯自研 GPUI 组件库为核心的分批重设计**：
+  1. **新建独立零业务依赖 crate `crates/soxu-ui`**（吸收 `arke-ui` 分层）：只依赖原生 `gpui-pre =0.3.14` 与纯基础库，沉淀 `theme`（`tokens.rs`、`Palette`、`sp()`/`px()`）、SVG `assets`、`a11y`、`keynav`、`motion`（`PulseClock` 30fps+lease+stride、`WidthTween`、`Cue`/`Leaving`）、`measure`、`scrollbar`、`splitter`、`popup`/`menu`、`text_input`、`text_editor` 与全套复用控件；`soxu-desktop` 单向依赖并薄层重导出令牌。
+  2. **一步到位彻底移除 `gpui-component` 与 `theme/bridge.rs`**：Wave 1（`#338`）即自研单行 `TextInput`、多行 `TextEditor`、自绘 `OverlayScrollbar` 与 `PrepaintMeasure`，从根 `Cargo.toml` 与 `soxu-desktop` 移除 `gpui-component`，解耦皮肤双轨；继续保持原生 `gpui-pre =0.3.14` 线，不迁移 `bezel-gpui`，不引入 `third_party` patch。
+  3. **保留集中归约 + `Entity::cached` 局部重绘 + 原生高刷动效**：保留 `WorkbenchState` + `ActionBus` 单点归约与已单测业务纯逻辑，按 Wave 2–3 将 `WorkbenchShell` 拆分为 8 个以 `Entity::cached` 挂载的独立子实体与微叶节点，配合分域 `cx.observe` 实现只渲染变动组件；前台动效默认跟随显示器原生 VSync（90Hz–144Hz+，极端 CPU 压力保底 ≥ 60Hz，无租约/后台自动停表，不以 15–30Hz 低帧阉割流畅度），内置 `SOXU_FRAME_LOG` 零开销帧探针，逐批用 `#330` 四视口基线与 `REVIEW-TEMPLATE §2.4` 不变量表对照回归。
+- **非目标 / 硬约束**：不改 `crates/soxu-protocol` 线缆、Daemon 服务端语义或 `apps/mobile-web` PWA；不改 `design-system/soxu/tokens.json` 值（仅更新 `sync-design-tokens.mjs` 输出路径至 `crates/soxu-ui/src/theme/tokens.rs`）。
+- **派发、构建盘与多角色调度约定**：重设计波次统一使用 Pi 模型 **`magpie/group/coding-high`**（编码/审核 `high`、监督巡检 `medium`）；构建缓存固定在 **F 盘各自工作树内 `target/`**（不用 D 盘）并由监督清理官通过 `scripts/clean-targets.ps1` 随时回收陈旧构建；采用「实施工程师 + 轻量监督清理官（心跳）+ PR 后按需派发独立审核员」三角色低上下文调度。
+- **与 `#322` 的关系**：`#322` 已于 `cd1492a`（PR `#328`）合入 `main`，后续 GUI 重设计直接复用其工作区注册与无会话 Diff 契约。

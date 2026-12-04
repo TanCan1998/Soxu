@@ -2,7 +2,7 @@
   [Parameter(Mandatory)][string]$WorkspaceId,
   [Parameter(Mandatory)][string]$WorkspacePath,
   [Parameter(Mandatory)][string]$Prompt,
-  [string]$Model = "magpie/group/gpt-6.2-sol",
+  [string]$Model = "magpie/group/coding-high",
   [string]$Thinking = "high",
   [string]$Title,
   [string]$TargetDir,
@@ -27,17 +27,75 @@ if ($LASTEXITCODE -ne 0) {
 
 # 2. 按项目 mise.toml 导出干净环境（仅隔离 java/maven，保留 mise python 供子代理使用）
 $env:MISE_DISABLE_TOOLS = "java,maven"
-$miseEnvJson = (& $miseCmd.Source -C $resolvedWorkspace env --json 2>&1)
+$miseOutput = (& $miseCmd.Source -C $resolvedWorkspace env --json 2>&1)
 if ($LASTEXITCODE -ne 0) {
-  throw "读取目标工作区 mise env --json 失败：$($miseEnvJson | Out-String)"
+  throw "读取目标工作区 mise env --json 失败：$($miseOutput | Out-String)"
 }
-$miseEnv = ($miseEnvJson | Out-String) | ConvertFrom-Json -ErrorAction Stop
+# 仅提取标准输出文本，防止 `mise WARN` 等 stderr 行污染 JSON
+$miseStdout = (($miseOutput | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) | Out-String)
+$miseEnv = $miseStdout | ConvertFrom-Json -ErrorAction Stop
 
 $envPairs = [System.Collections.Generic.List[string]]::new()
 $envPairs.Add("MISE_DISABLE_TOOLS=java,maven")
 $envPairs.Add("PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false")
 $envPairs.Add("PYTHONUTF8=1")
 $envPairs.Add("PYTHONIOENCODING=utf-8")
+
+function Resolve-InstalledNodeDir {
+  param(
+    [Parameter(Mandatory)][string]$WorkspaceRoot,
+    [Parameter(Mandatory)][object]$MiseEnv
+  )
+  $readScript = Join-Path $PSScriptRoot "read-mise-versions.ps1"
+  if (-not (Test-Path -LiteralPath $readScript -PathType Leaf)) {
+    return $null
+  }
+  $verRaw = & pwsh -NoProfile -File $readScript -RepoRoot $WorkspaceRoot -Json 2>$null
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($verRaw | Out-String))) {
+    return $null
+  }
+  $nodeVersion = [string]((($verRaw | Out-String) | ConvertFrom-Json).node.version)
+  if ([string]::IsNullOrWhiteSpace($nodeVersion)) {
+    return $null
+  }
+
+  $installRoots = [System.Collections.Generic.List[string]]::new()
+  if (-not [string]::IsNullOrWhiteSpace($env:MISE_INSTALLS_DIR)) {
+    $installRoots.Add($env:MISE_INSTALLS_DIR)
+  }
+  if (-not [string]::IsNullOrWhiteSpace($env:MISE_DATA_DIR)) {
+    $installRoots.Add((Join-Path $env:MISE_DATA_DIR "installs"))
+  }
+  $pnpmProp = $MiseEnv.PSObject.Properties["PNPM_HOME"]
+  if ($pnpmProp -and -not [string]::IsNullOrWhiteSpace([string]$pnpmProp.Value)) {
+    $dataDir = Split-Path -Parent (Split-Path -Parent ([string]$pnpmProp.Value))
+    if (-not [string]::IsNullOrWhiteSpace($dataDir)) {
+      $installRoots.Add((Join-Path $dataDir "installs"))
+    }
+  }
+  $cargoProp = $MiseEnv.PSObject.Properties["CARGO_HOME"]
+  if ($cargoProp -and -not [string]::IsNullOrWhiteSpace([string]$cargoProp.Value)) {
+    $dataDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent ([string]$cargoProp.Value)))
+    if (-not [string]::IsNullOrWhiteSpace($dataDir)) {
+      $installRoots.Add((Join-Path $dataDir "installs"))
+    }
+  }
+
+  $isWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+  foreach ($root in ($installRoots | Select-Object -Unique)) {
+    $verDir = Join-Path (Join-Path $root "node") $nodeVersion
+    $candidates = if ($isWin) { @($verDir, (Join-Path $verDir "bin")) } else { @((Join-Path $verDir "bin"), $verDir) }
+    foreach ($dir in $candidates) {
+      $exe = Join-Path $dir $(if ($isWin) { "node.exe" } else { "node" })
+      if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        return $dir
+      }
+    }
+  }
+  return $null
+}
+
+$installedNodeDir = Resolve-InstalledNodeDir -WorkspaceRoot $resolvedWorkspace -MiseEnv $miseEnv
 
 $allowedKeys = @(
   "CARGO_HOME",
@@ -55,10 +113,26 @@ foreach ($key in $allowedKeys) {
   $prop = $miseEnv.PSObject.Properties[$key]
   if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
     $value = [string]$prop.Value
+    $outKey = $key
     if ($key -eq "CARGO_TARGET_DIR" -and -not [string]::IsNullOrWhiteSpace($TargetDir)) {
       $value = $TargetDir
     }
-    $envPairs.Add("$key=$value")
+    if ($key -eq "Path") {
+      $isWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+      # Paseo 服务端使用大小写敏感的 Object.assign({}, process.env, overlay)；
+      # Windows 上守护进程 baseEnv 键名通常为 Path，必须输出 Path 才能精确覆写。
+      $outKey = if ($isWin) { "Path" } else { "PATH" }
+      if (-not [string]::IsNullOrWhiteSpace($installedNodeDir)) {
+        $sep = [System.IO.Path]::PathSeparator
+        $parts = @($value.Split($sep) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $normNode = $installedNodeDir.Replace('\', '/').TrimEnd('/')
+        $alreadyHas = $parts | Where-Object { $_.Replace('\', '/').TrimEnd('/') -ieq $normNode } | Select-Object -First 1
+        if (-not $alreadyHas) {
+          $value = "$installedNodeDir$sep$value"
+        }
+      }
+    }
+    $envPairs.Add("$outKey=$value")
   }
 }
 
