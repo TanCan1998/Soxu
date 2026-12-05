@@ -130,3 +130,17 @@
 | `r1-right-open.png` | 33627 | `D3B24247E9F692BDCC9C667C83CA9E92918ADD193980AD857E890DA7B651EB38` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=1119px Ctrl+J 后右抽屉覆盖 / result=已采集 |
 | `r1-right-ready-1119x720.png` | 32902 | `31AB504081FBFBE8207444DF7D2A6EB973302A309DD16A4541DC0908096B87ED` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=1119px 右栏未并排 / result=已采集 |
 | `r1-right-widen-1120x720.png` | 40547 | `F31CE06EBAEA194DC77E8F0D7416305C6C46FDD4A76295F79083E4AD66C6E053` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=到 1120px 后转为并排，覆盖层移除 / result=已采集 |
+
+## R2 增量对比与冷启动
+
+以下 7 张来自 `56935eb607b7be90257a38daa1f30c28c8f6e501`：3 张记录退场终态与还焦后的遍历，4 张记录共享目录冷启动。前两轮帧保留各自源码身份。累计 95 张 PNG 与 95 个 sidecar 全部通过，退出 0。Anode 单次按键延迟大于 220ms 退场窗口，因此退场中帧的键盘隔离以 GPUI 虚拟时钟测试为准，不用截图冒充。
+
+| 截图 | 字节 | SHA-256 | frames |
+| :--- | ---: | :--- | :--- |
+| `r2-exit-closed-800x600.png` | 22293 | `F9D0655B44C8EF7C5B44930641D6F5C884F4C38B7C18514866B4304768BEF998` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=800×600 正常动效初始态 / result=已采集 |
+| `r2-exit-restored.png` | 22754 | `0F1713225A3B4884D2AD97EB2D101E436DD20D2308E4F112029D1719640FAE5B` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=退场结束，焦点已还给左栏开关 / result=已采集 |
+| `r2-exit-tab.png` | 22520 | `F452EFF9412C65EC51665FFFC469B0082DD485290B5B15A91031E272CFB2BB29` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=退场后 Tab 恢复标题栏遍历 / result=已采集 |
+| `r2-package-empty-cold1-1120x720.png` | 37897 | `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动空态.cmd 冷启动 1，运行共享 r4 目录中的程序 / result=已采集 |
+| `r2-package-empty-cold2-1120x720.png` | 37897 | `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动空态.cmd 冷启动 2，运行共享 r4 目录中的程序 / result=已采集 |
+| `r2-package-fixture-cold1-1120x720.png` | 42566 | `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动预览.cmd 冷启动 1，运行共享 r4 目录中的程序 / result=已采集 |
+| `r2-package-fixture-cold2-1120x720.png` | 42566 | `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动预览.cmd 冷启动 2，运行共享 r4 目录中的程序 / result=已采集 |

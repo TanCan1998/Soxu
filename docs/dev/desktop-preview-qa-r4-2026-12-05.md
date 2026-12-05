@@ -81,8 +81,18 @@ r4 当前产物源码为 `73370550fe23b935849109ae9bfc368752a6b361`。本轮保�
 
 TSV SHA-256 为 `ADC5A929BB3DF1BACE21C431A4EEE858BB429BCF582C884C5D0D9DD5B6156D52`。现有 Anode 软件渲染和 30 fps 上限仍适用，采样不代表物理高刷显示。
 
+## R2 单点修复
+
+R2 复审只余一条 P1：左抽屉按 `Esc` 或点遮罩关闭后，220ms 退场期间剪裁层与遮罩仍在绘制，但焦点已还给标题栏、左抽屉的 Tab 隔离也已解除，`Tab` 与 `Enter`／`Space` 因此可激活被遮罩覆盖的控件。修复在 `56935eb`：关闭改为投递 `RestoreLeftDrawerFocus`，交还焦点推迟到遮罩卸载后同一帧执行；壳层根节点捕获退场期间按键，只放行 `Ctrl／Cmd+B`（反向重开并取消待还焦），其余按键及按键释放一律截断并保留原背景焦点；视口拓宽或转减弱动效时直接结束退场并立即还焦。`PanelSlide` 改用 GPUI 后台时钟，测试能以虚拟时间推进过渡。r4 产物源码因此更新为 `56935eb607b7be90257a38daa1f30c28c8f6e501`。
+
+GPUI 正常动效实窗回归（未强制减弱动效）推进虚拟时钟到退场中帧，断言 `left-drawer-clip` 仍在、宽度介于两端之间；随后发 `Tab`、`Shift+Tab`、`Enter`、`Space` 四组，动作计数与焦点均不变；推进到退场结束，剪裁层卸载、焦点回到左栏开关，再按 `Tab` 落入搜索触发器并用 `Enter` 打开命令面板，证明遍历与激活已恢复。另覆盖退场中 `Ctrl+B` 反向重开（首帧位移连续、随后重新展开、取消待还焦）、拓宽到 900px 与转为减弱动效两条直接结束路径。
+
+Anode 实测受 CLI 单次按键延迟限制，无法在 220ms 窗口内稳定采样；如实记录这一边界。座席内按 `Esc` 后延迟采样，读到焦点为「切换左侧栏」，随后 `Tab` 到「搜索会话 / 文件 / 命令...」，与上述实窗结论一致；退场中帧的行为由虚拟时钟测试保证，不由截图冒称。
+
 ## 门禁与收尾
 
 `cargo fmt --all -- --check`、单作业桌面 Clippy、单作业桌面全套测试均通过。全套测试包含 512 项库测试，合计 555 项通过。`scripts/check-all.ps1` 按 `soxu-desktop` 增量范围、Cargo `--jobs 2` 和 `RUST_TEST_THREADS=1` 执行，退出 0。`verify-evidence.ps1 -FailOnMissingSidecar` 退出 0。GUI 取证结束后关闭本次启动的 Soxu 进程，恢复 Session 4 为 `1280×720 @ 100%` 并释放租约。两个端口终态监听与 Soxu 进程残留均为 0。
 
-R1 最终单作业 Clippy 与 `cargo test -p soxu-desktop --locked --jobs 1 -- --test-threads=1` 通过，共 558 项（515 项库测试）。累计 92 张截图及 92 个 sidecar 验证脚本退出 0。共享目录冷启动重新生成 13 项清单，ZIP 内 14 个成员均匹配并通过 CRC。座席和端口终态再次实测复原。
+R1 最终单作业 Clippy 与 `cargo test -p soxu-desktop --locked --jobs 1 -- --test-threads=1` 通过，共 558 项（515 项库测试）。
+
+R2 最终单作业 Clippy 零告警；同一命令共 560 项（517 项库测试）全通过，`scripts/check-all.ps1` 退出 0。累计 95 张截图及 95 个 sidecar 验证脚本退出 0。共享目录两个入口各两次冷启动重新核验，清单 13/13、ZIP 14/14 均匹配并通过 CRC。座席和端口终态再次实测复原。
