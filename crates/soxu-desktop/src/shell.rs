@@ -1944,6 +1944,10 @@ impl WorkbenchShell {
     /// 1. 从未加载过（`Idle` / 无根清单）；
     /// 2. 上次因「还没有工作区会话/工作区」而降级，但**现在有了** → 自动重试一次。
     ///    首屏快照可能晚于右栏渲染，不重试就会一直停在降级空态（真实缺陷，实机复现过）。
+    fn sidebar_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
+        rendered(plan.sidebar) && self.state.sidebar.visible
+    }
+
     fn inspector_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
         rendered(plan.inspector)
             && self.state.inspector.visible
@@ -2893,12 +2897,16 @@ impl WorkbenchShell {
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
-        if rendered(self.current_plan().sidebar) && self.state.overlay.left_drawer_open() {
+        let plan = self.current_plan();
+        if rendered(plan.sidebar) && self.state.overlay.left_drawer_open() {
             self.state.overlay.close_drawer(OverlayKind::LeftDrawer);
             if self.left_drawer_focus.contains_focused(window, cx) {
                 self.focus_handles.sidebar.focus(window, cx);
             }
             self.sync_chrome(cx);
+        }
+        if rendered(plan.inspector) && self.state.overlay.right_drawer_open() {
+            self.state.overlay.close_drawer(OverlayKind::RightDrawer);
         }
         // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
         self.ensure_inspector_data(cx);
@@ -3150,7 +3158,7 @@ impl Render for WorkbenchShell {
         let geometry =
             WorkbenchGeometry::for_logical_size(self.last_viewport.0, self.last_viewport.1);
         let plan = geometry.plan;
-        let sidebar_docked = rendered(plan.sidebar) && self.state.sidebar.visible;
+        let sidebar_docked = self.sidebar_is_docked(plan);
         let left_drawer_open = self.state.overlay.left_drawer_open();
         let inspector_docked = self.inspector_is_docked(plan);
         let (left_width, right_width) =

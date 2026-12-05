@@ -476,6 +476,104 @@ fn splitters_drag_clamp_and_release_outside(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sidebar_splitter_uses_the_full_budget_next_to_an_undocked_inspector(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(900.0), px(720.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活测试窗口");
+    for width in [900.0, 1000.0] {
+        visual.simulate_resize(size(px(width), px(720.0)));
+        window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(
+                    WorkbenchAction::ResetPanelWidth(PanelId::Sidebar),
+                    window,
+                    cx,
+                )
+            })
+            .expect("每个视口都从默认宽度开始");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        assert!(visual.debug_bounds("right-tab:0").is_none());
+        let center = visual
+            .debug_bounds("sidebar-splitter")
+            .expect("左分隔条")
+            .center();
+        let target = center + gpui::point(px(230.0), px(0.0));
+        visual.simulate_mouse_move(center, None, Modifiers::none());
+        visual.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_mouse_move(target, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(
+            visual
+                .debug_bounds("sidebar-view")
+                .expect("左栏并排")
+                .size
+                .width,
+            px(PanelId::Sidebar.max_width())
+        );
+        assert_eq!(
+            visual
+                .debug_bounds("workbench-canvas")
+                .expect("中栏")
+                .size
+                .width,
+            px(width - PanelId::Sidebar.max_width())
+        );
+    }
+}
+
+#[gpui::test]
+fn right_drawer_closes_across_1120_and_preserves_docked_visibility_and_focus(
+    cx: &mut TestAppContext,
+) {
+    for docked in [true, false] {
+        init(cx, TimelineSnapshot::default());
+        let window = cx.open_window(size(px(1119.0), px(720.0)), |window, cx| {
+            let mut shell = WorkbenchShell::new(window, cx);
+            shell.state.inspector.visible = docked;
+            shell.state.reduce_motion = true;
+            shell
+        });
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_some());
+        visual.simulate_resize(size(px(1120.0), px(720.0)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        assert_eq!(visual.debug_bounds("right-tab:0").is_some(), docked);
+        window
+            .update(cx, |shell, window, cx| {
+                assert_eq!(shell.state.inspector.visible, docked);
+                assert!(if docked {
+                    shell.diff_focus.contains_focused(window, cx)
+                } else {
+                    shell.focus_handles.inspector.is_focused(window)
+                });
+            })
+            .expect("拓宽保存并排偏好并恢复可见焦点");
+        visual.simulate_resize(size(px(1119.0), px(720.0)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        assert!(visual.debug_bounds("right-tab:0").is_none());
+        visual.simulate_keystrokes("ctrl-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_some());
+    }
+}
+
+#[gpui::test]
 fn tab_and_shift_tab_traverse_the_workbench(cx: &mut TestAppContext) {
     init(cx, TimelineSnapshot::default());
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
