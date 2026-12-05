@@ -1281,6 +1281,24 @@ fn chunk_sequences(sink: &RecordingSink) -> Vec<(u64, bool)> {
         .collect()
 }
 
+/// 从受控父进程标准输出行解析孙进程 PID。
+///
+/// 兼容多线程独立行（`SOXU-GRANDCHILD=123`）与 `RUST_TEST_THREADS=1` 下 `libtest`
+/// 将用例头拼接到同行的输出（`test stub_parent_spawns_grandchild ... SOXU-GRANDCHILD=123`）。
+#[cfg(windows)]
+fn parse_grandchild_pid_line(line: &str) -> Option<u32> {
+    let (_, after) = line.split_once("SOXU-GRANDCHILD=")?;
+    let digits: String = after
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
 /// Windows：进程树终止器（PTY 关闭与脚本关停共用）必须连带回收孙进程。
 #[cfg(windows)]
 #[test]
@@ -1303,9 +1321,7 @@ fn process_tree_termination_reaps_grandchild() {
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(rest) = line.strip_prefix("SOXU-GRANDCHILD=")
-                    && let Ok(pid) = rest.trim().parse::<u32>()
-                {
+                if let Some(pid) = parse_grandchild_pid_line(&line) {
                     let _ = sender.send(pid);
                     return;
                 }
@@ -1584,6 +1600,22 @@ fn wait_session_member(shell_pid: u32, what: &str) -> u32 {
     }
 }
 
+/// 验证单线程 `libtest` 拼接行与独立行两种孙进程 PID 输出格式均能稳定解析。
+#[cfg(windows)]
+#[test]
+fn parse_grandchild_pid_line_handles_single_thread_and_standalone_output() {
+    assert_eq!(
+        parse_grandchild_pid_line("SOXU-GRANDCHILD=4242"),
+        Some(4242)
+    );
+    assert_eq!(
+        parse_grandchild_pid_line("test stub_parent_spawns_grandchild ... SOXU-GRANDCHILD=98765"),
+        Some(98765)
+    );
+    assert_eq!(parse_grandchild_pid_line("SOXU-GRANDCHILD=abc"), None);
+    assert_eq!(parse_grandchild_pid_line("running 1 test"), None);
+}
+
 /// 受控子进程桩：派生长时间运行的孙进程并自报其 pid，用于验证进程树终止。
 #[cfg(windows)]
 #[test]
@@ -1596,7 +1628,7 @@ fn stub_parent_spawns_grandchild() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .expect("派生孙进程");
-    println!("SOXU-GRANDCHILD={}", child.id());
+    println!("\nSOXU-GRANDCHILD={}", child.id());
     let _ = std::io::stdout().flush();
     std::thread::sleep(Duration::from_secs(300));
     // 正常情况下本桩会被父用例的进程树终止器提前杀掉，这里的 wait 只是让句柄
