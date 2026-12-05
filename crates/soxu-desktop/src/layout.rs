@@ -107,9 +107,16 @@ impl LayoutPlan {
         }
     }
 
-    /// 由实时宽度直接推导（`from_width` + `for_breakpoint` 组合糖）。
+    /// 按实时宽度应用工作台独立的侧栏与检视器并排阈值（页面规范 §1.1）。
     pub fn for_width(width: f32) -> Self {
-        Self::for_breakpoint(Breakpoint::from_width(width))
+        let mut plan = Self::for_breakpoint(Breakpoint::from_width(width));
+        if width >= 900.0 {
+            plan.sidebar = PanelVisibility::Docked;
+        }
+        if (layout::BREAKPOINT_WIDE_PX..1120.0).contains(&width) {
+            plan.inspector = PanelVisibility::Drawer;
+        }
+        plan
     }
 
     /// 中栏内容最大宽度（阅读行宽上限，px）：
@@ -473,7 +480,7 @@ fn docked_px(visibility: PanelVisibility, panel_width: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// Preview 与最小窗口尺寸：逻辑堆叠不溢出，侧栏占宽守恒，右栏断点遵循 1024 令牌。
+    /// Preview 与最小窗口尺寸：逻辑堆叠不溢出，左右栏按独立阈值并排，占宽守恒。
     #[test]
     fn preview_viewports_preserve_chrome_and_panel_width_invariants() {
         for (width, height, inspector) in [
@@ -542,7 +549,15 @@ mod tests {
         assert_eq!(regular.sidebar, PanelVisibility::Drawer);
         assert_eq!(regular.canvas, PanelVisibility::Docked);
 
-        let wide = LayoutPlan::for_width(1280.0);
+        let before_sidebar = LayoutPlan::for_width(899.0);
+        assert_eq!(before_sidebar.sidebar, PanelVisibility::Drawer);
+        for width in [900.0, 1000.0, 1119.0] {
+            let intermediate = LayoutPlan::for_width(width);
+            assert_eq!(intermediate.sidebar, PanelVisibility::Docked);
+            assert_eq!(intermediate.inspector, PanelVisibility::Drawer);
+        }
+
+        let wide = LayoutPlan::for_width(1120.0);
         assert_eq!(wide.sidebar, PanelVisibility::Docked);
         assert_eq!(wide.inspector, PanelVisibility::Docked);
         assert_eq!(wide.canvas, PanelVisibility::Docked);
@@ -585,13 +600,14 @@ mod tests {
         assert_eq!(docked.canvas_content_width(RAIL), 478.0);
         assert!(docked.canvas_content_width(RAIL) <= 760.0);
 
-        // 1023×720 / 800×600：右栏收起，中栏足够宽时仍保留 760px 阅读上限。
-        for (width, height) in [(1023.0, 720.0), (800.0, 600.0)] {
-            let geometry = WorkbenchGeometry::for_logical_size(width, height);
-            assert_eq!(geometry.plan.inspector, PanelVisibility::Drawer);
-            assert!(geometry.canvas_width > 760.0);
-            assert_eq!(geometry.canvas_content_width(RAIL), 760.0);
-        }
+        // 右栏进入抽屉后，1023px 仍需扣除并排左栏的宽度，800px 则可用整窗。
+        let intermediate = WorkbenchGeometry::for_logical_size(1023.0, 720.0);
+        assert_eq!(intermediate.plan.inspector, PanelVisibility::Drawer);
+        assert_eq!(intermediate.canvas_width, 763.0);
+        assert_eq!(intermediate.canvas_content_width(RAIL), 743.0);
+        let narrow = WorkbenchGeometry::for_logical_size(800.0, 600.0);
+        assert_eq!(narrow.plan.inspector, PanelVisibility::Drawer);
+        assert_eq!(narrow.canvas_content_width(RAIL), 760.0);
 
         // 360×480：极小窗口保留 16px 双侧页边距且不为负。
         let tiny = WorkbenchGeometry::for_logical_size(360.0, 480.0);

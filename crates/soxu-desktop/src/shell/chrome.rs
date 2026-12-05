@@ -14,7 +14,7 @@ use soxu_ui::motion::{FrameClock, Pulse, WidthTween};
 
 use super::WorkbenchShell;
 use crate::daemon::{ConnectionState, DaemonStatus, SnapshotCounts};
-use crate::layout::{TitlebarLayout, chrome};
+use crate::layout::{LayoutPlan, PanelVisibility, TitlebarLayout, chrome};
 use crate::search;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
@@ -51,6 +51,7 @@ impl ChromeActions {
 #[derive(PartialEq)]
 pub(super) struct TitlebarState {
     pub(super) sidebar_visible: bool,
+    pub(super) left_drawer_open: bool,
     pub(super) inspector_visible: bool,
     pub(super) workspace: Option<String>,
     pub(super) theme: ThemeMode,
@@ -110,8 +111,8 @@ impl Render for TitlebarView {
         } else {
             0.0
         };
-        let titlebar =
-            TitlebarLayout::for_width((window.viewport_size().width.as_f32() - inset).max(0.0));
+        let window_width = window.viewport_size().width.as_f32();
+        let titlebar = TitlebarLayout::for_width((window_width - inset).max(0.0));
         let plan = WindowChromePlan::resolve(
             current_platform(),
             matches!(
@@ -119,9 +120,13 @@ impl Render for TitlebarView {
                 gpui::Decorations::Client { .. }
             ),
         );
+        let sidebar_visible = match LayoutPlan::for_width(window_width).sidebar {
+            PanelVisibility::Docked => state.sidebar_visible,
+            PanelVisibility::Drawer | PanelVisibility::Hidden => state.left_drawer_open,
+        };
         let toggle_sidebar = IconButton::new("tb-sidebar", Icon::PanelLeft, "切换左侧栏")
             .focus(self.focus.sidebar.clone())
-            .selected(state.sidebar_visible)
+            .selected(sidebar_visible)
             .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
         let brand = div()
             .flex()
@@ -131,7 +136,12 @@ impl Render for TitlebarView {
             .gap(px(chrome::CLUSTER_GAP_PX))
             .pl(px(chrome::LEFT_INSET_PX))
             .overflow_hidden()
-            .child(toggle_sidebar)
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "titlebar-sidebar-toggle".into())
+                    .child(toggle_sidebar),
+            )
             .when(titlebar.show_brand, |row| {
                 row.child(
                     div()
@@ -310,6 +320,7 @@ impl Render for SidebarView {
         .min_h_0()
         .min_w_0();
         div()
+            .debug_selector(|| "sidebar-view".into())
             .flex()
             .flex_col()
             .size_full()
@@ -413,23 +424,57 @@ fn sidebar_row(
         .into_any_element()
 }
 
-pub(super) struct SidebarSlide {
+pub(super) struct PanelSlide {
     width: WidthTween,
     target: f32,
     clock: FrameClock,
+}
+
+impl PanelSlide {
+    pub(super) fn new(width: f32) -> Self {
+        Self {
+            width: Self::settled_width(width, Instant::now()),
+            target: width,
+            clock: FrameClock::default(),
+        }
+    }
+
+    fn settled_width(width: f32, now: Instant) -> WidthTween {
+        WidthTween::new(width, Duration::from_millis(motion::PANEL_DURATION_MS), now)
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        target: f32,
+        immediate: bool,
+        window: &Window,
+        cx: &App,
+    ) -> f32 {
+        let now = cx.background_executor().now();
+        if self.target != target {
+            self.target = target;
+            self.width.retarget(target, now);
+            self.clock.lease(now);
+        }
+        let width = self.width.width(now, false);
+        if !immediate && (width - target).abs() > 0.01 && self.clock.tick(now, window, cx) {
+            return width;
+        }
+        self.clock.release();
+        self.width = Self::settled_width(target, now);
+        target
+    }
+}
+
+pub(super) struct SidebarSlide {
+    slide: PanelSlide,
     pulse: Entity<Pulse>,
 }
 
 impl SidebarSlide {
     pub(super) fn new(width: f32, palette: Palette, window: &mut Window, cx: &mut App) -> Self {
         Self {
-            width: WidthTween::new(
-                width,
-                Duration::from_millis(motion::PANEL_DURATION_MS),
-                Instant::now(),
-            ),
-            target: width,
-            clock: FrameClock::default(),
+            slide: PanelSlide::new(width),
             pulse: cx.new(|cx| Pulse::new(palette.semantic_success, window, cx)),
         }
     }
@@ -443,20 +488,7 @@ impl SidebarSlide {
         window: &Window,
         cx: &mut App,
     ) -> Option<Div> {
-        let now = Instant::now();
-        if self.target != target {
-            self.target = target;
-            self.width.retarget(target, now);
-            self.clock.lease(now);
-        }
-        let width = self
-            .width
-            .width(now, reduced || self.clock.idle(now, window, cx));
-        if (width - target).abs() > 0.01 {
-            self.clock.tick(now, window, cx);
-        } else {
-            self.clock.release();
-        }
+        let width = self.slide.advance(target, reduced, window, cx);
         if width <= 0.01 && target == 0.0 {
             return None;
         }

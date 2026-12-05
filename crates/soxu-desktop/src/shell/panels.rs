@@ -55,10 +55,11 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let viewport = window.viewport_size().width.as_f32();
+        let plan = crate::layout::LayoutPlan::for_width(viewport);
         let (left, right) = self.docked_widths(
             viewport,
-            self.state.sidebar.visible,
-            self.state.inspector.visible,
+            self.sidebar_is_docked(plan),
+            self.inspector_is_docked(plan),
         );
         let other = if panel == PanelId::Sidebar {
             right

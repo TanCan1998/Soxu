@@ -47,8 +47,7 @@ use crate::ui::overlay::OverlayKind;
 use crate::ui::requests::{PendingRequestKind, RequestContext, RequestResolution, RequestTracker};
 use crate::ui::session_runtime::SessionRuntime;
 use crate::ui::state::{
-    ActionBus, ActionContext, Effect, FocusTarget, PanelId, ToastLevel, WorkbenchAction,
-    WorkbenchState,
+    ActionBus, Effect, FocusTarget, PanelId, ToastLevel, WorkbenchAction, WorkbenchState,
 };
 use crate::ui::tabs::{SessionTab, TabStatus};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -65,8 +64,8 @@ mod panels;
 mod panels_tests;
 
 use self::chrome::{
-    ChromeActions, SidebarSlide, SidebarView, StatusbarState, StatusbarView, TitlebarState,
-    TitlebarView,
+    ChromeActions, PanelSlide, SidebarSlide, SidebarView, StatusbarState, StatusbarView,
+    TitlebarState, TitlebarView,
 };
 use self::overlays::OverlayHost;
 use self::panels::{PanelDrag, RightPanelView};
@@ -156,8 +155,9 @@ pub struct WorkbenchShell {
     pending_terminal_size: Option<(u16, u16)>,
     /// 待还焦目标（无窗口路径登记，下一帧 render 执行）。
     pending_focus: Option<crate::ui::overlay::FocusReturn>,
-    /// 右栏内部待焦目标（`/` 聚焦与 `Esc` 还焦的无窗口路径）。
-    pending_right_focus: Option<FocusTarget>,
+    /// 待进入的面板焦点（无窗口路径登记）。
+    pending_panel_focus: Option<FocusTarget>,
+    left_drawer_focus: FocusHandle,
     /// 壳层根焦点句柄：全局快捷键（`Ctrl+K` 等）必须挂在持有焦点的元素上才会派发。
     root_focus: gpui::FocusHandle,
     /// 首帧是否已完成根焦点接管。
@@ -165,6 +165,9 @@ pub struct WorkbenchShell {
     titlebar: Entity<TitlebarView>,
     sidebar: Entity<SidebarView>,
     sidebar_slide: SidebarSlide,
+    left_drawer_slide: PanelSlide,
+    left_drawer_leaving: bool,
+    restore_left_drawer_focus: bool,
     panel_drag: Option<PanelDrag>,
     statusbar: Entity<StatusbarView>,
     overlay_host: Entity<OverlayHost>,
@@ -289,15 +292,19 @@ impl WorkbenchShell {
             theme_transition: None,
             theme_frame_pending: false,
             now_ms: 0,
-            last_viewport: (1280.0, 720.0),
+            last_viewport: (geometry.logical_width, geometry.logical_height),
             pending_terminal_size: None,
             pending_focus: None,
-            pending_right_focus: None,
+            pending_panel_focus: None,
+            left_drawer_focus: cx.focus_handle().tab_stop(true),
             root_focus: cx.focus_handle(),
             root_focused: false,
             titlebar,
             sidebar,
             sidebar_slide,
+            left_drawer_slide: PanelSlide::new(0.0),
+            left_drawer_leaving: false,
+            restore_left_drawer_focus: false,
             panel_drag: None,
             statusbar,
             overlay_host,
@@ -675,6 +682,7 @@ impl WorkbenchShell {
             titlebar.sync(
                 TitlebarState {
                     sidebar_visible: self.state.sidebar.visible,
+                    left_drawer_open: self.state.overlay.left_drawer_open(),
                     inspector_visible: self.state.inspector.visible,
                     workspace: self.state.active_workspace().map(str::to_owned),
                     theme: self.state.theme,
@@ -1115,14 +1123,14 @@ impl WorkbenchShell {
     /// 无窗口入口：只推进状态（输入框事件、定时器走这里）。
     fn dispatch_action(&mut self, action: WorkbenchAction, cx: &mut Context<Self>) {
         let effects = {
-            let ctx = ActionContext {
-                now_ms: self.now_ms,
-                catalog: &self.catalog,
-                connected: matches!(self.daemon.status.state, ConnectionState::Online),
-                snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
-                narrow: self.narrow_viewport(),
-                capabilities: self.daemon.status.capabilities.as_ref(),
-            };
+            let ctx = views::action_context(
+                self.now_ms,
+                &self.catalog,
+                self.daemon.status.state == ConnectionState::Online,
+                self.daemon.projection.snapshot().map(Arc::as_ref),
+                self.current_plan(),
+                self.daemon.status.capabilities.as_ref(),
+            );
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
         self.apply_effects_without_window(effects, cx);
@@ -1201,9 +1209,17 @@ impl WorkbenchShell {
                     let _ = handle;
                     self.pending_focus = Some(target);
                 }
+                Effect::RestoreLeftDrawerFocus => {
+                    self.restore_left_drawer_focus = true;
+                    if self.pending_panel_focus == Some(FocusTarget::LeftDrawer) {
+                        self.pending_panel_focus = None;
+                    }
+                }
                 Effect::Focus(target) => {
-                    // 无窗口路径不清空过滤框文本，改在 render 的待焦执行时统一处理。
-                    self.pending_right_focus = Some(target);
+                    if target == FocusTarget::LeftDrawer {
+                        self.restore_left_drawer_focus = false;
+                    }
+                    self.pending_panel_focus = Some(target);
                 }
                 // 目录选择器需要 `Window`：本路径只承载输入框/定时器事件，
                 // 「打开工作区」是点击控件，不会走到这里；显式忽略而不伪造请求。
@@ -1241,14 +1257,14 @@ impl WorkbenchShell {
                 Effect::SearchAction(action) => {
                     let action = WorkbenchAction::RunSearchAction(action);
                     let nested = {
-                        let ctx = ActionContext {
-                            now_ms: self.now_ms,
-                            catalog: &self.catalog,
-                            connected: matches!(self.daemon.status.state, ConnectionState::Online),
-                            snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
-                            narrow: self.narrow_viewport(),
-                            capabilities: self.daemon.status.capabilities.as_ref(),
-                        };
+                        let ctx = views::action_context(
+                            self.now_ms,
+                            &self.catalog,
+                            self.daemon.status.state == ConnectionState::Online,
+                            self.daemon.projection.snapshot().map(Arc::as_ref),
+                            self.current_plan(),
+                            self.daemon.status.capabilities.as_ref(),
+                        );
                         self.bus.dispatch(&mut self.state, action, &ctx)
                     };
                     self.apply_effects_without_window(nested, cx);
@@ -1282,8 +1298,12 @@ impl WorkbenchShell {
                     };
                     handle.focus(window, cx);
                 }
+                Effect::RestoreLeftDrawerFocus => self.restore_left_drawer_focus = true,
                 Effect::Focus(target) => {
-                    let handle = self.prepare_right_focus(target, cx);
+                    if target == FocusTarget::LeftDrawer {
+                        self.restore_left_drawer_focus = false;
+                    }
+                    let handle = self.panel_focus_handle(target, cx);
                     handle.focus(window, cx);
                 }
                 Effect::PickWorkspaceDirectory => self.prompt_workspace_directory(window, cx),
@@ -1320,14 +1340,14 @@ impl WorkbenchShell {
                 Effect::SearchAction(action) => {
                     let action = WorkbenchAction::RunSearchAction(action);
                     let nested = {
-                        let ctx = ActionContext {
-                            now_ms: self.now_ms,
-                            catalog: &self.catalog,
-                            connected: matches!(self.daemon.status.state, ConnectionState::Online),
-                            snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
-                            narrow: self.narrow_viewport(),
-                            capabilities: self.daemon.status.capabilities.as_ref(),
-                        };
+                        let ctx = views::action_context(
+                            self.now_ms,
+                            &self.catalog,
+                            self.daemon.status.state == ConnectionState::Online,
+                            self.daemon.projection.snapshot().map(Arc::as_ref),
+                            self.current_plan(),
+                            self.daemon.status.capabilities.as_ref(),
+                        );
                         self.bus.dispatch(&mut self.state, action, &ctx)
                     };
                     self.apply_effects(nested, window, cx);
@@ -1357,17 +1377,6 @@ impl WorkbenchShell {
             &session.target,
             &session.session_id,
             self.state.active_workspace.as_deref(),
-        )
-    }
-
-    /// 当前视口是否窄到右栏必须以抽屉形态出现。
-    ///
-    /// 与 `layout` 的断点判定同源（`PanelVisibility::Drawer`/`Hidden` 都算窄），
-    /// 不另建第二套断点。
-    fn narrow_viewport(&self) -> bool {
-        matches!(
-            self.current_plan().inspector,
-            PanelVisibility::Drawer | PanelVisibility::Hidden
         )
     }
 
@@ -1954,6 +1963,10 @@ impl WorkbenchShell {
     /// 1. 从未加载过（`Idle` / 无根清单）；
     /// 2. 上次因「还没有工作区会话/工作区」而降级，但**现在有了** → 自动重试一次。
     ///    首屏快照可能晚于右栏渲染，不重试就会一直停在降级空态（真实缺陷，实机复现过）。
+    fn sidebar_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
+        rendered(plan.sidebar) && self.state.sidebar.visible
+    }
+
     fn inspector_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
         rendered(plan.inspector)
             && self.state.inspector.visible
@@ -2405,9 +2418,10 @@ impl WorkbenchShell {
         }
     }
 
-    /// 把焦点送进右栏目标，由 reducer 单独裁决是否清空过滤值。
-    fn prepare_right_focus(&self, target: FocusTarget, cx: &App) -> FocusHandle {
+    /// 将面板焦点目标映射到稳定句柄。
+    fn panel_focus_handle(&self, target: FocusTarget, cx: &App) -> FocusHandle {
         match target {
+            FocusTarget::LeftDrawer => self.left_drawer_focus.clone(),
             FocusTarget::RightPanelRoot => self.diff_focus.clone(),
             FocusTarget::DiffFilter => self.diff_filter_field.read(cx).focus_handle(cx),
             FocusTarget::FileFilter => self.file_filter_field.read(cx).focus_handle(cx),
@@ -2902,6 +2916,17 @@ impl WorkbenchShell {
     fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
+        let plan = self.current_plan();
+        if rendered(plan.sidebar) && self.state.overlay.left_drawer_open() {
+            self.state.overlay.close_drawer(OverlayKind::LeftDrawer);
+            if self.left_drawer_focus.contains_focused(window, cx) {
+                self.focus_handles.sidebar.focus(window, cx);
+            }
+            self.sync_chrome(cx);
+        }
+        if rendered(plan.inspector) && self.state.overlay.right_drawer_open() {
+            self.state.overlay.close_drawer(OverlayKind::RightDrawer);
+        }
         // 右栏首次进入即加载：会话/快照到位后自动发起一次只读请求（不阻塞渲染）。
         self.ensure_inspector_data(cx);
         // 在新一帧卸载或禁用终端输入节点前，将仍停在该句柄上的焦点送回可见控件。
@@ -3066,14 +3091,14 @@ impl WorkbenchHost for WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let effects = {
-            let ctx = ActionContext {
-                now_ms: self.now_ms,
-                catalog: &self.catalog,
-                connected: matches!(self.daemon.status.state, ConnectionState::Online),
-                snapshot: self.daemon.projection.snapshot().map(Arc::as_ref),
-                narrow: self.narrow_viewport(),
-                capabilities: self.daemon.status.capabilities.as_ref(),
-            };
+            let ctx = views::action_context(
+                self.now_ms,
+                &self.catalog,
+                self.daemon.status.state == ConnectionState::Online,
+                self.daemon.projection.snapshot().map(Arc::as_ref),
+                self.current_plan(),
+                self.daemon.status.capabilities.as_ref(),
+            );
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
         self.apply_effects(effects, window, cx);
@@ -3137,8 +3162,8 @@ impl Render for WorkbenchShell {
         if let Some(handle) = self.pending_focus.take().and_then(|t| self.handle_for(t)) {
             handle.focus(window, cx);
         }
-        if let Some(target) = self.pending_right_focus.take() {
-            let handle = self.prepare_right_focus(target, cx);
+        if let Some(target) = self.pending_panel_focus.take() {
+            let handle = self.panel_focus_handle(target, cx);
             handle.focus(window, cx);
         }
         // 首帧把焦点交给壳层根：否则窗口级快捷键（Ctrl+K / Ctrl+B / Esc）永远不会派发。
@@ -3152,7 +3177,34 @@ impl Render for WorkbenchShell {
         let geometry =
             WorkbenchGeometry::for_logical_size(self.last_viewport.0, self.last_viewport.1);
         let plan = geometry.plan;
-        let sidebar_docked = rendered(plan.sidebar) && self.state.sidebar.visible;
+        let sidebar_docked = self.sidebar_is_docked(plan);
+        let left_drawer_open = self.state.overlay.left_drawer_open();
+        // 保留可点击遮罩，并让固定宽度的内层跟随裁剪边界横向滑动。
+        let drawer_limit = (geometry.logical_width - crate::tokens::spacing::SPACE_8_PX).max(0.0);
+        let drawer_width = self.state.sidebar.width.min(drawer_limit);
+        let drawer_extent = self
+            .left_drawer_slide
+            .advance(
+                if left_drawer_open { drawer_width } else { 0.0 },
+                rendered(plan.sidebar) || self.state.reduce_motion,
+                window,
+                cx,
+            )
+            .min(drawer_width);
+        self.left_drawer_leaving = !left_drawer_open && drawer_extent > 0.0;
+        let mount_left_drawer = left_drawer_open || self.left_drawer_leaving;
+        if self.restore_left_drawer_focus && !mount_left_drawer {
+            let shell = cx.weak_entity();
+            // 与抽屉卸载使用同一帧，等布局提交后再交还可交互焦点。
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |this, cx| {
+                    if this.restore_left_drawer_focus && !this.state.overlay.left_drawer_open() {
+                        this.restore_left_drawer_focus = false;
+                        this.focus_handles.sidebar.focus(window, cx);
+                    }
+                });
+            });
+        }
         let inspector_docked = self.inspector_is_docked(plan);
         let (left_width, right_width) =
             self.docked_widths(self.last_viewport.0, sidebar_docked, inspector_docked);
@@ -3211,14 +3263,16 @@ impl Render for WorkbenchShell {
         } else {
             self.state.sidebar.width
         };
-        if let Some(sidebar) = self.sidebar_slide.render(
-            &self.sidebar,
-            left_width,
-            sidebar_width,
-            self.state.reduce_motion || self.panel_drag.is_some(),
-            window,
-            cx,
-        ) {
+        if !mount_left_drawer
+            && let Some(sidebar) = self.sidebar_slide.render(
+                &self.sidebar,
+                left_width,
+                sidebar_width,
+                !rendered(plan.sidebar) || self.state.reduce_motion || self.panel_drag.is_some(),
+                window,
+                cx,
+            )
+        {
             let mut slot = div().relative().flex_none().h_full().child(sidebar);
             if sidebar_docked {
                 slot = slot.child(self.splitter(PanelId::Sidebar, left_width, window, cx));
@@ -3287,6 +3341,70 @@ impl Render for WorkbenchShell {
         }
         root = root.child(body);
 
+        if mount_left_drawer {
+            let mut sidebar_bounds = div().w(px(drawer_width)).h_full().flex_none();
+            let sidebar_style = sidebar_bounds.style().clone();
+            let mut scrim = palette.surface_scrim;
+            scrim.a *= if drawer_width > 0.0 {
+                drawer_extent / drawer_width
+            } else {
+                0.0
+            };
+            root = root.child(
+                div()
+                    .id("left-drawer")
+                    .debug_selector(|| "left-drawer".into())
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .tab_group()
+                    .child(
+                        div()
+                            .debug_selector(|| "left-drawer-clip".into())
+                            .relative()
+                            .overflow_hidden()
+                            .h_full()
+                            .w(px(drawer_extent))
+                            .flex_none()
+                            .child(
+                                sidebar_bounds
+                                    .id("left-drawer-panel")
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .track_focus(&self.left_drawer_focus)
+                                    .role(gpui::Role::Group)
+                                    .aria_label("左侧抽屉")
+                                    .child(self.sidebar.clone().cached(sidebar_style)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("left-drawer-scrim")
+                            .debug_selector(|| "left-drawer-scrim".into())
+                            .flex_1()
+                            .h_full()
+                            .bg(scrim)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dispatch_workbench(
+                                    WorkbenchAction::ToggleDrawer(OverlayKind::LeftDrawer),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    // 退场保留缓存视图和像素，鼠标不得再触发其中的按钮。
+                    .when(self.left_drawer_leaving, |drawer| {
+                        drawer.child(soxu_ui::motion::inert())
+                    }),
+            );
+        }
+
         // 窄屏：右栏以抽屉覆盖层出现（遮罩点击或 Esc 关闭，焦点由覆盖层宿主统一裁决）。
         if drawer_open {
             let close = WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer);
@@ -3342,6 +3460,20 @@ impl Render for WorkbenchShell {
             .role(gpui::Role::Main)
             .aria_label("Soxu 工作台")
             .track_focus(&self.root_focus)
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                let toggle = key.key == "b"
+                    && key.modifiers.secondary(cx)
+                    && key.modifiers.number_of_modifiers() == 1;
+                if this.restore_left_drawer_focus && !toggle {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
+                if this.restore_left_drawer_focus {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.on_key_down(event, window, cx);
             }))
@@ -3458,7 +3590,19 @@ impl WorkbenchShell {
             })
             .modified()
         {
-            if modifiers.shift {
+            let overlay = &self.state.overlay;
+            let drawer_scope = if overlay.modal_open() || overlay.palette().is_open() {
+                None
+            } else if overlay.right_drawer_open() {
+                Some(&self.diff_focus)
+            } else if overlay.left_drawer_open() {
+                Some(&self.left_drawer_focus)
+            } else {
+                None
+            };
+            if let Some(scope) = drawer_scope {
+                soxu_ui::keynav::step_within(scope, !modifiers.shift, window, cx);
+            } else if modifiers.shift {
                 window.focus_prev(cx);
             } else {
                 window.focus_next(cx);

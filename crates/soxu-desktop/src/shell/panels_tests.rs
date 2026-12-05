@@ -29,6 +29,297 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
+fn left_drawer_opens_from_keyboard_and_titlebar_restores_focus_and_closes_on_widen(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let assert_focus = |cx: &mut TestAppContext, open| {
+        window
+            .update(cx, |shell, window, _| {
+                assert!(shell.state.sidebar.visible, "抽屉不得改写并排偏好");
+                assert_eq!(shell.state.overlay.left_drawer_open(), open);
+                assert!(if open {
+                    shell.left_drawer_focus.is_focused(window)
+                } else {
+                    shell.focus_handles.sidebar.is_focused(window)
+                });
+            })
+            .expect("工作台窗口仍打开");
+    };
+    for height in [600.0, 480.0] {
+        visual.simulate_resize(size(px(800.0), px(height)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-view").is_none());
+
+        visual.simulate_keystrokes("ctrl-b");
+        visual.run_until_parked();
+        let drawer = visual.debug_bounds("left-drawer").expect("左抽屉布局");
+        assert_eq!(drawer.size, size(px(800.0), px(height)));
+        assert!(visual.debug_bounds("sidebar-view").is_some());
+        assert_focus(cx, true);
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("left-drawer").is_none());
+        assert_focus(cx, false);
+
+        click(visual, "titlebar-sidebar-toggle");
+        assert!(visual.debug_bounds("left-drawer").is_some());
+        assert_focus(cx, true);
+        click(visual, "left-drawer-scrim");
+        assert!(visual.debug_bounds("left-drawer").is_none());
+        assert_focus(cx, false);
+    }
+
+    click(visual, "titlebar-sidebar-toggle");
+    visual.simulate_resize(size(px(1120.0), px(720.0)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    assert!(visual.debug_bounds("sidebar-view").is_some());
+    assert_focus(cx, false);
+}
+
+#[gpui::test]
+fn leaving_left_drawer_blocks_keys_until_the_scrim_is_removed(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |shell, window, cx| {
+            assert!(!shell.state.reduce_motion && !cx.reduce_motion());
+            window.activate_window();
+        })
+        .expect("激活正常动效窗口");
+    visual.run_until_parked();
+    let clock = cx.executor();
+    let advance = |visual: &mut VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    };
+    visual.simulate_keystrokes("ctrl-b");
+    advance(visual, 221);
+    let opened = visual
+        .debug_bounds("left-drawer-clip")
+        .expect("左抽屉已展开");
+    assert!(opened.size.width > px(0.0));
+    visual.simulate_keystrokes("escape");
+    advance(visual, 80);
+    let retreating = visual
+        .debug_bounds("left-drawer-clip")
+        .expect("Esc 后仍在绘制退场");
+    assert!(retreating.size.width > px(0.0) && retreating.size.width < opened.size.width);
+
+    let actions = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |shell, _, _| shell.bus.history().count())
+            .expect("读取动作计数")
+    };
+    let before = actions(cx);
+    for keys in [
+        "tab enter",
+        "shift-tab space",
+        "tab space",
+        "shift-tab enter",
+    ] {
+        visual.simulate_keystrokes(keys);
+        assert!(visual.debug_bounds("left-drawer-clip").is_some());
+        assert_eq!(actions(cx), before, "退场期间不派发底层控件动作");
+    }
+    window
+        .update(cx, |shell, window, cx| {
+            assert!(shell.left_drawer_focus.contains_focused(window, cx));
+        })
+        .expect("遮罩卸载前不还焦标题栏");
+
+    advance(visual, 141);
+    assert!(visual.debug_bounds("left-drawer-clip").is_none());
+    window
+        .update(cx, |shell, window, _| {
+            assert!(shell.focus_handles.sidebar.is_focused(window));
+        })
+        .expect("卸载后还焦左栏开关");
+    visual.simulate_keystrokes("tab");
+    window
+        .update(cx, |shell, window, _| {
+            assert!(shell.focus_handles.search_trigger.is_focused(window));
+        })
+        .expect("Tab 恢复标题栏遍历");
+    visual.simulate_keystrokes("enter");
+    window
+        .update(cx, |shell, _, _| {
+            assert!(shell.state.overlay.palette().is_open());
+        })
+        .expect("标题栏搜索可通过 Enter 激活");
+}
+
+#[gpui::test]
+fn left_drawer_exit_can_reverse_or_finish_on_resize_or_reduced_motion(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活窗口");
+    visual.run_until_parked();
+    let clock = cx.executor();
+    let advance = |visual: &mut VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    };
+    let duration = crate::tokens::motion::PANEL_DURATION_MS;
+    let width = |visual: &mut VisualTestContext| {
+        visual
+            .debug_bounds("left-drawer-clip")
+            .expect("抽屉已挂载")
+            .size
+            .width
+    };
+    visual.simulate_keystrokes("ctrl-b");
+    advance(visual, duration + 1);
+    let fully_open = width(visual);
+    click(visual, "left-drawer-scrim");
+    advance(visual, 80);
+    let leaving = width(visual);
+    assert!(leaving > px(0.0) && leaving < fully_open);
+    visual.simulate_keystrokes("ctrl-b");
+    assert_eq!(width(visual), leaving, "反向的首帧保持相同位置");
+    advance(visual, duration + 1);
+    assert_eq!(width(visual), fully_open);
+    window
+        .update(cx, |shell, window, cx| {
+            assert!(shell.left_drawer_focus.contains_focused(window, cx));
+        })
+        .expect("重新打开后取消待还焦");
+
+    for widen in [true, false] {
+        visual.simulate_keystrokes("escape");
+        advance(visual, 80);
+        assert!(width(visual) > px(0.0));
+        if widen {
+            visual.simulate_resize(size(px(900.0), px(600.0)));
+        } else {
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.dispatch_workbench(WorkbenchAction::ToggleReduceMotion, window, cx);
+                })
+                .expect("退场途中开启减弱动效");
+        }
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("left-drawer-clip").is_none());
+        window
+            .update(cx, |shell, window, _| {
+                assert!(shell.focus_handles.sidebar.is_focused(window));
+            })
+            .expect("直接卸载遮罩后立即还焦");
+        if widen {
+            visual.simulate_resize(size(px(800.0), px(600.0)));
+            visual.run_until_parked();
+            visual.simulate_keystrokes("ctrl-b");
+            advance(visual, duration + 1);
+        }
+    }
+}
+
+#[gpui::test]
+fn drawer_tab_wraps_in_both_directions_without_activating_background(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    for (open, selector, right) in [
+        ("ctrl-b", "left-drawer", false),
+        ("ctrl-j", "right-drawer", true),
+    ] {
+        visual.simulate_keystrokes(open);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(selector).is_some());
+        let scope = window
+            .update(cx, |shell, _, _| {
+                if right {
+                    shell.diff_focus.clone()
+                } else {
+                    shell.left_drawer_focus.clone()
+                }
+            })
+            .expect("抽屉焦点范围");
+        let focused = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                assert!(scope.contains_focused(window, cx), "焦点不得穿透抽屉");
+                window.focused(cx).expect("抽屉内有焦点")
+            })
+        };
+        visual.simulate_keystrokes("tab");
+        let first = focused(visual);
+        let mut stops = vec![first.clone()];
+        for _ in 0..32 {
+            visual.simulate_keystrokes("tab");
+            let current = focused(visual);
+            if current == first {
+                break;
+            }
+            assert!(!stops.contains(&current));
+            stops.push(current);
+        }
+        assert!(stops.len() > 1, "实际遍历抽屉子控件");
+        assert_eq!(focused(visual), first);
+        visual.simulate_keystrokes("shift-tab");
+        assert_eq!(&focused(visual), stops.last().expect("末端停靠点"));
+        for _ in 0..stops.len() * 2 {
+            visual.simulate_keystrokes("tab enter space");
+            visual.run_until_parked();
+            focused(visual);
+            window
+                .update(cx, |shell, _, _| {
+                    assert!(!shell.state.modal_open());
+                    assert!(!shell.state.overlay.palette().is_open());
+                    assert!(shell.state.sidebar.visible && shell.state.inspector.visible);
+                    assert_eq!(shell.state.overlay.right_drawer_open(), right);
+                    assert_eq!(shell.state.overlay.left_drawer_open(), !right);
+                })
+                .expect("遮罩下的设置、命令面板与侧栏开关均未被激活");
+        }
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(selector).is_none());
+    }
+}
+
+#[gpui::test]
+fn intermediate_viewport_keeps_left_sidebar_docked_and_right_inspector_in_drawer(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1000.0), px(720.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("sidebar-view").is_some());
+    assert!(visual.debug_bounds("right-tab:0").is_none());
+    click(visual, "titlebar-sidebar-toggle");
+    assert!(visual.debug_bounds("sidebar-view").is_none());
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    visual.simulate_keystrokes("ctrl-b ctrl-j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("sidebar-view").is_some());
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    assert!(visual.debug_bounds("right-drawer").is_some());
+}
+
+#[gpui::test]
 fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppContext) {
     let turns = (0..4)
         .map(|index| TurnSnapshot::new(index as u64 + 1, index, "问题", index))
@@ -96,7 +387,8 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
     assert_layout(visual, true);
     visual.simulate_resize(size(px(1120.0), px(720.0)));
     assert_layout(visual, true);
-    visual.simulate_resize(size(px(1000.0), px(720.0)));
+    // 1119px：左栏仍并排，右栏已进入抽屉，中栏宽于阅读上限。
+    visual.simulate_resize(size(px(1119.0), px(720.0)));
     visual.run_until_parked();
     window
         .update(cx, |shell, window, cx| {
@@ -324,6 +616,104 @@ fn splitters_drag_clamp_and_release_outside(cx: &mut TestAppContext) {
             assert_eq!(shell.state.sidebar.width, PanelId::Sidebar.default_width());
         })
         .expect("设置页使用的同一动作重置宽度");
+}
+
+#[gpui::test]
+fn sidebar_splitter_uses_the_full_budget_next_to_an_undocked_inspector(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(900.0), px(720.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活测试窗口");
+    for width in [900.0, 1000.0] {
+        visual.simulate_resize(size(px(width), px(720.0)));
+        window
+            .update(cx, |shell, window, cx| {
+                shell.dispatch_workbench(
+                    WorkbenchAction::ResetPanelWidth(PanelId::Sidebar),
+                    window,
+                    cx,
+                )
+            })
+            .expect("每个视口都从默认宽度开始");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        assert!(visual.debug_bounds("right-tab:0").is_none());
+        let center = visual
+            .debug_bounds("sidebar-splitter")
+            .expect("左分隔条")
+            .center();
+        let target = center + gpui::point(px(230.0), px(0.0));
+        visual.simulate_mouse_move(center, None, Modifiers::none());
+        visual.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_mouse_move(target, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(
+            visual
+                .debug_bounds("sidebar-view")
+                .expect("左栏并排")
+                .size
+                .width,
+            px(PanelId::Sidebar.max_width())
+        );
+        assert_eq!(
+            visual
+                .debug_bounds("workbench-canvas")
+                .expect("中栏")
+                .size
+                .width,
+            px(width - PanelId::Sidebar.max_width())
+        );
+    }
+}
+
+#[gpui::test]
+fn right_drawer_closes_across_1120_and_preserves_docked_visibility_and_focus(
+    cx: &mut TestAppContext,
+) {
+    for docked in [true, false] {
+        init(cx, TimelineSnapshot::default());
+        let window = cx.open_window(size(px(1119.0), px(720.0)), |window, cx| {
+            let mut shell = WorkbenchShell::new(window, cx);
+            shell.state.inspector.visible = docked;
+            shell.state.reduce_motion = true;
+            shell
+        });
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_some());
+        visual.simulate_resize(size(px(1120.0), px(720.0)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        assert_eq!(visual.debug_bounds("right-tab:0").is_some(), docked);
+        window
+            .update(cx, |shell, window, cx| {
+                assert_eq!(shell.state.inspector.visible, docked);
+                assert!(if docked {
+                    shell.diff_focus.contains_focused(window, cx)
+                } else {
+                    shell.focus_handles.inspector.is_focused(window)
+                });
+            })
+            .expect("拓宽保存并排偏好并恢复可见焦点");
+        visual.simulate_resize(size(px(1119.0), px(720.0)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        assert!(visual.debug_bounds("right-tab:0").is_none());
+        visual.simulate_keystrokes("ctrl-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_some());
+    }
 }
 
 #[gpui::test]
@@ -654,31 +1044,58 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
             matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::ResizePty(_)))
         );
     }
+    let terminal_focus = window
+        .update(cx, |shell, _, cx| {
+            shell.right_panel.read(cx).terminal_focus().clone()
+        })
+        .expect("取终端焦点句柄用于断言");
     click(visual, "terminal-output-scroll");
-    visual.simulate_keystrokes("tab");
-    let written = request().expect("Tab 应发送 PTY 补全");
-    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
-        if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
+    assert!(visual.update(|window, _| terminal_focus.is_focused(window)));
+    for (key, expected) in [("r", "r"), ("space", " "), ("enter", "\r"), ("tab", "\t")] {
+        visual.simulate_keystrokes(key);
+        let written = request().unwrap_or_else(|| panic!("{key} 未发送 PTY 输入"));
+        assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+            if matches!(command.as_ref(), RpcCommand::WritePty(args)
+                if args.pty_id == pty_id && args.data.as_str() == expected)));
+    }
+    visual.simulate_keystrokes("ctrl-l");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-line:受控终端回显").is_none());
+    window
+        .update(cx, |shell, _, _| {
+            let terminal = &shell.state.right_panel.terminal;
+            assert!(terminal.accepts_input());
+            assert!(
+                terminal
+                    .active()
+                    .is_some_and(|view| view.buffer.text().is_empty())
+            );
+        })
+        .expect("Ctrl+L 清空本地缓冲并保持连接");
+    assert!(request().is_none(), "本地清屏不发送 PTY 输入");
+
     visual.simulate_keystrokes("escape");
     window
         .update(cx, |shell, window, _| {
             assert!(shell.diff_focus.is_focused(window))
         })
         .expect("Esc 返回检视器");
+    assert!(request().is_none(), "Esc 不发送 PTY 输入");
+    for _ in 0..32 {
+        visual.simulate_keystrokes("tab");
+        assert!(request().is_none(), "进入终端前 Tab 只导航焦点");
+        if visual.update(|window, _| terminal_focus.is_focused(window)) {
+            break;
+        }
+    }
+    assert!(
+        visual.update(|window, _| terminal_focus.is_focused(window)),
+        "Tab 遍历必须能进入终端"
+    );
     visual.simulate_keystrokes("tab");
-    window
-        .update(cx, |shell, window, cx| {
-            assert!(!shell.diff_focus.is_focused(window));
-            assert!(
-                !shell
-                    .right_panel
-                    .read(cx)
-                    .terminal_focus()
-                    .is_focused(window)
-            );
-        })
-        .expect("离开输入态后继续遍历");
-    assert!(request().is_none(), "退出与遍历均不发送终端输入");
+    let written = request().expect("进入终端后 Tab 应发送补全");
+    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+        if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
 }
 
 #[gpui::test]

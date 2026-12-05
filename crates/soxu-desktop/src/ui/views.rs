@@ -275,7 +275,7 @@ pub fn action_context<'a>(
     catalog: &'a search::SearchCatalog,
     connected: bool,
     snapshot: Option<&'a soxu_protocol::StateSnapshot>,
-    narrow: bool,
+    plan: crate::layout::LayoutPlan,
     capabilities: Option<&'a soxu_protocol::DaemonFeatureSet>,
 ) -> ActionContext<'a> {
     ActionContext {
@@ -283,7 +283,8 @@ pub fn action_context<'a>(
         catalog,
         connected,
         snapshot,
-        narrow,
+        narrow: !matches!(plan.inspector, PanelVisibility::Docked),
+        sidebar_narrow: !sidebar_docked(plan.sidebar),
         capabilities,
     }
 }
