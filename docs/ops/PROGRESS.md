@@ -25,12 +25,12 @@
 
 ### 2.1 主线与交付口径
 
-- **主线基线**：`main` = `80a4499`（`= origin/main`，已合入 PR `#339` / `#337` GUI 重设计方案与 5 个实证 GPUI Skill、PR `#341` / `#338` Wave 1 `crates/soxu-ui` 底座创建与 `gpui-component` / `theme/bridge.rs` 彻底移除、PR `#343` Wave 1 台账收口、PR `#344` / `#342` Wave 2 壳层 `.cached()` 实体化 + 核心 Chrome 迁移 + F1/F3/F6 根治与双轨水位线刷新同步、PR `#346` Wave 2 台账收口，以及 PR `#347` / `#345` Wave 3 中右栏 `.cached()` 收敛、交互原语深接、F2/F4/F5 根治与全窗无障碍收口）。UI 持续以 `crates/soxu-ui` 为核心推进定制 GPUI 架构（`ADR-015` / `#337` / `#338` / `#342` / `#345`）。
+- **主线基线**：`main` = `32c71a2`（`= origin/main`，已合入 PR `#339` / `#337` GUI 重设计方案与 5 个实证 GPUI Skill、PR `#341` / `#338` Wave 1 `crates/soxu-ui` 底座创建与 `gpui-component` / `theme/bridge.rs` 彻底移除、PR `#343` Wave 1 台账收口、PR `#344` / `#342` Wave 2 壳层 `.cached()` 实体化 + 核心 Chrome 迁移 + F1/F3/F6 根治与双轨水位线刷新同步、PR `#346` Wave 2 台账收口、PR `#347` / `#345` Wave 3 中右栏 `.cached()` 收敛与全窗无障碍收口、PR `#348` Wave 3 运维台账与 `.gitignore` 收口，以及 PR `#349` / `#309` Anode Session 4 四视口真机验收、6 项缺陷原子闭合、`r4` 预览包交付与 R1–R4 独立审核全绿）。UI 持续以 `crates/soxu-ui` 为核心推进定制 GPUI 架构（`ADR-015` / `#337` / `#338` / `#342` / `#345` / `#309`）。
 - **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
-- **可交付程序版 r3（当前）**：`target/preview-evidence/package-20261130-r3/`，24 文件；维护清单 23 项合计 16,422,146 B，目录含 `manifest.json` 共 16,426,557 B。一键包 `target/preview-evidence/soxu-gpui-preview-20261130-r3.zip`，6,315,700 B，SHA-256 `140520F5E367418522EBDCBD6ED7F913A4791C95B7EDFCE51D07DB0F0D581251`；包内 `soxu-desktop-preview.exe` 15,791,104 B，SHA-256 `497A366C874D2890C63AF8018728544143444DAB05BC1A362FFF0FE00F576273`，夹具 `session-preview.json` 2,192 B / `67B74292…E648`，`README.md` 9,212 B / `1F97B29D…034D`。源码提交 `b1ca332`（交付时 `main`），且 `b1ca332..6755ce5` 对 `crates/**`/`apps/**` 零差异，故该二进制对应当前主线源码。双击 `启动预览.cmd` / `启动空态.cmd` 即起窗；静态夹具不依赖 Daemon，空态入口只建立 `127.0.0.1:7698` 只读连接，不依赖 4176/4177 或任何 Web 产物。
-- **历史预览包 r2 / r1（仅保留入口）**：r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD2A8C1816DD293F63E8E7E7D6836AE806C07E216BE5746265B4906430`（包内二进制 `1FB60BE0…7F3` 构建于 `e4d5f68`，`#299` 已改动 `crates/soxu-desktop`，**不再对应当前主线源码**）；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。两者只作历史入口，不再是当前交付。
-- **边界**：r3 与 r2/r1 都是**本地预览证据，不是发布资产**，不进入 `mirror-release` 的四平台归档白名单，也不代表 `v0.1.0` 已发布（§2.4）。r3 只证明静态壳层与只读连接的历史可渲染性，**不得作为输入提交、审批、搜索、设置、右栏写操作或完整交互闭环的完成证据**。
-- **进程盘点（2026-11-30 复核）**：主检出只保留 PID `53692` 的 `soxu-daemon.exe`（监听 `7698`）；旧 `soxu-desktop.exe` 已不在运行，不再作为对照基准。任何预览采样都不得停止或重启该 daemon。
+- **可交付程序版 r4（当前）**：`target/preview-evidence/package-20261205-r4/`，14 文件（清单 13 项 + `manifest.json` 2,523 B / `4475A2F79DF75E9391B64D39779E871C28E0ECFDFF99EAE7A95555FE1D6A7798`）。一键包 `target/preview-evidence/soxu-gpui-preview-20261205-r4.zip`，7,523,386 B，SHA-256 `BD5F06879FCE9D9C894E479C7238BF30D061FA13DE5A70E4E5624F36DA38CC2E`（14/14 成员与 CRC 通过）；包内 `soxu-desktop-preview.exe` 21,597,184 B，SHA-256 `B9B78AE0F0BDBF7832E9FC0943A4F77D387B2B032E1010A7FC715397E5C7E67F`，夹具 `session-preview.json` 2,192 B / `67B742927D1AB0FE614B3128C0B874BFBC30A4EA872D788130B18FBFDF25E648`，`README.md` 841 B / `EC9757A6AF875275B6DE644888809064B92A85F34DED64A8555D557AF52C6948`。包内程序构建于 `56935eb607b7be90257a38daa1f30c28c8f6e501`（与合入 `main` 的 `32c71a2` 在 `crates/**` 零源码差异）。`.cmd` 启动器已升级 `start "" /wait`；双次独立冷启动 PNG 逐字节一致（夹具 `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2`、空态 `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3`）。静态夹具不依赖 Daemon，空态入口尝试连接隔离测试端口 `127.0.0.1:18699`（无 daemon 时提示未连接）。
+- **历史预览包 r3 / r2 / r1（仅保留入口）**：r3 `package-20261130-r3/` / `soxu-gpui-preview-20261130-r3.zip`（6,315,700 B / `140520F5…251`，二进制 `497A366C…273` 构建于 `b1ca332`，已由 r4 替代）；r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD…430`；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。三者只作历史入口，不再是当前交付。
+- **边界**：r4 与 r1–r3 都是**本地预览证据，不是发布资产**，不进入 `mirror-release` 的四平台归档白名单，也不代表 `v0.1.0` 已发布（§2.4）。`#309` 仍保持 **OPEN**：r4 已在 Anode Session 4 实机验证四视口、F1–F6（含真实 ConPTY 命令/Tab/清屏/还焦、`ShortcutRecorder`、过滤输入与刷新加载）、双断点抽屉动效/焦点捕获隔离与 UIA 节点，但**尚未覆盖**物理 90Hz+ 显示器实机帧率（Session 4 为软件渲染 30 fps 上限）、真实读屏软件播报、系统原生中文 IME 候选窗位置，以及 Agent 提交/审批等完整业务写操作闭环。
+- **进程盘点（2026-12-05 复核）**：`#309` 实机验收全程使用隔离端口 `127.0.0.1:18699` 与隔离 `%TEMP%/soxu-qa-309-r4/`，收口后 `7698` / `18699` 均零活动监听，零残留 `soxu-*` 进程，Anode Session 4 维持 `1280×720@100%` 且租约已归还。
 - **旁路预览入口（非本轮交付物）**：静态 Mock <http://127.0.0.1:4176/desktop.html>（`dist-preview/desktop.html`，750,562 B，Mock 数据、不接 Daemon）；真实 PWA <http://127.0.0.1:4177/>（同源代理 `/api`、`/ws`，真实 daemon `127.0.0.1:7698`，配对码 `/__preview/pairing`）。
 - **门禁**：Windows/Linux/macOS ARM64 Rust + PWA + 格式 + 隐私 + `CI Gate`；合入统一 `gh pr merge --squash --delete-branch --match-head-commit <reviewed_sha>`。
 
@@ -51,10 +51,12 @@
 - **工具卡交互与证据 SHA**：`PostMessage` 合成鼠标消息两轮无变化；改用 Anode seat 真实输入，按像素边界取卡头中心 `seat(1174,541)`，完成展开 → 折叠 → 展开三态往返。折叠态 client `222CE09B…4582C`（60,156 B），恢复展开态回到 `53E8C006…98DDB`（60,378 B）；静态夹具与真实连接 client/window 截图分别与 r3 包内证据逐字节一致。**不得把合成消息失败写成产品不可交互。**
 - **窗口边界候选缺陷**：`crates/soxu-desktop/src/main.rs:84-89` 使用固定 `Bounds::centered(None, size(1120,720), cx)`，没有按显示器可见区钳制；在座位 `1280×720 @150%` 下外框 1702×1091 物理 px，纵向溢出。参考 padu 的 `apps/desktop/src/app.rs:527 default_window_bounds` → `compute_default_window_bounds(display.visible_bounds())`（可见区 90%/88% + MIN 下限）可作为后续修复参照；本轮未改业务源码，单列候选，不与内存泄漏混同。
 
-### 2.3 最近合入（`#286`–`#347`）
+### 2.3 最近合入（`#286`–`#349`）
 
 | PR / Issue | 合入 | 内容 |
 | :--- | :--- | :--- |
+| `#349` / `#309` | `32c71a2` | `#309` Anode Session 4 四视口真机验收与 `r4` 本地预览包交付（`package-20261205-r4/` / `soxu-gpui-preview-20261205-r4.zip`，95 组带 sidecar 截图、`verify-evidence.ps1` 过检、双次冷启动一致）；原子提交闭合 6 项缺陷（`<900px` 左抽屉、ConPTY 点击与键盘实窗回归、左右抽屉双向 Tab 环绕、`<1120px` 右抽屉与分隔条预算、220ms 滑动/减弱降级、退场键入隔离与还焦）；独立审核 R1–R4（`P0=0/P1=0/P2=0`），桌面 560 测试与三平台 CI 7/7 全绿；`#309` 仍保留物理 90Hz+/读屏/原生中文 IME/写链路待办保持 OPEN |
+| `#348` / — | `e7f850c` | Wave 3 运维台账收口与 `.gitignore` 精确放行 Pi `.agentrouter-*` 运行期缓存（`LESSONS` 归档 `L-020`/`L-028` 并新增 `L-043`/`L-044`，活跃表维持 25 条） |
 | `#347` / `#345` | `80a4499` | Wave 3 落地：中右栏独立 `.cached()` 实体化与双向零重绘回归、`Splitter`/`TextInput`/`CodeView`/`OverlayScrollbar`/`ShortcutRecorder`/`SOXU_FRAME_LOG` 深接、F2/F4/F5 根治（实测正文首字与抽屉居中、三过滤框真实 `FocusHandle` `/` 与 `Escape` 统一、选中有效工作区终端门控与 `Tab`/`Esc`/卸载集中还焦）及全窗无障碍收口；独立审核 R1–R3（`P0=0/P1=0/P2=0`），本地双包 614 项与远端三平台 CI 全绿 |
 | `#346` / — | `ab61151` | Wave 2 运维台账收口：刷新 `PROGRESS` 主线基线与队列，在 `LESSONS` 归档 `L-016`/`L-018` 并新增 `L-041`/`L-042`（活跃表维持 25 条） |
 | `#344` / `#342` | `ed81eeb` | Wave 2 落地：拆出 `TitlebarView`/`SidebarView`/`StatusbarView`/`OverlayHost` 独立 `.cached()` 实体、同帧共享过渡色板与原生场景 `Pulse`，核心 Chrome 迁移至 `soxu-ui`，根治 F1/F3/F6（含只读副连接 `ServerHello` 握手与主 `EventCursor` / `snapshot_floor_seq` 双轨水位线同步及跨水位/跨广播待结算历史保留、macOS 终端快捷键放行与命令面板 Tab 分区跳转）；独立审核 R1–R9（`P0=0/P1=0/P2=0`），角色 C 独立复跑 596 项、全仓 1,173 项与远端三平台 CI 全绿 |
@@ -102,13 +104,13 @@
 
 ### 2.5 进行中与未闭合
 
-- **【2026-12-05 GUI 重设计收口】Wave 3（`#345` / PR `#347`）已合入 `80a4499`，Wave 1–3 全部落地**：`#337`、`#338`、`#342`、`#345` 均已关单；核心壳层及中右栏已全面 `.cached()` 实体化并验证双向零波及，F1–F6 均已在 GPUI 测试窗口层面闭环；独立交互式 Gallery 示例已立项 `#340`；真机系统 PTY/ConPTY、原生 UIA/读屏、系统中文 IME 候选窗、90Hz+ 实机帧率与原生截图矩阵留待 `#309` 真机验收（对照 `#330` 33 张基线并打包 `r4` 预览包）。
-- **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316`（`#319`/`bef0c5f`）、`#308` 右栏（`#324`/`3642861`）、`#322`（`#328`/`cd1492a`）、Wave 1（`#338`/`#341`/`1e0b966`）、Wave 2（`#342`/`#344`/`ed81eeb`）与 Wave 3（`#345`/`#347`/`80a4499`）均已合入。**下一步收口 `#309` 真机四视口/高刷/`r4` 预览包验收与 `#340` 独立 Gallery**。
-- **本波收口状态（2026-12-05）**：`main = 80a4499`，open PR 0，`git worktree list` 仅主检出，`clean-targets` 剩余 `0` 缓存，F 盘可用 **`88.5 GiB`**；Wave 3 心跳 `e9e8b113` 已删除。Wave 3 独立只读审核 R1–R3（`P0=0/P1=0/P2=0`），角色 C 复跑双包 614 项与远端三平台 CI 7/7 有效作业全绿。
+- **【2026-12-05 `#309` 真机验收与 `r4` 预览包交付】PR `#349` 已合入 `32c71a2`**：Wave 1–3（`#337`/`#338`/`#342`/`#345`）与 `r4` 真机基线验证已闭环，完整报告、95 组证据矩阵与交付哈希见 [`desktop-preview-qa-r4-2026-12-05.md`](../dev/desktop-preview-qa-r4-2026-12-05.md)、[`desktop-preview-qa-matrix-2026-12-05.md`](../dev/desktop-preview-qa-matrix-2026-12-05.md) 与 [`desktop-preview-r4-release-2026-12-05.md`](../dev/desktop-preview-r4-release-2026-12-05.md)。`#309` 保持 **OPEN**，剩余仅物理 90Hz+ 真屏帧率、真实读屏播报、系统原生中文 IME 候选窗以及业务提交/审批写链路待后续专项验收。
+- **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316`（`#319`/`bef0c5f`）、`#308` 右栏（`#324`/`3642861`）、`#322`（`#328`/`cd1492a`）、Wave 1（`#338`/`#341`/`1e0b966`）、Wave 2（`#342`/`#344`/`ed81eeb`）、Wave 3（`#345`/`#347`/`80a4499`）与 `#309` r4 实机验收（`#349`/`32c71a2`）均已合入。**下一步立即交付 `#340`（`crates/soxu-ui` 交互式 Gallery 示例页）与治理/测试稳健性小 PR**。
+- **本波收口状态（2026-12-05）**：`main = 32c71a2`，open PR 0，`git worktree list` 仅主检出，主检出 `target/debug`、`target/tmp` 及 `qa/309-r4-acceptance` 已按授权清理（保留 `target/preview-evidence/package-20261205-r4/` 与 `soxu-gpui-preview-20261205-r4.zip`），F 盘可用 **`88.43 GiB`**；`#309` 心跳 `0c0f8bc4` 已删除，Anode Session 4 维持 `1280×720@100%` 且租约已归还。PR `#349` R1–R4 独立审核（`P0=0/P1=0/P2=0`），角色 C 实跑桌面 560 测试与远端三平台 CI 7/7 有效作业全绿。
 - **`#308` 遗留缺口（如实）**：终端 VT 仅最小子集（`ESC[J` 只消费不清屏、滚动区/制表位/全屏 TUI 不支持）；`Split` 只切形态未并排渲染；Checkpoint 基准候选未接会话检查点列表；滚动保位已实现但缺 Anode 实机证据（`seat_scroll` 报 `screen did not change`）；列表无虚拟滚动。
-- **`#319`/`#324` 遗留非阻断项**：① `daemon_connect::pending_overflow_forces_resync_snapshot` 是既有 flaky（`sleep(700ms)` 假设慢机不成立），须独立测试稳健性 PR；② 启动日志 `a11y: focused element ... has no accessibility node` 与行级 `focus-visible` 缺失归 `#309`；③ 证据必须落盘并贴脚本生成的 SHA 表。
+- **`#319`/`#324` 遗留非阻断项**：① `daemon_connect::pending_overflow_forces_resync_snapshot` 是既有 flaky（`sleep(700ms)` 假设慢机不成立），与 `scripts/clean-targets.ps1:91`（30 秒/30 分钟单位错配及 `preview-evidence` 保护）一同归入独立治理/测试稳健性小 PR；② 窗口自绘三键在 UIA 快照中未单独暴露节点、物理读屏播报/90Hz+ 真屏/原生中文 IME 候选窗仍待 `#309` 物理真机专项复核。
 - **`#210` 内存治理（OPEN，伞形）**：debug 三场景（`#278`）、release daemon 三场景（`#285`）、GPUI release 空态 10 分钟（`#286`）、非空夹具入口 + Docked 裁切修复（`#290`）、6 分钟夹具采样与 r2 预览包（`#210` 评论）、`#299` 合入后真实只读连接 10 分钟采样、r3 程序预览包（`b1ca332`，§2.1）与两组 5 分钟采样（§3.2）已完成；独立 Anode 复核已交付评论 [issuecomment-7275693986](https://github.com/TanCan1998/Soxu/issues/210#issuecomment-7275693986)，r3 包 23/23、工具卡三态交互、真实只读连接 10 分钟采样均完成。**剩余**真实非空长会话与长会话裁剪、PWA 长时观测、DB 空闲页/`VACUUM` 容量治理（`#155` 的 VACUUM 策略待裁决）；窗口显示区未钳制的候选缺陷单列记录，不混入内存结论。
-- **`#281` AOCI 跨 PR 欠账（OPEN）**：`#301`（`2b795d0`）已完成 source-bound 收口；`#302` 合入后主检出复跑曾为 `code_source=335`、`code_entry=335`、`missing/stale/unbaselined/orphan=0`、`findings=0`、`governance_aligned=true`。**`#306` 新增 `src/ui/**`、`src/daemon/requests.rs` 等受管理对象后已产生新欠账**：`aoci_maintain` 返回 authoring_required，但候选批次被宿主单条输出上限截断；按 `L-004` 已停链，未用残缺候选写入，`#306` 分支未夹带 AOCI 资产。计划在本轮 UI 波次（`#306`–`#309`）全部达到最终稳定状态后统一 maintain，禁止把上次的 aligned 写成当前已对齐。禁止改 `.aoci/config.json`。
+- **`#281` AOCI 跨 PR 欠账（OPEN）**：`#301`（`2b795d0`）已完成 source-bound 收口；`#302` 合入后主检出复跑曾为 `code_source=335`、`code_entry=335`、`missing/stale/unbaselined/orphan=0`、`findings=0`、`governance_aligned=true`。**`#306`–`#309` 与 Wave 1–3 新增 `crates/soxu-ui` / `src/ui/**` 等受管理对象后已产生新欠账**：`aoci_maintain` 返回 authoring_required，且完整 `aoci_overview` / 候选批次受宿主单条输出上限截断（`#309` 复验再次命中 `L-004` 并按规定停链回退源码）。计划在 `#340` 等 UI 波次全部达到最终稳定状态后统一 maintain，禁止把上次的 aligned 写成当前已对齐。禁止改 `.aoci/config.json`。
 - **M6-D 发版仍被 `#295` 阻塞**：本地 dry-run 已完成（§2.4）；远端 0 tag、0 Release，主仓 `SOXU_RELEASES_TOKEN` 未配置。需用户确认语义版本 `0.1.0` 并明确授权 `v0.1.0` tag / PAT。在此之前不建 tag、不写「已发布」，M6 不算完成。
 - **`#155` / `#245` 两项挂起**：`#155` 事件留存的行数/年龄/字节三道闸与追平边界语义已到位，VACUUM 容量策略待裁决；`#245` ConPTY 可取消读保持 `unconfirmed`/`timed_out` 可见、不放宽 `PTY_PUMP_JOIN_GRACE`，安全可取消 reader 提案见 [`wezterm/wezterm#8418`](https://github.com/wezterm/wezterm/issues/8418)，仅在上游明确拒绝、维护者确认 overlapped 不可行或等待期结束决定并行推进时拆 helper Issue。
 - **M3 写入口未接线**：`ExecuteRewind` / `ExecuteStructuredCommit` 为 `Unsupported`，等待写入口授权模型三项裁决（开关、hooks 适配、`prune` 立项）；`ClientHello` 无能力字段，M6 门控是守护进程级；调度节拍需宿主驱动。
@@ -116,14 +118,14 @@
 
 ### 2.6 下一步队列（按可执行性排序）
 
-1. **`#309` 实机四视口验收与 `r4` 预览包交付 + `#340`（`crates/soxu-ui` 交互式 Gallery 示例页）**：基于 `#330` 33 张基线完成真机系统 PTY/ConPTY、原生 UIA/读屏、系统中文 IME 候选窗、`SOXU_FRAME_LOG` 90Hz+ 高刷采样、`r4` 预览包验收与截图矩阵；并行或接续推进 `#340` 交互式组件画廊。
-2. **测试稳健性 PR**：修 `daemon_connect` 既有 flaky（`sleep(700ms)` → 确定性信号），并修复 `scripts/clean-targets.ps1` 第 91 行 `Test-Idle $Path 30` 误把 30 秒检查传成 30 分钟的问题。
-4. **真实非空 GPUI 长会话观测（剩余）**：真实 Daemon 只读连接 10 分钟与工具卡三态交互已完成；仍需真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证，未完成前不把短/中窗上修为会话级结论。
-5. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
-6. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
-7. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
-8. **`#245` ConPTY 上游**：保持 OPEN 等待上游，禁止调大 grace。
-9. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
+1. **`#340`（`crates/soxu-ui` 交互式 Gallery 示例页）**：交付 `crates/soxu-ui/examples/gallery.rs` 全套组件多态展示、明暗主题切换与自动化单测，并固化 `AGENTS.md` 与 `gpui-component-workflow/SKILL.md` 命令（移除 `[待确认]`）。
+2. **治理与测试稳健性小 PR**：修复 `scripts/clean-targets.ps1` 第 91 行 `Test-Idle $Path 30` 误把 30 秒检查传成 30 分钟的问题（并保护 `target/preview-evidence/` 不被整目录误删），同步修 `daemon_connect::pending_overflow_forces_resync_snapshot`（`sleep(700ms)` → 确定性信号）。
+3. **`#309` 剩余物理真机项与真实非空 GPUI 长会话观测**：在物理 90Hz+ 显示器补采真实刷新率、真机读屏软件播报、系统原生中文 IME 候选窗，并完成真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证（未完成前不把短/中窗上修为会话级结论）。
+4. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
+5. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
+6. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
+7. **`#245` ConPTY 上游**：保持 OPEN 等待上游，禁止调大 grace。
+8. **M2 收尾**：`direct` MCP 挂载、非 Windows 真机补测、Antigravity 项目入口与七代理全验收。
 
 > `#281` 的 source-bound 收口已随 `#301` 完成并在 `#302` 后复验仍 aligned（§2.5），队列不再单列；完整 Overview/Attestation 需先解决宿主单条工具结果上限（`L-004`），不属本波可执行项。
 
