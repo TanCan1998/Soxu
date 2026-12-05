@@ -18,3 +18,4 @@ gpui.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+gpui-pre-platform = "=0.3.14"

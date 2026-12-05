@@ -23,9 +23,9 @@ description: "Soxu GPUI 组件从实现到验收的标准交付闭环与故障�
 3. **模块导出与简体中文 Rustdoc**：
    - 在 `crates/soxu-ui/src/lib.rs`、`components/mod.rs` 导出公共组件、Props、Event 与 State 句柄；
    - 为每个 `pub` 类型、变体与方法补充简明准确的简体中文 Rustdoc。
-4. **示例覆盖与多态行为测试 `[待确认：Gallery 示例结构]`**：
-   - 待用户确认是否设立独立 `crates/soxu-ui/examples/gallery.rs` 示例入口（`[待确认]`）；
-   - 当前阶段**MUST** 使用 `gpui` 的 `test-support`（`#[gpui::test]` / `TestAppContext`）编写覆盖以下场景的自动化单测：
+4. **示例覆盖与多态行为测试**：
+   - 将新增或调整的组件同步收录到 `crates/soxu-ui/examples/gallery.rs` 的对应分组；
+   - **MUST** 使用 `gpui` 的 `test-support`（`#[gpui::test]` / `TestAppContext`）编写覆盖以下场景的自动化单测：
      - 默认渲染与鼠标点击 / 键盘 `Enter`/`Space` 激活；
      - `disabled` / `loading` 拦截；
      - 焦点、Tab 导航与（针对输入框）中文 IME 预编辑/选区/剪贴板；
@@ -128,15 +128,15 @@ fn cached_panel_skips_redraw_on_sibling_update(cx: &mut gpui::TestAppContext) {
 
 ---
 
-## 6. Gallery 示例规范 `[待确认：独立示例入口形态]`
+## 6. Gallery 示例规范
 
-- **现状**：截至本规范编写时，仓库尚未建立独立 `crates/soxu-ui/examples/gallery.rs`；新组件默认通过 `#[gpui::test]` 覆盖多状态，并在 `soxu-desktop` 实景接线验证。
-- **待确认约定**：后续若由主控/用户决定启用独立 Gallery（`cargo run -p soxu-ui --example gallery`），每个新增控件都**SHOULD** 同步补充展示卡片，至少展示：
+- 使用 `cargo run -p soxu-ui --example gallery` 启动 `crates/soxu-ui/examples/gallery.rs`。新增控件须同步补充展示卡片，并按 §1 编写 `#[gpui::test]`。
+- 展示卡片至少覆盖适用于该控件的状态：
   1. 默认态、Hover/Active/Focus-visible 聚焦环；
   2. Disabled 禁用态与 Loading 加载态；
   3. 极端短文本、超长中文混排与窄宽度省略截断态；
   4. 顶部一键切换 `ThemeMode::Light` / `Dark` 及动效减弱模拟开关。
-- **MUST** 在未确立独立 Gallery 前，不得为了临时调试而在 `crates/soxu-ui/src/` 下遗留未接入的实验性 `main.rs` 或带 `println!` 的演示入口；所有可运行手工验证例程应收敛在规范的 `examples/` 或 `#[cfg(test)]` 模块内。
+- **MUST** 将可运行示例放在 `examples/` 或 `#[cfg(test)]` 模块内。
 
 ---
 

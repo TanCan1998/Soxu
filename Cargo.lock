@@ -5479,6 +5479,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "gpui-pre",
+ "gpui-pre-platform",
 ]
 
 [[package]]
