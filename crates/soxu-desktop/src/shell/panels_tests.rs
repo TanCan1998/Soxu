@@ -29,6 +29,86 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
+fn left_drawer_opens_from_keyboard_and_titlebar_restores_focus_and_closes_on_widen(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let assert_focus = |cx: &mut TestAppContext, open| {
+        window
+            .update(cx, |shell, window, _| {
+                assert!(shell.state.sidebar.visible, "抽屉不得改写并排偏好");
+                assert_eq!(shell.state.overlay.left_drawer_open(), open);
+                assert!(if open {
+                    shell.left_drawer_focus.is_focused(window)
+                } else {
+                    shell.focus_handles.sidebar.is_focused(window)
+                });
+            })
+            .expect("工作台窗口仍打开");
+    };
+    for height in [600.0, 480.0] {
+        visual.simulate_resize(size(px(800.0), px(height)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-view").is_none());
+
+        visual.simulate_keystrokes("ctrl-b");
+        visual.run_until_parked();
+        let drawer = visual.debug_bounds("left-drawer").expect("左抽屉布局");
+        assert_eq!(drawer.size, size(px(800.0), px(height)));
+        assert!(visual.debug_bounds("sidebar-view").is_some());
+        assert_focus(cx, true);
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("left-drawer").is_none());
+        assert_focus(cx, false);
+
+        click(visual, "titlebar-sidebar-toggle");
+        assert!(visual.debug_bounds("left-drawer").is_some());
+        assert_focus(cx, true);
+        click(visual, "left-drawer-scrim");
+        assert!(visual.debug_bounds("left-drawer").is_none());
+        assert_focus(cx, false);
+    }
+
+    click(visual, "titlebar-sidebar-toggle");
+    visual.simulate_resize(size(px(1120.0), px(720.0)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    assert!(visual.debug_bounds("sidebar-view").is_some());
+    assert_focus(cx, false);
+}
+
+#[gpui::test]
+fn intermediate_viewport_keeps_left_sidebar_docked_and_right_inspector_in_drawer(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1000.0), px(720.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("sidebar-view").is_some());
+    assert!(visual.debug_bounds("right-tab:0").is_none());
+    click(visual, "titlebar-sidebar-toggle");
+    assert!(visual.debug_bounds("sidebar-view").is_none());
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    visual.simulate_keystrokes("ctrl-b ctrl-j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("sidebar-view").is_some());
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    assert!(visual.debug_bounds("right-drawer").is_some());
+}
+
+#[gpui::test]
 fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppContext) {
     let turns = (0..4)
         .map(|index| TurnSnapshot::new(index as u64 + 1, index, "问题", index))
@@ -96,7 +176,8 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
     assert_layout(visual, true);
     visual.simulate_resize(size(px(1120.0), px(720.0)));
     assert_layout(visual, true);
-    visual.simulate_resize(size(px(1000.0), px(720.0)));
+    // 1119px：左栏仍并排，右栏已进入抽屉，中栏宽于阅读上限。
+    visual.simulate_resize(size(px(1119.0), px(720.0)));
     visual.run_until_parked();
     window
         .update(cx, |shell, window, cx| {

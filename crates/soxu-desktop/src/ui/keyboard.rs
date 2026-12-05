@@ -472,6 +472,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let mut state = WorkbenchState::new();
@@ -662,6 +663,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let mut state = WorkbenchState::new();

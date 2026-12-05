@@ -287,6 +287,8 @@ pub struct ActionContext<'a> {
     pub snapshot: Option<&'a StateSnapshot>,
     /// 当前视口是否窄到右栏必须以抽屉形态出现（`PanelVisibility::Drawer`）。
     pub narrow: bool,
+    /// 当前视口是否需要用抽屉展示左栏。
+    pub sidebar_narrow: bool,
     /// 本连接握手中守护进程声明的能力位（`None` = 未知/旧版，按不可用处理）。
     ///
     /// reducer 只用它做**准入判定**（菜单可见性、是否发请求），不缓存也不推导：
@@ -294,12 +296,13 @@ pub struct ActionContext<'a> {
     pub capabilities: Option<&'a soxu_protocol::DaemonFeatureSet>,
 }
 
-/// 右栏内部焦点目标（`/` 聚焦与 `Esc` 还焦的单一来源）。
+/// 打开面板或操作面板内部控件时的焦点目标。
 ///
-/// 与 [`FocusReturn`] 分开：后者的目标是标题栏/工作区行，
-/// 本枚举的目标全在右栏内部，并且只由右栏动作产生。
+/// [`FocusReturn`] 表示关闭覆盖层后返回的触发控件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusTarget {
+    /// 左抽屉的键盘入口。
+    LeftDrawer,
     /// 右栏根（列表/工具栏的键盘上下文）。
     RightPanelRoot,
     /// Diff `/` 过滤输入框。
@@ -324,7 +327,7 @@ pub enum Effect {
     ResyncSnapshot,
     /// 把真实焦点还给某个控件。
     RestoreFocus(FocusReturn),
-    /// 把焦点送进右栏内部目标（无窗口路径先登记，下一帧执行）。
+    /// 把焦点送入面板（无窗口路径先登记，下一帧执行）。
     Focus(FocusTarget),
     /// 重新拉取工作区 Diff 清单（壳层负责解析工作区/会话 ID 与基准）。
     LoadDiff,
@@ -722,6 +725,9 @@ impl WorkbenchState {
 
         match action {
             WorkbenchAction::ToggleSidebar => {
+                if ctx.sidebar_narrow {
+                    return self.toggle_sidebar_drawer(ctx.now_ms);
+                }
                 self.sidebar.visible = !self.sidebar.visible;
                 Vec::new()
             }
@@ -880,20 +886,13 @@ impl WorkbenchState {
                 }
                 Vec::new()
             }
+            WorkbenchAction::ToggleDrawer(OverlayKind::LeftDrawer) if ctx.sidebar_narrow => {
+                self.toggle_sidebar_drawer(ctx.now_ms)
+            }
             WorkbenchAction::ToggleDrawer(kind) => {
-                let origin = match kind {
-                    OverlayKind::LeftDrawer => FocusReturn::SidebarToggle,
-                    OverlayKind::RightDrawer => FocusReturn::InspectorToggle,
-                    _ => FocusReturn::WorkspaceRow,
-                };
-                match kind {
-                    OverlayKind::LeftDrawer => {
-                        self.overlay.toggle_left_drawer(origin);
-                    }
-                    OverlayKind::RightDrawer => {
-                        self.overlay.toggle_right_drawer(origin);
-                    }
-                    _ => {}
+                if kind == OverlayKind::RightDrawer {
+                    self.overlay
+                        .toggle_right_drawer(FocusReturn::InspectorToggle);
                 }
                 Vec::new()
             }
@@ -1239,6 +1238,20 @@ impl WorkbenchState {
                     Some(message),
                     ctx.now_ms,
                 );
+                Vec::new()
+            }
+        }
+    }
+
+    fn toggle_sidebar_drawer(&mut self, now_ms: u64) -> Vec<Effect> {
+        match self.overlay.toggle_left_drawer(FocusReturn::SidebarToggle) {
+            OverlayOpen::Opened if self.overlay.left_drawer_open() => {
+                vec![Effect::Focus(FocusTarget::LeftDrawer)]
+            }
+            OverlayOpen::Opened => vec![Effect::RestoreFocus(FocusReturn::SidebarToggle)],
+            OverlayOpen::AlreadyOpen => Vec::new(),
+            OverlayOpen::RejectedModalLock => {
+                self.warn_locked("左栏抽屉", now_ms);
                 Vec::new()
             }
         }
@@ -1859,6 +1872,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         }
     }
@@ -2109,6 +2123,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let effects = state.dispatch(WorkbenchAction::OpenWorkspace, &legacy);
@@ -2132,6 +2147,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: Some(&partial),
         };
         assert!(
@@ -2148,6 +2164,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: Some(&declared),
         };
         assert_eq!(
@@ -2186,6 +2203,7 @@ mod tests {
             connected: true,
             snapshot: Some(&snapshot),
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let mut state = WorkbenchState::new();
@@ -2391,6 +2409,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let mut state = WorkbenchState::new();
@@ -2412,6 +2431,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: Some(&declared),
         };
         let effects = state.dispatch(WorkbenchAction::OpenWorkspace, &online);
@@ -2428,6 +2448,7 @@ mod tests {
             connected: false,
             snapshot: None,
             narrow: false,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let mut state = WorkbenchState::new();
@@ -2888,6 +2909,47 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn left_drawer_preserves_docked_preference_and_returns_focus() {
+        let catalog = catalog();
+        let wide = ctx(0, &catalog);
+        let narrow = ActionContext {
+            narrow: true,
+            sidebar_narrow: true,
+            ..wide
+        };
+        let mut state = WorkbenchState::new();
+        state.dispatch(WorkbenchAction::ToggleSidebar, &wide);
+        assert!(!state.sidebar.visible);
+
+        for close in [
+            WorkbenchAction::Escape,
+            WorkbenchAction::ToggleDrawer(OverlayKind::LeftDrawer),
+            WorkbenchAction::ToggleSidebar,
+        ] {
+            assert_eq!(
+                state.dispatch(WorkbenchAction::ToggleSidebar, &narrow),
+                vec![Effect::Focus(FocusTarget::LeftDrawer)],
+            );
+            assert!(state.overlay.left_drawer_open());
+            assert!(!state.sidebar.visible);
+            assert_eq!(
+                state.dispatch(close, &narrow),
+                vec![Effect::RestoreFocus(FocusReturn::SidebarToggle)],
+            );
+            assert!(!state.overlay.left_drawer_open());
+            assert!(!state.sidebar.visible);
+        }
+        state.dispatch(WorkbenchAction::OpenSettings, &narrow);
+        assert!(
+            state
+                .dispatch(WorkbenchAction::ToggleSidebar, &narrow)
+                .is_empty()
+        );
+        assert!(!state.overlay.left_drawer_open());
+        assert!(!state.sidebar.visible);
+    }
+
     /// 窄屏（`narrow`）：右栏走抽屉覆盖层，不并排；Esc 关闭并还原焦点。
     #[test]
     fn narrow_viewport_routes_inspector_toggle_to_drawer() {
@@ -2898,6 +2960,7 @@ mod tests {
             connected: true,
             snapshot: None,
             narrow: true,
+            sidebar_narrow: false,
             capabilities: None,
         };
         let mut state = WorkbenchState::new();
