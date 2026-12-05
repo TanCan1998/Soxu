@@ -224,13 +224,20 @@ impl Gallery {
                     } else {
                         "GPUI 减弱动效标志（OS 未接入）· 已关闭"
                     })
-                    .child("用「模拟减弱动效」预览降级")
-                    .child(if self.probe_enabled {
-                        "SOXU_FRAME_LOG · 已启用"
-                    } else {
-                        "SOXU_FRAME_LOG · 已关闭"
-                    }),
+                    .child("用「模拟减弱动效」预览降级"),
             )
+            .child(caption(
+                palette,
+                if self.probe_enabled {
+                    "SOXU_FRAME_LOG · 已启用 · 仅采样根视图参与重绘的交互帧"
+                } else {
+                    "SOXU_FRAME_LOG · 已关闭 · 仅采样根视图参与重绘的交互帧"
+                },
+            ))
+            .child(caption(
+                palette,
+                "静止时原生 Pulse 动画不触发根视图重绘，TSV 不代表原生 Present FPS。",
+            ))
     }
 }
 
