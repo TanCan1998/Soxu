@@ -106,7 +106,7 @@
    node scripts/verify-design-system.mjs
    pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo clippy -p soxu-ui -p soxu-desktop --all-targets --jobs 2 -- -D warnings"
    pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo test -p soxu-ui -p soxu-desktop --jobs 2"
-   # [待确认：Gallery 示例结构] 若后续立项独立示例：cargo run -p soxu-ui --example gallery
+   cargo run -p soxu-ui --example gallery   # 启动自定义组件库交互式 Gallery 示例
    ```
 4. **GPUI 全局不可违背红线（6 条）**：
    - 查本地 `gpui-pre-0.3.14` 源码先于写代码，严禁编造 API 或照搬私有 patch 原语；
