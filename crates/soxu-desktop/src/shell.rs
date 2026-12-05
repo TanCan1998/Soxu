@@ -3502,7 +3502,19 @@ impl WorkbenchShell {
             })
             .modified()
         {
-            if modifiers.shift {
+            let overlay = &self.state.overlay;
+            let drawer_scope = if overlay.modal_open() || overlay.palette().is_open() {
+                None
+            } else if overlay.right_drawer_open() {
+                Some(&self.diff_focus)
+            } else if overlay.left_drawer_open() {
+                Some(&self.left_drawer_focus)
+            } else {
+                None
+            };
+            if let Some(scope) = drawer_scope {
+                soxu_ui::keynav::step_within(scope, !modifiers.shift, window, cx);
+            } else if modifiers.shift {
                 window.focus_prev(cx);
             } else {
                 window.focus_next(cx);

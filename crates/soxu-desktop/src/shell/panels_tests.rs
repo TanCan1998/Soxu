@@ -85,6 +85,74 @@ fn left_drawer_opens_from_keyboard_and_titlebar_restores_focus_and_closes_on_wid
 }
 
 #[gpui::test]
+fn drawer_tab_wraps_in_both_directions_without_activating_background(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    for (open, selector, right) in [
+        ("ctrl-b", "left-drawer", false),
+        ("ctrl-j", "right-drawer", true),
+    ] {
+        visual.simulate_keystrokes(open);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(selector).is_some());
+        let scope = window
+            .update(cx, |shell, _, _| {
+                if right {
+                    shell.diff_focus.clone()
+                } else {
+                    shell.left_drawer_focus.clone()
+                }
+            })
+            .expect("抽屉焦点范围");
+        let focused = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                assert!(scope.contains_focused(window, cx), "焦点不得穿透抽屉");
+                window.focused(cx).expect("抽屉内有焦点")
+            })
+        };
+        visual.simulate_keystrokes("tab");
+        let first = focused(visual);
+        let mut stops = vec![first.clone()];
+        for _ in 0..32 {
+            visual.simulate_keystrokes("tab");
+            let current = focused(visual);
+            if current == first {
+                break;
+            }
+            assert!(!stops.contains(&current));
+            stops.push(current);
+        }
+        assert!(stops.len() > 1, "实际遍历抽屉子控件");
+        assert_eq!(focused(visual), first);
+        visual.simulate_keystrokes("shift-tab");
+        assert_eq!(&focused(visual), stops.last().expect("末端停靠点"));
+        for _ in 0..stops.len() * 2 {
+            visual.simulate_keystrokes("tab enter space");
+            visual.run_until_parked();
+            focused(visual);
+            window
+                .update(cx, |shell, _, _| {
+                    assert!(!shell.state.modal_open());
+                    assert!(!shell.state.overlay.palette().is_open());
+                    assert!(shell.state.sidebar.visible && shell.state.inspector.visible);
+                    assert_eq!(shell.state.overlay.right_drawer_open(), right);
+                    assert_eq!(shell.state.overlay.left_drawer_open(), !right);
+                })
+                .expect("遮罩下的设置、命令面板与侧栏开关均未被激活");
+        }
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(selector).is_none());
+    }
+}
+
+#[gpui::test]
 fn intermediate_viewport_keeps_left_sidebar_docked_and_right_inspector_in_drawer(
     cx: &mut TestAppContext,
 ) {
