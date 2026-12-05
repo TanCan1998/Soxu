@@ -220,10 +220,11 @@ impl Gallery {
                     .text_size(sp(typography::TEXT_CAPTION_PX))
                     .text_color(palette.text_secondary)
                     .child(if cx.reduce_motion() {
-                        "系统减弱动效 · 已开启"
+                        "GPUI 减弱动效标志（OS 未接入）· 已开启"
                     } else {
-                        "系统减弱动效 · 已关闭"
+                        "GPUI 减弱动效标志（OS 未接入）· 已关闭"
                     })
+                    .child("用「模拟减弱动效」预览降级")
                     .child(if self.probe_enabled {
                         "SOXU_FRAME_LOG · 已启用"
                     } else {
