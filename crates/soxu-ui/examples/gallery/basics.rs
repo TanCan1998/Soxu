@@ -47,7 +47,7 @@ pub(super) struct Basics {
     pulse: Entity<Pulse>,
     reduce_preview: bool,
     active_icon: bool,
-    last_button: &'static str,
+    pub(super) last_button: &'static str,
     _theme: Subscription,
 }
 
@@ -113,17 +113,23 @@ impl Render for Basics {
             }),
         );
         let icons = row()
-            .child(
+            .child(example(
+                "gallery-icon-enabled",
                 IconButton::new("icon-default", Icon::Info, "信息")
                     .on_click(action(cx, |this, _, _| this.last_button = "信息")),
-            )
+            ))
             .child(hover_tip(
                 "icon-tip",
                 "悬停显示提示",
                 IconButton::new("icon-tipped", Icon::Search, "搜索")
                     .on_click(action(cx, |this, _, _| this.last_button = "搜索")),
             ))
-            .child(IconButton::new("icon-disabled", Icon::Copy, "复制（禁用）").disabled(true))
+            .child(example(
+                "gallery-icon-disabled",
+                IconButton::new("icon-disabled", Icon::Copy, "复制（禁用）")
+                    .on_click(action(cx, |this, _, _| this.last_button = "复制"))
+                    .disabled(true),
+            ))
             .child(
                 IconButton::new("icon-active", Icon::PanelRight, "切换激活态")
                     .selected(self.active_icon)
@@ -161,7 +167,14 @@ impl Render for Basics {
                                             this.last_button = "查找"
                                         })),
                                 )
-                                .child(Button::new("button-disabled", "禁用").disabled(true))
+                                .child(example(
+                                    "gallery-button-disabled",
+                                    Button::new("button-disabled", "禁用")
+                                        .on_click(action(cx, |this, _, _| {
+                                            this.last_button = "禁用按钮"
+                                        }))
+                                        .disabled(true),
+                                ))
                                 .child(Button::new("button-busy", "处理中…").disabled(true)),
                         )
                         .child(

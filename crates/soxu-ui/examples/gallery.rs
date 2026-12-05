@@ -196,7 +196,8 @@ impl Gallery {
                     ))
                     .child(
                         row()
-                            .child(
+                            .child(example(
+                                "gallery-reduce-motion",
                                 Switch::new(
                                     "reduce-motion-preview",
                                     "模拟减弱动效",
@@ -211,7 +212,7 @@ impl Gallery {
                                         });
                                     },
                                 )),
-                            )
+                            ))
                             .child("模拟减弱动效"),
                     ),
             )

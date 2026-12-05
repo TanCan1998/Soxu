@@ -1,6 +1,6 @@
 use gpui::{
-    Bounds, Entity, EntityInputHandler as _, Focusable as _, Modifiers, Pixels, TestAppContext,
-    VisualTestContext, point,
+    Bounds, Entity, EntityInputHandler as _, Focusable as _, Modifiers, MouseButton,
+    MouseDownEvent, OperatingSystem, Pixels, Point, TestAppContext, VisualTestContext, point,
 };
 use soxu_ui::{Palette, ThemeMode, frame_probe, px, theme::state};
 
@@ -37,6 +37,176 @@ fn group(gallery: &Entity<Gallery>, cx: &mut VisualTestContext, index: usize) {
     );
     cx.run_until_parked();
     assert_eq!(gallery.read_with(cx, |gallery, _| gallery.filter), index);
+}
+
+fn select_narrow(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) {
+    let widths = bounds(cx, "gallery-width");
+    cx.simulate_click(
+        point(widths.right() - px(32.0), widths.center().y),
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert!(gallery.read_with(cx, |gallery, _| gallery.narrow));
+}
+
+fn assert_tab_skips(cx: &mut VisualTestContext, disabled: &[Point<Pixels>]) {
+    let start = cx.update(|window, cx| window.focused(cx));
+    assert!(start.is_some());
+    for step in 0..40 {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        if let Some(focused) = cx.debug_bounds("focused-control") {
+            assert!(disabled.iter().all(|center| !focused.contains(center)));
+        }
+        if cx.update(|window, cx| window.focused(cx)) == start {
+            assert!(step > 0, "焦点必须经过至少一个其他可交互控件");
+            return;
+        }
+    }
+    panic!("焦点未回到起始控件");
+}
+
+#[gpui::test]
+fn disabled_buttons_and_form_controls_skip_tab_and_ignore_activation(cx: &mut TestAppContext) {
+    let (gallery, cx) = open(cx);
+    group(&gallery, cx, 1);
+    click(cx, "gallery-icon-enabled");
+    let last_action = |cx: &VisualTestContext| {
+        gallery.read_with(cx, |gallery, cx| gallery.basics.read(cx).last_button)
+    };
+    assert_eq!(last_action(cx), "信息");
+    let mut disabled = Vec::new();
+    for id in ["gallery-button-disabled", "gallery-icon-disabled"] {
+        disabled.push(bounds(cx, id).center());
+        click(cx, id);
+        cx.simulate_keystrokes("enter space");
+        assert_eq!(last_action(cx), "信息", "禁用控件触发：{id}");
+    }
+    click(cx, "gallery-icon-enabled");
+    assert_tab_skips(cx, &disabled);
+
+    group(&gallery, cx, 2);
+    click(cx, "gallery-switch");
+    let form_state = |cx: &VisualTestContext| {
+        gallery.read_with(cx, |gallery, _| {
+            let forms = &gallery.forms;
+            (
+                forms.switch_on,
+                forms.toggles,
+                forms.checked,
+                forms.segment,
+                forms.dropdown_open,
+                forms.dropdown_index,
+            )
+        })
+    };
+    let before = form_state(cx);
+    assert_eq!(before, (true, 1, true, 0, false, 0));
+    let disabled = [
+        bounds(cx, "gallery-switch-disabled").center(),
+        bounds(cx, "gallery-checkbox-disabled").center(),
+        bounds(cx, "gallery-segments").center(),
+        bounds(cx, "gallery-dropdown-disabled").center(),
+    ];
+    for center in disabled {
+        cx.simulate_click(center, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(form_state(cx), before);
+        cx.simulate_keystrokes("enter space");
+        cx.run_until_parked();
+        assert_eq!(form_state(cx), before);
+    }
+    click(cx, "gallery-checkbox");
+    assert_eq!(form_state(cx), (true, 1, false, 0, false, 0));
+    assert_tab_skips(cx, &disabled);
+}
+
+#[gpui::test]
+fn motion_switch_and_app_flag_disable_pulse_animation(cx: &mut TestAppContext) {
+    let (gallery, cx) = open(cx);
+    group(&gallery, cx, 1);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("pulse-animated").is_some());
+    click(cx, "gallery-reduce-motion");
+    assert!(cx.debug_bounds("pulse-animated").is_none());
+    assert!(!cx.update(|_, cx| cx.reduce_motion()));
+    click(cx, "gallery-reduce-motion");
+    assert!(cx.debug_bounds("pulse-animated").is_some());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("pulse-animated").is_none());
+}
+
+#[gpui::test]
+fn narrow_form_and_splitter_stay_within_preview_bounds(cx: &mut TestAppContext) {
+    let (gallery, cx) = open(cx);
+    select_narrow(&gallery, cx);
+    group(&gallery, cx, 2);
+    let preview = bounds(cx, "gallery-preview");
+    assert_eq!(preview.size.width, px(NARROW_WIDTH));
+    for id in ["gallery-text-field", "gallery-text-editor"] {
+        assert_horizontal_bounds(preview, bounds(cx, id));
+    }
+    let field = gallery.read_with(cx, |gallery, _| gallery.forms.field.clone());
+    click(cx, "gallery-text-field");
+    let text = "窄宽输入与横向滚动🧪".repeat(4);
+    cx.simulate_input(&text);
+    assert!(field.read_with(cx, |field, _| field.text() == text));
+    assert_horizontal_bounds(preview, bounds(cx, "gallery-text-field"));
+
+    group(&gallery, cx, 3);
+    cx.update(|window, _| window.activate_window());
+    click(cx, "gallery-reduce-motion");
+    gallery.update(cx, |gallery, cx| {
+        gallery.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let left = bounds(cx, "gallery-split-left");
+    let start = bounds(cx, "gallery-splitter").center();
+    let end = point(start.x + px(48.0), start.y);
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    assert_eq!(
+        bounds(cx, "gallery-split-left").size.width,
+        left.size.width + px(48.0)
+    );
+    let far_right = point(end.x + px(220.0), end.y);
+    cx.simulate_mouse_move(far_right, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    cx.simulate_mouse_up(far_right, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+
+    let handle = bounds(cx, "gallery-splitter");
+    let dragged_left = bounds(cx, "gallery-split-left");
+    let right = bounds(cx, "gallery-split-right");
+    let preview = bounds(cx, "gallery-preview");
+    for part in [dragged_left, handle, right] {
+        assert_horizontal_bounds(preview, part);
+    }
+    assert_eq!(dragged_left.right(), handle.left());
+    assert_eq!(handle.right(), right.left());
+    assert_eq!(right.size.width, px(80.0));
+
+    cx.simulate_event(MouseDownEvent {
+        position: handle.center(),
+        button: MouseButton::Left,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(handle.center(), MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "gallery-split-left").size.width, left.size.width);
+}
+
+fn assert_horizontal_bounds(outer: Bounds<Pixels>, inner: Bounds<Pixels>) {
+    assert!(inner.size.width > px(0.0));
+    assert!(inner.left() >= outer.left() && inner.right() <= outer.right());
 }
 
 #[gpui::test]
@@ -176,13 +346,7 @@ fn narrow_filter_and_frame_probe_keep_preview_usable(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("gallery-forms").is_none());
     let regular_button = bounds(cx, "long-button").size.width;
     let regular_badge = bounds(cx, "long-badge").size.width;
-    let widths = bounds(cx, "gallery-width");
-    cx.simulate_click(
-        point(widths.right() - px(32.0), widths.center().y),
-        Modifiers::default(),
-    );
-    cx.run_until_parked();
-    assert!(gallery.read_with(cx, |gallery, _| gallery.narrow));
+    select_narrow(&gallery, cx);
     let preview = bounds(cx, "gallery-preview");
     assert_eq!(preview.size.width, px(NARROW_WIDTH));
     for (id, regular_width) in [
@@ -223,9 +387,20 @@ fn shortcut_recorder_captures_and_restores_default(cx: &mut TestAppContext) {
     click(cx, "shortcut-recorder");
     assert!(gallery.read_with(cx, |gallery, _| gallery.forms.recording));
     cx.simulate_keystrokes("secondary-j");
-    assert!(gallery.read_with(cx, |gallery, _| {
-        !gallery.forms.recording && gallery.forms.keys.to_ascii_lowercase().ends_with('j')
-    }));
+    let (recording, keys, os) = gallery.read_with(cx, |gallery, cx| {
+        (
+            gallery.forms.recording,
+            gallery.forms.keys.clone(),
+            cx.platform_info().os,
+        )
+    });
+    let expected = if os == OperatingSystem::Mac {
+        "⌘J"
+    } else {
+        "ctrl-J"
+    };
+    assert!(!recording);
+    assert_eq!(keys.as_ref(), expected);
     click(cx, "shortcut-reset");
     assert_eq!(
         gallery.read_with(cx, |gallery, _| gallery.forms.keys.to_string()),

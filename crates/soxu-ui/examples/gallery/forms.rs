@@ -97,16 +97,27 @@ impl Gallery {
                     )),
             )
             .child(
-                SettingRow::new("disabled-switch-row", "禁用的开关").control(
-                    Switch::new("switch-disabled", "禁用的开关", !forms.switch_on).disabled(true),
-                ),
+                SettingRow::new("disabled-switch-row", "禁用的开关").control(example(
+                    "gallery-switch-disabled",
+                    Switch::new("switch-disabled", "禁用的开关", !forms.switch_on)
+                        .on_toggle(change(cx, |this, value: bool, _| {
+                            this.forms.switch_on = !value;
+                            this.forms.toggles += 1;
+                        }))
+                        .disabled(true),
+                )),
             )
             .child(example(
                 "gallery-checkbox",
                 Checkbox::new("checkbox-live", "接收通知", forms.checked)
                     .on_change(change(cx, |this, value, _| this.forms.checked = value)),
             ))
-            .child(Checkbox::new("checkbox-disabled", "禁用的复选框", false).disabled(true))
+            .child(example(
+                "gallery-checkbox-disabled",
+                Checkbox::new("checkbox-disabled", "禁用的复选框", forms.checked)
+                    .on_change(change(cx, |this, value, _| this.forms.checked = value))
+                    .disabled(true),
+            ))
             .child(
                 example(
                     "long-checkbox",
