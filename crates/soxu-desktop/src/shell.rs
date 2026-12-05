@@ -64,8 +64,8 @@ mod panels;
 mod panels_tests;
 
 use self::chrome::{
-    ChromeActions, SidebarSlide, SidebarView, StatusbarState, StatusbarView, TitlebarState,
-    TitlebarView,
+    ChromeActions, PanelSlide, SidebarSlide, SidebarView, StatusbarState, StatusbarView,
+    TitlebarState, TitlebarView,
 };
 use self::overlays::OverlayHost;
 use self::panels::{PanelDrag, RightPanelView};
@@ -165,6 +165,8 @@ pub struct WorkbenchShell {
     titlebar: Entity<TitlebarView>,
     sidebar: Entity<SidebarView>,
     sidebar_slide: SidebarSlide,
+    left_drawer_slide: PanelSlide,
+    left_drawer_leaving: bool,
     panel_drag: Option<PanelDrag>,
     statusbar: Entity<StatusbarView>,
     overlay_host: Entity<OverlayHost>,
@@ -299,6 +301,8 @@ impl WorkbenchShell {
             titlebar,
             sidebar,
             sidebar_slide,
+            left_drawer_slide: PanelSlide::new(0.0),
+            left_drawer_leaving: false,
             panel_drag: None,
             statusbar,
             overlay_host,
@@ -3160,6 +3164,20 @@ impl Render for WorkbenchShell {
         let plan = geometry.plan;
         let sidebar_docked = self.sidebar_is_docked(plan);
         let left_drawer_open = self.state.overlay.left_drawer_open();
+        // 保留可点击遮罩，并让固定宽度的内层跟随裁剪边界横向滑动。
+        let drawer_limit = (geometry.logical_width - crate::tokens::spacing::SPACE_8_PX).max(0.0);
+        let drawer_width = self.state.sidebar.width.min(drawer_limit);
+        let drawer_extent = self
+            .left_drawer_slide
+            .advance(
+                if left_drawer_open { drawer_width } else { 0.0 },
+                rendered(plan.sidebar) || self.state.reduce_motion,
+                window,
+                cx,
+            )
+            .min(drawer_width);
+        self.left_drawer_leaving = !left_drawer_open && drawer_extent > 0.0;
+        let mount_left_drawer = left_drawer_open || self.left_drawer_leaving;
         let inspector_docked = self.inspector_is_docked(plan);
         let (left_width, right_width) =
             self.docked_widths(self.last_viewport.0, sidebar_docked, inspector_docked);
@@ -3218,7 +3236,7 @@ impl Render for WorkbenchShell {
         } else {
             self.state.sidebar.width
         };
-        if !left_drawer_open
+        if !mount_left_drawer
             && let Some(sidebar) = self.sidebar_slide.render(
                 &self.sidebar,
                 left_width,
@@ -3296,12 +3314,15 @@ impl Render for WorkbenchShell {
         }
         root = root.child(body);
 
-        if left_drawer_open {
-            // 极窄窗口也要为关闭抽屉留出可点击的遮罩。
-            let available = (geometry.logical_width - crate::tokens::spacing::SPACE_8_PX).max(0.0);
-            let width = self.state.sidebar.width.min(available);
-            let mut sidebar_bounds = div().w(px(width)).h_full().flex_none();
+        if mount_left_drawer {
+            let mut sidebar_bounds = div().w(px(drawer_width)).h_full().flex_none();
             let sidebar_style = sidebar_bounds.style().clone();
+            let mut scrim = palette.surface_scrim;
+            scrim.a *= if drawer_width > 0.0 {
+                drawer_extent / drawer_width
+            } else {
+                0.0
+            };
             root = root.child(
                 div()
                     .id("left-drawer")
@@ -3316,10 +3337,24 @@ impl Render for WorkbenchShell {
                     .flex_row()
                     .tab_group()
                     .child(
-                        sidebar_bounds
-                            .id("left-drawer-panel")
-                            .track_focus(&self.left_drawer_focus)
-                            .child(self.sidebar.clone().cached(sidebar_style)),
+                        div()
+                            .debug_selector(|| "left-drawer-clip".into())
+                            .relative()
+                            .overflow_hidden()
+                            .h_full()
+                            .w(px(drawer_extent))
+                            .flex_none()
+                            .child(
+                                sidebar_bounds
+                                    .id("left-drawer-panel")
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .track_focus(&self.left_drawer_focus)
+                                    .role(gpui::Role::Group)
+                                    .aria_label("左侧抽屉")
+                                    .child(self.sidebar.clone().cached(sidebar_style)),
+                            ),
                     )
                     .child(
                         div()
@@ -3327,7 +3362,7 @@ impl Render for WorkbenchShell {
                             .debug_selector(|| "left-drawer-scrim".into())
                             .flex_1()
                             .h_full()
-                            .bg(palette.surface_scrim)
+                            .bg(scrim)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.dispatch_workbench(
                                     WorkbenchAction::ToggleDrawer(OverlayKind::LeftDrawer),
@@ -3335,7 +3370,11 @@ impl Render for WorkbenchShell {
                                     cx,
                                 );
                             })),
-                    ),
+                    )
+                    // 退场保留缓存视图和像素，鼠标不得再触发其中的按钮。
+                    .when(self.left_drawer_leaving, |drawer| {
+                        drawer.child(soxu_ui::motion::inert())
+                    }),
             );
         }
 
@@ -3522,10 +3561,22 @@ impl WorkbenchShell {
             };
             if let Some(scope) = drawer_scope {
                 soxu_ui::keynav::step_within(scope, !modifiers.shift, window, cx);
-            } else if modifiers.shift {
-                window.focus_prev(cx);
             } else {
-                window.focus_next(cx);
+                // 退场后焦点已归还标题栏，遍历时跳过仍用于绘制的左栏节点。
+                let start = window.focused(cx);
+                for _ in 0..512 {
+                    if modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    if !self.left_drawer_leaving
+                        || !self.left_drawer_focus.contains_focused(window, cx)
+                        || window.focused(cx) == start
+                    {
+                        break;
+                    }
+                }
             }
             cx.stop_propagation();
         }

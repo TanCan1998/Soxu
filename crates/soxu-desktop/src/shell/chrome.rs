@@ -424,23 +424,57 @@ fn sidebar_row(
         .into_any_element()
 }
 
-pub(super) struct SidebarSlide {
+pub(super) struct PanelSlide {
     width: WidthTween,
     target: f32,
     clock: FrameClock,
+}
+
+impl PanelSlide {
+    pub(super) fn new(width: f32) -> Self {
+        Self {
+            width: Self::settled_width(width, Instant::now()),
+            target: width,
+            clock: FrameClock::default(),
+        }
+    }
+
+    fn settled_width(width: f32, now: Instant) -> WidthTween {
+        WidthTween::new(width, Duration::from_millis(motion::PANEL_DURATION_MS), now)
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        target: f32,
+        immediate: bool,
+        window: &Window,
+        cx: &App,
+    ) -> f32 {
+        let now = Instant::now();
+        if self.target != target {
+            self.target = target;
+            self.width.retarget(target, now);
+            self.clock.lease(now);
+        }
+        let width = self.width.width(now, false);
+        if !immediate && (width - target).abs() > 0.01 && self.clock.tick(now, window, cx) {
+            return width;
+        }
+        self.clock.release();
+        self.width = Self::settled_width(target, now);
+        target
+    }
+}
+
+pub(super) struct SidebarSlide {
+    slide: PanelSlide,
     pulse: Entity<Pulse>,
 }
 
 impl SidebarSlide {
     pub(super) fn new(width: f32, palette: Palette, window: &mut Window, cx: &mut App) -> Self {
         Self {
-            width: WidthTween::new(
-                width,
-                Duration::from_millis(motion::PANEL_DURATION_MS),
-                Instant::now(),
-            ),
-            target: width,
-            clock: FrameClock::default(),
+            slide: PanelSlide::new(width),
             pulse: cx.new(|cx| Pulse::new(palette.semantic_success, window, cx)),
         }
     }
@@ -454,20 +488,7 @@ impl SidebarSlide {
         window: &Window,
         cx: &mut App,
     ) -> Option<Div> {
-        let now = Instant::now();
-        if self.target != target {
-            self.target = target;
-            self.width.retarget(target, now);
-            self.clock.lease(now);
-        }
-        let width = self
-            .width
-            .width(now, reduced || self.clock.idle(now, window, cx));
-        if (width - target).abs() > 0.01 {
-            self.clock.tick(now, window, cx);
-        } else {
-            self.clock.release();
-        }
+        let width = self.slide.advance(target, reduced, window, cx);
         if width <= 0.01 && target == 0.0 {
             return None;
         }
