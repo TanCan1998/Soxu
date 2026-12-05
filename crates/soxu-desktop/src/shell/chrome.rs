@@ -450,7 +450,7 @@ impl PanelSlide {
         window: &Window,
         cx: &App,
     ) -> f32 {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         if self.target != target {
             self.target = target;
             self.width.retarget(target, now);

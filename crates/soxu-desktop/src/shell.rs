@@ -167,6 +167,7 @@ pub struct WorkbenchShell {
     sidebar_slide: SidebarSlide,
     left_drawer_slide: PanelSlide,
     left_drawer_leaving: bool,
+    restore_left_drawer_focus: bool,
     panel_drag: Option<PanelDrag>,
     statusbar: Entity<StatusbarView>,
     overlay_host: Entity<OverlayHost>,
@@ -303,6 +304,7 @@ impl WorkbenchShell {
             sidebar_slide,
             left_drawer_slide: PanelSlide::new(0.0),
             left_drawer_leaving: false,
+            restore_left_drawer_focus: false,
             panel_drag: None,
             statusbar,
             overlay_host,
@@ -1207,7 +1209,16 @@ impl WorkbenchShell {
                     let _ = handle;
                     self.pending_focus = Some(target);
                 }
+                Effect::RestoreLeftDrawerFocus => {
+                    self.restore_left_drawer_focus = true;
+                    if self.pending_panel_focus == Some(FocusTarget::LeftDrawer) {
+                        self.pending_panel_focus = None;
+                    }
+                }
                 Effect::Focus(target) => {
+                    if target == FocusTarget::LeftDrawer {
+                        self.restore_left_drawer_focus = false;
+                    }
                     self.pending_panel_focus = Some(target);
                 }
                 // 目录选择器需要 `Window`：本路径只承载输入框/定时器事件，
@@ -1287,7 +1298,11 @@ impl WorkbenchShell {
                     };
                     handle.focus(window, cx);
                 }
+                Effect::RestoreLeftDrawerFocus => self.restore_left_drawer_focus = true,
                 Effect::Focus(target) => {
+                    if target == FocusTarget::LeftDrawer {
+                        self.restore_left_drawer_focus = false;
+                    }
                     let handle = self.panel_focus_handle(target, cx);
                     handle.focus(window, cx);
                 }
@@ -3178,6 +3193,18 @@ impl Render for WorkbenchShell {
             .min(drawer_width);
         self.left_drawer_leaving = !left_drawer_open && drawer_extent > 0.0;
         let mount_left_drawer = left_drawer_open || self.left_drawer_leaving;
+        if self.restore_left_drawer_focus && !mount_left_drawer {
+            let shell = cx.weak_entity();
+            // 与抽屉卸载使用同一帧，等布局提交后再交还可交互焦点。
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |this, cx| {
+                    if this.restore_left_drawer_focus && !this.state.overlay.left_drawer_open() {
+                        this.restore_left_drawer_focus = false;
+                        this.focus_handles.sidebar.focus(window, cx);
+                    }
+                });
+            });
+        }
         let inspector_docked = self.inspector_is_docked(plan);
         let (left_width, right_width) =
             self.docked_widths(self.last_viewport.0, sidebar_docked, inspector_docked);
@@ -3433,6 +3460,20 @@ impl Render for WorkbenchShell {
             .role(gpui::Role::Main)
             .aria_label("Soxu 工作台")
             .track_focus(&self.root_focus)
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                let toggle = key.key == "b"
+                    && key.modifiers.secondary(cx)
+                    && key.modifiers.number_of_modifiers() == 1;
+                if this.restore_left_drawer_focus && !toggle {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
+                if this.restore_left_drawer_focus {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.on_key_down(event, window, cx);
             }))
@@ -3561,22 +3602,10 @@ impl WorkbenchShell {
             };
             if let Some(scope) = drawer_scope {
                 soxu_ui::keynav::step_within(scope, !modifiers.shift, window, cx);
+            } else if modifiers.shift {
+                window.focus_prev(cx);
             } else {
-                // 退场后焦点已归还标题栏，遍历时跳过仍用于绘制的左栏节点。
-                let start = window.focused(cx);
-                for _ in 0..512 {
-                    if modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    if !self.left_drawer_leaving
-                        || !self.left_drawer_focus.contains_focused(window, cx)
-                        || window.focused(cx) == start
-                    {
-                        break;
-                    }
-                }
+                window.focus_next(cx);
             }
             cx.stop_propagation();
         }

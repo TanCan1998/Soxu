@@ -327,6 +327,8 @@ pub enum Effect {
     ResyncSnapshot,
     /// 把真实焦点还给某个控件。
     RestoreFocus(FocusReturn),
+    /// 左抽屉遮罩卸载后再将焦点还给标题栏开关。
+    RestoreLeftDrawerFocus,
     /// 把焦点送入面板（无窗口路径先登记，下一帧执行）。
     Focus(FocusTarget),
     /// 重新拉取工作区 Diff 清单（壳层负责解析工作区/会话 ID 与基准）。
@@ -1248,7 +1250,7 @@ impl WorkbenchState {
             OverlayOpen::Opened if self.overlay.left_drawer_open() => {
                 vec![Effect::Focus(FocusTarget::LeftDrawer)]
             }
-            OverlayOpen::Opened => vec![Effect::RestoreFocus(FocusReturn::SidebarToggle)],
+            OverlayOpen::Opened => vec![Effect::RestoreLeftDrawerFocus],
             OverlayOpen::AlreadyOpen => Vec::new(),
             OverlayOpen::RejectedModalLock => {
                 self.warn_locked("左栏抽屉", now_ms);
@@ -1790,6 +1792,12 @@ pub fn theme_label(mode: ThemeMode) -> &'static str {
 
 fn focus_effect(outcome: EscOutcome) -> Vec<Effect> {
     match outcome {
+        EscOutcome::ClosedDrawer {
+            kind: OverlayKind::LeftDrawer,
+            ..
+        } => {
+            vec![Effect::RestoreLeftDrawerFocus]
+        }
         EscOutcome::ClosedModal { focus }
         | EscOutcome::ClosedSearch { focus }
         | EscOutcome::ClosedDrawer { focus, .. } => vec![Effect::RestoreFocus(focus)],
@@ -2935,7 +2943,7 @@ mod tests {
             assert!(!state.sidebar.visible);
             assert_eq!(
                 state.dispatch(close, &narrow),
-                vec![Effect::RestoreFocus(FocusReturn::SidebarToggle)],
+                vec![Effect::RestoreLeftDrawerFocus],
             );
             assert!(!state.overlay.left_drawer_open());
             assert!(!state.sidebar.visible);
