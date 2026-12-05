@@ -735,31 +735,58 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
             matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::ResizePty(_)))
         );
     }
+    let terminal_focus = window
+        .update(cx, |shell, _, cx| {
+            shell.right_panel.read(cx).terminal_focus().clone()
+        })
+        .expect("取终端焦点句柄用于断言");
     click(visual, "terminal-output-scroll");
-    visual.simulate_keystrokes("tab");
-    let written = request().expect("Tab 应发送 PTY 补全");
-    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
-        if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
+    assert!(visual.update(|window, _| terminal_focus.is_focused(window)));
+    for (key, expected) in [("r", "r"), ("space", " "), ("enter", "\r"), ("tab", "\t")] {
+        visual.simulate_keystrokes(key);
+        let written = request().unwrap_or_else(|| panic!("{key} 未发送 PTY 输入"));
+        assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+            if matches!(command.as_ref(), RpcCommand::WritePty(args)
+                if args.pty_id == pty_id && args.data.as_str() == expected)));
+    }
+    visual.simulate_keystrokes("ctrl-l");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-line:受控终端回显").is_none());
+    window
+        .update(cx, |shell, _, _| {
+            let terminal = &shell.state.right_panel.terminal;
+            assert!(terminal.accepts_input());
+            assert!(
+                terminal
+                    .active()
+                    .is_some_and(|view| view.buffer.text().is_empty())
+            );
+        })
+        .expect("Ctrl+L 清空本地缓冲并保持连接");
+    assert!(request().is_none(), "本地清屏不发送 PTY 输入");
+
     visual.simulate_keystrokes("escape");
     window
         .update(cx, |shell, window, _| {
             assert!(shell.diff_focus.is_focused(window))
         })
         .expect("Esc 返回检视器");
+    assert!(request().is_none(), "Esc 不发送 PTY 输入");
+    for _ in 0..32 {
+        visual.simulate_keystrokes("tab");
+        assert!(request().is_none(), "进入终端前 Tab 只导航焦点");
+        if visual.update(|window, _| terminal_focus.is_focused(window)) {
+            break;
+        }
+    }
+    assert!(
+        visual.update(|window, _| terminal_focus.is_focused(window)),
+        "Tab 遍历必须能进入终端"
+    );
     visual.simulate_keystrokes("tab");
-    window
-        .update(cx, |shell, window, cx| {
-            assert!(!shell.diff_focus.is_focused(window));
-            assert!(
-                !shell
-                    .right_panel
-                    .read(cx)
-                    .terminal_focus()
-                    .is_focused(window)
-            );
-        })
-        .expect("离开输入态后继续遍历");
-    assert!(request().is_none(), "退出与遍历均不发送终端输入");
+    let written = request().expect("进入终端后 Tab 应发送补全");
+    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+        if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
 }
 
 #[gpui::test]
