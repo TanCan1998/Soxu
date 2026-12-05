@@ -488,6 +488,8 @@ async fn pending_overflow_forces_resync_snapshot() {
         .expect("绑定回环端口");
     let endpoint = endpoint_for(&listener);
 
+    let (overflow_disconnected_tx, overflow_disconnected_rx) =
+        tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         // 第一连接：一次灌入 1500 条，远超 1024 的已应用缓冲上限。
         let mut socket = accept(&listener).await;
@@ -498,7 +500,13 @@ async fn pending_overflow_forces_resync_snapshot() {
                 break;
             }
         }
-        let _ = socket.next().await;
+        // 等待客户端因 pending 溢出主动断开首连接，再发送确定性同步信号。
+        while let Some(frame) = socket.next().await {
+            if matches!(frame, Ok(Message::Close(_)) | Err(_)) {
+                break;
+            }
+        }
+        let _ = overflow_disconnected_tx.send(());
 
         // 溢出重连后必须取到新快照，且不再推送旧流事件。
         let mut socket = accept(&listener).await;
@@ -526,8 +534,11 @@ async fn pending_overflow_forces_resync_snapshot() {
         .expect("应在预算内收到首屏快照");
     assert!(matches!(steps.first(), Some(Step::Snapshot(10))));
 
-    // 暂停消费，制造 pending 溢出。
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // 暂停消费直至确定观察到客户端因 pending 溢出断开首连接（消除固定 700ms 睡眠竞态）。
+    tokio::time::timeout(TEST_BUDGET, overflow_disconnected_rx)
+        .await
+        .expect("应在预算内观察到客户端因 pending 溢出断开首连接")
+        .expect("stub 服务端应发送溢出断连信号");
 
     let mut timeline = Vec::new();
     let collect = async {
