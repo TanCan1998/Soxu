@@ -1,6 +1,6 @@
 # Soxu #309 四视口与交互证据矩阵
 
-本轮证据均来自源码 `3d8c80cd34d0447295133b48ee7f187e0e457cab`、Anode Session 4、96 DPI。截图与 sidecar 在 `%TEMP%/soxu-qa-309-r4/shots/`。目录内的工作区及 ConPTY 帧保存在本机，报告仅引用文件名和哈希。完整验收口径见 [r4 真机验收](desktop-preview-qa-r4-2026-12-05.md)。
+首次全量验收证据来自 `3d8c80cd34d0447295133b48ee7f187e0e457cab`，R1 增量截图的源码身份另列。两轮均使用 Anode Session 4、96 DPI。截图与 sidecar 在 `%TEMP%/soxu-qa-309-r4/shots/`。目录内的工作区及 ConPTY 帧保存在本机，报告仅引用文件名和哈希。完整验收口径见 [r4 真机验收](desktop-preview-qa-r4-2026-12-05.md)。
 
 ## 四视口 × 四模式
 
@@ -27,7 +27,7 @@
 
 ## 截图证据的脚本原始表
 
-执行 `pwsh -NoProfile -File scripts/verify-evidence.ps1 -EvidenceDir "$env:TEMP/soxu-qa-309-r4" -FailOnMissingSidecar`，退出 `0`，79 张 PNG 均有同名 sidecar。以下表格直接摘自脚本输出。
+首次验收执行 `pwsh -NoProfile -File scripts/verify-evidence.ps1 -EvidenceDir "$env:TEMP/soxu-qa-309-r4" -FailOnMissingSidecar`，退出 `0`，原有 79 张 PNG 均有同名 sidecar。以下表格直接摘自首次脚本输出。
 
 | 截图 | 字节 | SHA-256 | frames |
 | :--- | ---: | :--- | :--- |
@@ -110,3 +110,23 @@
 | `package-empty-cold2-1120x720.png` | 37897 | `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动空态.cmd 冷启动 2；无 daemon / result=已采集 |
 | `package-fixture-cold1-1120x720.png` | 42566 | `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动预览.cmd 冷启动 1；无 daemon / result=已采集 |
 | `package-fixture-cold2-1120x720.png` | 42566 | `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动预览.cmd 冷启动 2；无 daemon / result=已采集 |
+
+## R1 增量对比与冷启动
+
+以下 13 张均来自 `73370550fe23b935849109ae9bfc368752a6b361`。其中 9 张记录左抽屉焦点和右抽屉断点，4 张记录共享目录冷启动。保留的 79 张首次验收帧仍绑定其原源码。R1 复跑同一截图核对脚本，92 张 PNG 与 92 个 sidecar 全部通过，退出 0。
+
+| 截图 | 字节 | SHA-256 | frames |
+| :--- | ---: | :--- | :--- |
+| `r1-left-closed-800x600.png` | 22293 | `F9D0655B44C8EF7C5B44930641D6F5C884F4C38B7C18514866B4304768BEF998` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=800×600 左抽屉初态 / result=已采集 |
+| `r1-left-escape.png` | 22754 | `0F1713225A3B4884D2AD97EB2D101E436DD20D2308E4F112029D1719640FAE5B` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=Esc 还焦至原左栏开关 / result=已采集 |
+| `r1-left-open.png` | 14874 | `33BEBC4B93156AD09D3D1668D7926BF9114D3735898285DF8FADD0EF0D4E305A` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=正常动效左抽屉展开稳定后 / result=已采集 |
+| `r1-left-shift-tab.png` | 14874 | `33BEBC4B93156AD09D3D1668D7926BF9114D3735898285DF8FADD0EF0D4E305A` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=连续 6 次 Shift+Tab 后焦点仍在左抽屉 / result=已采集 |
+| `r1-left-tab.png` | 14874 | `33BEBC4B93156AD09D3D1668D7926BF9114D3735898285DF8FADD0EF0D4E305A` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=连续 6 次 Tab 后焦点仍在左抽屉 / result=已采集 |
+| `r1-package-empty-cold1-1120x720.png` | 37897 | `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动空态.cmd 冷启动 1，运行共享 r4 目录中的程序 / result=已采集 |
+| `r1-package-empty-cold2-1120x720.png` | 37897 | `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动空态.cmd 冷启动 2，运行共享 r4 目录中的程序 / result=已采集 |
+| `r1-package-fixture-cold1-1120x720.png` | 42566 | `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动预览.cmd 冷启动 1，运行共享 r4 目录中的程序 / result=已采集 |
+| `r1-package-fixture-cold2-1120x720.png` | 42566 | `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=启动预览.cmd 冷启动 2，运行共享 r4 目录中的程序 / result=已采集 |
+| `r1-right-narrow-1119x720.png` | 32876 | `2E3123B9C0ED3B98065FE68166665185BA5B95423F6D8F7042F75A5796CA6B44` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=缩回 1119px 后保持抽屉关闭 / result=已采集 |
+| `r1-right-open.png` | 33627 | `D3B24247E9F692BDCC9C667C83CA9E92918ADD193980AD857E890DA7B651EB38` | method=Anode seat + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=1119px Ctrl+J 后右抽屉覆盖 / result=已采集 |
+| `r1-right-ready-1119x720.png` | 32902 | `31AB504081FBFBE8207444DF7D2A6EB973302A309DD16A4541DC0908096B87ED` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=1119px 右栏未并排 / result=已采集 |
+| `r1-right-widen-1120x720.png` | 40547 | `F31CE06EBAEA194DC77E8F0D7416305C6C46FDD4A76295F79083E4AD66C6E053` | method=Anode seat resize + PrintWindow(PW_RENDERFULLCONTENT) 窗口尺寸建图 + ClientToScreen 裁剪 / request_id=n/a / behavior=到 1120px 后转为并排，覆盖层移除 / result=已采集 |
