@@ -151,11 +151,17 @@ impl Gallery {
                                 this.forms.dropdown_index = index
                             })),
                     ))
-                    .child(Dropdown::new(
-                        "dropdown-disabled",
-                        "禁用的下拉框",
-                        ["按名称", "按时间"],
-                    )),
+                    .child(
+                        example(
+                            "gallery-dropdown-disabled",
+                            Dropdown::new(
+                                "dropdown-disabled",
+                                "下拉框（禁用）",
+                                ["按名称", "按时间"],
+                            ),
+                        )
+                        .opacity(0.55),
+                    ),
             )
             .child(caption(palette, "下拉菜单支持方向键、Esc 和点外关闭"));
         let shortcut = row()
