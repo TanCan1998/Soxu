@@ -436,6 +436,12 @@ impl SettingsDialog {
         self.preferences.density = density;
     }
 
+    /// 记录左右栏宽度（拖动与双击重置时由壳层写回）。
+    pub fn set_panel_widths(&mut self, sidebar: u16, inspector: u16) {
+        self.preferences.left_sidebar_width = sidebar;
+        self.preferences.right_inspector_width = inspector;
+    }
+
     /// 把减弱动效写回偏好（由壳层偏好存储统一驱动宿主开关）。
     pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
         self.preferences.reduce_motion = reduce_motion;

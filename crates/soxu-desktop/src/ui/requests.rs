@@ -25,6 +25,8 @@ pub enum PendingRequestKind {
     CreateSession,
     /// 下发偏好（在线权威落库）。
     UpdatePreferences,
+    /// 列出当前工作区调度。
+    ListSchedules,
     /// 归档或恢复目标。
     Archive,
     /// 取消注册工作区。
@@ -80,6 +82,7 @@ impl PendingRequestKind {
             Self::CreateQuickChat => "已新建快速对话",
             Self::CreateSession => "已新建会话",
             Self::UpdatePreferences => crate::i18n::text::PREF_SAVED,
+            Self::ListSchedules => crate::i18n::text::shell::SCHEDULES_LOADED,
             Self::Archive => crate::i18n::text::ARCHIVE_UPDATED,
             Self::ForgetWorkspace => crate::i18n::text::FORGET_DONE,
             Self::DetachSubagent => crate::i18n::text::DETACH_DONE,
@@ -112,6 +115,7 @@ impl PendingRequestKind {
             Self::CreateQuickChat => "新建快速对话失败",
             Self::CreateSession => "新建会话失败",
             Self::UpdatePreferences => crate::i18n::text::PREF_SAVE_FAILED,
+            Self::ListSchedules => crate::i18n::text::shell::SCHEDULES_LOAD_FAILED,
             Self::Archive => crate::i18n::text::ARCHIVE_FAILED,
             Self::ForgetWorkspace => crate::i18n::text::FORGET_FAILED,
             Self::DetachSubagent => crate::i18n::text::DETACH_FAILED,
@@ -147,6 +151,13 @@ impl PendingRequestKind {
 pub enum RequestContext {
     /// 空态首条消息，关联建聊及后续提交两次 RPC。
     QuickChatFirstMessage,
+    /// 回填或回滚偏好时核对请求版本，避免覆盖较新的用户操作。
+    Preferences {
+        previous: Box<soxu_protocol::SoxuPreferences>,
+        requested: Box<soxu_protocol::SoxuPreferences>,
+    },
+    /// 将调度列表绑定到发起请求时的工作区。
+    Schedules { workspace_id: String },
     /// 归档/恢复一个目标。
     Archive {
         target: soxu_protocol::SessionTarget,

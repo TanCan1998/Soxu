@@ -76,8 +76,28 @@ impl WorkbenchShell {
             error.remediation_zh.trim()
         );
         match (kind, context) {
+            (
+                PendingRequestKind::UpdatePreferences,
+                Some(RequestContext::Preferences {
+                    previous,
+                    requested,
+                }),
+            ) if self.preferences.current() == requested.as_ref() => {
+                self.preference_rollback = Some(*previous);
+                cx.notify();
+            }
             (_, Some(RequestContext::QuickChatFirstMessage)) => {
                 self.fail_first_message(&message, cx)
+            }
+            (
+                PendingRequestKind::ListSchedules,
+                Some(RequestContext::Schedules { workspace_id }),
+            ) => {
+                self.set_schedule_result(
+                    &workspace_id,
+                    schedules::SchedulePanel::Failed(message),
+                    cx,
+                );
             }
             (PendingRequestKind::SubmitTurn, _) => {
                 self.composer
@@ -206,6 +226,44 @@ impl WorkbenchShell {
         }
         match (kind, context) {
             (
+                PendingRequestKind::UpdatePreferences,
+                Some(RequestContext::Preferences {
+                    previous,
+                    requested,
+                }),
+            ) => {
+                if self.preferences.current() == requested.as_ref() {
+                    if let RpcResultData::PreferencesUpdated(preferences) = result {
+                        self.sync_preferences(preferences.clone(), window, cx);
+                    } else {
+                        let error = unexpected_result_error();
+                        self.sync_preferences(*previous, window, cx);
+                        self.push_error_toast(
+                            kind.failure_title(),
+                            error.summary_zh,
+                            error.remediation_zh,
+                            cx,
+                        );
+                    }
+                }
+                return;
+            }
+            (
+                PendingRequestKind::ListSchedules,
+                Some(RequestContext::Schedules { workspace_id }),
+            ) => {
+                let panel = match result {
+                    RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(list))
+                        if list.workspace_id == workspace_id =>
+                    {
+                        schedules::SchedulePanel::Loaded(list.schedules.clone())
+                    }
+                    _ => schedules::SchedulePanel::Failed(unexpected_result_error().summary_zh),
+                };
+                self.set_schedule_result(&workspace_id, panel, cx);
+                return;
+            }
+            (
                 PendingRequestKind::SubmitTurn,
                 Some(RequestContext::SubmitTurn {
                     session_id,
@@ -228,22 +286,32 @@ impl WorkbenchShell {
                     return;
                 }
             }
+            (PendingRequestKind::Archive | PendingRequestKind::ForgetWorkspace, _)
+                if matches!(result, RpcResultData::Ack) =>
+            {
+                self.resync_snapshot(cx);
+            }
+            (PendingRequestKind::DetachSubagent, Some(RequestContext::DetachSubagent { .. }))
+                if let RpcResultData::SubagentDetached(session) = result =>
+            {
+                self.composer
+                    .update(cx, |composer, cx| composer.update_session(session, cx));
+                self.state.tabs.open(SessionTab::from_summary(session));
+            }
             (
                 PendingRequestKind::Archive
                 | PendingRequestKind::ForgetWorkspace
                 | PendingRequestKind::DetachSubagent,
                 _,
             ) => {
-                if let RpcResultData::SubagentDetached(session) = result {
-                    self.state.tabs.open(SessionTab::from_summary(session));
-                }
-                self.dispatch_action(WorkbenchAction::RefreshSnapshot, cx);
-                self.toasts_push(
-                    ToastLevel::Success,
-                    kind.success_label().to_owned(),
-                    None,
+                let error = unexpected_result_error();
+                self.push_error_toast(
+                    kind.failure_title(),
+                    error.summary_zh,
+                    error.remediation_zh,
                     cx,
                 );
+                return;
             }
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 if !matches!(result, RpcResultData::Ack) {

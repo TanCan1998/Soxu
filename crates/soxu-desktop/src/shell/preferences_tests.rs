@@ -24,15 +24,16 @@ fn open_shell(cx: &mut TestAppContext) -> gpui::WindowHandle<WorkbenchShell> {
 fn sibling_counts(
     window: &gpui::WindowHandle<WorkbenchShell>,
     cx: &mut TestAppContext,
-) -> [usize; 5] {
+) -> [usize; 6] {
     window
-        .update(cx, |shell, _, _| {
+        .update(cx, |shell, _, cx| {
             [
                 shell.titlebar.entity_id(),
                 shell.sidebar.entity_id(),
                 shell.statusbar.entity_id(),
                 shell.timeline.entity_id(),
                 shell.right_panel.entity_id(),
+                shell.composer.entity_id(),
             ]
         })
         .expect("工作台已挂载")
@@ -64,6 +65,52 @@ fn idempotent_preference_sync_does_not_repaint_siblings(cx: &mut TestAppContext)
         before,
         "同一偏好重复回填不得重绘兄弟缓存视图"
     );
+}
+
+#[gpui::test]
+fn locale_and_left_width_changes_preserve_unrelated_cached_views(cx: &mut TestAppContext) {
+    let window = open_shell(cx);
+    let initial = SoxuPreferences::default();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.sync_preferences(initial, window, cx)
+        })
+        .expect("初始化偏好");
+    cx.run_until_parked();
+    let before = sibling_counts(&window, cx);
+    window
+        .update(cx, |shell, window, cx| {
+            use crate::ui::views::WorkbenchHost;
+            shell.dispatch_workbench(
+                super::WorkbenchAction::SetLocale("en-US".into()),
+                window,
+                cx,
+            );
+            assert_eq!(shell.i18n.active_locale(), "en-US");
+            assert_eq!(soxu_ui::labels::current(cx).close.as_ref(), "Close");
+        })
+        .expect("切换语言");
+    cx.run_until_parked();
+    let localized = sibling_counts(&window, cx);
+    assert_eq!(localized[5], before[5], "切换语言不得重绘空态输入舱");
+    assert_eq!(localized[3], before[3], "切换语言不得重绘对话内容面");
+    window
+        .update(cx, |shell, window, cx| {
+            use crate::ui::views::WorkbenchHost;
+            shell.dispatch_workbench(
+                super::WorkbenchAction::SetPanelWidth {
+                    panel: super::PanelId::Sidebar,
+                    width: 290.0,
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("单独修改左栏宽度");
+    cx.run_until_parked();
+    let resized = sibling_counts(&window, cx);
+    assert_eq!(resized[0], localized[0], "调宽左栏不能重绘顶栏");
+    assert_eq!(resized[2], localized[2], "调宽左栏不能重绘底栏");
 }
 
 #[gpui::test]

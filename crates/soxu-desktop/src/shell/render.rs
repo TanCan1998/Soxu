@@ -90,7 +90,7 @@ impl Render for WorkbenchShell {
             .size_full()
             .bg(palette.surface_canvas)
             .text_color(palette.text_primary)
-            .font_family(crate::font::UiFontPreset::InterNoto.primary_family());
+            .font_family(soxu_ui::theme::typography::current(cx).ui_family);
 
         let mut titlebar_bounds = div()
             .w_full()
@@ -169,7 +169,9 @@ impl Render for WorkbenchShell {
                 canvas = canvas.child(views::render_tab_strip(
                     &self.state.tabs,
                     &palette,
+                    &self.i18n,
                     (geometry.logical_width - left_width - right_width).max(0.0),
+                    window,
                     cx,
                 ));
             }
@@ -312,7 +314,8 @@ impl Render for WorkbenchShell {
             );
         }
 
-        root.children(soxu_ui::frame_probe::marker())
+        root.children(self.schedules_dialog(cx))
+            .children(soxu_ui::frame_probe::marker())
             .id("workbench-root")
             .role(gpui::Role::Main)
             .aria_label(copy::WORKBENCH_LABEL)

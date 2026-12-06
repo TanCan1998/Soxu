@@ -160,11 +160,10 @@ impl WorkbenchShell {
                         cx,
                     );
                 }
-                Effect::SyncTheme(mode) => self.begin_theme_transition(mode, cx),
-                Effect::SyncLocale(locale) => {
-                    self.i18n.set_locale(&locale);
-                }
-                Effect::ApplyPreferences | Effect::ApplyPreferencesWithFontSize(_) => {
+                Effect::SyncTheme(_)
+                | Effect::SyncLocale(_)
+                | Effect::ApplyPreferences
+                | Effect::ApplyPreferencesWithFontSize(_) => {
                     self.apply_preferences(cx);
                 }
                 Effect::SearchAction(action) => {
@@ -256,11 +255,10 @@ impl WorkbenchShell {
                         cx,
                     );
                 }
-                Effect::SyncTheme(mode) => self.begin_theme_transition(mode, cx),
-                Effect::SyncLocale(locale) => {
-                    self.i18n.set_locale(&locale);
-                }
-                Effect::ApplyPreferences | Effect::ApplyPreferencesWithFontSize(_) => {
+                Effect::SyncTheme(_)
+                | Effect::SyncLocale(_)
+                | Effect::ApplyPreferences
+                | Effect::ApplyPreferencesWithFontSize(_) => {
                     self.apply_preferences_with_window(window, cx);
                 }
                 Effect::SearchAction(action) => {

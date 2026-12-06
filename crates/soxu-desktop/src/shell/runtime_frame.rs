@@ -49,8 +49,17 @@ impl WorkbenchShell {
             });
         }
 
-        if self.pending_preferences {
-            self.apply_preferences_with_window(window, cx);
+        if let Some(previous) = self.preference_rollback.take() {
+            self.sync_preferences(previous, window, cx);
+            self.sync_chrome(cx);
+        }
+        if std::mem::take(&mut self.pending_preferences) {
+            let shell = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.apply_preferences_with_window(window, cx)
+                });
+            });
         }
         let tab_active = self.state.tabs.active_id().map(str::to_owned);
         self.composer.update(cx, |composer, cx| {
@@ -169,8 +178,9 @@ impl WorkbenchShell {
             || self.state.reduce_motion
             || target != transition.to
         {
+            let target = transition.to;
             self.theme_transition = None;
-            None
+            Some(target)
         } else {
             Some(Palette::lerp(
                 &transition.from,

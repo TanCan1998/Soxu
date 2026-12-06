@@ -78,9 +78,13 @@ mod render;
 mod request_results;
 mod requests_out;
 mod runtime_frame;
+mod schedules;
+mod snapshot_events;
 mod snapshot_sync;
 mod subagents;
 mod terminal;
+#[cfg(test)]
+mod wave_b_tests;
 
 use self::chrome::{
     ChromeActions, PanelSlide, SidebarSlide, SidebarView, StatusbarState, StatusbarView,
@@ -149,6 +153,7 @@ pub struct WorkbenchShell {
     first_message: Option<quick_chat::FirstMessage>,
     /// 无窗口路径登记的待应用偏好。
     pending_preferences: bool,
+    preference_rollback: Option<soxu_protocol::SoxuPreferences>,
     /// 唯一偏好存储（在线权威回填与离线落盘的唯一入口）。
     preferences: crate::preferences::PreferencesStore,
     /// 运行中打断的客户端两阶段协调（停止确认 + 空闲事件）。
@@ -170,6 +175,8 @@ pub struct WorkbenchShell {
     force_timeline_flush: bool,
     /// 主题过渡（`None` 表示无过渡）。
     theme_transition: Option<ThemeTransition>,
+    schedule_panel: Option<schedules::SchedulePanel>,
+    schedule_return_focus: Option<FocusHandle>,
     theme_frame_pending: bool,
     /// 当前毫秒时钟（由定时器推进）。
     now_ms: u64,

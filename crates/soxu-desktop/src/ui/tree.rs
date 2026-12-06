@@ -51,6 +51,8 @@ pub enum SidebarRowKind {
         /// 工作区标识。
         workspace_id: String,
     },
+    /// 已归档快速对话。
+    ArchivedQuickChat { chat_id: String },
     /// 已归档会话。
     ArchivedSession {
         /// 会话标识。
@@ -119,6 +121,7 @@ impl SidebarRow {
             SidebarRowKind::ArchivedWorkspace { workspace_id } => {
                 format!("archived-workspace:{workspace_id}")
             }
+            SidebarRowKind::ArchivedQuickChat { chat_id } => format!("archived-chat:{chat_id}"),
             SidebarRowKind::ArchivedSession { session_id } => {
                 format!("archived-session:{session_id}")
             }
@@ -159,7 +162,12 @@ impl SidebarTree {
             .iter()
             .filter(|chat| !chat.archived)
             .collect();
-        quick_chats.sort_by(|left, right| left.title.cmp(&right.title));
+        quick_chats.sort_by(|left, right| {
+            left.bucket
+                .priority_rank()
+                .cmp(&right.bucket.priority_rank())
+                .then_with(|| left.title.cmp(&right.title))
+        });
 
         let quick_chat_count = quick_chats.len();
         let quick_expanded = expanded.contains("quick-chat");
@@ -184,7 +192,7 @@ impl SidebarTree {
                     },
                     label: chat.title.clone(),
                     subtitle: Some(chat.agent_id.clone()),
-                    status: TreeStatus::Idle,
+                    status: TreeStatus::from_bucket(chat.bucket),
                     depth: 1,
                     expandable: false,
                     expanded: false,
@@ -296,7 +304,18 @@ impl SidebarTree {
             .collect();
         archived_sessions.sort_by(|left, right| left.session_id.cmp(&right.session_id));
 
-        let archived_total = archived_workspaces.len() + archived_sessions.len();
+        let mut archived_chats: Vec<_> = snapshot
+            .quick_chats
+            .iter()
+            .filter(|chat| chat.archived)
+            .collect();
+        archived_chats.sort_by(|left, right| {
+            left.title
+                .cmp(&right.title)
+                .then_with(|| left.chat_id.cmp(&right.chat_id))
+        });
+        let archived_total =
+            archived_workspaces.len() + archived_sessions.len() + archived_chats.len();
         let archived_expanded = expanded.contains("archived");
         rows.push(SidebarRow {
             kind: SidebarRowKind::ArchivedGroup,
@@ -318,6 +337,22 @@ impl SidebarTree {
                     },
                     label: workspace.branch.clone(),
                     subtitle: None,
+                    status: TreeStatus::Idle,
+                    depth: 1,
+                    expandable: false,
+                    expanded: false,
+                    badge: None,
+                    active: false,
+                    archived: true,
+                });
+            }
+            for chat in archived_chats {
+                rows.push(SidebarRow {
+                    kind: SidebarRowKind::ArchivedQuickChat {
+                        chat_id: chat.chat_id.clone(),
+                    },
+                    label: chat.title.clone(),
+                    subtitle: Some(chat.agent_id.clone()),
                     status: TreeStatus::Idle,
                     depth: 1,
                     expandable: false,
@@ -369,7 +404,12 @@ fn workspace_status(snapshot: &StateSnapshot, workspace: &WorkspaceSummary) -> T
             TurnLifecycleState::Idle => 2,
         })
         .unwrap_or(TurnLifecycleState::Idle);
-    TabStatus::resolve(workspace.bucket, lifecycle)
+    match workspace.bucket {
+        WorkspaceBucket::NeedsInput | WorkspaceBucket::Failed => {
+            TabStatus::from_bucket(workspace.bucket)
+        }
+        bucket => TabStatus::resolve(bucket, lifecycle),
+    }
 }
 
 fn empty_row(reason: EmptyReason) -> SidebarRow {

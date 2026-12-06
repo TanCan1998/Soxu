@@ -13,6 +13,11 @@ impl WorkbenchHost for WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let save_width = self.panel_drag.is_none()
+            && matches!(
+                action,
+                WorkbenchAction::SetPanelWidth { .. } | WorkbenchAction::ResetPanelWidth(_)
+            );
         let effects = {
             let ctx = views::action_context(
                 self.now_ms,
@@ -25,6 +30,9 @@ impl WorkbenchHost for WorkbenchShell {
             self.bus.dispatch(&mut self.state, action, &ctx)
         };
         self.apply_effects(effects, window, cx);
+        if save_width {
+            self.apply_preferences_with_window(window, cx);
+        }
         self.rebuild_rows(None);
         self.sync_fields(cx);
         self.sync_chrome(cx);

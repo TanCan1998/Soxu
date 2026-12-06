@@ -5,13 +5,21 @@ use crate::ui::state::{Density, WorkbenchAction};
 use crate::ui::status::{status_color, status_dot};
 use crate::ui::tree::{SidebarRow, SidebarRowKind, TreeStatus};
 use gpui::{
-    App, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::*, px, uniform_list,
+    App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString,
+    Styled, Window, div, prelude::*, px, uniform_list,
 };
 use soxu_ui::Icon;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant, IconButton};
+use soxu_ui::components::{
+    Badge, BadgeTone, Button, ButtonVariant, Collapsible, CollapsibleState, IconButton,
+};
 use soxu_ui::motion::{FrameClock, Pulse, WidthTween};
 use std::time::{Duration, Instant};
+
+#[derive(Default, PartialEq)]
+pub(in crate::shell) struct SidebarInbox {
+    pub(in crate::shell) entries: Option<Vec<(String, String)>>,
+    pub(in crate::shell) pending_count: usize,
+}
 
 pub(in crate::shell) struct SidebarView {
     actions: ChromeActions,
@@ -20,10 +28,16 @@ pub(in crate::shell) struct SidebarView {
     density: Density,
     palette: Palette,
     import_history_open: bool,
+    inbox: SidebarInbox,
+    archive: Entity<CollapsibleState>,
 }
 
 impl SidebarView {
-    pub(in crate::shell) fn new(actions: ChromeActions, palette: Palette) -> Self {
+    pub(in crate::shell) fn new(
+        actions: ChromeActions,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             actions,
             rows: Default::default(),
@@ -31,6 +45,8 @@ impl SidebarView {
             density: Density::default(),
             palette,
             import_history_open: false,
+            inbox: SidebarInbox::default(),
+            archive: cx.new(|_| CollapsibleState::new()),
         }
     }
 
@@ -45,14 +61,17 @@ impl SidebarView {
         density: Density,
         palette: Palette,
         import_history_open: bool,
+        inbox: SidebarInbox,
         cx: &mut Context<Self>,
     ) {
         if self.rows.as_ref() != rows
             || self.density != density
             || self.palette != palette
             || self.import_history_open != import_history_open
+            || self.inbox != inbox
         {
             self.import_history_open = import_history_open;
+            self.inbox = inbox;
             if self.rows.as_ref() != rows {
                 self.has_running_selection = rows
                     .iter()
@@ -74,13 +93,20 @@ impl Render for SidebarView {
         let density = self.density;
         let rows = self.rows.clone();
         let actions = self.actions.clone();
-        let list = uniform_list("sidebar-project-tree", rows.len(), move |range, _, _| {
-            rows.get(range)
-                .into_iter()
-                .flatten()
-                .map(|row| sidebar_row(row, density, &palette, &actions))
-                .collect()
-        })
+        let archived_at = rows
+            .iter()
+            .position(|row| matches!(row.kind, SidebarRowKind::ArchivedGroup));
+        let list = uniform_list(
+            "sidebar-project-tree",
+            archived_at.unwrap_or(rows.len()),
+            move |range, _, _| {
+                rows.get(range)
+                    .into_iter()
+                    .flatten()
+                    .map(|row| sidebar_row(row, density, &palette, &actions))
+                    .collect()
+            },
+        )
         .flex_1()
         .min_h_0()
         .min_w_0();
@@ -113,6 +139,21 @@ impl Render for SidebarView {
                     ),
             )
             .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(soxu_ui::sp(spacing::SPACE_2_PX))
+                    .child(
+                        Button::new("sidebar-inbox", crate::i18n::text::shell::INBOX_LABEL)
+                            .variant(ButtonVariant::Ghost)
+                            .leading(Icon::Inbox)
+                            .on_click(self.actions.control(WorkbenchAction::ToggleInbox)),
+                    )
+                    .children((self.inbox.pending_count > 0).then(|| {
+                        Badge::new(self.inbox.pending_count.to_string(), BadgeTone::Warning)
+                    })),
+            )
+            .child(
                 div().px(px(spacing::SPACE_2_PX)).child(
                     Button::new(
                         "sidebar-open-workspace",
@@ -123,7 +164,51 @@ impl Render for SidebarView {
                     .on_click(self.actions.control(WorkbenchAction::OpenWorkspace)),
                 ),
             )
+            .when_some(self.inbox.entries.as_ref(), |column, entries| {
+                column.child(
+                    div()
+                        .id("sidebar-inbox-items")
+                        .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
+                        .overflow_y_scroll()
+                        .children(entries.iter().enumerate().map(|(index, (session, title))| {
+                            Button::new(("inbox-entry", index), title.clone())
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(
+                                    self.actions
+                                        .control(WorkbenchAction::ActivateSession(session.clone())),
+                                )
+                        })),
+                )
+            })
             .child(list)
+            .children(archived_at.and_then(|index| {
+                let archived = self.rows.get(index)?;
+                let items = self.rows.get(index + 1..)?;
+                let actions = self.actions.clone();
+                Some(
+                    Collapsible::new("sidebar-archived", archived.label.clone(), &self.archive)
+                        .icon(Icon::Archive)
+                        .open(archived.expanded)
+                        .on_toggle(move |_, window, cx| {
+                            actions.send(
+                                WorkbenchAction::ToggleTreeNode("archived".to_owned()),
+                                window,
+                                cx,
+                            )
+                        })
+                        .content(
+                            div()
+                                .id("sidebar-archived-items")
+                                .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
+                                .overflow_y_scroll()
+                                .children(
+                                    items.iter().map(|row| {
+                                        sidebar_row(row, density, &palette, &self.actions)
+                                    }),
+                                ),
+                        ),
+                )
+            }))
             .child(
                 div()
                     .flex_none()
@@ -180,6 +265,12 @@ fn sidebar_row(
                 archived: false,
             }
         }
+        SidebarRowKind::ArchivedQuickChat { chat_id } => WorkbenchAction::SetArchived {
+            target: soxu_protocol::SessionTarget::QuickChat {
+                chat_id: chat_id.clone(),
+            },
+            archived: false,
+        },
         SidebarRowKind::ArchivedSession { session_id } => WorkbenchAction::SetSessionArchived {
             session_id: session_id.clone(),
             archived: false,
@@ -194,8 +285,10 @@ fn sidebar_row(
         }
     };
     let archive_action = match &row.kind {
-        SidebarRowKind::QuickChat { chat_id } => Some(WorkbenchAction::SetSessionArchived {
-            session_id: chat_id.clone(),
+        SidebarRowKind::QuickChat { chat_id } => Some(WorkbenchAction::SetArchived {
+            target: soxu_protocol::SessionTarget::QuickChat {
+                chat_id: chat_id.clone(),
+            },
             archived: true,
         }),
         SidebarRowKind::Workspace { workspace_id, .. } => {

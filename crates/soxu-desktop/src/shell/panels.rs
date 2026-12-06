@@ -140,6 +140,7 @@ impl WorkbenchShell {
                 .is_some_and(|drag| drag.panel == panel)
             {
                 shell.panel_drag = None;
+                shell.pending_preferences = true;
                 cx.notify();
             }
         }))

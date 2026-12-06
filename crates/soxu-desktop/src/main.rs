@@ -97,6 +97,7 @@ fn run(preview: Option<PreviewTimeline>) {
         .with_assets(SoxuAssets)
         .run(move |cx: &mut App| {
             soxu_ui::init(cx);
+            cx.set_global(ThemeState::pure_black());
             frame_probe::init(frame_log);
             soxu_desktop::composer::init_autocomplete_keys(cx);
             if let Some(preview) = preview.clone() {

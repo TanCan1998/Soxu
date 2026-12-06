@@ -5,14 +5,13 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, BorrowAppContext as _, Context, Window};
+use gpui::{App, BorrowAppContext as _, Window};
 use soxu_protocol::{AccentPresetId, SoxuPreferences, UiFontPresetId};
 use soxu_ui::theme::palette::{AccentPreset, solid_hsla};
 use soxu_ui::{ThemeMode, TypographyConfig, px};
 
 use crate::font::{CodeFontPreset, UiFontPreset};
 use crate::i18n::I18n;
-use crate::shell::WorkbenchShell;
 
 /// 偏好文件的相对路径（离线兜底，测试可用独立目录覆盖）。
 const PREFERENCES_FILE: &str = "preferences.json";
@@ -20,7 +19,7 @@ const PREFERENCES_FILE: &str = "preferences.json";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppliedState {
     /// 最近一次发布到 `ThemeState` 的模式与强调色。
-    pub theme: Option<(ThemeMode, String)>,
+    pub theme: Option<(ThemeMode, bool, gpui::Hsla)>,
     /// 最近一次发布的界面上限字号（rem 基准）。
     pub ui_font_size: Option<u8>,
     /// 最近一次发布的减弱动效开关。
@@ -71,17 +70,15 @@ impl PreferencesStore {
     /// 应用主题与强调色；仅在模式或强调色变化时刷新窗口。
     pub fn apply_theme(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let mode = theme_mode(self.current.theme_mode);
-        let accent = accent_key(&self.current);
-        let key = (mode, accent);
+        let dark = mode.resolves_to_dark(window.appearance());
+        let accent = resolve_accent(&self.current, dark);
+        let key = (mode, dark, accent);
         if self.applied.theme.as_ref() == Some(&key) {
             return false;
         }
-        let dark = mode.resolves_to_dark(window.appearance());
-        let accent = resolve_accent(&self.current, dark);
         cx.update_global::<soxu_ui::ThemeState, _>(|state, _| {
             state.preference = mode;
-        });
-        cx.update_global::<soxu_ui::ThemeState, _>(|state, _| {
+            state.set_system_appearance(window.appearance());
             state.set_display_palette(Some(state_palette(dark, accent)));
         });
         self.applied.theme = Some(key);
@@ -95,7 +92,9 @@ impl PreferencesStore {
         if self.applied.reduce_motion == Some(reduce_motion) {
             return false;
         }
-        cx.set_reduce_motion(reduce_motion);
+        if cx.reduce_motion() != reduce_motion {
+            cx.set_reduce_motion(reduce_motion);
+        }
         self.applied.reduce_motion = Some(reduce_motion);
         true
     }
@@ -114,9 +113,12 @@ impl PreferencesStore {
         if self.applied.ui_font_size == Some(size) {
             return false;
         }
-        window.set_rem_size(px(f32::from(size)));
+        let rem = px(f32::from(size));
+        if window.rem_size() != rem {
+            window.set_rem_size(rem);
+            window.refresh();
+        }
         self.applied.ui_font_size = Some(size);
-        window.refresh();
         true
     }
 
@@ -125,12 +127,17 @@ impl PreferencesStore {
         &mut self,
         preferences: SoxuPreferences,
         window: &mut Window,
-        cx: &mut Context<WorkbenchShell>,
+        cx: &mut App,
         i18n: &mut I18n,
     ) -> bool {
         let changed = preferences != self.current;
         self.current = preferences;
-        self.apply_locale(i18n);
+        if self.apply_locale(i18n) {
+            let labels = crate::i18n::ui_labels(i18n);
+            if soxu_ui::labels::current(cx) != labels {
+                labels.install(cx);
+            }
+        }
         self.apply_reduce_motion(cx);
         self.apply_typography(window, cx);
         self.apply_theme(window, cx);
@@ -142,15 +149,35 @@ impl PreferencesStore {
         let Some(path) = &self.path else {
             return false;
         };
-        if let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_err()
-        {
-            return false;
+        self.persist_to(path).is_ok()
+    }
+
+    fn persist_to(&self, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        std::fs::create_dir_all(parent)?;
+        let bytes = serde_json::to_vec_pretty(&self.current)?;
+        let staged = path.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written.and_then(|()| std::fs::rename(&staged, path)) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error.into());
         }
-        serde_json::to_string_pretty(&self.current)
-            .ok()
-            .and_then(|json| std::fs::write(path, json).ok())
-            .is_some()
+        Ok(())
     }
 
     /// 从应用数据目录读取离线偏好；缺失或损坏时回落到默认值。
@@ -172,14 +199,6 @@ pub fn theme_mode(mode: soxu_protocol::ThemeMode) -> ThemeMode {
         soxu_protocol::ThemeMode::Dark => ThemeMode::Dark,
         soxu_protocol::ThemeMode::Light => ThemeMode::Light,
         soxu_protocol::ThemeMode::System => ThemeMode::System,
-    }
-}
-
-/// 强调色选择键：仅用于判断是否真的变化，不参与取值。
-fn accent_key(preferences: &SoxuPreferences) -> String {
-    match preferences.accent_preset {
-        AccentPresetId::Custom => format!("custom:{}", preferences.custom_accent_hex),
-        other => format!("{other:?}"),
     }
 }
 
@@ -226,7 +245,7 @@ fn parse_hex(raw: &str) -> Option<gpui::Hsla> {
     let green = u8::from_str_radix(expanded.get(2..4)?, 16).ok()?;
     let blue = u8::from_str_radix(expanded.get(4..6)?, 16).ok()?;
     Some(solid_hsla(
-        0xFF00_0000 | u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue),
+        u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue),
     ))
 }
 
@@ -237,7 +256,11 @@ fn state_palette(dark: bool, accent: gpui::Hsla) -> soxu_ui::Palette {
     } else {
         soxu_ui::Palette::light()
     };
-    base.with_accent(accent)
+    if base.semantic_accent == accent {
+        base
+    } else {
+        base.with_accent(accent)
+    }
 }
 
 /// 偏好 → 排版配置（字体族、字号、行高与代码表面选项）。

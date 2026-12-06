@@ -45,51 +45,109 @@ impl WorkbenchShell {
         }
     }
 
-    /// 无窗口路径：偏好已变化时登记下一帧再写窗口级状态。
+    /// 无窗口路径安排一次窗口更新，渲染阶段只读已应用状态。
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
-        if self.preferences.current() != self.state.settings().preferences() {
-            self.pending_preferences = true;
-        }
+        self.pending_preferences = true;
         cx.notify();
     }
 
-    /// 把设置页当前偏好同步进存储，并只应用真正变化的全局状态。
     pub(super) fn apply_preferences_with_window(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.pending_preferences = false;
-        let preferences = self.state.settings().preferences().clone();
-        let changed = preferences != *self.preferences.current();
-        let mut i18n = std::mem::take(&mut self.i18n);
-        self.preferences.sync(preferences, window, cx, &mut i18n);
-        self.i18n = i18n;
-        if changed {
-            let snapshot = self.preferences.current().clone();
+        let previous = self.preferences.current().clone();
+        let draft = self.state.settings().preferences();
+        let mut requested = previous.clone();
+        requested.theme_mode = draft.theme_mode;
+        requested.locale.clone_from(&self.state.locale);
+        requested.reduce_motion = self.state.reduce_motion;
+        requested.density = draft.density;
+        requested.ui_font_size = draft.ui_font_size;
+        requested.accent_preset = draft.accent_preset;
+        requested.code_follows_ui = draft.code_follows_ui;
+        requested.left_sidebar_width = self.state.sidebar.width.round() as u16;
+        requested.right_inspector_width = self.state.inspector.width.round() as u16;
+        if requested == previous {
+            return;
+        }
+        let previous_palette = theme_state::current(cx).palette();
+        let changed_theme = requested.theme_mode != previous.theme_mode;
+        self.sync_preferences(requested.clone(), window, cx);
+        let palette = theme_state::current(cx).palette();
+        if changed_theme && previous_palette != palette && !cx.reduce_motion() {
+            self.theme_transition = Some(ThemeTransition {
+                from: previous_palette,
+                to: palette,
+                started: Instant::now(),
+            });
+            cx.update_global::<theme_state::ThemeState, _>(|state, _| {
+                state.set_display_palette(Some(previous_palette))
+            });
+        }
+        if self.daemon.status.state == ConnectionState::Online {
+            self.send_request_with_context(
+                PendingRequestKind::UpdatePreferences,
+                RpcCommand::UpdatePreferences(requested.clone()),
+                Some(RequestContext::Preferences {
+                    previous: Box::new(previous),
+                    requested: Box::new(requested),
+                }),
+                cx,
+            );
+        } else {
             self.preferences.persist();
-            if self.daemon.status.state == ConnectionState::Online {
-                self.send_request(
-                    PendingRequestKind::UpdatePreferences,
-                    RpcCommand::UpdatePreferences(snapshot),
-                    cx,
-                );
-            }
         }
         self.sync_chrome(cx);
         cx.notify();
     }
 
-    /// 用权威偏好回填并只应用真正变化的全局状态。
+    /// 同步守护进程权威回填，同时更新壳层和设置页面的可写字段投影。
     pub(super) fn sync_preferences(
         &mut self,
         preferences: soxu_protocol::SoxuPreferences,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut i18n = std::mem::take(&mut self.i18n);
-        self.preferences.sync(preferences, window, cx, &mut i18n);
-        self.i18n = i18n;
+        let previous = self.preferences.current();
+        if previous.theme_mode != preferences.theme_mode
+            || previous.accent_preset != preferences.accent_preset
+            || previous.custom_accent_hex != preferences.custom_accent_hex
+        {
+            self.theme_transition = None;
+        }
+        self.state.theme = crate::preferences::theme_mode(preferences.theme_mode);
+        self.state.locale.clone_from(&preferences.locale);
+        self.state.reduce_motion = preferences.reduce_motion;
+        self.state.density = match preferences.density {
+            soxu_protocol::DensityMode::Compact => crate::ui::state::Density::Compact,
+            soxu_protocol::DensityMode::Comfortable => crate::ui::state::Density::Comfortable,
+        };
+        if previous.left_sidebar_width != preferences.left_sidebar_width {
+            self.state
+                .sidebar
+                .set_width(PanelId::Sidebar, f32::from(preferences.left_sidebar_width));
+        }
+        if previous.right_inspector_width != preferences.right_inspector_width {
+            self.state.inspector.set_width(
+                PanelId::Inspector,
+                f32::from(preferences.right_inspector_width),
+            );
+        }
+        let draft = self.state.overlay.settings_mut();
+        draft.set_theme_mode(preferences.theme_mode);
+        draft.set_accent_preset(preferences.accent_preset);
+        draft.set_locale_preference(&preferences.locale);
+        draft.set_reduce_motion(preferences.reduce_motion);
+        draft.set_density(preferences.density);
+        draft.set_ui_font_size(preferences.ui_font_size);
+        draft.set_code_font_size(preferences.code_font_size);
+        if draft.preferences().code_follows_ui != preferences.code_follows_ui {
+            draft.toggle_code_follows_ui();
+        }
+        self.preferences
+            .sync(preferences, window, cx, &mut self.i18n);
     }
 
     pub(super) fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {
@@ -119,10 +177,10 @@ impl WorkbenchShell {
     /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
     pub(super) fn sync_chrome(&mut self, cx: &mut Context<Self>) {
         if (self.state.reduce_motion || cx.reduce_motion())
-            && self.theme_transition.take().is_some()
+            && let Some(transition) = self.theme_transition.take()
         {
             cx.update_global::<theme_state::ThemeState, _>(|state, _| {
-                state.set_display_palette(None)
+                state.set_display_palette(Some(transition.to));
             });
         }
         let palette = theme_state::current(cx).palette();
@@ -134,11 +192,32 @@ impl WorkbenchShell {
                     inspector_visible: self.state.inspector.visible,
                     workspace: self.state.active_workspace().map(str::to_owned),
                     theme: self.state.theme,
-                    brand: self.i18n.t("app.name").to_string(),
+                    brand: self.i18n.msg(crate::i18n::MsgKey::AppName).to_string(),
                     palette,
+                    labels: chrome::TitlebarLabels::new(&self.i18n),
                 },
                 cx,
             );
+        });
+        let snapshot = self.daemon.projection.snapshot();
+        let pending_count = self.daemon.status.counts.pending_approvals
+            + snapshot.map_or(0, |snapshot| snapshot.pending_inputs.len());
+        let inbox = self.state.inbox_open.then(|| {
+            snapshot
+                .into_iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .pending_approvals
+                        .iter()
+                        .map(|approval| (approval.session_id.clone(), approval.tool_kind.clone()))
+                        .chain(
+                            snapshot
+                                .pending_inputs
+                                .iter()
+                                .map(|input| (input.session_id.clone(), input.title.clone())),
+                        )
+                })
+                .collect()
         });
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.sync(
@@ -146,6 +225,10 @@ impl WorkbenchShell {
                 self.state.density,
                 palette,
                 self.state.import_history_open,
+                chrome::SidebarInbox {
+                    entries: inbox,
+                    pending_count,
+                },
                 cx,
             );
         });

@@ -31,6 +31,13 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        if self.schedule_panel.is_some() {
+            if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+                self.close_schedules(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // 第一优先：覆盖层列表导航（`↑↓` / `Ctrl+P` / `Ctrl+N` / `⇥` / `⇧⇥`）。
         // 输入框只消费文本键，这些键冒泡到这里才被裁决（对照 padu 的
         // `CommandPalette > TextInput` 键位上下文）。

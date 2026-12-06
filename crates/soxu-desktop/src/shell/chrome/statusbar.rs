@@ -2,10 +2,13 @@ use super::ChromeActions;
 use crate::daemon::{ConnectionState, DaemonStatus, SnapshotCounts};
 use crate::i18n::text::shell as copy;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{spacing, typography};
+use crate::tokens::spacing;
 use crate::ui::state::WorkbenchAction;
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, prelude::*, px};
+use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, prelude::*};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant, StatusDot};
+use soxu_ui::sp;
+
+const STATUSBAR_FONT_PX: f32 = 11.5;
 
 #[derive(PartialEq)]
 pub(in crate::shell) struct StatusbarState {
@@ -76,17 +79,11 @@ impl Render for StatusbarView {
             ConnectionState::NeedsPairing => BadgeTone::Warning,
         };
         let online = matches!(state.state, ConnectionState::Online);
-        let counts = state.counts;
-        div()
+        let connection = div()
             .flex()
             .items_center()
-            .size_full()
-            .overflow_hidden()
-            .gap(px(spacing::SPACE_3_PX))
-            .px(px(spacing::SPACE_3_PX))
-            .bg(palette.surface_sidebar)
-            .border_t_1()
-            .border_color(palette.border_hairline)
+            .min_w_0()
+            .gap(sp(spacing::SPACE_2_PX))
             .child(
                 div()
                     .flex_none()
@@ -109,28 +106,43 @@ impl Render for StatusbarView {
                         .variant(ButtonVariant::Ghost)
                         .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
                 )
-            })
-            // 在线与离线都必须显示真实计数：离线只是连接断开，不是没有数据。
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(palette.text_secondary)
-                    .child(copy::status_counts(counts)),
-            )
-            .when_some(state.latest_seq, |bar, seq| {
-                bar.child(
+            });
+        let stats =
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(sp(spacing::SPACE_4_PX))
+                .text_size(sp(STATUSBAR_FONT_PX))
+                .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                    "tnum".to_owned(),
+                    1,
+                )])))
+                .text_color(palette.text_secondary)
+                .child(
                     div()
-                        .flex_none()
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_tertiary)
-                        .child(copy::event_sequence(seq)),
+                        .min_w_0()
+                        .truncate()
+                        .child(copy::status_counts(state.counts)),
                 )
-            })
-            .child(Badge::new(
-                copy::pending_requests(state.requests),
-                BadgeTone::Neutral,
-            ))
+                .when_some(state.latest_seq, |bar, seq| {
+                    bar.child(div().flex_none().child(copy::event_sequence(seq)))
+                })
+                .children((state.requests > 0).then(|| {
+                    Badge::new(copy::pending_requests(state.requests), BadgeTone::Neutral)
+                }));
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .size_full()
+            .overflow_hidden()
+            .gap(sp(spacing::SPACE_4_PX))
+            .px(sp(spacing::SPACE_3_PX))
+            .bg(palette.surface_sidebar)
+            .border_t_1()
+            .border_color(palette.border_hairline)
+            .child(connection)
+            .child(stats)
     }
 }

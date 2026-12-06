@@ -18,9 +18,20 @@ impl WorkbenchShell {
             }
             DaemonUpdate::Events { events, status } => {
                 let mut idle_sessions = Vec::new();
+                let mut projected = self.daemon.projection.snapshot().cloned();
+                let mut projection_changed = false;
                 for event in &events {
-                    if !self.runtime.is_covered_request(event.seq, &event.payload) {
+                    let covered = self.runtime.is_covered_request(event.seq, &event.payload);
+                    if !covered {
                         self.daemon.projection.apply_event(&event.payload);
+                        if let Some(snapshot) = projected.as_mut() {
+                            projection_changed |= snapshot_events::apply(snapshot, &event.payload);
+                        } else if let soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) =
+                            &event.payload
+                        {
+                            projected = Some(Arc::new(snapshot.clone()));
+                            projection_changed = true;
+                        }
                     }
                     if self
                         .runtime
@@ -32,6 +43,9 @@ impl WorkbenchShell {
                         soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) => {
                             idle_sessions
                                 .extend(self.pending_idle_sessions(snapshot).map(str::to_owned));
+                            if !covered {
+                                self.sync_preferences(snapshot.preferences.clone(), window, cx);
+                            }
                         }
                         soxu_protocol::DaemonEvent::SessionUpdated(summary) => {
                             self.composer.update(cx, |composer, cx| {
@@ -54,7 +68,7 @@ impl WorkbenchShell {
                                 composer.update_telemetry(session_id, stats.clone(), cx);
                             });
                         }
-                        soxu_protocol::DaemonEvent::PreferencesChanged(preferences) => {
+                        soxu_protocol::DaemonEvent::PreferencesChanged(preferences) if !covered => {
                             self.sync_preferences(preferences.clone(), window, cx);
                         }
                         soxu_protocol::DaemonEvent::ScriptLifecycleChanged(event) => {
@@ -83,6 +97,9 @@ impl WorkbenchShell {
                         }
                         _ => {}
                     }
+                }
+                if projection_changed && let Some(snapshot) = projected {
+                    self.daemon.projection.apply_snapshot(snapshot);
                 }
                 self.daemon.status = status;
                 self.sync_snapshot_state(cx);

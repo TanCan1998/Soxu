@@ -1,24 +1,27 @@
 //! 壳层分域视图。动作经弱引用交回 WorkbenchShell，显示数据由各域独立比对。
 
 use super::WorkbenchShell;
+use crate::i18n::{I18n, MsgKey};
 use crate::layout::{LayoutPlan, PanelVisibility, TitlebarLayout, chrome};
 use crate::search;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
 use crate::tokens::layout;
-use crate::ui::state::{ToastLevel, WorkbenchAction};
+use crate::ui::state::WorkbenchAction;
 use crate::ui::views::{ShellFocusHandles, WorkbenchHost};
 use crate::ui::window_controls::{self, WindowChromePlan, WindowControls, current_platform};
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    WeakEntity, Window, div, prelude::*, px,
+    App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use soxu_ui::Icon;
-use soxu_ui::components::{Button, ButtonVariant, HoverExpandDock, IconButton};
+use soxu_ui::components::IconButton;
+use soxu_ui::sp;
 
 mod sidebar;
 mod statusbar;
-pub(super) use sidebar::{PanelSlide, SidebarSlide, SidebarView};
+mod tools;
+pub(super) use sidebar::{PanelSlide, SidebarInbox, SidebarSlide, SidebarView};
 pub(super) use statusbar::{StatusbarState, StatusbarView};
 
 #[derive(Clone)]
@@ -53,12 +56,49 @@ pub(super) struct TitlebarState {
     pub(super) theme: ThemeMode,
     pub(super) brand: String,
     pub(super) palette: Palette,
+    pub(super) labels: TitlebarLabels,
+}
+
+#[derive(PartialEq)]
+pub(super) struct TitlebarLabels {
+    sidebar: SharedString,
+    idle: SharedString,
+    search: SharedString,
+    search_icon: SharedString,
+    tools: SharedString,
+    theme: SharedString,
+    settings: SharedString,
+    inspector: SharedString,
+    entries: [SharedString; 5],
+}
+
+impl TitlebarLabels {
+    pub(super) fn new(i18n: &I18n) -> Self {
+        Self {
+            sidebar: i18n.msg(MsgKey::ShellTitlebarToggleLeft),
+            idle: i18n.msg(MsgKey::HeaderIdleWorkbench),
+            search: i18n.msg(MsgKey::HeaderSearchPlaceholder),
+            search_icon: i18n.msg(MsgKey::ShellTitlebarCommandPalette),
+            tools: i18n.msg(MsgKey::HeaderMoreTools),
+            theme: i18n.msg(MsgKey::ShellTitlebarTheme),
+            settings: i18n.msg(MsgKey::HeaderSettings),
+            inspector: i18n.msg(MsgKey::ShellTitlebarToggleRight),
+            entries: [
+                i18n.msg(MsgKey::MagpieTitle),
+                i18n.msg(MsgKey::SchedulesTitle),
+                i18n.msg(MsgKey::HeaderPair),
+                i18n.msg(MsgKey::ShellSidebarImportHistory),
+                i18n.msg(MsgKey::PopupCommitTitle),
+            ],
+        }
+    }
 }
 
 pub(super) struct TitlebarView {
     actions: ChromeActions,
     focus: ShellFocusHandles,
     controls: Entity<WindowControls>,
+    theme_focus: FocusHandle,
     state: Option<TitlebarState>,
     _activation: Subscription,
 }
@@ -75,6 +115,7 @@ impl TitlebarView {
             actions,
             focus,
             controls,
+            theme_focus: cx.focus_handle(),
             state: None,
             _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         }
@@ -120,10 +161,11 @@ impl Render for TitlebarView {
             PanelVisibility::Docked => state.sidebar_visible,
             PanelVisibility::Drawer | PanelVisibility::Hidden => state.left_drawer_open,
         };
-        let toggle_sidebar = IconButton::new("tb-sidebar", Icon::PanelLeft, "切换左侧栏")
-            .focus(self.focus.sidebar.clone())
-            .selected(sidebar_visible)
-            .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
+        let toggle_sidebar =
+            IconButton::new("tb-sidebar", Icon::PanelLeft, state.labels.sidebar.clone())
+                .focus(self.focus.sidebar.clone())
+                .selected(sidebar_visible)
+                .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
         let brand = div()
             .flex()
             .items_center()
@@ -156,44 +198,48 @@ impl Render for TitlebarView {
                             state
                                 .workspace
                                 .clone()
-                                .unwrap_or_else(|| "未选择工作区".to_owned()),
+                                .map(SharedString::from)
+                                .unwrap_or_else(|| state.labels.idle.clone()),
                         ),
                 )
             });
         let search = if titlebar.search_icon_only {
-            IconButton::new("tb-search-icon", Icon::Search, "搜索会话、文件与命令")
-                .focus(self.focus.search_trigger.clone())
-                .on_click(self.actions.control(WorkbenchAction::OpenSearch))
-                .into_any_element()
+            IconButton::new(
+                "tb-search-icon",
+                Icon::Search,
+                state.labels.search_icon.clone(),
+            )
+            .focus(self.focus.search_trigger.clone())
+            .on_click(self.actions.control(WorkbenchAction::OpenSearch))
+            .into_any_element()
         } else {
-            Button::new("tb-search-trigger", search::TRIGGER_PLACEHOLDER)
-                .variant(ButtonVariant::Secondary)
+            soxu_ui::components::Button::new("tb-search-trigger", state.labels.search.clone())
+                .variant(soxu_ui::components::ButtonVariant::Secondary)
                 .focus(self.focus.search_trigger.clone())
                 .leading(Icon::Search)
                 .kbd(search::open_chord_label(mac_like))
                 .on_click(self.actions.control(WorkbenchAction::OpenSearch))
                 .into_any_element()
         };
-        let theme_icon = match state.theme {
-            ThemeMode::Dark => Icon::Moon,
-            ThemeMode::Light => Icon::Sun,
-            ThemeMode::System => Icon::Square,
-        };
-        let dock = HoverExpandDock::new("tb-tools", Icon::LayoutGrid, "更多工具").child(
-            IconButton::new("tb-scheduler", Icon::Info, "自动化调度").on_click(
-                self.actions.control(WorkbenchAction::Notify {
-                    level: ToastLevel::Warning,
-                    title: "自动化调度面板尚未接入".to_owned(),
-                    detail: None,
-                }),
-            ),
-        );
+        let dock = tools::dock(&self.actions, &state.labels, palette, titlebar.dock_compact);
+        let theme = soxu_ui::components::IconButton::new(
+            "tb-theme",
+            match state.theme {
+                ThemeMode::Dark => Icon::Moon,
+                ThemeMode::Light => Icon::Sun,
+                ThemeMode::System => Icon::Monitor,
+            },
+            state.labels.theme.clone(),
+        )
+        .focus(self.theme_focus.clone())
+        .on_click(self.actions.control(WorkbenchAction::CycleTheme));
         div()
             .flex()
             .items_center()
             .h_full()
             .w_full()
             .bg(palette.surface_sidebar)
+            .text_size(sp(crate::tokens::typography::TEXT_DESKTOP_BASE_PX))
             .border_b_1()
             .border_color(palette.border_hairline)
             .child(div().w(px(inset)).flex_none())
@@ -224,24 +270,27 @@ impl Render for TitlebarView {
                     .items_center()
                     .w(px(titlebar.dock_width))
                     .gap(px(chrome::CLUSTER_GAP_PX))
+                    .child(dock)
+                    .when(!titlebar.dock_compact, |row| row.child(theme))
                     .child(
-                        IconButton::new("tb-settings", Icon::Settings, "设置")
-                            .focus(self.focus.settings.clone())
-                            .on_click(self.actions.control(WorkbenchAction::OpenSettings)),
-                    )
-                    .child(
-                        IconButton::new("tb-inspector", Icon::PanelRight, "切换右侧栏")
-                            .focus(self.focus.inspector.clone())
-                            .selected(state.inspector_visible)
-                            .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
-                    )
-                    .when(!titlebar.dock_compact, |row| {
-                        row.child(
-                            IconButton::new("tb-theme", theme_icon, "切换主题")
-                                .on_click(self.actions.control(WorkbenchAction::CycleTheme)),
+                        IconButton::new(
+                            "tb-settings",
+                            Icon::Settings,
+                            state.labels.settings.clone(),
                         )
-                    })
-                    .child(dock),
+                        .focus(self.focus.settings.clone())
+                        .on_click(self.actions.control(WorkbenchAction::OpenSettings)),
+                    )
+                    .child(
+                        IconButton::new(
+                            "tb-inspector",
+                            Icon::PanelRight,
+                            state.labels.inspector.clone(),
+                        )
+                        .focus(self.focus.inspector.clone())
+                        .selected(state.inspector_visible)
+                        .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
+                    ),
             )
             .child(window_controls::drag_slot(
                 "tb-drag-controls",

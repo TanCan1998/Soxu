@@ -34,7 +34,7 @@ impl WorkbenchShell {
         let palette = theme_state::current(cx).palette();
         let titlebar =
             cx.new(|cx| TitlebarView::new(actions.clone(), focus_handles.clone(), window, cx));
-        let sidebar = cx.new(|_| SidebarView::new(actions.clone(), palette));
+        let sidebar = cx.new(|cx| SidebarView::new(actions.clone(), palette, cx));
         let statusbar = cx.new(|_| StatusbarView::new(actions.clone()));
         let overlay_host = cx.new(|_| {
             OverlayHost::new(
@@ -52,7 +52,7 @@ impl WorkbenchShell {
             window.viewport_size().height.as_f32(),
         );
         let sidebar_width = if rendered(geometry.plan.sidebar) {
-            crate::tokens::layout::SIDEBAR_DEFAULT_PX
+            PanelId::Sidebar.default_width()
         } else {
             0.0
         };
@@ -101,7 +101,12 @@ impl WorkbenchShell {
             requests: RequestTracker::new(),
             first_message: None,
             pending_preferences: false,
-            preferences: crate::preferences::PreferencesStore::new(offline_data_dir()),
+            preference_rollback: None,
+            preferences: crate::preferences::PreferencesStore::new(
+                (!cfg!(test) && cx.try_global::<PreviewTimeline>().is_none())
+                    .then(offline_data_dir)
+                    .flatten(),
+            ),
             interrupts: InterruptCoordinator::new(),
             pending_composer_snapshot: None,
             composer_session: None,
@@ -110,6 +115,8 @@ impl WorkbenchShell {
             last_timeline_flush_ms: 0,
             force_timeline_flush: true,
             theme_transition: None,
+            schedule_panel: None,
+            schedule_return_focus: None,
             theme_frame_pending: false,
             now_ms: 0,
             last_viewport: (geometry.logical_width, geometry.logical_height),
@@ -231,6 +238,22 @@ impl WorkbenchShell {
         .detach();
 
         shell.rebuild_rows(None);
+        if !cfg!(test) && cx.try_global::<PreviewTimeline>().is_none() {
+            shell.preferences.load();
+            let defaults = shell.preferences.current().clone();
+            shell.sync_preferences(defaults, window, cx);
+            let shell_handle = cx.weak_entity();
+            window
+                .observe_window_appearance(move |window, app| {
+                    let _ = shell_handle.update(app, |shell, cx| {
+                        if shell.preferences.apply_theme(window, cx) {
+                            shell.sync_chrome(cx);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+        }
         shell.sync_chrome(cx);
         cx.notify();
         shell

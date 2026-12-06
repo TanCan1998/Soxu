@@ -67,6 +67,10 @@ pub mod text {
 
     /// 工作台提示与错误文案。
     pub(crate) mod shell {
+        pub(crate) const INBOX_LABEL: &str = "收件箱";
+        pub(crate) const SCHEDULES_UNAVAILABLE: &str = "当前守护进程未开启调度能力";
+        pub(crate) const SCHEDULES_LOADED: &str = "调度列表已加载";
+        pub(crate) const SCHEDULES_LOAD_FAILED: &str = "加载调度列表失败";
         pub(crate) const DISMISS_TOAST: &str = "关闭提示";
         pub(crate) const SIDEBAR_TITLE: &str = "快速对话与项目树";
         pub(crate) const SIDEBAR_OPEN_WORKSPACE: &str = "打开工作区…";
@@ -235,6 +239,100 @@ pub mod text {
         pub(crate) const PTY_INPUT_UNAVAILABLE: &str = "终端当前不接受输入";
         pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: &str = "会话未运行：点「重连」重新打开终端";
     }
+
+    /// 工作台动作和状态反馈。
+    pub(crate) mod state {
+        pub(crate) const OFFLINE: &str = "守护进程未连接";
+        pub(crate) const CONNECT_HINT: &str = "请先启动守护进程或点击状态栏重连";
+        pub(crate) const THEME_DARK: &str = "纯黑深色";
+        pub(crate) const THEME_LIGHT: &str = "纯净浅色";
+        pub(crate) const THEME_SYSTEM: &str = "跟随系统";
+        pub(crate) const SCRIPT_ALREADY_RUNNING: &str = "该脚本已在运行";
+        pub(crate) const SCRIPT_ALREADY_RUNNING_HINT: &str = "先停止当前运行，再重新启动";
+        pub(crate) const SCRIPT_MISSING: &str = "脚本条目已不存在";
+        pub(crate) const SCRIPT_MISSING_HINT: &str = "清单可能已更新，先点刷新";
+        pub(crate) const NO_SCRIPT_FORCE_STOP: &str = "没有可强制停止的运行";
+        pub(crate) const NO_SCRIPT_RUNNING: &str = "该脚本当前不在运行状态";
+        pub(crate) const NO_SCRIPT_STOP: &str = "没有可停止的运行";
+        pub(crate) const SCRIPT_WAIT_FOR_START: &str = "等待服务端确认启动后再停止";
+        pub(crate) const FILE_NOT_IN_DIFF: &str = "该文件不在当前变更清单中";
+        pub(crate) const FILE_NOT_IN_DIFF_HINT: &str =
+            "它可能没有差异，或已被过滤词隐藏；换基准或清空过滤后重试";
+        pub(crate) const DIFF_FILTER_CLEARED: &str = "已清空过滤词以定位目标文件";
+        pub(crate) const CHECKPOINT_BASE_SELECTED: &str = "已切到检查点基准";
+        pub(crate) const CHECKPOINT_BASE_HINT: &str =
+            "此入口只读取当前链接的检查点，候选列表未加载";
+        pub(crate) const PTY_INPUT_UNAVAILABLE: &str = "终端当前不接受输入";
+        pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: &str = "会话未运行：点「重连」重新打开终端";
+        pub(crate) fn file_has_no_changes(path: impl std::fmt::Display) -> String {
+            format!("该文件没有变更：{path}")
+        }
+        pub(crate) const FILE_HAS_NO_CHANGES_HINT: &str =
+            "当前基准下该路径与工作树一致，无法在变更对比中打开；可在编辑器查看";
+        pub(crate) fn file_open_failed(path: impl std::fmt::Display) -> String {
+            format!("无法打开 {path}")
+        }
+        pub(crate) const RIGHT_DRAWER: &str = "右栏抽屉";
+        pub(crate) const LEFT_DRAWER: &str = "左栏抽屉";
+        pub(crate) const SEARCH_PANEL: &str = "搜索面板";
+        pub(crate) const SEARCH_NO_ACTION: &str = "没有可执行的结果";
+        pub(crate) const SEARCH_NO_ACTION_HINT: &str = "用方向键选择一行，或先输入关键词缩小范围";
+        pub(crate) const SETTINGS: &str = "设置";
+        pub(crate) const PAIRING_OFFLINE: &str = "配对请求未发出";
+        pub(crate) const PAIRING_OFFLINE_HINT: &str =
+            "守护进程未连接：等待状态栏回到「守护进程已连接」后再提交，输入内容已保留";
+        pub(crate) const PAIRING_REQUEST_SENT: &str = "配对请求已提交";
+        pub(crate) fn pairing_wait(transport: impl std::fmt::Debug) -> String {
+            format!("传输模式：{transport:?}，等待守护进程返回配对结果")
+        }
+        pub(crate) const PAIRING_INVALID: &str = "配对输入无效";
+        pub(crate) fn modal_unavailable(what: impl std::fmt::Display) -> String {
+            format!("{what}暂不可打开")
+        }
+        pub(crate) const MODAL_UNAVAILABLE_HINT: &str =
+            "先关闭当前弹窗（Esc）再打开；同一时刻只允许一个模态";
+        pub(crate) fn read_only_modal(detail_1: impl std::fmt::Display) -> String {
+            format!("{}尚未开放写操作", detail_1)
+        }
+        pub(crate) const READ_ONLY_MODAL_HINT: &str =
+            "当前仅显示预览和门禁状态。请从受授权的 Git 写入入口执行操作";
+        pub(crate) fn file_revealed(path: impl std::fmt::Display) -> String {
+            format!("已在右栏定位 {path}")
+        }
+        pub(crate) const FILE_REVEALED_HINT: &str = "在右侧检视器中查看所选文件";
+        pub(crate) fn symbol_missing(name: impl std::fmt::Display) -> String {
+            format!("符号 {name} 尚未可插入")
+        }
+        pub(crate) fn symbol_missing_hint(path: impl std::fmt::Display) -> String {
+            format!("可在工作区编辑器查找此符号。文件位置：{path}")
+        }
+        pub(crate) fn theme_changed(detail_1: impl std::fmt::Display) -> String {
+            format!("主题已切换为「{}」", detail_1)
+        }
+        pub(crate) fn command_unavailable(other: impl std::fmt::Display) -> String {
+            format!("命令「{other}」尚未实现")
+        }
+        pub(crate) const COMMAND_UNAVAILABLE_HINT: &str = "可从命令面板选择当前可用的操作";
+        pub(crate) const DENSITY_COMPACT: &str = "紧凑";
+        pub(crate) const DENSITY_COMFORTABLE: &str = "舒适";
+        pub(crate) const THEME_CHANGED_HINT: &str =
+            "按钮保持选中态表示已显式指定主题；再点一次继续循环";
+        pub(crate) const TOAST_SUCCESS: &str = "成功";
+        pub(crate) const TOAST_WARNING: &str = "警告";
+        pub(crate) const TOAST_ERROR: &str = "错误";
+        pub(crate) const TOAST_INFO: &str = "提示";
+        pub(crate) fn session_unopened(session_id: impl std::fmt::Display) -> String {
+            format!("会话 {session_id} 尚未打开")
+        }
+        pub(crate) const SESSION_UNOPENED_HINT: &str =
+            "先连接守护进程刷新工作台状态，再从命令面板重新打开";
+        pub(crate) const QUICK_CHAT_OFFLINE: &str = "无法新建快速对话";
+        pub(crate) const WORKSPACE_OFFLINE_HINT: &str =
+            "守护进程未连接：等待状态栏回到「守护进程已连接」后重试，或点击重连";
+        pub(crate) const OPEN_WORKSPACE_OFFLINE: &str = "无法打开工作区";
+        pub(crate) const WORKSPACE_REGISTRY_DISABLED: &str = "守护进程未开启工作区注册";
+        pub(crate) const WORKSPACE_REGISTRY_HINT: &str = "本次没有打开目录选择器，也没有发出请求：请在宿主配置中声明 workspace_registry 能力位并重启守护进程（旧版守护进程不支持该能力）";
+    }
 }
 
 /// 单语言文案表：key → 文案。
@@ -360,6 +458,73 @@ impl I18n {
 impl Default for I18n {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 组装组件库的可访问文案。组件标签不参与窗口几何和内容字号计算。
+pub(crate) fn ui_labels(i18n: &I18n) -> soxu_ui::UiLabels {
+    let labels = match i18n.active_locale() {
+        "en-US" => [
+            "Cut",
+            "Copy",
+            "Paste",
+            "Select all",
+            "Undo",
+            "Redo",
+            "Enter a prompt",
+            "Dialog",
+            "Segmented control",
+            "Recording a shortcut",
+            "Press a new shortcut…",
+            "Close",
+            "Key {}",
+        ],
+        "zh-TW" => [
+            "剪下",
+            "複製",
+            "貼上",
+            "全選",
+            "復原",
+            "重做",
+            "輸入指令",
+            "對話框",
+            "分段選擇",
+            "正在錄製快速鍵",
+            "按下新組合…",
+            "關閉",
+            "按鍵 {}",
+        ],
+        _ => return soxu_ui::UiLabels::zh_cn(),
+    };
+    let [
+        cut,
+        copy,
+        paste,
+        select_all,
+        undo,
+        redo,
+        editor,
+        dialog,
+        segmented,
+        recording,
+        press_new,
+        close,
+        keycap,
+    ] = labels;
+    soxu_ui::UiLabels {
+        cut: cut.into(),
+        copy: copy.into(),
+        paste: paste.into(),
+        select_all: select_all.into(),
+        undo: undo.into(),
+        redo: redo.into(),
+        editor_aria_label: editor.into(),
+        dialog_aria_label: dialog.into(),
+        segmented_aria_label: segmented.into(),
+        shortcut_recording: recording.into(),
+        shortcut_press_new: press_new.into(),
+        close: close.into(),
+        keycap_label: keycap.into(),
     }
 }
 
