@@ -202,6 +202,8 @@ impl WorkbenchShell {
                 | PendingRequestKind::ScriptInspect,
                 Some(context),
             ) => self.apply_inspector_failure(&context, request_id, error, cx),
+            (PendingRequestKind::ClaimPairing, _) => self.state.pairing.claim_settled(Err(message)),
+            (PendingRequestKind::PairingRevoke, _) => self.settle_pairing_revoke(None, cx),
             _ => {}
         }
     }
@@ -453,38 +455,21 @@ impl WorkbenchShell {
                 }
                 return;
             }
+            (PendingRequestKind::ClaimPairing, Some(RequestContext::ClaimPairing { .. })) => {
+                self.settle_claim_pairing(result, window, cx);
+                return;
+            }
+            (
+                PendingRequestKind::PairingRevoke,
+                Some(RequestContext::PairingRevoke { device_id }),
+            ) => {
+                self.settle_pairing_revoke(Some(device_id.as_str()), cx);
+                self.dispatch_workbench(WorkbenchAction::RefreshSnapshot, window, cx);
+                return;
+            }
             _ => {}
         }
         let label = kind.success_label().to_owned();
         self.toasts_push(ToastLevel::Success, label, None, cx);
-    }
-
-    pub(super) fn push_error_toast(
-        &mut self,
-        title: &str,
-        summary: String,
-        remediation: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.toasts_push(
-            ToastLevel::Danger,
-            format!("{title}：{summary}"),
-            Some(remediation),
-            cx,
-        );
-    }
-
-    pub(super) fn toasts_push(
-        &mut self,
-        level: ToastLevel,
-        title: String,
-        detail: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.state.toasts.push(level, title, detail, self.now_ms);
-        let palette = theme_state::current(cx).palette();
-        self.overlay_host
-            .update(cx, |host, cx| host.sync(&self.state, palette, cx));
-        cx.notify();
     }
 }

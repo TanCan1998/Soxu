@@ -4,7 +4,7 @@
 //! 协议暂未提供 `has_completed_onboarding`，迁移前只由桌面端本地持久化。
 
 use crate::i18n::wave_e2_text as e2;
-use gpui::{Div, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::SoxuPreferences;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
@@ -12,8 +12,8 @@ use super::data::OverlayContext;
 use super::{Hooks, note_line};
 use crate::onboarding::{
     CARD_PADDING_PX, CARD_RADIUS_PX, CARD_WIDTH_PX, EcosystemSnapshot, NATIVE_CLIS,
-    OnboardingSignals, OnboardingState, OnboardingStep, PAIRING_URL_PREFIX, PROJECT_CHOICES,
-    PROMISE_BANNER, SHARED_TARGET_HINT, SHORTCUT_CARDS,
+    OnboardingSignals, OnboardingState, OnboardingStep, PAIRING_URL_PREFIX, PROMISE_BANNER,
+    SHARED_TARGET_HINT, SHORTCUT_CARDS,
 };
 use crate::settings::onboarding_store::OnboardingStore;
 use crate::theme::gpui_colors::Palette;
@@ -26,6 +26,8 @@ pub(in crate::shell) struct OnboardingPanel {
     store: OnboardingStore,
     /// 本次进程是否已经做过自动展示判定（避免反复弹窗）。
     evaluated: bool,
+    /// 最近一次完成标记写入失败原因（用户可见，不静默）。
+    persist_error: Option<String>,
 }
 
 impl Default for OnboardingPanel {
@@ -35,6 +37,7 @@ impl Default for OnboardingPanel {
             ecosystem: EcosystemSnapshot::default(),
             store: OnboardingStore::new(None),
             evaluated: false,
+            persist_error: None,
         }
     }
 }
@@ -77,17 +80,21 @@ impl OnboardingPanel {
         self.state.is_visible()
     }
 
-    /// 重新打开（设置 → 快捷键与关于）。
-    pub(super) fn reopen(&mut self) {
-        self.store.reset();
+    /// 重新打开（设置 → 快捷键与关于）。失败时返回可见原因。
+    pub(super) fn reopen(&mut self) -> Option<String> {
+        let persisted = self.store.reset();
+        self.persist_error = (!persisted).then(|| e2::ONBOARDING_RESET_FAILED.to_owned());
         self.state.show();
+        self.persist_error.clone()
     }
 
-    /// 前进一步。
-    pub(super) fn advance(&mut self) {
-        if !self.state.advance() && self.state.finished().is_some() {
-            self.store.mark_completed();
+    /// 前进一步；走到最后一步时写入完成标记，写失败时返回可见原因。
+    pub(super) fn advance(&mut self) -> Option<String> {
+        let finished = self.state.advance();
+        if !finished || self.state.finished().is_none() {
+            return None;
         }
+        self.persist_completion()
     }
 
     /// 后退一步。
@@ -95,22 +102,32 @@ impl OnboardingPanel {
         self.state.retreat();
     }
 
-    /// 跳过引导（不写完成标记，下次首启仍会出现）。
-    pub(super) fn skip(&mut self) {
+    /// 跳过引导：同样写入完成标记，避免下次启动反复弹出。
+    pub(super) fn skip(&mut self) -> Option<String> {
         self.state.skip();
+        self.persist_completion()
+    }
+
+    fn persist_completion(&mut self) -> Option<String> {
+        let persisted = self.store.mark_completed();
+        self.persist_error = (!persisted).then(|| e2::ONBOARDING_PERSIST_FAILED.to_owned());
+        self.persist_error.clone()
     }
 }
 
 pub(super) fn render(
     panel: &OnboardingPanel,
     context: &OverlayContext,
+    focus: &gpui::FocusHandle,
+    pairing_code: Option<&str>,
     palette: &Palette,
     hooks: &Hooks,
 ) -> Div {
     let step = panel.state.step();
     let next = hooks.run(|shell, window, cx| shell.onboarding_next(window, cx));
     let back = hooks.run(|shell, _, cx| shell.onboarding_back(cx));
-    let skip = hooks.run(|shell, _, cx| shell.onboarding_skip(cx));
+    let skip = hooks.run(|shell, window, cx| shell.onboarding_skip(window, cx));
+    let escape = hooks.run(|shell, window, cx| shell.onboarding_skip(window, cx));
     let card = div()
         .flex()
         .flex_col()
@@ -131,7 +148,10 @@ pub(super) fn render(
                 .justify_between()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_tertiary)
-                .child(format!("Step {}", panel.state.step_counter()))
+                .child(e2::onboarding_step(
+                    panel.state.step_counter(),
+                    crate::onboarding::STEP_COUNT,
+                ))
                 .child(
                     Button::new("onboarding-skip", e2::ONBOARDING_SKIP)
                         .variant(ButtonVariant::Ghost)
@@ -155,7 +175,20 @@ pub(super) fn render(
                         .child(step.subtitle()),
                 ),
         )
-        .child(render_body(step, panel, context, palette))
+        .child(render_body(
+            step,
+            panel,
+            context,
+            pairing_code,
+            palette,
+            hooks,
+        ))
+        .children(panel.persist_error.as_ref().map(|message| {
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.semantic_danger)
+                .child(message.clone())
+        }))
         .child(
             div()
                 .flex()
@@ -177,6 +210,14 @@ pub(super) fn render(
         .flex()
         .items_center()
         .justify_center()
+        .track_focus(focus)
+        .tab_group()
+        .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                cx.stop_propagation();
+                escape(window, cx);
+            }
+        })
         .child(card)
 }
 
@@ -207,12 +248,14 @@ fn render_body(
     step: OnboardingStep,
     panel: &OnboardingPanel,
     context: &OverlayContext,
+    pairing_code: Option<&str>,
     palette: &Palette,
+    hooks: &Hooks,
 ) -> Div {
     match step {
         OnboardingStep::Ecosystem => render_ecosystem(panel, palette),
-        OnboardingStep::Project => render_project(context, palette),
-        OnboardingStep::Pairing => render_pairing(palette),
+        OnboardingStep::Project => render_project(context, palette, hooks),
+        OnboardingStep::Pairing => render_pairing(pairing_code, palette),
     }
 }
 
@@ -253,23 +296,38 @@ fn render_ecosystem(panel: &OnboardingPanel, palette: &Palette) -> Div {
     )
 }
 
-fn render_project(context: &OverlayContext, palette: &Palette) -> Div {
+fn render_project(context: &OverlayContext, palette: &Palette, hooks: &Hooks) -> Div {
     let mut column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX));
     if context.workspaces.is_empty() {
-        for choice in PROJECT_CHOICES {
-            column = column.child(
+        column = column.child(note_line(e2::ONBOARDING_PROJECT_HINT, palette));
+        let actions = hooks.chrome().clone();
+        column = column.child(
+            Button::new("onboarding-project-pick", e2::ONBOARDING_PROJECT_PICK).on_click(
+                move |window, cx| {
+                    actions.send(crate::ui::state::WorkbenchAction::OpenWorkspace, window, cx)
+                },
+            ),
+        );
+        // 克隆与初始化当前协议没有对应 RPC：诚实置灰并给出原因，不造假入口。
+        column = column
+            .child(
                 div()
-                    .px(px(spacing::SPACE_3_PX))
-                    .py(px(spacing::SPACE_2_PX))
-                    .rounded(px(radius::RADIUS_SM_PX))
-                    .bg(palette.surface_card_muted)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .text_size(px(typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_secondary)
-                    .child(choice),
-            );
-        }
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(spacing::SPACE_1_PX))
+                    .child(
+                        Button::new("onboarding-project-clone", e2::ONBOARDING_PROJECT_CLONE)
+                            .variant(ButtonVariant::Ghost)
+                            .disabled(true),
+                    )
+                    .child(
+                        Button::new("onboarding-project-init", e2::ONBOARDING_PROJECT_INIT)
+                            .variant(ButtonVariant::Ghost)
+                            .disabled(true),
+                    ),
+            )
+            .child(note_line(e2::ONBOARDING_PROJECT_UNAVAILABLE, palette));
     } else {
         for workspace in context.workspaces.iter().take(4) {
             column = column.child(
@@ -303,17 +361,28 @@ fn render_project(context: &OverlayContext, palette: &Palette) -> Div {
     column.child(note_line(SHARED_TARGET_HINT, palette))
 }
 
-fn render_pairing(palette: &Palette) -> Div {
-    let column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX)).child(
-        div()
-            .px(px(spacing::SPACE_3_PX))
-            .py(px(spacing::SPACE_2_PX))
-            .rounded(px(radius::RADIUS_XS_PX))
-            .bg(palette.surface_terminal)
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_code)
-            .child(PAIRING_URL_PREFIX),
-    );
+fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
+    let column = div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_2_PX))
+        .child(
+            div()
+                .p(px(spacing::SPACE_3_PX))
+                .rounded(px(radius::RADIUS_XS_PX))
+                .bg(palette.surface_terminal)
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_code)
+                .child(PAIRING_URL_PREFIX),
+        )
+        .child(note_line(
+            match pairing_code {
+                Some(code) => e2::onboarding_pairing_code(code),
+                None => e2::ONBOARDING_PAIRING_CODE_EMPTY.to_owned(),
+            },
+            palette,
+        ))
+        .child(note_line(e2::ONBOARDING_PAIRING_HINT, palette));
     let mut row = div().flex().flex_row().gap(px(spacing::SPACE_1_PX));
     for (chord, label) in SHORTCUT_CARDS {
         row = row.child(

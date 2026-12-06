@@ -245,6 +245,8 @@ pub(in crate::shell) struct PairingData {
     pub(in crate::shell) offer: Load<super::PairingOffer>,
     /// 已为哪个传输模式申请过载荷。
     pub(in crate::shell) requested: Option<soxu_protocol::PairingTransportMode>,
+    /// 正在吊销的设备标识（在途门控，避免重复下发）。
+    pub(in crate::shell) revoking: Option<String>,
 }
 
 impl PairingData {
@@ -269,6 +271,38 @@ impl PairingData {
         } else {
             false
         }
+    }
+
+    /// 登记一笔在途吊销（已有一笔在途时拒绝，避免重复写）。
+    pub(in crate::shell) fn begin_revoke(&mut self, device_id: &str) -> bool {
+        if self.revoking.is_some() {
+            return false;
+        }
+        self.revoking = Some(device_id.to_owned());
+        true
+    }
+
+    /// 吊销结局回填：仅当回来的设备与在途设备一致时才收口。
+    pub(in crate::shell) fn finish_revoke(&mut self, device_id: Option<&str>) -> bool {
+        match (&self.revoking, device_id) {
+            (Some(pending), Some(settled)) => {
+                let hit = pending == settled;
+                if hit {
+                    self.revoking = None;
+                }
+                hit
+            }
+            (Some(_), None) => {
+                self.revoking = None;
+                true
+            }
+            (None, _) => false,
+        }
+    }
+
+    /// 该设备是否正在吊销。
+    pub(in crate::shell) fn is_revoking(&self, device_id: &str) -> bool {
+        self.revoking.as_deref() == Some(device_id)
     }
 
     /// 剩余秒数，用于自驱倒计时。

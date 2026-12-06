@@ -114,3 +114,56 @@ fn rewind_requires_fresh_preview_after_selection_change() {
     assert!(!rewind.is_acknowledged());
     assert!(rewind.can_preview());
 }
+
+fn offer(transport: PairingTransportMode) -> super::super::PairingOffer {
+    let now = chrono::Utc::now();
+    super::super::PairingOffer {
+        offer: soxu_protocol::PairingOfferPayload {
+            offer_id: "offer_1".to_owned(),
+            daemon_fingerprint: "fp".to_owned(),
+            endpoint_url: "http://127.0.0.1:7698".to_owned(),
+            transport,
+            one_time_token: "token_1".to_owned(),
+            expires_at: now + chrono::Duration::seconds(60),
+        },
+        code: soxu_protocol::PairingCodeSnapshot {
+            code_id: "code_1".to_owned(),
+            six_digit_code: "123456".to_owned(),
+            offer_url: "http://127.0.0.1:7698/#offer=token_1".to_owned(),
+            expires_at: now + chrono::Duration::seconds(60),
+            ttl_seconds: 300,
+        },
+    }
+}
+
+#[test]
+fn pairing_payload_is_bound_to_requested_transport() {
+    let mut data = PairingData::default();
+    assert!(data.retarget(PairingTransportMode::LanDirect));
+    assert!(data.offer.is_loading());
+    assert!(
+        !data.retarget(PairingTransportMode::LanDirect),
+        "同模式不重复请求"
+    );
+    assert!(
+        !data.accept(offer(PairingTransportMode::EncryptedRelay)),
+        "切模式后旧模式的回包必须丢弃"
+    );
+    assert!(data.accept(offer(PairingTransportMode::LanDirect)));
+    assert!(data.seconds_left().is_some_and(|seconds| seconds > 0));
+    assert!(data.retarget(PairingTransportMode::EncryptedRelay));
+    assert!(data.offer.is_loading(), "切模式必须先清旧载荷");
+}
+
+#[test]
+fn device_revoke_gate_rejects_second_in_flight_request() {
+    let mut data = PairingData::default();
+    assert!(data.begin_revoke("dev_1"));
+    assert!(data.is_revoking("dev_1"));
+    assert!(!data.begin_revoke("dev_2"), "同一时刻只允许一笔在途吊销");
+    assert!(!data.finish_revoke(Some("dev_2")), "异设备回包不得收口");
+    assert!(data.is_revoking("dev_1"));
+    assert!(data.finish_revoke(Some("dev_1")));
+    assert!(!data.is_revoking("dev_1"));
+    assert!(!data.finish_revoke(None), "无在途时忽略回包");
+}

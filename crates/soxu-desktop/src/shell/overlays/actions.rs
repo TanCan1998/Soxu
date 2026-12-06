@@ -311,6 +311,30 @@ impl super::super::WorkbenchShell {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        let online = matches!(self.daemon.status.state, ConnectionState::Online);
+        if !online {
+            self.toasts_push(
+                ToastLevel::Warning,
+                e2::DEVICE_REVOKE_FAILED.to_owned(),
+                Some(e2::DEVICE_REVOKE_OFFLINE_HINT.to_owned()),
+                cx,
+            );
+            return;
+        }
+        let accepted = self.overlay_host.update(cx, |host, cx| {
+            let accepted = host.pairing_mut().begin_revoke(device_id);
+            cx.notify();
+            accepted
+        });
+        if !accepted {
+            self.toasts_push(
+                ToastLevel::Warning,
+                e2::DEVICE_REVOKE_FAILED.to_owned(),
+                Some(e2::DEVICE_REVOKE_BUSY_HINT.to_owned()),
+                cx,
+            );
+            return;
+        }
         self.send_request_with_context(
             PendingRequestKind::PairingRevoke,
             RpcCommand::RevokePairedDevice {
@@ -350,10 +374,12 @@ impl super::super::WorkbenchShell {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.overlay_host.update(cx, |host, cx| {
-            host.onboarding_mut().advance();
+        let error = self.overlay_host.update(cx, |host, cx| {
+            let error = host.onboarding_mut().advance();
             cx.notify();
+            error
         });
+        self.report_onboarding_persist(error, cx);
     }
 
     /// 引导上一步。
@@ -364,19 +390,35 @@ impl super::super::WorkbenchShell {
         });
     }
 
-    /// 跳过引导。
-    pub(crate) fn onboarding_skip(&mut self, cx: &mut gpui::Context<Self>) {
-        self.overlay_host.update(cx, |host, cx| {
-            host.onboarding_mut().skip();
+    /// 跳过引导（同时落盘完成标记，写失败必须可见）。
+    pub(crate) fn onboarding_skip(
+        &mut self,
+        _window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let error = self.overlay_host.update(cx, |host, cx| {
+            let error = host.onboarding_mut().skip();
             cx.notify();
+            error
         });
+        self.report_onboarding_persist(error, cx);
     }
 
     /// 重开引导（设置第 7 分区）。
     pub(crate) fn reopen_onboarding(&mut self, cx: &mut gpui::Context<Self>) {
-        self.overlay_host
+        let error = self
+            .overlay_host
             .update(cx, |host, cx| host.reopen_onboarding(cx));
+        self.report_onboarding_persist(error, cx);
         cx.notify();
+    }
+
+    /// 完成标记写入失败的可见反馈（弹窗内已同步展示，这里再做一次全局提示）。
+    fn report_onboarding_persist(&mut self, error: Option<String>, cx: &mut gpui::Context<Self>) {
+        let Some(message) = error else {
+            return;
+        };
+        self.toasts_push(ToastLevel::Danger, message, None, cx);
     }
 
     /// 应用设置补丁：写入草稿后走统一的偏好下发/落盘通道。

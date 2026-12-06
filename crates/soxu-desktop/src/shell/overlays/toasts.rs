@@ -1,9 +1,11 @@
 //! 独立 Toast 覆盖层的落图。
 
 use super::{ChromeActions, ToastLevel, ToastMessage, WorkbenchAction, sizing, spacing};
-use gpui::{IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use soxu_ui::Icon;
 use soxu_ui::components::{IconButton, Toast};
+
+use crate::theme::theme_state;
 
 const TOAST_MAX_WIDTH_PX: f32 = 360.0;
 
@@ -49,5 +51,35 @@ impl ToastHost<'_> {
                         ),
                     )
             }))
+    }
+}
+impl super::super::WorkbenchShell {
+    pub(in crate::shell) fn push_error_toast(
+        &mut self,
+        title: &str,
+        summary: String,
+        remediation: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts_push(
+            ToastLevel::Danger,
+            format!("{title}：{summary}"),
+            Some(remediation),
+            cx,
+        );
+    }
+
+    pub(in crate::shell) fn toasts_push(
+        &mut self,
+        level: ToastLevel,
+        title: String,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.toasts.push(level, title, detail, self.now_ms);
+        let palette = theme_state::current(cx).palette();
+        self.overlay_host
+            .update(cx, |host, cx| host.sync(&self.state, palette, cx));
+        cx.notify();
     }
 }

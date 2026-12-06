@@ -140,6 +140,8 @@ pub(super) struct OverlayHost {
     pairing: data::PairingData,
     /// 配对倒计时定时器：关闭或失效即丢弃。
     pairing_countdown: Option<gpui::Task<()>>,
+    /// 引导卡片的焦点句柄（卡片内 Tab 循环与 `Esc` 跳过；不主动抢焦点）。
+    onboarding_focus: gpui::FocusHandle,
     _input_observers: Vec<gpui::Subscription>,
 }
 
@@ -187,6 +189,7 @@ impl OverlayHost {
             onboarding: onboarding::OnboardingPanel::with_store(onboarding_store),
             pairing: data::PairingData::default(),
             pairing_countdown: None,
+            onboarding_focus: cx.focus_handle(),
             _input_observers: input_observers,
         }
     }
@@ -256,6 +259,11 @@ impl OverlayHost {
     /// 分诊域可变入口。
     pub(in crate::shell) fn inbox_mut(&mut self) -> &mut InboxData {
         &mut self.inbox
+    }
+
+    /// 配对域可变入口（在途吊销门控）。
+    pub(in crate::shell) fn pairing_mut(&mut self) -> &mut data::PairingData {
+        &mut self.pairing
     }
 
     /// 引导面板可变入口。
@@ -394,9 +402,10 @@ impl OverlayHost {
     }
 
     /// 重新打开新手引导（设置 → 快捷键与关于）。
-    pub(super) fn reopen_onboarding(&mut self, cx: &mut Context<Self>) {
-        self.onboarding.reopen();
+    pub(super) fn reopen_onboarding(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let error = self.onboarding.reopen();
         cx.notify();
+        error
     }
 
     #[cfg(test)]

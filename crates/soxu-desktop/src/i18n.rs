@@ -1921,4 +1921,42 @@ pub mod wave_e2_text {
     }
     pub(crate) const RPC_INTERRUPTED_HINT: &str =
         "等待连接恢复后重试；界面不会把这些请求显示为已完成";
+
+    // ── R1b：配对二维码示意区、认领门控与引导持久化反馈 ──
+    pub(crate) const PAIRING_QR_TITLE: &str = "扫码配对";
+    pub(crate) const PAIRING_QR_MATRIX_HINT: &str =
+        "同源矢量示意码；手机输入下方一次性载荷或 6 位码即可认领";
+    pub(crate) const PAIRING_OFFER_PAYLOAD: &str = "一次性载荷";
+    pub(crate) const PAIRING_CLAIM_PENDING: &str = "正在认领配对…";
+    pub(crate) const PAIRING_CLAIM_PENDING_HINT: &str =
+        "上一笔认领仍在处理中，等回包后再提交，避免重复登记同一凭据";
+    pub(crate) const PAIRING_CLAIM_OFFLINE_HINT: &str = "离线状态无法认领配对，请先连接守护进程";
+    pub(crate) fn pairing_claimed_device(name: impl std::fmt::Display) -> String {
+        format!("配对已认领，登记设备：{name}")
+    }
+    pub(crate) const PAIRING_CLAIM_ACK_MISSING: &str =
+        "认领回包不是 `PairingClaimed`，无法确认是否已登记设备；请刷新设备列表后重试";
+    pub(crate) const DEVICE_REVOKE_OFFLINE_HINT: &str = "离线状态无法吊销设备";
+    pub(crate) const DEVICE_REVOKE_BUSY_HINT: &str = "该设备正在吊销，完成后会刷新列表";
+    pub(crate) const ONBOARDING_PERSIST_FAILED: &str =
+        "引导完成标记写入失败，下次启动会再次提示；可稍后在设置里重开引导";
+    pub(crate) const ONBOARDING_RESET_FAILED: &str =
+        "清除引导完成标记失败，重开引导仅在本次进程生效";
+    pub(crate) const ONBOARDING_PROJECT_HINT: &str = "选择一种方式把 Git 项目接入 Soxu";
+    pub(crate) const ONBOARDING_PROJECT_PICK: &str = "选择本地目录";
+    pub(crate) const ONBOARDING_PROJECT_CLONE: &str = "克隆 GitHub 仓库";
+    pub(crate) const ONBOARDING_PROJECT_INIT: &str = "新建并初始化 Git 仓库";
+    pub(crate) const ONBOARDING_PROJECT_UNAVAILABLE: &str = "离线或未协商工作区能力时不可用";
+    pub(crate) const ONBOARDING_PAIRING_HINT: &str =
+        "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话";
+    pub(crate) const ONBOARDING_PAIRING_CODE_EMPTY: &str = "尚未生成配对码；打开配对弹窗即可生成";
+    pub(crate) fn onboarding_step(
+        current: impl std::fmt::Display,
+        total: impl std::fmt::Display,
+    ) -> String {
+        format!("第 {current} / {total} 步")
+    }
+    pub(crate) fn onboarding_pairing_code(code: impl std::fmt::Display) -> String {
+        format!("当前配对码：{code}")
+    }
 }

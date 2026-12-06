@@ -148,11 +148,23 @@ impl WorkbenchState {
         }
     }
 
-    /// 提交配对：校验失败必须给出可执行错误（不得静默）。
+    /// 提交配对：本地校验通过后真正发起 `ClaimPairing`（不得静默，也不得发错的命令）。
     pub(super) fn pairing_submit(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
-        match self.pairing.submit() {
+        if self.pairing.claim_pending {
+            self.toasts.push(
+                ToastLevel::Warning,
+                crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING,
+                Some(crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING_HINT.to_owned()),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+        let transport = self.pairing.mode;
+        match self.pairing.claim_request() {
             Ok(request) => {
                 if !ctx.connected {
+                    self.pairing
+                        .claim_settled(Err(copy::PAIRING_OFFLINE_HINT.to_owned()));
                     self.toasts.push(
                         ToastLevel::Danger,
                         copy::PAIRING_OFFLINE,
@@ -161,22 +173,31 @@ impl WorkbenchState {
                     );
                     return Vec::new();
                 }
-                let transport = self.pairing.mode;
+                let credential_kind = match &request.credential {
+                    soxu_protocol::PairingCredentialInput::OfferToken(_) => {
+                        crate::ui::requests::ClaimCredentialKind::OfferToken
+                    }
+                    soxu_protocol::PairingCredentialInput::SixDigitCode(_) => {
+                        crate::ui::requests::ClaimCredentialKind::SixDigitCode
+                    }
+                };
                 self.toasts.push(
                     ToastLevel::Info,
                     copy::PAIRING_REQUEST_SENT,
                     Some(copy::pairing_wait(transport)),
                     ctx.now_ms,
                 );
-                let _ = request;
-                vec![Effect::Daemon {
-                    kind: PendingRequestKind::Other,
-                    command: RpcCommand::CreatePairingOffer { transport },
+                vec![Effect::DaemonWithContext {
+                    kind: PendingRequestKind::ClaimPairing,
+                    command: RpcCommand::ClaimPairing(request),
+                    context: RequestContext::ClaimPairing {
+                        transport,
+                        credential_kind,
+                    },
                 }]
             }
             Err(error) => {
                 let message = error.message().to_string();
-                self.pairing.error = Some(error);
                 self.toasts.push(
                     ToastLevel::Danger,
                     copy::PAIRING_INVALID,

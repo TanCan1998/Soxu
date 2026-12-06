@@ -342,6 +342,11 @@ pub enum RequestContext {
     PairingOffer {
         transport: soxu_protocol::PairingTransportMode,
     },
+    /// 手输认领：发起时的传输模式与凭据种类（不回显明文凭据）。
+    ClaimPairing {
+        transport: soxu_protocol::PairingTransportMode,
+        credential_kind: ClaimCredentialKind,
+    },
     /// 吊销设备：目标设备标识（失败要落到同一行）。
     PairingRevoke { device_id: String },
     /// 调度写动作：工作区与目标定义（结局只回填这一行）。
@@ -352,6 +357,15 @@ pub enum RequestContext {
     },
     /// 新建调度：发起时的工作区（结局只回填该工作区看板）。
     ScheduleCreate { workspace_id: String },
+}
+
+/// 认领凭据种类（只用于回执文案，不保存明文）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimCredentialKind {
+    /// `#offer=` 一次性令牌。
+    OfferToken,
+    /// 6 位数字码。
+    SixDigitCode,
 }
 
 /// 一次结局分派：把后台的 `request_id` 还原为 UI 语义。

@@ -21,6 +21,7 @@ impl Render for OverlayHost {
         let viewport = window.viewport_size();
         let hooks = self.hooks();
         let palette = self.palette;
+        // 引导面板的焦点捕获必须在遍历层之前完成（层集合只读借用）。
         let mut container = div().size_full();
         for layer in &self.layers {
             container = match layer {
@@ -70,7 +71,7 @@ impl Render for OverlayHost {
                         ModalKind::Pairing => pairing::render(
                             pairing.as_ref(),
                             &self.pairing_field,
-                            &self.pairing.offer,
+                            &self.pairing,
                             &self.context,
                             &palette,
                             &hooks,
@@ -94,12 +95,20 @@ impl Render for OverlayHost {
                         viewport,
                     )))
                 }
-                Layer::Onboarding => container.child(onboarding::render(
-                    &self.onboarding,
-                    &self.context,
-                    &palette,
-                    &hooks,
-                )),
+                Layer::Onboarding => {
+                    // 引导面板自持焦点捕获与 `Esc` 跳过（不用 Dialog 动画帧，避免扰动壳层局部重绘）。
+                    container.child(onboarding::render(
+                        &self.onboarding,
+                        &self.context,
+                        &self.onboarding_focus,
+                        self.pairing
+                            .offer
+                            .ready()
+                            .map(|offer| offer.code.six_digit_code.as_str()),
+                        &palette,
+                        &hooks,
+                    ))
+                }
                 Layer::InboxTriage => container.child(
                     Sheet::new("workbench-inbox-triage")
                         .open(true)
