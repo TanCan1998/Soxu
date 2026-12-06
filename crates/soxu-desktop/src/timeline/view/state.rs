@@ -133,6 +133,7 @@ impl TimelineView {
             self.metrics.total_height(),
             viewport,
         );
+        self.list_sync_pending = true;
         self.rail_focus
             .set_target_count(self.snapshot.turns().len());
         cx.notify();
@@ -161,6 +162,7 @@ impl TimelineView {
         self.viewport_height = height;
         self.scroll_offset =
             window::offset_after_append(self.scroll_offset, follow_tail, total, height);
+        self.list_sync_pending = true;
         true
     }
 
@@ -172,6 +174,7 @@ impl TimelineView {
             return false;
         }
         self.scroll_offset = next;
+        self.list_sync_pending = true;
         true
     }
 
@@ -183,6 +186,7 @@ impl TimelineView {
             return false;
         }
         self.scroll_offset = next;
+        self.list_sync_pending = true;
         true
     }
 
@@ -197,6 +201,7 @@ impl TimelineView {
         let changed = (next - self.scroll_offset).abs() > f32::EPSILON;
         self.scroll_offset = next;
         self.active_turn = Some(index);
+        self.list_sync_pending = true;
         changed
     }
 
@@ -233,6 +238,7 @@ impl TimelineView {
                 self.viewport_height,
             );
         }
+        self.list_sync_pending = true;
         next
     }
 }

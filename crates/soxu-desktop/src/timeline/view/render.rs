@@ -55,17 +55,14 @@ impl TimelineView {
         let measure = (canvas_width - rail_gutter - 2.0 * gutter)
             .clamp(0.0, crate::tokens::layout::TRANSCRIPT_MAX_WIDTH_PX);
 
-        let (virtual_window, at_bottom) = {
-            let metrics = &self.metrics;
-            let total = metrics.total_height();
-            let math = window::for_metrics(metrics, available, self.scroll_offset);
-            (
-                math,
-                window::is_at_bottom(self.scroll_offset, total, available),
-            )
-        };
-        self.scroll_offset = virtual_window.offset;
+        let at_bottom =
+            window::is_at_bottom(self.scroll_offset, self.metrics.total_height(), available);
+        self.scroll_offset =
+            window::clamped_offset(self.scroll_offset, self.metrics.total_height(), available);
         self.active_turn = rail::active_turn_index(&self.turn_tops, self.scroll_offset, at_bottom);
+        // `gpui::list` 与像素偏移模型双向镜像：先对齐行数，再推/收养滚动。
+        self.sync_row_count();
+        self.sync_list_state();
 
         // 空态：与 M4 壳层保持一致的中栏引导页。
         if self.snapshot.rows().is_empty() {
@@ -86,7 +83,7 @@ impl TimelineView {
                 );
         }
 
-        let column = self.conversation_column(window, &palette, measure, &virtual_window, cx);
+        let column = self.conversation_list(measure, gutter, cx);
         let rail_ticks = self.rail_ticks(&palette, &rail_layout, cx);
         let hover_preview =
             self.hover_preview_element(&palette, &rail_layout, canvas_width, available);
@@ -114,7 +111,6 @@ impl TimelineView {
             .child(
                 div()
                     .relative()
-                    .px(px(gutter))
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -122,9 +118,6 @@ impl TimelineView {
                     .h_full()
                     .items_center()
                     .overflow_hidden()
-                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _window, cx| {
-                        this.on_scroll(event, cx);
-                    }))
                     .child(column)
                     .child(scrollbar::vertical(&scroll_surface, &self.scrollbar)),
             )
@@ -175,57 +168,70 @@ impl TimelineView {
             ))
     }
 
-    /// 对话列：限宽 760px，上下占位撑开滚动高度（虚拟列表）。
-    fn conversation_column(
+    /// 对话列：`gpui::list` 虚拟化渲染（逐项真实测量 + 上下 overdraw）。
+    ///
+    /// 像素偏移镜像保存在 [`super::TimelineView::scroll_offset`]，由
+    /// [`super::list_sync`] 与 `ListState` 双向同步；行高度量仍由快照估算驱动，
+    /// 用于导航轨、贴底与单测的确定性像素语义。
+    fn conversation_list(
         &mut self,
-        window: &mut Window,
-        palette: &Palette,
         measure: f32,
-        virtual_window: &window::VirtualWindow,
+        gutter: f32,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::Div {
-        // 可视区间只渲染窗口内行；整列按滚动偏移上移，顶部占位负责把首行
-        // 放到它在完整对话流中的真实位置。缺少这一步时，首行会被推出容器，
-        // 窗口越小越容易表现为整块空白。
-        let column = div()
-            .debug_selector(|| "timeline-content".into())
-            .relative()
-            .top(px(-self.scroll_offset))
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .max_w(px(measure));
-
-        let mut body = div().flex().flex_col().w_full();
-        if virtual_window.top_spacer > 0.0 {
-            body = body.child(div().h(px(virtual_window.top_spacer)));
-        }
-        let (start, window_rows) = {
-            let rows = self.snapshot.rows();
-            let start = virtual_window.first_row.min(rows.len());
-            let end = virtual_window.end_row().min(rows.len());
-            (start, rows.get(start..end).unwrap_or_default().to_vec())
-        };
-        let total_rows = self.snapshot.rows().len();
-        let mut rows = div().flex().flex_col().w_full();
-        for (index, row) in window_rows.iter().enumerate() {
-            let global_index = start + index;
-            let mut rendered = div()
-                .debug_selector(move || format!("timeline-row:{global_index}"))
+        let rows = self.snapshot.rows_rc();
+        let total = rows.len();
+        let weak = cx.weak_entity();
+        let element = gpui::list(self.list_state.clone(), move |index, window, cx| {
+            let Some(row) = rows.get(index).cloned() else {
+                return div().into_any_element();
+            };
+            let mut item = div()
+                .debug_selector(move || format!("timeline-row:{index}"))
+                .w_full()
+                .min_w_0();
+            if let Ok(rendered) = weak.update(cx, |this, cx| {
+                let palette = crate::theme::theme_state::current(cx).palette();
+                this.row_element(window, &palette, &row, measure, cx)
+            }) {
+                item = item.child(rendered);
+            }
+            if index + 1 < total {
+                item = item.pb(px(TURN_GAP_PX));
+            }
+            // 阅读列窄框：`timeline-content` 必须与行同左缘、宽度 = 阅读测量宽。
+            div()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .px(px(gutter))
                 .w_full()
                 .min_w_0()
-                .child(self.row_element(window, palette, row, measure, cx));
-            if global_index + 1 < total_rows {
-                rendered = rendered.pb(px(TURN_GAP_PX));
-            }
-            rows = rows.child(rendered);
-        }
-        body = body.child(rows);
-        if virtual_window.bottom_spacer > 0.0 {
-            body = body.child(div().h(px(virtual_window.bottom_spacer)));
-        }
-        column.child(body)
+                .child(
+                    div()
+                        .debug_selector(|| "timeline-content".into())
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .min_w_0()
+                        .max_w(px(measure))
+                        .child(item),
+                )
+                .into_any_element()
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .min_w_0();
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .min_w_0()
+            .child(element)
     }
 
     /// 轮次导航轨刻度。

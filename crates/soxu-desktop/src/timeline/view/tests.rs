@@ -10,11 +10,19 @@ use crate::timeline::rail;
 fn view_with(rows: Vec<TimelineRow>, turns: Vec<TurnSnapshot>) -> TimelineView {
     // 测试不需要 GPUI 上下文：直接构造结构体字段（同模块可见）。
     let snapshot = TimelineSnapshot::new(turns, rows, None);
+    let view_rows_len = snapshot.rows().len();
     let expanded = HashMap::new();
     let (metrics, turn_tops) = layout_for(&snapshot, &expanded);
     let mut view = TimelineView {
         snapshot,
         cadence: StreamCadence::new(),
+        list_state: gpui::ListState::new(
+            view_rows_len,
+            gpui::ListAlignment::Top,
+            gpui::px(crate::timeline::geometry::LIST_OVERDRAW_PX),
+        ),
+        list_sync_pending: false,
+        list_ready: false,
         scroll_offset: 0.0,
         scrollbar: ScrollbarState::new(),
         scroll_request: Rc::default(),

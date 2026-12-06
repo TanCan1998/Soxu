@@ -177,6 +177,11 @@ impl TimelineSnapshot {
         &self.rows
     }
 
+    /// 行列表的共享指针（`gpui::list` 逐项渲染闭包零拷贝持有）。
+    pub fn rows_rc(&self) -> Rc<Vec<TimelineRow>> {
+        self.rows.clone()
+    }
+
     /// 指定行的交互目标。
     pub fn target(&self, row_id: RowId) -> Option<&TimelineRowTarget> {
         self.targets.get(&row_id)

@@ -20,6 +20,7 @@ mod artifact_card;
 mod ask_card;
 mod checkpoint_row;
 mod hover;
+mod list_sync;
 mod live_steps;
 mod quote_popover;
 mod render;
@@ -39,10 +40,7 @@ use std::{
     time::Instant,
 };
 
-use gpui::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Render, ScrollDelta, ScrollEvent,
-    Window,
-};
+use gpui::{AppContext, Context, Entity, EventEmitter, FocusHandle, Render, Window};
 use soxu_protocol::{ApprovalResolutionKind, PendingUserInputAnswerItem};
 use soxu_ui::components::CollapsibleState;
 use soxu_ui::scrollbar::ScrollbarState;
@@ -150,6 +148,12 @@ pub struct TimelineView {
     snapshot: TimelineSnapshot,
     /// 流式合批节拍器（`<= 8.3Hz`）。
     cadence: StreamCadence,
+    /// `gpui::list` 虚拟化状态（真实逐项测量与滚动）。
+    list_state: gpui::ListState,
+    /// 程序化滚动后待推送给 `ListState` 的脏标记。
+    list_sync_pending: bool,
+    /// `ListState` 是否已完成首帧布局（未布局时不得收养其滚动值）。
+    list_ready: bool,
     /// 滚动偏移（px）。
     scroll_offset: f32,
     scrollbar: Rc<ScrollbarState>,
@@ -201,11 +205,19 @@ impl TimelineView {
             .unwrap_or_default();
         let expanded = HashMap::new();
         let (metrics, turn_tops) = layout_for(&snapshot, &expanded);
+        let snapshot_rows_len = snapshot.rows().len();
         cx.observe_global::<crate::theme::theme_state::ThemeState>(|_, cx| cx.notify())
             .detach();
         Self {
             snapshot,
             cadence: StreamCadence::new(),
+            list_state: gpui::ListState::new(
+                snapshot_rows_len,
+                gpui::ListAlignment::Top,
+                gpui::px(crate::timeline::geometry::LIST_OVERDRAW_PX),
+            ),
+            list_sync_pending: false,
+            list_ready: false,
             scroll_offset: 0.0,
             scrollbar: ScrollbarState::new(),
             scroll_request: Rc::default(),
@@ -410,17 +422,6 @@ impl TimelineView {
     pub(super) fn clear_quote(&mut self, cx: &mut Context<Self>) {
         if self.quote.is_open() {
             self.quote.clear();
-            cx.notify();
-        }
-    }
-
-    /// 滚轮事件：换算为像素偏移并滚动。
-    pub(super) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = match event.delta {
-            ScrollDelta::Pixels(point) => -point.y.as_f32(),
-            ScrollDelta::Lines(point) => -point.y * crate::timeline::model::BODY_LINE_HEIGHT_PX,
-        };
-        if self.scroll_by(delta) {
             cx.notify();
         }
     }

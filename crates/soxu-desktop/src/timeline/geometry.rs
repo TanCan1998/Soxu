@@ -42,6 +42,9 @@ pub const RAIL_HOVER_PREVIEW_MARGIN_PX: f32 = 12.0;
 /// 审批/提问卡消解坍缩动效时长（03 §3：`200ms`）。
 pub const RESOLVE_COLLAPSE_MS: u64 = 200;
 
+/// `gpui::list` 上下预渲高度（px）：覆盖一屏滚动内的估误差与行高抖动。
+pub const LIST_OVERDRAW_PX: f32 = 240.0;
+
 // ---- 时间线专用字号刻度 ----
 // 设计页要求 10.5 / 11 / 11.5 / 12.5 四档微字号，`tokens.json` 目前只登记到整数档；
 // 在此集中声明，避免渲染文件出现裸魔术 `px(...)`。
