@@ -6,7 +6,8 @@ use gpui::{
 use soxu_protocol::{ComposerChip, ComposerChipKind};
 use soxu_ui::Icon;
 
-use super::keys::{activate_control, button_base};
+use super::controls::button_base;
+use super::keys::activate_control;
 use super::{ComposerEvent, ComposerMenu, ComposerView};
 use crate::composer::changes::ChangeSummary;
 use crate::composer::handoff::HandoffToggleRow;

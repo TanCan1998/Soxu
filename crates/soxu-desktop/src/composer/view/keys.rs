@@ -7,19 +7,16 @@
 //! - 补全打开时 `Enter`/`Tab` 先确认候选，`↑`/`↓` 移动，`Esc` 关闭。
 
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, Stateful, Window, prelude::*, px,
+    App, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, Stateful, Window, prelude::*,
 };
 
 use super::ComposerView;
 use super::{ComposerEvent, ComposerMenu, support};
 use crate::composer::autocomplete::{self as autocomplete_model, Autocomplete, AutocompleteKind};
-use crate::composer::hsla_transparent;
 use crate::composer::keys::{KeyOutcome, KeyStroke, SubmitIntent, resolve as resolve_key};
 use crate::composer::permission::CycleDirection;
-use crate::composer::spec;
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
 
 impl ComposerView {
     /// 判断当前是否处于输入法组合态（组合期不裁决回车）。
@@ -46,7 +43,15 @@ impl ComposerView {
             return;
         }
         let alt = window.modifiers().alt;
-        if self.autocomplete.is_some() && !secondary && !shift && !alt {
+        // `#` 空态只是说明块：不得吞掉 `Enter`，必须放行到提交流程。
+        if self
+            .autocomplete
+            .as_ref()
+            .is_some_and(|auto| auto.is_selectable())
+            && !secondary
+            && !shift
+            && !alt
+        {
             self.apply_autocomplete(window, cx);
             return;
         }
@@ -237,6 +242,9 @@ impl ComposerView {
         let Some(auto) = self.autocomplete.clone() else {
             return false;
         };
+        if !auto.is_selectable() {
+            return false;
+        }
         let Some((value, _)) = auto.rows.get(auto.selected) else {
             return false;
         };
@@ -449,44 +457,4 @@ where
                 cx.stop_propagation();
             }
         }))
-}
-
-/// 通用小按钮：透明底 + 悬停高亮，`28px` 高、`8px` 圆角。
-pub(crate) fn button_base(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    enabled: bool,
-    palette: &Palette,
-) -> Stateful<Div> {
-    let label = label.into();
-    gpui::div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(spec::CONTROL_HEIGHT_PX))
-        .px(px(spacing::SPACE_2_PX))
-        .rounded(px(radius::RADIUS_SM_PX))
-        .border_1()
-        .border_color(hsla_transparent())
-        .text_size(px(typography::TEXT_CAPTION_PX))
-        .text_color(if enabled {
-            palette.text_secondary
-        } else {
-            palette.action_disabled_fg
-        })
-        .bg(hsla_transparent())
-        .cursor(if enabled {
-            gpui::CursorStyle::PointingHand
-        } else {
-            gpui::CursorStyle::Arrow
-        })
-        .when(enabled, |button| {
-            button
-                .hover(|style| style.bg(palette.interaction_hover))
-                .active(|style| style.bg(palette.interaction_pressed))
-        })
-        .child(label)
 }

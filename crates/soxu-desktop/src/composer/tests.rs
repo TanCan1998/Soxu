@@ -1,7 +1,8 @@
 //! 输入舱视图模型（`ComposerState`）与模块级约定的单测。
 
 use super::*;
-use soxu_protocol::{HandoffSelection, PermissionLevel, TurnLifecycleState};
+use crate::layout::LayoutPlan;
+use soxu_protocol::{ContextUsageBand, HandoffSelection, PermissionLevel, TurnLifecycleState};
 
 /// 空态：无变更时药丸不可点，权限为默认档位，遥测为空态。
 #[test]
@@ -140,4 +141,50 @@ fn spec_geometry_stays_within_design_contract() {
     assert_eq!(spec::POPOVER_GAP_PX, 8.0);
     assert_eq!(QUEUE_INSET_PX, 12.0);
     assert!(!crate::composer::text::placeholder().is_empty());
+}
+
+/// 几何联动：同一窗口宽度下输入舱与对话流取值完全一致，且钳制 760px。
+#[test]
+fn geometry_is_synchronized_with_transcript() {
+    let wide = LayoutPlan::for_width(1600.0);
+    let geometry = ComposerState::placeholder().geometry(1600.0, &wide);
+    assert_eq!(geometry.content_width, SYNC_CONTENT_MAX_WIDTH_PX);
+    assert_eq!(
+        geometry.content_width,
+        crate::composer::metrics::synchronized_content_width(
+            1600.0,
+            &wide,
+            crate::tokens::layout::SIDEBAR_DEFAULT_PX,
+            crate::tokens::layout::INSPECTOR_DEFAULT_PX,
+        )
+    );
+
+    let narrow = LayoutPlan::for_width(820.0);
+    let narrow_geometry = ComposerState::placeholder().geometry(820.0, &narrow);
+    assert_eq!(narrow_geometry.content_width, 788.0_f32.min(760.0));
+}
+
+/// 遥测为空时圆环为绿档空态，不为空时按分档着色。
+#[test]
+fn ring_follows_telemetry() {
+    let mut state = ComposerState::placeholder();
+    assert_eq!(state.usage_ring().band, ContextUsageBand::SafeGreen);
+    assert!(state.usage_ring().is_empty());
+
+    state.stats.context_window_limit = 100_000;
+    state.stats.used_context_tokens = 88_000;
+    state.stats.turns = 1;
+    assert_eq!(state.usage_ring().band, ContextUsageBand::DangerRed);
+    assert_eq!(state.usage_ring().label(), "88.0%");
+    assert_eq!(state.telemetry().len(), 11);
+}
+
+/// 斜杠命令过滤在状态层可用（纯内存，不触发 I/O 动作）。
+#[test]
+fn slash_command_filter_available_without_actions() {
+    let _guard = crate::composer::changes::sink_test_lock();
+    ActionSink::clear();
+    let hits = filter_slash_commands("/pl");
+    assert_eq!(hits.first().map(|c| c.name), Some("/plan"));
+    assert!(ActionSink::snapshot().is_empty());
 }

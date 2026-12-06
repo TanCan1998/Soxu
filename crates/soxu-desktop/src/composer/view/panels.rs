@@ -4,7 +4,8 @@ use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::Icon;
 
 use super::ComposerView;
-use super::keys::{activate_control, button_base};
+use super::controls::button_base;
+use super::keys::activate_control;
 use super::overlays::{agent_mark, picker_row, section_empty, section_header};
 use super::render::ViewSnapshot;
 use crate::composer::{picker, spec, stats};

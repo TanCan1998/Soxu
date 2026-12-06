@@ -57,6 +57,11 @@ pub struct Autocomplete {
 }
 
 impl Autocomplete {
+    /// 是否可选中确认：`#` 空态只是说明块，绝不进入候选索引集合。
+    pub fn is_selectable(&self) -> bool {
+        self.kind != AutocompleteKind::HashUnavailable
+    }
+
     /// 展示行数（最多 [`AUTOCOMPLETE_MAX_ROWS`]）。
     pub fn visible_rows(&self) -> usize {
         self.rows.len().min(AUTOCOMPLETE_MAX_ROWS)
@@ -253,6 +258,7 @@ mod tests {
         let auto = compute("#文", &agents).expect("# 必须给出空态而不是无反应");
         assert_eq!(auto.kind, AutocompleteKind::HashUnavailable);
         assert_eq!(auto.visible_rows(), 1);
+        assert!(!auto.is_selectable(), "# 空态说明块不得成为可确认候选");
         assert!(compute("普通指令", &agents).is_none());
     }
 }

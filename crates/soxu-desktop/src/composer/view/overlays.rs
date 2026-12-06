@@ -99,9 +99,9 @@ impl ComposerView {
                     .text_color(palette.text_tertiary)
                     .child(SharedString::from(auto.kind.title())),
             );
+        let selectable = auto.is_selectable();
         for (index, (value, detail)) in auto.rows.iter().take(8).enumerate() {
-            let selected = index == auto.selected;
-            let focus = self.focus_for(format!("composer-autocomplete:{index}"), cx);
+            let selected = selectable && index == auto.selected;
             let row = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "composer-auto-{index}"
@@ -113,7 +113,6 @@ impl ComposerView {
                 .px(px(spacing::SPACE_2_PX))
                 .h(px(spec::AUTOCOMPLETE_ROW_HEIGHT_PX))
                 .rounded(px(radius::RADIUS_SM_PX))
-                .cursor_pointer()
                 .aria_label(format!("{} {value}", copy::AUTOCOMPLETE_ARIA))
                 .bg(if selected {
                     palette.surface_control
@@ -126,7 +125,6 @@ impl ComposerView {
                 } else {
                     palette.text_secondary
                 })
-                .hover(|style| style.bg(palette.interaction_hover))
                 .child(sigil_icon(auto.kind).render(spec::INLINE_ICON_PX, palette.text_tertiary))
                 .child(SharedString::from(value.clone()))
                 .child(
@@ -136,6 +134,15 @@ impl ComposerView {
                         .text_color(palette.text_tertiary)
                         .child(SharedString::from(detail.clone())),
                 );
+            if !selectable {
+                // `#` 空态只是说明块：不可聚焦、不可确认，也不吞掉 `Enter`。
+                panel = panel.child(row);
+                continue;
+            }
+            let row = row
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.interaction_hover));
+            let focus = self.focus_for(format!("composer-autocomplete:{index}"), cx);
             panel = panel.child(activate_control(
                 row,
                 true,

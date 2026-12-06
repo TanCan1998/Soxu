@@ -4,16 +4,18 @@
 //! - 左：`+` 附件/命令、常驻执行权限按钮（绝不折叠）、`@` 移交；
 //! - 右：一体化 `Agent · 模型 · 思考` 轻触发器、纯图标三态投递组、四态主发送/停止圆钮。
 
-use gpui::{Div, ElementId, Hsla, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{
+    Div, ElementId, Hsla, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px,
+};
 use soxu_protocol::{ActiveTurnBehavior, PermissionTone, TurnLifecycleState};
 use soxu_ui::Icon;
 
-use super::keys::{activate_control, button_base};
+use super::keys::activate_control;
 use super::render::ViewSnapshot;
 use super::{ComposerMenu, ComposerView};
 use crate::composer::picker;
 use crate::composer::spec;
-use crate::composer::{text, tone_color, with_alpha};
+use crate::composer::{hsla_transparent, text, tone_color, with_alpha};
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -407,4 +409,44 @@ fn send_look(
             palette.action_on_inverse,
         ),
     }
+}
+
+/// 通用小按钮：透明底 + 悬停高亮，`28px` 高、`8px` 圆角。
+pub(crate) fn button_base(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    enabled: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let label = label.into();
+    gpui::div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(spec::CONTROL_HEIGHT_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .border_1()
+        .border_color(hsla_transparent())
+        .text_size(px(typography::TEXT_CAPTION_PX))
+        .text_color(if enabled {
+            palette.text_secondary
+        } else {
+            palette.action_disabled_fg
+        })
+        .bg(hsla_transparent())
+        .cursor(if enabled {
+            gpui::CursorStyle::PointingHand
+        } else {
+            gpui::CursorStyle::Arrow
+        })
+        .when(enabled, |button| {
+            button
+                .hover(|style| style.bg(palette.interaction_hover))
+                .active(|style| style.bg(palette.interaction_pressed))
+        })
+        .child(label)
 }

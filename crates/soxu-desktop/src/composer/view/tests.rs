@@ -11,8 +11,10 @@ use soxu_protocol::{
     ThinkingEffort, WorkspaceBucket,
 };
 
+use super::keys::{ctrl_enter_stroke, ctrl_shift_enter_stroke, interrupt_enter_stroke};
 use super::support;
 use super::*;
+use crate::composer::keys::KeyStroke;
 use crate::i18n::composer_text as copy;
 
 /// 建立带一个空闲会话且已连接的真实输入舱窗口。
@@ -583,4 +585,262 @@ fn empty_draft_never_emits_submit(cx: &mut TestAppContext) {
         })
         .expect("测试窗口应可更新");
     assert!(events.borrow().is_empty(), "空草稿不得提交");
+}
+
+#[test]
+fn permission_rollback_only_when_the_requested_level_is_still_current() {
+    let mut permission = PermissionState::for_agent(vec![
+        PermissionLevel::Ask,
+        PermissionLevel::ReadOnly,
+        PermissionLevel::AutoEdit,
+    ]);
+    permission.try_set(PermissionLevel::ReadOnly);
+    support::rollback_permission_if_unchanged(
+        &mut permission,
+        PermissionLevel::ReadOnly,
+        PermissionLevel::Ask,
+    );
+    assert_eq!(permission.current(), PermissionLevel::Ask);
+
+    // 用户已继续切换到其它档位后，旧请求失败不得覆盖新选择。
+    permission.try_set(PermissionLevel::AutoEdit);
+    support::rollback_permission_if_unchanged(
+        &mut permission,
+        PermissionLevel::Ask,
+        PermissionLevel::ReadOnly,
+    );
+    assert_eq!(permission.current(), PermissionLevel::AutoEdit);
+}
+
+/// 输入器为 `Ctrl+Enter` 补发的 `PressEnter(secondary=true)` 不得二次提交。
+#[gpui::test]
+fn secondary_press_enter_is_not_submitted_twice(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.set_value("去重验证", window, cx);
+            });
+            view.on_input_press_enter(true, false, window, cx);
+            assert_eq!(
+                inline_status(view),
+                None,
+                "Ctrl+Enter 只由捕获层提交一次，输入器事件必须丢弃"
+            );
+            assert_eq!(view.draft_text(cx), "去重验证");
+        })
+        .expect("测试窗口应可更新");
+}
+
+#[gpui::test]
+fn ctrl_enter_is_recognized_as_steer_without_shift_or_alt(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        for (chord, enabled) in [
+            ("ctrl-enter", !cx.platform_info().is_mac()),
+            ("cmd-enter", cx.platform_info().is_mac()),
+        ] {
+            assert_eq!(
+                ctrl_enter_stroke(&gpui::Keystroke::parse(chord).expect("组合键应可解析"), cx),
+                enabled.then(KeyStroke::ctrl_enter),
+                "{chord} 应映射为热纠偏"
+            );
+        }
+        for chord in [
+            "enter",
+            "shift-enter",
+            "ctrl-shift-enter",
+            "alt-enter",
+            "ctrl-alt-enter",
+        ] {
+            assert_eq!(
+                ctrl_enter_stroke(
+                    &gpui::Keystroke::parse(chord).expect("测试键位应可解析"),
+                    cx
+                ),
+                None,
+                "{chord} 不应被当作 Ctrl+Enter"
+            );
+        }
+    });
+}
+
+#[test]
+fn alt_enter_is_recognized_only_without_other_modifiers() {
+    assert_eq!(
+        interrupt_enter_stroke(&gpui::Keystroke::parse("alt-enter").expect("Alt+Enter 应可解析")),
+        Some(KeyStroke::alt_enter())
+    );
+    for keystroke in [
+        "enter",
+        "shift-alt-enter",
+        "ctrl-alt-enter",
+        "cmd-alt-enter",
+    ] {
+        assert_eq!(
+            interrupt_enter_stroke(&gpui::Keystroke::parse(keystroke).expect("测试键位应可解析")),
+            None,
+            "{keystroke} 不应走 Alt+Enter 捕获路径"
+        );
+    }
+}
+
+#[gpui::test]
+fn ctrl_shift_enter_is_recognized_only_with_primary_and_shift(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        for (keystroke, enabled) in [
+            ("ctrl-shift-enter", !cx.platform_info().is_mac()),
+            ("cmd-shift-enter", cx.platform_info().is_mac()),
+        ] {
+            assert_eq!(
+                ctrl_shift_enter_stroke(
+                    &gpui::Keystroke::parse(keystroke).expect("测试键位应可解析"),
+                    cx,
+                ),
+                enabled.then(KeyStroke::ctrl_shift_enter),
+                "{keystroke} 应走 Ctrl/Cmd+Shift+Enter 捕获路径"
+            );
+        }
+        for keystroke in [
+            "enter",
+            "shift-enter",
+            "ctrl-enter",
+            "cmd-enter",
+            "ctrl-alt-shift-enter",
+            "cmd-alt-shift-enter",
+        ] {
+            assert_eq!(
+                ctrl_shift_enter_stroke(
+                    &gpui::Keystroke::parse(keystroke).expect("测试键位应可解析"),
+                    cx,
+                ),
+                None,
+                "{keystroke} 不应走 Ctrl/Cmd+Shift+Enter 捕获路径"
+            );
+        }
+    });
+}
+
+/// 路径身份矩阵：工作区会话与快速对话的草稿目标不同（期望异），
+/// 同一会话重进恢复同一目标（期望同）；恢复路径不做同步 `fs::stat`。
+#[gpui::test]
+fn draft_targets_are_isolated_between_workspace_and_quick_chat(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let drafts: EventLog = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&drafts);
+    handle
+        .update(cx, |view, _window, cx| {
+            cx.subscribe_self(move |_, event: &ComposerEvent, _| {
+                if let ComposerEvent::SaveDraft(_) = event {
+                    sink.borrow_mut().push(event.clone());
+                }
+            })
+            .detach();
+            let workspace = SessionSummary {
+                session_id: "s2".to_owned(),
+                target: SessionTarget::Workspace {
+                    workspace_id: "w-42".to_owned(),
+                },
+                title: "工作区会话".to_owned(),
+                agent_id: "codex".to_owned(),
+                model_id: "gpt-6.2-sol".to_owned(),
+                thinking: None,
+                permission: PermissionLevel::default(),
+                lifecycle: TurnLifecycleState::Idle,
+                bucket: WorkspaceBucket::Done,
+                archived: false,
+                native_session_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            };
+            view.update_session(&workspace, cx);
+            assert_eq!(
+                view.sessions[&"s1".to_owned()].target,
+                Some(SessionTarget::QuickChat {
+                    chat_id: "chat-1".to_owned()
+                })
+            );
+            assert_eq!(
+                view.sessions[&"s2".to_owned()].target,
+                Some(SessionTarget::Workspace {
+                    workspace_id: "w-42".to_owned()
+                })
+            );
+        })
+        .expect("测试窗口应可更新");
+
+    let targets: Vec<SessionTarget> = vec![
+        SessionTarget::Workspace {
+            workspace_id: "w-42".to_owned(),
+        },
+        SessionTarget::QuickChat {
+            chat_id: "chat-1".to_owned(),
+        },
+    ];
+    for (session_id, expected) in [("s2", &targets[0]), ("s1", &targets[1])] {
+        handle
+            .update(cx, |view, _window, cx| {
+                view.set_active_session(Some(session_id), _window, cx);
+            })
+            .expect("测试窗口应可更新");
+        handle
+            .update(cx, |view, window, cx| {
+                view.on_text_changed(format!("草稿 {session_id}"), window, cx);
+                let generation = view.draft_generation();
+                view.flush_draft(generation, cx);
+            })
+            .expect("测试窗口应可更新");
+        let snapshots = drafts.borrow();
+        let snapshot = snapshots
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                ComposerEvent::SaveDraft(snapshot) => Some(snapshot.clone()),
+                _ => None,
+            })
+            .expect("每次落盘都必须携带草稿快照");
+        assert_eq!(&snapshot.target, expected, "{session_id} 的落盘目标不符");
+        assert_eq!(snapshot.session_id, session_id);
+    }
+    let targets_seen: Vec<SessionTarget> = drafts
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            ComposerEvent::SaveDraft(snapshot) => Some(snapshot.target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets_seen.len(),
+        2,
+        "两个会话各落盘一次（同一会话重进不得重复落盘）"
+    );
+    assert_ne!(targets_seen[0], targets_seen[1], "两种目标身份必须不同");
+}
+
+/// `#` 的说明块不得吞掉 `Enter`：在浮层关闭前仍可用 Enter 提交草稿。
+#[gpui::test]
+fn hash_hint_does_not_swallow_enter_submit(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let events = capture_events(&handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.set_value("#文", window, cx);
+            });
+            view.on_text_changed("#文".to_owned(), window, cx);
+            assert_eq!(
+                view.autocomplete.as_ref().map(|auto| auto.kind),
+                Some(crate::composer::AutocompleteKind::HashUnavailable)
+            );
+            assert!(
+                !view.apply_autocomplete(window, cx),
+                "# 说明块不得被确认成候选"
+            );
+            view.on_input_press_enter(false, false, window, cx);
+        })
+        .expect("测试窗口应可更新");
+    assert!(
+        matches!(events.borrow().as_slice(), [ComposerEvent::Submit { .. }]),
+        "# 说明块存在时 Enter 必须落到提交流程，而不是被吞掉"
+    );
 }

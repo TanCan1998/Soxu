@@ -8,7 +8,8 @@ use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*,
 use soxu_protocol::{ActiveTurnBehavior, QueuedMessageItem};
 use soxu_ui::Icon;
 
-use super::keys::{activate_control, button_base};
+use super::controls::button_base;
+use super::keys::activate_control;
 use super::{ComposerEvent, ComposerView};
 use crate::composer::spec;
 use crate::composer::{hsla_transparent, queue, with_alpha};
