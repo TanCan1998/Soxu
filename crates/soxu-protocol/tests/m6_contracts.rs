@@ -631,7 +631,9 @@ fn daemon_features_default_off_and_tolerate_unknown_tokens() {
             "workspace_diff",
             "workspace_file_tree",
             // #322 新增工作区注册写入口能力位（同样为 v1 加法）。
-            "workspace_registry"
+            "workspace_registry",
+            "environment_diagnostics",
+            "native_history_listing",
         ]
     );
 }

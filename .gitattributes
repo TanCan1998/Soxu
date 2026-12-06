@@ -1,7 +1,78 @@
+# ==============================================================================
+# Soxu（索序）跨平台 Git 属性配置（Windows / Linux / macOS）
+# ==============================================================================
+
+# 1. 全局默认换行符：全仓统一 LF（与 .editorconfig 保持一致）
 * text=auto eol=lf
+
+# 2. 跨平台脚本与 Git Hooks（防止 Windows CRLF 破坏 POSIX shebang 或批处理）
+.githooks/* text eol=lf
+*.sh text eol=lf diff=bash
 *.ps1 text eol=lf
+*.psm1 text eol=lf
+*.psd1 text eol=lf
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# 3. 源码与文档 Diff 语义驱动（改善 git diff / PR hunk 函数头上下文显示）
+*.rs text eol=lf diff=rust
+*.md text eol=lf diff=markdown
+*.css text eol=lf diff=css
+*.html text eol=lf diff=html
+*.cs text eol=lf diff=csharp
+*.py text eol=lf diff=python
+*.svg text eol=lf
+
+# 4. 二进制资产（禁止换行转换与文本三方合并）
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
 *.ico binary
+*.icns binary
+*.woff binary
 *.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.wasm binary
+
+# 5. 自动生成物、锁文件与机器认知索引（GitHub PR 默认折叠，不污染语言统计）
+Cargo.lock linguist-generated=true
+apps/mobile-web/pnpm-lock.yaml linguist-generated=true
+apps/mobile-web/src/tokens.generated.css linguist-generated=true
+apps/mobile-web/src/lib/i18n.generated.ts linguist-generated=true
+crates/soxu-desktop/src/i18n_generated.rs linguist-generated=true
+crates/soxu-ui/src/theme/tokens.rs linguist-generated=true
+design-system/soxu/preview.html linguist-generated=true
+aoci.txt linguist-generated=true
+aoci.meta.txt linguist-generated=true
+aoci.code.txt linguist-generated=true
+aoci.database.txt linguist-generated=true
+.aoci/baseline.json linguist-generated=true
+
+# 6. 上游资产、文档与实验代码（修正 GitHub Linguist 仓库语言占比）
+docs/** linguist-documentation=true
+design-system/** linguist-documentation=true
+.agents/** linguist-documentation=true
+crates/soxu-ui/assets/icons/** linguist-vendored=true
+scripts/experiments/** linguist-detectable=false
+
+# 7. Release 源码归档（git archive）排除开发期与治理期文件
+.agents/ export-ignore
+.aoci/ export-ignore
+.github/ export-ignore
+.githooks/ export-ignore
+.pi/ export-ignore
+.editorconfig export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
+.gitleaks.toml export-ignore
+aoci.txt export-ignore
+aoci.meta.txt export-ignore
+aoci.code.txt export-ignore
+aoci.database.txt export-ignore
+scripts/experiments/ export-ignore

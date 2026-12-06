@@ -3,6 +3,7 @@
 use crate::capabilities::{
     AgentCapabilityDescriptor, DaemonFeatureSet, LostControlNotice, ModelDescriptor, ThinkingEffort,
 };
+use crate::diagnostics::{EnvironmentDiagnostics, ListNativeHistoryRequest, NativeHistoryListed};
 use crate::domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,
     ComposerChip, DraftSnapshot, HandoffScopeOptions, HandoffSelection, PendingUserInputAnswer,
@@ -111,6 +112,10 @@ pub struct StateSnapshot {
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum RpcCommand {
     GetStateSnapshot,
+    /// 只读获取环境状态，需要 `environment_diagnostics`。
+    GetEnvironmentDiagnostics,
+    /// 只读列出原生会话元数据，需要 `native_history_listing`。
+    ListNativeHistory(ListNativeHistoryRequest),
     CatchUpEvents {
         after_seq: u64,
         limit: Option<u32>,
@@ -296,6 +301,8 @@ pub struct RpcRequest {
 pub enum RpcResultData {
     Ack,
     StateSnapshot(StateSnapshot),
+    EnvironmentDiagnostics(EnvironmentDiagnostics),
+    NativeHistoryListed(NativeHistoryListed),
     Events {
         events: Vec<EventEnvelope<DaemonEvent>>,
         /// 持久化日志头 `H`：`seq > H` 的写入交由广播补发。
