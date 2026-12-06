@@ -32,6 +32,20 @@ cargo run -p soxu-daemon
 - WS 支持经 `Authorization: Bearer` 头或 `?token=` query 携带令牌（移动端浏览器无法自定义 WS header 的降级通道）；
 - 设备支持吊销（`RevokePairedDevice`）与空闲自动锁定（`remote_idle_lock_min`）。
 
+## 只读环境诊断与原生历史（#358）
+
+两条 RPC 共用既有 HTTP / WebSocket 鉴权。对应能力位由 `SOXU_DAEMON_FEATURES` 声明，缺省关闭。
+客户端应先检查 `ServerHello.capabilities`，未声明时守护进程返回 `Unsupported`。
+
+- `get_environment_diagnostics` 由 `environment_diagnostics` 门控。返回 Magpie 模式、路由统计、
+  七种原生 CLI 的状态与环境变量存在性。宿主通过 `MAGPIE_ADDR` 指定数字回环地址及端口时，
+  会执行最长 250 毫秒的 TCP 连接探测。`gateway_checked` 区分未探测与探测失败。
+  CLI 可执行状态来自 PATH 发现，未核验的版本为 `null`。
+- `list_native_history` 由 `native_history_listing` 门控，空 `params` 对象使用默认条件。
+  `agent_id` 支持 `claude`、`codex`、`pi`、`copilot`、`qwen`。`query` 在脱敏展示字段和标识
+  上执行子串过滤。结果按更新时间倒序排列，默认最多 100 条，`limit` 钳制到 1–200 条。
+  `limited` 表示触及驱动扫描边界或有匹配项被截断。会话标题与项目标签由守护进程生成。
+
 ## 受管脚本执行器（M6-A）
 
 `crates/soxu-daemon/src/scripts/**`，消费 `soxu-protocol::scripts` 契约：

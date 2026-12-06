@@ -1,6 +1,7 @@
 //! Soxu 跨端（GPUI 桌面端、移动端 Web/PWA 与 CLI）统一版本化通信协议。
 
 pub mod capabilities;
+pub mod diagnostics;
 pub mod domain;
 pub mod error;
 pub mod events;
@@ -20,6 +21,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub use capabilities::{
     AgentCapabilityDescriptor, DaemonFeature, DaemonFeatureSet, LostControlNotice, ModelDescriptor,
     PermissionOptionMeta, PermissionTone, ThinkingEffort,
+};
+pub use diagnostics::{
+    EnvironmentDiagnostics, EnvironmentMode, EnvironmentPresence, ListNativeHistoryRequest,
+    McpDiagnostics, McpRouteMode, NativeCliDiagnostics, NativeHistoryEntry, NativeHistoryListed,
+    ProbeStatus, SkillDiagnostics, SkillRouteMode,
 };
 pub use domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,

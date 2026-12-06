@@ -42,6 +42,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+mod discovery;
 mod native;
 mod registry;
 mod worktrees;
@@ -328,6 +329,7 @@ pub struct DaemonState {
     pending_inputs: Mutex<BTreeMap<String, PendingUserInputRequest>>,
     event_bus: DomainEventBus,
     native_turns: Option<native::NativeTurns>,
+    discovery: discovery::DiscoverySources,
     /// 串行化忘记工作区与工作区依赖的准入。
     workspace_lifecycle: Mutex<()>,
     registry_probe: Arc<RegistryProbe>,
@@ -647,6 +649,7 @@ impl DaemonState {
             pending_inputs: Mutex::new(BTreeMap::new()),
             event_bus,
             native_turns: None,
+            discovery: discovery::DiscoverySources::default(),
             workspace_lifecycle: Mutex::new(()),
             registry_probe: Arc::new(RegistryProbe::default()),
             worktree_admission_lock: tokio::sync::Mutex::new(()),
@@ -1243,6 +1246,12 @@ impl DaemonState {
                 )),
             },
             RpcCommand::GetStateSnapshot => Ok(RpcResultData::StateSnapshot(self.snapshot()?)),
+            RpcCommand::GetEnvironmentDiagnostics => {
+                self.dispatch_readonly_discovery(discovery::DiscoveryCommand::Environment)
+            }
+            RpcCommand::ListNativeHistory(request) => {
+                self.dispatch_readonly_discovery(discovery::DiscoveryCommand::History(request))
+            }
             RpcCommand::CatchUpEvents { after_seq, limit } => {
                 self.catch_up_events(after_seq, limit.unwrap_or(500))
             }
