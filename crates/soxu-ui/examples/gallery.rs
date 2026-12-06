@@ -34,6 +34,16 @@ mod wave_a2;
 
 const NARROW_WIDTH: f32 = 320.0;
 const REGULAR_WIDTH: f32 = 840.0;
+/// 过滤分段文案；数量是唯一真相源，示例测试用它换算点击落点。
+pub const GALLERY_GROUPS: [&str; GALLERY_GROUP_COUNT] = [
+    "全部",
+    "按钮与指示器",
+    "表单与输入",
+    "布局与高级",
+    "图标与 Markdown",
+];
+/// 过滤分段数（示例测试与工具栏共用，避免硬编码漂移）。
+pub const GALLERY_GROUP_COUNT: usize = 5;
 const LONG_LABEL: &str = "这是用于检验窄宽下截断的超长中文示例，包含 ASCII 与 mixedCase123";
 
 fn main() {
@@ -178,13 +188,7 @@ impl Gallery {
                     "gallery-filter",
                     Segmented::new(
                         "gallery-filter",
-                        [
-                            "全部",
-                            "按钮与指示器",
-                            "表单与输入",
-                            "布局与高级",
-                            "图标与 Markdown",
-                        ],
+                        GALLERY_GROUPS,
                         self.filter,
                         directory_width,
                     )
