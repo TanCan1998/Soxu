@@ -1,0 +1,258 @@
+//! `@` / `/` / `#` 自动补全的纯内存模型（击键过滤 `0 I/O`，可单测）。
+//!
+//! 规范来源：`pages/02-composer-and-handoff.md` §4——补全浮层锚定在输入舱上方 `8px`，
+//! 最高 8 行；`@` 聚合已安装原生代理、`/` 聚合技能与内置命令、`#` 在文件索引未就绪时
+//! **给出明确空态而不是伪造文件补全**。
+//!
+//! 本模块只做「查询 → 行集合 → 选中项 → 文本替换」的纯计算；浮层渲染与键盘动作在
+//! `view` 层完成，`@` 选中的代理转成交付胶囊同样由视图负责。
+
+use soxu_protocol::AgentCapabilityDescriptor;
+
+use crate::composer::chips::{AUTOCOMPLETE_MAX_ROWS, filter_slash_commands};
+use crate::i18n::composer_text as copy;
+
+/// 补全类别。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutocompleteKind {
+    /// `/` 技能与内置命令。
+    Slash,
+    /// `@` 跨代理移交。
+    Agent,
+    /// `#` 文件与符号引用（索引未接通时只展示空态）。
+    HashUnavailable,
+}
+
+impl AutocompleteKind {
+    /// 语义图标数据：签名符（`/`、`@`、`#`）对应的 Lucide 图标名。
+    pub fn sigil(self) -> &'static str {
+        match self {
+            Self::Slash => "slash",
+            Self::Agent => "at-sign",
+            Self::HashUnavailable => "hash",
+        }
+    }
+
+    /// 浮层标题（空态与分组头共用）。
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Slash => copy::AUTOCOMPLETE_SLASH_TITLE,
+            Self::Agent => copy::AUTOCOMPLETE_AGENT_TITLE,
+            Self::HashUnavailable => copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
+        }
+    }
+}
+
+/// 一次补全会话：类别、查询串、选中下标与行集合（`(值, 说明)`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Autocomplete {
+    /// 类别。
+    pub kind: AutocompleteKind,
+    /// 触发查询串（含前导签名符，如 `@co`）。
+    pub query: String,
+    /// 选中行下标（始终钳制在行集合内）。
+    pub selected: usize,
+    /// 候选行：`(插入值, 说明)`。
+    pub rows: Vec<(String, String)>,
+}
+
+impl Autocomplete {
+    /// 展示行数（最多 [`AUTOCOMPLETE_MAX_ROWS`]）。
+    pub fn visible_rows(&self) -> usize {
+        self.rows.len().min(AUTOCOMPLETE_MAX_ROWS)
+    }
+
+    /// 当前选中行的值。
+    pub fn selected_value(&self) -> Option<&str> {
+        self.rows
+            .get(self.selected)
+            .map(|(value, _)| value.as_str())
+    }
+
+    /// 选中行的无障碍标签。
+    pub fn aria_label(&self) -> String {
+        match self.selected_value() {
+            Some(value) => format!("{} {value}", copy::AUTOCOMPLETE_ARIA),
+            None => copy::AUTOCOMPLETE_ARIA.to_owned(),
+        }
+    }
+}
+
+/// 从当前草稿推导补全会话；无匹配或无签名符时返回 `None`。
+pub fn compute(text: &str, agents: &[AgentCapabilityDescriptor]) -> Option<Autocomplete> {
+    let token = text.split_whitespace().last().unwrap_or_default();
+    if token.starts_with('/') {
+        let rows = filter_slash_commands(token)
+            .into_iter()
+            .map(|command| (command.name.to_owned(), command.description.to_owned()))
+            .collect::<Vec<_>>();
+        return (!rows.is_empty()).then(|| Autocomplete {
+            kind: AutocompleteKind::Slash,
+            query: token.to_owned(),
+            selected: 0,
+            rows,
+        });
+    }
+    if token.starts_with('@') {
+        let rows = filter_agents(agents, token);
+        return (!rows.is_empty()).then(|| Autocomplete {
+            kind: AutocompleteKind::Agent,
+            query: token.to_owned(),
+            selected: 0,
+            rows,
+        });
+    }
+    if token.starts_with('#') {
+        return Some(Autocomplete {
+            kind: AutocompleteKind::HashUnavailable,
+            query: token.to_owned(),
+            selected: 0,
+            rows: vec![(
+                copy::AUTOCOMPLETE_HASH_UNAVAILABLE.to_owned(),
+                copy::AUTOCOMPLETE_HASH_HINT.to_owned(),
+            )],
+        });
+    }
+    None
+}
+
+/// 过滤已安装代理：`@co` 命中 `codex`，空查询列出全部已安装代理。
+pub fn filter_agents(agents: &[AgentCapabilityDescriptor], token: &str) -> Vec<(String, String)> {
+    let needle = token.trim_start_matches('@').to_lowercase();
+    agents
+        .iter()
+        .filter(|agent| agent.installed)
+        .filter(|agent| {
+            needle.is_empty()
+                || agent.agent_id.to_lowercase().starts_with(&needle)
+                || agent.display_name.to_lowercase().contains(&needle)
+        })
+        .take(AUTOCOMPLETE_MAX_ROWS)
+        .map(|agent| (agent.agent_id.clone(), agent.display_name.clone()))
+        .collect()
+}
+
+/// 上下键移动选中项，两端钳制且对极值 delta 安全。
+pub fn move_selection(current: usize, len: usize, delta: isize) -> usize {
+    let Some(last) = len.checked_sub(1) else {
+        return 0;
+    };
+    if delta.is_negative() {
+        current.saturating_sub(delta.unsigned_abs()).min(last)
+    } else {
+        current.saturating_add(delta as usize).min(last)
+    }
+}
+
+/// 最后一个非空白 token 的 UTF-8 绝对字节范围。
+///
+/// 只按字符边界扫描，绝不把 `/`、`@`、`#` 查询串按字节硬切；尾部空格不纳入 token。
+pub fn last_token_range(text: &str) -> Option<std::ops::Range<usize>> {
+    let end = text.trim_end().len();
+    if end == 0 {
+        return None;
+    }
+    let start = text[..end]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map(|(index, ch)| index + ch.len_utf8())
+        .unwrap_or(0);
+    Some(start..end)
+}
+
+/// 用候选值替换最后一个 token；`#` 空态不替换。
+pub fn replace_last_token(current: &str, kind: AutocompleteKind, value: &str) -> Option<String> {
+    let replacement = match kind {
+        AutocompleteKind::Slash => format!("{value} "),
+        AutocompleteKind::Agent => format!("@{value} "),
+        AutocompleteKind::HashUnavailable => return None,
+    };
+    let range = last_token_range(current)?;
+    Some(format!(
+        "{}{}{}",
+        &current[..range.start],
+        replacement,
+        &current[range.end..]
+    ))
+}
+
+/// 删除最后一个非空白 token，用于把 `@agent` 转成胶囊而不是留在正文里。
+pub fn remove_last_token(current: &str) -> String {
+    let Some(range) = last_token_range(current) else {
+        return current.to_owned();
+    };
+    format!("{}{}", &current[..range.start], &current[range.end..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, name: &str, installed: bool) -> AgentCapabilityDescriptor {
+        AgentCapabilityDescriptor {
+            agent_id: id.to_owned(),
+            display_name: name.to_owned(),
+            binary_name: id.to_owned(),
+            installed,
+            version: None,
+            supported_models: Vec::new(),
+            permissions: Vec::new(),
+            supports_thinking: true,
+            supports_live_steer: true,
+        }
+    }
+
+    #[test]
+    fn last_token_range_is_utf8_safe_after_cjk() {
+        assert_eq!(last_token_range("请检查 @cod"), Some(10..14));
+        assert_eq!(last_token_range("中文 /he"), Some(7..10));
+        assert_eq!(last_token_range("   "), None);
+    }
+
+    #[test]
+    fn autocomplete_replaces_token_without_duplicating_sigils() {
+        assert_eq!(
+            replace_last_token("请检查 /", AutocompleteKind::Slash, "/plan"),
+            Some("请检查 /plan ".to_owned())
+        );
+        assert_eq!(
+            replace_last_token("交给 @co", AutocompleteKind::Agent, "codex"),
+            Some("交给 @codex ".to_owned())
+        );
+        assert_eq!(
+            replace_last_token("#文", AutocompleteKind::HashUnavailable, "文件索引尚未接通"),
+            None
+        );
+        assert_eq!(remove_last_token("请检查 @co"), "请检查 ");
+    }
+
+    #[test]
+    fn selection_clamps_at_both_edges() {
+        assert_eq!(move_selection(0, 0, 1), 0);
+        assert_eq!(move_selection(0, 1, 1), 0);
+        assert_eq!(move_selection(0, 6, -1), 0);
+        assert_eq!(move_selection(0, 6, 1), 1);
+        assert_eq!(move_selection(5, 6, 1), 5);
+        assert_eq!(move_selection(2, 6, isize::MIN), 0);
+        assert_eq!(move_selection(2, 6, isize::MAX), 5);
+    }
+
+    #[test]
+    fn agent_rows_only_list_installed_matches_and_hash_stays_honest() {
+        let agents = vec![
+            agent("codex", "Codex", true),
+            agent("claude", "Claude Code", true),
+            agent("pi", "Pi", false),
+        ];
+        let rows = filter_agents(&agents, "@codex");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "codex");
+        assert_eq!(filter_agents(&agents, "@").len(), 2, "未安装代理不得出现");
+
+        let auto = compute("#文", &agents).expect("# 必须给出空态而不是无反应");
+        assert_eq!(auto.kind, AutocompleteKind::HashUnavailable);
+        assert_eq!(auto.visible_rows(), 1);
+        assert!(compute("普通指令", &agents).is_none());
+    }
+}
