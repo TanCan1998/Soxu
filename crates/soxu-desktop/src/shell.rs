@@ -117,11 +117,11 @@ pub struct WorkbenchShell {
     i18n: I18n,
     /// 中栏主对话时间线（M5-A）。
     timeline: Entity<TimelineView>,
-    /// 输入舱（#307）：真实多行文本、草稿、权限、队列与遥测。
+    /// 输入舱：真实多行文本、草稿、权限、队列与遥测。
     composer: Entity<ComposerView>,
     /// Daemon 快照/事件到时间线与会话状态的纯内存投影。
     runtime: SessionRuntime,
-    /// 右栏持久状态由 `WorkbenchState` 唯一持有（#308 状态归位），
+    /// 右栏持久状态由 `WorkbenchState` 唯一持有，
     /// 壳层不再保存第二份副本，也不每帧构造空态。
     /// 右栏根焦点句柄。
     diff_focus: FocusHandle,

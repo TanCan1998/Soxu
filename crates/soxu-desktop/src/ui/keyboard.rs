@@ -175,7 +175,7 @@ pub fn terminal_action(keystroke: &Keystroke, composing: bool) -> Option<Termina
     }
 }
 
-/// 右栏页签 / 工具栏 / 列表键位（Soxu #308）。
+/// 右栏页签、工具栏与列表键位。
 ///
 /// 路由规则（单一来源，壳层传入当前页签和真实过滤焦点）：
 /// - `←/→`：相邻页签循环；`Home/End`：首/末页签；
