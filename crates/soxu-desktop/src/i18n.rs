@@ -64,6 +64,177 @@ pub mod text {
     pub const FORGET_FAILED: &str = "移除工作区失败";
     /// 独立子代理失败。
     pub const DETACH_FAILED: &str = "独立子代理失败";
+
+    /// 工作台提示与错误文案。
+    pub(crate) mod shell {
+        pub(crate) const DISMISS_TOAST: &str = "关闭提示";
+        pub(crate) const SIDEBAR_TITLE: &str = "快速对话与项目树";
+        pub(crate) const SIDEBAR_OPEN_WORKSPACE: &str = "打开工作区…";
+        pub(crate) const IMPORT_HISTORY: &str = "导入本地历史";
+        pub(crate) const ARCHIVE_LABEL: &str = "归档";
+        pub(crate) const REFRESH: &str = "刷新";
+        pub(crate) const RECONNECT: &str = "重试连接";
+
+        pub(crate) fn status_counts(counts: crate::daemon::SnapshotCounts) -> String {
+            format!(
+                "项目 {} / 工作区 {} / 会话 {} / 待审批 {}",
+                counts.projects, counts.workspaces, counts.sessions, counts.pending_approvals
+            )
+        }
+
+        pub(crate) fn event_sequence(seq: u64) -> String {
+            format!("事件 {seq}")
+        }
+
+        pub(crate) fn pending_requests(count: usize) -> String {
+            format!("在途请求 {count}")
+        }
+
+        pub(crate) const STOP_WAITING: &str = "正在等待当前回合退出，不重复发送停止请求";
+        pub(crate) const DIFF_DRAWER_ONLY: &str = "当前窄视口不并排右栏";
+        pub(crate) const DIFF_DRAWER_HINT: &str = "已切到变更对比页签。打开右侧抽屉即可查看变更";
+        pub(crate) const APPROVAL_ALREADY_HANDLED: &str =
+            "该审批已被其它端处理，当前状态已保留先到结果";
+        pub(crate) const QUESTION_ALREADY_HANDLED: &str = "该结构化提问已被处理；未重复提交答案";
+        pub(crate) const QUESTION_ANSWER_REQUIRED: &str = "每道题至少选择一个选项或填写自定义补充";
+        pub(crate) fn checkpoint_rewind(checkpoint_id: impl std::fmt::Display) -> String {
+            format!("打开检查点 {checkpoint_id} 的回退预览")
+        }
+        pub(crate) const REWIND_PREVIEW_ONLY: &str =
+            "仅预览，不执行任何写操作；执行能力仍受 M3 授权边界约束";
+        pub(crate) const TOOL_CONTENT_COPIED: &str = "已复制工具卡内容";
+        pub(crate) fn session_error_detail(
+            session_id: impl std::fmt::Display,
+            detail_1: impl std::fmt::Display,
+        ) -> String {
+            format!("会话 {session_id}：{}", detail_1)
+        }
+        pub(crate) const RECONNECT_REQUESTED: &str = "已请求重连守护进程";
+        pub(crate) const RECONNECT_PENDING_HINT: &str =
+            "状态栏会显示新的连接状态；在途请求不会被当成已完成";
+        pub(crate) const UNEXPECTED_RPC_RESULT: &str = "守护进程返回了与请求不匹配的结果";
+        pub(crate) const UNEXPECTED_RPC_HINT: &str =
+            "重试一次；若持续失败请查看守护进程日志中的 request_id";
+        pub(crate) const APPROVAL_SESSION_BLOCKED: &str =
+            "高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」";
+        pub(crate) const APPROVAL_GUIDANCE_REQUIRED: &str = "拒绝审批必须填写非空指导意见";
+        pub(crate) const DIFF_UNAVAILABLE: &str = "守护进程未协商工作区 Diff 能力";
+        pub(crate) const DIFF_UNAVAILABLE_LEGACY_HINT: &str =
+            "请在宿主配置中声明 workspace_diff 能力位后重启守护进程；旧版守护进程不支持该能力";
+        pub(crate) const NO_WORKSPACE: &str = "尚未选中工作区";
+        pub(crate) const DIFF_WORKSPACE_REQUIRED: &str =
+            "在左栏选中工作区后重试；快速对话没有工作树";
+        pub(crate) const CHECKPOINT_SESSION_REQUIRED: &str = "Checkpoint 基准必须绑定会话";
+        pub(crate) const DIFF_CHECKPOINT_HINT: &str =
+            "切回「未提交」或「基准引用」可按工作区查看；Checkpoint 请在会话内查看";
+        pub(crate) const DIFF_UNAVAILABLE_HINT: &str =
+            "请在宿主配置中声明 workspace_diff 能力位后重启守护进程";
+        pub(crate) const SELECT_WORKSPACE: &str = "在左栏选中工作区后重试";
+        pub(crate) const PATCH_CHECKPOINT_HINT: &str =
+            "切回「未提交」或「基准引用」可按工作区查看补丁；Checkpoint 请在会话内查看";
+        pub(crate) const FILE_TREE_UNAVAILABLE: &str = "守护进程未协商工作区文件清单能力";
+        pub(crate) const FILE_TREE_UNAVAILABLE_HINT: &str =
+            "请在宿主配置中声明 workspace_file_tree 能力位后重启守护进程";
+        pub(crate) const FILE_TREE_WORKSPACE_REQUIRED: &str =
+            "在左栏选中一个工作区后重试；快速对话没有工作区";
+        pub(crate) const PICK_WORKSPACE_DIRECTORY: &str = "选择工作区目录";
+        pub(crate) fn workspace_picker_failed(error: impl std::fmt::Display) -> String {
+            format!("目录选择器打开失败：{error}")
+        }
+        pub(crate) const WORKSPACE_PICKER_HINT: &str =
+            "确认桌面端可访问系统文件对话框后重试；也可用 `soxu` CLI 直接提交打开工作区请求";
+        pub(crate) fn workspace_picker_lost(error: impl std::fmt::Display) -> String {
+            format!("目录选择结果丢失：{error}")
+        }
+        pub(crate) const WORKSPACE_PICKER_RETRY: &str = "重试一次；本次没有提交任何打开工作区请求";
+        pub(crate) const DAEMON_THREAD_MISSING: &str = "守护进程连接线程未启动";
+        pub(crate) const DAEMON_THREAD_HINT: &str =
+            "确认本机守护进程可访问；预览模式（--preview-fixture）不连接守护进程";
+        pub(crate) const SCRIPT_ACTION_FAILED: &str = "脚本操作失败";
+        pub(crate) const PTY_RESIZE_FAILED: &str = "终端尺寸同步失败";
+        pub(crate) fn pty_resize_retry(detail_1: impl std::fmt::Display) -> String {
+            format!("{}；输入仍可用，下一次布局变化会重试", detail_1)
+        }
+        pub(crate) const SCRIPTS_UNAVAILABLE: &str = "守护进程未协商受管脚本能力";
+        pub(crate) const SCRIPTS_UNAVAILABLE_HINT: &str =
+            "请在宿主配置中声明 managed_scripts 能力位后重启守护进程";
+        pub(crate) const SCRIPTS_WORKSPACE_REQUIRED: &str =
+            "在左栏选中工作区后重试；脚本按工作区隔离";
+        pub(crate) const SCRIPT_WORKSPACE_MISSING: &str = "尚未选中工作区，无法启动脚本";
+        pub(crate) const INVALID_SCRIPT_ID: &str = "脚本标识不合法，无法启动";
+        pub(crate) const SEARCH_PLACEHOLDER: &str = "搜索会话 / 文件 / 命令...";
+        pub(crate) const SETTINGS_SEARCH_PLACEHOLDER: &str = "搜索设置分区与配置项";
+        pub(crate) const PAIRING_PLACEHOLDER: &str = "6 位配对码或 #offer= 链接";
+        pub(crate) const DIFF_FILTER_PLACEHOLDER: &str = "过滤变更文件路径";
+        pub(crate) const FILE_FILTER_PLACEHOLDER: &str = "过滤工作区文件路径";
+        pub(crate) const SCRIPT_FILTER_PLACEHOLDER: &str = "过滤脚本名称或标识";
+        pub(crate) const LEFT_DRAWER: &str = "左侧抽屉";
+        pub(crate) const WORKBENCH_LABEL: &str = "Soxu 工作台";
+        pub(crate) fn interrupt_prepare_failed(message: impl std::fmt::Display) -> String {
+            format!("打断准备失败，草稿保留：{message}")
+        }
+        pub(crate) const QUEUE_REFILL: &str = "回填";
+        pub(crate) const QUEUE_CANCEL: &str = "取消";
+        pub(crate) fn queue_action_failed(
+            action: impl std::fmt::Display,
+            message: impl std::fmt::Display,
+        ) -> String {
+            format!("{action}待发任务失败，已按服务端快照恢复队列：{message}")
+        }
+        pub(crate) fn queue_promotion_failed(message: impl std::fmt::Display) -> String {
+            format!("提级待发任务失败，已恢复队列：{message}")
+        }
+        pub(crate) const TURN_ACK_MISSING: &str = "守护进程未返回回合提交确认，草稿保持不变";
+        pub(crate) const TURN_ACK_HINT: &str =
+            "检查守护进程版本与 RpcResultData::TurnSubmitted 兼容性后重试";
+        pub(crate) const STOP_ACK_MISSING: &str = "守护进程未返回停止确认，打断未继续";
+        pub(crate) const STOP_ACK_HINT: &str = "草稿保持不变；请等待会话空闲或恢复连接后重试";
+        pub(crate) const INTERRUPT_WAIT_IDLE: &str = "已请求停止当前回合，等待会话空闲后自动发送";
+        pub(crate) const USER_INPUT_ACK: &str =
+            "回答已送达守护进程，等待 UserInputSubmitted 事件确认";
+        pub(crate) fn workspace_opened(project: impl std::fmt::Display) -> String {
+            format!("已打开工作区「{project}」")
+        }
+        pub(crate) fn workspace_opened_detail(
+            display: impl std::fmt::Display,
+            branch: impl std::fmt::Display,
+            path: impl std::fmt::Display,
+        ) -> String {
+            format!("{display} · 分支 {branch} · {path}")
+        }
+        pub(crate) const RECONNECT_HINT: &str = "请尝试重新连接守护进程";
+        pub(crate) const INTERRUPT_DUPLICATE_HINT: &str =
+            "该会话已有打断请求在等待；未重复发送，也未覆盖原草稿";
+        pub(crate) const INTERRUPT_DUPLICATE: &str = "打断请求已在等待";
+        pub(crate) const INTERRUPT_STOPPING: &str =
+            "正在停止当前回合；确认并收到空闲事件后将自动发送";
+        pub(crate) const INTERRUPT_SENDING: &str = "当前回合已停止，正在发送新指令";
+        pub(crate) fn interrupt_idle_timeout(detail_1: impl std::fmt::Display) -> String {
+            format!(
+                "等待会话 {} 空闲超时，打断未自动发送；原草稿已保留",
+                detail_1
+            )
+        }
+        pub(crate) const INTERRUPT_FAILED: &str = "打断未完成";
+        pub(crate) const SELECTED_WORKSPACE_REMOVED: &str = "选中的工作区已移除";
+        pub(crate) const SELECTED_WORKSPACE_REMOVED_HINT: &str =
+            "已在左栏清除选中并失效右栏数据；需要时可以重新打开该目录";
+        pub(crate) const INTERRUPT_DISCONNECTED: &str =
+            "连接中断，打断未完成；原草稿已保留，恢复连接后可重试";
+        pub(crate) fn interrupt_cancelled(detail_1: impl std::fmt::Display) -> String {
+            format!("会话 {} 的打断已取消", detail_1)
+        }
+        pub(crate) const INVALID_PTY_SIZE: &str = "终端尺寸不合法，无法打开会话";
+        pub(crate) const PTY_RETRY_HINT: &str = "重试一次；若持续失败请查看守护进程日志";
+        pub(crate) const PTY_CLOSE_MISSING: &str = "还没有可关闭的终端会话";
+        pub(crate) const PTY_OPEN_HINT: &str = "先点「重连」打开一个终端";
+        pub(crate) const PTY_BUFFER_EMPTY: &str = "终端缓冲为空，没有可复制的内容";
+        pub(crate) const PTY_BUFFER_COPIED: &str = "已复制终端缓冲";
+        pub(crate) const CLIPBOARD_EMPTY: &str = "剪贴板没有可粘贴的文本";
+        pub(crate) const CLIPBOARD_PASTE_HINT: &str = "先复制一段文本，再按 Ctrl+V";
+        pub(crate) const PTY_INPUT_UNAVAILABLE: &str = "终端当前不接受输入";
+        pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: &str = "会话未运行：点「重连」重新打开终端";
+    }
 }
 
 /// 单语言文案表：key → 文案。

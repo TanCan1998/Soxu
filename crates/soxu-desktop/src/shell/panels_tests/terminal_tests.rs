@@ -1,0 +1,332 @@
+use super::*;
+
+#[gpui::test]
+fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (connection, mut request) = DaemonConnection::recording();
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("right-tab:3").is_none());
+    visual.simulate_resize(size(px(1000.0), px(720.0)));
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    window
+        .update(cx, |shell, _, _| shell.connection = Some(connection))
+        .expect("隔离记录连接");
+    click(visual, "right-tab:3");
+    assert!(visual.debug_bounds("terminal-guide").is_some());
+    assert!(request().is_none());
+    click(visual, "right-tab:0");
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(pty_workspace(true, false, "w")),
+                    status: DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
+            shell.dispatch_workbench(
+                WorkbenchAction::RevealWorkspace {
+                    project_id: "p".into(),
+                    workspace_id: "w".into(),
+                },
+                window,
+                cx,
+            );
+            shell.apply_daemon_update(DaemonUpdate::Status(online_pty()), window, cx);
+        })
+        .expect("抽屉打开后选择工作区并完成握手");
+    click(visual, "right-tab:3");
+    assert!(matches!(request().expect("抽屉内必须打开终端").operation,
+        WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(args) if args.workspace_id == "w")));
+    click(visual, "right-tab:3");
+    assert!(request().is_none(), "在途打开请求不得重复");
+}
+
+pub(super) fn pty_workspace(registered: bool, historical: bool, id: &str) -> StateSnapshot {
+    let mut snapshot = tests::refresh_fixture("pty-history");
+    if historical {
+        snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
+            workspace_id: id.into(),
+        };
+    } else {
+        snapshot.sessions.clear();
+    }
+    if registered {
+        snapshot.workspaces.push(soxu_protocol::WorkspaceSummary {
+            workspace_id: id.into(),
+            project_id: "p".into(),
+            project_name: "项目".into(),
+            display_path: "fixture".into(),
+            branch: "main".into(),
+            isolation: soxu_protocol::WorkspaceIsolation::Local,
+            agent_id: "pi".into(),
+            model_id: String::new(),
+            bucket: soxu_protocol::WorkspaceBucket::Done,
+            summary: String::new(),
+            diff_stat: String::new(),
+            label: None,
+            archived: false,
+            needs_recovery: false,
+            recovery_reason: None,
+            updated_at: Utc::now(),
+        });
+    }
+    snapshot
+}
+
+#[gpui::test]
+fn historical_workspace_tab_cannot_authorize_terminal(cx: &mut TestAppContext) {
+    for removed in [false, true] {
+        init(cx, TimelineSnapshot::default());
+        let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        let (connection, mut request) = DaemonConnection::recording();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                shell.apply_daemon_update(
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(pty_workspace(true, true, "w")),
+                        status: online_pty(),
+                    },
+                    window,
+                    cx,
+                );
+                if removed {
+                    shell.dispatch_workbench(
+                        WorkbenchAction::RevealWorkspace {
+                            project_id: "p".into(),
+                            workspace_id: "w".into(),
+                        },
+                        window,
+                        cx,
+                    );
+                    shell.apply_daemon_update(
+                        DaemonUpdate::Snapshot {
+                            snapshot: Arc::new(pty_workspace(false, true, "w")),
+                            status: online_pty(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                assert_eq!(shell.state.tabs.active_id(), Some("pty-history"));
+                assert!(shell.state.active_workspace().is_none());
+                assert_eq!(shell.terminal_gate(), TerminalGate::Workspace);
+            })
+            .expect("历史会话保留而工作区未选中");
+        visual.run_until_parked();
+        click(visual, "right-tab:3");
+        assert!(visual.debug_bounds("terminal-guide").is_some());
+        assert!(visual.debug_bounds("terminal-output-scroll").is_none());
+        assert!(request().is_none());
+    }
+}
+
+pub(super) fn online_pty() -> DaemonStatus {
+    DaemonStatus {
+        state: ConnectionState::Online,
+        capabilities: Some(DaemonFeatureSet::from_features([
+            DaemonFeature::ControlledPty,
+        ])),
+        ..DaemonStatus::default()
+    }
+}
+
+#[gpui::test]
+fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (connection, mut request) = DaemonConnection::recording();
+    window
+        .update(cx, |shell, _, _| shell.connection = Some(connection))
+        .expect("隔离记录连接");
+    visual.run_until_parked();
+    click(visual, "right-tab:3");
+    assert!(visual.debug_bounds("terminal-guide").is_some());
+    assert!(visual.debug_bounds("terminal-output-scroll").is_none());
+    assert!(request().is_none());
+    window
+        .update(cx, |shell, window, cx| {
+            assert_eq!(shell.state.right_panel.active, RightPanelTab::Terminal);
+            assert!(shell.state.right_panel.terminal.active_pty_id().is_none());
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(pty_workspace(true, false, "workspace-fixture")),
+                    status: DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
+            shell.dispatch_workbench(
+                WorkbenchAction::RevealWorkspace {
+                    project_id: "project-fixture".into(),
+                    workspace_id: "workspace-fixture".into(),
+                },
+                window,
+                cx,
+            );
+            shell.apply_daemon_update(
+                DaemonUpdate::Status(DaemonStatus {
+                    state: ConnectionState::Online,
+                    ..DaemonStatus::default()
+                }),
+                window,
+                cx,
+            );
+        })
+        .expect("选择工作区但尚未协商终端");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-guide").is_some());
+    assert!(request().is_none());
+    let online = DaemonStatus {
+        state: ConnectionState::Online,
+        capabilities: Some(DaemonFeatureSet::from_features([
+            DaemonFeature::ControlledPty,
+        ])),
+        ..DaemonStatus::default()
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(online.clone()), window, cx)
+        })
+        .expect("能力协商完成");
+    visual.run_until_parked();
+    let opening = request().expect("允许路径必须实际请求 OpenPty");
+    assert!(
+        matches!(opening.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(args) if args.workspace_id == "workspace-fixture"))
+    );
+    let pty_id = PtySessionId::try_from("pty-fixture".to_owned()).expect("合法 PTY ID");
+    let session = PtySessionSnapshot {
+        pty_id: pty_id.clone(),
+        workspace_id: "workspace-fixture".into(),
+        size: PtySize::new(80, 24).expect("合法尺寸"),
+        state: PtySessionState::Running,
+        exit: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Response {
+                    request_id: opening.request_id,
+                    outcome: RequestOutcome::Ok(Box::new(RpcResultData::ControlledPty(
+                        PtyCommandResult::Opened(OpenPtyResponse { session }),
+                    ))),
+                },
+                window,
+                cx,
+            );
+            let echo = PtyOutputChunk::split_output(&pty_id, 0, "受控终端回显");
+            shell.apply_daemon_update(
+                DaemonUpdate::Events {
+                    events: echo
+                        .into_iter()
+                        .map(|chunk| {
+                            EventEnvelope::new(1, DaemonEvent::PtyActivity(PtyEvent::Output(chunk)))
+                        })
+                        .collect(),
+                    status: online,
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("类型化回包与回显进入真实窗口");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-guide").is_none());
+    let output = visual
+        .debug_bounds("terminal-output-scroll")
+        .expect("终端输出区已挂载");
+    let echo = visual
+        .debug_bounds("terminal-line:受控终端回显")
+        .expect("回显节点已绘制并具有可访问名称");
+    assert!(echo.top() >= output.top() && echo.bottom() <= output.bottom());
+    let (text, glyphs, mask) = crate::right_panel::terminal_text_layouts()
+        .into_iter()
+        .find(|(text, _, _)| text == "受控终端回显")
+        .expect("实际文本元素必须在终端输出区完成预绘制");
+    assert_eq!(text, "受控终端回显");
+    assert!(glyphs.size.width > px(0.0) && glyphs.size.height > px(0.0));
+    assert!(echo.left() <= glyphs.left() && glyphs.right() <= echo.right());
+    assert!(echo.top() <= glyphs.top() && glyphs.bottom() <= echo.bottom());
+    assert!(mask.left() <= glyphs.left() && glyphs.right() <= mask.right());
+    assert!(mask.top() <= glyphs.top() && glyphs.bottom() <= mask.bottom());
+    window
+        .update(cx, |shell, _, _| {
+            let terminal = &shell.state.right_panel.terminal;
+            assert!(terminal.accepts_input());
+            assert_eq!(
+                terminal.active().map(|view| view.buffer.text()),
+                Some("受控终端回显")
+            );
+        })
+        .expect("终端接收回显");
+    while let Some(outgoing) = request() {
+        assert!(
+            matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::ResizePty(_)))
+        );
+    }
+    let terminal_focus = window
+        .update(cx, |shell, _, cx| {
+            shell.right_panel.read(cx).terminal_focus().clone()
+        })
+        .expect("取终端焦点句柄用于断言");
+    click(visual, "terminal-output-scroll");
+    assert!(visual.update(|window, _| terminal_focus.is_focused(window)));
+    for (key, expected) in [("r", "r"), ("space", " "), ("enter", "\r"), ("tab", "\t")] {
+        visual.simulate_keystrokes(key);
+        let written = request().unwrap_or_else(|| panic!("{key} 未发送 PTY 输入"));
+        assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+            if matches!(command.as_ref(), RpcCommand::WritePty(args)
+                if args.pty_id == pty_id && args.data.as_str() == expected)));
+    }
+    visual.simulate_keystrokes("ctrl-l");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("terminal-line:受控终端回显").is_none());
+    window
+        .update(cx, |shell, _, _| {
+            let terminal = &shell.state.right_panel.terminal;
+            assert!(terminal.accepts_input());
+            assert!(
+                terminal
+                    .active()
+                    .is_some_and(|view| view.buffer.text().is_empty())
+            );
+        })
+        .expect("Ctrl+L 清空本地缓冲并保持连接");
+    assert!(request().is_none(), "本地清屏不发送 PTY 输入");
+
+    visual.simulate_keystrokes("escape");
+    window
+        .update(cx, |shell, window, _| {
+            assert!(shell.diff_focus.is_focused(window))
+        })
+        .expect("Esc 返回检视器");
+    assert!(request().is_none(), "Esc 不发送 PTY 输入");
+    for _ in 0..32 {
+        visual.simulate_keystrokes("tab");
+        assert!(request().is_none(), "进入终端前 Tab 只导航焦点");
+        if visual.update(|window, _| terminal_focus.is_focused(window)) {
+            break;
+        }
+    }
+    assert!(
+        visual.update(|window, _| terminal_focus.is_focused(window)),
+        "Tab 遍历必须能进入终端"
+    );
+    visual.simulate_keystrokes("tab");
+    let written = request().expect("进入终端后 Tab 应发送补全");
+    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+        if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
+}
