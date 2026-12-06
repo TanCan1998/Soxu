@@ -137,3 +137,13 @@
 - **非目标 / 硬约束**：不改 `crates/soxu-protocol` 线缆、Daemon 服务端语义或 `apps/mobile-web` PWA；不改 `design-system/soxu/tokens.json` 值（仅更新 `sync-design-tokens.mjs` 输出路径至 `crates/soxu-ui/src/theme/tokens.rs`）。
 - **派发、构建盘与多角色调度约定**：重设计波次统一使用 Pi 模型 **`magpie/group/coding-high`**（编码/审核 `high`、监督巡检 `medium`）；构建缓存固定在 **F 盘各自工作树内 `target/`**（不用 D 盘）并由监督清理官通过 `scripts/clean-targets.ps1` 随时回收陈旧构建；采用「实施工程师 + 轻量监督清理官（心跳）+ PR 后按需派发独立审核员」三角色低上下文调度。
 - **与 `#322` 的关系**：`#322` 已于 `cd1492a`（PR `#328`）合入 `main`，后续 GUI 重设计直接复用其工作区注册与无会话 Diff 契约。
+
+## ADR-016：GUI 设计还原与工程防返工总重规划（2026-12-06）
+
+- **状态**：已采纳（2026-12-06，完整方案见 [`docs/dev/gui-implementation-plan-2026-12-06.md`](../dev/gui-implementation-plan-2026-12-06.md)，追踪单据 `#353`–`#360`）
+- **背景**：Wave 1–3 与 `r4` 预览包合入后，对照 `MASTER.md` / `pages/01–07` 及 `r4` 实机截图审计发现：空态存在双输入框与 `#307` 开发期占位文案、输入舱缺少一体化模型选择器与遥测分割线、大量结构图标仍用 Unicode 字符替代、桌面端 716 处硬编码中文未走 `i18n` 且缺 `zh-TW` 与插值、`sp()` 缩放与 `PreferencesStore` 未闭环、`popup.rs` 缺触发器左键豁免与单活互斥、多种 T1 动效尚未接入且 `shell.rs`/`composer/view.rs` 等巨石文件体量过大；同时 `check-all.ps1` 在仅改动 Rust GUI 时跳过了设计令牌与设计系统校验，Daemon 44 个 `RpcCommand` 中仍有 20 个未在桌面端接线。
+- **决策**：在保持 `crates/soxu-ui` 独立底座与 `ADR-015` 局部重绘/高刷红线不变的前提下，按 **Wave A1 → Wave F**（`#353`–`#360`）执行系统性收口：
+  1. **工程防呆前置（Wave A1 · `#353`）**：修复 `check-all.ps1` 对 Rust GUI 触发令牌与规范校验，落地 `verify-gui-hygiene.ps1` 机检门禁、`sync-i18n.mjs` 三语（`zh-CN`/`zh-TW`/`en-US`）强类型 `MsgKey` 同源生成器、`cargo-slot.ps1` 30 秒死槽回收、`paseo-launch-wave.ps1` / `wave-health-check.ps1` 与 `.agents/skills/soxu-gui-visual-spec/SKILL.md`；
+  2. **`soxu-ui` 完备底座（Wave A2 · `#354`）**：拆解 `components/mod.rs`、补齐 45+ Lucide SVG 与 7 大 CLI 官方品牌矢量 + Soxu 徽标、支持动态强调色与 `TypographyConfig` / `UiLabels`、按 `padu` 契约升级 `popup/` 并落地 9 项自动化验收测试、补全 `Collapsible`/弹簧动效/`ProgressRing`/`MarkdownView` + `SelectableText`（`pulldown-cmark = 0.13.6`）；
+  3. **分域还原与只读协议对齐（Wave B–F · `#355`–`#360`）**：按 `shell`（Wave B）→ `timeline` ∥ `composer`（Wave C/D）→ 只读诊断/历史协议扩展（Wave E0）→ `right_panel` / 7 分区 `settings` / 全套弹窗向导调度收件箱（Wave E）→ 黄金夹具与五视口×双主题×三语言 Anode 验收及 `r5` 交付（Wave F）逐波落地，单文件渲染软上限 500 行并彻底淘汰旧 `ui/widgets.rs` / `ui/text_field.rs`。
+- **边界**：不越权打开 `ExecuteRewind` / `ExecuteStructuredCommit` 等 M3 写入口授权（Wave E 仅在能力位未开放时清晰禁用并给中文指引）；构建与派发继续严格遵守 `magpie/group/coding-high` 与 F 盘 worktree 内 `target/` 纪律。

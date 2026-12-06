@@ -21,11 +21,11 @@
 
 ---
 
-## 2. 当前阶段（2026-12-05）
+## 2. 当前阶段（2026-12-06）
 
 ### 2.1 主线与交付口径
 
-- **主线基线**：`main` = `3cb9890`（`= origin/main`，已合入 PR `#339` / `#337` GUI 重设计方案与 5 个实证 GPUI Skill、PR `#341` / `#338` Wave 1 `crates/soxu-ui` 底座创建与 `gpui-component` / `theme/bridge.rs` 彻底移除、PR `#343` Wave 1 台账收口、PR `#344` / `#342` Wave 2 壳层 `.cached()` 实体化 + 核心 Chrome 迁移 + F1/F3/F6 根治与双轨水位线刷新同步、PR `#346` Wave 2 台账收口、PR `#347` / `#345` Wave 3 中右栏 `.cached()` 收敛与全窗无障碍收口、PR `#348` Wave 3 运维台账与 `.gitignore` 收口、PR `#349` / `#309` Anode Session 4 四视口真机验收与 `r4` 预览包交付、PR `#350` `#309` 运维台账收口，以及 PR `#351` / `#340` `crates/soxu-ui` 交互式 Gallery 示例页落地并关单）。UI 持续以 `crates/soxu-ui` 为核心推进定制 GPUI 架构（`ADR-015` / `#337` / `#338` / `#342` / `#345` / `#309` / `#340`）。
+- **主线基线**：`main` = `c6428b5`（`= origin/main`，在 `3cb9890` 基础上已合入治理稳健性收口，前期已合入 Wave 1–3 与 `r4` 本地预览包）。2026-12-06 经设计还原与工程防返工全面审计（[`gui-implementation-plan-2026-12-06.md`](../dev/gui-implementation-plan-2026-12-06.md) / [`ADR-016`](DECISIONS.md#adr-016gui-设计还原与工程防返工总重规划2026-12-06)），启动 **Wave A1 → Wave F（`#353`–`#360`）** 完整设计还原、Popup/动效/i18n 闭环与工程治本重规划。
 - **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
 - **可交付程序版 r4（当前）**：`target/preview-evidence/package-20261205-r4/`，14 文件（清单 13 项 + `manifest.json` 2,523 B / `4475A2F79DF75E9391B64D39779E871C28E0ECFDFF99EAE7A95555FE1D6A7798`）。一键包 `target/preview-evidence/soxu-gpui-preview-20261205-r4.zip`，7,523,386 B，SHA-256 `BD5F06879FCE9D9C894E479C7238BF30D061FA13DE5A70E4E5624F36DA38CC2E`（14/14 成员与 CRC 通过）；包内 `soxu-desktop-preview.exe` 21,597,184 B，SHA-256 `B9B78AE0F0BDBF7832E9FC0943A4F77D387B2B032E1010A7FC715397E5C7E67F`，夹具 `session-preview.json` 2,192 B / `67B742927D1AB0FE614B3128C0B874BFBC30A4EA872D788130B18FBFDF25E648`，`README.md` 841 B / `EC9757A6AF875275B6DE644888809064B92A85F34DED64A8555D557AF52C6948`。包内程序构建于 `56935eb607b7be90257a38daa1f30c28c8f6e501`（与合入 `main` 的 `32c71a2` 在 `crates/**` 零源码差异）。`.cmd` 启动器已升级 `start "" /wait`；双次独立冷启动 PNG 逐字节一致（夹具 `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2`、空态 `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3`）。静态夹具不依赖 Daemon，空态入口尝试连接隔离测试端口 `127.0.0.1:18699`（无 daemon 时提示未连接）。
 - **历史预览包 r3 / r2 / r1（仅保留入口）**：r3 `package-20261130-r3/` / `soxu-gpui-preview-20261130-r3.zip`（6,315,700 B / `140520F5…251`，二进制 `497A366C…273` 构建于 `b1ca332`，已由 r4 替代）；r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD…430`；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。三者只作历史入口，不再是当前交付。
@@ -120,7 +120,13 @@
 
 ### 2.6 下一步队列（按可执行性排序）
 
-1. **`#309` 剩余物理真机项与真实非空 GPUI 长会话观测**：在物理 90Hz+ 显示器补采真实刷新率、真机读屏软件播报、系统原生中文 IME 候选窗，并完成真实非空长会话、长历史事件流、多会话切换、断线重连与长会话裁剪取证（未完成前不把短/中窗上修为会话级结论）。
+1. **GUI 设计还原与防返工重规划波次（`#305` / `#353`–`#360`，见 [`gui-implementation-plan-2026-12-06.md`](../dev/gui-implementation-plan-2026-12-06.md)）**：
+   - **Wave A1（`#353`）∥ Wave A2（`#354`）**：工程防呆门禁 + 三语同源 i18n 生成器（`zh-CN`/`zh-TW`/`en-US`）与 `crates/soxu-ui` 组件拆分/45+ Lucide + 7 CLI 品牌 SVG/动态强调色/`TypographyConfig`/`UiLabels`/Popup 9 项硬验收/高刷动效/`MarkdownView`+`SelectableText`；
+   - **Wave B（`#355`）**：壳层与状态拆解 + 顶栏/空态/左栏/页签/子代理轨/底栏还原 + `PreferencesStore`；
+   - **Wave C（`#356`）∥ Wave D（`#357`）**：时间线虚拟化/Oryn 工具卡/选区引用/审批坍缩/检查点 与 三态输入舱/模型选择器/挂耳队列/遥测圆环；
+   - **Wave E0（`#358`）**：只读环境诊断（Magpie/7 CLI）与本地历史列表协议 PR；
+   - **Wave E（`#359`）**：右栏 5 页签+真 Split Diff、7 分区设置中心与全套弹窗/向导/收件箱/调度闭环；
+   - **Wave F（`#360` / `#309`）**：多场景黄金夹具、五视口×双主题×三语言 Anode 验收、物理 90Hz+/原生中文 IME/读屏核验、统一 AOCI `aoci_maintain` 收口与 `r5` 预览包交付。
 2. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
 3. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
 4. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
@@ -274,4 +280,4 @@ pwsh -NoProfile -File scripts/clean-targets.ps1 -RemoveStale -StaleMinutes 60
 ## 7. 历史归档
 
 - [`PROGRESS-ARCHIVE.md`](PROGRESS-ARCHIVE.md)：2026-11-28 前的波次记录、验收证据与旧行动队列。
-- [`LESSONS.md`](LESSONS.md)：活跃规则速查表（25 条上限）与已自动化防呆归档区；[`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-014。
+- [`LESSONS.md`](LESSONS.md)：活跃规则速查表（25 条上限）与已自动化防呆归档区；[`DECISIONS.md`](DECISIONS.md)：ADR-001…ADR-016。
