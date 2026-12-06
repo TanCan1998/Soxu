@@ -1,29 +1,28 @@
 //! 壳层分域视图。动作经弱引用交回 WorkbenchShell，显示数据由各域独立比对。
 
-use std::time::{Duration, Instant};
-
-use gpui::{
-    App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*, px, uniform_list,
-};
-use soxu_ui::Icon;
-use soxu_ui::components::{
-    Badge, BadgeTone, Button, ButtonVariant, HoverExpandDock, IconButton, StatusDot,
-};
-use soxu_ui::motion::{FrameClock, Pulse, WidthTween};
-
 use super::WorkbenchShell;
-use crate::daemon::{ConnectionState, DaemonStatus, SnapshotCounts};
+use crate::i18n::{I18n, MsgKey};
 use crate::layout::{LayoutPlan, PanelVisibility, TitlebarLayout, chrome};
 use crate::search;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
-use crate::tokens::{layout, motion, sizing, spacing, typography};
-use crate::ui::state::{Density, ToastLevel, WorkbenchAction};
-use crate::ui::tree::{SidebarRow, SidebarRowKind, TreeStatus};
+use crate::tokens::layout;
+use crate::ui::state::WorkbenchAction;
 use crate::ui::views::{ShellFocusHandles, WorkbenchHost};
-use crate::ui::widgets::{status_color, status_dot};
 use crate::ui::window_controls::{self, WindowChromePlan, WindowControls, current_platform};
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+};
+use soxu_ui::Icon;
+use soxu_ui::components::IconButton;
+use soxu_ui::sp;
+
+mod sidebar;
+mod statusbar;
+mod tools;
+pub(super) use sidebar::{PanelSlide, SidebarInbox, SidebarSlide, SidebarView};
+pub(super) use statusbar::{StatusbarState, StatusbarView};
 
 #[derive(Clone)]
 pub(crate) struct ChromeActions(WeakEntity<WorkbenchShell>);
@@ -57,12 +56,49 @@ pub(super) struct TitlebarState {
     pub(super) theme: ThemeMode,
     pub(super) brand: String,
     pub(super) palette: Palette,
+    pub(super) labels: TitlebarLabels,
+}
+
+#[derive(PartialEq)]
+pub(super) struct TitlebarLabels {
+    sidebar: SharedString,
+    idle: SharedString,
+    search: SharedString,
+    search_icon: SharedString,
+    tools: SharedString,
+    theme: SharedString,
+    settings: SharedString,
+    inspector: SharedString,
+    entries: [SharedString; 5],
+}
+
+impl TitlebarLabels {
+    pub(super) fn new(i18n: &I18n) -> Self {
+        Self {
+            sidebar: i18n.msg(MsgKey::ShellTitlebarToggleLeft),
+            idle: i18n.msg(MsgKey::HeaderIdleWorkbench),
+            search: i18n.msg(MsgKey::HeaderSearchPlaceholder),
+            search_icon: i18n.msg(MsgKey::ShellTitlebarCommandPalette),
+            tools: i18n.msg(MsgKey::HeaderMoreTools),
+            theme: i18n.msg(MsgKey::ShellTitlebarTheme),
+            settings: i18n.msg(MsgKey::HeaderSettings),
+            inspector: i18n.msg(MsgKey::ShellTitlebarToggleRight),
+            entries: [
+                i18n.msg(MsgKey::MagpieTitle),
+                i18n.msg(MsgKey::SchedulesTitle),
+                i18n.msg(MsgKey::HeaderPair),
+                i18n.msg(MsgKey::ShellSidebarImportHistory),
+                i18n.msg(MsgKey::PopupCommitTitle),
+            ],
+        }
+    }
 }
 
 pub(super) struct TitlebarView {
     actions: ChromeActions,
     focus: ShellFocusHandles,
     controls: Entity<WindowControls>,
+    theme_focus: FocusHandle,
     state: Option<TitlebarState>,
     _activation: Subscription,
 }
@@ -79,6 +115,7 @@ impl TitlebarView {
             actions,
             focus,
             controls,
+            theme_focus: cx.focus_handle(),
             state: None,
             _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         }
@@ -124,10 +161,11 @@ impl Render for TitlebarView {
             PanelVisibility::Docked => state.sidebar_visible,
             PanelVisibility::Drawer | PanelVisibility::Hidden => state.left_drawer_open,
         };
-        let toggle_sidebar = IconButton::new("tb-sidebar", Icon::PanelLeft, "切换左侧栏")
-            .focus(self.focus.sidebar.clone())
-            .selected(sidebar_visible)
-            .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
+        let toggle_sidebar =
+            IconButton::new("tb-sidebar", Icon::PanelLeft, state.labels.sidebar.clone())
+                .focus(self.focus.sidebar.clone())
+                .selected(sidebar_visible)
+                .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
         let brand = div()
             .flex()
             .items_center()
@@ -160,44 +198,48 @@ impl Render for TitlebarView {
                             state
                                 .workspace
                                 .clone()
-                                .unwrap_or_else(|| "未选择工作区".to_owned()),
+                                .map(SharedString::from)
+                                .unwrap_or_else(|| state.labels.idle.clone()),
                         ),
                 )
             });
         let search = if titlebar.search_icon_only {
-            IconButton::new("tb-search-icon", Icon::Search, "搜索会话、文件与命令")
-                .focus(self.focus.search_trigger.clone())
-                .on_click(self.actions.control(WorkbenchAction::OpenSearch))
-                .into_any_element()
+            IconButton::new(
+                "tb-search-icon",
+                Icon::Search,
+                state.labels.search_icon.clone(),
+            )
+            .focus(self.focus.search_trigger.clone())
+            .on_click(self.actions.control(WorkbenchAction::OpenSearch))
+            .into_any_element()
         } else {
-            Button::new("tb-search-trigger", search::TRIGGER_PLACEHOLDER)
-                .variant(ButtonVariant::Secondary)
+            soxu_ui::components::Button::new("tb-search-trigger", state.labels.search.clone())
+                .variant(soxu_ui::components::ButtonVariant::Secondary)
                 .focus(self.focus.search_trigger.clone())
                 .leading(Icon::Search)
                 .kbd(search::open_chord_label(mac_like))
                 .on_click(self.actions.control(WorkbenchAction::OpenSearch))
                 .into_any_element()
         };
-        let theme_icon = match state.theme {
-            ThemeMode::Dark => Icon::Moon,
-            ThemeMode::Light => Icon::Sun,
-            ThemeMode::System => Icon::Square,
-        };
-        let dock = HoverExpandDock::new("tb-tools", Icon::LayoutGrid, "更多工具").child(
-            IconButton::new("tb-scheduler", Icon::Info, "自动化调度").on_click(
-                self.actions.control(WorkbenchAction::Notify {
-                    level: ToastLevel::Warning,
-                    title: "自动化调度面板尚未接入".to_owned(),
-                    detail: None,
-                }),
-            ),
-        );
+        let dock = tools::dock(&self.actions, &state.labels, palette, titlebar.dock_compact);
+        let theme = soxu_ui::components::IconButton::new(
+            "tb-theme",
+            match state.theme {
+                ThemeMode::Dark => Icon::Moon,
+                ThemeMode::Light => Icon::Sun,
+                ThemeMode::System => Icon::Monitor,
+            },
+            state.labels.theme.clone(),
+        )
+        .focus(self.theme_focus.clone())
+        .on_click(self.actions.control(WorkbenchAction::CycleTheme));
         div()
             .flex()
             .items_center()
             .h_full()
             .w_full()
             .bg(palette.surface_sidebar)
+            .text_size(sp(crate::tokens::typography::TEXT_DESKTOP_BASE_PX))
             .border_b_1()
             .border_color(palette.border_hairline)
             .child(div().w(px(inset)).flex_none())
@@ -228,24 +270,27 @@ impl Render for TitlebarView {
                     .items_center()
                     .w(px(titlebar.dock_width))
                     .gap(px(chrome::CLUSTER_GAP_PX))
+                    .child(dock)
+                    .when(!titlebar.dock_compact, |row| row.child(theme))
                     .child(
-                        IconButton::new("tb-settings", Icon::Settings, "设置")
-                            .focus(self.focus.settings.clone())
-                            .on_click(self.actions.control(WorkbenchAction::OpenSettings)),
-                    )
-                    .child(
-                        IconButton::new("tb-inspector", Icon::PanelRight, "切换右侧栏")
-                            .focus(self.focus.inspector.clone())
-                            .selected(state.inspector_visible)
-                            .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
-                    )
-                    .when(!titlebar.dock_compact, |row| {
-                        row.child(
-                            IconButton::new("tb-theme", theme_icon, "切换主题")
-                                .on_click(self.actions.control(WorkbenchAction::CycleTheme)),
+                        IconButton::new(
+                            "tb-settings",
+                            Icon::Settings,
+                            state.labels.settings.clone(),
                         )
-                    })
-                    .child(dock),
+                        .focus(self.focus.settings.clone())
+                        .on_click(self.actions.control(WorkbenchAction::OpenSettings)),
+                    )
+                    .child(
+                        IconButton::new(
+                            "tb-inspector",
+                            Icon::PanelRight,
+                            state.labels.inspector.clone(),
+                        )
+                        .focus(self.focus.inspector.clone())
+                        .selected(state.inspector_visible)
+                        .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
+                    ),
             )
             .child(window_controls::drag_slot(
                 "tb-drag-controls",
@@ -253,392 +298,5 @@ impl Render for TitlebarView {
                 plan,
             ))
             .child(self.controls.clone())
-    }
-}
-
-pub(super) struct SidebarView {
-    actions: ChromeActions,
-    rows: std::rc::Rc<[SidebarRow]>,
-    has_running_selection: bool,
-    density: Density,
-    palette: Palette,
-}
-
-impl SidebarView {
-    pub(super) fn new(actions: ChromeActions, palette: Palette) -> Self {
-        Self {
-            actions,
-            rows: Default::default(),
-            has_running_selection: false,
-            density: Density::default(),
-            palette,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn displayed_palette(&self) -> Palette {
-        self.palette
-    }
-
-    pub(super) fn sync(
-        &mut self,
-        rows: &[SidebarRow],
-        density: Density,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) {
-        if self.rows.as_ref() != rows || self.density != density || self.palette != palette {
-            if self.rows.as_ref() != rows {
-                self.has_running_selection = rows
-                    .iter()
-                    .any(|row| row.active && row.status == TreeStatus::Running);
-                self.rows = std::rc::Rc::from(rows);
-            }
-            self.density = density;
-            self.palette = palette;
-            cx.notify();
-        }
-    }
-}
-
-impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        soxu_ui::redraw::drawing(_cx.entity_id());
-        let palette = self.palette;
-        let density = self.density;
-        let rows = self.rows.clone();
-        let actions = self.actions.clone();
-        let list = uniform_list("sidebar-project-tree", rows.len(), move |range, _, _| {
-            rows.get(range)
-                .into_iter()
-                .flatten()
-                .map(|row| sidebar_row(row, density, &palette, &actions))
-                .collect()
-        })
-        .flex_1()
-        .min_h_0()
-        .min_w_0();
-        div()
-            .debug_selector(|| "sidebar-view".into())
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .bg(palette.surface_sidebar)
-            .border_r_1()
-            .border_color(palette.border_hairline)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(sizing::TITLEBAR_HEIGHT_PX))
-                    .px(px(spacing::SPACE_3_PX))
-                    .text_size(px(typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_tertiary)
-                    .child("快速对话与项目树")
-                    .child(
-                        IconButton::new("sidebar-new", Icon::Plus, "新建快速对话")
-                            .on_click(self.actions.control(WorkbenchAction::CreateQuickChat)),
-                    ),
-            )
-            .child(
-                div().px(px(spacing::SPACE_2_PX)).child(
-                    Button::new("sidebar-open-workspace", "打开工作区…")
-                        .variant(ButtonVariant::Secondary)
-                        .leading(Icon::Plus)
-                        .on_click(self.actions.control(WorkbenchAction::OpenWorkspace)),
-                ),
-            )
-            .child(list)
-    }
-}
-
-fn sidebar_row(
-    row: &SidebarRow,
-    density: Density,
-    palette: &Palette,
-    actions: &ChromeActions,
-) -> gpui::AnyElement {
-    let action = match &row.kind {
-        SidebarRowKind::QuickChatGroup => WorkbenchAction::ToggleTreeNode("quick-chat".into()),
-        SidebarRowKind::ArchivedGroup => WorkbenchAction::ToggleTreeNode("archived".into()),
-        SidebarRowKind::Project { project_id } => {
-            WorkbenchAction::ToggleTreeNode(format!("project:{project_id}"))
-        }
-        SidebarRowKind::Workspace { workspace_id, .. } => {
-            WorkbenchAction::ActivateWorkspace(workspace_id.clone())
-        }
-        SidebarRowKind::QuickChat { chat_id } => WorkbenchAction::ActivateSession(chat_id.clone()),
-        SidebarRowKind::ArchivedWorkspace { workspace_id } => WorkbenchAction::Notify {
-            level: ToastLevel::Info,
-            title: format!("已归档工作区 {workspace_id}"),
-            detail: None,
-        },
-        SidebarRowKind::ArchivedSession { session_id } => WorkbenchAction::Notify {
-            level: ToastLevel::Info,
-            title: format!("已归档会话 {session_id}"),
-            detail: None,
-        },
-        SidebarRowKind::Empty { .. } => {
-            return div()
-                .h(px(density.row_height()))
-                .px(px(spacing::SPACE_2_PX))
-                .text_color(palette.text_tertiary)
-                .child(row.label.clone())
-                .into_any_element();
-        }
-    };
-    let mut button = Button::new(SharedString::from(row.id()), row.label.clone())
-        .variant(if row.active {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        })
-        .on_click(actions.control(action));
-    if row.expandable {
-        button = button.leading(if row.expanded {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        });
-    }
-    div()
-        .debug_selector(|| format!("sidebar-row:{}", row.id()))
-        .h(px(density.row_height()))
-        .flex()
-        .items_center()
-        .gap(px(spacing::SPACE_1_PX))
-        .pl(px(if row.depth == 0 {
-            spacing::SPACE_2_PX
-        } else {
-            spacing::SPACE_4_PX
-        }))
-        .child(status_dot(status_color(row.status, palette), row.active))
-        .child(div().flex_1().min_w_0().overflow_hidden().child(button))
-        .children(
-            row.badge
-                .map(|count| Badge::new(count.to_string(), BadgeTone::Accent)),
-        )
-        .into_any_element()
-}
-
-pub(super) struct PanelSlide {
-    width: WidthTween,
-    target: f32,
-    clock: FrameClock,
-}
-
-impl PanelSlide {
-    pub(super) fn new(width: f32) -> Self {
-        Self {
-            width: Self::settled_width(width, Instant::now()),
-            target: width,
-            clock: FrameClock::default(),
-        }
-    }
-
-    fn settled_width(width: f32, now: Instant) -> WidthTween {
-        WidthTween::new(width, Duration::from_millis(motion::PANEL_DURATION_MS), now)
-    }
-
-    pub(super) fn advance(
-        &mut self,
-        target: f32,
-        immediate: bool,
-        window: &Window,
-        cx: &App,
-    ) -> f32 {
-        let now = cx.background_executor().now();
-        if self.target != target {
-            self.target = target;
-            self.width.retarget(target, now);
-            self.clock.lease(now);
-        }
-        let width = self.width.width(now, false);
-        if !immediate && (width - target).abs() > 0.01 && self.clock.tick(now, window, cx) {
-            return width;
-        }
-        self.clock.release();
-        self.width = Self::settled_width(target, now);
-        target
-    }
-}
-
-pub(super) struct SidebarSlide {
-    slide: PanelSlide,
-    pulse: Entity<Pulse>,
-}
-
-impl SidebarSlide {
-    pub(super) fn new(width: f32, palette: Palette, window: &mut Window, cx: &mut App) -> Self {
-        Self {
-            slide: PanelSlide::new(width),
-            pulse: cx.new(|cx| Pulse::new(palette.semantic_success, window, cx)),
-        }
-    }
-
-    pub(super) fn render(
-        &mut self,
-        tree: &Entity<SidebarView>,
-        target: f32,
-        content_width: f32,
-        reduced: bool,
-        window: &Window,
-        cx: &mut App,
-    ) -> Option<Div> {
-        let width = self.slide.advance(target, reduced, window, cx);
-        if width <= 0.01 && target == 0.0 {
-            return None;
-        }
-        let active = tree.read(cx).has_running_selection;
-        let color = tree.read(cx).palette.semantic_success;
-        let reduced = reduced || cx.reduce_motion();
-        self.pulse
-            .update(cx, |pulse, cx| pulse.set(active, reduced, color, cx));
-        let mut fixed = div().w(px(content_width)).h_full().flex_none();
-        // GPUI 裁剪掩码随过渡变化，恒宽保持文本布局的宽度，静止后才复用缓存。
-        Some(
-            div()
-                .relative()
-                .overflow_hidden()
-                .w(px(width))
-                .h_full()
-                .flex_none()
-                .child(tree.clone().cached(fixed.style().clone()))
-                .when(active, |sidebar| {
-                    sidebar.child(
-                        div()
-                            .absolute()
-                            .top(px(spacing::SPACE_4_PX))
-                            .right(px(spacing::SPACE_8_PX))
-                            .child(self.pulse.clone()),
-                    )
-                }),
-        )
-    }
-}
-
-#[derive(PartialEq)]
-pub(super) struct StatusbarState {
-    state: ConnectionState,
-    message: String,
-    counts: SnapshotCounts,
-    requests: usize,
-    palette: Palette,
-}
-
-impl StatusbarState {
-    pub(super) fn new(
-        status: &DaemonStatus,
-        i18n: &crate::i18n::I18n,
-        requests: usize,
-        palette: Palette,
-    ) -> Self {
-        Self {
-            state: status.state.clone(),
-            message: status.status_text(i18n),
-            counts: status.counts,
-            requests,
-            palette,
-        }
-    }
-}
-
-pub(super) struct StatusbarView {
-    actions: ChromeActions,
-    state: Option<StatusbarState>,
-}
-
-impl StatusbarView {
-    pub(super) fn new(actions: ChromeActions) -> Self {
-        Self {
-            actions,
-            state: None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn displayed_palette(&self) -> Option<Palette> {
-        self.state.as_ref().map(|state| state.palette)
-    }
-
-    pub(super) fn sync(&mut self, state: StatusbarState, cx: &mut Context<Self>) {
-        if self.state.as_ref() != Some(&state) {
-            self.state = Some(state);
-            cx.notify();
-        }
-    }
-}
-
-impl Render for StatusbarView {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        soxu_ui::redraw::drawing(_cx.entity_id());
-        let Some(state) = self.state.as_ref() else {
-            return div();
-        };
-        let palette = state.palette;
-        let tone = match state.state {
-            ConnectionState::Offline => BadgeTone::Danger,
-            ConnectionState::Connecting | ConnectionState::Reconnecting { .. } => BadgeTone::Accent,
-            ConnectionState::Online => BadgeTone::Success,
-            ConnectionState::NeedsPairing => BadgeTone::Warning,
-        };
-        let online = matches!(state.state, ConnectionState::Online);
-        let counts = state.counts;
-        div()
-            .flex()
-            .items_center()
-            .size_full()
-            .overflow_hidden()
-            .gap(px(spacing::SPACE_3_PX))
-            .px(px(spacing::SPACE_3_PX))
-            .bg(palette.surface_sidebar)
-            .border_t_1()
-            .border_color(palette.border_hairline)
-            .child(
-                div()
-                    .flex_none()
-                    .debug_selector(|| "statusbar-refresh".into())
-                    .child(
-                        Button::new("statusbar-refresh", "刷新")
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(self.actions.control(WorkbenchAction::RefreshSnapshot)),
-                    ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(StatusDot::new(tone, state.message.clone())),
-            )
-            .when(!online, |bar| {
-                bar.child(
-                    Button::new("statusbar-reconnect", "重试连接")
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
-                )
-            })
-            .when(!online, |bar| {
-                bar.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .child(format!(
-                            "项目 {} / 工作区 {} / 会话 {} / 待审批 {}",
-                            counts.projects,
-                            counts.workspaces,
-                            counts.sessions,
-                            counts.pending_approvals
-                        )),
-                )
-            })
-            .child(Badge::new(
-                format!("在途请求 {}", state.requests),
-                BadgeTone::Neutral,
-            ))
     }
 }

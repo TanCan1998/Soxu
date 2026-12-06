@@ -16,7 +16,7 @@ use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
 use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::{Density, WorkbenchAction, theme_label};
-use crate::ui::text_field::TextField;
+use soxu_ui::text_input::TextField;
 
 #[derive(gpui::IntoElement)]
 struct LocaleControl {

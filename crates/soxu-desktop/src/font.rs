@@ -69,7 +69,7 @@ impl UiFontPreset {
             Self::InterNoto => "Inter",
             Self::IbmPlexNoto => "IBM Plex Sans",
             Self::JakartaNoto => "Plus Jakarta Sans",
-            Self::LxgwWenkai => "Inter",
+            Self::LxgwWenkai => "LXGW WenKai",
             Self::SystemSans => ".SystemUIFont",
         }
     }
@@ -197,6 +197,12 @@ mod tests {
         assert_eq!(config.effective_code_family(), "Cascadia Code");
     }
 
+    /// 霞鹜文楷选项使用对应的字体族。
+    #[test]
+    fn lxgw_wenkai_uses_its_own_family() {
+        assert_eq!(UiFontPreset::LxgwWenkai.primary_family(), "LXGW WenKai");
+    }
+
     /// 预设 id 与偏好 Schema 零漂移。
     #[test]
     fn preset_ids_match_preference_schema() {
@@ -214,7 +220,11 @@ mod tests {
             assert!(
                 matches!(
                     preset.primary_family(),
-                    "Inter" | "IBM Plex Sans" | "Plus Jakarta Sans" | ".SystemUIFont"
+                    "Inter"
+                        | "IBM Plex Sans"
+                        | "Plus Jakarta Sans"
+                        | "LXGW WenKai"
+                        | ".SystemUIFont"
                 ),
                 "{} 引入了规范外字体族",
                 preset.id()

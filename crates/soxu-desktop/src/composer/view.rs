@@ -4,10 +4,10 @@
 //! 请求反馈组合成一个可测试的 GPUI 实体。渲染线程只读内存状态；所有写命令
 //! 都通过 [`ComposerEvent`] 交给壳层发往守护进程。
 //!
-//! 输入原语边界（与 `crate::ui::text_field` 分工，禁止出现第三套编辑状态）：
+//! 输入原语边界（与 `soxu_ui::text_input` 分工，禁止出现第三套编辑状态）：
 //! - 本模块的 `TextEditor`/`TextEditorState` **只承载多行文档输入**：自动增高到上限、
 //!   内部滚动、选区/剪贴板/撤销重做与 IME 组合都由组件负责；
-//! - [`crate::ui::text_field::TextField`] 仍是**单行输入的唯一原语**（搜索、设置项、
+//! - [`soxu_ui::text_input::TextField`] 仍是**单行输入的唯一原语**（搜索、设置项、
 //!   审批拒绝指引、提问自定义补充），不得改用它渲染多行正文；
 //! - 两者都只产出文本与事件，不新建 reducer：壳层仍由
 //!   [`crate::ui::state::WorkbenchState`] / `ActionBus` 归约，输入舱只发
@@ -92,6 +92,13 @@ pub enum ComposerEvent {
         lifecycle: TurnLifecycleState,
         handoff: Option<HandoffSelection>,
         handoff_scope: Option<HandoffScopeOptions>,
+    },
+    /// 零页签输入舱提交首条消息，由壳层负责建聊及确认。
+    SubmitQuickChat {
+        /// 首条消息的原始草稿。
+        text: String,
+        /// 随首条消息发送的上下文标签。
+        chips: Vec<ComposerChip>,
     },
     /// 运行中空草稿的停止键。
     Stop { session_id: String },
@@ -192,6 +199,8 @@ pub struct ComposerView {
     sessions: BTreeMap<String, SessionComposer>,
     active_session: Option<String>,
     sessionless_draft: String,
+    sessionless_chips: ChipSet,
+    allow_quick_chat_submit: bool,
     agents: Vec<AgentCapabilityDescriptor>,
     models: Vec<ModelDescriptor>,
     menu: ComposerMenu,
@@ -234,6 +243,8 @@ impl ComposerView {
             sessions: BTreeMap::new(),
             active_session: None,
             sessionless_draft: String::new(),
+            sessionless_chips: ChipSet::new(),
+            allow_quick_chat_submit: false,
             agents: Vec::new(),
             models: Vec::new(),
             menu: ComposerMenu::None,
@@ -273,6 +284,14 @@ impl ComposerView {
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected != connected {
             self.connected = connected;
+            cx.notify();
+        }
+    }
+
+    /// 启用空态首条消息提交。常规会话继续走原有发送路径。
+    pub fn set_allow_quick_chat_submit(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if self.allow_quick_chat_submit != allow {
+            self.allow_quick_chat_submit = allow;
             cx.notify();
         }
     }
@@ -451,6 +470,32 @@ impl ComposerView {
             }
         }
         self.inline_status = Some((true, "已发送".to_owned()));
+        cx.notify();
+    }
+
+    /// 首条消息确认后清理已发送的空态草稿内容及标签，保留后续编辑。
+    pub fn quick_chat_submit_succeeded(
+        &mut self,
+        submitted: &str,
+        chips: &[ComposerChip],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = if self.active_session.is_none() {
+            self.draft_text(cx)
+        } else {
+            self.sessionless_draft.clone()
+        };
+        let remaining = strip_submitted_prefix(&current, submitted);
+        if self.active_session.is_none() {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_value(remaining.clone(), window, cx);
+            });
+        }
+        self.sessionless_draft = remaining;
+        for chip in chips {
+            self.sessionless_chips.remove(&chip.id);
+        }
         cx.notify();
     }
 
@@ -641,6 +686,16 @@ impl ComposerView {
     }
 
     fn submit_from_stroke(&mut self, stroke: &KeyStroke, cx: &mut Context<Self>) {
+        if self.can_submit_quick_chat() {
+            let text = self.draft_text(cx);
+            if matches!(
+                resolve_key(stroke, TurnLifecycleState::Idle, text.trim().is_empty()),
+                KeyOutcome::Submit(_)
+            ) {
+                self.emit_quick_chat_submit(text, cx);
+            }
+            return;
+        }
         let Some(session) = self.current_session() else {
             cx.emit(ComposerEvent::Notice {
                 message: "请先打开一个会话，再发送指令".to_owned(),
@@ -653,6 +708,23 @@ impl ComposerView {
             KeyOutcome::Submit(intent) => self.emit_submit(intent, text, cx),
             KeyOutcome::InsertNewline | KeyOutcome::ConsumedByIme | KeyOutcome::Ignored => {}
         }
+    }
+
+    fn can_submit_quick_chat(&self) -> bool {
+        self.active_session.is_none() && self.allow_quick_chat_submit
+    }
+
+    fn emit_quick_chat_submit(&self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() || self.editor.read(cx).marked_text_range(cx).is_some() {
+            return;
+        }
+        if !Self::can_send_connected(self.connected, cx) {
+            return;
+        }
+        cx.emit(ComposerEvent::SubmitQuickChat {
+            text,
+            chips: self.sessionless_chips.iter().cloned().collect(),
+        });
     }
 
     fn emit_submit(&mut self, intent: SubmitIntent, text: String, cx: &mut Context<Self>) {
@@ -680,10 +752,7 @@ impl ComposerView {
             cx.notify();
             return;
         }
-        if !self.connected {
-            cx.emit(ComposerEvent::OfflineNotice {
-                message: "守护进程未连接，指令未发出；草稿已保留",
-            });
+        if !Self::can_send_connected(self.connected, cx) {
             return;
         }
         let behavior = if session.lifecycle == TurnLifecycleState::Running {
@@ -705,6 +774,15 @@ impl ComposerView {
             handoff,
             handoff_scope,
         });
+    }
+
+    fn can_send_connected(connected: bool, cx: &mut Context<Self>) -> bool {
+        if !connected {
+            cx.emit(ComposerEvent::OfflineNotice {
+                message: "守护进程未连接，指令未发出；草稿已保留",
+            });
+        }
+        connected
     }
 
     fn emit_stop(&mut self, session_id: &str, cx: &mut Context<Self>) {
@@ -937,7 +1015,11 @@ impl ComposerView {
         paths: &[std::path::PathBuf],
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.current_session_mut() else {
+        let chips = if self.can_submit_quick_chat() {
+            &mut self.sessionless_chips
+        } else if let Some(session) = self.current_session_mut() {
+            &mut session.state.chips
+        } else {
             return;
         };
         for (index, path) in paths.iter().enumerate() {
@@ -955,7 +1037,7 @@ impl ComposerView {
                 target_model: None,
                 target_thinking: None,
             };
-            session.state.chips.push(chip);
+            chips.push(chip);
         }
         self.inline_status = Some((true, format!("已加入 {} 个上下文标签", paths.len())));
         cx.notify();
@@ -1545,7 +1627,12 @@ impl Render for ComposerView {
             .map(|session| session.state.changes)
             .unwrap_or_default();
         let chips = current
-            .map(|session| session.state.chips.iter().cloned().collect::<Vec<_>>())
+            .map(|session| &session.state.chips)
+            .or_else(|| {
+                self.can_submit_quick_chat()
+                    .then_some(&self.sessionless_chips)
+            })
+            .map(|chips| chips.iter().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
         let permission = current
             .map(|session| session.state.permission.clone())
@@ -1746,6 +1833,8 @@ impl Render for ComposerView {
                                 session.state.handoff.clear();
                             }
                             session.state.chips.remove(&chip_id);
+                        } else if this.can_submit_quick_chat() {
+                            this.sessionless_chips.remove(&chip_id);
                         }
                         cx.notify();
                     },
@@ -2085,7 +2174,7 @@ impl Render for ComposerView {
         control_row = control_row.child(behavior_group);
 
         let (glyph, background, foreground) = send_button_look_for(phase, draft_empty, &palette);
-        let can_send = active_known
+        let can_send = (active_known || self.can_submit_quick_chat())
             && self.connected
             && (phase != TurnLifecycleState::Preparing)
             && (!draft_empty || phase == TurnLifecycleState::Running);
@@ -2128,6 +2217,10 @@ impl Render for ComposerView {
             &palette,
             cx,
             move |this, _window, cx| {
+                if this.can_submit_quick_chat() {
+                    this.emit_quick_chat_submit(this.draft_text(cx), cx);
+                    return;
+                }
                 let Some(session_id) = this.active_session.clone() else {
                     cx.emit(ComposerEvent::Notice {
                         message: "请先打开一个会话，再发送或停止".to_owned(),
@@ -2736,6 +2829,50 @@ mod tests {
         view.update(cx, |view, cx| connected(view, true, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("composer-disconnected").is_none());
+    }
+
+    #[gpui::test]
+    fn sessionless_submit_checks_connection_and_keeps_draft(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        let (view, cx) = cx.add_window_view(ComposerView::new);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let captured = Rc::clone(&events);
+        let _subscription = view.update(cx, |view, cx| {
+            view.set_allow_quick_chat_submit(true, cx);
+            cx.subscribe_self(move |_, event: &ComposerEvent, _| {
+                captured.borrow_mut().push(event.clone());
+            })
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.set_connected(true, cx);
+            view.on_input_press_enter(false, false, window, cx);
+        });
+        assert!(events.borrow().is_empty());
+
+        view.update_in(cx, |view, window, cx| {
+            view.editor.update(cx, |editor, cx| {
+                editor.set_value("first message", window, cx)
+            });
+            view.add_path_chips(ComposerChipKind::File, &["main.rs".into()], cx);
+            view.set_connected(false, cx);
+            view.on_input_press_enter(false, false, window, cx);
+        });
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [ComposerEvent::OfflineNotice { .. }]
+        ));
+        events.borrow_mut().clear();
+
+        view.update_in(cx, |view, window, cx| {
+            view.set_connected(true, cx);
+            view.on_input_press_enter(false, false, window, cx);
+            assert_eq!(view.draft_text(cx), "first message");
+            assert_eq!(view.sessionless_chips.iter().count(), 1);
+        });
+        assert!(
+            matches!(events.borrow().as_slice(), [ComposerEvent::SubmitQuickChat { text, chips }] if text == "first message" && chips.len() == 1 && chips[0].label == "main.rs")
+        );
     }
 
     /// 真实 `EntityInputHandler` 组合期标记（等价于平台 IME 开始选词）。

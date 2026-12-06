@@ -1,0 +1,294 @@
+//! 快照派生投影与偏好同步。
+
+use super::*;
+use crate::i18n::text::shell as copy;
+
+impl WorkbenchShell {
+    /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
+    ///
+    /// 同时做一次工作区对账：`ForgetWorkspace` 之后选中可能指向已消失的行，
+    /// 必须当场清选中并失效右栏，而不是等用户点到空行才发现。
+    pub(super) fn sync_snapshot_state(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.daemon.projection.snapshot().map(Arc::clone) else {
+            return;
+        };
+        self.record_chat_sessions(&snapshot);
+        self.state.tabs.sync_from_sessions(&snapshot.sessions);
+        self.rebuild_rows(Some(&snapshot));
+        self.rebuild_catalog(Some(&snapshot));
+        let known: Vec<String> = snapshot
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.workspace_id.clone())
+            .collect();
+        if self.state.reconcile_workspaces(&known) {
+            self.toasts_push(
+                ToastLevel::Info,
+                copy::SELECTED_WORKSPACE_REMOVED.to_owned(),
+                Some(copy::SELECTED_WORKSPACE_REMOVED_HINT.to_owned()),
+                cx,
+            );
+        }
+    }
+
+    /// 记录快速对话「页签 ID → 真实会话 ID」映射。
+    ///
+    /// 页签用 `chat_id` 标识（新建时只拿得到它），而 `SubmitTurn` / `StopTurn`
+    /// 必须使用会话 ID；未建立映射时输入舱会被当成「没有活动会话」。
+    pub(super) fn record_chat_sessions(&mut self, snapshot: &StateSnapshot) {
+        self.chat_sessions.clear();
+        for session in &snapshot.sessions {
+            if let soxu_protocol::SessionTarget::QuickChat { chat_id } = &session.target {
+                self.chat_sessions
+                    .insert(chat_id.clone(), session.session_id.clone());
+            }
+        }
+    }
+
+    /// 无窗口路径安排一次窗口更新，渲染阶段只读已应用状态。
+    pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
+        self.pending_preferences = true;
+        cx.notify();
+    }
+
+    pub(super) fn apply_preferences_with_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_preferences = false;
+        let previous = self.preferences.current().clone();
+        let draft = self.state.settings().preferences();
+        let mut requested = previous.clone();
+        requested.theme_mode = draft.theme_mode;
+        requested.locale.clone_from(&self.state.locale);
+        requested.reduce_motion = self.state.reduce_motion;
+        requested.density = draft.density;
+        requested.ui_font_size = draft.ui_font_size;
+        requested.accent_preset = draft.accent_preset;
+        requested.code_follows_ui = draft.code_follows_ui;
+        requested.left_sidebar_width = self.state.sidebar.width.round() as u16;
+        requested.right_inspector_width = self.state.inspector.width.round() as u16;
+        if requested == previous {
+            return;
+        }
+        let previous_palette = theme_state::current(cx).palette();
+        let changed_theme = requested.theme_mode != previous.theme_mode;
+        self.sync_preferences(requested.clone(), window, cx);
+        let palette = theme_state::current(cx).palette();
+        if changed_theme && previous_palette != palette && !cx.reduce_motion() {
+            self.theme_transition = Some(ThemeTransition {
+                from: previous_palette,
+                to: palette,
+                started: Instant::now(),
+            });
+            cx.update_global::<theme_state::ThemeState, _>(|state, _| {
+                state.set_display_palette(Some(previous_palette))
+            });
+        }
+        if self.daemon.status.state == ConnectionState::Online {
+            self.send_request_with_context(
+                PendingRequestKind::UpdatePreferences,
+                RpcCommand::UpdatePreferences(requested.clone()),
+                Some(RequestContext::Preferences {
+                    previous: Box::new(previous),
+                    requested: Box::new(requested),
+                }),
+                cx,
+            );
+        } else if !self.preferences.persist() {
+            // 离线落盘失败必须可见：否则用户以为已保存，重启后静默回退。
+            self.push_error_toast(
+                crate::i18n::text::PREF_SAVE_FAILED,
+                copy::PREF_PERSIST_FAILED.to_owned(),
+                copy::PREF_PERSIST_FAILED_HINT.to_owned(),
+                cx,
+            );
+        }
+        self.sync_chrome(cx);
+        cx.notify();
+    }
+
+    /// 同步守护进程权威回填，同时更新壳层和设置页面的可写字段投影。
+    pub(super) fn sync_preferences(
+        &mut self,
+        preferences: soxu_protocol::SoxuPreferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.preferences.current();
+        if previous.theme_mode != preferences.theme_mode
+            || previous.accent_preset != preferences.accent_preset
+            || previous.custom_accent_hex != preferences.custom_accent_hex
+        {
+            self.theme_transition = None;
+        }
+        self.state.theme = crate::preferences::theme_mode(preferences.theme_mode);
+        self.state.locale.clone_from(&preferences.locale);
+        self.state.reduce_motion = preferences.reduce_motion;
+        self.state.density = match preferences.density {
+            soxu_protocol::DensityMode::Compact => crate::ui::state::Density::Compact,
+            soxu_protocol::DensityMode::Comfortable => crate::ui::state::Density::Comfortable,
+        };
+        if previous.left_sidebar_width != preferences.left_sidebar_width {
+            self.state
+                .sidebar
+                .set_width(PanelId::Sidebar, f32::from(preferences.left_sidebar_width));
+        }
+        if previous.right_inspector_width != preferences.right_inspector_width {
+            self.state.inspector.set_width(
+                PanelId::Inspector,
+                f32::from(preferences.right_inspector_width),
+            );
+        }
+        let draft = self.state.overlay.settings_mut();
+        draft.set_theme_mode(preferences.theme_mode);
+        draft.set_accent_preset(preferences.accent_preset);
+        draft.set_locale_preference(&preferences.locale);
+        draft.set_reduce_motion(preferences.reduce_motion);
+        draft.set_density(preferences.density);
+        draft.set_ui_font_size(preferences.ui_font_size);
+        draft.set_code_font_size(preferences.code_font_size);
+        if draft.preferences().code_follows_ui != preferences.code_follows_ui {
+            draft.toggle_code_follows_ui();
+        }
+        self.preferences
+            .sync(preferences, window, cx, &mut self.i18n);
+    }
+
+    pub(super) fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {
+        let connected = matches!(self.daemon.status.state, ConnectionState::Online);
+        self.composer
+            .update(cx, |composer, cx| composer.set_connected(connected, cx));
+        if !connected {
+            for request in self.interrupts.drain() {
+                let message = copy::INTERRUPT_DISCONNECTED.to_owned();
+                self.composer
+                    .update(cx, |composer, cx| composer.submit_failed(&message, cx));
+                self.toasts_push(
+                    ToastLevel::Warning,
+                    copy::interrupt_cancelled(request.session_id),
+                    Some(message.clone()),
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(super) fn rebuild_rows(&mut self, snapshot: Option<&StateSnapshot>) {
+        let snapshot = snapshot.or_else(|| self.daemon.projection.snapshot().map(Arc::as_ref));
+        self.sidebar_rows = views::build_sidebar_rows(&self.state, snapshot);
+    }
+
+    /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
+    pub(super) fn sync_chrome(&mut self, cx: &mut Context<Self>) {
+        if (self.state.reduce_motion || cx.reduce_motion())
+            && let Some(transition) = self.theme_transition.take()
+        {
+            cx.update_global::<theme_state::ThemeState, _>(|state, _| {
+                state.set_display_palette(Some(transition.to));
+            });
+        }
+        let palette = theme_state::current(cx).palette();
+        self.titlebar.update(cx, |titlebar, cx| {
+            titlebar.sync(
+                TitlebarState {
+                    sidebar_visible: self.state.sidebar.visible,
+                    left_drawer_open: self.state.overlay.left_drawer_open(),
+                    inspector_visible: self.state.inspector.visible,
+                    workspace: self.state.active_workspace().map(str::to_owned),
+                    theme: self.state.theme,
+                    brand: self.i18n.msg(crate::i18n::MsgKey::AppName).to_string(),
+                    palette,
+                    labels: chrome::TitlebarLabels::new(&self.i18n),
+                },
+                cx,
+            );
+        });
+        let snapshot = self.daemon.projection.snapshot();
+        let pending_count = self.daemon.status.counts.pending_approvals
+            + snapshot.map_or(0, |snapshot| snapshot.pending_inputs.len());
+        let inbox = self.state.inbox_open.then(|| {
+            snapshot
+                .into_iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .pending_approvals
+                        .iter()
+                        .map(|approval| (approval.session_id.clone(), approval.tool_kind.clone()))
+                        .chain(
+                            snapshot
+                                .pending_inputs
+                                .iter()
+                                .map(|input| (input.session_id.clone(), input.title.clone())),
+                        )
+                })
+                .collect()
+        });
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.sync(
+                &self.sidebar_rows,
+                self.state.density,
+                palette,
+                self.state.import_history_open,
+                chrome::SidebarInbox {
+                    entries: inbox,
+                    pending_count,
+                },
+                cx,
+            );
+        });
+        self.sync_statusbar(cx);
+        self.overlay_host
+            .update(cx, |host, cx| host.sync(&self.state, palette, cx));
+    }
+
+    pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {
+        let palette = theme_state::current(cx).palette();
+        self.statusbar.update(cx, |statusbar, cx| {
+            statusbar.sync(
+                StatusbarState::new(
+                    &self.daemon.status,
+                    &self.i18n,
+                    self.requests.len(),
+                    palette,
+                ),
+                cx,
+            );
+        });
+    }
+
+    /// 命令面板目录：在 seeded 命令项之上追加真实会话与工作区。
+    pub(super) fn rebuild_catalog(&mut self, snapshot: Option<&StateSnapshot>) {
+        let mut catalog = SearchCatalog::seeded();
+        if let Some(snapshot) = snapshot {
+            for session in &snapshot.sessions {
+                catalog.push(
+                    SearchItem::new(
+                        format!("session:{}", session.session_id),
+                        SearchSection::Sessions,
+                        session.title.clone(),
+                        SearchAction::OpenSession {
+                            session_id: session.session_id.clone(),
+                        },
+                    )
+                    .with_subtitle(session.agent_id.clone()),
+                );
+            }
+            for workspace in &snapshot.workspaces {
+                catalog.push(
+                    SearchItem::new(
+                        format!("workspace:{}", workspace.workspace_id),
+                        SearchSection::Sessions,
+                        workspace.branch.clone(),
+                        SearchAction::OpenFile {
+                            path: workspace.display_path.clone(),
+                        },
+                    )
+                    .with_subtitle(workspace.project_name.clone()),
+                );
+            }
+        }
+        self.catalog = catalog;
+    }
+}

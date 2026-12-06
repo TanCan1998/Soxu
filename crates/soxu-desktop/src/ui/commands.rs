@@ -9,6 +9,17 @@ use soxu_protocol::{
     HandoffSelection, PendingUserInputAnswer, PermissionLevel, RpcCommand, ThinkingEffort,
 };
 
+/// 使用快速对话默认驱动创建无项目会话。
+pub fn create_quick_chat() -> RpcCommand {
+    RpcCommand::CreateQuickChat {
+        title: None,
+        agent_id: "claude".to_owned(),
+        model_id: None,
+        permission: None,
+        thinking: None,
+    }
+}
+
 /// 提交新回合，或按运行中投递方式发送 Queue / Steer / Interrupt。
 #[allow(clippy::too_many_arguments)]
 pub fn submit_turn(

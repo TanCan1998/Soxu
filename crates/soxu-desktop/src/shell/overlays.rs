@@ -5,7 +5,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use soxu_ui::Icon;
-use soxu_ui::components::{Button, ButtonVariant, Dialog, IconButton, Keycap, Toast};
+use soxu_ui::components::{Button, ButtonVariant, Dialog, IconButton, Keycap};
 
 use super::chrome::ChromeActions;
 use crate::modals::{ModalKind, PairingModal};
@@ -16,7 +16,10 @@ use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::{
     Density, Toast as ToastMessage, ToastLevel, WorkbenchAction, WorkbenchState,
 };
-use crate::ui::text_field::TextField;
+use soxu_ui::text_input::TextField;
+
+mod toasts;
+use toasts::ToastHost;
 
 #[derive(PartialEq, Eq)]
 enum Layer {
@@ -171,46 +174,6 @@ impl Render for OverlayHost {
                 .render(),
             )
         })
-    }
-}
-
-struct ToastHost<'a> {
-    messages: &'a [ToastMessage],
-    actions: &'a ChromeActions,
-}
-
-impl ToastHost<'_> {
-    fn render(&self) -> impl IntoElement + use<> {
-        div()
-            .debug_selector(|| "workbench-toasts".into())
-            .absolute()
-            .right(px(spacing::SPACE_4_PX))
-            .bottom(px(sizing::STATUSBAR_HEIGHT_PX + spacing::SPACE_3_PX))
-            .flex()
-            .flex_col()
-            .gap(px(spacing::SPACE_2_PX))
-            .max_w(px(360.0))
-            .children(self.messages.iter().map(|toast| {
-                let mut message = format!("{} · {}", toast.level.label(), toast.title);
-                if let Some(detail) = &toast.detail {
-                    message.push('\n');
-                    message.push_str(detail);
-                }
-                div()
-                    .id(SharedString::from(format!("toast:{}", toast.id)))
-                    .flex()
-                    .items_center()
-                    .child(Toast::new(
-                        message,
-                        matches!(toast.level, ToastLevel::Danger | ToastLevel::Warning),
-                    ))
-                    .child(
-                        IconButton::new("dismiss", Icon::X, "关闭提示").on_click(
-                            self.actions
-                                .control(WorkbenchAction::DismissToast(toast.id)),
-                        ),
-                    )
-            }))
     }
 }
 

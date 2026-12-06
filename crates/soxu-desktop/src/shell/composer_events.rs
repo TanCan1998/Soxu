@@ -1,0 +1,297 @@
+//! 输入舱与时间线事件处理。
+
+use super::*;
+use crate::i18n::text::shell as copy;
+
+impl WorkbenchShell {
+    pub(super) fn on_composer_event(
+        &mut self,
+        event: &ComposerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ComposerEvent::SubmitQuickChat { text, chips } => {
+                self.submit_first_message(text.clone(), chips.clone(), cx);
+            }
+            ComposerEvent::Submit {
+                session_id,
+                text,
+                chips,
+                behavior,
+                lifecycle,
+                handoff,
+                handoff_scope,
+            } => {
+                if *behavior == ActiveTurnBehavior::Interrupt
+                    && *lifecycle == TurnLifecycleState::Running
+                {
+                    self.begin_interrupt(
+                        InterruptRequest {
+                            session_id: session_id.clone(),
+                            text: text.clone(),
+                            chips: chips.clone(),
+                            handoff: handoff.clone(),
+                            handoff_scope: *handoff_scope,
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                self.send_request_with_context(
+                    PendingRequestKind::SubmitTurn,
+                    crate::ui::commands::submit_turn(
+                        session_id.clone(),
+                        text.clone(),
+                        chips.clone(),
+                        *behavior,
+                        handoff.clone(),
+                        *handoff_scope,
+                    ),
+                    Some(RequestContext::SubmitTurn {
+                        session_id: session_id.clone(),
+                        text: text.clone(),
+                        chips: chips.clone(),
+                        behavior: *behavior,
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::Stop { session_id } => {
+                if self.interrupts.is_pending(session_id) {
+                    self.composer.update(cx, |composer, cx| {
+                        composer.show_pending(copy::STOP_WAITING, cx);
+                    });
+                    return;
+                }
+                self.send_request_with_context(
+                    PendingRequestKind::StopTurn,
+                    crate::ui::commands::stop_turn(session_id.clone()),
+                    Some(RequestContext::StopTurn {
+                        session_id: session_id.clone(),
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::SwitchPermission {
+                session_id,
+                previous,
+                requested,
+                agent_id,
+                model_id,
+                thinking,
+                behavior,
+            } => {
+                self.send_request_with_context(
+                    PendingRequestKind::SwitchSessionCapabilities,
+                    crate::ui::commands::switch_session_capabilities(
+                        session_id.clone(),
+                        agent_id.clone(),
+                        model_id.clone(),
+                        *requested,
+                        *thinking,
+                        *behavior,
+                    ),
+                    Some(RequestContext::PermissionSwitch {
+                        session_id: session_id.clone(),
+                        requested: *requested,
+                        previous: *previous,
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::CancelQueued {
+                session_id,
+                queue_id,
+                index,
+                item,
+                refill,
+            } => {
+                self.send_request_with_context(
+                    PendingRequestKind::CancelQueuedTurn,
+                    crate::ui::commands::cancel_queued_turn(session_id.clone(), queue_id.clone()),
+                    Some(RequestContext::CancelQueued {
+                        session_id: session_id.clone(),
+                        index: *index,
+                        item: item.clone(),
+                        refill: *refill,
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::PromoteQueued {
+                session_id,
+                queue_id,
+                behavior,
+                queue,
+            } => {
+                self.send_request_with_context(
+                    PendingRequestKind::PromoteQueuedTurn,
+                    crate::ui::commands::promote_queued_turn(
+                        session_id.clone(),
+                        queue_id.clone(),
+                        *behavior,
+                    ),
+                    Some(RequestContext::PromoteQueued {
+                        session_id: session_id.clone(),
+                        queue: queue.clone(),
+                    }),
+                    cx,
+                );
+            }
+            ComposerEvent::FocusDiff => {
+                self.state.inspector.visible = true;
+                // 变更摘要只携带聚合计数（无逐文件载荷）：打开 Diff 页签、
+                // 保留当前选择并给焦点；不重复请求已就绪的补丁。
+                self.dispatch_workbench(WorkbenchAction::RevealDiff { path: None }, window, cx);
+                let viewport = window.viewport_size();
+                let plan = WorkbenchGeometry::for_logical_size(
+                    viewport.width.as_f32(),
+                    viewport.height.as_f32(),
+                )
+                .plan;
+                if rendered(plan.inspector) {
+                    self.diff_focus.focus(window, cx);
+                } else {
+                    self.toasts_push(
+                        ToastLevel::Info,
+                        copy::DIFF_DRAWER_ONLY.to_owned(),
+                        Some(copy::DIFF_DRAWER_HINT.to_owned()),
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            ComposerEvent::Notice { message } => {
+                self.composer.update(cx, |composer, cx| {
+                    composer.show_notice(message, cx);
+                });
+                self.toasts_push(ToastLevel::Warning, message.clone(), None, cx);
+            }
+            ComposerEvent::OfflineNotice { message } => {
+                self.toasts_push(ToastLevel::Warning, (*message).to_owned(), None, cx);
+            }
+        }
+    }
+
+    pub(super) fn on_timeline_event(
+        &mut self,
+        event: &crate::timeline::view::TimelineEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            crate::timeline::view::TimelineEvent::ResolveApproval {
+                approval_id,
+                action,
+                guidance_note,
+            } => {
+                let Some(approval) = self.runtime.pending_approval(approval_id).cloned() else {
+                    let message = copy::APPROVAL_ALREADY_HANDLED.to_owned();
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.approval_settled(approval_id, Some(message.clone()), cx);
+                    });
+                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    return;
+                };
+                let note = match validate_approval_decision(
+                    *action,
+                    approval.high_risk,
+                    approval.allow_session_permitted,
+                    guidance_note.as_deref(),
+                ) {
+                    Ok(note) => note,
+                    Err(message) => {
+                        let message = message.to_owned();
+                        self.timeline.update(cx, |timeline, cx| {
+                            timeline.approval_settled(approval_id, Some(message.clone()), cx);
+                        });
+                        self.toasts_push(ToastLevel::Danger, message, None, cx);
+                        return;
+                    }
+                };
+                self.send_request_with_context(
+                    PendingRequestKind::ResolveApproval,
+                    crate::ui::commands::resolve_approval(approval_id.clone(), *action, note),
+                    Some(RequestContext::ResolveApproval {
+                        approval_id: approval_id.clone(),
+                        action: *action,
+                        guidance_note: guidance_note.clone(),
+                    }),
+                    cx,
+                );
+            }
+            crate::timeline::view::TimelineEvent::SubmitAsk {
+                request_id,
+                answers,
+            } => {
+                if self.runtime.pending_input(request_id).is_none() {
+                    let message = copy::QUESTION_ALREADY_HANDLED.to_owned();
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.ask_settled(request_id, Some(message.clone()), cx);
+                    });
+                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    return;
+                }
+                if answers.is_empty()
+                    || answers.iter().any(|answer| {
+                        answer.selected_option_ids.is_empty()
+                            && answer
+                                .custom_note
+                                .as_ref()
+                                .is_none_or(|note| note.trim().is_empty())
+                    })
+                {
+                    let message = copy::QUESTION_ANSWER_REQUIRED.to_owned();
+                    self.timeline.update(cx, |timeline, cx| {
+                        timeline.ask_settled(request_id, Some(message.clone()), cx);
+                    });
+                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    return;
+                }
+                self.send_request_with_context(
+                    PendingRequestKind::SubmitUserInput,
+                    crate::ui::commands::submit_user_input(PendingUserInputAnswer {
+                        request_id: request_id.clone(),
+                        answers: answers.clone(),
+                        submitted_at: Utc::now(),
+                    }),
+                    Some(RequestContext::SubmitUserInput {
+                        request_id: request_id.clone(),
+                    }),
+                    cx,
+                );
+            }
+            crate::timeline::view::TimelineEvent::PreviewCheckpoint { checkpoint_id } => {
+                self.toasts_push(
+                    ToastLevel::Info,
+                    copy::checkpoint_rewind(checkpoint_id),
+                    Some(copy::REWIND_PREVIEW_ONLY.to_owned()),
+                    cx,
+                );
+                self.dispatch_workbench(
+                    WorkbenchAction::OpenModal(crate::modals::ModalKind::Rewind),
+                    window,
+                    cx,
+                );
+                // 联动：把 Diff 切到该检查点基准（并提示候选列表尚未接入）。
+                self.dispatch_workbench(
+                    WorkbenchAction::RevealCheckpointDiff {
+                        checkpoint_id: checkpoint_id.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            crate::timeline::view::TimelineEvent::CopyToolText { text } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.toasts_push(
+                    ToastLevel::Info,
+                    copy::TOOL_CONTENT_COPIED.to_owned(),
+                    None,
+                    cx,
+                );
+            }
+        }
+    }
+}

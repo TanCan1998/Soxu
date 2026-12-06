@@ -1,0 +1,365 @@
+use super::*;
+
+use super::terminal_tests::{online_pty, pty_workspace};
+
+#[gpui::test]
+fn terminal_focus_returns_to_visible_control_when_input_disappears(cx: &mut TestAppContext) {
+    enum Change {
+        Offline,
+        CapabilityLost,
+        WorkspaceRemoved,
+        CycleTab,
+        ProcessExited,
+        HideInspector,
+    }
+
+    for change in [
+        Change::Offline,
+        Change::CapabilityLost,
+        Change::WorkspaceRemoved,
+        Change::CycleTab,
+        Change::ProcessExited,
+        Change::HideInspector,
+    ] {
+        init(cx, TimelineSnapshot::default());
+        let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        let (connection, mut request) = DaemonConnection::recording();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                shell.apply_daemon_update(
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(pty_workspace(true, false, "w")),
+                        status: online_pty(),
+                    },
+                    window,
+                    cx,
+                );
+                shell.dispatch_workbench(
+                    WorkbenchAction::RevealWorkspace {
+                        project_id: "p".into(),
+                        workspace_id: "w".into(),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .expect("注册并选择有效工作区");
+        visual.run_until_parked();
+        click(visual, "right-tab:3");
+        let opening = request().expect("打开终端请求");
+        assert!(
+            matches!(opening.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(_)))
+        );
+        let pty_id = PtySessionId::try_from("pty-focus-fixture".to_owned()).expect("合法 PTY ID");
+        window
+            .update(cx, |shell, window, cx| {
+                shell.apply_daemon_update(
+                    DaemonUpdate::Response {
+                        request_id: opening.request_id,
+                        outcome: RequestOutcome::Ok(Box::new(RpcResultData::ControlledPty(
+                            PtyCommandResult::Opened(OpenPtyResponse {
+                                session: PtySessionSnapshot {
+                                    pty_id: pty_id.clone(),
+                                    workspace_id: "w".into(),
+                                    state: PtySessionState::Running,
+                                    size: PtySize::new(80, 24).expect("合法尺寸"),
+                                    exit: None,
+                                    created_at: Utc::now(),
+                                    updated_at: Utc::now(),
+                                },
+                            }),
+                        ))),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .expect("终端运行中");
+        visual.run_until_parked();
+        click(visual, "terminal-output-scroll");
+        let (terminal, expected) = window
+            .update(cx, |shell, window, cx| {
+                let input = shell.right_panel.read(cx).terminal_focus().clone();
+                assert!(input.is_focused(window));
+                let expected = if matches!(change, Change::HideInspector) {
+                    shell.focus_handles.inspector.clone()
+                } else {
+                    shell.diff_focus.clone()
+                };
+                match change {
+                    Change::Offline => shell.apply_daemon_update(
+                        DaemonUpdate::Status(DaemonStatus::offline()),
+                        window,
+                        cx,
+                    ),
+                    Change::CapabilityLost => shell.apply_daemon_update(
+                        DaemonUpdate::Status(DaemonStatus {
+                            capabilities: None,
+                            ..online_pty()
+                        }),
+                        window,
+                        cx,
+                    ),
+                    Change::WorkspaceRemoved => shell.apply_daemon_update(
+                        DaemonUpdate::Snapshot {
+                            snapshot: Arc::new(pty_workspace(false, false, "w")),
+                            status: online_pty(),
+                        },
+                        window,
+                        cx,
+                    ),
+                    Change::CycleTab => {
+                        shell.dispatch_workbench(WorkbenchAction::CycleRightPanelTab(1), window, cx)
+                    }
+                    Change::ProcessExited => shell.apply_daemon_update(
+                        DaemonUpdate::Events {
+                            events: vec![EventEnvelope::new(
+                                1,
+                                DaemonEvent::PtyActivity(PtyEvent::Exited {
+                                    pty_id,
+                                    exit: soxu_protocol::PtyExitStatus {
+                                        exit_code: Some(0),
+                                        exit_signal: None,
+                                    },
+                                    last_sequence: 0,
+                                }),
+                            )],
+                            status: online_pty(),
+                        },
+                        window,
+                        cx,
+                    ),
+                    Change::HideInspector => {
+                        shell.dispatch_workbench(WorkbenchAction::ToggleInspector, window, cx)
+                    }
+                }
+                (input, expected)
+            })
+            .expect("从实际运行并聚焦的终端切换状态");
+        visual.run_until_parked();
+        assert!(visual.update(|window, _| expected.is_focused(window)));
+        assert!(visual.update(|window, cx| expected.contains_focused(window, cx)));
+        visual.simulate_keystrokes("escape tab");
+        visual.run_until_parked();
+        assert!(visual.update(|window, cx| window.focused(cx).is_some()));
+        assert!(
+            !visual.update(|window, _| terminal.is_focused(window) || expected.is_focused(window))
+        );
+        while let Some(outgoing) = request() {
+            assert!(
+                !matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::WritePty(_)))
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn drawer_filters_share_escape_and_scripts_select_visible_rows(cx: &mut TestAppContext) {
+    use crate::right_panel::{FileTree, ScriptsLoadState};
+    use gpui::EntityInputHandler;
+    use soxu_protocol::{
+        ManagedScriptEntry, ScriptArgumentPolicy, ScriptEnvPolicy, ScriptFixedArguments, ScriptId,
+        ScriptManifestListing, ScriptProgram, ScriptRiskLevel, ScriptWorkdirPolicy,
+    };
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1000.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    click(visual, "right-tab:1");
+    window
+        .update(cx, |shell, _, cx| {
+            shell.state.right_panel.files = FileTree::from_paths(["中文.rs", "other.rs"]);
+            shell.publish_right_panel(cx);
+        })
+        .expect("文件清单夹具");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("file-row:other.rs").is_some());
+    click(visual, "files-filter");
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.file_filter_field.read(cx).is_empty())
+        })
+        .expect("初值为空");
+    visual.simulate_input("中文");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("file-row:中文.rs").is_some());
+    assert!(visual.debug_bounds("file-row:other.rs").is_none());
+    let field = window
+        .update(cx, |shell, _, _| shell.file_filter_field.clone())
+        .expect("文件输入框");
+    field.update_in(visual, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, "预编辑", None, window, cx)
+    });
+    visual.simulate_keystrokes("escape");
+    assert!(field.read_with(visual, |field, _| !field.is_composing()
+        && field.text() == "中文"));
+    visual.simulate_keystrokes("escape");
+    assert!(field.read_with(visual, |field, _| field.is_empty()));
+    assert!(visual.debug_bounds("file-row:other.rs").is_some());
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("right-drawer").is_none());
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    click(visual, "right-tab:2");
+    window
+        .update(cx, |shell, _, cx| {
+            let scripts = &mut shell.state.right_panel.scripts;
+            scripts.begin_list(Some("fixture".into()));
+            assert!(
+                scripts.apply_listing(
+                    "fixture",
+                    &ScriptManifestListing {
+                        workspace_id: "w".into(),
+                        manifest_file: "paseo.json".into(),
+                        scripts: ["first", "middle", "last"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, id)| ManagedScriptEntry {
+                                script_id: ScriptId::try_from(id.to_owned()).expect("合法脚本 ID"),
+                                display_name: if index == 1 {
+                                    "中文任务".into()
+                                } else {
+                                    id.into()
+                                },
+                                description: None,
+                                program: ScriptProgram::try_from("cargo".to_owned())
+                                    .expect("合法程序"),
+                                argument_policy: ScriptArgumentPolicy {
+                                    fixed_arguments: ScriptFixedArguments::try_from(Vec::new())
+                                        .expect("空参数"),
+                                    accepts_user_arguments: false,
+                                    max_user_arguments: 0,
+                                    max_user_argument_bytes: 1
+                                },
+                                workdir: ScriptWorkdirPolicy::WorkspaceRoot,
+                                env_policy: ScriptEnvPolicy::default(),
+                                risk: ScriptRiskLevel::Low,
+                                service: false,
+                                timeout_seconds: Some(60),
+                            })
+                            .collect(),
+                    }
+                )
+            );
+            assert_eq!(scripts.load, ScriptsLoadState::Ready);
+            shell.publish_right_panel(cx);
+        })
+        .expect("脚本清单夹具");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, window, cx| shell.diff_focus.focus(window, cx))
+        .expect("从检视器进入");
+    visual.simulate_keystrokes("/");
+    let field = window
+        .update(cx, |shell, _, _| shell.scripts_filter_field.clone())
+        .expect("脚本输入框");
+    assert!(field.read_with(visual, |field, _| field.is_empty()));
+    visual.simulate_input("中文");
+    visual.simulate_keystrokes("down down up");
+    assert!(visual.debug_bounds("script-row:1").is_some());
+    assert!(visual.debug_bounds("script-row:0").is_none());
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.right_panel.scripts.selected, Some(1))
+        })
+        .expect("只选可见项");
+    visual.simulate_keystrokes("ctrl-a backspace down");
+    assert!(field.read_with(visual, |field, _| field.is_empty()));
+    assert!(visual.debug_bounds("script-row:0").is_some());
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.right_panel.scripts.selected, Some(1))
+        })
+        .expect("清空后恢复全量导航");
+}
+
+#[gpui::test]
+fn files_scroll_restores_both_anchors_after_tab_and_drawer_round_trips(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    click(visual, "right-tab:1");
+    window
+        .update(cx, |shell, _, cx| {
+            let paths = (0..100)
+                .map(|index| format!("{index:03}.rs"))
+                .collect::<Vec<_>>();
+            shell.state.right_panel.files =
+                crate::right_panel::FileTree::from_paths(paths.iter().map(String::as_str));
+            shell.publish_right_panel(cx);
+        })
+        .expect("长文件树");
+    visual.run_until_parked();
+    let current_scroll = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |shell, _, cx| shell.right_panel.read(cx).files_scroll())
+            .expect("当前 Files 滚动句柄")
+    };
+    let set_anchor = |cx: &mut TestAppContext, offset| {
+        window
+            .update(cx, |shell, _, cx| {
+                shell
+                    .right_panel
+                    .read(cx)
+                    .files_scroll()
+                    .set_offset(gpui::point(px(0.0), offset));
+                shell.right_panel.update(cx, |_, cx| cx.notify());
+            })
+            .expect("滚动当前挂载的 Files 页面");
+    };
+    let assert_tab_return = |visual: &mut VisualTestContext| {
+        click(visual, "right-tab:2");
+        click(visual, "right-tab:1");
+        assert!(visual.debug_bounds("files-filter").is_some());
+    };
+    let docked = current_scroll(cx);
+    assert!(docked.max_offset().y > px(40.0));
+    let docked_anchor = px(12.0) - docked.max_offset().y;
+    set_anchor(cx, docked_anchor);
+    visual.run_until_parked();
+    assert_tab_return(visual);
+    assert_eq!(current_scroll(cx).offset().y, docked_anchor);
+    let drawer_anchor = px(-180.0);
+    assert_ne!(drawer_anchor, docked_anchor);
+    for round in 0..3 {
+        visual.simulate_resize(size(px(1000.0), px(960.0)));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_some());
+        let drawer = current_scroll(cx);
+        assert_ne!(drawer.bounds().size.height, docked.bounds().size.height);
+        assert!(drawer.max_offset().y > -drawer_anchor);
+        if round == 0 {
+            set_anchor(cx, drawer_anchor);
+            visual.run_until_parked();
+        }
+        assert_eq!(
+            current_scroll(cx).offset().y,
+            drawer_anchor,
+            "重新打开抽屉时恢复自己的非零锚点"
+        );
+        assert_tab_return(visual);
+        assert_eq!(current_scroll(cx).offset().y, drawer_anchor);
+        assert_eq!(docked.offset().y, docked_anchor);
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("right-drawer").is_none());
+        visual.simulate_resize(size(px(1280.0), px(720.0)));
+        visual.run_until_parked();
+        assert_tab_return(visual);
+        assert_eq!(
+            current_scroll(cx).offset().y,
+            docked_anchor,
+            "切回并排时恢复自己的非零锚点"
+        );
+        assert_eq!(drawer.offset().y, drawer_anchor);
+    }
+}
