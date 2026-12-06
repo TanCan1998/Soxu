@@ -26,14 +26,6 @@ pub enum SplitRow {
 }
 
 impl SplitRow {
-    /// 该行两侧引用的行下标（渲染统一取值用）。
-    pub fn indices(self) -> (Option<usize>, Option<usize>) {
-        match self {
-            Self::Span(index) => (None, Some(index)),
-            Self::Pair { left, right } => (left, right),
-        }
-    }
-
     /// 是否整行占满。
     pub fn is_span(self) -> bool {
         matches!(self, Self::Span(_))

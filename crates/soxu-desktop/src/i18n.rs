@@ -1918,8 +1918,12 @@ pub mod right_panel_text {
         format!("{count} 条批注")
     }
     /// 批注已附着提示（含文件与行）。
-    pub fn ann_attached(path: &str, line: u32) -> String {
-        format!("{path}:{line}")
+    pub fn ann_attached(path: &str, line: u32, side: &str) -> String {
+        format!("{path}:{line} ({side})")
+    }
+    /// 删除批注的无障碍名称。
+    pub fn ann_remove(anchor: &str) -> String {
+        format!("删除批注 {anchor}")
     }
 
     // ---- 全宽审阅 ----

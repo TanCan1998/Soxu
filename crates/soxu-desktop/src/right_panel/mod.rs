@@ -49,9 +49,10 @@ use crate::ui::state::WorkbenchAction;
 
 pub use artifact::{ArtifactEntry, ArtifactReviewState, ArtifactState};
 pub use diff::{
-    Annotation, AnnotationTarget, CheckpointCandidate, CheckpointListState, DiffBase, DiffFile,
-    DiffLine, DiffLineKind, DiffListToken, DiffLoadState, DiffReviewToken, DiffState, DiffViewMode,
-    MAX_DIFF_LINES, ParsedDiff, PatchState, parse_unified_diff, skip_reason_copy,
+    Annotation, AnnotationKey, AnnotationTarget, CheckpointCandidate, CheckpointListState,
+    DiffBase, DiffFile, DiffLine, DiffLineKind, DiffListToken, DiffLoadState, DiffReviewToken,
+    DiffState, DiffViewMode, MAX_DIFF_LINES, ParsedDiff, PatchState, parse_unified_diff,
+    skip_reason_copy,
 };
 pub use files::{
     DirectoryListing, FileIndex, FileRow, FileRowKind, FileTree, ListingState, ListingTotals,
@@ -105,14 +106,14 @@ pub enum RightPanelCommand {
     SetDiffBaseMenu(bool),
     /// 选择 Diff 基准（未提交 / 基准引用 / 检查点）。
     SelectDiffBase(DiffBase),
-    /// 切换某一行的内联批注输入条（`line` 为该行在补丁行列表中的下标）。
-    ToggleAnnotationDraft(usize),
+    /// 切换实际补丁行与侧别对应的批注草稿。
+    ToggleAnnotationDraft(AnnotationTarget),
     /// 提交当前内联批注草稿。
     CommitAnnotationDraft,
     /// 关闭当前内联批注草稿。
     CancelAnnotationDraft,
     /// 删除一条已附着的行级批注。
-    RemoveAnnotation(u32),
+    RemoveAnnotation(AnnotationKey),
     /// 选中产物条目。
     SelectArtifact(usize),
     /// 复制产物正文（壳层负责写系统剪贴板并给出可见反馈）。

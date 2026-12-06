@@ -1,8 +1,10 @@
 //! Wave E1（#359）新增能力回归：产物页签、全宽审阅、检查点基准与行级批注。
 
 use crate::right_panel::diff::model::{CheckpointListState, DiffState};
-use crate::right_panel::diff::parse::PatchState;
-use crate::right_panel::{DiffBase, RightPanelState, RightPanelTab};
+use crate::right_panel::diff::parse::{DiffSide, PatchState};
+use crate::right_panel::{
+    AnnotationKey, AnnotationTarget, DiffBase, RightPanelState, RightPanelTab,
+};
 use soxu_protocol::CheckpointState;
 
 const PATCH: &str =
@@ -30,6 +32,17 @@ fn parsed_state() -> DiffState {
     )]);
     diff.set_patch(PATCH);
     diff
+}
+
+fn target(diff: &DiffState, line_index: usize, side: DiffSide) -> Option<AnnotationTarget> {
+    let line = diff.parsed.lines.get(line_index)?;
+    let key = AnnotationKey::for_line(diff.selected_path()?, &diff.base, line, side)?;
+    Some(AnnotationTarget { line_index, key })
+}
+
+fn open_draft(diff: &mut DiffState, line_index: usize, side: DiffSide) {
+    let target = target(diff, line_index, side).expect("可批注的补丁行");
+    diff.toggle_annotation_target(target);
 }
 
 /// 五页签顺序中 `Artifact` 的序号与过滤目标（§8.3）。
@@ -165,44 +178,89 @@ fn checkpoint_compare_summary_is_honest() {
 #[test]
 fn annotations_attach_and_replace_per_line() {
     let mut diff = parsed_state();
-    diff.toggle_annotation_target(3);
+    open_draft(&mut diff, 3, DiffSide::New);
     let target = diff.annotation_target.clone().expect("应打开输入条");
-    assert_eq!(target.line, 11, "新增行取新侧行号");
+    assert_eq!(target.key.line, 11, "新增行取新侧行号");
 
     assert!(diff.commit_annotation("   ").is_none(), "空白不产生批注");
     assert!(diff.annotation_target.is_none(), "空提交只收起输入条");
 
-    diff.toggle_annotation_target(3);
+    open_draft(&mut diff, 3, DiffSide::New);
     let first = diff
         .commit_annotation("这条改动需要补测试")
         .expect("附着成功");
-    assert_eq!(first.anchor(), "crates/soxu-ui/src/lib.rs:11");
+    assert_eq!(first.key.anchor(), "crates/soxu-ui/src/lib.rs:11 (新)");
     assert_eq!(diff.annotations.len(), 1);
 
-    diff.toggle_annotation_target(3);
+    open_draft(&mut diff, 3, DiffSide::New);
     diff.commit_annotation("改成更明确的断言")
         .expect("重复附着");
     assert_eq!(diff.annotations.len(), 1, "同一行只保留最新批注");
     assert_eq!(diff.annotations[0].text, "改成更明确的断言");
 
     // 删除行取旧侧行号。
-    diff.toggle_annotation_target(2);
-    assert_eq!(diff.annotation_target.as_ref().map(|t| t.line), Some(11));
+    open_draft(&mut diff, 2, DiffSide::Old);
+    assert_eq!(
+        diff.annotation_target.as_ref().map(|t| t.key.line),
+        Some(11)
+    );
     diff.cancel_annotation();
     assert!(diff.annotation_target.is_none());
 
-    assert!(diff.remove_annotation(11));
+    assert!(diff.remove_annotation(&first.key));
     assert!(diff.annotations.is_empty());
-    assert!(!diff.remove_annotation(11), "重复删除是幂等的 false");
+    assert!(
+        !diff.remove_annotation(&first.key),
+        "重复删除是幂等的 false"
+    );
+}
+
+#[test]
+fn annotations_isolate_same_number_by_side_file_and_base() {
+    let mut diff = parsed_state();
+    open_draft(&mut diff, 2, DiffSide::Old);
+    let old = diff.commit_annotation("旧行").expect("保存旧侧");
+    open_draft(&mut diff, 3, DiffSide::New);
+    let new = diff.commit_annotation("新行").expect("保存新侧");
+    assert_eq!(old.key.line, new.key.line);
+
+    let mut other_file = diff.files[0].clone();
+    other_file.change.path = "other.rs".to_owned();
+    diff.files.push(other_file);
+    diff.select(1);
+    diff.set_patch(PATCH);
+    open_draft(&mut diff, 3, DiffSide::New);
+    let other = diff.commit_annotation("另一文件").expect("保存另一文件");
+
+    open_draft(&mut diff, 3, DiffSide::New);
+    diff.select_base(DiffBase::default_base_ref());
+    assert!(diff.annotation_target.is_none());
+    diff.set_patch(PATCH);
+    open_draft(&mut diff, 3, DiffSide::New);
+    let other_base = diff.commit_annotation("另一基准").expect("保存另一基准");
+    assert!(diff.remove_annotation(&new.key));
+    assert_eq!(diff.annotations, vec![old, other, other_base]);
+}
+
+#[test]
+fn patch_refresh_discards_annotation_draft() {
+    let mut diff = parsed_state();
+    open_draft(&mut diff, 3, DiffSide::New);
+    diff.set_patch(PATCH);
+    assert!(diff.commit_annotation("之前的草稿").is_none());
 }
 
 /// 区段头与越界行不能打开批注输入条。
 #[test]
 fn annotation_target_ignores_hunk_and_out_of_range() {
     let mut diff = parsed_state();
-    diff.toggle_annotation_target(0);
-    assert!(diff.annotation_target.is_none(), "区段头不是可批注行");
-    diff.toggle_annotation_target(9_999);
+    assert!(
+        target(&diff, 0, DiffSide::New).is_none(),
+        "区段头不是可批注行"
+    );
+    let mut stale = target(&diff, 3, DiffSide::New).expect("有效行");
+    stale.line_index = 9_999;
+    diff.toggle_annotation_target(stale);
     assert!(diff.annotation_target.is_none());
 }
 
@@ -213,10 +271,14 @@ fn split_rows_cover_every_line_once() {
     let rows = crate::right_panel::diff::split_rows(&diff.parsed.lines);
     let mut seen = 0;
     for row in &rows {
-        let (left, right) = row.indices();
-        seen += usize::from(left.is_some()) + usize::from(right.is_some());
+        seen += match row {
+            crate::right_panel::diff::SplitRow::Span(_) => 1,
+            crate::right_panel::diff::SplitRow::Pair { left, right } => {
+                usize::from(left.is_some()) + usize::from(right.is_some())
+            }
+        };
     }
-    // 区段头只占一次（Span 的右侧下标即该行本身）。
+    // 跨栏区段头只占一行。
     let hunk_rows = rows.iter().filter(|row| row.is_span()).count();
     let contexts = diff
         .parsed

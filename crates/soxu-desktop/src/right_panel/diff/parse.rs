@@ -51,6 +51,15 @@ impl DiffLineKind {
     }
 }
 
+/// 补丁行所属的文件侧。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffSide {
+    /// 旧文件。
+    Old,
+    /// 新文件。
+    New,
+}
+
 /// 一行 Diff：类别、双侧行号（缺失侧为 `None`）与行文本（不含前缀标记）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
@@ -75,9 +84,12 @@ impl DiffLine {
         format_gutter(self.new_line)
     }
 
-    /// 批注/评审定位用的稳定行号：优先新侧，删除行回落到旧侧。
-    pub fn line_number(&self) -> u32 {
-        self.new_line.or(self.old_line).unwrap_or(0)
+    /// 返回指定侧的实际行号。区段头和另一侧的增删行没有行号。
+    pub fn line_on(&self, side: DiffSide) -> Option<u32> {
+        match side {
+            DiffSide::Old => self.old_line,
+            DiffSide::New => self.new_line,
+        }
     }
 }
 

@@ -302,7 +302,7 @@ impl RightPanelView {
                 let changed = self
                     .annotation_target
                     .as_ref()
-                    .is_none_or(|previous| previous.line_index != target.line_index);
+                    .is_none_or(|previous| previous != target);
                 if changed {
                     self.annotation_target = Some(target.clone());
                     self.annotation_field
@@ -489,11 +489,8 @@ impl WorkbenchShell {
                     }
                 }
             }
-            RightPanelCommand::ToggleAnnotationDraft(line_index) => {
-                self.state
-                    .right_panel
-                    .diff
-                    .toggle_annotation_target(line_index);
+            RightPanelCommand::ToggleAnnotationDraft(target) => {
+                self.state.right_panel.diff.toggle_annotation_target(target);
                 cx.notify();
             }
             RightPanelCommand::CommitAnnotationDraft => {
@@ -503,7 +500,7 @@ impl WorkbenchShell {
                     self.toasts_push(
                         ToastLevel::Info,
                         copy::ANN_CONFIRMED.to_owned(),
-                        Some(annotation.anchor()),
+                        Some(annotation.key.anchor()),
                         cx,
                     );
                 }
@@ -513,10 +510,8 @@ impl WorkbenchShell {
                 self.state.right_panel.diff.cancel_annotation();
                 cx.notify();
             }
-            RightPanelCommand::RemoveAnnotation(line) => {
-                if self.state.right_panel.diff.remove_annotation(line) {
-                    self.toasts_push(ToastLevel::Info, copy::ANN_CONFIRMED.to_owned(), None, cx);
-                }
+            RightPanelCommand::RemoveAnnotation(key) => {
+                self.state.right_panel.diff.remove_annotation(&key);
                 cx.notify();
             }
             RightPanelCommand::SelectArtifact(index) => {

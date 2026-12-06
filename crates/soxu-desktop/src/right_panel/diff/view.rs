@@ -12,14 +12,13 @@ use soxu_ui::{a11y::A11yExt, components::Dropdown, text_input::TextField};
 
 use crate::i18n::right_panel_text as copy;
 use crate::modals::ModalKind;
-use crate::right_panel::diff::model::{DiffFile, DiffState};
-use crate::right_panel::diff::rows::{
-    annotation_bar, checkpoint_status_line, split_narrow_hint, split_row, unified_row,
-};
-use crate::right_panel::diff::{DIFF_LIST_MAX_HEIGHT_PX, PatchState, SplitRow, split_rows};
+use crate::right_panel::diff::model::DiffFile;
+use crate::right_panel::diff::patch_view::patch_list;
+use crate::right_panel::diff::rows::{annotation_bar, checkpoint_status_line, split_narrow_hint};
+use crate::right_panel::diff::{DIFF_LIST_MAX_HEIGHT_PX, PatchState};
 use crate::right_panel::{
     PanelHost, RightPanelCommand, RightPanelEmpty, RightPanelState, RowClick, ScrollSet, act,
-    weak_act, weak_cmd, widgets,
+    weak_act, widgets,
 };
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
@@ -360,103 +359,4 @@ pub(crate) fn diff_body<V: PanelHost>(
         body = body.child(annotation_bar(target, annotation_field, palette, cx));
     }
     body.child(patch_list(state, palette, panel_width, scrolls, cx))
-}
-
-/// 补丁行列表（`uniform_list`；单栏与双栏共用等高虚拟化）。
-fn patch_list<V: PanelHost>(
-    state: &RightPanelState,
-    palette: &Palette,
-    panel_width: f32,
-    scrolls: &ScrollSet<'_>,
-    cx: &mut Context<V>,
-) -> Div {
-    let diff: &DiffState = &state.diff;
-    let mode = diff.effective_mode(panel_width);
-    let lines = Rc::new(diff.parsed.lines.clone());
-    let targeted = diff
-        .annotation_target
-        .as_ref()
-        .map(|target| target.line_index);
-    let annotations = Rc::new(
-        diff.annotations
-            .iter()
-            .map(|annotation| (annotation.line, annotation.clone()))
-            .collect::<Vec<_>>(),
-    );
-    let split = Rc::new(split_rows(&diff.parsed.lines));
-    let truncated = diff.parsed.truncation_notice();
-    let count = if mode == crate::right_panel::DiffViewMode::Split {
-        split.len()
-    } else {
-        lines.len()
-    };
-    let split_mode = mode == crate::right_panel::DiffViewMode::Split;
-    let palette = *palette;
-    let weak = cx.weak_entity();
-    let list = uniform_list(
-        "diff-patch-list",
-        count,
-        move |range, _window, _cx| -> Vec<AnyElement> {
-            let mut rows = Vec::new();
-            for index in range {
-                let open = weak_cmd(&weak, RightPanelCommand::ToggleAnnotationDraft(index));
-                if split_mode {
-                    let row: SplitRow = split[index];
-                    let (left, right) = row.indices();
-                    rows.push(split_row(
-                        index, left, right, &lines, &palette, targeted, &open,
-                    ));
-                } else if let Some(line) = lines.get(index) {
-                    let annotation = annotations
-                        .iter()
-                        .find(|(number, _)| *number == line.line_number())
-                        .map(|(_, annotation)| annotation);
-                    let remove = weak_cmd(
-                        &weak,
-                        RightPanelCommand::RemoveAnnotation(line.line_number()),
-                    );
-                    rows.push(unified_row(
-                        index,
-                        line,
-                        &palette,
-                        annotation,
-                        targeted == Some(index),
-                        &open,
-                        &remove,
-                    ));
-                }
-            }
-            rows
-        },
-    )
-    .flex_1()
-    .min_h_0()
-    .min_w_0()
-    .w_full()
-    .track_scroll(&scrolls.diff_patch.handle);
-
-    let mut container = div()
-        .relative()
-        .flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .bg(palette.surface_canvas)
-        .font_family(crate::font::FontConfig::default().effective_code_family())
-        .child(list)
-        .child(scrolls.diff_patch.overlay_element());
-    if let Some(notice) = truncated {
-        container = container.child(
-            div()
-                .px(px(spacing::SPACE_3_PX))
-                .py(px(spacing::SPACE_2_PX))
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_tertiary)
-                .child(notice),
-        );
-    }
-    if mode == crate::right_panel::DiffViewMode::Split {
-        return container;
-    }
-    container
 }

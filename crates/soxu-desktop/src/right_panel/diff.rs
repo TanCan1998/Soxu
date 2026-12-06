@@ -1,19 +1,22 @@
 //! `Diff` 页签：解析、配对、模型状态与渲染（`pages/01` §4 + §8.3）。
 
+pub mod annotations;
 pub mod model;
 pub mod parse;
+mod patch_view;
 pub mod rows;
 pub mod split;
 pub mod state;
 pub mod view;
 
+pub use annotations::{Annotation, AnnotationKey, AnnotationTarget};
 pub use model::{
-    Annotation, AnnotationTarget, CheckpointCandidate, CheckpointCompareState, CheckpointListState,
-    DiffBase, DiffFile, DiffLoadState, DiffState, DiffViewMode,
+    CheckpointCandidate, CheckpointCompareState, CheckpointListState, DiffBase, DiffFile,
+    DiffLoadState, DiffState, DiffViewMode,
 };
 pub use parse::{
-    DiffLine, DiffLineKind, DiffListToken, DiffReviewToken, GUTTER_DIGITS, MAX_DIFF_LINES,
-    ParsedDiff, PatchState, format_gutter, gutter_side_width_px, parse_hunk_header,
+    DiffLine, DiffLineKind, DiffListToken, DiffReviewToken, DiffSide, GUTTER_DIGITS,
+    MAX_DIFF_LINES, ParsedDiff, PatchState, format_gutter, gutter_side_width_px, parse_hunk_header,
     parse_unified_diff, skip_reason_copy,
 };
 pub use split::{SplitRow, split_rows};

@@ -2,12 +2,10 @@
 
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::diff::model::{
-    Annotation, AnnotationTarget, CheckpointCandidate, CheckpointCompareState, CheckpointListState,
-    DiffBase, DiffFile, DiffLoadState, DiffViewMode,
+    CheckpointCandidate, CheckpointCompareState, CheckpointListState, DiffBase, DiffFile,
+    DiffLoadState, DiffViewMode,
 };
-use crate::right_panel::diff::parse::{
-    DiffLineKind, DiffListToken, DiffReviewToken, ParsedDiff, PatchState,
-};
+use crate::right_panel::diff::parse::{DiffListToken, DiffReviewToken, ParsedDiff, PatchState};
 use crate::right_panel::widgets::RightPanelEmpty;
 
 impl crate::right_panel::diff::model::DiffState {
@@ -32,6 +30,7 @@ impl crate::right_panel::diff::model::DiffState {
 
     /// 覆写文件清单：保持后端顺序稳定性，选中项回落到首个文件。
     pub fn set_files(&mut self, files: Vec<DiffFile>) {
+        self.cancel_annotation();
         self.files = files;
         self.selected = (!self.files.is_empty()).then_some(0);
         if self.selected.is_none() {
@@ -91,7 +90,7 @@ impl crate::right_panel::diff::model::DiffState {
             .map_or(0, |index| i32::try_from(index).unwrap_or(0));
         let next = (current + delta).rem_euclid(len);
         if let Some(candidate) = candidates.get(usize::try_from(next).unwrap_or(0)) {
-            self.base = candidate.clone();
+            self.select_base(candidate.clone());
         }
     }
 
@@ -101,6 +100,7 @@ impl crate::right_panel::diff::model::DiffState {
         if self.base == base {
             return;
         }
+        self.cancel_annotation();
         self.base = base;
         self.list_token = None;
         self.review_token = None;
@@ -134,6 +134,7 @@ impl crate::right_panel::diff::model::DiffState {
             .map(|(index, _)| index)
             .collect();
         if positions.is_empty() {
+            self.cancel_annotation();
             self.selected = None;
             self.parsed = ParsedDiff::default();
             return;
@@ -172,6 +173,7 @@ impl crate::right_panel::diff::model::DiffState {
 
     /// 回填选中文件的补丁文本并解析（400 行截断在此生效）。
     pub fn set_patch(&mut self, patch: &str) {
+        self.cancel_annotation();
         self.parsed = crate::right_panel::diff::parse::parse_unified_diff(patch);
         self.patch = PatchState::Ready;
         self.load = DiffLoadState::Ready;
@@ -179,6 +181,7 @@ impl crate::right_panel::diff::model::DiffState {
 
     /// 置为失败态（错误摘要已脱敏，由调用方保证不含个人路径）。
     pub fn fail(&mut self, message: impl Into<String>) {
+        self.cancel_annotation();
         self.load = DiffLoadState::Failed {
             remediation: copy::DIFF_FAIL_HINT.to_owned(),
             summary: message.into(),
@@ -216,6 +219,7 @@ impl crate::right_panel::diff::model::DiffState {
 
     /// 登记一次新的列表请求：进入加载态，并作废此前的列表/补丁请求。
     pub fn begin_list(&mut self, token: Option<DiffListToken>) {
+        self.cancel_annotation();
         self.load = DiffLoadState::Loading;
         self.list_token = token;
         self.review_token = None;
@@ -270,6 +274,7 @@ impl crate::right_panel::diff::model::DiffState {
 
     /// 登记一次单文件审阅请求。
     pub fn begin_review(&mut self, token: DiffReviewToken) {
+        self.cancel_annotation();
         self.review_token = Some(token);
         self.patch = PatchState::Loading;
         self.parsed = ParsedDiff::default();
@@ -373,75 +378,6 @@ impl crate::right_panel::diff::model::DiffState {
             error: Some(summary.into()),
             ..CheckpointCompareState::default()
         };
-    }
-
-    /// 是否已附着该行批注。
-    pub fn annotation_for(&self, line: u32) -> Option<&Annotation> {
-        self.annotations
-            .iter()
-            .find(|annotation| annotation.line == line)
-    }
-
-    /// 打开/收起内联批注输入条；重复点击同一行即收起。
-    pub fn toggle_annotation_target(&mut self, line_index: usize) {
-        if self
-            .annotation_target
-            .as_ref()
-            .is_some_and(|target| target.line_index == line_index)
-        {
-            self.annotation_target = None;
-            return;
-        }
-        let Some(line) = self.parsed.lines.get(line_index) else {
-            self.annotation_target = None;
-            return;
-        };
-        // 区段头不是可评审的行：点击它只收起输入条，不凭空产生批注目标。
-        if line.kind == DiffLineKind::Hunk {
-            self.annotation_target = None;
-            return;
-        }
-        let Some(path) = self.selected_path().map(str::to_owned) else {
-            self.annotation_target = None;
-            return;
-        };
-        self.annotation_target = Some(AnnotationTarget {
-            line_index,
-            line: line.line_number(),
-            path,
-        });
-    }
-
-    /// 关闭输入条（取消）。
-    pub fn cancel_annotation(&mut self) {
-        self.annotation_target = None;
-    }
-
-    /// 提交输入条：正文为空时只关闭输入条，绝不产生空批注。
-    pub fn commit_annotation(&mut self, text: &str) -> Option<Annotation> {
-        let target = self.annotation_target.take()?;
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
-        let annotation = Annotation {
-            path: target.path,
-            line: target.line,
-            text: text.to_owned(),
-        };
-        self.annotations
-            .retain(|existing| existing.line != annotation.line);
-        self.annotations.push(annotation.clone());
-        self.annotations.sort_by_key(|annotation| annotation.line);
-        Some(annotation)
-    }
-
-    /// 删除一条已附着的批注。
-    pub fn remove_annotation(&mut self, line: u32) -> bool {
-        let before = self.annotations.len();
-        self.annotations
-            .retain(|annotation| annotation.line != line);
-        self.annotations.len() != before
     }
 
     /// 该页签是否需要渲染空态；返回 `None` 表示可直接渲染文件与行列表。

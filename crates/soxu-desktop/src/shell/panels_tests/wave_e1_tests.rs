@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::right_panel::diff::model::DiffViewMode;
-use crate::right_panel::diff::parse::PatchState;
+use crate::right_panel::diff::parse::DiffSide;
 use crate::right_panel::{ArtifactEntry, ArtifactReviewState, RightPanelTab};
 
 /// 产物页签能真实渲染（工具栏 + 只读边界说明），并且不影响其它页签数据。
@@ -147,18 +147,13 @@ fn review_full_width_toggle_changes_layout(cx: &mut TestAppContext) {
         .expect("全宽审阅已还原");
 }
 
-/// 双栏：宽面板下切到 Split 后补丁区仍能渲染（等高虚拟化行）。
-#[gpui::test]
-fn split_mode_renders_rows(cx: &mut TestAppContext) {
+fn mount_split_patch(cx: &mut TestAppContext, patch: &str) -> gpui::WindowHandle<WorkbenchShell> {
     init(cx, TimelineSnapshot::default());
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
-    let visual = VisualTestContext::from_window(*window, cx).into_mut();
     window
         .update(cx, |shell, _, cx| {
-            // 默认右栏 380px < 480px 会强制单栏：先拉宽到 700px 再切 Split。
             shell.state.inspector.width = 700.0;
             let diff = &mut shell.state.right_panel.diff;
-            diff.load = DiffLoadState::Ready;
             diff.set_files(vec![DiffFile::new(
                 GitPathChange {
                     path: "src/lib.rs".to_owned(),
@@ -168,13 +163,77 @@ fn split_mode_renders_rows(cx: &mut TestAppContext) {
                 1,
                 1,
             )]);
-            diff.set_patch("@@ -1,1 +1,1 @@\n-old\n+new");
-            diff.patch = PatchState::Ready;
+            diff.set_patch(patch);
             diff.mode = DiffViewMode::Split;
             cx.notify();
         })
         .expect("双栏夹具");
+    window
+}
+
+fn assert_annotation_target(
+    window: gpui::WindowHandle<WorkbenchShell>,
+    cx: &mut TestAppContext,
+    index: usize,
+    side: DiffSide,
+    line: u32,
+) {
+    window
+        .update(cx, |shell, _, _| {
+            let target = shell
+                .state
+                .right_panel
+                .diff
+                .annotation_target
+                .as_ref()
+                .expect("已打开批注");
+            assert_eq!(target.line_index, index);
+            assert_eq!(target.key.side, side);
+            assert_eq!(target.key.line, line);
+            assert_eq!(target.key.path, "src/lib.rs");
+        })
+        .expect("读取批注目标");
+}
+
+/// 区段头通栏，左右侧保留独立的点击位置。
+#[gpui::test]
+fn split_mode_renders_rows(cx: &mut TestAppContext) {
+    let window = mount_split_patch(cx, "@@ -1,1 +1,1 @@\n-old\n+new");
+    let mut visual = VisualTestContext::from_window(*window, cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("diff-split-row:0").is_some());
-    assert!(visual.debug_bounds("diff-split-row:1").is_some());
+    let header = visual.debug_bounds("diff-split-row:0").expect("区段头");
+    let pair = visual.debug_bounds("diff-split-row:1").expect("成对行");
+    assert_eq!(header.size.width, pair.size.width);
+    assert!(visual.debug_bounds("diff-split-half:0:0").is_none());
+    assert!(visual.debug_bounds("diff-split-half:0:1").is_none());
+}
+
+#[gpui::test]
+fn split_equal_pair_clicks_target_both_patch_sides(cx: &mut TestAppContext) {
+    let window = mount_split_patch(cx, "@@ -10,2 +20,2 @@\n-old\n+new\n keep");
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    visual.run_until_parked();
+    click(&mut visual, "diff-split-half:1:0");
+    assert_annotation_target(window, cx, 1, DiffSide::Old, 10);
+    click(&mut visual, "diff-split-half:1:1");
+    assert_annotation_target(window, cx, 2, DiffSide::New, 20);
+    click(&mut visual, "diff-split-half:2:0");
+    assert_annotation_target(window, cx, 3, DiffSide::Old, 11);
+    click(&mut visual, "diff-split-half:2:1");
+    assert_annotation_target(window, cx, 3, DiffSide::New, 21);
+}
+
+#[gpui::test]
+fn split_uneven_pair_clicks_use_real_indices_and_ignore_gap(cx: &mut TestAppContext) {
+    let window = mount_split_patch(cx, "@@ -10,2 +20,1 @@\n-old one\n-old two\n+new");
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    visual.run_until_parked();
+    click(&mut visual, "diff-split-half:1:0");
+    assert_annotation_target(window, cx, 1, DiffSide::Old, 10);
+    click(&mut visual, "diff-split-half:1:1");
+    assert_annotation_target(window, cx, 3, DiffSide::New, 20);
+    click(&mut visual, "diff-split-half:2:0");
+    assert_annotation_target(window, cx, 2, DiffSide::Old, 11);
+    click(&mut visual, "diff-split-half:2:1");
+    assert_annotation_target(window, cx, 2, DiffSide::Old, 11);
 }

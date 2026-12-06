@@ -3,6 +3,7 @@
 use soxu_protocol::{CheckpointState, GitPathChange};
 
 use crate::i18n::right_panel_text as copy;
+use crate::right_panel::diff::annotations::{Annotation, AnnotationTarget};
 use crate::right_panel::diff::{DiffListToken, DiffReviewToken, ParsedDiff, PatchState};
 use crate::right_panel::widgets::RightPanelEmpty;
 
@@ -241,35 +242,6 @@ impl CheckpointCompareState {
     pub fn has_summary(&self) -> bool {
         !self.loading && self.error.is_none() && self.files > 0
     }
-}
-
-/// 已附着的行级内联批注。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Annotation {
-    /// 仓库相对路径（附着时的选中文件）。
-    pub path: String,
-    /// 目标行号（新侧优先，删除行回落旧侧）。
-    pub line: u32,
-    /// 评审意见正文。
-    pub text: String,
-}
-
-impl Annotation {
-    /// 附着片段文案：`path:line`（输入舱芯片同源口径）。
-    pub fn anchor(&self) -> String {
-        copy::ann_attached(&self.path, self.line)
-    }
-}
-
-/// 内联批注输入条的当前目标行。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AnnotationTarget {
-    /// 补丁行列表下标。
-    pub line_index: usize,
-    /// 该行的行号。
-    pub line: u32,
-    /// 文件路径。
-    pub path: String,
 }
 
 /// Diff 页签完整状态。
