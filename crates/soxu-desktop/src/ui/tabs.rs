@@ -5,10 +5,12 @@
 //! - **弹性缩窄**：单页签 `basis 196 / min 116 / max 220`；总数最小宽之和超出可用宽度后
 //!   转为横向滚动（右侧 `+` 固定在滚动容器之外）；
 //! - **关闭最后一个页签不崩溃**：返回 [`TabCloseOutcome::ClosedLast`]，界面回到空态，
-//!   由 #307 接线的输入舱保留可输入占位；
+//!   真实输入舱保留无会话草稿；
 //! - **选中按 ID 保持**：会话列表刷新（快照/事件）时不得把选中态重置到首行。
 //!
 //! 本模块纯内存、无 I/O、无 GPU 依赖。
+
+use std::collections::BTreeSet;
 
 use soxu_protocol::{SessionSummary, TurnLifecycleState, WorkspaceBucket};
 
@@ -147,6 +149,7 @@ pub const NEW_TAB_BUTTON_PX: f32 = 32.0;
 pub struct SessionTabs {
     tabs: Vec<SessionTab>,
     active: Option<String>,
+    closed: BTreeSet<String>,
 }
 
 impl SessionTabs {
@@ -188,6 +191,7 @@ impl SessionTabs {
 
     /// 打开（或聚焦）一个页签：已存在时只切换选中，不重复插入。
     pub fn open(&mut self, tab: SessionTab) -> bool {
+        self.closed.remove(&tab.session_id);
         if let Some(existing) = self
             .tabs
             .iter_mut()
@@ -227,6 +231,7 @@ impl SessionTabs {
         };
         let was_active = self.active.as_deref() == Some(session_id);
         self.tabs.remove(index);
+        self.closed.insert(session_id.to_owned());
         if self.tabs.is_empty() {
             self.active = None;
             return TabCloseOutcome::ClosedLast;
@@ -273,6 +278,8 @@ impl SessionTabs {
     /// 返回 `true` 表示页签集合或内容发生了变化（壳层据此 `cx.notify()`）。
     pub fn sync_from_sessions(&mut self, sessions: &[SessionSummary]) -> bool {
         let live: Vec<&SessionSummary> = sessions.iter().filter(|s| !s.archived).collect();
+        self.closed
+            .retain(|id| live.iter().any(|session| session.session_id == *id));
         let mut changed = false;
 
         // 1. 移除已不存在的会话（含归档）。
@@ -287,6 +294,9 @@ impl SessionTabs {
 
         // 2. 按快照顺序更新/追加。
         for session in &live {
+            if self.closed.contains(&session.session_id) {
+                continue;
+            }
             let fresh = SessionTab::from_summary(session);
             match self
                 .tabs

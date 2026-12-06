@@ -9,17 +9,20 @@
 //!   选中/禁用来自 [`WorkbenchState`]，不靠样式猜测。
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, ParentElement, Render, SharedString,
-    Styled, Window, div, hsla, prelude::*, px,
+    App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, canvas, div, fill, hsla, point, prelude::*, px, size,
 };
+use soxu_ui::components::{Button, ButtonVariant};
+use soxu_ui::{BrandIcon, Icon as IconName};
 
 use crate::daemon::DaemonStatus;
 use crate::focus::FocusLayer;
+use crate::i18n::{I18n, MsgKey};
 use crate::layout::PanelVisibility;
 use crate::search;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{layout, radius, sizing, spacing, typography};
-use crate::ui::state::{ActionContext, PanelId, ToastLevel, WorkbenchAction, WorkbenchState};
+use crate::tokens::{radius, sizing, spacing, typography};
+use crate::ui::state::{ActionContext, PanelId, WorkbenchAction, WorkbenchState};
 use crate::ui::tabs::{SessionTabs, TAB_STRIP_HEIGHT_PX, TabCloseOutcome, TabStatus};
 use crate::ui::text_field::TextField;
 use crate::ui::tree::{SidebarRow, SidebarTree, TreeStatus};
@@ -213,24 +216,77 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         .child(
             icon_button("tab-new", IconGlyph::Plus, ButtonLook::normal(), palette)
                 .size(px(24.0))
-                .on_click(act(
-                    cx,
-                    WorkbenchAction::Notify {
-                        level: ToastLevel::Info,
-                        title: "新建会话入口".to_owned(),
-                        detail: Some(
-                            "工作区会话创建随 #308 的项目树操作接线；可先用左栏「+」新建快速对话"
-                                .to_owned(),
-                        ),
-                    },
-                ))
+                .on_click(act(cx, WorkbenchAction::CreateQuickChat))
                 .child(""),
         )
 }
 
-/// 关闭最后一个页签后的引导空态（保留可输入占位，输入舱由 #307 接线）。
-pub fn render_empty_canvas(palette: &Palette) -> Div {
+/// 关闭最后一个页签后居中挂载同一个真实输入舱。
+pub fn render_empty_canvas<V: WorkbenchHost>(
+    palette: &Palette,
+    i18n: &I18n,
+    composer: impl IntoElement,
+    cx: &mut Context<V>,
+) -> Div {
+    let actions = [
+        (
+            "guide-new-chat",
+            MsgKey::ShellTabsNewQuick,
+            IconName::Plus,
+            WorkbenchAction::CreateQuickChat,
+        ),
+        (
+            "guide-open-worktree",
+            MsgKey::ShellTabsNewWorkspace,
+            IconName::FolderPlus,
+            WorkbenchAction::OpenWorkspace,
+        ),
+    ];
+    let actions = actions.map(|(id, key, icon, action)| {
+        let shell = cx.weak_entity();
+        Button::new(id, i18n.msg(key))
+            .variant(ButtonVariant::Secondary)
+            .leading(icon)
+            .on_click(move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.dispatch_workbench(action.clone(), window, cx);
+                });
+            })
+    });
+    let dot_color = palette.border_subtle;
+    let dots = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let stride = spacing::SPACE_3_PX;
+            let center = bounds.center();
+            let radius = bounds.size.width.min(bounds.size.height) / 2.0;
+            let radius = radius.as_f32();
+            if radius <= 0.0 {
+                return;
+            }
+            let count = (radius / stride) as i32;
+            for row in -count..=count {
+                for column in -count..=count {
+                    let x = column as f32 * stride;
+                    let y = row as f32 * stride;
+                    let opacity = (1.0 - x.hypot(y) / radius).max(0.0);
+                    if opacity > 0.0 {
+                        let mut color = dot_color;
+                        color.a *= opacity;
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(center.x + px(x), center.y + px(y)),
+                                size: size(px(1.0), px(1.0)),
+                            },
+                            color,
+                        ));
+                    }
+                }
+            }
+        },
+    );
     div()
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
@@ -238,33 +294,22 @@ pub fn render_empty_canvas(palette: &Palette) -> Div {
         .items_center()
         .justify_center()
         .gap(px(spacing::SPACE_3_PX))
-        .bg(palette.surface_canvas)
+        .child(dots.absolute().inset_0())
+        .child(BrandIcon::Soxu.render_in(sizing::TITLEBAR_HEIGHT_PX, palette))
         .child(
             div()
-                .text_size(px(typography::TEXT_DISPLAY_PX))
+                .text_size(soxu_ui::theme::sp(typography::TEXT_DISPLAY_PX))
                 .text_color(palette.text_primary)
-                .child("要做点什么？"),
+                .child(i18n.msg(MsgKey::ShellPanelCanvasEmpty)),
         )
-        .child(
-            div()
-                .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_tertiary)
-                .child("关闭全部页签后回到引导页；输入舱接线由 #307 完成"),
-        )
+        .child(composer)
         .child(
             div()
                 .flex()
-                .items_center()
+                .flex_wrap()
                 .justify_center()
-                .h(px(sizing::TITLEBAR_HEIGHT_PX))
-                .w(px(layout::COMPOSER_MAX_WIDTH_PX.min(420.0)))
-                .rounded(px(radius::RADIUS_COMPOSER_PX))
-                .bg(palette.surface_composer)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_ghost)
-                .child("输入框将在 #307 接线后可直接输入"),
+                .gap(px(spacing::SPACE_2_PX))
+                .children(actions),
         )
 }
 

@@ -18,7 +18,7 @@ use crate::layout::{LayoutPlan, PanelVisibility, TitlebarLayout, chrome};
 use crate::search;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
-use crate::tokens::{layout, motion, sizing, spacing, typography};
+use crate::tokens::{layout, motion, radius, sizing, spacing, typography};
 use crate::ui::state::{Density, ToastLevel, WorkbenchAction};
 use crate::ui::tree::{SidebarRow, SidebarRowKind, TreeStatus};
 use crate::ui::views::{ShellFocusHandles, WorkbenchHost};
@@ -262,6 +262,7 @@ pub(super) struct SidebarView {
     has_running_selection: bool,
     density: Density,
     palette: Palette,
+    import_history_open: bool,
 }
 
 impl SidebarView {
@@ -272,6 +273,7 @@ impl SidebarView {
             has_running_selection: false,
             density: Density::default(),
             palette,
+            import_history_open: false,
         }
     }
 
@@ -285,9 +287,15 @@ impl SidebarView {
         rows: &[SidebarRow],
         density: Density,
         palette: Palette,
+        import_history_open: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.rows.as_ref() != rows || self.density != density || self.palette != palette {
+        if self.rows.as_ref() != rows
+            || self.density != density
+            || self.palette != palette
+            || self.import_history_open != import_history_open
+        {
+            self.import_history_open = import_history_open;
             if self.rows.as_ref() != rows {
                 self.has_running_selection = rows
                     .iter()
@@ -352,6 +360,34 @@ impl Render for SidebarView {
                 ),
             )
             .child(list)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(spacing::SPACE_2_PX))
+                    .pb(px(spacing::SPACE_2_PX))
+                    .child(
+                        Button::new("sidebar-import-history", "导入本地历史")
+                            .variant(ButtonVariant::Ghost)
+                            .leading(Icon::History)
+                            .on_click(self.actions.control(WorkbenchAction::ToggleImportHistory)),
+                    ),
+            )
+            .when(self.import_history_open, |column| {
+                column.child(
+                    div()
+                        .debug_selector(|| "sidebar-import-empty".into())
+                        .flex_none()
+                        .mx(px(spacing::SPACE_2_PX))
+                        .mb(px(spacing::SPACE_2_PX))
+                        .p(px(spacing::SPACE_2_PX))
+                        .rounded(px(radius::RADIUS_SM_PX))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .text_size(px(typography::TEXT_MICRO_PX))
+                        .text_color(palette.text_tertiary)
+                        .child(crate::i18n::text::IMPORT_EMPTY),
+                )
+            })
     }
 }
 
@@ -371,15 +407,15 @@ fn sidebar_row(
             WorkbenchAction::ActivateWorkspace(workspace_id.clone())
         }
         SidebarRowKind::QuickChat { chat_id } => WorkbenchAction::ActivateSession(chat_id.clone()),
-        SidebarRowKind::ArchivedWorkspace { workspace_id } => WorkbenchAction::Notify {
-            level: ToastLevel::Info,
-            title: format!("已归档工作区 {workspace_id}"),
-            detail: None,
-        },
-        SidebarRowKind::ArchivedSession { session_id } => WorkbenchAction::Notify {
-            level: ToastLevel::Info,
-            title: format!("已归档会话 {session_id}"),
-            detail: None,
+        SidebarRowKind::ArchivedWorkspace { workspace_id } => {
+            WorkbenchAction::SetWorkspaceArchived {
+                workspace_id: workspace_id.clone(),
+                archived: false,
+            }
+        }
+        SidebarRowKind::ArchivedSession { session_id } => WorkbenchAction::SetSessionArchived {
+            session_id: session_id.clone(),
+            archived: false,
         },
         SidebarRowKind::Empty { .. } => {
             return div()
@@ -389,6 +425,19 @@ fn sidebar_row(
                 .child(row.label.clone())
                 .into_any_element();
         }
+    };
+    let archive_action = match &row.kind {
+        SidebarRowKind::QuickChat { chat_id } => Some(WorkbenchAction::SetSessionArchived {
+            session_id: chat_id.clone(),
+            archived: true,
+        }),
+        SidebarRowKind::Workspace { workspace_id, .. } => {
+            Some(WorkbenchAction::SetWorkspaceArchived {
+                workspace_id: workspace_id.clone(),
+                archived: true,
+            })
+        }
+        _ => None,
     };
     let mut button = Button::new(SharedString::from(row.id()), row.label.clone())
         .variant(if row.active {
@@ -421,6 +470,14 @@ fn sidebar_row(
             row.badge
                 .map(|count| Badge::new(count.to_string(), BadgeTone::Accent)),
         )
+        .children(archive_action.map(|action| {
+            IconButton::new(
+                SharedString::from(format!("row-archive:{}", row.id())),
+                Icon::X,
+                "归档",
+            )
+            .on_click(actions.control(action))
+        }))
         .into_any_element()
 }
 
@@ -526,6 +583,7 @@ pub(super) struct StatusbarState {
     message: String,
     counts: SnapshotCounts,
     requests: usize,
+    latest_seq: Option<u64>,
     palette: Palette,
 }
 
@@ -541,6 +599,7 @@ impl StatusbarState {
             message: status.status_text(i18n),
             counts: status.counts,
             requests,
+            latest_seq: status.latest_seq,
             palette,
         }
     }
@@ -621,19 +680,28 @@ impl Render for StatusbarView {
                         .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
                 )
             })
-            .when(!online, |bar| {
+            // 在线与离线都必须显示真实计数：离线只是连接断开，不是没有数据。
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(typography::TEXT_MICRO_PX))
+                    .text_color(palette.text_secondary)
+                    .child(format!(
+                        "项目 {} / 工作区 {} / 会话 {} / 待审批 {}",
+                        counts.projects,
+                        counts.workspaces,
+                        counts.sessions,
+                        counts.pending_approvals
+                    )),
+            )
+            .when_some(state.latest_seq, |bar, seq| {
                 bar.child(
                     div()
-                        .min_w_0()
-                        .truncate()
+                        .flex_none()
                         .text_size(px(typography::TEXT_MICRO_PX))
-                        .child(format!(
-                            "项目 {} / 工作区 {} / 会话 {} / 待审批 {}",
-                            counts.projects,
-                            counts.workspaces,
-                            counts.sessions,
-                            counts.pending_approvals
-                        )),
+                        .text_color(palette.text_tertiary)
+                        .child(format!("事件 {seq}")),
                 )
             })
             .child(Badge::new(

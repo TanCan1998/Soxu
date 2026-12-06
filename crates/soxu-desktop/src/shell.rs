@@ -62,6 +62,10 @@ mod overlays;
 mod panels;
 #[cfg(test)]
 mod panels_tests;
+#[cfg(test)]
+mod preferences_tests;
+mod quick_chat;
+mod subagents;
 
 use self::chrome::{
     ChromeActions, PanelSlide, SidebarSlide, SidebarView, StatusbarState, StatusbarView,
@@ -127,6 +131,11 @@ pub struct WorkbenchShell {
     connection: Option<DaemonConnection>,
     /// 在途请求登记。
     requests: RequestTracker,
+    first_message: Option<quick_chat::FirstMessage>,
+    /// 无窗口路径登记的待应用偏好。
+    pending_preferences: bool,
+    /// 唯一偏好存储（在线权威回填与离线落盘的唯一入口）。
+    preferences: crate::preferences::PreferencesStore,
     /// 运行中打断的客户端两阶段协调（停止确认 + 空闲事件）。
     interrupts: InterruptCoordinator,
     /// 快照到达后待应用给输入舱的会话/权限/能力。
@@ -282,6 +291,9 @@ impl WorkbenchShell {
             daemon,
             connection,
             requests: RequestTracker::new(),
+            first_message: None,
+            pending_preferences: false,
+            preferences: crate::preferences::PreferencesStore::new(offline_data_dir()),
             interrupts: InterruptCoordinator::new(),
             pending_composer_snapshot: None,
             composer_session: None,
@@ -512,6 +524,9 @@ impl WorkbenchShell {
                                 composer.update_telemetry(session_id, stats.clone(), cx);
                             });
                         }
+                        soxu_protocol::DaemonEvent::PreferencesChanged(preferences) => {
+                            self.sync_preferences(preferences.clone(), window, cx);
+                        }
                         soxu_protocol::DaemonEvent::ScriptLifecycleChanged(event) => {
                             // 生命周期事件是运行态的唯一事实来源：到达即覆盖乐观态。
                             self.state.right_panel.scripts.apply_event(event);
@@ -565,6 +580,7 @@ impl WorkbenchShell {
             self.daemon.status.counts = self.daemon.projection.counts();
         }
         self.sync_composer_connection(cx);
+        self.advance_first_message(cx);
         self.sync_chrome(cx);
         self.publish_right_panel(cx);
         cx.notify();
@@ -586,9 +602,10 @@ impl WorkbenchShell {
                 .runtime
                 .reconcile_snapshot(&snapshot, snapshot_floor_seq),
         }
-        self.record_chat_sessions(&snapshot);
         self.sync_snapshot_state(cx);
         self.pending_composer_snapshot = Some(Arc::clone(&snapshot));
+        let preferences = snapshot.preferences.clone();
+        self.sync_preferences(preferences, window, cx);
         self.timeline_dirty = true;
         self.force_timeline_flush = true;
         self.flush_runtime_bindings(window, cx);
@@ -612,6 +629,7 @@ impl WorkbenchShell {
         let Some(snapshot) = self.daemon.projection.snapshot().map(Arc::clone) else {
             return;
         };
+        self.record_chat_sessions(&snapshot);
         self.state.tabs.sync_from_sessions(&snapshot.sessions);
         self.rebuild_rows(Some(&snapshot));
         self.rebuild_catalog(Some(&snapshot));
@@ -642,6 +660,49 @@ impl WorkbenchShell {
                     .insert(chat_id.clone(), session.session_id.clone());
             }
         }
+    }
+
+    /// 无窗口路径：偏好已变化时登记下一帧再写窗口级状态。
+    fn apply_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.preferences.current() != self.state.settings().preferences() {
+            self.pending_preferences = true;
+        }
+        cx.notify();
+    }
+
+    /// 把设置页当前偏好同步进存储，并只应用真正变化的全局状态。
+    fn apply_preferences_with_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_preferences = false;
+        let preferences = self.state.settings().preferences().clone();
+        let changed = preferences != *self.preferences.current();
+        let mut i18n = std::mem::take(&mut self.i18n);
+        self.preferences.sync(preferences, window, cx, &mut i18n);
+        self.i18n = i18n;
+        if changed {
+            let snapshot = self.preferences.current().clone();
+            self.preferences.persist();
+            if self.daemon.status.state == ConnectionState::Online {
+                self.send_request(
+                    PendingRequestKind::UpdatePreferences,
+                    RpcCommand::UpdatePreferences(snapshot),
+                    cx,
+                );
+            }
+        }
+        self.sync_chrome(cx);
+        cx.notify();
+    }
+
+    /// 用权威偏好回填并只应用真正变化的全局状态。
+    fn sync_preferences(
+        &mut self,
+        preferences: soxu_protocol::SoxuPreferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut i18n = std::mem::take(&mut self.i18n);
+        self.preferences.sync(preferences, window, cx, &mut i18n);
+        self.i18n = i18n;
     }
 
     fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {
@@ -693,7 +754,13 @@ impl WorkbenchShell {
             );
         });
         self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.sync(&self.sidebar_rows, self.state.density, palette, cx);
+            sidebar.sync(
+                &self.sidebar_rows,
+                self.state.density,
+                palette,
+                self.state.import_history_open,
+                cx,
+            );
         });
         self.sync_statusbar(cx);
         self.overlay_host
@@ -821,9 +888,21 @@ impl WorkbenchShell {
             error.remediation_zh.trim()
         );
         match (kind, context) {
+            (_, Some(RequestContext::QuickChatFirstMessage)) => {
+                self.fail_first_message(&message, cx)
+            }
             (PendingRequestKind::SubmitTurn, _) => {
                 self.composer
                     .update(cx, |composer, cx| composer.submit_failed(&message, cx));
+            }
+            (
+                PendingRequestKind::Archive
+                | PendingRequestKind::ForgetWorkspace
+                | PendingRequestKind::DetachSubagent,
+                _,
+            ) => {
+                // 服务端状态未被改动：只用快照重对齐，不做本地回滚猜测。
+                self.dispatch_action(WorkbenchAction::RefreshSnapshot, cx);
             }
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 self.interrupts.stop_failed(&request.session_id);
@@ -921,6 +1000,10 @@ impl WorkbenchShell {
             );
             return;
         }
+        if matches!(context, Some(RequestContext::QuickChatFirstMessage)) {
+            self.settle_first_message(kind, result, window, cx);
+            return;
+        }
         if let RpcResultData::QuickChatCreated(chat) = result {
             self.state.tabs.open(SessionTab::new(
                 chat.chat_id.clone(),
@@ -952,6 +1035,23 @@ impl WorkbenchShell {
                     );
                     return;
                 }
+            }
+            (
+                PendingRequestKind::Archive
+                | PendingRequestKind::ForgetWorkspace
+                | PendingRequestKind::DetachSubagent,
+                _,
+            ) => {
+                if let RpcResultData::SubagentDetached(session) = result {
+                    self.state.tabs.open(SessionTab::from_summary(session));
+                }
+                self.dispatch_action(WorkbenchAction::RefreshSnapshot, cx);
+                self.toasts_push(
+                    ToastLevel::Success,
+                    kind.success_label().to_owned(),
+                    None,
+                    cx,
+                );
             }
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 if !matches!(result, RpcResultData::Ack) {
@@ -1187,6 +1287,11 @@ impl WorkbenchShell {
             match effect {
                 Effect::ResyncSnapshot => self.resync_snapshot(cx),
                 Effect::Daemon { kind, command } => self.send_request(kind, command, cx),
+                Effect::DaemonWithContext {
+                    kind,
+                    command,
+                    context,
+                } => self.send_request_with_context(kind, command, Some(context), cx),
                 Effect::RestoreFocus(target) => {
                     let handle = match target {
                         crate::ui::overlay::FocusReturn::SearchTrigger => {
@@ -1254,6 +1359,9 @@ impl WorkbenchShell {
                 Effect::SyncLocale(locale) => {
                     self.i18n.set_locale(&locale);
                 }
+                Effect::ApplyPreferences | Effect::ApplyPreferencesWithFontSize(_) => {
+                    self.apply_preferences(cx);
+                }
                 Effect::SearchAction(action) => {
                     let action = WorkbenchAction::RunSearchAction(action);
                     let nested = {
@@ -1278,6 +1386,11 @@ impl WorkbenchShell {
             match effect {
                 Effect::ResyncSnapshot => self.resync_snapshot(cx),
                 Effect::Daemon { kind, command } => self.send_request(kind, command, cx),
+                Effect::DaemonWithContext {
+                    kind,
+                    command,
+                    context,
+                } => self.send_request_with_context(kind, command, Some(context), cx),
                 Effect::RestoreFocus(target) => {
                     let handle = match target {
                         crate::ui::overlay::FocusReturn::SearchTrigger => {
@@ -1336,6 +1449,9 @@ impl WorkbenchShell {
                 Effect::SyncTheme(mode) => self.begin_theme_transition(mode, cx),
                 Effect::SyncLocale(locale) => {
                     self.i18n.set_locale(&locale);
+                }
+                Effect::ApplyPreferences | Effect::ApplyPreferencesWithFontSize(_) => {
+                    self.apply_preferences_with_window(window, cx);
                 }
                 Effect::SearchAction(action) => {
                     let action = WorkbenchAction::RunSearchAction(action);
@@ -2613,6 +2729,9 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         match event {
+            ComposerEvent::SubmitQuickChat { text, chips } => {
+                self.submit_first_message(text.clone(), chips.clone(), cx);
+            }
             ComposerEvent::Submit {
                 session_id,
                 text,
@@ -2937,13 +3056,21 @@ impl WorkbenchShell {
             });
         }
 
+        if self.pending_preferences {
+            self.apply_preferences_with_window(window, cx);
+        }
         let tab_active = self.state.tabs.active_id().map(str::to_owned);
+        self.composer.update(cx, |composer, cx| {
+            composer.set_allow_quick_chat_submit(tab_active.is_none(), cx);
+        });
         // 快速对话页签以 `chat_id` 标识，写命令必须落到它的 `session_id`。
         let active = tab_active.map(|id| self.chat_sessions.get(&id).cloned().unwrap_or(id));
-        if self.composer_session != active {
+        if self.composer.read(cx).active_session() != active.as_deref() {
             self.composer.update(cx, |composer, cx| {
                 composer.set_active_session(active.as_deref(), window, cx);
             });
+        }
+        if self.composer_session != active {
             if let Some(session_id) = active.as_deref() {
                 let stats = self.runtime.telemetry(session_id);
                 self.composer.update(cx, |composer, cx| {
@@ -2983,6 +3110,7 @@ impl WorkbenchShell {
     /// 推进时钟：Toast 自动消退与命令面板防抖。
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.now_ms = self.now_ms.saturating_add(120);
+        self.expire_first_message(cx);
         for request in self.interrupts.expire(self.now_ms) {
             let message = format!(
                 "等待会话 {} 空闲超时，打断未自动发送；原草稿已保留",
@@ -3290,20 +3418,6 @@ impl Render for WorkbenchShell {
             .px(px(0.0))
             .overflow_hidden()
             .bg(palette.surface_canvas);
-        if tabs_empty && !preview_mode {
-            canvas = canvas.child(views::render_empty_canvas(&palette));
-        } else {
-            if !tabs_empty {
-                canvas = canvas.child(views::render_tab_strip(
-                    &self.state.tabs,
-                    &palette,
-                    (geometry.logical_width - left_width - right_width).max(0.0),
-                    cx,
-                ));
-            }
-            let mut layout = div().flex_1().min_h_0().min_w_0();
-            canvas = canvas.child(self.timeline.clone().cached(layout.style().clone()));
-        }
         let composer_geometry = crate::composer::ComposerGeometry::new(
             geometry.logical_width,
             &plan,
@@ -3319,11 +3433,31 @@ impl Render for WorkbenchShell {
             .h(composer_height.min(px(geometry.body_height)))
             .flex_none()
             .min_w_0();
-        canvas = canvas.child(
-            self.composer
-                .clone()
-                .cached(composer_bounds.style().clone()),
-        );
+        let composer = self
+            .composer
+            .clone()
+            .cached(composer_bounds.style().clone());
+        if tabs_empty && !preview_mode {
+            canvas = canvas.child(views::render_empty_canvas(
+                &palette, &self.i18n, composer, cx,
+            ));
+        } else {
+            if !tabs_empty {
+                canvas = canvas.child(views::render_tab_strip(
+                    &self.state.tabs,
+                    &palette,
+                    (geometry.logical_width - left_width - right_width).max(0.0),
+                    cx,
+                ));
+            }
+            if let Some(rail) = self.subagent_rail(&palette, cx) {
+                canvas = canvas.child(rail);
+            }
+            let mut layout = div().flex_1().min_h_0().min_w_0();
+            canvas = canvas
+                .child(self.timeline.clone().cached(layout.style().clone()))
+                .child(composer);
+        }
         body = body.child(canvas);
 
         let mut inspector_bounds = div().w(px(inspector_width)).h_full().flex_none();
@@ -3626,6 +3760,26 @@ fn chunk_input(text: &str, max_bytes: usize) -> Vec<String> {
         chunks.push(current);
     }
     chunks
+}
+
+/// 离线偏好目录：`%LOCALAPPDATA%\Soxu` 一类系统应用数据目录，绝不写用户配置文件目录。
+///
+/// 以平台环境变量直接派生，不引入新的第三方依赖；目录不可用时不落盘。
+fn offline_data_dir() -> Option<std::path::PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| std::path::PathBuf::from(home).join(".local/share"))
+            })
+    };
+    base.map(|base| base.join("Soxu"))
 }
 
 fn unexpected_result_error() -> soxu_protocol::ActionableError {

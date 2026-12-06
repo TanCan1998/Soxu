@@ -421,6 +421,31 @@ impl SettingsDialog {
             .collect()
     }
 
+    /// 记录主题偏好（与壳层主题状态保持同一份真值）。
+    pub fn set_theme_mode(&mut self, mode: soxu_protocol::ThemeMode) {
+        self.preferences.theme_mode = mode;
+    }
+
+    /// 记录界面语言。
+    pub fn set_locale_preference(&mut self, locale: &str) {
+        self.preferences.locale = locale.to_owned();
+    }
+
+    /// 记录界面密度。
+    pub fn set_density(&mut self, density: DensityMode) {
+        self.preferences.density = density;
+    }
+
+    /// 把减弱动效写回偏好（由壳层偏好存储统一驱动宿主开关）。
+    pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
+        self.preferences.reduce_motion = reduce_motion;
+    }
+
+    /// 设置强调色预设（`Custom` 保留已有自定义值）。
+    pub fn set_accent_preset(&mut self, preset: AccentPresetId) {
+        self.preferences.accent_preset = preset;
+    }
+
     /// UI 字号（`12~17px` 区间钳制）。
     pub fn set_ui_font_size(&mut self, size: u8) -> u8 {
         self.preferences.ui_font_size = clamp_to_range(size, UI_FONT_SIZE_RANGE);

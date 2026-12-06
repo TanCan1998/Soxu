@@ -23,6 +23,47 @@ use gpui::SharedString;
 /// 默认语言（中文）。
 pub const LOCALE_DEFAULT: &str = "zh-CN";
 
+/// 尚未进入 i18n 真相源的壳层短语（Wave B 临时收口）。
+///
+/// 全部用户可见文案集中在本文件；渲染文件只引用常量，不写裸字符串，
+/// 等到 i18n 表解冻后这些常量可直接迁入 `design-system/soxu/i18n/*.json`。
+pub mod text {
+    /// 归档状态更新被离线阻断。
+    pub const ARCHIVE_OFFLINE: &str = "无法更新归档状态";
+    /// 移除工作区被离线阻断。
+    pub const FORGET_OFFLINE: &str = "无法移除工作区";
+    /// 子代理独立被离线阻断。
+    pub const DETACH_OFFLINE: &str = "无法独立子代理";
+    /// 离线统一修复建议。
+    pub const OFFLINE_HINT: &str = "守护进程未连接：恢复连接后重试，本次未产生任何改动";
+    /// 会话已不在快照。
+    pub const SESSION_MISSING: &str = "该会话已不在当前快照中";
+    /// 会话缺失时的修复建议。
+    pub const SESSION_MISSING_HINT: &str = "刷新工作台状态后再试；本次未发送任何请求";
+    /// 子代理轨道标题。
+    pub const SUBAGENT_RAIL: &str = "子代理轨";
+    /// 子代理独立成页签。
+    pub const DETACH_LABEL: &str = "独立成页签";
+    /// 本地历史导入空态（Wave E 接入真实数据前的显式空列表）。
+    pub const IMPORT_EMPTY: &str = "尚未发现可导入的本地历史；连接守护进程后在此列出可导入项";
+    /// 偏好已保存。
+    pub const PREF_SAVED: &str = "偏好已保存";
+    /// 归档状态已更新。
+    pub const ARCHIVE_UPDATED: &str = "归档状态已更新";
+    /// 工作区已移除。
+    pub const FORGET_DONE: &str = "工作区已移除";
+    /// 子代理已独立成页签。
+    pub const DETACH_DONE: &str = "子代理已独立成页签";
+    /// 保存偏好失败。
+    pub const PREF_SAVE_FAILED: &str = "保存偏好失败";
+    /// 更新归档状态失败。
+    pub const ARCHIVE_FAILED: &str = "更新归档状态失败";
+    /// 移除工作区失败。
+    pub const FORGET_FAILED: &str = "移除工作区失败";
+    /// 独立子代理失败。
+    pub const DETACH_FAILED: &str = "独立子代理失败";
+}
+
 /// 单语言文案表：key → 文案。
 pub type Messages = HashMap<&'static str, &'static str>;
 

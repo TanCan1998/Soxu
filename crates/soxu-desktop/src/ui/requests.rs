@@ -23,6 +23,14 @@ pub enum PendingRequestKind {
     CreateQuickChat,
     /// 新建工作区/Worktree 会话。
     CreateSession,
+    /// 下发偏好（在线权威落库）。
+    UpdatePreferences,
+    /// 归档或恢复目标。
+    Archive,
+    /// 取消注册工作区。
+    ForgetWorkspace,
+    /// 子代理独立成页签。
+    DetachSubagent,
     /// 主动重取首屏快照。
     GetStateSnapshot,
     /// 提交新回合或运行中的 Queue/Steer/Interrupt。
@@ -71,6 +79,10 @@ impl PendingRequestKind {
         match self {
             Self::CreateQuickChat => "已新建快速对话",
             Self::CreateSession => "已新建会话",
+            Self::UpdatePreferences => crate::i18n::text::PREF_SAVED,
+            Self::Archive => crate::i18n::text::ARCHIVE_UPDATED,
+            Self::ForgetWorkspace => crate::i18n::text::FORGET_DONE,
+            Self::DetachSubagent => crate::i18n::text::DETACH_DONE,
             Self::GetStateSnapshot => "已刷新工作台状态",
             Self::SubmitTurn => "指令已交给守护进程",
             Self::StopTurn => "已请求停止当前回合",
@@ -99,6 +111,10 @@ impl PendingRequestKind {
         match self {
             Self::CreateQuickChat => "新建快速对话失败",
             Self::CreateSession => "新建会话失败",
+            Self::UpdatePreferences => crate::i18n::text::PREF_SAVE_FAILED,
+            Self::Archive => crate::i18n::text::ARCHIVE_FAILED,
+            Self::ForgetWorkspace => crate::i18n::text::FORGET_FAILED,
+            Self::DetachSubagent => crate::i18n::text::DETACH_FAILED,
             Self::GetStateSnapshot => "刷新工作台状态失败",
             Self::SubmitTurn => "指令提交失败",
             Self::StopTurn => "停止回合失败",
@@ -129,6 +145,17 @@ impl PendingRequestKind {
 /// 成功与失败都必须由壳层按该上下文分派，避免把结果套到后来的操作上。
 #[derive(Clone, Debug, PartialEq)]
 pub enum RequestContext {
+    /// 空态首条消息，关联建聊及后续提交两次 RPC。
+    QuickChatFirstMessage,
+    /// 归档/恢复一个目标。
+    Archive {
+        target: soxu_protocol::SessionTarget,
+        archived: bool,
+    },
+    /// 取消注册工作区（不级联删除会话）。
+    ForgetWorkspace { workspace_id: String },
+    /// 把子代理独立成页签。
+    DetachSubagent { subagent_id: String },
     /// 提交的草稿原文与投递方式。
     SubmitTurn {
         session_id: String,

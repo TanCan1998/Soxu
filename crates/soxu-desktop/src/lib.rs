@@ -4,6 +4,7 @@
 //! - [`theme`]：由 `design-system/soxu/tokens.json` 编译生成的设计令牌常量、
 //!   GPUI 颜色映射消费层与全局主题状态（明暗切换/跟随系统）。
 //! - [`font`]：双开源字体预设与 `effective_code_family()` 语义。
+//! - [`preferences`]：唯一偏好存储（在线走守护进程、离线落盘；全局状态按值变化守卫）。
 //! - [`i18n`]：最小可扩展 i18n 骨架（key→文案 + 语言注册表，中文默认）。
 //! - [`focus`]：7 层焦点上下文栈枚举与切换规则（纯逻辑）。
 //! - [`layout`]：400/640/1024 窗口断点与四栏布局策略（纯逻辑）。
@@ -31,6 +32,7 @@ pub mod i18n;
 pub mod layout;
 pub mod modals;
 pub mod onboarding;
+pub mod preferences;
 pub mod preview;
 pub mod right_panel;
 pub mod schedules;

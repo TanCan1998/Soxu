@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use soxu_protocol::{RpcCommand, StateSnapshot};
+use soxu_protocol::{DensityMode, RpcCommand, StateSnapshot};
 
 use crate::modals::ModalKind;
 use crate::right_panel::{
@@ -27,7 +27,7 @@ use crate::theme::theme_state::ThemeMode;
 use crate::tokens::{layout, sizing};
 
 use crate::ui::overlay::{EscOutcome, FocusReturn, OverlayHost, OverlayKind, OverlayOpen};
-use crate::ui::requests::PendingRequestKind;
+use crate::ui::requests::{PendingRequestKind, RequestContext};
 use crate::ui::tabs::{SessionTab, SessionTabs};
 
 /// 面板标识。
@@ -331,6 +331,19 @@ pub enum Effect {
     RestoreLeftDrawerFocus,
     /// 把焦点送入面板（无窗口路径先登记，下一帧执行）。
     Focus(FocusTarget),
+    /// 把当前偏好交给偏好存储（在线下发守护进程、离线落盘）。
+    ApplyPreferences,
+    /// 应用偏好并同步新的界面字号到窗口 rem 基准。
+    ApplyPreferencesWithFontSize(u8),
+    /// 带回滚上下文的守护进程请求。
+    DaemonWithContext {
+        /// 请求语义。
+        kind: PendingRequestKind,
+        /// 协议命令。
+        command: RpcCommand,
+        /// 失败/成功分派所需的上下文。
+        context: RequestContext,
+    },
     /// 重新拉取工作区 Diff 清单（壳层负责解析工作区/会话 ID 与基准）。
     LoadDiff,
     /// 读取当前选中文件的补丁。
@@ -477,6 +490,39 @@ pub enum WorkbenchAction {
     ToggleReduceMotion,
     /// 切换设置中的代码字体跟随选项。
     ToggleCodeFollowsUi,
+    /// 设置界面字号。
+    SetUiFontSize(u8),
+    /// 设置强调色预设。
+    SetAccentPreset(soxu_protocol::AccentPresetId),
+    /// 把当前偏好交给存储（在线下发、离线落盘）。
+    PersistPreferences,
+    /// 归档或恢复一个目标。
+    SetArchived {
+        /// 目标（快速对话或工作区）。
+        target: soxu_protocol::SessionTarget,
+        /// 是否归档。
+        archived: bool,
+    },
+    /// 归档或恢复一个工作区。
+    SetWorkspaceArchived {
+        /// 工作区标识。
+        workspace_id: String,
+        /// 是否归档。
+        archived: bool,
+    },
+    /// 归档或恢复一个会话（目标由快照解析）。
+    SetSessionArchived {
+        /// 会话标识。
+        session_id: String,
+        /// 是否归档。
+        archived: bool,
+    },
+    /// 取消注册一个工作区。
+    ForgetWorkspace(String),
+    /// 把子代理独立成页签。
+    DetachSubagent(String),
+    /// 展开/收起左栏底部的本地历史导入空列表。
+    ToggleImportHistory,
     /// 左栏 `+` 新建快速对话。
     CreateQuickChat,
     /// 切换右栏页签（鼠标点击或 `←/→`）。
@@ -644,6 +690,8 @@ pub struct WorkbenchState {
     pub right_panel: RightPanelState,
     /// 手机配对表单（输入/模式/错误状态）。
     pub pairing: crate::modals::PairingModal,
+    /// 左栏底部「导入本地历史」空列表是否展开。
+    pub import_history_open: bool,
 }
 
 impl Default for WorkbenchState {
@@ -663,6 +711,7 @@ impl Default for WorkbenchState {
             active_workspace: None,
             right_panel: RightPanelState::placeholder(),
             pairing: crate::modals::PairingModal::default(),
+            import_history_open: false,
         }
     }
 }
@@ -905,6 +954,9 @@ impl WorkbenchState {
                     ThemeMode::System => ThemeMode::Dark,
                 };
                 self.theme = next;
+                self.overlay
+                    .settings_mut()
+                    .set_theme_mode(theme_mode_to_protocol(next));
                 // 必须给出可辨识反馈：同域主题（System→Dark）画面可能几乎不变，
                 // 只靠色板无法向用户/验收证明按钮已生效。
                 self.toasts.push(
@@ -917,14 +969,24 @@ impl WorkbenchState {
             }
             WorkbenchAction::SetTheme(mode) => {
                 self.theme = mode;
+                self.overlay
+                    .settings_mut()
+                    .set_theme_mode(theme_mode_to_protocol(mode));
                 vec![Effect::SyncTheme(mode)]
             }
             WorkbenchAction::SetLocale(locale) => {
                 self.locale = locale.clone();
+                self.overlay.settings_mut().set_locale_preference(&locale);
                 vec![Effect::SyncLocale(locale)]
             }
             WorkbenchAction::CycleDensity => {
                 self.density = self.density.cycled();
+                let density = if self.density == crate::ui::state::Density::Compact {
+                    DensityMode::Compact
+                } else {
+                    DensityMode::Comfortable
+                };
+                self.overlay.settings_mut().set_density(density);
                 Vec::new()
             }
             WorkbenchAction::ToggleCodeFollowsUi => {
@@ -933,7 +995,100 @@ impl WorkbenchState {
             }
             WorkbenchAction::ToggleReduceMotion => {
                 self.reduce_motion = !self.reduce_motion;
+                self.overlay
+                    .settings_mut()
+                    .set_reduce_motion(self.reduce_motion);
+                vec![Effect::ApplyPreferences]
+            }
+            WorkbenchAction::SetUiFontSize(size) => {
+                let size = self.overlay.settings_mut().set_ui_font_size(size);
+                vec![Effect::ApplyPreferencesWithFontSize(size)]
+            }
+            WorkbenchAction::SetAccentPreset(preset) => {
+                self.overlay.settings_mut().set_accent_preset(preset);
+                vec![Effect::ApplyPreferences]
+            }
+            WorkbenchAction::PersistPreferences => vec![Effect::ApplyPreferences],
+            WorkbenchAction::ToggleImportHistory => {
+                self.import_history_open = !self.import_history_open;
                 Vec::new()
+            }
+            WorkbenchAction::SetWorkspaceArchived {
+                workspace_id,
+                archived,
+            } => self.set_archived(
+                soxu_protocol::SessionTarget::Workspace {
+                    workspace_id: workspace_id.clone(),
+                },
+                archived,
+                ctx,
+            ),
+            WorkbenchAction::SetSessionArchived {
+                session_id,
+                archived,
+            } => {
+                let target = ctx.snapshot.and_then(|snapshot| {
+                    snapshot
+                        .sessions
+                        .iter()
+                        .find(|session| session.session_id == *session_id)
+                        .map(|session| session.target.clone())
+                });
+                match target {
+                    Some(target) => self.set_archived(target, archived, ctx),
+                    None => {
+                        self.toasts.push(
+                            ToastLevel::Warning,
+                            crate::i18n::text::SESSION_MISSING,
+                            Some(crate::i18n::text::SESSION_MISSING_HINT.to_owned()),
+                            ctx.now_ms,
+                        );
+                        Vec::new()
+                    }
+                }
+            }
+            WorkbenchAction::SetArchived { target, archived } => {
+                self.set_archived(target, archived, ctx)
+            }
+            WorkbenchAction::ForgetWorkspace(workspace_id) => {
+                if !ctx.connected {
+                    self.toasts.push(
+                        ToastLevel::Danger,
+                        crate::i18n::text::FORGET_OFFLINE,
+                        Some(crate::i18n::text::OFFLINE_HINT.to_owned()),
+                        ctx.now_ms,
+                    );
+                    return Vec::new();
+                }
+                vec![Effect::DaemonWithContext {
+                    kind: PendingRequestKind::ForgetWorkspace,
+                    command: RpcCommand::ForgetWorkspace {
+                        workspace_id: workspace_id.clone(),
+                    },
+                    context: RequestContext::ForgetWorkspace {
+                        workspace_id: workspace_id.clone(),
+                    },
+                }]
+            }
+            WorkbenchAction::DetachSubagent(subagent_id) => {
+                if !ctx.connected {
+                    self.toasts.push(
+                        ToastLevel::Danger,
+                        crate::i18n::text::DETACH_OFFLINE,
+                        Some(crate::i18n::text::OFFLINE_HINT.to_owned()),
+                        ctx.now_ms,
+                    );
+                    return Vec::new();
+                }
+                vec![Effect::DaemonWithContext {
+                    kind: PendingRequestKind::DetachSubagent,
+                    command: RpcCommand::DetachSubagent {
+                        subagent_id: subagent_id.clone(),
+                    },
+                    context: RequestContext::DetachSubagent {
+                        subagent_id: subagent_id.clone(),
+                    },
+                }]
             }
             WorkbenchAction::CreateQuickChat => self.create_quick_chat(ctx),
             WorkbenchAction::OpenWorkspace => self.open_workspace(ctx),
@@ -1555,20 +1710,16 @@ impl WorkbenchState {
     /// 旧选中取数（Files/Scripts 读旧数据，Diff 落到「没有可用会话」空态）。
     /// 现在会话激活与「选中 → rebind」走同一个权威写入口 [`Self::select_workspace`]。
     fn activate_session(&mut self, session_id: &str, ctx: &ActionContext<'_>) -> Vec<Effect> {
-        let workspace_id = ctx
-            .snapshot
-            .and_then(|snapshot| {
-                snapshot
-                    .sessions
-                    .iter()
-                    .find(|session| session.session_id == session_id)
-            })
-            .and_then(|session| match &session.target {
-                soxu_protocol::SessionTarget::Workspace { workspace_id } => {
-                    Some(workspace_id.clone())
-                }
-                soxu_protocol::SessionTarget::QuickChat { .. } => None,
-            });
+        let session = ctx.snapshot.and_then(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .find(|session| session.session_id == session_id && !session.archived)
+        });
+        let workspace_id = session.and_then(|session| match &session.target {
+            soxu_protocol::SessionTarget::Workspace { workspace_id } => Some(workspace_id.clone()),
+            soxu_protocol::SessionTarget::QuickChat { .. } => None,
+        });
         let mut effects = Vec::new();
         if let Some(workspace_id) = workspace_id
             && self.active_workspace.as_deref() != Some(workspace_id.as_str())
@@ -1578,7 +1729,12 @@ impl WorkbenchState {
         if self.tabs.activate(session_id) {
             return effects;
         }
-        // 会话还不在页签里（例如左栏尚未同步快照）：给出可执行反馈而不是静默。
+        if let Some(session) = session {
+            self.tabs
+                .open(crate::ui::tabs::SessionTab::from_summary(session));
+            return effects;
+        }
+        // 会话还不在快照里（例如左栏尚未同步快照）：给出可执行反馈。
         self.toasts.push(
             ToastLevel::Warning,
             format!("会话 {session_id} 尚未打开"),
@@ -1586,6 +1742,32 @@ impl WorkbenchState {
             0,
         );
         effects
+    }
+
+    /// 归档/恢复的准入与请求构造（工作区与会话共用）。
+    fn set_archived(
+        &mut self,
+        target: soxu_protocol::SessionTarget,
+        archived: bool,
+        ctx: &ActionContext<'_>,
+    ) -> Vec<Effect> {
+        if !ctx.connected {
+            self.toasts.push(
+                ToastLevel::Danger,
+                crate::i18n::text::ARCHIVE_OFFLINE,
+                Some(crate::i18n::text::OFFLINE_HINT.to_owned()),
+                ctx.now_ms,
+            );
+            return Vec::new();
+        }
+        vec![Effect::DaemonWithContext {
+            kind: PendingRequestKind::Archive,
+            command: RpcCommand::ArchiveTarget {
+                target: target.clone(),
+                archived,
+            },
+            context: RequestContext::Archive { target, archived },
+        }]
     }
 
     fn warn_locked(&mut self, what: &str, now_ms: u64) {
@@ -1636,13 +1818,7 @@ impl WorkbenchState {
         }
         vec![Effect::Daemon {
             kind: PendingRequestKind::CreateQuickChat,
-            command: RpcCommand::CreateQuickChat {
-                title: None,
-                agent_id: "claude".to_owned(),
-                model_id: None,
-                permission: None,
-                thinking: None,
-            },
+            command: crate::ui::commands::create_quick_chat(),
         }]
     }
 
@@ -1772,6 +1948,15 @@ impl WorkbenchState {
     /// 命令面板分区顺序（渲染用，来自搜索模型）。
     pub fn palette_sections(&self) -> [SearchSection; crate::search::SECTION_COUNT] {
         SearchSection::ALL
+    }
+}
+
+/// 壳层主题模式 → 协议偏好枚举（唯一映射点）。
+const fn theme_mode_to_protocol(mode: ThemeMode) -> soxu_protocol::ThemeMode {
+    match mode {
+        ThemeMode::Dark => soxu_protocol::ThemeMode::Dark,
+        ThemeMode::Light => soxu_protocol::ThemeMode::Light,
+        ThemeMode::System => soxu_protocol::ThemeMode::System,
     }
 }
 
