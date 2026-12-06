@@ -1,8 +1,16 @@
-//! 模态：遮罩 + 焦点闭环。
+//! 模态：遮罩 + 焦点闭环 + 220ms / 150ms 入退场与退场 `inert()`。
+
+use std::time::Instant;
 
 use super::common::*;
+use crate::motion::{Presence, PresenceClock};
 
-/// 模态：遮罩 + 焦点闭环（Tab/Shift+Tab 不出框），关闭走 `Leaving` 由宿主控制。
+/// 入场时长（`ease_out_expo`）。
+pub const DIALOG_ENTER_MS: u64 = 220;
+/// 退场时长。
+pub const DIALOG_EXIT_MS: u64 = 150;
+
+/// 模态：遮罩 + 焦点闭环（Tab/Shift+Tab 不出框），退场期间由 `inert()` 阻断穿透。
 #[derive(gpui::IntoElement)]
 pub struct Dialog {
     id: ElementId,
@@ -78,12 +86,29 @@ impl RenderOnce for Dialog {
                 }
             });
         }
-        if !self.open {
+
+        let presence = window.use_keyed_state(
+            SharedString::from(format!("dialog-presence-{:?}", self.id)),
+            cx,
+            |_, _| PresenceClock::new(self.open, DIALOG_ENTER_MS, DIALOG_EXIT_MS),
+        );
+        let now = Instant::now();
+        let reduced = cx.reduce_motion();
+        let phase = presence.update(cx, |clock, _| {
+            clock.sync(self.open, now);
+            clock.phase(now, reduced)
+        });
+        if matches!(phase, Presence::Entering(_) | Presence::Leaving(_)) {
+            window.request_animation_frame();
+        }
+        if matches!(phase, Presence::Hidden) {
             return div().id(self.id).size_0();
         }
+
         let dismiss = self.dismiss.clone();
         let dismiss_with_key = self.dismiss;
-        div()
+        let leaving = phase.is_leaving();
+        let mut scrim = div()
             .id(self.id)
             .absolute()
             .inset_0()
@@ -91,6 +116,7 @@ impl RenderOnce for Dialog {
             .items_center()
             .justify_center()
             .bg(palette.surface_scrim)
+            .opacity(phase.opacity())
             .occlude()
             .debug_selector(|| {
                 if focus.contains_focused(window, cx) {
@@ -121,6 +147,7 @@ impl RenderOnce for Dialog {
             .child(
                 div()
                     .id("soxu-dialog-panel")
+                    .debug_selector(|| "soxu-dialog-panel".into())
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .p(px(tokens::spacing::SPACE_4_PX))
@@ -133,6 +160,16 @@ impl RenderOnce for Dialog {
                         crate::labels::current(cx).dialog_aria_label.clone(),
                     )
                     .children(self.body),
-            )
+            );
+        if leaving {
+            scrim = scrim.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .debug_selector(|| "dialog-inert".into()),
+            );
+        }
+        scrim
     }
 }

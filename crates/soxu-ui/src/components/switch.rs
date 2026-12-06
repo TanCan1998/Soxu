@@ -88,12 +88,11 @@ impl RenderOnce for Switch {
                     } else {
                         palette.text_tertiary
                     }))
-                    .with_animation(
+                    .with_spring(
                         "switch-knob",
-                        gpui::Animation::new(std::time::Duration::from_millis(
-                            if cx.reduce_motion() { 1 } else { 220 },
-                        )),
-                        move |wrapper, t| wrapper.left(px(2.0 + 16.0 * t)),
+                        gpui::SpringAnimation::new(gpui::SpringConfig::new(420.0, 32.0, 1.0))
+                            .to(if on { px(16.0) } else { px(0.0) }),
+                        |knob, offset| knob.ml(offset),
                     ),
             );
         knob = pressable(knob, &control, palette.border_focus_ring, disabled);

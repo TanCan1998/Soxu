@@ -1,7 +1,7 @@
 //! 组件层回归测试：布局不重叠、模态焦点闭环、开关防重播与等分指示条。
 
 use super::common::*;
-use super::{Dialog, SettingRow, indicator_offset, should_toggle};
+use super::{Dialog, SettingRow, Toast, indicator_offset, should_toggle};
 use gpui::{FocusHandle, IntoElement, Window, div, px};
 
 #[gpui::test]
@@ -112,4 +112,88 @@ fn segmented_indicator_offsets_are_evenly_divided() {
     assert_eq!(indicator_offset(1, 3, px(300.0)), px(100.0));
     assert_eq!(indicator_offset(2, 3, px(300.0)), px(200.0));
     assert_eq!(indicator_offset(0, 0, px(300.0)), px(0.0), "空集合不得除零");
+}
+
+#[gpui::test]
+fn dialog_keeps_an_inert_cover_during_the_exit_window(cx: &mut gpui::TestAppContext) {
+    struct Host {
+        open: bool,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Dialog::new("exit-modal")
+                    .open(self.open)
+                    .child(div().size(px(80.0))),
+            )
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host { open: true });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("soxu-dialog-panel").is_some());
+    host.update(cx, |host, cx| {
+        host.open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("soxu-dialog-panel").is_some(),
+        "退场窗口内面板必须仍然存在"
+    );
+    assert!(
+        cx.debug_bounds("dialog-inert").is_some(),
+        "退场窗口必须挂载 inert 遮罩阻断穿透"
+    );
+}
+
+#[gpui::test]
+fn dialog_and_toast_unmount_immediately_under_reduced_motion(cx: &mut gpui::TestAppContext) {
+    struct Host {
+        open: bool,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Dialog::new("reduced-modal").open(self.open))
+                .child(Toast::new("已保存", false).open(self.open))
+        }
+    }
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (host, cx) = cx.add_window_view(|_, _| Host { open: true });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("soxu-dialog-panel").is_some());
+    assert!(cx.debug_bounds("toast-已保存").is_some());
+    host.update(cx, |host, cx| {
+        host.open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("soxu-dialog-panel").is_none());
+    assert!(cx.debug_bounds("dialog-inert").is_none());
+    assert!(cx.debug_bounds("toast-已保存").is_none());
+}
+
+#[gpui::test]
+fn toast_keeps_an_inert_cover_during_the_exit_window(cx: &mut gpui::TestAppContext) {
+    struct Host {
+        open: bool,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Toast::new("已连接", false).open(self.open))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host { open: true });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-已连接").is_some());
+    host.update(cx, |host, cx| {
+        host.open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-已连接").is_some());
+    assert!(cx.debug_bounds("toast-inert").is_some());
 }

@@ -50,6 +50,14 @@ fn select_narrow(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) {
     assert!(gallery.read_with(cx, |gallery, _| gallery.narrow));
 }
 
+fn wait_exit_window(cx: &mut VisualTestContext) {
+    // 模态退场窗口为 150ms（220ms 入 / 150ms 出），期间由 inert 遮罩阻断穿透；
+    // 需要立刻重新触发模态的用例必须等窗口结束后再点击。
+    std::thread::sleep(std::time::Duration::from_millis(170));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
 fn assert_tab_skips(cx: &mut VisualTestContext, disabled: &[Point<Pixels>]) {
     let start = cx.update(|window, cx| window.focused(cx));
     assert!(start.is_some());
@@ -337,6 +345,7 @@ fn modal_escape_and_scrim_dismiss_and_restore_focus(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(!gallery.read_with(cx, |gallery, _| gallery.advanced.dialog_open));
         assert!(cx.update(|window, _| trigger.is_focused(window)));
+        wait_exit_window(cx);
     }
 }
 
