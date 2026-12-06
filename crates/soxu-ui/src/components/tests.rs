@@ -1,8 +1,8 @@
 //! 组件层回归测试：布局不重叠、模态焦点闭环、开关防重播与等分指示条。
 
 use super::common::*;
-use super::{Dialog, SettingRow, Toast, indicator_offset, should_toggle};
-use gpui::{FocusHandle, IntoElement, Window, div, px};
+use super::{Dialog, SettingRow, Sheet, Toast, indicator_offset, should_toggle};
+use gpui::{FocusHandle, IntoElement, Window, div, point, px};
 
 #[gpui::test]
 fn setting_row_keeps_label_and_fixed_control_disjoint(cx: &mut gpui::TestAppContext) {
@@ -196,4 +196,109 @@ fn toast_keeps_an_inert_cover_during_the_exit_window(cx: &mut gpui::TestAppConte
     cx.run_until_parked();
     assert!(cx.debug_bounds("toast-已连接").is_some());
     assert!(cx.debug_bounds("toast-inert").is_some());
+}
+
+#[gpui::test]
+fn sheet_panel_swallows_clicks_while_the_scrim_still_dismisses(cx: &mut gpui::TestAppContext) {
+    struct Host {
+        open: bool,
+        dismissed: usize,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let host = cx.weak_entity();
+            div().size_full().child(
+                Sheet::new("sheet-test")
+                    .open(self.open)
+                    .width(240.0)
+                    .pane(div().size_full())
+                    .on_dismiss(move |_, cx| {
+                        let _ = host.update(cx, |host, cx| {
+                            host.dismissed += 1;
+                            host.open = false;
+                            cx.notify();
+                        });
+                    }),
+            )
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host {
+        open: true,
+        dismissed: 0,
+    });
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("sheet-panel").expect("抽屉面板必须渲染");
+    cx.simulate_click(panel.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        host.read_with(cx, |host, _| host.dismissed),
+        0,
+        "点击面板内部不得关闭抽屉"
+    );
+    assert!(host.read_with(cx, |host, _| host.open));
+
+    cx.simulate_click(point(px(4.0), px(4.0)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        host.read_with(cx, |host, _| host.dismissed),
+        1,
+        "点击遮罩必须关闭抽屉"
+    );
+    assert!(
+        cx.debug_bounds("sheet-inert").is_some(),
+        "退场窗口必须挂载 inert 遮罩"
+    );
+}
+
+#[gpui::test]
+fn sheet_renders_with_dialog_semantics_and_restores_focus(cx: &mut gpui::TestAppContext) {
+    struct Host {
+        open: bool,
+        trigger: FocusHandle,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .track_focus(&self.trigger)
+                        .debug_selector(|| "sheet-trigger".into()),
+                )
+                .child(
+                    Sheet::new("sheet-focus")
+                        .open(self.open)
+                        .pane(div().size_full()),
+                )
+        }
+    }
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let trigger = cx.focus_handle();
+        trigger.focus(window, cx);
+        Host {
+            open: false,
+            trigger,
+        }
+    });
+    let trigger = host.read_with(cx, |host, _| host.trigger.clone());
+    host.update(cx, |host, cx| {
+        host.open = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("sheet-panel").is_some(), "抽屉必须渲染面板");
+    host.update(cx, |host, cx| {
+        host.open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, _| trigger.is_focused(window)),
+        "关闭抽屉必须把焦点还给触发源"
+    );
 }

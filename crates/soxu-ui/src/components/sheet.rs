@@ -1,18 +1,16 @@
 //! 页签项与侧滑面板：40px 页签条、未读角标与 Sheet 抽屉。
 
-use std::rc::Rc;
-
-use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
-};
+use std::time::Instant;
 
 use super::common::*;
-use crate::a11y::A11yExt;
 use crate::assets::Icon;
-use crate::motion::inert;
-use crate::theme::{state as theme_state, tokens};
+use crate::motion::{Presence, PresenceClock};
+use crate::theme::tokens;
+
+/// 抽屉入场时长。
+pub const SHEET_ENTER_MS: u64 = 220;
+/// 抽屉退场时长。
+pub const SHEET_EXIT_MS: u64 = 150;
 
 /// 40px 页签条中的单个页签。
 #[derive(gpui::IntoElement)]
@@ -73,7 +71,8 @@ impl TabItem {
 
 impl RenderOnce for TabItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let palette = theme_state::current(cx).palette();
+        let palette = state::current(cx).palette();
+        let labels = crate::labels::current(cx);
         let id = self.id.clone();
         let mut tab = div()
             .id(id.clone())
@@ -84,7 +83,7 @@ impl RenderOnce for TabItem {
             .px(px(10.0))
             .max_w(px(200.0))
             .rounded(px(tokens::radius::RADIUS_SM_PX))
-            .role(Role::Tab)
+            .role(gpui::Role::Tab)
             .aria_label(self.label.clone())
             .aria_selected(self.selected)
             .text_size(px(tokens::typography::TEXT_CAPTION_PX))
@@ -138,7 +137,7 @@ impl RenderOnce for TabItem {
                     .justify_center()
                     .cursor_pointer()
                     .rounded(px(tokens::radius::RADIUS_XS_PX))
-                    .a11y_button(crate::labels::current(cx).close.clone())
+                    .a11y_button(labels.close.clone())
                     .hover(|style| style.bg(palette.interaction_pressed))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         close(window, cx);
@@ -160,7 +159,13 @@ pub enum SheetSide {
     Left,
 }
 
-/// 侧滑抽屉：遮罩 + 面板，退场期间用 `inert()` 阻断穿透。
+struct SheetFocus {
+    focus: FocusHandle,
+    previously_focused: Option<FocusHandle>,
+    open: bool,
+}
+
+/// 侧滑抽屉：遮罩 + 面板 + 焦点闭环；退场期间由 `inert()` 阻断穿透。
 #[derive(gpui::IntoElement)]
 pub struct Sheet {
     id: ElementId,
@@ -169,6 +174,7 @@ pub struct Sheet {
     width: f32,
     pane: Option<AnyElement>,
     on_dismiss: Option<ClickHandler>,
+    label: Option<SharedString>,
 }
 
 impl Sheet {
@@ -181,6 +187,7 @@ impl Sheet {
             width: 320.0,
             pane: None,
             on_dismiss: None,
+            label: None,
         }
     }
 
@@ -208,6 +215,12 @@ impl Sheet {
         self
     }
 
+    /// 无障碍名称；缺省使用组件库对话框文案。
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     /// 点遮罩关闭。
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
@@ -216,13 +229,60 @@ impl Sheet {
 }
 
 impl RenderOnce for Sheet {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let palette = theme_state::current(cx).palette();
-        if !self.open {
-            return div().into_any_element();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = state::current(cx).palette();
+        let labels = crate::labels::current(cx);
+        let focus_state = window.use_keyed_state(
+            SharedString::from(format!("sheet-focus-{:?}", self.id)),
+            cx,
+            |_, cx| SheetFocus {
+                focus: cx.focus_handle(),
+                previously_focused: None,
+                open: false,
+            },
+        );
+        let focus = focus_state.read(cx).focus.clone();
+        if focus_state.read(cx).open != self.open {
+            focus_state.update(cx, |state, cx| {
+                state.open = self.open;
+                if self.open {
+                    state.previously_focused = window.focused(cx);
+                    crate::popup::focus_after_layout(focus.clone(), window);
+                } else if let Some(previous) = state.previously_focused.take()
+                    && (focus.contains_focused(window, cx) || window.focused(cx).is_none())
+                {
+                    previous.focus(window, cx);
+                }
+            });
         }
+
+        let presence = window.use_keyed_state(
+            SharedString::from(format!("sheet-presence-{:?}", self.id)),
+            cx,
+            |_, _| PresenceClock::new(self.open, SHEET_ENTER_MS, SHEET_EXIT_MS),
+        );
+        let now = Instant::now();
+        let reduced = cx.reduce_motion();
+        let phase = presence.update(cx, |clock, _| {
+            clock.sync(self.open, now);
+            clock.phase(now, reduced)
+        });
+        if matches!(phase, Presence::Entering(_) | Presence::Leaving(_)) {
+            window.request_animation_frame();
+        }
+        if matches!(phase, Presence::Hidden) {
+            return div().id(self.id).size_0();
+        }
+
+        let label = self
+            .label
+            .unwrap_or_else(|| labels.dialog_aria_label.clone());
         let panel = div()
-            .id(self.id.clone())
+            .id(SharedString::from(format!("sheet-panel-{:?}", self.id)))
+            .debug_selector(|| "sheet-panel".into())
+            .occlude()
+            // 面板内点击不得冒泡到遮罩，否则抽屉会被误关。
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .w(px(self.width))
@@ -231,9 +291,11 @@ impl RenderOnce for Sheet {
             .bg(palette.surface_floating)
             .border_1()
             .border_color(palette.border_strong)
-            .when(self.side == SheetSide::Left, |panel| panel.border_r_1())
-            .when(self.side == SheetSide::Right, |panel| panel.border_l_1())
+            .a11y(gpui::Role::Dialog, label)
+            .track_focus(&focus)
+            .tab_group()
             .child(self.pane.unwrap_or_else(|| div().into_any_element()));
+
         let dismiss = self.on_dismiss;
         let mut scrim = div()
             .id(SharedString::from(format!("sheet-scrim-{:?}", self.id)))
@@ -241,14 +303,24 @@ impl RenderOnce for Sheet {
             .inset_0()
             .flex()
             .bg(palette.surface_scrim)
+            .opacity(phase.opacity())
+            .occlude()
             .when(self.side == SheetSide::Right, |scrim| scrim.justify_end())
-            .child(panel)
-            .child(inert());
+            .child(panel);
+        if phase.is_leaving() {
+            scrim = scrim.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .debug_selector(|| "sheet-inert".into()),
+            );
+        }
         if let Some(dismiss) = dismiss {
             scrim = scrim.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 dismiss(window, cx);
             });
         }
-        scrim.into_any_element()
+        scrim
     }
 }

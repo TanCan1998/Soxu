@@ -2,7 +2,7 @@
 
 use super::common::*;
 
-/// 提示气泡：内容为纯文本，读屏朗读名称与描述。
+/// 提示气泡：内容为纯文本，读屏朗读为 `Role::Tooltip` 节点名称。
 #[derive(gpui::IntoElement)]
 pub struct Tooltip {
     text: SharedString,
@@ -28,6 +28,7 @@ impl RenderOnce for Tooltip {
             .border_color(palette.border_strong)
             .text_size(px(tokens::typography::TEXT_CAPTION_PX))
             .text_color(palette.text_primary)
+            .a11y(gpui::Role::Tooltip, self.text.clone())
             .child(self.text)
     }
 }

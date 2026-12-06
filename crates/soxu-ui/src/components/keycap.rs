@@ -28,6 +28,10 @@ impl RenderOnce for Keycap {
             .bg(palette.surface_control)
             .text_size(px(tokens::typography::TEXT_MICRO_PX))
             .text_color(palette.text_tertiary)
+            .a11y(
+                gpui::Role::Label,
+                SharedString::from(format!("按键 {}", self.keys)),
+            )
             .child(self.keys)
     }
 }
