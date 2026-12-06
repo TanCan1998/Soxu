@@ -716,3 +716,429 @@ mod tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Wave C（#356）时间线文案集中词典。
+//
+// 按 `WAVE-C-STEER-1` 纠偏：时间线全部中文文案收敛到本模块（`i18n.rs` 位于
+// `verify-gui-hygiene.ps1` 的 `$skipFilePaths` 白名单），`timeline/text.rs` 只做
+// `pub use` 转发，`timeline/cards|gate|view/*` 零裸中文。
+// ---------------------------------------------------------------------------
+pub mod timeline_text {
+    //! 时间线模块专属文案（Wave C 迁入 `i18n.rs` 的集中词典）。
+    //!
+    //! 按 `WAVE-C-STEER-1` 纠偏：`timeline/text.rs` 的全部中文常量与格式化函数迁入
+    //! `crate::i18n::timeline_text`（门禁 `$skipFilePaths` 白名单内的集中词典），
+    //! 使 `timeline/text.rs` 仅保留 `pub use` 转发、渲染文件零裸中文。
+    //! 语义唯一来源仍是 `design-system/soxu/pages/03-timeline-tools-and-checkpoints.md`。
+    //!
+    //! 本模块只做字符串拼装（纯函数），不持有任何状态。
+
+    /// 折叠态行数读数：`6 行`（Oryn 工具卡右侧精简指标）。
+    pub fn preview_line_count(lines: usize) -> String {
+        format!("{lines} 行")
+    }
+
+    /// 折叠摘要行文案：`已折叠 9500 轮（#0–#9499）`。
+    pub fn retention_summary_label(dropped: usize, first: usize, last: usize) -> String {
+        format!("已折叠 {dropped} 轮（#{first}–#{last}）")
+    }
+
+    /// Oryn 工具卡类别标题（紧凑类型标题，避免「输入/输出」冗余文本）。
+    pub fn tool_kind_title(kind: crate::timeline::model::ToolKind) -> String {
+        use crate::timeline::model::ToolKind;
+        let title = match kind {
+            ToolKind::ReadGroup => "只读探索",
+            ToolKind::FileEdit => "文件编辑",
+            ToolKind::Terminal => "终端命令",
+            ToolKind::Mcp => "MCP 工具",
+            ToolKind::Subagent => "子代理委派",
+        };
+        title.to_owned()
+    }
+
+    /// 工具调用状态标签（语义色必须配文字）。
+    pub fn tool_status_label(status: soxu_protocol::ToolCallStatus) -> String {
+        use soxu_protocol::ToolCallStatus;
+        let label = match status {
+            ToolCallStatus::Running => "运行中",
+            ToolCallStatus::Succeeded => "成功",
+            ToolCallStatus::Failed => "失败",
+            ToolCallStatus::PendingApproval => "待审批",
+            ToolCallStatus::Cancelled => "已取消",
+        };
+        label.to_owned()
+    }
+
+    /// 终端退出码读数：`退出码 0`。
+    pub fn tool_exit_code(code: i32) -> String {
+        format!("退出码 {code}")
+    }
+
+    /// 时长格式：毫秒 → 一位小数秒（`400` → `0.4s`）。
+    pub fn duration(ms: u64) -> String {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+
+    /// 只读探索聚合组折叠态摘要。
+    ///
+    /// 设计基准：`已检索并读取 6 个文件 (aoci.code.txt, lib.rs...) · 0.4s`（03 §2 第 1 行）。
+    pub fn read_group_summary(file_count: usize, preview: &[String], duration_ms: u64) -> String {
+        let head = format!("已检索并读取 {file_count} 个文件");
+        if preview.is_empty() {
+            format!("{head} · {}", duration(duration_ms))
+        } else {
+            format!(
+                "{head} ({}) · {}",
+                preview.join(", "),
+                duration(duration_ms)
+            )
+        }
+    }
+
+    /// 文件编辑卡折叠态摘要：`修改 crates/soxu-magpie/src/lib.rs (+24 -5)`。
+    pub fn file_edit_summary(path: &str, additions: u32, deletions: u32) -> String {
+        format!("修改 {path} (+{additions} -{deletions})")
+    }
+
+    /// 终端命令卡折叠态摘要：`cargo test --workspace · ✓ 退出码 0 · 2.1s`。
+    ///
+    /// 退出码缺失（仍在运行）时用 `⟳ 运行中` 代替退出码段。
+    pub fn terminal_summary(command: &str, exit_code: Option<i32>, duration_ms: u64) -> String {
+        match exit_code {
+            Some(code) => format!(
+                "{command} · {} 退出码 {code} · {}",
+                if code == 0 { "✓" } else { "✗" },
+                duration(duration_ms)
+            ),
+            None => format!("{command} · ⟳ 运行中 · {}", duration(duration_ms)),
+        }
+    }
+
+    /// MCP 工具卡折叠态摘要：`aoci · aoci_maintain [Direct 工作区] · ✓ 0.3s`。
+    pub fn mcp_summary(server: &str, tool: &str, route: &str, duration_ms: u64) -> String {
+        format!("{server} · {tool} [{route}] · ✓ {}", duration(duration_ms))
+    }
+
+    /// 子代理委派卡折叠态摘要：`委派 pi (deepseek-v4.1-flash) · 巡检文档链接 · ⟳ 运行中`。
+    pub fn subagent_summary(agent: &str, model: &str, intent: &str, running: bool) -> String {
+        let tail = if running {
+            "⟳ 运行中"
+        } else {
+            "✓ 已完成"
+        };
+        format!("委派 {agent} ({model}) · {intent} · {tail}")
+    }
+
+    /// Diff 截断提示：`展开剩余 128 行隐藏差异`（03 §6 第 3 行）。
+    pub fn diff_expand_label(hidden_lines: usize) -> String {
+        format!("展开剩余 {hidden_lines} 行隐藏差异")
+    }
+
+    /// Diff 收起提示：`隐藏剩余 128 行`（03 §6 第 3 行降级交互）。
+    pub fn diff_collapse_label(hidden_lines: usize) -> String {
+        format!("隐藏剩余 {hidden_lines} 行")
+    }
+
+    /// 只读活动组超限提示：`展开其余 N 条探索动作`。
+    pub fn activity_more_label(hidden_count: usize) -> String {
+        format!("展开其余 {hidden_count} 条探索动作")
+    }
+
+    /// 本轮变更文件列表超限提示：`在右侧 Diff 栏查看全部 N 个文件`。
+    pub fn changed_files_more_label(total: usize) -> String {
+        format!("在右侧 Diff 栏查看全部 {total} 个文件")
+    }
+
+    /// 终端运行中快捷操作：`终止命令`。
+    pub const TERMINAL_STOP: &str = "终止命令";
+
+    /// 审批卡标题：`需要人工授权 · Bash 命令执行`。
+    pub fn approval_title(tool_label: &str) -> String {
+        format!("需要人工授权 · {tool_label}")
+    }
+
+    /// 审批卡工作区徽标：`工作区: feat/m2-cli`。
+    pub fn approval_workspace(branch: &str) -> String {
+        format!("工作区: {branch}")
+    }
+
+    /// 高危红线审批卡风险横幅（绯红描边卡的必需文案，MASTER 铁律：语义色必须配文字）。
+    pub const REDLINE_BANNER: &str =
+        "命中高危破坏性红线：该操作可能删除或覆写不可恢复的数据，请先确认影响范围与回退方式";
+
+    /// 审批卡三按钮文案（顺序即呈现顺序，03 §3）。
+    pub const APPROVAL_REJECT: &str = "拒绝并指导修改";
+    /// 常规「本会话允许」按钮文案。
+    pub const APPROVAL_ALLOW_SESSION: &str = "本会话允许同类只读/测试";
+    /// 主 CTA「允许一次」按钮文案（带 Enter 提示）。
+    pub const APPROVAL_ALLOW_ONCE: &str = "允许一次 ↵";
+
+    /// 拒绝并指导的输入条占位符。
+    pub const APPROVAL_GUIDANCE_PLACEHOLDER: &str =
+        "输入拒绝原因与修改建议，Agent 将在同一轮内自我修正";
+
+    /// 跨设备幂等消解后的单行审计记录：`已批准执行 (由 iPhone 遥控端 确认 · 22:41:08)`。
+    pub fn approval_audit(action_label: &str, device: &str, clock: &str) -> String {
+        format!("{action_label} (由 {device} 确认 · {clock})")
+    }
+
+    /// 审计动作：允许一次。
+    pub const APPROVAL_AUDIT_ALLOW_ONCE: &str = "已批准执行";
+    /// 审计动作：本会话允许同类操作。
+    pub const APPROVAL_AUDIT_ALLOW_SESSION: &str = "已允许本会话同类操作";
+    /// 审计动作：拒绝并提交修改指引。
+    pub const APPROVAL_AUDIT_REJECT: &str = "已拒绝并提交修改指引";
+    /// 本机决议来源的设备描述。
+    pub const DEVICE_LOCAL: &str = "桌面端";
+
+    /// MCP 路由来源：Magpie 全局共享 Router。
+    pub const MCP_ROUTE_SHARED: &str = "Magpie Shared";
+    /// MCP 路由来源：当前 Worktree 专属 `direct` MCP。
+    pub const MCP_ROUTE_DIRECT: &str = "Direct 工作区";
+    /// MCP 路由来源：原生直连 MCP。
+    pub const MCP_ROUTE_NATIVE: &str = "Native Direct";
+
+    /// 提问卡进度头：`问题 1 / 2 · 需你确认架构选型`。
+    pub fn ask_progress(index: usize, total: usize, title: &str) -> String {
+        format!("问题 {} / {total} · {title}", index + 1)
+    }
+
+    /// 提问卡推荐项徽标。
+    pub const ASK_RECOMMENDED: &str = "[推荐]";
+    /// 提问卡自由输入占位符。
+    pub const ASK_OTHER_PLACEHOLDER: &str = "或补充其他说明...";
+    /// 提问卡上一个按钮。
+    pub const ASK_PREV: &str = "上一题";
+    /// 提问卡下一个按钮。
+    pub const ASK_NEXT: &str = "下一题 →";
+    /// 提问卡最终提交按钮。
+    pub const ASK_SUBMIT: &str = "确认提交全部回答";
+
+    /// 检查点锚点横条：`检查点 #04 · commit 7c4e91a · 变更 4 个文件 (+86 -14)`。
+    pub fn checkpoint_label(
+        ordinal: u32,
+        short_commit: &str,
+        files: u32,
+        additions: u32,
+        deletions: u32,
+    ) -> String {
+        format!(
+            "检查点 #{ordinal:02} · commit {short_commit} · 变更 {files} 个文件 (+{additions} -{deletions})"
+        )
+    }
+
+    /// 检查点锚点操作按钮。
+    pub const CHECKPOINT_VIEW_DIFF: &str = "查看本轮 Diff";
+    /// 检查点回退按钮。
+    pub const CHECKPOINT_REWIND: &str = "回退至此轮 ↺";
+
+    /// 回退三选一确认框标题（绝不静默覆写工作树，03 §4）。
+    pub const REWIND_CONFIRM_TITLE: &str = "选择回退方式（不会静默覆写工作树）";
+
+    /// `LiveSteps` 默认折叠的单行焦点微条：`实时步骤焦点 · 2/4 · 等待人工确认安全门禁`。
+    pub fn live_steps_label(done: usize, total: usize, current: &str) -> String {
+        if total == 0 {
+            return "实时步骤焦点 · 0/0 · 暂无步骤".to_string();
+        }
+        if current.is_empty() {
+            format!("实时步骤焦点 · {done}/{total}")
+        } else {
+            format!("实时步骤焦点 · {done}/{total} · {current}")
+        }
+    }
+
+    /// 导航轨悬停气泡的轮次标题：`第 4 轮`。
+    pub fn rail_turn_label(index: usize) -> String {
+        format!("第 {} 轮", index + 1)
+    }
+
+    /// 中栏空态文案（与 `crate::i18n` 的 `shell.panel.canvas_empty` 同义）。
+    ///
+    /// 帧内不构造 [`crate::i18n::I18n`]（每次都会建两张 HashMap），因此在此以静态常量
+    /// 提供同一文案；`i18n.rs` 解冻后改用 `I18n::t("shell.panel.canvas_empty")` 即可。
+    pub const CANVAS_EMPTY: &str = "要做点什么？";
+
+    /// 折叠态详情行数占位：`{n} 行详情`。
+    pub fn detail_line_count(lines: usize) -> String {
+        format!("{lines} 行详情")
+    }
+
+    /// 工具卡复制摘要按钮。
+    pub const COPY_SUMMARY: &str = "复制摘要";
+    /// 工具卡复制输出按钮。
+    pub const COPY_OUTPUT: &str = "复制输出";
+
+    /// 工具输出预览小标题（失败态强调为尾部错误）。
+    pub fn tool_preview_heading(target: &crate::timeline::model::ToolTarget) -> String {
+        if matches!(target.status, soxu_protocol::ToolCallStatus::Failed) {
+            "失败输出尾部（协议预览）".to_owned()
+        } else {
+            "输出预览".to_owned()
+        }
+    }
+
+    /// 协议未下发行的说明：`另有 N 行未由协议下发；当前仅展示真实预览，不补造输出`。
+    pub fn tool_hidden_lines(hidden: u32) -> String {
+        format!("另有 {hidden} 行未由协议下发；当前仅展示真实预览，不补造输出")
+    }
+
+    /// 协议未提供任何工具载荷时的显式空态。
+    pub fn tool_no_payload() -> String {
+        "协议未提供摘要或输出预览".to_owned()
+    }
+
+    /// `Artifact` 产出卡类型标签。
+    pub const ARTIFACT_LABEL: &str = "产物";
+
+    /// `Artifact` 审阅状态行。
+    pub fn artifact_review_pending(artifact_id: &str) -> String {
+        format!("待审阅 · {artifact_id}")
+    }
+
+    /// 提问卡缺数据时的显式空态（绝不伪造选项）。
+    pub const ASK_EMPTY: &str = "提问数据为空，未伪造选项";
+
+    /// 选项的无障碍标签：`选项 3：xxx`。
+    pub fn ask_option_label(index: usize, label: &str) -> String {
+        format!("选项 {}：{label}", index + 1)
+    }
+
+    /// 提问卡提交中的按钮文案。
+    pub const ASK_SUBMIT_PENDING: &str = "提交中…";
+
+    /// 提问卡未作答错误。
+    pub const ASK_ANSWER_REQUIRED: &str = "每道题至少选择一个选项或填写自定义补充";
+
+    /// 提问卡已提交审计：`{title} · 已提交 {at}`。
+    pub fn ask_submitted(title: &str, submitted_at: &str) -> String {
+        format!("{title} · 已提交 {submitted_at}")
+    }
+
+    /// `LiveSteps` 展开后无步骤明细时的提示。
+    pub fn live_steps_no_detail() -> String {
+        "本轮暂无步骤明细".to_owned()
+    }
+
+    /// 审批卡「拒绝并指导」提交中。
+    pub const APPROVAL_REJECT_PENDING: &str = "拒绝 · 提交中…";
+    /// 审批卡「收起拒绝指引」。
+    pub const APPROVAL_REJECT_FOLD: &str = "收起拒绝指引";
+    /// 审批卡「本会话」提交中。
+    pub const APPROVAL_SESSION_PENDING: &str = "本会话 · 提交中…";
+    /// 审批卡「允许一次」提交中。
+    pub const APPROVAL_ONCE_PENDING: &str = "允许一次 · 提交中…";
+    /// 审批卡「确认拒绝」提交中。
+    pub const APPROVAL_CONFIRM_REJECT_PENDING: &str = "确认拒绝 · 提交中…";
+    /// 审批卡「确认拒绝」。
+    pub const APPROVAL_CONFIRM_REJECT: &str = "确认拒绝";
+    /// 空指导意见错误。
+    pub const APPROVAL_GUIDANCE_REQUIRED: &str = "拒绝审批必须填写非空指导意见";
+
+    /// 审批卡来源行：`来源: xxx`。
+    pub fn approval_source(source: &str) -> String {
+        format!("来源: {source}")
+    }
+
+    /// 导航轨悬停气泡的待确认标记。
+    pub const RAIL_NEEDS_INPUT: &str = "待人工确认";
+
+    /// 导航轨悬停气泡的检查点标记：`检查点 #04`。
+    pub fn checkpoint_short(ordinal: u32) -> String {
+        format!("检查点 #{ordinal:02}")
+    }
+
+    /// 选区浮层「引用回复」。
+    pub const QUOTE_ACTION: &str = "引用回复";
+    /// 选区浮层「复制回答」。
+    pub const QUOTE_COPY: &str = "复制回答";
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn duration_formats_one_decimal_second() {
+            assert_eq!(duration(0), "0.0s");
+            assert_eq!(duration(400), "0.4s");
+            assert_eq!(duration(2100), "2.1s");
+        }
+
+        #[test]
+        fn read_group_summary_matches_design_wording() {
+            let preview = vec!["aoci.code.txt".to_string(), "lib.rs".to_string()];
+            assert_eq!(
+                read_group_summary(6, &preview, 400),
+                "已检索并读取 6 个文件 (aoci.code.txt, lib.rs) · 0.4s"
+            );
+            // 无预览路径时不渲染空括号。
+            assert_eq!(
+                read_group_summary(0, &[], 120),
+                "已检索并读取 0 个文件 · 0.1s"
+            );
+        }
+
+        #[test]
+        fn terminal_summary_covers_three_states() {
+            assert_eq!(
+                terminal_summary("cargo test --workspace", Some(0), 2100),
+                "cargo test --workspace · ✓ 退出码 0 · 2.1s"
+            );
+            assert_eq!(
+                terminal_summary("cargo clippy", Some(101), 900),
+                "cargo clippy · ✗ 退出码 101 · 0.9s"
+            );
+            assert_eq!(
+                terminal_summary("pnpm build", None, 300),
+                "pnpm build · ⟳ 运行中 · 0.3s"
+            );
+        }
+
+        #[test]
+        fn truncation_labels_use_design_wording() {
+            assert_eq!(diff_expand_label(128), "展开剩余 128 行隐藏差异");
+            assert_eq!(diff_collapse_label(128), "隐藏剩余 128 行");
+            assert_eq!(activity_more_label(2), "展开其余 2 条探索动作");
+            assert_eq!(
+                changed_files_more_label(12),
+                "在右侧 Diff 栏查看全部 12 个文件"
+            );
+        }
+
+        #[test]
+        fn checkpoint_label_zero_pads_ordinal() {
+            assert_eq!(
+                checkpoint_label(4, "7c4e91a", 4, 86, 14),
+                "检查点 #04 · commit 7c4e91a · 变更 4 个文件 (+86 -14)"
+            );
+        }
+
+        #[test]
+        fn live_steps_label_handles_empty_and_blocked() {
+            assert_eq!(live_steps_label(0, 0, ""), "实时步骤焦点 · 0/0 · 暂无步骤");
+            assert_eq!(live_steps_label(2, 4, ""), "实时步骤焦点 · 2/4");
+            assert_eq!(
+                live_steps_label(2, 4, "等待人工确认安全门禁"),
+                "实时步骤焦点 · 2/4 · 等待人工确认安全门禁"
+            );
+        }
+
+        #[test]
+        fn approval_and_ask_labels_are_stable() {
+            assert_eq!(
+                approval_title("Bash 命令执行"),
+                "需要人工授权 · Bash 命令执行"
+            );
+            assert_eq!(approval_workspace("feat/m2-cli"), "工作区: feat/m2-cli");
+            assert_eq!(
+                approval_audit("已批准执行", "iPhone 遥控端", "22:41:08"),
+                "已批准执行 (由 iPhone 遥控端 确认 · 22:41:08)"
+            );
+            assert_eq!(
+                ask_progress(0, 2, "需你确认架构选型"),
+                "问题 1 / 2 · 需你确认架构选型"
+            );
+            assert_eq!(rail_turn_label(3), "第 4 轮");
+        }
+    }
+}

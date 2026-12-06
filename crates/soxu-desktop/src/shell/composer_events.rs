@@ -292,6 +292,16 @@ impl WorkbenchShell {
                     cx,
                 );
             }
+            // Wave C：选区引用 → 写入剪贴板并提示（输入舱引用芯片接线随 #357 交付）。
+            crate::timeline::view::TimelineEvent::QuoteSelection { text } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.toasts_push(
+                    ToastLevel::Info,
+                    copy::TOOL_CONTENT_COPIED.to_owned(),
+                    None,
+                    cx,
+                );
+            }
         }
     }
 }

@@ -10,6 +10,11 @@
 //! | :--- | :--- | :--- |
 //! | [`cadence`] | 流式合批节拍 | 120ms 量化、`<= 8.3Hz`、每种增量同批折叠 |
 //! | [`window`] | 虚拟窗口数学 | 行高估算 + 上下占位 + 滚动锚定 |
+//! | [`geometry`] | 行高/间距/卡片几何 | 只从设计页与 `tokens.rs` 取值 |
+//! | [`row`] | 行类别/语义/结构 | 高度只算一次、枚举穷举匹配 |
+//! | [`row_target`] | 卡片只读目标 | 协议标识原样保留、不持句柄 |
+//! | [`turn`] | 轮次导航摘要 | 首行下标单调递增 |
+//! | [`retention`] | 保留策略 | 条数 + 字节双预算、钉住轮次不裁 |
 //! | [`model`] | 视图模型快照 | `Rc::ptr_eq` `O(1)` 比较，高度只算一次 |
 //! | [`cards`] | 5 类工具卡 | 400 行 Diff 截断、Diff 快照只构建一次 |
 //! | [`gate`] | 审批卡 + 提问卡 | 高危禁用「本会话允许」+ 默认焦点在拒绝 + 跨设备幂等 |
@@ -28,9 +33,14 @@ pub mod cards;
 pub mod checkpoint;
 pub mod focus_scope;
 pub mod gate;
+pub mod geometry;
 pub mod model;
 pub mod rail;
+pub mod retention;
+pub mod row;
+pub mod row_target;
 pub mod text;
+pub mod turn;
 pub mod view;
 pub mod window;
 

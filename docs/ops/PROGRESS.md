@@ -124,8 +124,8 @@
 ### 2.6 下一步队列（按可执行性排序）
 
 1. **GUI 设计还原与防返工重规划波次（`#305` / `#353`–`#360`，见 [`gui-implementation-plan-2026-12-06.md`](../dev/gui-implementation-plan-2026-12-06.md)）**：
-   - **Wave A1 / Wave A2 均已闭环**（`#353` → `#362`/`d18db41`；`#354` → `#363`/`e059847`，含 `crates/soxu-ui` 组件拆分 / 45+ Lucide 与 7 CLI 品牌 SVG / `TypographyConfig` / `UiLabels` / Popup / 高刷动效 / `MarkdownView` + 跨段拖选），下一执行波次为 **Wave B（`#355`）**：壳层与状态拆解 + 顶栏/空态/左栏/页签/子代理轨/底栏还原 + `PreferencesStore`；
-   - **Wave C（`#356`）∥ Wave D（`#357`）**：时间线虚拟化/Oryn 工具卡/选区引用/审批坍缩/检查点 与 三态输入舱/模型选择器/挂耳队列/遥测圆环；
+   - **Wave A1 / Wave A2 均已闭环**（`#353` → `#362`/`d18db41`；`#354` → `#363`/`e059847`，含 `crates/soxu-ui` 组件拆分 / 45+ Lucide 与 7 CLI 品牌 SVG / `TypographyConfig` / `UiLabels` / Popup / 高刷动效 / `MarkdownView` + 跨段拖选），Wave B（`#355`）已合入（`4668c2b`/`#367`），下一执行波次为 **Wave C（`#356`）∥ Wave D（`#357`）**；
+   - **Wave C（`#356`）进行中**（分支 `feat/356-timeline-virtualization-cards`）：时间线模块拆解与 Oryn 工具卡、Markdown 正文 + 选区引用浮层、审批/提问卡四边等宽描边与 `200ms` 消解坍缩、检查点贯穿线锚点、`LiveSteps` 展开明细、`Artifact` 产出卡、`240px` 轮次悬停预览已落地；`gpui::list` 迁移与 `Artifact` 右栏联动因壳层事件面未开放而按 `[BLOCKED]` 记录，转 Wave E 接线；
    - **Wave E0（`#358`）**：只读环境诊断（Magpie/7 CLI）与本地历史列表协议 PR；
    - **Wave E（`#359`）**：右栏 5 页签+真 Split Diff、7 分区设置中心与全套弹窗/向导/收件箱/调度闭环；
    - **Wave F（`#360` / `#309`）**：多场景黄金夹具、五视口×双主题×三语言 Anode 验收、物理 90Hz+/原生中文 IME/读屏核验、统一 AOCI `aoci_maintain` 收口与 `r5` 预览包交付。

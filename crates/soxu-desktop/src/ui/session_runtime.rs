@@ -563,11 +563,16 @@ fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             targets.insert(
                 row_id,
                 TimelineRowTarget::Tool(ToolTarget {
+                    kind: crate::timeline::model::ToolKind::from_category(tool.category),
                     summary: tool.summary.clone(),
                     preview_lines: tool.preview_lines.clone(),
                     hidden_lines_count: tool.hidden_lines_count,
                     status: tool.status,
                     exit_code: tool.exit_code,
+                    duration_ms: tool.duration_ms,
+                    mcp_route: tool.mcp_route,
+                    linked_subagent_id: tool.linked_subagent_id.clone(),
+                    ..ToolTarget::default()
                 }),
             );
         }
