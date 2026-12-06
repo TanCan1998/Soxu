@@ -72,6 +72,14 @@ impl ThemeState {
         Self::with_preference(preference, system_appearance)
     }
 
+    /// 以 Pure Black 深色为默认偏好的全局主题状态。
+    ///
+    /// 设计系统默认模式为深色（`tokens.json` `defaultMode = dark`），宿主在未读取用户
+    /// 持久化偏好时应使用本入口，而不是回到跟随系统的 [`ThemeState::new`]。
+    pub fn pure_black() -> Self {
+        Self::with_preference(ThemeMode::Dark, WindowAppearance::Dark)
+    }
+
     /// 直接以偏好 + 系统外观创建（测试与入口共用）。
     pub fn with_preference(preference: ThemeMode, system_appearance: WindowAppearance) -> Self {
         Self {

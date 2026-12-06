@@ -29,6 +29,8 @@ mod forms;
 #[cfg(test)]
 #[path = "gallery/tests.rs"]
 mod tests;
+#[path = "gallery/wave_a2.rs"]
+mod wave_a2;
 
 const NARROW_WIDTH: f32 = 320.0;
 const REGULAR_WIDTH: f32 = 840.0;
@@ -101,6 +103,7 @@ struct Gallery {
     basics: Entity<basics::Basics>,
     forms: forms::Forms,
     advanced: advanced::Advanced,
+    wave: wave_a2::WaveA2,
     _theme: Subscription,
 }
 
@@ -116,6 +119,7 @@ impl Gallery {
             basics: cx.new(|cx| basics::Basics::new(window, cx)),
             forms: forms::Forms::new(window, cx),
             advanced: advanced::Advanced::new(cx),
+            wave: wave_a2::WaveA2::new(cx),
             _theme: cx.observe_global::<ThemeState>(|_, cx| cx.notify()),
         }
     }
@@ -174,7 +178,13 @@ impl Gallery {
                     "gallery-filter",
                     Segmented::new(
                         "gallery-filter",
-                        ["全部", "按钮与指示器", "表单与输入", "布局与高级"],
+                        [
+                            "全部",
+                            "按钮与指示器",
+                            "表单与输入",
+                            "布局与高级",
+                            "图标与 Markdown",
+                        ],
                         self.filter,
                         directory_width,
                     )
@@ -273,6 +283,9 @@ impl Render for Gallery {
             })
             .when(matches!(self.filter, 0 | 3), |layout| {
                 layout.child(self.render_advanced(window, cx))
+            })
+            .when(matches!(self.filter, 0 | 4), |layout| {
+                layout.child(self.wave.render(window, cx))
             });
         let scroll_content = div()
             .id("gallery-page-scroll")

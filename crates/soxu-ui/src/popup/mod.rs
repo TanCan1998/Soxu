@@ -1,8 +1,35 @@
-//! 锚点浮层：原生 `deferred(anchored(..))` 定位，点外关闭，两帧后取焦，按工作区边界钳制。
+//! 浮层子系统：锚点定位、点外关闭、两帧取焦、单活互斥与入退场动画。
+//!
+//! 分层：
+//! - [`place`] / [`floating`] / [`dismissible`] / [`focus_after_layout`]：既有公共函数，
+//!   签名与行为完全兼容；
+//! - [`PopupState`]：浮层开关、触发器矩形豁免、还焦句柄、退场期与 IME 组合态守卫；
+//! - [`PopupSurface`]：把 `PopupState` 渲染成 `deferred(anchored(..))` 浮层，自动四边翻转、
+//!   工作区钳制、`.occlude()` 穿透阻断、160ms / 120ms 入退场与退场 `inert()`；
+//! - [`Menu`] / [`MenuItem`]：完整菜单（Entry / Submenu / Header / Separator / Custom）；
+//! - [`ActivePopover`]：进程级单活互斥槽，打开新浮层时自动关闭上一个非父子浮层。
+
+mod focus;
+mod menu;
+mod popover;
+
+pub use self::focus::{focus_after_layout, restore_focus};
+pub use self::menu::{Menu, MenuItem, MenuItemKind, MenuState};
+pub use self::popover::{
+    ActivePopover, DismissOutcome, KeyOutcome, POPUP_ENTER_MS, POPUP_EXIT_MS, PopupKey, PopupPhase,
+    PopupState, PopupSurface, ToggleOutcome, activate_popover,
+};
+
+/// 注册菜单键位上下文（`SoxuMenu` 与 `SoxuMenu > TextInput`）。
+///
+/// 必须在 `text_input` 的键位之后调用，保证浮层内的输入框优先消费文本编辑按键。
+pub fn init(cx: &mut App) {
+    menu::init(cx);
+}
 
 use gpui::{
-    App, Bounds, Deferred, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Size, Window, anchored, deferred, div, point, px,
+    App, Bounds, Deferred, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Size, Window, anchored, deferred, div, point, px,
 };
 
 /// 把浮层左上角钳制在可见工作区内；下方放不下时向上翻转。
@@ -49,17 +76,6 @@ pub fn dismissible(
         .occlude()
         .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
         .child(panel)
-}
-
-/// 两帧后再取焦：首帧完成布局，第二帧焦点才稳定落在浮层内部。
-pub fn focus_after_layout(focus: FocusHandle, window: &mut Window) {
-    window.on_next_frame(move |window, _| {
-        window.on_next_frame(move |window, cx| {
-            if focus.is_rendered(window) && !focus.contains_focused(window, cx) {
-                focus.focus(window, cx);
-            }
-        });
-    });
 }
 
 #[cfg(test)]
@@ -131,6 +147,64 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn opening_a_popover_does_not_redraw_cached_siblings(cx: &mut gpui::TestAppContext) {
+        use crate::redraw::{drawing, renders};
+        use gpui::{AppContext as _, Context, Entity, Render, StyleRefinement, Styled as _, size};
+
+        struct Cached;
+
+        impl Render for Cached {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                drawing(cx.entity_id());
+                div().child("static sibling")
+            }
+        }
+
+        struct Host {
+            cached: Entity<Cached>,
+            state: Entity<PopupState>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(self.cached.clone().cached(StyleRefinement::default()))
+                    .child(PopupSurface::new(
+                        "redraw-popup",
+                        self.state.clone(),
+                        point(px(24.0), px(24.0)),
+                        size(px(160.0), px(120.0)),
+                        |_, _| div().size(px(120.0)).into_any_element(),
+                    ))
+            }
+        }
+
+        let cached = cx.new(|_| Cached);
+        let id = cached.entity_id();
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            cached,
+            state: cx.new(PopupState::new),
+        });
+        cx.run_until_parked();
+        let before = renders(id);
+        assert!(before >= 1, "首帧必须真实渲染一次");
+
+        let state = host.read_with(cx, |host, _| host.state.clone());
+        cx.update(|_, app| state.update(app, |state, cx| state.open_at(None, None, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            renders(id),
+            before,
+            "开关轻量 Popover 时兄弟 `.cached()` 视图渲染增量必须为 0"
+        );
+
+        cx.update(|_, app| state.update(app, |state, cx| state.begin_close(cx)));
+        cx.run_until_parked();
+        assert_eq!(renders(id), before, "退场同样不得击穿兄弟缓存");
+    }
+
     #[test]
     fn panel_stays_inside_the_work_area_on_both_axes() {
         let placed = place(
@@ -166,6 +240,6 @@ mod tests {
             area(),
             px(6.0),
         );
-        assert_eq!(placed.y, px(6.0));
+        assert_eq!(placed.y, px(6.0), "超高浮层钳制到工作区上边缘内侧");
     }
 }

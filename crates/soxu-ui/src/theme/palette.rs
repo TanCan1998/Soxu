@@ -233,6 +233,22 @@ impl Palette {
         }
     }
 
+    /// 以指定强调色重算全部强调派生色，其余字段保持不变。
+    ///
+    /// 派生规则（供动态强调色切换与 `Palette::lerp` 过渡共用同一中间态）：
+    /// - `semantic_accent` = 强调色本体（不透明）；
+    /// - `semantic_accent_soft` = 同色相 alpha 0.15（柔性底）；
+    /// - `semantic_accent_border` = 同色相 alpha 0.38（边框）；
+    /// - `interaction_selection` = 同色相 alpha 0.30（文本选区）。
+    pub fn with_accent(mut self, accent: Hsla) -> Self {
+        let base = Hsla { a: 1.0, ..accent };
+        self.semantic_accent = base;
+        self.semantic_accent_soft = Hsla { a: 0.15, ..base };
+        self.semantic_accent_border = Hsla { a: 0.38, ..base };
+        self.interaction_selection = Hsla { a: 0.30, ..base };
+        self
+    }
+
     /// 两套色板的逐通道插值（主题短过渡用，`pages/07` §7.1 的 `blend` 语义）。
     ///
     /// `t` 已由调用方按 `ease_out_expo` 归一化到 `0..=1`；减弱动效时调用方直接传 `1.0`

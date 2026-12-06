@@ -540,7 +540,7 @@ impl Render for TextEditorState {
             .tab_stop(true)
             .key_context("Input")
             .role(gpui::Role::MultilineTextInput)
-            .aria_label("输入指令")
+            .aria_label(crate::labels::current(cx).editor_aria_label.clone())
             .cursor_text()
             .font_family(crate::theme::tokens::typography::FONT_SANS)
             .text_size(px(crate::theme::tokens::typography::TEXT_BODY_PX))
@@ -637,12 +637,13 @@ impl Render for TextEditorState {
 
         root = crate::scrollbar::chain_vertical(root, &self.scroll);
         if let Some(position) = menu {
+            let labels = crate::labels::current(cx);
             let items = [
-                ("剪切", Action::Cut),
-                ("复制", Action::Copy),
-                ("粘贴", Action::Paste),
-                ("全选", Action::SelectAll),
-                ("撤销", Action::Undo),
+                (labels.cut.clone(), Action::Cut),
+                (labels.copy.clone(), Action::Copy),
+                (labels.paste.clone(), Action::Paste),
+                (labels.select_all.clone(), Action::SelectAll),
+                (labels.undo.clone(), Action::Undo),
             ];
             let panel = div()
                 .flex()
