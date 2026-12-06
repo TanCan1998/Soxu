@@ -36,6 +36,20 @@ Soxu / REVIEW TEMPLATE / 2026-12-02
 该表缺失任一行即判 REQUEST-CHANGES；表外发现的新问题回填本表，**不另立流程**。
 修复轮要求：每关一条阻断至少留一个可回退提交，禁止把所有阻断压进一个巨提交（否则下轮无法分条归因）。
 
+### 2.5 单文件体量（软上限 500 行）
+
+- 新增或重构的渲染文件软上限 **500 行**；审核需在对照表逐文件给出 `wc -l` 实测值。
+- 超过 500 行必须说明拆分计划；超过 **750 行**在 `pwsh -NoProfile -File scripts/verify-gui-hygiene.ps1 -Strict` 下计阻塞，不得合入。
+- 只拆「按分区 / 按职责」的小文件（200–400 行为宜），禁止为压行数把逻辑塞进超长 `match` 或宏；拆分后必须保持原有测试全绿。
+- 引用依据：`MASTER.md` §4、`docs/dev/gui-implementation-plan-2026-12-06.md` §八 与 `.agents/skills/soxu-gui-visual-spec/SKILL.md` §8。
+
+### 2.6 UI 控件 ↔ 协议能力接线核查（严禁占位 Toast 死按钮）
+
+- 审核必须核对每个可交互控件对应的真实能力：`RpcCommand` / 前端 `on*` 回调 / 本地状态机。逐项给出「控件 → 处理函数 → RPC 或状态变更 → 失败降级」四元组。
+- **严禁**点击后只弹「尚未接入」「随 #307 / #308 接线」占位 Toast 或空实现按钮；能力未开放时必须显式禁用（`disabled` + 中文原因 Tooltip），不得伪装为可用。
+- 写操作（`ExecuteRewind` / `ExecuteStructuredCommit` 等受能力位门控的命令）必须在能力位未声明时禁用并给出中文指引；只读预览不得越权写盘。
+- 提交前需贴 `node scripts/sync-i18n.mjs --check`、`node scripts/verify-design-system.mjs`、`pwsh -NoProfile -File scripts/verify-gui-hygiene.ps1` 的原始输出；任一失败即 `REQUEST-CHANGES`。
+
 ## 3. 声明核对（本段专门防「凭印象断言」）
 
 对 PR/文档中所有**否定性或能力性断言**逐条核对，必须给出可指认的源码位置：

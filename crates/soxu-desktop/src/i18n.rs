@@ -1,12 +1,20 @@
-//! 最小可扩展 i18n 骨架：key→文案表 + 语言注册表，中文（zh-CN）默认。
+//! 最小可扩展 i18n 骨架：强类型 `MsgKey` + 语言注册表，中文（zh-CN）默认。
 //!
 //! 设计约束（任务书 #124 / `pages/07-settings-fonts-and-motion.md` §2.2 分区 1）：
 //! - **不引入 i18n 框架依赖**：静态表 + 运行时注册足够 M4 骨架使用；
-//! - **可扩展**：新 locale 通过 [`register_locale`] 热注册（对齐偏好 Schema 的
+//! - **三语同源**：`zh-CN` / `zh-TW` / `en-US` 由
+//!   `design-system/soxu/i18n/*.json` 经 `node scripts/sync-i18n.mjs --write` 编译为
+//!   [`generated`] 子模块，禁止手工编辑生成文件；
+//! - **可扩展**：新 locale 通过 [`I18n::register_locale`] 热注册（对齐偏好 Schema 的
 //!   `registerLocalePack` 语义），key 缺失时逐级回落 zh-CN；
 //! - 默认语言 `zh-CN`（偏好 Schema `locale` 默认值）。
 //!
 //! 后续接 `preferences.json` 持久化时，仅需把 [`LOCALE_DEFAULT`] 换成用户偏好读取。
+
+#[path = "i18n_generated.rs"]
+mod generated;
+
+pub use generated::MsgKey;
 
 use std::collections::HashMap;
 
@@ -18,64 +26,16 @@ pub const LOCALE_DEFAULT: &str = "zh-CN";
 /// 单语言文案表：key → 文案。
 pub type Messages = HashMap<&'static str, &'static str>;
 
-/// 内置 zh-CN 文案表（默认语言，也是回落兜底）。
-///
-/// key 命名空间约定：`shell.*`（壳层骨架）、`settings.theme.*`（主题模式标签）。
-fn zh_cn() -> Messages {
-    Messages::from([
-        ("app.name", "Soxu"),
-        (
-            "shell.titlebar.search_placeholder",
-            "搜索会话 / 文件 / 命令...",
-        ),
-        ("shell.panel.sidebar", "快速对话与项目树"),
-        ("shell.panel.canvas_empty", "要做点什么？"),
-        ("shell.panel.inspector", "变更对比"),
-        ("shell.statusbar.daemon_offline", "Daemon 未连接"),
-        (
-            "shell.statusbar.daemon_online",
-            "守护进程已连接 · v{version} · 项目 {projects} / 工作区 {workspaces} / 会话 {sessions} / 待审批 {approvals}",
-        ),
-        ("shell.statusbar.daemon_connecting", "正在连接守护进程…"),
-        (
-            "shell.statusbar.daemon_reconnecting",
-            "守护进程重连中 · {secs}s",
-        ),
-        ("shell.statusbar.daemon_needs_pairing", "需要配对"),
-        ("settings.theme.dark", "纯黑深色"),
-        ("settings.theme.light", "纯净浅色"),
-        ("settings.theme.system", "跟随系统"),
-        ("settings.language", "界面语言"),
-    ])
-}
-
-/// 内置 en-US 文案表（展示可扩展性；非默认语言，不参与回落链）。
-fn en_us() -> Messages {
-    Messages::from([
-        ("app.name", "Soxu"),
-        (
-            "shell.titlebar.search_placeholder",
-            "Search sessions / files / commands...",
-        ),
-        ("shell.panel.sidebar", "Quick Chats & Projects"),
-        ("shell.panel.canvas_empty", "What do you want to do?"),
-        ("shell.panel.inspector", "Changes"),
-        ("shell.statusbar.daemon_offline", "Daemon offline"),
-        (
-            "shell.statusbar.daemon_online",
-            "Daemon connected · v{version} · {projects} projects / {workspaces} workspaces / {sessions} sessions / {approvals} approvals",
-        ),
-        ("shell.statusbar.daemon_connecting", "Connecting to daemon…"),
-        (
-            "shell.statusbar.daemon_reconnecting",
-            "Reconnecting to daemon · {secs}s",
-        ),
-        ("shell.statusbar.daemon_needs_pairing", "Pairing required"),
-        ("settings.theme.dark", "Pure Black Dark"),
-        ("settings.theme.light", "Clean Light"),
-        ("settings.theme.system", "Follow System"),
-        ("settings.language", "Interface language"),
-    ])
+/// 由同源生成模块装配内置三语表（zh-CN / zh-TW / en-US）。
+fn builtin_locales() -> HashMap<String, Messages> {
+    let mut locales = HashMap::new();
+    for code in generated::LOCALES {
+        if let Some(table) = generated::messages(code) {
+            let messages: Messages = table.iter().copied().collect();
+            locales.insert(code.to_string(), messages);
+        }
+    }
+    locales
 }
 
 /// 语言注册表：locale code → 文案表。
@@ -88,13 +48,10 @@ pub struct I18n {
 }
 
 impl I18n {
-    /// 以内置 zh-CN（默认）与 en-US 初始化，激活 zh-CN。
+    /// 以三语内置表（zh-CN 为默认）初始化，激活 zh-CN。
     pub fn new() -> Self {
         Self {
-            locales: HashMap::from([
-                (LOCALE_DEFAULT.to_string(), zh_cn()),
-                ("en-US".to_string(), en_us()),
-            ]),
+            locales: builtin_locales(),
             active: LOCALE_DEFAULT.to_string(),
         }
     }
@@ -133,6 +90,8 @@ impl I18n {
     }
 
     /// 翻译：激活语言 → （缺失时回落 zh-CN）→（仍缺失时返回 key 本身，保证 UI 不出现空文案）。
+    ///
+    /// 字符串 key 入口保留给插件与历史调用方；新代码优先使用强类型 [`I18n::msg`]。
     pub fn t(&self, key: &str) -> SharedString {
         self.locales
             .get(&self.active)
@@ -143,12 +102,61 @@ impl I18n {
                 |s| SharedString::from(*s),
             )
     }
+
+    /// 强类型翻译：编译期保证 key 来自三语真相源。
+    pub fn msg(&self, key: MsgKey) -> SharedString {
+        self.t(key.as_str())
+    }
+
+    /// 强类型插值：安全替换 `{name}` 占位符，未知占位符原样保留，**绝不 panic**。
+    pub fn tf(&self, key: MsgKey, args: &[(&str, &str)]) -> SharedString {
+        let template = self.msg(key);
+        if args.is_empty() {
+            return template;
+        }
+        let source = template.as_ref();
+        let mut rendered = String::with_capacity(source.len());
+        let mut rest = source;
+        while let Some(open) = rest.find('{') {
+            rendered.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find('}') {
+                Some(close) => {
+                    let token = &after[..close];
+                    if let Some(entry) = args.iter().find(|entry| entry.0 == token) {
+                        rendered.push_str(entry.1);
+                    } else {
+                        rendered.push('{');
+                        rendered.push_str(token);
+                        rendered.push('}');
+                    }
+                    rest = &after[close + 1..];
+                }
+                None => {
+                    rendered.push('{');
+                    rest = after;
+                }
+            }
+        }
+        rendered.push_str(rest);
+        SharedString::from(rendered)
+    }
 }
 
 impl Default for I18n {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 只读查词（不经过 [`I18n`] 实例）：强类型 key 在指定 locale 命中时返回静态文案。
+pub fn lookup(locale: &str, key: MsgKey) -> Option<&'static str> {
+    generated::lookup(locale, key)
+}
+
+/// 只读查词（动态 key）：供插件注册表与历史调用方使用。
+pub fn lookup_str(locale: &str, key: &str) -> Option<&'static str> {
+    generated::lookup_str(locale, key)
 }
 
 #[cfg(test)]
@@ -234,6 +242,88 @@ mod tests {
             let key = mode.label_key();
             // 翻译结果不得等于 key 本身（即 key 必须存在于文案表）。
             assert_ne!(i18n.t(key), key, "key {key} 缺少 zh-CN 文案");
+        }
+    }
+
+    /// zh-TW 必须作为内置语言随 `new()` 装配，且强类型入口可直读繁体文案。
+    #[test]
+    fn zh_tw_is_builtin_and_translates() {
+        let mut i18n = I18n::new();
+        assert!(i18n.available_locales().contains(&"zh-TW"));
+        assert!(i18n.set_locale("zh-TW"));
+        assert_eq!(i18n.msg(MsgKey::ShellPanelCanvasEmpty), "要做點什麼？");
+        assert_eq!(i18n.msg(MsgKey::SettingsThemeDark), "純黑深色");
+    }
+
+    /// 强类型插值：已知占位符替换，未知占位符原样保留且不 panic。
+    #[test]
+    fn tf_interpolates_known_tokens_and_keeps_unknown() {
+        let i18n = I18n::new();
+        assert_eq!(
+            i18n.tf(MsgKey::ShellComposerQueueCount, &[("count", "3")]),
+            "3 条待发"
+        );
+        assert_eq!(
+            i18n.tf(MsgKey::ShellComposerPermission, &[("label", "允许一次")]),
+            "权限：允许一次"
+        );
+        // 未知占位符不替换、不 panic。
+        assert_eq!(
+            i18n.tf(MsgKey::ShellComposerPermission, &[("other", "x")]),
+            "权限：{label}"
+        );
+        // 无需插值时原样返回文案。
+        assert_eq!(
+            i18n.tf(MsgKey::AppName, &[("unused", "x")]),
+            i18n.msg(MsgKey::AppName)
+        );
+    }
+
+    /// 三语完备性：每个强类型 key 在三语表中都存在，且动态 key 入口与强类型入口一致。
+    #[test]
+    fn every_generated_key_exists_in_all_locales() {
+        for key in MsgKey::ALL {
+            for locale in generated::LOCALES {
+                assert!(
+                    generated::lookup(locale, key).is_some(),
+                    "{locale} 缺少文案 key: {}",
+                    key.as_str()
+                );
+            }
+            assert_eq!(
+                generated::lookup_str(LOCALE_DEFAULT, key.as_str()),
+                generated::lookup(LOCALE_DEFAULT, key)
+            );
+            assert_eq!(MsgKey::from_key(key.as_str()), Some(key));
+        }
+        assert_eq!(MsgKey::from_key("nonexistent.key"), None);
+    }
+
+    /// 模块级只读入口：未知 locale 返回 `None`，三语命中与实例翻译一致。
+    #[test]
+    fn module_level_lookup_matches_generated_tables() {
+        assert_eq!(lookup("zh-CN", MsgKey::AppName), Some("Soxu"));
+        assert_eq!(lookup("zh-TW", MsgKey::SettingsThemeDark), Some("純黑深色"));
+        assert_eq!(
+            lookup_str("en-US", "settings.theme.dark"),
+            Some("Pure Black Dark")
+        );
+        assert_eq!(lookup_str("fr-FR", "app.name"), None);
+        assert_eq!(lookup("fr-FR", MsgKey::AppName), None);
+    }
+
+    /// 生成的排序表必须与 `binary_search_by` 使用的字节序一致（漂移即查找失效）。
+    #[test]
+    fn generated_locale_tables_are_byte_sorted() {
+        for locale in generated::LOCALES {
+            let table = generated::messages(locale).expect("内置 locale 必须有文案表");
+            let mut sorted = table.to_vec();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            assert_eq!(
+                table,
+                sorted.as_slice(),
+                "{locale} 文案表必须按 key 字节序排序"
+            );
         }
     }
 }

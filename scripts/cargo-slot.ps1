@@ -8,8 +8,9 @@
   任一路最多占用 1 个槽，并在槽内用 `--jobs 2`；两路同时构建时总 rustc 仍是 4，
   CPU 上限不变，但两路都能推进。
 
-  槽位用「目录创建」做原子占位（文件占位有竞态）。占位目录名内含 PID 与时间，
-  超过 40 分钟视为僵尸槽自动回收。
+  槽位用「目录创建」做原子占位（文件占位有竞态）。占位目录名内含 PID 与时间：
+  当 `pid` 与 `slot_pid` 均记录且两进程都已退出、目录稳定超过 30 秒时立即回收；
+  仅在无法读到任何 PID 时才沿用 40 分钟兑底。
 
 .EXAMPLE
   # 方案 A：包住单条命令
@@ -36,34 +37,44 @@ param(
   [switch]$Quiet,
   [int]$MaxWaitSeconds = 1800,
   [int]$PollSeconds = 10,
+  # 双 PID 均已退出时，占位目录超过该秒数即可安全回收（任务书 #353 E3）。
+  [int]$DeadSlotSeconds = 30,
+  # 无法读到任何 PID 时的保守兑底（旧槽位 / 手工创建目录）。
+  [int]$StaleMinutes = 40,
   [string]$Root = (Join-Path $env:TEMP 'soxu-build-slots')
 )
 
 $ErrorActionPreference = 'Stop'
-$staleMinutes = 40
+
+function Read-PidFile([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  $raw = Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($raw -and ($raw -as [int])) { return [int]$raw }
+  return $null
+}
+
+function Test-ProcessAlive($ProcessId) {
+  if ($null -eq $ProcessId) { return $false }
+  return [bool](Get-Process -Id ([int]$ProcessId) -ErrorAction SilentlyContinue)
+}
 
 function Clear-ZombieSlots {
   if (-not (Test-Path -LiteralPath $Root)) { return }
   foreach ($dir in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue) {
     $age = (Get-Date) - $dir.LastWriteTime
-    if ($age.TotalMinutes -gt $staleMinutes) {
-      # 二次确认：属主 PID 仍存活则不回收；`pid` 记录属主，`slot_pid` 记录占位脚本自身（仅诊断用）。
-      $pidFile = Join-Path $dir.FullName 'pid'
-      $alive = $false
-      if (Test-Path -LiteralPath $pidFile) {
-        $raw = (Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-        if ($raw -and ($raw -as [int])) { $alive = [bool](Get-Process -Id ([int]$raw) -ErrorAction SilentlyContinue) }
-      }
-      # 兼容旧槽位：属主已死但占位脚本仍存活时也保留。
-      $slotPidFile = Join-Path $dir.FullName 'slot_pid'
-      if (-not $alive -and (Test-Path -LiteralPath $slotPidFile)) {
-        $slotRaw = (Get-Content -LiteralPath $slotPidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-        if ($slotRaw -and ($slotRaw -as [int])) { $alive = [bool](Get-Process -Id ([int]$slotRaw) -ErrorAction SilentlyContinue) }
-      }
-      if (-not $alive) {
-        Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host "[cargo-slot] 回收僵尸槽 $($dir.Name)" -ForegroundColor DarkYellow
-      }
+    # `pid` 记录属主（如 check-all.ps1），`slot_pid` 记录占位脚本自身。
+    $ownerPid = Read-PidFile (Join-Path $dir.FullName 'pid')
+    $slotPid = Read-PidFile (Join-Path $dir.FullName 'slot_pid')
+    $ownerAlive = Test-ProcessAlive $ownerPid
+    $slotAlive = Test-ProcessAlive $slotPid
+    $bothDead = ($null -ne $ownerPid) -and ($null -ne $slotPid) -and (-not $ownerAlive) -and (-not $slotAlive)
+    # 快路径：两个 PID 均可读且都已退出，目录已稳定 30 秒以上——立即回收，不再白等 40 分钟。
+    $fastReclaim = $bothDead -and $age.TotalSeconds -gt $DeadSlotSeconds
+    # 慢路径：读不到任何 PID（旧槽位 / 手工目录）或单个 PID 已退出时，仍按 40 分钟兑底。
+    $slowReclaim = (-not $ownerAlive) -and (-not $slotAlive) -and $age.TotalMinutes -gt $StaleMinutes
+    if ($fastReclaim -or $slowReclaim) {
+      Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+      Write-Host "[cargo-slot] 回收僵尸槽 $($dir.Name)" -ForegroundColor DarkYellow
     }
   }
 }
