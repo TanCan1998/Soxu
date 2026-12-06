@@ -716,3 +716,227 @@ mod tests {
         }
     }
 }
+
+/// Wave D 输入舱文案（Issue #357）。
+///
+/// 这些短语尚未进入 `design-system/soxu/i18n/*.json` 三语真相源（该目录由设计系统
+/// 独占维护），按本文件既有「集中词典」约定先集中在此：渲染文件只引用常量，
+/// 不写裸字符串；待真相源解冻后整体迁入并删除本模块。
+pub mod composer_text {
+    // ---- 待发队列（MultiQueueBar） ----
+    /// 队列条标题前缀。
+    pub const QUEUE_TITLE: &str = "待发指令队列";
+    /// 尚未收到 `QueueUpdated` 事件时的显式空态。
+    pub const QUEUE_WAITING: &str = "等待当前会话的队列事件";
+    /// 队列能力说明（协议 v1 未提供重排与暂停时保持禁用）。
+    pub const QUEUE_PROTOCOL_NOTE: &str = "队列重排与暂停由守护进程维护；协议未提供时按钮保持禁用";
+    /// 上移优先级。
+    pub const QUEUE_MOVE_UP: &str = "上移";
+    /// 下移优先级。
+    pub const QUEUE_MOVE_DOWN: &str = "下移";
+    /// 暂停队列。
+    pub const QUEUE_PAUSE: &str = "暂停";
+    /// 回填到编辑器。
+    pub const QUEUE_REFILL: &str = "回填";
+    /// 提级为热纠偏。
+    pub const QUEUE_PROMOTE: &str = "提级纠偏";
+    /// 撤回排队项。
+    pub const QUEUE_WITHDRAW: &str = "撤回排队";
+
+    /// 页脚左侧快捷投递提示。
+    pub const FOOTER_HINT: &str = "Enter 发送 · Shift+Enter 换行";
+    /// 回合投递方式分段组的无障碍标签。
+    pub const FOOTER_MODE_ARIA: &str = "回合投递方式";
+
+    // ---- 连接与状态微条 ----
+    /// 离线重连微条标题。
+    pub const OFFLINE_TITLE: &str = "正在重连守护进程";
+    /// 离线重连微条说明。
+    pub const OFFLINE_HINT: &str = "草稿与本轮队列已保留；恢复连接后可重试，诊断入口在底栏";
+
+    // ---- 一体化 Agent · 模型 · 思考选择器 ----
+    /// 选择器代理区标题。
+    pub const PICKER_AGENT_SECTION: &str = "原生驱动";
+    /// 选择器模型区标题。
+    pub const PICKER_MODEL_SECTION: &str = "模型";
+    /// 选择器思考区标题。
+    pub const PICKER_THINKING_SECTION: &str = "思考强度";
+    /// 不支持独立思考档位时的默认项。
+    pub const PICKER_DEFAULT_THINKING: &str = "默认";
+    /// 触发器无障碍标签。
+    pub const PICKER_TRIGGER_ARIA: &str = "选择代理、模型与思考强度";
+    /// 代理未声明可用模型。
+    pub const PICKER_NO_MODELS: &str = "该代理未声明可用模型";
+    /// 没有已安装的原生代理。
+    pub const PICKER_NO_AGENTS: &str = "未检测到已安装的原生代理";
+
+    /// 思考档位：低。
+    pub const THINKING_LOW: &str = "低";
+    /// 思考档位：中。
+    pub const THINKING_MEDIUM: &str = "中";
+    /// 思考档位：高。
+    pub const THINKING_HIGH: &str = "高";
+    /// 思考档位：极高。
+    pub const THINKING_XHIGH: &str = "极高";
+    /// 思考档位：最高。
+    pub const THINKING_MAX: &str = "最高";
+
+    // ---- 常驻权限与移交面板 ----
+    /// 权限面板标题。
+    pub const PERMISSION_MENU_TITLE: &str = "执行权限";
+    /// 移交面板标题。
+    pub const HANDOFF_MENU_TITLE: &str = "移交目标：代理 · 模型 · 思考强度";
+    /// 无可用移交目标。
+    pub const HANDOFF_NO_AGENT: &str = "没有检测到可用的原生代理";
+    /// 移交目标未声明模型。
+    pub const HANDOFF_NO_MODEL: &str = "未声明可用模型";
+    /// 移交范围默认思考档位。
+    pub const HANDOFF_DEFAULT_THINKING: &str = "默认";
+
+    // ---- `+` 菜单 ----
+    /// `+` 菜单标题。
+    pub const PLUS_MENU_TITLE: &str = "添加上下文";
+    /// 协议未提供该动作。
+    pub const PLUS_PROTOCOL_MISSING: &str = "协议未提供";
+
+    // ---- 补全弹层 ----
+    /// `#` 补全空态标题。
+    pub const AUTOCOMPLETE_HASH_UNAVAILABLE: &str = "文件索引尚未接通";
+    /// `#` 补全空态说明。
+    pub const AUTOCOMPLETE_HASH_HINT: &str =
+        "右栏文件树接线后在此列出文件与符号；当前不伪造文件补全";
+    /// 补全行的无障碍标签前缀。
+    pub const AUTOCOMPLETE_ARIA: &str = "补全";
+    /// `/` 补全浮层标题。
+    pub const AUTOCOMPLETE_SLASH_TITLE: &str = "技能与命令";
+    /// `@` 补全浮层标题。
+    pub const AUTOCOMPLETE_AGENT_TITLE: &str = "跨代理移交";
+
+    // ---- 底部遥测与会话统计浮层 ----
+    /// 统计浮层标题。
+    pub const STATS_TITLE: &str = "上下文与会话统计";
+    /// 遥测空态读数。
+    pub const STATS_EMPTY: &str = "暂无遥测数据";
+    /// 遥测空态说明。
+    pub const STATS_EMPTY_HINT: &str = "守护进程尚未下发遥测，显示为空态而非伪造数值";
+    /// 展开「更多统计」。
+    pub const STATS_MORE: &str = "更多统计";
+    /// 收起「更多统计」。
+    pub const STATS_LESS: &str = "收起更多统计";
+    /// 统计浮层触发器无障碍标签。
+    pub const STATS_ARIA: &str = "打开上下文与会话统计";
+    /// 遥测行：轮次 / 步数。
+    pub const ROW_TURNS_STEPS: &str = "轮次 / 步数";
+    /// 遥测行：累计 Token。
+    pub const ROW_TOTAL_TOKENS: &str = "累计 Token";
+    /// 遥测行：API 参考费用。
+    pub const ROW_API_COST: &str = "API 参考费用";
+    /// 遥测行：平均速度。
+    pub const ROW_AVG_SPEED: &str = "平均速度";
+    /// 遥测行：峰值速度。
+    pub const ROW_PEAK_SPEED: &str = "峰值速度";
+    /// 遥测行：最近速度。
+    pub const ROW_RECENT_SPEED: &str = "最近速度";
+    /// 遥测行：缓存命中。
+    pub const ROW_CACHE_HIT: &str = "缓存命中";
+    /// 遥测行：缓存观察。
+    pub const ROW_CACHE_NOTE: &str = "缓存观察";
+    /// 遥测行：模型用时。
+    pub const ROW_MODEL_TIME: &str = "模型用时";
+    /// 遥测行：工具用时。
+    pub const ROW_TOOL_TIME: &str = "工具用时";
+    /// 遥测行：首 Token 延迟。
+    pub const ROW_TTFT: &str = "首 Token 延迟";
+
+    // ---- 内联状态与提示 ----
+    /// 已发送。
+    pub const STATUS_SENT: &str = "已发送";
+    /// 等待守护进程确认。
+    pub const STATUS_WAITING_ACK: &str = "请求已发送，等待守护进程确认";
+    /// 空草稿不发送。
+    pub const STATUS_EMPTY: &str = "输入为空，未发送";
+    /// 无会话时不能发送。
+    pub const STATUS_NO_SESSION: &str = "请先打开一个会话，再发送指令";
+    /// 无会话时不能发送或停止。
+    pub const STATUS_NO_SESSION_STOP: &str = "请先打开一个会话，再发送或停止";
+    /// 无会话时不能切换权限。
+    pub const STATUS_NO_SESSION_PERMISSION: &str = "请先打开一个会话，再切换权限";
+    /// 准备期禁止重复提交。
+    pub const STATUS_PREPARING: &str = "运行环境准备中，暂不能提交";
+    /// 离线下发送被阻断。
+    pub const STATUS_OFFLINE_SEND: &str = "守护进程未连接，指令未发出；草稿已保留";
+    /// 离线下停止被阻断。
+    pub const STATUS_OFFLINE_STOP: &str = "守护进程未连接，停止请求未发出";
+    /// 离线下权限切换被阻断。
+    pub const STATUS_OFFLINE_PERMISSION: &str = "守护进程未连接，权限未切换";
+    /// 队列项回填完成。
+    pub const STATUS_QUEUE_REFILLED: &str = "已回填待发任务";
+    /// 队列项撤回请求已提交。
+    pub const STATUS_WITHDRAW_REQUESTED: &str = "撤回排队请求已提交";
+    /// 无可用 Git Diff 引用。
+    pub const STATUS_NO_DIFF: &str = "当前会话没有可引用的 Git Diff";
+    /// 已引用当前 Git Diff。
+    pub const STATUS_DIFF_REFERENCED: &str = "已引用当前 Git Diff";
+    /// 打开文件选择器失败前缀。
+    pub const STATUS_PATH_PROMPT_FAILED: &str = "文件选择器打开失败：";
+    /// 文件选择结果丢失前缀。
+    pub const STATUS_PATH_RESULT_LOST: &str = "文件选择结果丢失：";
+    /// 权限切换成功前缀。
+    pub const STATUS_PERMISSION_CHANGED: &str = "权限已切换为 ";
+    /// 权限切换失败前缀。
+    pub const STATUS_PERMISSION_ROLLED_BACK: &str = "权限切换失败，已回滚为 ";
+    /// 原档位缺失时的回滚文案。
+    pub const STATUS_PERMISSION_PREVIOUS: &str = "原档位";
+    /// 移交目标缺少可用模型前缀。
+    pub const STATUS_HANDOFF_NO_MODEL: &str = "未声明可用模型，无法创建移交：";
+    /// 移交目标缺少可接线动作前缀。
+    pub const STATUS_PLUS_UNAVAILABLE: &str = "尚无可接线协议：";
+
+    /// 无工作区绑定时的会话标签。
+    pub const QUICK_CHAT_LABEL: &str = "快速对话";
+    /// 文件选择器标题（文件）。
+    pub const PICKER_PROMPT_FILES: &str = "选择上下文文件";
+    /// 文件选择器标题（目录）。
+    pub const PICKER_PROMPT_DIRS: &str = "选择工作区目录";
+    /// 上下文标签移除的无障碍前缀。
+    pub const CHIP_REMOVE_ARIA: &str = "移除上下文标签 ";
+    /// 移交胶囊的无障碍标签。
+    pub const CHIP_HANDOFF_ARIA: &str = "取消移交";
+    /// 添加上下文按钮的无障碍标签。
+    pub const PLUS_ARIA: &str = "添加上下文";
+    /// 选择移交代理的无障碍标签。
+    pub const HANDOFF_ARIA: &str = "选择移交代理";
+
+    /// 已加入 `count` 个上下文标签。
+    pub fn chips_added(count: usize) -> String {
+        format!("已加入 {count} 个上下文标签")
+    }
+
+    /// 队列条标题（携带条数）。
+    pub fn queue_title(count: usize) -> String {
+        format!("{QUEUE_TITLE} ({count})")
+    }
+
+    /// 移交范围微开关的无障碍标签。
+    pub fn handoff_scope_aria(label: &str, enabled: bool) -> String {
+        format!(
+            "移交范围：{label}，当前{}",
+            if enabled { "已开启" } else { "已关闭" }
+        )
+    }
+
+    /// 时长格式：`1分34秒`。
+    pub fn duration_minutes_seconds(minutes: u64, seconds: u64) -> String {
+        format!("{minutes}分{seconds}秒")
+    }
+
+    /// 时长格式：`34秒`。
+    pub fn duration_seconds(seconds: u64) -> String {
+        format!("{seconds}秒")
+    }
+
+    /// `lost-controls` 回退微提示（因切换代理或模型自动降级）。
+    pub fn lost_controls(notice: &str) -> String {
+        format!("已按新目标能力自动校准：{notice}")
+    }
+}

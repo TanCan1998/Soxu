@@ -139,6 +139,13 @@ impl WorkbenchShell {
                     cx,
                 );
             }
+            ComposerEvent::SaveDraft(draft) => {
+                // 草稿落盘必须静默成功：不登记在途请求、不弹成功 Toast，避免每次防抖打断输入；
+                // 连接不可用时直接丢弃（底栏连接态已明确提示），只会丢失一次防抖快照。
+                if let Some(connection) = &self.connection {
+                    let _ = connection.request(soxu_protocol::RpcCommand::SaveDraft(draft.clone()));
+                }
+            }
             ComposerEvent::FocusDiff => {
                 self.state.inspector.visible = true;
                 // 变更摘要只携带聚合计数（无逐文件载荷）：打开 Diff 页签、
