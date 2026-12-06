@@ -161,7 +161,7 @@ async fn rpc_handler(
     {
         return (status, Json(RpcResponse::err(req.request_id, err.0))).into_response();
     }
-    let resp = state.handle_transport_rpc(req);
+    let resp = state.handle_transport_rpc(req).await;
     (StatusCode::OK, Json(resp)).into_response()
 }
 
@@ -423,7 +423,7 @@ async fn handle_ws_socket(
                     Some(Ok(Message::Text(raw))) => {
                         match serde_json::from_str::<RpcRequest>(raw.as_str()) {
                             Ok(req) => {
-                                let resp = state.handle_transport_rpc(req);
+                                let resp = state.handle_transport_rpc(req).await;
                                 if !send_json(&mut socket, &resp).await {
                                     break;
                                 }

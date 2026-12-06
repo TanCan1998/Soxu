@@ -92,11 +92,15 @@ pub enum DaemonFeature {
     WorkspaceFileTree,
     /// 工作区注册（打开 / 移除工作区的写入口，Issue #322）。
     WorkspaceRegistry,
+    /// 本机启动环境及 Magpie 路由的只读诊断。
+    EnvironmentDiagnostics,
+    /// 本机原生会话的只读元数据清单。
+    NativeHistoryListing,
 }
 
 impl DaemonFeature {
     /// 全部已知能力位，用于生成声明快照与回归测试。
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::ManagedScripts,
         Self::Schedules,
         Self::Heartbeats,
@@ -104,6 +108,8 @@ impl DaemonFeature {
         Self::WorkspaceDiff,
         Self::WorkspaceFileTree,
         Self::WorkspaceRegistry,
+        Self::EnvironmentDiagnostics,
+        Self::NativeHistoryListing,
     ];
 
     /// 稳定线缆令牌，跨版本不得改名。
@@ -117,6 +123,8 @@ impl DaemonFeature {
             Self::WorkspaceDiff => "workspace_diff",
             Self::WorkspaceFileTree => "workspace_file_tree",
             Self::WorkspaceRegistry => "workspace_registry",
+            Self::EnvironmentDiagnostics => "environment_diagnostics",
+            Self::NativeHistoryListing => "native_history_listing",
         }
     }
 

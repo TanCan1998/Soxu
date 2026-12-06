@@ -304,14 +304,32 @@ impl DaemonState {
         Ok(self)
     }
 
-    pub(crate) fn handle_transport_rpc(self: &Arc<Self>, req: RpcRequest) -> RpcResponse {
-        let Some(runtime) = &self.native_turns else {
-            return self.handle_rpc(req);
-        };
+    pub(crate) async fn handle_transport_rpc(self: &Arc<Self>, req: RpcRequest) -> RpcResponse {
+        use super::discovery::DiscoveryCommand;
+
         let RpcRequest {
             request_id,
             command,
         } = req;
+        let command = match command {
+            RpcCommand::GetEnvironmentDiagnostics => {
+                return self
+                    .handle_readonly_transport_rpc(request_id, DiscoveryCommand::Environment)
+                    .await;
+            }
+            RpcCommand::ListNativeHistory(request) => {
+                return self
+                    .handle_readonly_transport_rpc(request_id, DiscoveryCommand::History(request))
+                    .await;
+            }
+            command => command,
+        };
+        let Some(runtime) = &self.native_turns else {
+            return self.handle_rpc(RpcRequest {
+                request_id,
+                command,
+            });
+        };
         let result = self.dispatch_native(runtime, command);
         match result {
             Ok(data) => RpcResponse::ok(request_id, data),

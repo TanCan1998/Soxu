@@ -1,0 +1,389 @@
+//! 只读环境发现与原生历史的脱敏 RPC 投影。
+
+use super::DaemonState;
+use chrono::{DateTime, Utc};
+use soxu_drivers::{ControlSupport, HistoryEntry, NativeCliKind, discover_history};
+use soxu_protocol::{
+    ActionableError, DaemonFeature, EnvironmentDiagnostics, EnvironmentMode, EnvironmentPresence,
+    ErrorCode, ListNativeHistoryRequest, McpDiagnostics, McpRouteMode, NativeCliDiagnostics,
+    NativeHistoryEntry, NativeHistoryListed, ProbeStatus, RpcResponse, RpcResultData,
+    SkillDiagnostics, SkillRouteMode,
+};
+use std::{
+    env,
+    ffi::OsString,
+    net::{SocketAddr, TcpStream},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use tokio::sync::Semaphore;
+
+const GATEWAY_TIMEOUT: Duration = Duration::from_millis(250);
+const DEFAULT_HISTORY_LIMIT: u32 = 100;
+const MAX_HISTORY_LIMIT: u32 = 200;
+const MAX_QUERY_BYTES: usize = 256;
+
+type ReadEnvironment = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
+pub(super) struct DiscoverySources {
+    magpie_config_dir: Option<PathBuf>,
+    get_env: Box<ReadEnvironment>,
+    workers: Arc<Semaphore>,
+}
+
+impl Default for DiscoverySources {
+    fn default() -> Self {
+        Self {
+            magpie_config_dir: None,
+            get_env: Box::new(|name| env::var_os(name)),
+            workers: Arc::new(Semaphore::new(2)),
+        }
+    }
+}
+
+impl DaemonState {
+    /// 注入宿主选定的配置目录和环境来源。RPC 请求无法指定扫描目录或探测地址。
+    pub fn with_readonly_discovery_environment(
+        mut self,
+        magpie_config_dir: Option<PathBuf>,
+        get_env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+    ) -> Self {
+        self.discovery = DiscoverySources {
+            magpie_config_dir,
+            get_env: Box::new(get_env),
+            ..DiscoverySources::default()
+        };
+        self
+    }
+
+    pub(super) async fn handle_readonly_transport_rpc(
+        self: &Arc<Self>,
+        request_id: String,
+        command: DiscoveryCommand,
+    ) -> RpcResponse {
+        let permit = match self.reserve_discovery(&command) {
+            Ok(permit) => permit,
+            Err(error) => return RpcResponse::err(request_id, error),
+        };
+        let state = Arc::clone(self);
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            state.discovery.execute(command)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(discovery_error(
+                ErrorCode::InternalError,
+                "只读探测任务异常退出",
+            ))
+        });
+        match result {
+            Ok(data) => RpcResponse::ok(request_id, data),
+            Err(error) => RpcResponse::err(request_id, error),
+        }
+    }
+
+    pub(super) fn dispatch_readonly_discovery(
+        &self,
+        command: DiscoveryCommand,
+    ) -> Result<RpcResultData, ActionableError> {
+        let _permit = self.reserve_discovery(&command)?;
+        self.discovery.execute(command)
+    }
+
+    fn reserve_discovery(
+        &self,
+        command: &DiscoveryCommand,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ActionableError> {
+        let feature = match command {
+            DiscoveryCommand::Environment => DaemonFeature::EnvironmentDiagnostics,
+            DiscoveryCommand::History(_) => DaemonFeature::NativeHistoryListing,
+        };
+        self.feature_gate.require(feature).map_err(|mut error| {
+            // 能力开关允许保留未知宿主令牌，但诊断 RPC 不回显这些字符串。
+            error.diagnostic_detail = None;
+            error
+        })?;
+        Arc::clone(&self.discovery.workers)
+            .try_acquire_owned()
+            .map_err(|_| discovery_error(ErrorCode::Conflict, "并发只读探测已达上限"))
+    }
+}
+
+pub(super) enum DiscoveryCommand {
+    Environment,
+    History(ListNativeHistoryRequest),
+}
+
+impl DiscoverySources {
+    fn execute(&self, command: DiscoveryCommand) -> Result<RpcResultData, ActionableError> {
+        match command {
+            DiscoveryCommand::Environment => {
+                Ok(RpcResultData::EnvironmentDiagnostics(self.environment()))
+            }
+            DiscoveryCommand::History(request) => self
+                .history(request)
+                .map(RpcResultData::NativeHistoryListed),
+        }
+    }
+
+    fn environment(&self) -> EnvironmentDiagnostics {
+        let discovery = soxu_magpie::discover_environment_with(
+            self.magpie_config_dir.as_deref(),
+            &self.get_env,
+        );
+        let mode = match discovery.mode {
+            soxu_magpie::EnvironmentMode::MagpieManaged => EnvironmentMode::MagpieManaged,
+            soxu_magpie::EnvironmentMode::StandaloneNative => EnvironmentMode::StandaloneNative,
+        };
+        let gateway = (self.get_env)("MAGPIE_ADDR")
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|address| address.trim().parse::<SocketAddr>().ok())
+            .filter(|address| address.ip().is_loopback() && address.port() != 0);
+        let gateway_latency_ms = gateway.and_then(|address| {
+            let start = Instant::now();
+            TcpStream::connect_timeout(&address, GATEWAY_TIMEOUT).ok()?;
+            u64::try_from(start.elapsed().as_millis()).ok()
+        });
+        let mcp = discovery.magpie.mcp_config;
+        let skills = discovery.magpie.skill_config;
+        let presence = discovery.environment;
+        let profiles = soxu_core::default_agent_catalog();
+        let native_clis = NativeCliKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let binary = kind.binary_name();
+                let cli = discovery
+                    .native_clis
+                    .iter()
+                    .find(|cli| cli.agent.command() == binary);
+                let profile = profiles.iter().find(|profile| profile.agent_id == binary);
+                let executable_status =
+                    cli.map_or(ProbeStatus::NotChecked, |cli| status(cli.executable));
+                let capabilities = kind.capabilities();
+                NativeCliDiagnostics {
+                    agent_id: binary.to_owned(),
+                    display_name: display_name(kind).to_owned(),
+                    binary_name: binary.to_owned(),
+                    installed: executable_status == ProbeStatus::Available,
+                    // 现有发现接口不提供已核验版本。执行任意 PATH 候选会跨越只读边界。
+                    version: None,
+                    executable_status,
+                    config_status: cli
+                        .map_or(ProbeStatus::NotChecked, |cli| status(cli.config_dir)),
+                    supports_thinking: profile.is_some_and(|profile| profile.supports_thinking),
+                    supports_live_steer: capabilities.steer == ControlSupport::Native,
+                    supports_history_listing: capabilities.discover_history,
+                }
+            })
+            .collect();
+        EnvironmentDiagnostics {
+            mode,
+            gateway_marker: status(discovery.magpie.gateway_marker),
+            gateway_checked: gateway.is_some(),
+            gateway_reachable: gateway_latency_ms.is_some(),
+            gateway_latency_ms,
+            mcp: McpDiagnostics {
+                default_mode: mcp.default_mode.map(|mode| match mode {
+                    soxu_magpie::McpRouteMode::Shared => McpRouteMode::Shared,
+                    soxu_magpie::McpRouteMode::Direct => McpRouteMode::Direct,
+                }),
+                setting_status: status(mcp.setting),
+                services_status: status(mcp.entries),
+                shared: mcp.via_router,
+                direct: mcp.direct,
+                unknown: mcp.unknown,
+            },
+            skills: SkillDiagnostics {
+                default_mode: skills.default_mode.map(|mode| match mode {
+                    soxu_magpie::SkillRouteMode::Routed => SkillRouteMode::Routed,
+                    soxu_magpie::SkillRouteMode::Direct => SkillRouteMode::Direct,
+                }),
+                setting_status: status(skills.setting),
+                entries_status: status(skills.entries),
+                routed: skills.via_router,
+                direct: skills.direct,
+                unknown: skills.unknown,
+            },
+            native_clis,
+            environment: EnvironmentPresence {
+                path: presence.path,
+                home: presence.home,
+                userprofile: presence.userprofile,
+                xdg_config_home: presence.xdg_config_home,
+                claude_config_dir: presence.claude_config_dir,
+                codex_home: presence.codex_home,
+                pi_coding_agent_dir: presence.pi_coding_agent_dir,
+                opencode_config_dir: presence.opencode_config_dir,
+                copilot_home: presence.copilot_home,
+                qwen_home: presence.qwen_home,
+                magpie_addr: presence.magpie_addr,
+            },
+        }
+    }
+
+    fn history(
+        &self,
+        request: ListNativeHistoryRequest,
+    ) -> Result<NativeHistoryListed, ActionableError> {
+        let agent = request.agent_id.as_deref();
+        if let Some(agent) = agent {
+            let kind = NativeCliKind::ALL
+                .into_iter()
+                .find(|kind| kind.binary_name() == agent)
+                .ok_or_else(|| discovery_error(ErrorCode::ValidationFailed, "原生代理标识无效"))?;
+            if !kind.capabilities().discover_history {
+                return Err(discovery_error(
+                    ErrorCode::Unsupported,
+                    "该代理的历史格式尚未接入",
+                ));
+            }
+        }
+        let query = request.query.as_deref().unwrap_or_default();
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(discovery_error(
+                ErrorCode::ValidationFailed,
+                "历史搜索词超出长度限制",
+            ));
+        }
+        let query = query.trim().to_lowercase();
+        let limit = request
+            .limit
+            .unwrap_or(DEFAULT_HISTORY_LIMIT)
+            .clamp(1, MAX_HISTORY_LIMIT) as usize;
+        let mut result = NativeHistoryListed::default();
+        for kind in NativeCliKind::ALL {
+            if !kind.capabilities().discover_history
+                || agent.is_some_and(|agent| agent != kind.binary_name())
+            {
+                continue;
+            }
+            let Some(root) = self.history_root(kind)? else {
+                continue;
+            };
+            let listing = discover_history(kind, &root)
+                .map_err(|_| discovery_error(ErrorCode::InternalError, "读取原生历史目录失败"))?;
+            result.skipped += listing.skipped;
+            result.limited |= listing.limited;
+            result
+                .entries
+                .extend(
+                    listing
+                        .entries
+                        .into_iter()
+                        .map(history_summary)
+                        .filter(|entry| {
+                            query.is_empty()
+                                || entry.title.to_lowercase().contains(&query)
+                                || entry.entry_id.to_lowercase().contains(&query)
+                                || entry
+                                    .project_label
+                                    .as_ref()
+                                    .is_some_and(|label| label.to_lowercase().contains(&query))
+                        }),
+                );
+        }
+        result.entries.sort_unstable_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.agent_id.cmp(&b.agent_id))
+                .then_with(|| a.entry_id.cmp(&b.entry_id))
+        });
+        result.limited |= result.entries.len() > limit;
+        result.entries.truncate(limit);
+        Ok(result)
+    }
+
+    fn history_root(&self, kind: NativeCliKind) -> Result<Option<PathBuf>, ActionableError> {
+        let (variable, config, suffix) = match kind {
+            NativeCliKind::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude", "projects"),
+            NativeCliKind::Codex => ("CODEX_HOME", ".codex", "sessions"),
+            NativeCliKind::Pi => ("PI_CODING_AGENT_DIR", ".pi/agent", "sessions"),
+            NativeCliKind::Copilot => ("COPILOT_HOME", ".copilot", "session-state"),
+            NativeCliKind::QwenCode => ("QWEN_HOME", ".qwen", "tmp"),
+            NativeCliKind::OpenCode | NativeCliKind::Antigravity => return Ok(None),
+        };
+        let env_path = |name| {
+            (self.get_env)(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = || {
+            if cfg!(windows) {
+                env_path("USERPROFILE").or_else(|| env_path("HOME"))
+            } else {
+                env_path("HOME")
+            }
+        };
+        let Some(config) = env_path(variable).or_else(|| home().map(|home| home.join(config)))
+        else {
+            return Ok(None);
+        };
+        if !config.is_absolute() {
+            return Err(discovery_error(
+                ErrorCode::ValidationFailed,
+                "原生配置目录必须为绝对路径",
+            ));
+        }
+        Ok(Some(config.join(suffix)))
+    }
+}
+
+fn display_name(kind: NativeCliKind) -> &'static str {
+    match kind {
+        NativeCliKind::ClaudeCode => "Claude Code",
+        NativeCliKind::Codex => "Codex",
+        NativeCliKind::Pi => "Pi",
+        NativeCliKind::OpenCode => "OpenCode",
+        NativeCliKind::Antigravity => "Antigravity",
+        NativeCliKind::Copilot => "Copilot",
+        NativeCliKind::QwenCode => "Qwen Code",
+    }
+}
+
+fn status(status: soxu_magpie::ProbeStatus) -> ProbeStatus {
+    match status {
+        soxu_magpie::ProbeStatus::Available => ProbeStatus::Available,
+        soxu_magpie::ProbeStatus::Missing => ProbeStatus::Missing,
+        soxu_magpie::ProbeStatus::Unreadable => ProbeStatus::Unreadable,
+        soxu_magpie::ProbeStatus::Invalid => ProbeStatus::Invalid,
+        soxu_magpie::ProbeStatus::NotChecked => ProbeStatus::NotChecked,
+    }
+}
+
+fn history_summary(entry: HistoryEntry) -> NativeHistoryEntry {
+    let updated_at = entry
+        .modified
+        .and_then(|time| {
+            let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
+            DateTime::from_timestamp(
+                i64::try_from(elapsed.as_secs()).ok()?,
+                elapsed.subsec_nanos(),
+            )
+        })
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(entry.started_at.as_deref()?)
+                .ok()
+                .map(|time| time.with_timezone(&Utc))
+        });
+    NativeHistoryEntry {
+        title: format!("{} 会话", display_name(entry.kind)),
+        entry_id: entry.id,
+        agent_id: entry.kind.binary_name().to_owned(),
+        // 目录名也可能恰好是用户名或凭据。只投影目录是否存在于元数据中。
+        project_label: entry.cwd.map(|_| "本地工作区".to_owned()),
+        updated_at,
+        read_only: true,
+    }
+}
+
+fn discovery_error(code: ErrorCode, summary: &str) -> ActionableError {
+    ActionableError::new(
+        code,
+        summary,
+        "无法返回本次只读探测结果",
+        "请检查宿主配置或请求参数后重试",
+    )
+}
