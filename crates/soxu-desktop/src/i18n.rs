@@ -1857,6 +1857,8 @@ pub mod right_panel_text {
     pub const ART_DETAIL_TITLE: &str = "产物详情";
     /// 复制动作。
     pub const ART_COPY: &str = "复制";
+    /// 复制禁用原因。
+    pub const ART_COPY_DISABLED: &str = "没有选中可复制的产物正文";
     /// 复制成功。
     pub const ART_COPIED: &str = "产物已复制到剪贴板";
     /// 审阅态：待审阅。

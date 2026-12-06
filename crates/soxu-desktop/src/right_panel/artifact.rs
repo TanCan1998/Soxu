@@ -132,9 +132,11 @@ impl ArtifactState {
         };
     }
 
-    /// 当前条目正文（复制用）。
+    /// 当前选中条目的非空正文（复制用）。
     pub fn selected_body(&self) -> Option<&str> {
-        self.selected_entry().map(|entry| entry.body.as_str())
+        self.selected_entry()
+            .map(|entry| entry.body.as_str())
+            .filter(|body| !body.is_empty())
     }
 }
 
@@ -145,6 +147,20 @@ pub(crate) fn artifact_toolbar<V: PanelHost>(
     cx: &mut Context<V>,
 ) -> gpui::Stateful<Div> {
     let count = state.artifact.entries.len();
+    let copy_enabled = state.artifact.selected_body().is_some();
+    let copy_button = widgets::toolbar_chip_state(
+        "artifact-copy",
+        copy::ART_COPY,
+        false,
+        copy_enabled,
+        palette,
+        None,
+        cx,
+    )
+    .debug_selector(|| "artifact-copy".into())
+    .when(copy_enabled, |button| {
+        button.on_click(cmd(cx, RightPanelCommand::CopyArtifact))
+    });
     div()
         .id("artifact-toolbar")
         .debug_selector(|| "artifact-toolbar".into())
@@ -165,18 +181,17 @@ pub(crate) fn artifact_toolbar<V: PanelHost>(
                 .child(copy::item_count(count)),
         )
         .child(div().flex_1().min_w_0())
-        .child(widgets::toolbar_chip(
-            "artifact-copy",
-            copy::ART_COPY,
-            false,
-            palette,
-            crate::ui::state::WorkbenchAction::Notify {
-                level: crate::ui::state::ToastLevel::Info,
-                title: copy::ART_COPIED.to_owned(),
-                detail: None,
-            },
-            cx,
-        ))
+        .when(!copy_enabled, |toolbar| {
+            toolbar.child(
+                div()
+                    .id("artifact-copy-disabled-reason")
+                    .debug_selector(|| "artifact-copy-disabled-reason".into())
+                    .min_w_0()
+                    .text_color(palette.text_tertiary)
+                    .child(copy::ART_COPY_DISABLED),
+            )
+        })
+        .child(copy_button)
 }
 
 /// 产物页签内容区：空态 / 条目列表 + Markdown 只读预览。

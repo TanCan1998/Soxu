@@ -22,13 +22,36 @@ fn artifact_tab_renders_toolbar_and_empty_state(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("artifact-toolbar").is_some());
 }
 
-/// 产物页签回填条目后渲染列表行与 Markdown 只读预览。
 #[gpui::test]
-fn artifact_rows_render_when_entries_exist(cx: &mut TestAppContext) {
+fn artifact_copy_is_disabled_without_a_selection(cx: &mut TestAppContext) {
     init(cx, TimelineSnapshot::default());
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("原有内容".to_owned()));
+    visual.run_until_parked();
+
     click(visual, "right-tab:1");
+    assert!(
+        visual
+            .debug_bounds("artifact-copy-disabled-reason")
+            .is_some()
+    );
+    click(visual, "artifact-copy");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("原有内容"),
+    );
+}
+
+const ARTIFACT_BODY: &str = "# 计划 A\n\n- 步骤一\n- 步骤二";
+
+fn mount_filled_artifact(cx: &mut TestAppContext) -> VisualTestContext {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    click(&mut visual, "right-tab:1");
     window
         .update(cx, |shell, _, cx| {
             shell
@@ -39,7 +62,7 @@ fn artifact_rows_render_when_entries_exist(cx: &mut TestAppContext) {
                     id: "plan-1".to_owned(),
                     title: "计划 A".to_owned(),
                     kind: crate::right_panel::artifact::ArtifactKind::Plan,
-                    body: "# 计划 A\n\n- 步骤一\n- 步骤二".to_owned(),
+                    body: ARTIFACT_BODY.to_owned(),
                     review: ArtifactReviewState::Pending,
                 }]);
             assert_eq!(shell.state.right_panel.artifact.entries.len(), 1);
@@ -62,11 +85,35 @@ fn artifact_rows_render_when_entries_exist(cx: &mut TestAppContext) {
             );
         })
         .expect("视图同步断言");
+    visual
+}
+
+/// 产物页签回填条目后渲染列表行与 Markdown 只读预览。
+#[gpui::test]
+fn artifact_rows_render_when_entries_exist(cx: &mut TestAppContext) {
+    let mut visual = mount_filled_artifact(cx);
     let body = visual.debug_bounds("artifact-body");
     let row = visual.debug_bounds("artifact-row:0");
     assert!(
         body.is_some() && row.is_some(),
         "产物页签应渲染正文区与列表行：body={body:?} row={row:?}"
+    );
+}
+
+#[gpui::test]
+fn artifact_copy_writes_selected_markdown_to_clipboard(cx: &mut TestAppContext) {
+    let mut visual = mount_filled_artifact(cx);
+    assert!(
+        visual
+            .debug_bounds("artifact-copy-disabled-reason")
+            .is_none()
+    );
+    click(&mut visual, "artifact-copy");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(ARTIFACT_BODY),
     );
 }
 
