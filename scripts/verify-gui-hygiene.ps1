@@ -11,13 +11,15 @@
     4. 旧 ui::widgets / ui::text_field 引用；
     5. 非 tokens.rs / palette.rs 中的裸 rgb( / rgba( / hsla(，以及未登记于 tokens 的魔术 px(...)；
     6. 渲染代码中的裸中文字符串字面量（tracing::* 日志除外）。
-  另对新增/重构渲染文件输出体量预警：> 500 行 warning，> 750 行标记 BLOCK。
+  另对新增/重构渲染文件输出体量预警：> 500 行 warning；> 750 行时只有「新增文件」
+  与 -Strict 模式标记 BLOCK，基准提交前既存的存量文件标 WARN-SIZE 且不阻塞退出。
 
 .PARAMETER Strict
   全仓无豁免检查 crates/soxu-ui/src 与 crates/soxu-desktop/src（Wave F 收口用）。
 
 .PARAMETER BaseRef
-  增量模式对比基准，默认自动探测 origin/main → main → HEAD。
+  增量模式对比基准，默认自动探测 origin/main → main；两者均无法解析时不再静默回退
+  HEAD（那会让门禁变成永远无可比对、永远 PASS），而是显式报错并以退出码 2 结束。
 
 .PARAMETER EmitBaseline
   输出当前全仓违例基线片段（每个渲染文件一行），供维护 $LegacyBaseline。
@@ -51,7 +53,19 @@ $scanRoots = @(
   (Join-Path $repoRoot "crates/soxu-ui/src"),
   (Join-Path $repoRoot "crates/soxu-desktop/src")
 )
-$skipFileNames = @("i18n_generated.rs", "tokens.rs", "i18n.rs", "palette.rs")
+# 精确仓库相对路径白名单：只有「集中词典 / 令牌源 / 生成物」允许承载裸中文与颜色常量。
+# 早期版本按叶子名豁免，任何同名文件（如 `crates/soxu-ui/src/theme/i18n.rs`）都会被整文件跳过。
+$skipFilePaths = @(
+  "crates/soxu-ui/src/labels.rs",
+  "crates/soxu-ui/src/theme/tokens.rs",
+  "crates/soxu-ui/src/theme/palette.rs",
+  "crates/soxu-desktop/src/i18n.rs",
+  "crates/soxu-desktop/src/i18n_generated.rs"
+)
+$skipFileSet = [System.Collections.Generic.HashSet[string]]::new(
+  [string[]]$skipFilePaths,
+  [System.StringComparer]::OrdinalIgnoreCase
+)
 
 # 历史旧文件基线：Wave A1 之前主线既存的违例计数上限。
 # 增量模式下这些文件允许保持既有数量，但绝不允许新增；Strict 模式忽略本表。
@@ -149,13 +163,61 @@ function Get-ChangedRustFiles([string]$Base) {
   return @($set)
 }
 
+# 基准提交里已存在的受管文件集合：用于区分「存量超长文件」与「本轮新增超长文件」。
+function Get-BaseFileSet([string]$Base) {
+  $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  if ([string]::IsNullOrWhiteSpace($Base)) { return ,$set }
+  $gitArgs = @("-C", $repoRoot, "-c", "core.quotepath=false", "-c", "i18n.logOutputEncoding=utf-8")
+  $trees = & git @gitArgs ls-tree -r --name-only $Base 2>$null
+  foreach ($line in @($trees)) {
+    if (-not [string]::IsNullOrWhiteSpace($line)) { [void]$set.Add(([string]$line).Trim()) }
+  }
+  return ,$set
+}
+
+# 解析失败必须 fail-loud：静默回退 HEAD 会让「增量门禁」永远无可比对内容而恒 PASS。
 function Resolve-BaseRef([string]$Requested) {
   if (-not [string]::IsNullOrWhiteSpace($Requested)) { return $Requested }
   foreach ($candidate in @("origin/main", "main")) {
     & git -C $repoRoot rev-parse --verify --quiet "$candidate" *> $null
     if ($LASTEXITCODE -eq 0) { return $candidate }
   }
-  return "HEAD"
+  return ""
+}
+
+# 只裁掉真正的行注释：字面量内的 `//`（如 `"https://..."`）不能被当成注释起点，
+# 否则该行字面量被截断成未闭合引号，raw-cjk / unicode-icon 等规则会静默漏检。
+function Split-CodeAndComment([string]$line) {
+  $inString = $false
+  $index = 0
+  while ($index -lt $line.Length) {
+    $ch = $line[$index]
+    if ($inString) {
+      if ($ch -eq [char]0x5C) { $index += 2; continue }
+      if ($ch -eq [char]0x22) { $inString = $false }
+      $index++
+      continue
+    }
+    if ($ch -eq [char]0x22) { $inString = $true; $index++; continue }
+    if ($ch -eq [char]0x2F -and $index + 1 -lt $line.Length -and $line[$index + 1] -eq [char]0x2F) {
+      return $line.Substring(0, $index)
+    }
+    $index++
+  }
+  return $line
+}
+
+# 透明黑兜底（rgba(0,0,0,0) / rgb(0,0,0)，含任意合理空格）不构成视觉违例：
+# 它表达的是「无颜色」，与硬编码品牌色 / 魔术色是两类东西。hsla 不享受该豁免。
+function Test-TransparentBlack($ColorMatch) {
+  if ($ColorMatch.Groups[1].Value -eq "hsla") { return $false }
+  $args = @($ColorMatch.Groups[2].Value -split ',' | ForEach-Object { $_.Trim() })
+  if ($args.Count -lt 3) { return $false }
+  foreach ($arg in $args) {
+    if ($arg -notmatch '^\d+(?:\.\d+)?$') { return $false }
+    if ([double]$arg -ne 0) { return $false }
+  }
+  return $true
 }
 
 function Test-RenderFile([string]$relativePath) {
@@ -164,7 +226,7 @@ function Test-RenderFile([string]$relativePath) {
   if (-not ($normalized.StartsWith("crates/soxu-ui/src/") -or $normalized.StartsWith("crates/soxu-desktop/src/"))) { return $false }
   if ($normalized -match '/tests/' -or $normalized -match '^crates/[^/]+/tests/') { return $false }
   $leaf = Split-Path -Leaf $normalized
-  if ($skipFileNames -contains $leaf) { return $false }
+  if ($skipFileSet.Contains($normalized)) { return $false }
   # 测试模块拆分文件（*_tests.rs / tests.rs）不参与视觉卫生门禁。
   if ($leaf -match '_tests\.rs$' -or $leaf -eq 'tests.rs') { return $false }
   return $true
@@ -183,9 +245,7 @@ function Get-FileViolations([string]$relativePath) {
   for ($index = 0; $index -lt $lines.Count; $index++) {
     $raw = $lines[$index]
     if ($raw -match '^\s*#\[cfg\(test\)\]') { break }
-    $code = $raw
-    $commentIndex = $code.IndexOf("//")
-    if ($commentIndex -ge 0) { $code = $code.Substring(0, $commentIndex) }
+    $code = Split-CodeAndComment $raw
     if ([string]::IsNullOrWhiteSpace($code)) { continue }
     $lineNumber = $index + 1
     $literals = @(Get-StringLiterals $code)
@@ -215,8 +275,17 @@ function Get-FileViolations([string]$relativePath) {
       $violations.Add([pscustomobject]@{ File = $relativePath; Line = $lineNumber; Rule = "legacy-widget"; Detail = $code.Trim() })
     }
 
-    if ($code -match '\brgba?\(|\bhsla\(') {
-      $violations.Add([pscustomobject]@{ File = $relativePath; Line = $lineNumber; Rule = "raw-color"; Detail = $code.Trim() })
+    if ($code -match '\b(rgba?|hsla)\(') {
+      $colorMatches = [regex]::Matches($code, '\b(rgba?|hsla)\(([^()]*)\)')
+      # 出现开括号但本行无闭合（跨行写法）时保守报违例，不做透明判定。
+      $rawColor = $colorMatches.Count -eq 0
+      foreach ($colorMatch in $colorMatches) {
+        if (Test-TransparentBlack $colorMatch) { continue }
+        $rawColor = $true
+      }
+      if ($rawColor) {
+        $violations.Add([pscustomobject]@{ File = $relativePath; Line = $lineNumber; Rule = "raw-color"; Detail = $code.Trim() })
+      }
     }
 
     foreach ($m in [regex]::Matches($code, 'px\(\s*(\d+(?:\.\d+)?)\s*\)')) {
@@ -238,6 +307,7 @@ function Get-LineCount([string]$relativePath) {
 # ---- 目标文件集合 ----
 $mode = if ($Strict) { "strict" } elseif ($EmitBaseline) { "baseline" } else { "incremental" }
 $targets = [System.Collections.Generic.List[string]]::new()
+$baseFileSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 if ($Strict -or $EmitBaseline) {
   foreach ($root in $scanRoots) {
@@ -250,6 +320,12 @@ if ($Strict -or $EmitBaseline) {
   $targets = @($targets | Sort-Object -Unique)
 } else {
   $base = Resolve-BaseRef $BaseRef
+  if ([string]::IsNullOrWhiteSpace($base)) {
+    # fail-loud：静默回退 HEAD 会让「增量门禁」永远无可比对内容而恒 PASS。
+    Write-Host "[gui-hygiene][ERROR] 无法解析基准引用（origin/main 与 main 均不可用），请显式传 -BaseRef <ref>" -ForegroundColor Red
+    exit 2
+  }
+  $baseFileSet = Get-BaseFileSet $base
   foreach ($changed in Get-ChangedRustFiles $base) {
     if (Test-RenderFile $changed) { $targets.Add($changed) }
   }
@@ -264,14 +340,23 @@ if ($targets.Count -eq 0) {
 # ---- 收集违例与体量 ----
 $allViolations = [System.Collections.Generic.List[object]]::new()
 $sizeWarnings = [System.Collections.Generic.List[string]]::new()
+$sizeExisting = [System.Collections.Generic.List[string]]::new()
 $sizeBlocks = [System.Collections.Generic.List[string]]::new()
 foreach ($file in $targets) {
   foreach ($v in (Get-FileViolations $file)) { $allViolations.Add($v) }
   $count = Get-LineCount $file
-  if ($count -gt 750) {
-    $sizeBlocks.Add("$file ($count 行 > 750)")
-  } elseif ($count -gt 500) {
+  if ($count -le 500) { continue }
+  if ($count -le 750) {
     $sizeWarnings.Add("$file ($count 行 > 500)")
+    continue
+  }
+  # 体量语义：基准提交前已存在（或在 LegacyBaseline 中）的超长文件只告警，
+  # 只有「本轮新增」或 -Strict 收口时才按 750 行阻塞。
+  $isExisting = -not $Strict -and ($LegacyBaseline.Contains($file) -or $baseFileSet.Contains($file))
+  if ($isExisting) {
+    $sizeExisting.Add("$file ($count 行 > 750)")
+  } else {
+    $sizeBlocks.Add("$file ($count 行 > 750)")
   }
 }
 
@@ -301,8 +386,9 @@ foreach ($file in ($byFile.Keys | Sort-Object)) {
   }
 }
 
-foreach ($block in $sizeBlocks) { Write-Host "[gui-hygiene][BLOCK] 渲染文件体量超 750 行：$block" -ForegroundColor Yellow }
 foreach ($warning in $sizeWarnings) { Write-Host "[gui-hygiene][WARN] 渲染文件体量超 500 行：$warning" -ForegroundColor DarkYellow }
+foreach ($existing in $sizeExisting) { Write-Host "[gui-hygiene][WARN-SIZE] 存量渲染文件超 750 行（增量基线豁免，不阻塞退出）：$existing" -ForegroundColor DarkYellow }
+foreach ($block in $sizeBlocks) { Write-Host "[gui-hygiene][BLOCK] 渲染文件体量超 750 行：$block" -ForegroundColor Yellow }
 
 if ($regressions.Count -gt 0) {
   Write-Host "[gui-hygiene] 模式=$mode：检查 $($targets.Count) 个文件，发现 $($regressions.Count) 个文件存在新增视觉卫生违例" -ForegroundColor Red
@@ -317,19 +403,19 @@ if ($regressions.Count -gt 0) {
     Write-Host ("  {0}:{1} [{2}] {3}" -f $v.File, $v.Line, $v.Rule, $v.Detail) -ForegroundColor DarkGray
     $shown++
   }
-  if ($Strict -and $sizeBlocks.Count -gt 0) {
-    Write-Host "[gui-hygiene] -Strict 下超 750 行按阻塞处理" -ForegroundColor Red
+  if ($sizeBlocks.Count -gt 0) {
+    Write-Host "[gui-hygiene] 超 750 行新增渲染文件（或 -Strict 收口）按阻塞处理" -ForegroundColor Red
   }
   exit 1
 }
 
-if ($Strict -and $sizeBlocks.Count -gt 0) {
-  Write-Host "[gui-hygiene] -Strict 收口失败：$($sizeBlocks.Count) 个渲染文件超过 750 行阻塞阈值" -ForegroundColor Red
+if ($sizeBlocks.Count -gt 0) {
+  Write-Host "[gui-hygiene] 体量阻塞：$($sizeBlocks.Count) 个新增渲染文件（或 -Strict 收口）超过 750 行" -ForegroundColor Red
   exit 1
 }
 
 $glyphCount = @($allViolations | Where-Object { $_.Rule -eq "unicode-icon" }).Count
 if (-not $Quiet) {
-  Write-Host ("[gui-hygiene] 模式={0}：检查 {1} 个渲染文件，无新增违例（PASS）｜既有基线文件 {2} 个｜Unicode 图标残留 {3} 处待 Wave B+ 清零" -f $mode, $targets.Count, $byFile.Count, $glyphCount) -ForegroundColor Green
+  Write-Host ("[gui-hygiene] 模式={0}：检查 {1} 个渲染文件，无新增违例（PASS）｜既有基线文件 {2} 个｜存量超长（>750 行）{3} 个仅告警｜Unicode 图标残留 {4} 处待 Wave B+ 清零" -f $mode, $targets.Count, $byFile.Count, $sizeExisting.Count, $glyphCount) -ForegroundColor Green
 }
 exit 0
