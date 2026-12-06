@@ -26,7 +26,7 @@ fn sibling_counts(
     cx: &mut TestAppContext,
 ) -> [usize; 6] {
     window
-        .update(cx, |shell, _, cx| {
+        .update(cx, |shell, _, _cx| {
             [
                 shell.titlebar.entity_id(),
                 shell.sidebar.entity_id(),
