@@ -222,7 +222,6 @@ fn render_diagnostics(
 }
 
 /// 原生 CLI 标识 → 官方品牌矢量。
-/// 原生 CLI 标识 → 官方品牌矢量。
 fn brand_icon(agent_id: &str) -> BrandIcon {
     match agent_id {
         "claude" => BrandIcon::Claude,
@@ -327,12 +326,23 @@ fn render_history(
                     .child(e2::HISTORY_TITLE),
             )
             .child(
-                Button::new("inspector-history-all", e2::HISTORY_FETCH)
-                    .variant(ButtonVariant::Secondary)
-                    .disabled(!context.native_history)
-                    .on_click(load_all),
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(spacing::SPACE_1_PX))
+                    .child(
+                        Button::new("inspector-history-all", e2::HISTORY_FETCH)
+                            .variant(ButtonVariant::Secondary)
+                            .disabled(!context.native_history)
+                            .on_click(load_all),
+                    )
+                    .children(
+                        (!context.native_history)
+                            .then(|| Badge::new(e2::CLI_CAPABILITY_MISSING, BadgeTone::Warning)),
+                    ),
             ),
     );
+    block = block.child(note_line(e2::HISTORY_WRITE_UNAVAILABLE, palette));
     match &data.history {
         Load::Idle => block.child(note_line(e2::HISTORY_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::HISTORY_LOADING, palette)),
@@ -405,7 +415,29 @@ fn render_history(
                                     .text_color(palette.text_primary)
                                     .child(normalize_title(&entry.title)),
                             )
-                            .child(Badge::new(entry.agent_id.clone(), BadgeTone::Neutral)),
+                            .child(Badge::new(entry.agent_id.clone(), BadgeTone::Neutral))
+                            .when(entry.read_only, |row| {
+                                row.child(Badge::new(e2::HISTORY_READ_ONLY, BadgeTone::Neutral))
+                            })
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!(
+                                        "history-resume:{}",
+                                        entry.entry_id
+                                    )),
+                                    e2::HISTORY_RESUME,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(true),
+                            )
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!("history-fork:{}", entry.entry_id)),
+                                    e2::HISTORY_FORK,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(true),
+                            ),
                     );
                 }
             }
@@ -417,48 +449,6 @@ fn render_history(
 fn normalize_title(title: &str) -> String {
     let masked = mask_private_ipv4(title);
     SharedString::from(masked.split_whitespace().collect::<Vec<_>>().join(" ")).to_string()
-}
-
-/// 脱敏后的环境摘要（复制到剪贴板/Issue 的纯文本）。
-pub(super) fn summary(data: &InspectorData) -> String {
-    let Some(diagnostics) = data.diagnostics.ready() else {
-        return data.diagnostics.error().unwrap_or_default().to_owned();
-    };
-    let mut lines = Vec::new();
-    lines.push(e2::environment_summary(mode_label(diagnostics.mode)));
-    lines.push(e2::gateway_summary(
-        if diagnostics.gateway_reachable {
-            e2::REACHABLE
-        } else {
-            e2::UNREACHABLE
-        },
-        diagnostics
-            .gateway_latency_ms
-            .map_or_else(|| "-".to_owned(), |latency| latency.to_string()),
-    ));
-    lines.push(e2::mcp_summary(
-        diagnostics.mcp.shared,
-        diagnostics.mcp.direct,
-        diagnostics.mcp.unknown,
-    ));
-    lines.push(e2::skill_summary(
-        diagnostics.skills.routed,
-        diagnostics.skills.direct,
-        diagnostics.skills.unknown,
-    ));
-    for cli in &diagnostics.native_clis {
-        lines.push(format!(
-            "CLI {}：{} {}",
-            cli.agent_id,
-            if cli.installed {
-                e2::CLI_INSTALLED
-            } else {
-                e2::CLI_NOT_INSTALLED
-            },
-            cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN)
-        ));
-    }
-    mask_private_ipv4(&lines.join("\n"))
 }
 
 #[cfg(test)]

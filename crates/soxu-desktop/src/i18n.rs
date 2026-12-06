@@ -1768,6 +1768,7 @@ pub mod wave_e2_text {
     pub(crate) const HISTORY_SUPPORT: &str = "历史可读";
     pub(crate) const HISTORY_TITLE: &str = "本机原生历史（只读）";
     pub(crate) const HISTORY_FETCH: &str = "读取最近 50 条";
+    pub(crate) const CLI_CAPABILITY_MISSING: &str = "旧端未声明该能力";
     pub(crate) const HISTORY_IDLE: &str = "尚未读取原生历史";
     pub(crate) const HISTORY_LOADING: &str = "正在读取…";
     pub(crate) const HISTORY_EMPTY: &str = "没有可读的原生历史条目";
@@ -1959,4 +1960,11 @@ pub mod wave_e2_text {
     pub(crate) fn onboarding_pairing_code(code: impl std::fmt::Display) -> String {
         format!("当前配对码：{code}")
     }
+
+    // ── R1b：原生历史只读边界与诊断降级提示 ──
+    pub(crate) const HISTORY_RESUME: &str = "原位续接";
+    pub(crate) const HISTORY_FORK: &str = "分叉为新会话";
+    pub(crate) const HISTORY_WRITE_UNAVAILABLE: &str =
+        "当前协议未提供原生历史写入（续接/分叉）能力，此处只读展示";
+    pub(crate) const HISTORY_READ_ONLY: &str = "只读";
 }

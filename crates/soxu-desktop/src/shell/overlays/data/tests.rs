@@ -52,6 +52,23 @@ fn load_only_requests_when_not_ready() {
 }
 
 #[test]
+fn diagnostics_and_history_failures_are_terminal_until_explicit_refresh() {
+    let mut data = InspectorData {
+        diagnostics: Load::Failed("boom".to_owned()),
+        history: Load::Failed("boom".to_owned()),
+        ..InspectorData::default()
+    };
+    assert!(!data.begin_diagnostics(), "失败是稳定终态，不得自动重发");
+    assert!(
+        !data.begin_history(String::new()),
+        "历史失败同样不得自动重发"
+    );
+    data.force_history();
+    assert!(data.history.is_idle(), "显式刷新先复位终态");
+    assert!(data.begin_history(String::new()));
+}
+
+#[test]
 fn inbox_filter_confines_selection_and_tracks_unread() {
     let context = context();
     let mut inbox = InboxData::default();

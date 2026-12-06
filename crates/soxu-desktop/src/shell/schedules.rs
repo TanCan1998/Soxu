@@ -11,7 +11,6 @@ use soxu_ui::sp;
 
 use super::WorkbenchShell;
 use crate::i18n::{MsgKey, text::shell as copy};
-use crate::layout::PanelVisibility;
 use crate::schedules::{CadenceKind, SCHEDULE_HIT_TARGET_MIN_PX, ScheduleForm, view};
 use crate::ui::requests::{PendingRequestKind, RequestContext, ScheduleWriteAction};
 use crate::ui::state::WorkbenchAction;
@@ -397,14 +396,18 @@ impl WorkbenchShell {
         if self.state.modal_open() {
             return;
         }
-        if self.current_plan().sidebar == PanelVisibility::Docked {
-            if !self.state.sidebar.visible {
-                self.dispatch_workbench(WorkbenchAction::ToggleSidebar, window, cx);
-            }
-        } else if !self.state.overlay.left_drawer_open() {
-            self.dispatch_workbench(WorkbenchAction::ToggleSidebar, window, cx);
-        }
-        if !self.state.import_history_open {
+        // 统一入口：不再展开旧的左抽屉导入面板，而是打开新版诊断/历史模态并请求权威历史。
+        self.dispatch_workbench(
+            WorkbenchAction::OpenModal(crate::modals::ModalKind::Inspector),
+            window,
+            cx,
+        );
+        self.overlay_host.update(cx, |host, cx| {
+            host.inspector_mut().show_history = true;
+            cx.notify();
+        });
+        self.load_native_history(None, cx);
+        if self.state.import_history_open {
             self.dispatch_workbench(WorkbenchAction::ToggleImportHistory, window, cx);
         }
     }

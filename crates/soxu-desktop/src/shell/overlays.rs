@@ -25,6 +25,7 @@ pub(super) mod data;
 pub(super) mod inbox;
 pub(super) mod inspector;
 mod inspector_env;
+mod inspector_summary;
 pub(super) mod onboarding;
 pub(super) mod pairing;
 mod render;
@@ -304,7 +305,7 @@ impl OverlayHost {
 
     /// 脱敏后的环境摘要（诊断未就绪时为空）。
     pub(in crate::shell) fn environment_summary(&self) -> String {
-        inspector::summary(&self.inspector)
+        inspector_summary::summary(&self.inspector)
     }
 
     /// 调度表单控件（名称、节奏取值、目标 agent、触发指令）。
