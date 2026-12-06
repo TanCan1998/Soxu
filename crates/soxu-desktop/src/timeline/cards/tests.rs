@@ -227,6 +227,83 @@ fn five_card_kinds_project_into_timeline_rows() {
     assert!(row.expanded);
 }
 
+/// P1-5：协议 `ToolCardSnapshot` → 视图目标的限流接线（生产路径，非仅单测）。
+#[test]
+fn project_tool_target_enforces_production_limits() {
+    use soxu_protocol::{ToolCallCategory, ToolCallStatus, ToolCardSnapshot};
+
+    let base = |category, status, exit_code, lines: Vec<&str>| ToolCardSnapshot {
+        tool_call_id: "t".to_owned(),
+        category,
+        title: String::new(),
+        summary: "修改 a.rs (+24 -5)".to_owned(),
+        status,
+        duration_ms: Some(300),
+        mcp_route: None,
+        preview_lines: lines.into_iter().map(str::to_owned).collect(),
+        hidden_lines_count: 0,
+        exit_code,
+        linked_subagent_id: None,
+    };
+
+    // 只读探索：6 条路径 → 保留 4，隐藏 2。
+    let read = project_tool_target(&base(
+        ToolCallCategory::ReadGroup,
+        ToolCallStatus::Succeeded,
+        None,
+        vec!["a", "b", "c", "d", "e", "f"],
+    ));
+    assert_eq!(read.visible_line_count(), ACTIVITY_PREVIEW_LIMIT);
+    assert_eq!(read.hidden_lines_count, 2);
+    assert_eq!(read.kind, ToolKind::ReadGroup);
+
+    // 终端失败：40 行 → 只保留末尾 25 行。
+    let lines: Vec<String> = (0..40).map(|i| format!("error[{i}]")).collect();
+    let mut snapshot = base(
+        ToolCallCategory::TerminalExec,
+        ToolCallStatus::Failed,
+        Some(101),
+        Vec::new(),
+    );
+    snapshot.preview_lines = lines.clone();
+    let terminal = project_tool_target(&snapshot);
+    assert_eq!(terminal.visible_line_count(), TERMINAL_FAILURE_TAIL_LINES);
+    assert_eq!(
+        terminal.preview_lines.first().map(String::as_str),
+        Some("error[15]")
+    );
+    assert_eq!(
+        terminal.preview_lines.last().map(String::as_str),
+        Some("error[39]")
+    );
+    assert_eq!(terminal.hidden_lines_count, 15);
+
+    // 文件编辑：差异着色数字从摘要解析；超过 400 行截断。
+    let mut edit = base(
+        ToolCallCategory::FileEdit,
+        ToolCallStatus::Succeeded,
+        Some(0),
+        Vec::new(),
+    );
+    edit.preview_lines = (0..528).map(|i| format!("line{i}")).collect();
+    let projected = project_tool_target(&edit);
+    assert_eq!(projected.additions, 24);
+    assert_eq!(projected.deletions, 5);
+    assert_eq!(projected.visible_line_count(), DIFF_PREVIEW_MAX_LINES);
+    assert_eq!(projected.hidden_lines_count, 128);
+
+    // MCP：路由徽章与耗时透传，不做行截断。
+    let mcp = project_tool_target(&base(
+        ToolCallCategory::McpCall,
+        ToolCallStatus::Succeeded,
+        None,
+        vec!["x"],
+    ));
+    assert_eq!(mcp.kind, ToolKind::Mcp);
+    assert_eq!(mcp.duration_ms, Some(300));
+    assert_eq!(mcp.visible_line_count(), 1);
+}
+
 #[test]
 fn activity_groups_merge_only_consecutive_same_kind() {
     let groups = merge_activity_groups(&[
