@@ -1932,6 +1932,15 @@ pub mod right_panel_text {
         format!("删除批注 {anchor}")
     }
 
+    /// 分隔条无障碍名称。
+    pub const SPLITTER_SIDEBAR: &str = "调整左栏宽度";
+    /// 分隔条无障碍名称。
+    pub const SPLITTER_INSPECTOR: &str = "调整右栏宽度";
+    /// 分隔条当前宽度的无障碍读数。
+    pub fn splitter_width(width: f32) -> String {
+        format!("{width:.0} 像素")
+    }
+
     // ---- 全宽审阅 ----
     /// 全宽审阅按钮文案。
     pub const REVIEW_FULL_WIDTH_ON: &str = "全宽审阅";
