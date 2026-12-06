@@ -35,6 +35,17 @@ pub fn translucent_hsla(token: u32) -> Hsla {
     rgba(token).into()
 }
 
+/// 官方品牌色常量：与 `apps/mobile-web/src/components/AgentIcon.tsx` 的
+/// `AGENT_BRAND_COLORS` 一致，属于外部品牌口径，不参与主题插值。
+pub mod brand {
+    /// 克劳德（Claude Code）品牌色。
+    pub const CLAUDE: u32 = 0xD97757;
+    /// Antigravity 品牌色。
+    pub const AGY: u32 = 0x4388F0;
+    /// Qwen Code 品牌色。
+    pub const QWEN: u32 = 0x615CED;
+}
+
 /// 语义色板：把一组语义令牌映射为 GPUI [`Hsla`]，供视图直接着色。
 ///
 /// 每个字段都在文档注释中标明其对应的源令牌路径，保证与 `tokens.json` 的映射可审计。
@@ -231,6 +242,22 @@ impl Palette {
             semantic_handoff: solid_hsla(light::SEMANTIC_HANDOFF),
             semantic_code_wash: translucent_hsla(light::SEMANTIC_CODE_WASH),
         }
+    }
+
+    /// 以指定强调色重算全部强调派生色，其余字段保持不变。
+    ///
+    /// 派生规则（供动态强调色切换与 `Palette::lerp` 过渡共用同一中间态）：
+    /// - `semantic_accent` = 强调色本体（不透明）；
+    /// - `semantic_accent_soft` = 同色相 alpha 0.15（柔性底）；
+    /// - `semantic_accent_border` = 同色相 alpha 0.38（边框）；
+    /// - `interaction_selection` = 同色相 alpha 0.30（文本选区）。
+    pub fn with_accent(mut self, accent: Hsla) -> Self {
+        let base = Hsla { a: 1.0, ..accent };
+        self.semantic_accent = base;
+        self.semantic_accent_soft = Hsla { a: 0.15, ..base };
+        self.semantic_accent_border = Hsla { a: 0.38, ..base };
+        self.interaction_selection = Hsla { a: 0.30, ..base };
+        self
     }
 
     /// 两套色板的逐通道插值（主题短过渡用，`pages/07` §7.1 的 `blend` 语义）。
