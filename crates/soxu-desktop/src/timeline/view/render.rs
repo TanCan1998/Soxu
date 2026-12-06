@@ -432,10 +432,12 @@ impl TimelineView {
                     &focus,
                     palette,
                 );
-                activate(button, cx, move |_, _, cx| {
+                activate(button, cx, move |this, _, cx| {
                     cx.emit(super::TimelineEvent::QuoteSelection {
                         text: quote_text.clone(),
                     });
+                    // 引用已写入输入舱：立即收起浮层，避免遮挡阅读列。
+                    this.clear_quote(cx);
                     cx.stop_propagation();
                 })
             })

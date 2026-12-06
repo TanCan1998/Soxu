@@ -1,0 +1,323 @@
+//! 输入舱浮层外壳：锚定定位、点外关闭、补全弹层与共用的行/分组构件。
+//!
+//! 浮层四要素（`soxu_gui_visual_spec` §4）：`deferred(anchored(..))` 脱离裁切、
+//! `.occlude()` 拦截穿透、点外关闭（`popup::dismissible`）、边缘钳制并向上翻转。
+//! 键盘隔离由输入舱捕获层保证：`Esc` 关闭当前浮层且不冒泡到底层 `StopTurn`。
+//!
+//! 具体面板：一体化选择器与统计详单在 `panels.rs`，`+`/权限/移交在 `menus.rs`。
+
+use gpui::{
+    AnyElement, Div, ElementId, IntoElement, ParentElement, Pixels, Point, SharedString, Styled,
+    Window, div, point, prelude::*, px,
+};
+use soxu_ui::{Icon, popup};
+
+use super::keys::activate_control;
+use super::render::ViewSnapshot;
+use super::{ComposerMenu, ComposerView};
+use crate::composer::autocomplete::AutocompleteKind;
+use crate::composer::{picker, spec};
+use crate::i18n::composer_text as copy;
+use crate::theme::gpui_colors::Palette;
+use crate::tokens::{radius, spacing, typography};
+
+impl ComposerView {
+    /// 打开中的浮层统一出口：`None` 表示没有浮层。
+    pub(crate) fn render_overlay(
+        &mut self,
+        snap: &ViewSnapshot,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(auto) = self.autocomplete.clone() {
+            let height = px(
+                spec::AUTOCOMPLETE_ROW_HEIGHT_PX * auto.visible_rows() as f32 + spacing::SPACE_8_PX,
+            );
+            let anchor = self.overlay_anchor(window, spec::POPOVER_WIDTH_PX, height);
+            let panel = self.autocomplete_panel(&auto, palette, cx);
+            return Some(anchored_panel(
+                "composer-autocomplete",
+                anchor,
+                panel,
+                "composer-autocomplete-surface",
+                cx,
+            ));
+        }
+        let (id, height, debug) = match self.menu {
+            ComposerMenu::None => return None,
+            ComposerMenu::Picker => (
+                "composer-picker-popover",
+                spec::POPOVER_HEIGHT_PX,
+                "composer-picker-surface",
+            ),
+            ComposerMenu::Stats => (
+                "composer-stats-popover",
+                spec::MENU_MAX_HEIGHT_PX,
+                "composer-stats-surface",
+            ),
+            ComposerMenu::Plus | ComposerMenu::Permission | ComposerMenu::Handoff => (
+                "composer-menu-popover",
+                spec::MENU_MAX_HEIGHT_PX,
+                "composer-menu-surface",
+            ),
+        };
+        let anchor = self.overlay_anchor(window, spec::POPOVER_WIDTH_PX, px(height));
+        let panel = match self.menu {
+            ComposerMenu::Picker => self.picker_panel(snap, palette, cx),
+            ComposerMenu::Stats => self.stats_panel(snap, palette, cx),
+            _ => self.menu_panel(snap, palette, cx),
+        };
+        Some(anchored_panel(id, anchor, panel, debug, cx))
+    }
+
+    /// 输入舱上沿锚点：水平居中、垂直方向按估算高度向上生长。
+    fn overlay_anchor(&self, window: &Window, width_px: f32, height_px: Pixels) -> Point<Pixels> {
+        let viewport = window.viewport_size();
+        let x = ((viewport.width - px(width_px)) / 2.0).max(px(spacing::SPACE_2_PX));
+        let y = (viewport.height - self.cached_height() - height_px - px(spec::POPOVER_GAP_PX))
+            .max(px(spacing::SPACE_2_PX));
+        point(x, y)
+    }
+
+    /// 补全弹层：最多 8 行、每行 34px，命中项高亮。
+    fn autocomplete_panel(
+        &mut self,
+        auto: &crate::composer::Autocomplete,
+        palette: &Palette,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(spacing::SPACE_HALF_PX))
+            .p(px(spacing::SPACE_1_5_PX))
+            .child(
+                div()
+                    .px(px(spacing::SPACE_1_PX))
+                    .text_size(px(typography::TEXT_MICRO_PX))
+                    .text_color(palette.text_tertiary)
+                    .child(SharedString::from(auto.kind.title())),
+            );
+        let selectable = auto.is_selectable();
+        for (index, (value, detail)) in auto.rows.iter().take(8).enumerate() {
+            let selected = selectable && index == auto.selected;
+            let row = div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "composer-auto-{index}"
+                ))))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(spacing::SPACE_2_PX))
+                .px(px(spacing::SPACE_2_PX))
+                .h(px(spec::AUTOCOMPLETE_ROW_HEIGHT_PX))
+                .rounded(px(radius::RADIUS_SM_PX))
+                .aria_label(format!("{} {value}", copy::AUTOCOMPLETE_ARIA))
+                .bg(if selected {
+                    palette.surface_control
+                } else {
+                    crate::composer::hsla_transparent()
+                })
+                .text_size(px(typography::TEXT_CAPTION_PX))
+                .text_color(if selected {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
+                })
+                .child(sigil_icon(auto.kind).render(spec::INLINE_ICON_PX, palette.text_tertiary))
+                .child(SharedString::from(value.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(palette.text_tertiary)
+                        .child(SharedString::from(detail.clone())),
+                );
+            if !selectable {
+                // `#` 空态只是说明块：不可聚焦、不可确认，也不吞掉 `Enter`。
+                panel = panel.child(row);
+                continue;
+            }
+            let row = row
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.interaction_hover));
+            let focus = self.focus_for(format!("composer-autocomplete:{index}"), cx);
+            panel = panel.child(activate_control(
+                row,
+                true,
+                200 + index,
+                &focus,
+                palette,
+                cx,
+                move |this, window, cx| {
+                    if let Some(state) = this.autocomplete.as_mut() {
+                        state.selected = index;
+                    }
+                    this.apply_autocomplete(window, cx);
+                },
+            ));
+        }
+        panel
+    }
+}
+
+/// 把面板包成「点外关闭 + 穿透阻断」的锚定浮层。
+fn anchored_panel(
+    id: &'static str,
+    anchor: Point<Pixels>,
+    panel: Div,
+    debug_selector: &'static str,
+    cx: &mut gpui::Context<ComposerView>,
+) -> AnyElement {
+    let weak = cx.weak_entity();
+    let surface = div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .w_full()
+        .debug_selector(move || debug_selector.to_owned())
+        .child(panel);
+    popup::floating(
+        anchor,
+        popup::dismissible(
+            ElementId::Name(SharedString::from(id)),
+            surface,
+            move |_window, cx| {
+                let _ = weak.update(cx, |view, cx| view.close_menu(cx));
+            },
+        ),
+    )
+    .into_any_element()
+}
+
+/// 菜单外壳：标题 + 纵向分组。
+pub(crate) fn menu_shell(title: &'static str, palette: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_1_PX))
+        .p(px(spacing::SPACE_2_PX))
+        .child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
+                .child(SharedString::from(title)),
+        )
+}
+
+/// 面板分组标题。
+pub(crate) fn section_header(title: &'static str, palette: &Palette) -> Div {
+    div()
+        .px(px(spacing::SPACE_1_PX))
+        .pt(px(spacing::SPACE_1_PX))
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.text_tertiary)
+        .child(SharedString::from(title))
+}
+
+/// 面板空态说明（警示色 + 明确文案，不隐藏入口）。
+pub(crate) fn section_empty(text: &'static str, palette: &Palette) -> Div {
+    div()
+        .px(px(spacing::SPACE_2_PX))
+        .py(px(spacing::SPACE_1_PX))
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.semantic_warning)
+        .child(SharedString::from(text))
+}
+
+/// 选择器行：左侧勾选/箭头语义 + 文案。
+pub(crate) fn picker_row(
+    id: String,
+    selected: bool,
+    label: &str,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(spacing::SPACE_1_5_PX))
+        .h(px(spec::MENU_ROW_HEIGHT_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .cursor_pointer()
+        .bg(if selected {
+            palette.surface_control
+        } else {
+            crate::composer::hsla_transparent()
+        })
+        .text_size(px(typography::TEXT_CAPTION_PX))
+        .text_color(if selected {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        })
+        .aria_label(label.to_owned())
+        .hover(|style| style.bg(palette.interaction_hover))
+        .child(if selected {
+            Icon::Check.render(spec::INLINE_ICON_PX, palette.semantic_success)
+        } else {
+            Icon::ChevronRight.render(spec::INLINE_ICON_PX, palette.text_tertiary)
+        })
+        .child(SharedString::from(label.to_owned()))
+}
+
+/// 菜单行：可选禁用态与选中态。
+pub(crate) fn menu_row(
+    id: String,
+    label: &str,
+    enabled: bool,
+    selected: bool,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    let text_color = if !enabled {
+        palette.action_disabled_fg
+    } else if selected {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    };
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(px(spec::MENU_ROW_HEIGHT_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .bg(if selected {
+            palette.surface_control
+        } else {
+            crate::composer::hsla_transparent()
+        })
+        .text_size(px(typography::TEXT_CAPTION_PX))
+        .text_color(text_color)
+        .aria_label(label.to_owned())
+        .when(enabled, |row| {
+            row.cursor_pointer()
+                .hover(|style| style.bg(palette.interaction_hover))
+        })
+        .child(SharedString::from(label.to_owned()))
+}
+
+/// 代理品牌标记：7 大原生 CLI 用官方矢量，未知代理回落 `bot` 图标。
+pub(crate) fn agent_mark(agent_id: &str, palette: &Palette) -> AnyElement {
+    match picker::brand_for(agent_id) {
+        Some(brand) => brand.render(spec::INLINE_ICON_PX).into_any_element(),
+        None => Icon::Bot
+            .render(spec::INLINE_ICON_PX, palette.text_secondary)
+            .into_any_element(),
+    }
+}
+
+/// 补全类别图标（`/`、`@`、`#` 三枚签名符）。
+fn sigil_icon(kind: AutocompleteKind) -> Icon {
+    match kind {
+        AutocompleteKind::Slash => Icon::Slash,
+        AutocompleteKind::Agent => Icon::AtSign,
+        AutocompleteKind::HashUnavailable => Icon::Hash,
+    }
+}

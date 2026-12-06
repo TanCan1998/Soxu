@@ -139,6 +139,13 @@ impl WorkbenchShell {
                     cx,
                 );
             }
+            ComposerEvent::SaveDraft(draft) => {
+                // 草稿落盘必须静默成功：不登记在途请求、不弹成功 Toast，避免每次防抖打断输入；
+                // 连接不可用时直接丢弃（底栏连接态已明确提示），只会丢失一次防抖快照。
+                if let Some(connection) = &self.connection {
+                    let _ = connection.request(soxu_protocol::RpcCommand::SaveDraft(draft.clone()));
+                }
+            }
             ComposerEvent::FocusDiff => {
                 self.state.inspector.visible = true;
                 // 变更摘要只携带聚合计数（无逐文件载荷）：打开 Diff 页签、
@@ -295,12 +302,19 @@ impl WorkbenchShell {
                     cx,
                 );
             }
-            // Wave C：选区引用 → 写入剪贴板并提示（输入舱引用芯片接线随 #357 交付）。
+            // Wave C P1-3：选区引用 → 真实写入输入舱草稿（`ComposerView::append_quote`），
+            // 与 `CopyToolText`（剪贴板）彻底分离，不再冒充“已复制”。
             crate::timeline::view::TimelineEvent::QuoteSelection { text } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                if text.trim().is_empty() {
+                    return;
+                }
+                let quoted = text.clone();
+                self.composer.update(cx, |composer, cx| {
+                    composer.append_quote(&quoted, window, cx);
+                });
                 self.toasts_push(
                     ToastLevel::Info,
-                    copy::TOOL_CONTENT_COPIED.to_owned(),
+                    crate::i18n::timeline_text::QUOTE_INSERTED.to_owned(),
                     None,
                     cx,
                 );
