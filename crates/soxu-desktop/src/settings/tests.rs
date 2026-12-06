@@ -3,8 +3,8 @@
 use super::model::{
     ACCENT_PRESET_COUNT, COMMAND_TIMEOUT_CHOICES_SECS, DIALOG_HEIGHT_PX, DIALOG_WIDTH_PX,
     LOCALE_PRESETS, MOBILE_ROW_HEIGHT_PX, NAV_WIDTH_PX, PROBE_INTERVAL_CHOICES_SECS,
-    REMOTE_IDLE_LOCK_CHOICES_MIN, SECTION_COUNT, SettingsGeometry, SettingsLayout,
-    SettingsSection, UI_FONT_SIZE_RANGE, code_preset, theme_mode_label,
+    REMOTE_IDLE_LOCK_CHOICES_MIN, SECTION_COUNT, SettingsGeometry, SettingsLayout, SettingsSection,
+    UI_FONT_SIZE_RANGE, code_preset, theme_mode_label,
 };
 use super::state::{SettingsDialog, SettingsPatch};
 use crate::focus::{FocusDecision, FocusLayer};
@@ -95,7 +95,10 @@ fn geometry_switches_at_640() {
     assert_eq!(mobile.layout, SettingsLayout::MobileDrawer);
     assert!(mobile.row_height() >= 44.0);
     assert_eq!(MOBILE_ROW_HEIGHT_PX, sizing::TOUCH_HIT_MIN_PX);
-    assert_eq!(SettingsGeometry::for_window(640.0).layout, SettingsLayout::Desktop);
+    assert_eq!(
+        SettingsGeometry::for_window(640.0).layout,
+        SettingsLayout::Desktop
+    );
 }
 
 #[test]
@@ -209,7 +212,10 @@ fn defaults_match_design_choices() {
     assert_eq!(PROBE_INTERVAL_CHOICES_SECS, [15, 30, 60]);
     assert_eq!(COMMAND_TIMEOUT_CHOICES_SECS, [30, 120, 300, 0]);
     assert_eq!(REMOTE_IDLE_LOCK_CHOICES_MIN, [5, 15, 30]);
-    assert_eq!(code_preset(soxu_protocol::CodeFontPresetId::FiraCode), CodeFontPreset::FiraCode);
+    assert_eq!(
+        code_preset(soxu_protocol::CodeFontPresetId::FiraCode),
+        CodeFontPreset::FiraCode
+    );
     assert_eq!(theme_mode_label(soxu_protocol::ThemeMode::Dark), "纯黑深色");
 }
 

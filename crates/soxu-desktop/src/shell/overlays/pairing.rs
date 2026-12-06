@@ -1,9 +1,10 @@
 //! 手机遥控配对：二维码位、6 位动态码倒计时与已授权设备在线管理。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, Entity, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{
-    PairingCodeSnapshot, PairingOfferPayload, PairingTransportMode, PairedDeviceSummary,
+    PairedDeviceSummary, PairingCodeSnapshot, PairingOfferPayload, PairingTransportMode,
 };
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant, ProgressRing};
 use soxu_ui::text_input::TextField;
@@ -18,7 +19,7 @@ use crate::ui::state::WorkbenchAction;
 
 /// 一次成功下发的配对载荷。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PairingOffer {
+pub(in crate::shell) struct PairingOffer {
     /// 一次性扫码载荷。
     pub(super) offer: PairingOfferPayload,
     /// 6 位动态码。
@@ -50,7 +51,7 @@ fn render_code(offer: &Load<PairingOffer>, palette: &Palette, hooks: &Hooks) -> 
         .flex_col()
         .items_center()
         .gap(px(spacing::SPACE_2_PX))
-        .w(px(210.0))
+        .w(gpui::relative(0.4))
         .flex_none()
         .p(px(spacing::SPACE_3_PX))
         .rounded(px(radius::RADIUS_MD_PX))
@@ -61,11 +62,11 @@ fn render_code(offer: &Load<PairingOffer>, palette: &Palette, hooks: &Hooks) -> 
         div()
             .text_size(px(typography::TEXT_MICRO_PX))
             .text_color(palette.text_tertiary)
-            .child("一次性配对码"),
+            .child(e2::PAIRING_CODE),
     );
     match offer {
         Load::Idle | Load::Loading => {
-            column = column.child(note_line("正在申请配对载荷…", palette));
+            column = column.child(note_line(e2::PAIRING_LOADING, palette));
         }
         Load::Failed(reason) => {
             column = column.child(
@@ -80,10 +81,15 @@ fn render_code(offer: &Load<PairingOffer>, palette: &Palette, hooks: &Hooks) -> 
                 div()
                     .text_size(px(typography::TEXT_DISPLAY_PX))
                     .text_color(palette.text_primary)
-                    .child(offer.code.six_digit_code.chars()
-                        .map(|digit| digit.to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ")),
+                    .child(
+                        offer
+                            .code
+                            .six_digit_code
+                            .chars()
+                            .map(|digit| digit.to_string())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
             );
             let remaining = (offer.code.expires_at - chrono::Utc::now())
                 .num_seconds()
@@ -111,13 +117,13 @@ fn render_code(offer: &Load<PairingOffer>, palette: &Palette, hooks: &Hooks) -> 
             column = column.child(
                 div()
                     .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(palette.text_ghost)
-                    .child("二维码图形待 Wave F 补齐；可输入 6 位码或粘贴 #offer= 链接"),
+                    .text_color(palette.text_tertiary)
+                    .child(e2::PAIRING_QR_HINT),
             );
         }
     }
     column.child(
-        Button::new("pairing-regenerate", "重新生成")
+        Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
             .variant(ButtonVariant::Ghost)
             .on_click(regenerate),
     )
@@ -144,8 +150,12 @@ fn render_actions(
             .flex_row()
             .flex_wrap()
             .gap(px(spacing::SPACE_1_PX))
-            .children([(PairingTransportMode::LanDirect, "局域网直连"), (PairingTransportMode::EncryptedRelay, "加密中继")].map(
-                |(mode_value, label)| {
+            .children(
+                [
+                    (PairingTransportMode::LanDirect, e2::PAIRING_LAN),
+                    (PairingTransportMode::EncryptedRelay, e2::PAIRING_RELAY),
+                ]
+                .map(|(mode_value, label)| {
                     let actions = actions.clone();
                     Button::new(label, label)
                         .variant(if mode == mode_value {
@@ -156,19 +166,17 @@ fn render_actions(
                         .on_click(move |window, cx| {
                             actions.send(WorkbenchAction::SetPairingMode(mode_value), window, cx)
                         })
-                },
-            )),
+                }),
+            ),
     );
-    column = column.child(
-        note_line(
-            if mode == PairingTransportMode::LanDirect {
-                "同一局域网内直连，延迟最低；跨网段时请改用加密中继"
-            } else {
-                "经中继转发并端到端加密；首次握手会校验守护进程指纹"
-            },
-            palette,
-        ),
-    );
+    column = column.child(note_line(
+        if mode == PairingTransportMode::LanDirect {
+            e2::PAIRING_LAN_HINT
+        } else {
+            e2::PAIRING_RELAY_HINT
+        },
+        palette,
+    ));
     column = column.child(field.clone());
     if let Some(error) = state.and_then(|state| state.error) {
         column = column.child(
@@ -185,14 +193,15 @@ fn render_actions(
             .gap(px(spacing::SPACE_2_PX))
             .child({
                 let actions = actions.clone();
-                Button::new("pairing-submit", "提交配对请求")
-                    .on_click(move |window, cx| actions.send(WorkbenchAction::PairingSubmit, window, cx))
+                Button::new("pairing-submit", e2::PAIRING_SUBMIT).on_click(move |window, cx| {
+                    actions.send(WorkbenchAction::PairingSubmit, window, cx)
+                })
             })
             .child(
                 div()
                     .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(palette.text_ghost)
-                    .child("输入 6 位码或粘贴 #offer= 链接后提交"),
+                    .text_color(palette.text_tertiary)
+                    .child(e2::PAIRING_INPUT_HINT),
             ),
     );
     column = column.child(render_devices(context, palette, hooks));
@@ -209,7 +218,11 @@ fn render_devices(context: &OverlayContext, palette: &Palette, hooks: &Hooks) ->
         .bg(palette.surface_card_muted)
         .border_1()
         .border_color(palette.border_subtle);
-    let online = context.devices.iter().filter(|device| device.online).count();
+    let online = context
+        .devices
+        .iter()
+        .filter(|device| device.online)
+        .count();
     block = block.child(
         div()
             .flex()
@@ -218,14 +231,10 @@ fn render_devices(context: &OverlayContext, palette: &Palette, hooks: &Hooks) ->
             .justify_between()
             .text_size(px(typography::TEXT_MICRO_PX))
             .text_color(palette.text_secondary)
-            .child(format!(
-                "已授权设备 {} 台 · 在线 {} 台",
-                context.devices.len(),
-                online
-            )),
+            .child(e2::paired_device_count(context.devices.len(), online)),
     );
     if context.devices.is_empty() {
-        return block.child(empty_line("还没有已授权设备", palette));
+        return block.child(empty_line(e2::DEVICES_EMPTY, palette));
     }
     let mut list = div().id("pairing-devices").flex().flex_col();
     for device in &context.devices {
@@ -236,7 +245,8 @@ fn render_devices(context: &OverlayContext, palette: &Palette, hooks: &Hooks) ->
 
 fn render_device_row(device: &PairedDeviceSummary, palette: &Palette, hooks: &Hooks) -> Div {
     let device_id = device.device_id.clone();
-    let revoke = hooks.run(move |shell, window, cx| shell.revoke_paired_device(&device_id, window, cx));
+    let revoke =
+        hooks.run(move |shell, window, cx| shell.revoke_paired_device(&device_id, window, cx));
     div()
         .flex()
         .flex_row()
@@ -251,7 +261,7 @@ fn render_device_row(device: &PairedDeviceSummary, palette: &Palette, hooks: &Ho
                 .truncate()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(if device.revoked {
-                    palette.text_ghost
+                    palette.text_tertiary
                 } else {
                     palette.text_primary
                 })
@@ -262,11 +272,11 @@ fn render_device_row(device: &PairedDeviceSummary, palette: &Palette, hooks: &Ho
         )
         .child(Badge::new(
             if device.revoked {
-                "已吊销"
+                e2::DEVICE_REVOKED
             } else if device.online {
-                "在线"
+                e2::ONLINE
             } else {
-                "离线"
+                e2::OFFLINE
             },
             if device.revoked {
                 BadgeTone::Neutral
@@ -279,7 +289,7 @@ fn render_device_row(device: &PairedDeviceSummary, palette: &Palette, hooks: &Ho
         .child(
             Button::new(
                 SharedString::from(format!("pairing-revoke:{}", device.device_id)),
-                "吊销",
+                e2::DEVICE_REVOKE,
             )
             .variant(ButtonVariant::Ghost)
             .disabled(device.revoked)

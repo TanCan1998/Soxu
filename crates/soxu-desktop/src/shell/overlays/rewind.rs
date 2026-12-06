@@ -1,17 +1,20 @@
 //! 检查点回退窗：候选清单 + 影响范围预演 + 安全快照确认 + 两阶段执行。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
-use gpui::{Div, ParentElement, SharedString, Styled, div, px};
+use gpui::{Div, Entity, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
-use soxu_ui::sp;
+use soxu_ui::{sp, text_input::TextField};
 
-use super::data::{Load, RewindData};
+use super::data::{Load, RewindData, RewindScope};
 use super::{Hooks, empty_line, note_line};
+use crate::modals::{ModalKind, commit::git_write_blocker};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 
 pub(super) fn render(
     data: &RewindData,
+    safety_field: &Entity<TextField>,
     palette: &Palette,
     hooks: &Hooks,
     viewport: gpui::Size<gpui::Pixels>,
@@ -29,11 +32,37 @@ pub(super) fn render(
             .bg(palette.interaction_selection)
             .text_size(px(typography::TEXT_MICRO_PX))
             .text_color(palette.text_secondary)
-            .child("回退前服务端会先创建 Safety 快照；未阅读影响范围不得执行"),
+            .child(e2::REWIND_SAFETY_HINT),
     );
-    column = column.child(render_list(data, palette, hooks));
+    column = column.child(render_scopes(data, hooks));
+    column = if data.scope == RewindScope::Checkpoint {
+        column.child(render_list(data, palette, hooks))
+    } else {
+        column.child(safety_field.clone())
+    };
     column = column.child(render_preview(data, palette, hooks));
     column.child(render_footer(data, palette, hooks))
+}
+
+fn render_scopes(data: &RewindData, hooks: &Hooks) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(spacing::SPACE_1_PX))
+        .children(
+            RewindScope::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, scope)| {
+                    Button::new(("rewind-scope", index), scope.label())
+                        .variant(if data.scope == scope {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_click(hooks.run(move |shell, _, cx| shell.set_rewind_scope(scope, cx)))
+                }),
+        )
 }
 
 fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
@@ -51,11 +80,11 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
         div()
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.text_secondary)
-            .child("选择回退目标检查点"),
+            .child(e2::REWIND_SELECT),
     );
     match &data.checkpoints {
-        Load::Idle => block.child(note_line("尚未加载检查点", palette)),
-        Load::Loading => block.child(note_line("正在加载检查点…", palette)),
+        Load::Idle => block.child(note_line(e2::REWIND_CHECKPOINT_IDLE, palette)),
+        Load::Loading => block.child(note_line(e2::REWIND_CHECKPOINT_LOADING, palette)),
         Load::Failed(reason) => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
@@ -63,14 +92,14 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
                 .child(reason.clone()),
         ),
         Load::Ready(rows) if rows.is_empty() => {
-            block.child(empty_line("本次会话还没有可用检查点", palette))
+            block.child(empty_line(e2::REWIND_CHECKPOINT_EMPTY, palette))
         }
         Load::Ready(rows) => {
             let mut list = div()
                 .id("rewind-checkpoints")
                 .flex()
                 .flex_col()
-                .max_h(px(150.0))
+                .max_h(px(crate::tokens::sizing::SIDEBAR_ROW_HEIGHT_PX * 4.0))
                 .overflow_y_scroll();
             for row in rows {
                 let id = row.id.clone();
@@ -98,7 +127,7 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
                         .child(
                             div()
                                 .text_size(px(typography::TEXT_MICRO_PX))
-                                .text_color(palette.text_ghost)
+                                .text_color(palette.text_tertiary)
                                 .child(row.created_at.clone()),
                         ),
                 );
@@ -110,8 +139,8 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
 
 fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
     match &data.preview {
-        Load::Idle => note_line("尚未预演：选择检查点后生成影响范围", palette),
-        Load::Loading => note_line("正在生成回退计划…", palette),
+        Load::Idle => note_line(e2::REWIND_PLAN_IDLE, palette),
+        Load::Loading => note_line(e2::REWIND_PLAN_LOADING, palette),
         Load::Failed(reason) => div()
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.semantic_danger)
@@ -133,15 +162,15 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
                     .flex_wrap()
                     .gap(px(spacing::SPACE_1_PX))
                     .child(Badge::new(
-                        format!("工作树 {} 个文件", plan.worktree_changes.len()),
+                        e2::rewind_worktree_count(plan.worktree_changes.len()),
                         BadgeTone::Neutral,
                     ))
                     .child(Badge::new(
-                        format!("暂存区 {} 个文件", plan.index_changes.len()),
+                        e2::rewind_index_count(plan.index_changes.len()),
                         BadgeTone::Neutral,
                     ))
                     .child(Badge::new(
-                        format!("安全快照 {} 字节", plan.estimated_safety_bytes),
+                        e2::rewind_safety_size(plan.estimated_safety_bytes),
                         BadgeTone::Accent,
                     )),
             );
@@ -150,7 +179,7 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
                     div()
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.semantic_warning)
-                        .child(format!("阻断：{}", blocker.summary)),
+                        .child(e2::plan_blocker(&blocker.summary)),
                 );
             }
             for change in plan.worktree_changes.iter().take(8) {
@@ -164,8 +193,8 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
             block.child(
                 div()
                     .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(palette.text_ghost)
-                    .child(format!("计划有效期至 {}", plan.expires_at.to_rfc3339())),
+                    .text_color(palette.text_tertiary)
+                    .child(e2::rewind_plan_expiry(plan.expires_at.to_rfc3339())),
             )
         }
     }
@@ -176,11 +205,22 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
     let execute = hooks.run(|shell, window, cx| shell.execute_rewind(window, cx));
     let acknowledge = hooks.run(|shell, _, cx| shell.acknowledge_rewind(cx));
     let ready = matches!(data.preview, Load::Ready(_));
+    let blocker = git_write_blocker(ModalKind::Rewind);
+    let acknowledged = data.is_acknowledged();
+    let can_execute = blocker.is_none()
+        && acknowledged
+        && data
+            .preview
+            .ready()
+            .is_some_and(|plan| plan.blockers.is_empty() && plan.expires_at > chrono::Utc::now());
     let mut column = div()
         .flex()
         .flex_col()
         .gap(px(spacing::SPACE_2_PX))
         .flex_none();
+    if let Some(reason) = blocker {
+        column = column.child(note_line(reason, palette));
+    }
     if let Some(error) = &data.error {
         column = column.child(
             div()
@@ -203,29 +243,30 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
                     .child(
                         Button::new(
                             "rewind-ack",
-                            if data.acknowledged {
-                                "已阅读影响范围"
+                            if acknowledged {
+                                e2::REWIND_ACKNOWLEDGED
                             } else {
-                                "我已阅读影响范围"
+                                e2::REWIND_ACKNOWLEDGE
                             },
                         )
-                        .variant(if data.acknowledged {
+                        .variant(if acknowledged {
                             ButtonVariant::Secondary
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .disabled(!ready)
                         .on_click(acknowledge),
                     )
                     .child(
-                        Button::new("rewind-preview", "生成回退计划")
+                        Button::new("rewind-preview", e2::REWIND_PREVIEW)
                             .variant(ButtonVariant::Secondary)
                             .disabled(!data.can_preview())
                             .on_click(preview),
                     ),
             )
             .child(
-                Button::new("rewind-execute", "执行回退")
-                    .disabled(!(ready && data.acknowledged))
+                Button::new("rewind-execute", e2::REWIND_EXECUTE)
+                    .disabled(!can_execute)
                     .on_click(execute),
             ),
     );
@@ -233,7 +274,7 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
         div()
             .p(sp(4.0))
             .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_ghost)
-            .child("执行采用预演返回的审批票据；失败会保留 Safety 快照供恢复"),
+            .text_color(palette.text_tertiary)
+            .child(e2::REWIND_EXECUTION_HINT),
     )
 }

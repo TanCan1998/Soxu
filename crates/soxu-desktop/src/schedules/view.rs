@@ -1,5 +1,6 @@
 //! 调度看板渲染：定义列表 + 节奏表单 + 未来运行预览 + 行内动作。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, IntoElement, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{ScheduleCadence, ScheduleState, ScheduleSummary};
@@ -13,8 +14,7 @@ use crate::tokens::{radius, spacing, typography};
 /// 一行选择回调。
 pub(crate) type SelectCmd = std::rc::Rc<dyn Fn(String, &mut gpui::Window, &mut gpui::App)>;
 /// 单条定义动作回调。
-pub(crate) type RowCmd =
-    std::rc::Rc<dyn Fn(ScheduleSummary, &mut gpui::Window, &mut gpui::App)>;
+pub(crate) type RowCmd = std::rc::Rc<dyn Fn(ScheduleSummary, &mut gpui::Window, &mut gpui::App)>;
 /// 无参动作回调。
 pub(crate) type VoidCmd = std::rc::Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
 /// 节奏类型切换回调。
@@ -75,15 +75,15 @@ pub(crate) fn render(
                 div()
                     .text_size(px(typography::TEXT_CAPTION_PX))
                     .text_color(palette.text_secondary)
-                    .child(format!("共 {} 条调度定义", rows.len())),
+                    .child(e2::schedule_total(rows.len())),
             )
             .child(
-                Button::new("schedule-board-new", "新建调度")
+                Button::new("schedule-board-new", e2::SCHEDULE_CREATE)
                     .variant(ButtonVariant::Secondary)
                     .on_click({
-                    let handler = handlers.toggle_form.clone();
-                    move |window, cx| handler(window, cx)
-                }),
+                        let handler = handlers.toggle_form.clone();
+                        move |window, cx| handler(window, cx)
+                    }),
             ),
     );
     if let Some(error) = error {
@@ -99,8 +99,8 @@ pub(crate) fn render(
             div()
                 .p(px(spacing::SPACE_2_PX))
                 .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_ghost)
-                .child("当前工作区还没有调度定义"),
+                .text_color(palette.text_tertiary)
+                .child(e2::SCHEDULE_EMPTY),
         );
     } else {
         let mut list = div().id("schedule-board").flex().flex_col().min_h_0();
@@ -155,9 +155,9 @@ fn render_row(
             )
             .child(Badge::new(
                 match row.state {
-                    ScheduleState::Active => "运行中",
-                    ScheduleState::Paused => "已停用",
-                    ScheduleState::Expired => "已过期",
+                    ScheduleState::Active => e2::SCHEDULE_ACTIVE,
+                    ScheduleState::Paused => e2::SCHEDULE_DISABLED,
+                    ScheduleState::Expired => e2::SCHEDULE_EXPIRED,
                 },
                 match row.state {
                     ScheduleState::Active => BadgeTone::Success,
@@ -170,13 +170,12 @@ fn render_row(
         div()
             .text_size(px(typography::TEXT_MICRO_PX))
             .text_color(palette.text_tertiary)
-            .child(format!(
-                "{} · 下次 {}{}",
+            .child(e2::schedule_timing(
                 cadence_label(&row.cadence),
                 row.next_run_at
-                    .map_or_else(|| "未排期".to_owned(), |at| at.to_rfc3339()),
+                    .map_or_else(|| e2::SCHEDULE_UNPLANNED.to_owned(), |at| at.to_rfc3339()),
                 row.last_run_at
-                    .map_or_else(String::new, |at| format!(" · 上次 {}", at.to_rfc3339()))
+                    .map_or_else(String::new, |at| e2::schedule_last_run(at.to_rfc3339())),
             )),
     );
     let mut actions = div()
@@ -188,8 +187,8 @@ fn render_row(
         Button::new(
             SharedString::from(format!("schedule-pause:{}", row.schedule_id.as_str())),
             match row.state {
-                ScheduleState::Active => "停用",
-                ScheduleState::Paused | ScheduleState::Expired => "恢复",
+                ScheduleState::Active => e2::SCHEDULE_DISABLE,
+                ScheduleState::Paused | ScheduleState::Expired => e2::SCHEDULE_RESUME,
             },
         )
         .variant(ButtonVariant::Ghost)
@@ -202,7 +201,7 @@ fn render_row(
     actions = actions.child(
         Button::new(
             SharedString::from(format!("schedule-trigger:{}", row.schedule_id.as_str())),
-            "立即运行",
+            e2::SCHEDULE_RUN_NOW,
         )
         .variant(ButtonVariant::Secondary)
         .on_click({
@@ -214,7 +213,7 @@ fn render_row(
     actions = actions.child(
         Button::new(
             SharedString::from(format!("schedule-delete:{}", row.schedule_id.as_str())),
-            "删除",
+            e2::SCHEDULE_DELETE,
         )
         .variant(ButtonVariant::Ghost)
         .on_click({
@@ -264,7 +263,7 @@ fn render_form(
         .child(
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_ghost)
+                .text_color(palette.text_tertiary)
                 .child(kind.hint()),
         )
         .child(fields.agent.clone())
@@ -273,8 +272,8 @@ fn render_form(
         form = form.child(
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_ghost)
-                .child("cron 的下三次运行时间由守护进程在创建后返回"),
+                .text_color(palette.text_tertiary)
+                .child(e2::SCHEDULE_CRON_TIMING),
         );
     } else {
         let mut list = div().flex().flex_col();
@@ -283,18 +282,18 @@ fn render_form(
                 div()
                     .text_size(px(typography::TEXT_MICRO_PX))
                     .text_color(palette.text_tertiary)
-                    .child(SharedString::from(format!("预计运行：{at}"))),
+                    .child(SharedString::from(e2::schedule_expected_run(at))),
             );
         }
         form = form.child(list);
     }
     form.child(
-        Button::new("schedule-board-submit", "提交调度")
+        Button::new("schedule-board-submit", e2::SCHEDULE_SUBMIT)
             .variant(ButtonVariant::Secondary)
             .on_click({
-                    let handler = handlers.submit.clone();
-                    move |window, cx| handler(window, cx)
-                }),
+                let handler = handlers.submit.clone();
+                move |window, cx| handler(window, cx)
+            }),
     )
     .into_any_element()
 }
@@ -302,8 +301,10 @@ fn render_form(
 /// 节奏可读文案。
 pub(crate) fn cadence_label(cadence: &ScheduleCadence) -> String {
     match cadence {
-        ScheduleCadence::Interval { every_seconds } => format!("每 {every_seconds} 秒"),
-        ScheduleCadence::Heartbeat { every_seconds, .. } => format!("心跳 {every_seconds} 秒"),
+        ScheduleCadence::Interval { every_seconds } => e2::schedule_every_seconds(every_seconds),
+        ScheduleCadence::Heartbeat { every_seconds, .. } => {
+            e2::schedule_heartbeat_seconds(every_seconds)
+        }
         ScheduleCadence::Cron { expression, .. } => format!("cron {}", expression.as_str()),
     }
 }

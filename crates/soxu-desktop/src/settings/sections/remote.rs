@@ -1,6 +1,7 @@
 //! 分区 6：移动遥控与配对。
 
-use gpui::{ParentElement, Styled, AnyElement, IntoElement, SharedString, div, px};
+use crate::i18n::wave_e2_text as e2;
+use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
 use super::super::model::REMOTE_IDLE_LOCK_CHOICES_MIN;
@@ -9,7 +10,7 @@ use super::{SectionCtx, field_row, patch_handler, segmented_row, switch_row};
 use crate::tokens::{radius, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
-const IDLE_LOCK_LABELS: [&str; 3] = ["5 分钟", "15 分钟", "30 分钟"];
+const IDLE_LOCK_LABELS: [&str; 3] = [e2::MINUTES_5, e2::MINUTES_15, e2::MINUTES_30];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let preferences = ctx.dialog.preferences();
@@ -18,13 +19,11 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
 
     let shell_lan = shell.clone();
     rows.push(switch_row(
-        "局域网直连服务",
-        "局域网直连服务",
-        "关闭后移动端只能经加密中继连接",
+        e2::SETTING_LAN,
+        e2::SETTING_LAN,
+        e2::LAN_SETTING_HINT,
         preferences.lan_remote_enabled,
-        move |_, window, cx| {
-            patch_handler(&shell_lan, SettingsPatch::ToggleLanRemote)(window, cx)
-        },
+        move |_, window, cx| patch_handler(&shell_lan, SettingsPatch::ToggleLanRemote)(window, cx),
     ));
 
     let selected = REMOTE_IDLE_LOCK_CHOICES_MIN
@@ -33,9 +32,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         .unwrap_or_default();
     let shell_lock = shell.clone();
     rows.push(segmented_row(
-        "空闲自动锁定超时",
-        "空闲自动锁定超时",
-        Some("移动端无操作超过该时长后自动锁定并重新验证"),
+        e2::SETTING_IDLE_LOCK,
+        e2::SETTING_IDLE_LOCK,
+        Some(e2::IDLE_LOCK_HINT),
         &IDLE_LOCK_LABELS,
         selected,
         88.0,
@@ -48,10 +47,10 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
 
     let chrome = ctx.chrome.clone();
     rows.push(field_row(
-        "二维码与 6 位动态配对码",
-        "二维码与 6 位动态配对码",
-        Some("在配对弹窗中生成一次性载荷、查看倒计时并吊销设备"),
-        Button::new("settings-remote-pairing-open", "打开配对弹窗")
+        e2::SETTING_PAIRING,
+        e2::SETTING_PAIRING,
+        Some(e2::PAIRING_SETTING_HINT),
+        Button::new("settings-remote-pairing-open", e2::OPEN_PAIRING)
             .variant(ButtonVariant::Secondary)
             .on_click(move |window, cx| {
                 chrome.send(
@@ -73,8 +72,8 @@ fn render_devices(ctx: &SectionCtx<'_>) -> AnyElement {
         list = list.child(
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(ctx.palette.text_ghost)
-                .child("还没有已授权设备"),
+                .text_color(ctx.palette.text_tertiary)
+                .child(e2::DEVICES_EMPTY),
         );
     } else {
         for device in ctx.devices {
@@ -91,7 +90,7 @@ fn render_devices(ctx: &SectionCtx<'_>) -> AnyElement {
                             .min_w_0()
                             .truncate()
                             .text_color(if device.revoked {
-                                ctx.palette.text_ghost
+                                ctx.palette.text_tertiary
                             } else {
                                 ctx.palette.text_primary
                             })
@@ -102,11 +101,11 @@ fn render_devices(ctx: &SectionCtx<'_>) -> AnyElement {
                     )
                     .child(Badge::new(
                         if device.revoked {
-                            "已吊销"
+                            e2::DEVICE_REVOKED
                         } else if device.online {
-                            "在线"
+                            e2::ONLINE
                         } else {
-                            "离线"
+                            e2::OFFLINE
                         },
                         if device.revoked {
                             BadgeTone::Neutral
@@ -132,10 +131,7 @@ fn render_devices(ctx: &SectionCtx<'_>) -> AnyElement {
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(ctx.palette.text_secondary)
-                .child(format!(
-                    "已授权手机在线列表（{online} / {} 在线）",
-                    ctx.devices.len()
-                )),
+                .child(e2::authorized_phone_list(online, ctx.devices.len())),
         )
         .child(list)
         .into_any_element()

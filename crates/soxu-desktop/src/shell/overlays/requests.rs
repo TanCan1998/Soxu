@@ -1,33 +1,28 @@
 //! 浮层请求构建：把域状态与输入控件收敛成「一次带上下文的 RPC」。
 
 use soxu_protocol::{
-    CheckpointId, CommitApprovalTicket, CommitPreviewRequest, ListNativeHistoryRequest,
-    RewindApprovalTicket, RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand,
+    CommitApprovalTicket, CommitPreviewRequest, ListCheckpointsRequest, ListNativeHistoryRequest,
+    RewindApprovalTicket, RewindPreviewRequest, RpcCommand,
 };
 
 use super::data::Load;
-use super::OverlayHost;
+use super::{OverlayHost, RequestInputs};
+use crate::modals::{ModalKind, commit::git_write_blocker};
 use crate::ui::requests::{PendingRequestKind, RequestContext};
 
 /// 一次待发出的请求。
 pub(super) type Planned = (PendingRequestKind, RpcCommand, RequestContext);
 
 impl OverlayHost {
-
-    /// 提交预演请求；门禁不通过时返回 `None`（控件本身已禁用）。
-    pub(super) fn commit_preview_request(&self, cx: &gpui::App) -> Option<Planned> {
-        if !self.commit.can_preview() {
+    /// 提交预演采用界面展示的同一份草稿和门禁。
+    pub(super) fn commit_preview_request(&mut self) -> Option<Planned> {
+        if !self.context.connected || !self.commit.can_preview() {
             return None;
         }
         let workspace_id = self.commit.workspace_id.clone()?;
-        let summary = self.fields.commit_summary.read(cx).text().trim().to_owned();
-        let scope = self.fields.commit_scope.read(cx).text().trim().to_owned();
-        let draft = self.commit.draft_with(&summary, &scope);
-        if !draft.gate().all_ok() {
-            return None;
-        }
         let selected_paths = self.commit.selected_paths();
-        let message = draft.message();
+        let message = self.commit.message();
+        self.commit.begin_preview();
         Some((
             PendingRequestKind::CommitPreview,
             RpcCommand::PreviewStructuredCommit(CommitPreviewRequest {
@@ -39,15 +34,23 @@ impl OverlayHost {
                 workspace_id,
                 message,
                 selected_paths,
+                revision: self.commit.revision,
             },
         ))
     }
 
     /// 提交执行请求：只接受服务端预演返回的票据字段。
     pub(super) fn commit_execute_request(&self) -> Option<Planned> {
-        let Load::Ready(plan) = &self.commit.preview else {
+        if git_write_blocker(ModalKind::Commit).is_some() {
             return None;
-        };
+        }
+        let plan = self.commit.preview.ready()?;
+        if !self.context.connected
+            || !plan.blockers.is_empty()
+            || plan.expires_at <= chrono::Utc::now()
+        {
+            return None;
+        }
         let workspace_id = plan.workspace_id.clone();
         let ticket = CommitApprovalTicket {
             operation_id: plan.operation_id.clone(),
@@ -68,38 +71,44 @@ impl OverlayHost {
         ))
     }
 
-    /// 回退预演请求（恢复工作树到选中检查点）。
-    pub(super) fn rewind_preview_request(&self) -> Option<Planned> {
-        if !self.rewind.can_preview() {
+    /// 回退预演绑定完整目标、作用域和请求代次。
+    pub(super) fn rewind_preview_request(&mut self) -> Option<Planned> {
+        if !self.context.connected || !self.rewind.can_preview() {
             return None;
         }
         let workspace_id = self.rewind.workspace_id.clone()?;
         let session_id = self.rewind.session_id.clone()?;
-        let checkpoint_id = self.rewind.selected.clone()?;
+        let action = self.rewind.action()?;
+        self.rewind.begin_preview();
         Some((
             PendingRequestKind::RewindPreview,
             RpcCommand::PreviewRewind(RewindPreviewRequest {
                 workspace_id: workspace_id.clone(),
                 session_id: session_id.clone(),
-                actions: vec![RewindTargetAction::RestoreWorktree {
-                    target: RewindWorktreeTarget::Checkpoint {
-                        checkpoint_id: CheckpointId(checkpoint_id.clone()),
-                    },
-                }],
+                actions: vec![action.clone()],
             }),
             RequestContext::RewindPreview {
                 workspace_id,
                 session_id,
-                checkpoint_id,
+                action,
+                revision: self.rewind.revision,
             },
         ))
     }
 
     /// 回退执行请求：票据字段原样取自预演计划。
     pub(super) fn rewind_execute_request(&self) -> Option<Planned> {
-        let Load::Ready(plan) = &self.rewind.preview else {
+        if git_write_blocker(ModalKind::Rewind).is_some() {
             return None;
-        };
+        }
+        let plan = self.rewind.preview.ready()?;
+        if !self.context.connected
+            || !self.rewind.is_acknowledged()
+            || !plan.blockers.is_empty()
+            || plan.expires_at <= chrono::Utc::now()
+        {
+            return None;
+        }
         let session_id = plan.session_id.clone();
         let ticket = RewindApprovalTicket {
             operation_id: plan.operation_id.clone(),
@@ -124,7 +133,7 @@ impl OverlayHost {
     /// 原生历史请求（`agent` 为空表示全部 CLI）。
     pub(super) fn history_request(&mut self, agent: Option<String>) -> Option<Planned> {
         let query = agent.clone().unwrap_or_default();
-        if self.inspector.history.is_loading() {
+        if !self.inspector.history.is_idle() {
             return None;
         }
         self.inspector.history = Load::Loading;
@@ -148,5 +157,99 @@ impl OverlayHost {
             RpcCommand::GetEnvironmentDiagnostics,
             RequestContext::EnvironmentDiagnostics,
         )
+    }
+
+    /// 规划本轮应发出的请求，并把对应域置为在途。
+    #[allow(clippy::collapsible_match)] // 每个模态分支语义独立，拆开更好读
+    pub(in crate::shell) fn plan_requests(
+        &mut self,
+        inputs: &RequestInputs,
+    ) -> Vec<(PendingRequestKind, RpcCommand, RequestContext)> {
+        let mut plan = Vec::new();
+        if !inputs.connected {
+            return plan;
+        }
+        match self.open_modal() {
+            Some(ModalKind::Inspector) => {
+                if inputs.diagnostics && self.inspector.begin_diagnostics() {
+                    plan.push((
+                        PendingRequestKind::EnvironmentDiagnostics,
+                        RpcCommand::GetEnvironmentDiagnostics,
+                        RequestContext::EnvironmentDiagnostics,
+                    ));
+                }
+                if inputs.native_history {
+                    let query = self.inspector.history_query.clone();
+                    if self.inspector.begin_history(query.clone()) {
+                        plan.push((
+                            PendingRequestKind::NativeHistory,
+                            RpcCommand::ListNativeHistory(ListNativeHistoryRequest {
+                                agent_id: None,
+                                limit: Some(50),
+                                query: (!query.is_empty()).then(|| query.clone()),
+                            }),
+                            RequestContext::NativeHistory { query },
+                        ));
+                    }
+                }
+            }
+            Some(ModalKind::Commit) => {
+                if let Some(workspace_id) = &inputs.workspace_id {
+                    self.commit
+                        .prepare(workspace_id, inputs.commit_files.clone());
+                } else if self.commit.workspace_id.take().is_some() {
+                    self.commit.draft.files.clear();
+                    self.commit.invalidate();
+                }
+            }
+            Some(ModalKind::Rewind) => {
+                let target = inputs
+                    .rewind_target
+                    .as_ref()
+                    .map(|(w, s)| (w.as_str(), s.as_str()));
+                self.rewind.set_target(target);
+                if let Some((workspace_id, session_id)) = &inputs.rewind_target
+                    && self.rewind.checkpoints.is_idle()
+                {
+                    self.rewind.checkpoints = Load::Loading;
+                    plan.push((
+                        PendingRequestKind::RewindCheckpoints,
+                        RpcCommand::ListCheckpoints(ListCheckpointsRequest {
+                            workspace_id: workspace_id.clone(),
+                            session_id: session_id.clone(),
+                        }),
+                        RequestContext::RewindCheckpoints {
+                            workspace_id: workspace_id.clone(),
+                            session_id: session_id.clone(),
+                            generation: self.rewind.target_generation,
+                        },
+                    ));
+                }
+            }
+            Some(ModalKind::Pairing) => {
+                let transport = self.context.pairing_transport;
+                if self.pairing.requested != Some(transport) {
+                    self.pairing.retarget(transport);
+                    plan.push((
+                        PendingRequestKind::PairingOffer,
+                        RpcCommand::CreatePairingOffer { transport },
+                        RequestContext::PairingOffer { transport },
+                    ));
+                }
+            }
+            None => {}
+        }
+        plan
+    }
+
+    /// 重新申请配对载荷（用户点击「重新生成」）。
+    pub(in crate::shell) fn request_pairing_offer(&mut self) -> Option<Planned> {
+        let transport = self.context.pairing_transport;
+        self.pairing.retarget(transport);
+        Some((
+            PendingRequestKind::PairingOffer,
+            RpcCommand::CreatePairingOffer { transport },
+            RequestContext::PairingOffer { transport },
+        ))
     }
 }

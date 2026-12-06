@@ -194,6 +194,10 @@ fn commit_and_rewind_modal_open_without_placeholder_warning() {
             state.toasts.latest().is_none(),
             "E2 已接真实预演与票据，打开模态不得再发占位警告"
         );
+        let reason = crate::modals::commit::git_write_blocker(kind)
+            .expect("协议没有 Git 写入能力位时必须禁用执行控件");
+        assert!(reason.contains("当前协议未声明 Git 写入能力"));
+        assert!(reason.contains("当前仅显示预览和门禁状态"));
     }
 }
 

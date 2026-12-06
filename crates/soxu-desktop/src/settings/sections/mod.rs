@@ -137,7 +137,11 @@ pub(super) fn chips_row(
     labels: &[(&'static str, bool)],
     on_click: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    let mut group = div().flex().flex_row().flex_wrap().gap(px(spacing::SPACE_1_PX));
+    let mut group = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(spacing::SPACE_1_PX));
     for (index, (label, selected)) in labels.iter().enumerate() {
         let handler = on_click.clone();
         let text = *label;

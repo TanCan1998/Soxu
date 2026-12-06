@@ -1,5 +1,6 @@
 //! 待处理分诊面板：按来源/项目分组，一键跳转会话与标为已读。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
@@ -31,10 +32,10 @@ pub(super) fn render(
             .child(
                 div()
                     .text_size(px(typography::TEXT_TITLE_PX))
-                    .child("待处理分诊"),
+                    .child(e2::INBOX_TITLE),
             )
             .child(Badge::new(
-                format!("未读 {}", data.unread(context)),
+                e2::unread_count(data.unread(context)),
                 if data.unread(context) > 0 {
                     BadgeTone::Warning
                 } else {
@@ -62,7 +63,7 @@ pub(super) fn render(
     column = column.child(filters);
     let visible = data.visible(context);
     if visible.is_empty() {
-        return column.child(empty_line("当前过滤下没有待处理条目", palette));
+        return column.child(empty_line(e2::INBOX_EMPTY, palette));
     }
     let mut grouped: Vec<InboxKind> = Vec::new();
     for item in &visible {
@@ -125,14 +126,14 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
                         .truncate()
                         .text_size(px(typography::TEXT_CAPTION_PX))
                         .text_color(if acknowledged {
-                            palette.text_ghost
+                            palette.text_tertiary
                         } else {
                             palette.text_primary
                         })
                         .child(item.title.clone()),
                 )
                 .child(Badge::new(
-                    if acknowledged { "已读" } else { "未读" },
+                    if acknowledged { e2::READ } else { e2::UNREAD },
                     if acknowledged {
                         BadgeTone::Neutral
                     } else {
@@ -142,8 +143,8 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
         )
         .child(note_line(
             match &item.project {
-                Some(project) => format!("{project} · 会话 {session_id}"),
-                None => format!("会话 {session_id}"),
+                Some(project) => e2::inbox_project_session(project, &session_id),
+                None => e2::inbox_session(&session_id),
             },
             palette,
         ))
@@ -156,17 +157,21 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
                     let actions = actions.clone();
                     Button::new(
                         SharedString::from(format!("inbox-jump:{}", item.key)),
-                        "跳转会话",
+                        e2::INBOX_JUMP,
                     )
                     .variant(ButtonVariant::Secondary)
                     .on_click(move |window, cx| {
-                        actions.send(WorkbenchAction::ActivateSession(session_id.clone()), window, cx);
+                        actions.send(
+                            WorkbenchAction::ActivateSession(session_id.clone()),
+                            window,
+                            cx,
+                        );
                     })
                 })
                 .child(
                     Button::new(
                         SharedString::from(format!("inbox-ack:{}", item.key)),
-                        "标为已读",
+                        e2::INBOX_MARK_READ,
                     )
                     .variant(ButtonVariant::Ghost)
                     .disabled(acknowledged)

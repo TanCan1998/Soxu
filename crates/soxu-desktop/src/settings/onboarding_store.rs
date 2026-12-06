@@ -11,15 +11,24 @@ const ONBOARDING_FILE: &str = "onboarding.json";
 #[derive(Clone, Debug, Default)]
 pub struct OnboardingStore {
     path: Option<PathBuf>,
+    memory_only: bool,
     completed: bool,
 }
 
 impl OnboardingStore {
-    /// 用给定数据目录构造（`None` 表示不落盘，供测试与预览使用）。
+    /// 用给定数据目录构造。本机没有可用目录时，写入会返回失败。
     pub fn new(data_dir: Option<PathBuf>) -> Self {
         Self {
             path: data_dir.map(|dir| dir.join(ONBOARDING_FILE)),
-            completed: false,
+            ..Self::default()
+        }
+    }
+
+    /// 为测试或预览构造无文件系统访问的内存存储。
+    pub fn in_memory() -> Self {
+        Self {
+            memory_only: true,
+            ..Self::default()
         }
     }
 
@@ -58,6 +67,9 @@ impl OnboardingStore {
     }
 
     fn persist(&self) -> bool {
+        if self.memory_only {
+            return true;
+        }
         let Some(path) = &self.path else {
             return false;
         };
@@ -87,53 +99,83 @@ impl OnboardingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{self, ErrorKind};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "soxu-onboarding-{tag}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("夹具目录");
-        dir
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> io::Result<Self> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir();
+            loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = root.join(format!("soxu-onboarding-{}-{id}", std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn completion_flag_roundtrips_in_isolated_directory() {
-        let dir = temp_dir("roundtrip");
-        let mut store = OnboardingStore::new(Some(dir.clone()));
+        let dir = TempDir::new().expect("夹具目录");
+        let mut store = OnboardingStore::new(Some(dir.path().to_owned()));
         store.load();
         assert!(!store.completed(), "缺失文件按未完成处理");
         assert!(store.mark_completed());
-        let mut reloaded = OnboardingStore::new(Some(dir.clone()));
+        let mut reloaded = OnboardingStore::new(Some(dir.path().to_owned()));
         reloaded.load();
         assert!(reloaded.completed());
         assert!(reloaded.reset());
-        let mut third = OnboardingStore::new(Some(dir.clone()));
+        let mut third = OnboardingStore::new(Some(dir.path().to_owned()));
         third.load();
         assert!(!third.completed(), "重置后重新打开必须再次引导");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn malformed_file_falls_back_to_incomplete() {
-        let dir = temp_dir("malformed");
-        std::fs::write(dir.join(ONBOARDING_FILE), b"not-json").expect("占位文件");
-        let mut store = OnboardingStore::new(Some(dir.clone()));
+        let dir = TempDir::new().expect("夹具目录");
+        std::fs::write(dir.path().join(ONBOARDING_FILE), b"not-json").expect("占位文件");
+        let mut store = OnboardingStore::new(Some(dir.path().to_owned()));
         store.load();
         assert!(!store.completed());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn unwritable_directory_reports_failure() {
-        let dir = temp_dir("unwritable");
-        // 目标路径被目录占位：写入必定失败，必须如实返回 false。
-        std::fs::create_dir_all(dir.join("onboarding.json")).expect("目录占位");
-        let mut store = OnboardingStore::new(Some(dir.clone()));
+        let dir = TempDir::new().expect("夹具目录");
+        std::fs::create_dir(dir.path().join(ONBOARDING_FILE)).expect("目录占位");
+        let mut store = OnboardingStore::new(Some(dir.path().to_owned()));
         assert!(!store.mark_completed(), "目录占位时必须如实报错");
-        assert!(!OnboardingStore::new(None).mark_completed(), "无目录不得声称已保存");
-        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            !OnboardingStore::new(None).mark_completed(),
+            "无目录不得声称已保存"
+        );
+    }
+
+    #[test]
+    fn in_memory_completion_is_isolated_from_other_instances() {
+        let mut store = OnboardingStore::in_memory();
+        assert!(store.mark_completed());
+        store.load();
+        assert!(store.completed());
+        assert!(!OnboardingStore::in_memory().completed());
+        assert!(store.reset());
+        assert!(!store.completed());
     }
 }

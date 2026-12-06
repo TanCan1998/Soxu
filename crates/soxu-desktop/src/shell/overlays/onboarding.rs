@@ -3,6 +3,7 @@
 //! 首启判定用与本机偏好同目录的独立 `onboarding.json`（`WAVE-E2-DECISION-1`）：
 //! 协议暂未提供 `has_completed_onboarding`，迁移前只由桌面端本地持久化。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::{Div, IntoElement, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::SoxuPreferences;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
@@ -98,7 +99,6 @@ impl OnboardingPanel {
     pub(super) fn skip(&mut self) {
         self.state.skip();
     }
-
 }
 
 pub(super) fn render(
@@ -133,7 +133,7 @@ pub(super) fn render(
                 .text_color(palette.text_tertiary)
                 .child(format!("Step {}", panel.state.step_counter()))
                 .child(
-                    Button::new("onboarding-skip", "跳过引导")
+                    Button::new("onboarding-skip", e2::ONBOARDING_SKIP)
                         .variant(ButtonVariant::Ghost)
                         .on_click(skip),
                 ),
@@ -163,16 +163,14 @@ pub(super) fn render(
                 .items_center()
                 .justify_between()
                 .child(if step.previous().is_some() {
-                    Button::new("onboarding-back", "上一步")
+                    Button::new("onboarding-back", e2::ONBOARDING_PREVIOUS)
                         .variant(ButtonVariant::Ghost)
                         .on_click(back)
                         .into_any_element()
                 } else {
                     div().into_any_element()
                 })
-                .child(
-                    Button::new("onboarding-next", step.primary_action()).on_click(next),
-                ),
+                .child(Button::new("onboarding-next", step.primary_action()).on_click(next)),
         );
     div()
         .size_full()
@@ -188,12 +186,12 @@ fn render_progress(panel: &OnboardingPanel, palette: &Palette) -> Div {
         .flex()
         .flex_row()
         .gap(px(spacing::SPACE_1_PX))
-        .h(px(3.0));
+        .h(px(spacing::SPACE_1_PX));
     for index in 0..panel.state.progress_total() {
         row = row.child(
             div()
                 .flex_1()
-                .h(px(3.0))
+                .h(px(spacing::SPACE_1_PX))
                 .rounded(px(radius::RADIUS_PILL_PX))
                 .bg(if index < filled {
                     palette.semantic_accent
@@ -223,8 +221,8 @@ fn render_ecosystem(panel: &OnboardingPanel, palette: &Palette) -> Div {
     let mut column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX));
     column = column.child(Badge::new(
         match magpie {
-            crate::onboarding::MagpieStatus::Managed => "Magpie 已接管",
-            crate::onboarding::MagpieStatus::StandaloneNative => "未安装 Magpie · 原生直连",
+            crate::onboarding::MagpieStatus::Managed => e2::ONBOARDING_MAGPIE,
+            crate::onboarding::MagpieStatus::StandaloneNative => e2::ONBOARDING_STANDALONE,
         },
         match magpie {
             crate::onboarding::MagpieStatus::Managed => BadgeTone::Accent,
@@ -233,12 +231,13 @@ fn render_ecosystem(panel: &OnboardingPanel, palette: &Palette) -> Div {
     ));
     let clis = panel.ecosystem.clis_in_order();
     if clis.is_empty() {
-        column = column.child(note_line(
-            "未探测到已安装的原生 CLI（可稍后在设置第 3 分区重新探测）",
-            palette,
-        ));
+        column = column.child(note_line(e2::ONBOARDING_CLI_EMPTY, palette));
     } else {
-        let mut row = div().flex().flex_row().flex_wrap().gap(px(spacing::SPACE_1_PX));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(spacing::SPACE_1_PX));
         for cli in clis {
             row = row.child(Badge::new(cli, BadgeTone::Success));
         }
@@ -295,7 +294,7 @@ fn render_project(context: &OverlayContext, palette: &Palette) -> Div {
                     .child(
                         div()
                             .text_size(px(typography::TEXT_MICRO_PX))
-                            .text_color(palette.text_ghost)
+                            .text_color(palette.text_tertiary)
                             .child(workspace.path.clone()),
                     ),
             );

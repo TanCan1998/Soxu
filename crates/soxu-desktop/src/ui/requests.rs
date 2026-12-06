@@ -7,6 +7,7 @@
 //!   绝不把上一个请求的结局套到当前控件上；
 //! - 纯内存、无 I/O、无时钟，可在无 GPU 环境下完整单测。
 
+use crate::i18n::wave_e2_text as e2;
 use std::collections::BTreeMap;
 
 use crate::daemon::{RequestOutcome, transport_error};
@@ -85,8 +86,12 @@ pub enum PendingRequestKind {
     CommitPreview,
     /// 结构化提交执行（携带审批票据）（#359 E2）。
     CommitExecute,
+    /// 写操作状态回查。
+    GitOperationStatus,
     /// 生成一次性扫码配对载荷与 6 位动态码（#359 E2）。
     PairingOffer,
+    /// 手输凭据认领配对。
+    ClaimPairing,
     /// 吊销单台已配对设备（#359 E2）。
     PairingRevoke,
     /// 新建调度定义（#359 E2）。
@@ -112,88 +117,92 @@ impl PendingRequestKind {
     /// 成功 Toast 文案。
     pub const fn success_label(self) -> &'static str {
         match self {
-            Self::CreateQuickChat => "已新建快速对话",
-            Self::CreateSession => "已新建会话",
+            Self::CreateQuickChat => e2::QUICK_CHAT_CREATED,
+            Self::CreateSession => e2::SESSION_CREATED,
             Self::UpdatePreferences => crate::i18n::text::PREF_SAVED,
             Self::ListSchedules => crate::i18n::text::shell::SCHEDULES_LOADED,
             Self::Archive => crate::i18n::text::ARCHIVE_UPDATED,
             Self::ForgetWorkspace => crate::i18n::text::FORGET_DONE,
             Self::DetachSubagent => crate::i18n::text::DETACH_DONE,
-            Self::GetStateSnapshot => "已刷新工作台状态",
-            Self::SubmitTurn => "指令已交给守护进程",
-            Self::StopTurn => "已请求停止当前回合",
-            Self::SwitchSessionCapabilities => "会话能力已切换",
-            Self::CancelQueuedTurn => "已取消待发任务",
-            Self::PromoteQueuedTurn => "待发任务已提级",
-            Self::ResolveApproval => "审批决议已提交",
-            Self::SubmitUserInput => "结构化回答已提交",
-            Self::WorkspaceDiff => "变更清单已刷新",
-            Self::DiffReview => "文件补丁已读取",
-            Self::WorkspaceFiles => "文件清单已加载",
-            Self::ScriptsList => "脚本清单已刷新",
-            Self::ScriptRun => "脚本启动请求已提交",
-            Self::ScriptStop => "脚本停止请求已提交",
-            Self::PtyOpen => "终端会话已建立",
-            Self::ScriptInspect => "脚本详情已读取",
-            Self::PtyResize => "终端尺寸已同步",
-            Self::PtyWrite => "终端输入已投递",
-            Self::OpenWorkspace => "工作区已打开",
-            Self::EnvironmentDiagnostics => "启动环境诊断已刷新",
-            Self::NativeHistory => "原生历史已读取",
-            Self::RewindCheckpoints => "检查点清单已加载",
-            Self::RewindPreview => "回退计划已生成",
-            Self::RewindExecute => "回退已执行",
-            Self::CommitPreview => "提交计划已生成",
-            Self::CommitExecute => "提交已执行",
-            Self::PairingOffer => "配对载荷已生成",
-            Self::PairingRevoke => "设备已吊销",
-            Self::ScheduleCreate => "调度已创建",
-            Self::ScheduleAction => "调度已更新",
-            Self::Other => "请求已完成",
+            Self::GetStateSnapshot => e2::WORKBENCH_REFRESHED,
+            Self::SubmitTurn => e2::TURN_SUBMITTED,
+            Self::StopTurn => e2::TURN_STOP_REQUESTED,
+            Self::SwitchSessionCapabilities => e2::SESSION_CAPABILITIES_CHANGED,
+            Self::CancelQueuedTurn => e2::QUEUED_MESSAGE_CANCELLED,
+            Self::PromoteQueuedTurn => e2::QUEUED_MESSAGE_PROMOTED,
+            Self::ResolveApproval => e2::APPROVAL_SUBMITTED,
+            Self::SubmitUserInput => e2::USER_INPUT_SUBMITTED,
+            Self::WorkspaceDiff => e2::DIFF_LIST_REFRESHED,
+            Self::DiffReview => e2::DIFF_PATCH_LOADED,
+            Self::WorkspaceFiles => e2::FILES_LOADED,
+            Self::ScriptsList => e2::SCRIPTS_REFRESHED,
+            Self::ScriptRun => e2::SCRIPT_RUN_REQUESTED,
+            Self::ScriptStop => e2::SCRIPT_STOP_REQUESTED,
+            Self::PtyOpen => e2::TERMINAL_OPENED,
+            Self::ScriptInspect => e2::SCRIPT_STATUS_LOADED,
+            Self::PtyResize => e2::TERMINAL_RESIZED,
+            Self::PtyWrite => e2::TERMINAL_INPUT_SENT,
+            Self::OpenWorkspace => e2::WORKSPACE_OPENED,
+            Self::EnvironmentDiagnostics => e2::DIAGNOSTICS_REFRESHED,
+            Self::NativeHistory => e2::HISTORY_LOADED,
+            Self::RewindCheckpoints => e2::CHECKPOINTS_LOADED,
+            Self::RewindPreview => e2::REWIND_PLAN_CREATED,
+            Self::RewindExecute => e2::REWIND_EXECUTED,
+            Self::CommitPreview => e2::COMMIT_PLAN_CREATED,
+            Self::CommitExecute => e2::COMMIT_EXECUTED,
+            Self::GitOperationStatus => e2::GIT_STATUS_LOADED,
+            Self::PairingOffer => e2::PAIRING_OFFER_CREATED,
+            Self::ClaimPairing => e2::PAIRING_CLAIMED,
+            Self::PairingRevoke => e2::DEVICE_REVOKE_DONE,
+            Self::ScheduleCreate => e2::SCHEDULE_CREATED,
+            Self::ScheduleAction => e2::SCHEDULE_UPDATED,
+            Self::Other => e2::RPC_COMPLETED,
         }
     }
 
     /// 失败 Toast 标题（细节文案由 `ActionableError.summary_zh` 提供）。
     pub const fn failure_title(self) -> &'static str {
         match self {
-            Self::CreateQuickChat => "新建快速对话失败",
-            Self::CreateSession => "新建会话失败",
+            Self::CreateQuickChat => e2::QUICK_CHAT_CREATE_FAILED,
+            Self::CreateSession => e2::SESSION_CREATE_FAILED,
             Self::UpdatePreferences => crate::i18n::text::PREF_SAVE_FAILED,
             Self::ListSchedules => crate::i18n::text::shell::SCHEDULES_LOAD_FAILED,
             Self::Archive => crate::i18n::text::ARCHIVE_FAILED,
             Self::ForgetWorkspace => crate::i18n::text::FORGET_FAILED,
             Self::DetachSubagent => crate::i18n::text::DETACH_FAILED,
-            Self::GetStateSnapshot => "刷新工作台状态失败",
-            Self::SubmitTurn => "指令提交失败",
-            Self::StopTurn => "停止回合失败",
-            Self::SwitchSessionCapabilities => "切换会话能力失败",
-            Self::CancelQueuedTurn => "取消待发任务失败",
-            Self::PromoteQueuedTurn => "提级待发任务失败",
-            Self::ResolveApproval => "提交审批决议失败",
-            Self::SubmitUserInput => "提交结构化回答失败",
-            Self::WorkspaceDiff => "刷新变更清单失败",
-            Self::DiffReview => "读取文件补丁失败",
-            Self::WorkspaceFiles => "加载文件清单失败",
-            Self::ScriptsList => "读取脚本清单失败",
-            Self::ScriptRun => "启动脚本失败",
-            Self::ScriptStop => "停止脚本失败",
-            Self::PtyOpen => "打开终端失败",
-            Self::ScriptInspect => "读取脚本详情失败",
-            Self::PtyResize => "调整终端尺寸失败",
-            Self::PtyWrite => "终端操作失败",
-            Self::OpenWorkspace => "打开工作区失败",
-            Self::EnvironmentDiagnostics => "读取启动环境诊断失败",
-            Self::NativeHistory => "读取原生历史失败",
-            Self::RewindCheckpoints => "加载检查点失败",
-            Self::RewindPreview => "生成回退计划失败",
-            Self::RewindExecute => "执行回退失败",
-            Self::CommitPreview => "生成提交计划失败",
-            Self::CommitExecute => "执行提交失败",
-            Self::PairingOffer => "生成配对载荷失败",
-            Self::PairingRevoke => "吊销设备失败",
-            Self::ScheduleCreate => "创建调度失败",
-            Self::ScheduleAction => "更新调度失败",
-            Self::Other => "请求失败",
+            Self::GetStateSnapshot => e2::WORKBENCH_REFRESH_FAILED,
+            Self::SubmitTurn => e2::TURN_SUBMIT_FAILED,
+            Self::StopTurn => e2::TURN_STOP_FAILED,
+            Self::SwitchSessionCapabilities => e2::SESSION_CAPABILITIES_FAILED,
+            Self::CancelQueuedTurn => e2::QUEUED_MESSAGE_CANCEL_FAILED,
+            Self::PromoteQueuedTurn => e2::QUEUED_MESSAGE_PROMOTE_FAILED,
+            Self::ResolveApproval => e2::APPROVAL_SUBMIT_FAILED,
+            Self::SubmitUserInput => e2::USER_INPUT_SUBMIT_FAILED,
+            Self::WorkspaceDiff => e2::DIFF_LIST_REFRESH_FAILED,
+            Self::DiffReview => e2::DIFF_PATCH_LOAD_FAILED,
+            Self::WorkspaceFiles => e2::FILES_LOAD_FAILED,
+            Self::ScriptsList => e2::SCRIPTS_REFRESH_FAILED,
+            Self::ScriptRun => e2::SCRIPT_RUN_FAILED,
+            Self::ScriptStop => e2::SCRIPT_STOP_FAILED,
+            Self::PtyOpen => e2::TERMINAL_OPEN_FAILED,
+            Self::ScriptInspect => e2::SCRIPT_STATUS_LOAD_FAILED,
+            Self::PtyResize => e2::TERMINAL_RESIZE_FAILED,
+            Self::PtyWrite => e2::TERMINAL_OPERATION_FAILED,
+            Self::OpenWorkspace => e2::WORKSPACE_OPEN_FAILED,
+            Self::EnvironmentDiagnostics => e2::DIAGNOSTICS_REFRESH_FAILED,
+            Self::NativeHistory => e2::HISTORY_LOAD_FAILED,
+            Self::RewindCheckpoints => e2::CHECKPOINTS_LOAD_FAILED,
+            Self::RewindPreview => e2::REWIND_PLAN_FAILED,
+            Self::RewindExecute => e2::REWIND_EXECUTE_FAILED,
+            Self::CommitPreview => e2::COMMIT_PLAN_FAILED,
+            Self::CommitExecute => e2::COMMIT_EXECUTE_FAILED,
+            Self::GitOperationStatus => e2::GIT_STATUS_FAILED,
+            Self::PairingOffer => e2::PAIRING_OFFER_FAILED,
+            Self::ClaimPairing => e2::PAIRING_CLAIM_FAILED,
+            Self::PairingRevoke => e2::DEVICE_REVOKE_FAILED,
+            Self::ScheduleCreate => e2::SCHEDULE_CREATE_FAILED,
+            Self::ScheduleAction => e2::SCHEDULE_UPDATE_FAILED,
+            Self::Other => e2::RPC_FAILED,
         }
     }
 }
@@ -299,12 +308,14 @@ pub enum RequestContext {
     RewindCheckpoints {
         workspace_id: String,
         session_id: String,
+        generation: u64,
     },
     /// 回退预演：发起时的检查点与动作（计划只能回填给同一个目标）。
     RewindPreview {
         workspace_id: String,
         session_id: String,
-        checkpoint_id: String,
+        action: soxu_protocol::RewindTargetAction,
+        revision: u64,
     },
     /// 回退执行：预演的 `operation_id` 与计划摘要（票据只能用于同一计划）。
     RewindExecute {
@@ -317,6 +328,7 @@ pub enum RequestContext {
         workspace_id: String,
         message: String,
         selected_paths: Vec<String>,
+        revision: u64,
     },
     /// 提交执行：预演的 `operation_id` 与计划摘要。
     CommitExecute {
@@ -324,8 +336,12 @@ pub enum RequestContext {
         operation_id: String,
         plan_digest: String,
     },
+    /// 按操作标识回查写入结果，不重发写操作。
+    GitOperationStatus(soxu_protocol::GitOperationStatusQuery),
     /// 配对载荷：发起时的传输模式。
-    PairingOffer { transport: soxu_protocol::PairingTransportMode },
+    PairingOffer {
+        transport: soxu_protocol::PairingTransportMode,
+    },
     /// 吊销设备：目标设备标识（失败要落到同一行）。
     PairingRevoke { device_id: String },
     /// 调度写动作：工作区与目标定义（结局只回填这一行）。
@@ -427,8 +443,8 @@ impl RequestTracker {
     pub fn drain_all(&mut self, reason: &str) -> Vec<RequestResolution> {
         let ids: Vec<String> = self.pending.keys().cloned().collect();
         let outcome = RequestOutcome::Transport(Box::new(transport_error(
-            format!("在途请求已中止：{reason}"),
-            "等待连接恢复后重试；界面不会把这些请求显示为已完成",
+            e2::requests_interrupted(reason),
+            e2::RPC_INTERRUPTED_HINT,
         )));
         self.resolve_many(&ids, outcome)
     }
@@ -462,224 +478,4 @@ impl RequestTracker {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Utc;
-    use soxu_protocol::{
-        ActionableError, ComposerChipKind, ErrorCode, QueuedMessageItem, RpcResultData,
-    };
-
-    fn failed(summary: &str) -> RequestOutcome {
-        RequestOutcome::Failed(Box::new(ActionableError::new(
-            ErrorCode::InternalError,
-            summary,
-            "本次操作未生效",
-            "重试一次",
-        )))
-    }
-
-    #[test]
-    fn resolve_returns_kind_and_removes_entry() {
-        let mut tracker = RequestTracker::new();
-        tracker.begin("desktop-rpc-1", PendingRequestKind::CreateQuickChat);
-        assert_eq!(tracker.len(), 1);
-
-        let resolution = tracker
-            .resolve(
-                "desktop-rpc-1",
-                RequestOutcome::Ok(Box::new(RpcResultData::Ack)),
-            )
-            .expect("已登记的请求必须能结算");
-        assert_eq!(resolution.kind, PendingRequestKind::CreateQuickChat);
-        assert!(resolution.outcome.is_ok());
-        assert!(tracker.is_empty());
-        assert_eq!(tracker.ignored(), 0);
-    }
-
-    #[test]
-    fn unknown_request_id_is_ignored_and_counted() {
-        let mut tracker = RequestTracker::new();
-        tracker.begin("desktop-rpc-1", PendingRequestKind::Other);
-
-        assert!(tracker.resolve("desktop-rpc-9", failed("x")).is_none());
-        assert_eq!(tracker.ignored(), 1);
-        assert_eq!(tracker.len(), 1, "未知 ID 不得影响已登记请求");
-
-        // 同一 ID 只结算一次。
-        assert!(tracker.resolve("desktop-rpc-1", failed("x")).is_some());
-        assert!(tracker.resolve("desktop-rpc-1", failed("x")).is_none());
-        assert_eq!(tracker.ignored(), 2);
-    }
-
-    #[test]
-    fn resolve_many_fails_every_listed_request_once() {
-        let mut tracker = RequestTracker::new();
-        for (id, kind) in [
-            ("desktop-rpc-1", PendingRequestKind::CreateQuickChat),
-            ("desktop-rpc-2", PendingRequestKind::GetStateSnapshot),
-            ("desktop-rpc-3", PendingRequestKind::CreateSession),
-        ] {
-            tracker.begin(id, kind);
-        }
-
-        let ids = vec![
-            "desktop-rpc-1".to_string(),
-            "desktop-rpc-2".to_string(),
-            "desktop-rpc-3".to_string(),
-            "desktop-rpc-404".to_string(),
-        ];
-        let resolved = tracker.resolve_many(&ids, failed("连接中断"));
-        assert_eq!(resolved.len(), 3, "只有已登记的 ID 会被结算");
-        let kinds: Vec<PendingRequestKind> = resolved.iter().map(|r| r.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                PendingRequestKind::CreateQuickChat,
-                PendingRequestKind::GetStateSnapshot,
-                PendingRequestKind::CreateSession,
-            ]
-        );
-        assert!(tracker.is_empty());
-        assert_eq!(tracker.ignored(), 1, "未登记的 ID 记入忽略计数");
-        for resolution in resolved {
-            let error = resolution.outcome.error().expect("断线必须是失败结局");
-            assert!(!error.remediation_zh.is_empty());
-        }
-    }
-
-    #[test]
-    fn drain_all_clears_pending_with_actionable_error() {
-        let mut tracker = RequestTracker::new();
-        tracker.begin("desktop-rpc-1", PendingRequestKind::Other);
-        tracker.begin("desktop-rpc-2", PendingRequestKind::Other);
-
-        let drained = tracker.drain_all("应用窗口已关闭");
-        assert_eq!(drained.len(), 2);
-        assert!(tracker.is_empty());
-        for resolution in drained {
-            let error = resolution.outcome.error().expect("必须给出失败");
-            assert!(error.summary_zh.contains("应用窗口已关闭"));
-            assert!(!error.remediation_zh.is_empty());
-        }
-    }
-
-    #[test]
-    fn labels_are_never_empty() {
-        for kind in [
-            PendingRequestKind::CreateQuickChat,
-            PendingRequestKind::CreateSession,
-            PendingRequestKind::GetStateSnapshot,
-            PendingRequestKind::Other,
-        ] {
-            assert!(!kind.success_label().is_empty());
-            assert!(!kind.failure_title().is_empty());
-        }
-    }
-
-    #[test]
-    fn write_contexts_survive_until_their_own_request_resolves() {
-        let item = QueuedMessageItem {
-            queue_id: "q1".to_owned(),
-            session_id: "s1".to_owned(),
-            text: "稍后再发".to_owned(),
-            chips: vec![ComposerChip {
-                id: "chip-1".to_owned(),
-                kind: ComposerChipKind::File,
-                label: "main.rs".to_owned(),
-                path_or_ref: Some("src/main.rs".to_owned()),
-                target_agent: None,
-                target_model: None,
-                target_thinking: None,
-            }],
-            behavior: ActiveTurnBehavior::Queue,
-            created_at: Utc::now(),
-        };
-        let context = RequestContext::CancelQueued {
-            session_id: "s1".to_owned(),
-            index: 2,
-            item: item.clone(),
-            refill: true,
-        };
-        let mut tracker = RequestTracker::new();
-        tracker.begin_with_context(
-            "desktop-rpc-write",
-            PendingRequestKind::CancelQueuedTurn,
-            Some(context.clone()),
-        );
-        tracker.begin(
-            "desktop-rpc-unrelated",
-            PendingRequestKind::GetStateSnapshot,
-        );
-
-        assert_eq!(
-            tracker.context_of("desktop-rpc-write"),
-            Some(&context),
-            "请求发起时的回滚上下文必须保持原样"
-        );
-        assert!(tracker.context_of("desktop-rpc-unrelated").is_none());
-
-        let resolution = tracker
-            .resolve("desktop-rpc-write", failed("队列取消失败"))
-            .expect("已登记请求应恰好结算一次");
-        assert_eq!(resolution.kind, PendingRequestKind::CancelQueuedTurn);
-        assert_eq!(resolution.context, Some(context));
-        assert_eq!(tracker.len(), 1, "不同请求的上下文不得串扰");
-        assert_eq!(
-            tracker.kind_of("desktop-rpc-unrelated"),
-            Some(PendingRequestKind::GetStateSnapshot)
-        );
-    }
-
-    #[test]
-    fn permission_and_approval_contexts_keep_rollback_inputs() {
-        let mut tracker = RequestTracker::new();
-        tracker.begin_with_context(
-            "permission",
-            PendingRequestKind::SwitchSessionCapabilities,
-            Some(RequestContext::PermissionSwitch {
-                session_id: "s1".to_owned(),
-                requested: PermissionLevel::ReadOnly,
-                previous: PermissionLevel::Ask,
-            }),
-        );
-        tracker.begin_with_context(
-            "approval",
-            PendingRequestKind::ResolveApproval,
-            Some(RequestContext::ResolveApproval {
-                approval_id: "a1".to_owned(),
-                action: ApprovalResolutionKind::RejectWithGuidance,
-                guidance_note: Some("改用只读命令".to_owned()),
-            }),
-        );
-        tracker.begin_with_context(
-            "input",
-            PendingRequestKind::SubmitUserInput,
-            Some(RequestContext::SubmitUserInput {
-                request_id: "ask-1".to_owned(),
-            }),
-        );
-
-        assert!(matches!(
-            tracker.context_of("permission"),
-            Some(RequestContext::PermissionSwitch {
-                requested: PermissionLevel::ReadOnly,
-                previous: PermissionLevel::Ask,
-                ..
-            })
-        ));
-        assert!(matches!(
-            tracker.context_of("approval"),
-            Some(RequestContext::ResolveApproval {
-                action: ApprovalResolutionKind::RejectWithGuidance,
-                guidance_note: Some(note),
-                ..
-            }) if note == "改用只读命令"
-        ));
-        assert_eq!(
-            tracker.context_of("input"),
-            Some(&RequestContext::SubmitUserInput {
-                request_id: "ask-1".to_owned(),
-            })
-        );
-    }
-}
+mod tests;

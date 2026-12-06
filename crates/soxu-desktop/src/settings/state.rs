@@ -1,8 +1,8 @@
 //! 设置弹窗状态机：分区导航、过滤、焦点还原与偏好补丁。
 
 use soxu_protocol::{
-    AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, PermissionLevel, SoxuPreferences,
-    TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
+    AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, PermissionLevel,
+    SoxuPreferences, TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
 };
 
 use super::model::{
@@ -446,7 +446,6 @@ impl SettingsDialog {
     }
 }
 
-
 /// 语言预设下标（`GetLocale` 缺失时回落到 0）。
 pub fn locale_index(locale: &str) -> usize {
     LOCALE_PRESETS
@@ -454,4 +453,3 @@ pub fn locale_index(locale: &str) -> usize {
         .position(|preset| *preset == locale)
         .unwrap_or_default()
 }
-

@@ -8,10 +8,10 @@
 //! 既有 `FocusStack` 的 `ReviewDiff` 检视上下文复用；打开时单一压入，关闭时回到
 //! 打开前上下文，模态锁定时拒绝打开并保留原焦点。
 
-pub mod view;
 mod form;
-pub use form::ScheduleForm;
+pub mod view;
 pub use form::CadenceKind;
+pub use form::ScheduleForm;
 
 use soxu_protocol::{
     ScheduleId, ScheduleRunOutcome, ScheduleRunResult, ScheduleState, ScheduleSummary,

@@ -244,7 +244,10 @@ impl WorkbenchShell {
                 .daemon
                 .status
                 .supports(DaemonFeature::EnvironmentDiagnostics),
-            native_history: self.daemon.status.supports(DaemonFeature::NativeHistoryListing),
+            native_history: self
+                .daemon
+                .status
+                .supports(DaemonFeature::NativeHistoryListing),
             workspaces: snapshot
                 .iter()
                 .flat_map(|snapshot| snapshot.workspaces.iter())
@@ -302,10 +305,10 @@ impl WorkbenchShell {
         };
         self.overlay_host
             .update(cx, |host, cx| host.sync_context(context, cx));
-        self.sync_overlay_data(cx);
-        self.sync_statusbar(cx);
         self.overlay_host
             .update(cx, |host, cx| host.sync(&self.state, palette, cx));
+        self.sync_overlay_data(cx);
+        self.sync_statusbar(cx);
     }
 
     pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {

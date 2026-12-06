@@ -1,6 +1,10 @@
 //! 设置中心的交互渲染：导航轨 + 分区表单 + 搜索框。
 
-use gpui::{Entity, IntoElement, ParentElement, Pixels, SharedString, Size, Styled, WeakEntity, div, prelude::*, px};
+use crate::i18n::wave_e2_text as e2;
+use gpui::{
+    Entity, IntoElement, ParentElement, Pixels, SharedString, Size, Styled, WeakEntity, div,
+    prelude::*, px,
+};
 use soxu_protocol::{EnvironmentDiagnostics, PairedDeviceSummary};
 use soxu_ui::Icon;
 use soxu_ui::components::{Button, ButtonVariant, IconButton};
@@ -64,10 +68,14 @@ pub(crate) fn render_interactive(
             } else {
                 ButtonVariant::Ghost
             })
-            .on_click(hooks.chrome.control(WorkbenchAction::SelectSettingsSection(item)))
+            .on_click(
+                hooks
+                    .chrome
+                    .control(WorkbenchAction::SelectSettingsSection(item)),
+            )
         }));
     if dialog.filtered_sections().is_empty() {
-        nav = nav.child("没有匹配的分区");
+        nav = nav.child(e2::SETTINGS_NO_MATCH);
     }
 
     let section_padding = px(if narrow {
@@ -134,10 +142,10 @@ pub(crate) fn render_interactive(
                 .px(section_padding)
                 .border_b_1()
                 .border_color(palette.border_hairline)
-                .child("设置")
+                .child(e2::SETTINGS_TITLE)
                 .child(div().flex_1().min_w_0().child(field.clone()))
                 .child(
-                    IconButton::new("settings-close", Icon::X, "关闭设置")
+                    IconButton::new("settings-close", Icon::X, e2::SETTINGS_CLOSE)
                         .on_click(hooks.chrome.control(WorkbenchAction::CloseSettings)),
                 ),
         )

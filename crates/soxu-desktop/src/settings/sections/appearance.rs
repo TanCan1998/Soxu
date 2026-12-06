@@ -1,6 +1,7 @@
 //! 分区 1：外观与主题。
 
-use gpui::{ParentElement, Styled, AnyElement, div, px, IntoElement};
+use crate::i18n::wave_e2_text as e2;
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::{AccentPresetId, LineHeightMode, TimestampFormatMode};
 use soxu_ui::components::{Button, ButtonVariant};
 
@@ -20,9 +21,13 @@ const ACCENT_ORDER: [AccentPresetId; 6] = [
     AccentPresetId::Cyan,
 ];
 
-const THEME_LABELS: [&str; 3] = ["纯黑深色", "纯净浅色", "跟随系统"];
-const LINE_HEIGHT_LABELS: [&str; 3] = ["紧凑", "标准", "宽松"];
-const TIMESTAMP_LABELS: [&str; 2] = ["相对时间", "绝对时间"];
+const THEME_LABELS: [&str; 3] = [e2::THEME_DARK, e2::THEME_LIGHT, e2::THEME_SYSTEM];
+const LINE_HEIGHT_LABELS: [&str; 3] = [
+    e2::DENSITY_COMPACT,
+    e2::DENSITY_STANDARD,
+    e2::DENSITY_RELAXED,
+];
+const TIMESTAMP_LABELS: [&str; 2] = [e2::TIME_RELATIVE, e2::TIME_ABSOLUTE];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let preferences = ctx.dialog.preferences();
@@ -35,14 +40,17 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         .unwrap_or_default();
     let chrome_theme = chrome.clone();
     rows.push(segmented_row(
-        "主题模式",
-        "主题模式",
-        Some("纯黑深色 / 纯净浅色 / 跟随系统"),
+        e2::SETTING_THEME,
+        e2::SETTING_THEME,
+        Some(e2::THEME_MODE_HINT),
         &THEME_LABELS,
         theme_selected,
         120.0,
         move |index, window, cx| {
-            if let Some(mode) = crate::theme::theme_state::ThemeMode::ALL.get(index).copied() {
+            if let Some(mode) = crate::theme::theme_state::ThemeMode::ALL
+                .get(index)
+                .copied()
+            {
                 chrome_theme.send(WorkbenchAction::SetTheme(mode), window, cx);
             }
         },
@@ -53,33 +61,32 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let locale_index = super::super::state::locale_index(ctx.locale);
     let next_locale = locales[(locale_index + 1) % locales.len()];
     rows.push(field_row(
-        "界面语言",
-        "界面语言",
-        Some("可扩展语言注册表；点击切换并随偏好持久化"),
+        e2::SETTING_LOCALE,
+        e2::SETTING_LOCALE,
+        Some(e2::LOCALE_HINT),
         Button::new("settings-appearance-locale-button", ctx.locale.to_owned())
             .variant(ButtonVariant::Secondary)
             .on_click(move |window, cx| {
-                chrome_locale.send(WorkbenchAction::SetLocale(next_locale.to_owned()), window, cx)
+                chrome_locale.send(
+                    WorkbenchAction::SetLocale(next_locale.to_owned()),
+                    window,
+                    cx,
+                )
             }),
     ));
 
     let accent_labels: Vec<(&'static str, bool)> = ACCENT_ORDER
         .iter()
-        .map(|preset| {
-            (
-                accent_label(*preset),
-                preferences.accent_preset == *preset,
-            )
-        })
+        .map(|preset| (accent_label(*preset), preferences.accent_preset == *preset))
         .collect();
     let chrome_accent = chrome.clone();
     rows.push(chips_row(
-        "主题强调色",
-        "主题强调色",
+        e2::SETTING_ACCENT,
+        e2::SETTING_ACCENT,
         Some(if preferences.accent_preset == AccentPresetId::Custom {
-            "当前为自定义色值（拾色器在 Wave F 补齐）"
+            e2::ACCENT_CUSTOM_HINT
         } else {
-            "6 款预设与 Web/移动端同源"
+            e2::ACCENT_PRESET_HINT
         }),
         &accent_labels,
         move |index, window, cx| {
@@ -91,17 +98,15 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
 
     let chrome_density = chrome.clone();
     rows.push(field_row(
-        "界面密度",
-        "界面密度",
-        Some("紧凑适合小屏与长列表"),
+        e2::SETTING_DENSITY,
+        e2::SETTING_DENSITY,
+        Some(e2::DENSITY_HINT),
         Button::new(
             "settings-appearance-density-button",
             ctx.density.label().to_owned(),
         )
         .variant(ButtonVariant::Secondary)
-        .on_click(move |window, cx| {
-            chrome_density.send(WorkbenchAction::CycleDensity, window, cx)
-        }),
+        .on_click(move |window, cx| chrome_density.send(WorkbenchAction::CycleDensity, window, cx)),
     ));
 
     let selected = match preferences.ui_line_height {
@@ -111,8 +116,8 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     };
     let shell = ctx.shell.clone();
     rows.push(segmented_row(
-        "正文行距",
-        "正文行距",
+        e2::SETTING_LINE_HEIGHT,
+        e2::SETTING_LINE_HEIGHT,
         Some(line_height_label(preferences.ui_line_height)),
         &LINE_HEIGHT_LABELS,
         selected,
@@ -133,8 +138,8 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     };
     let shell = ctx.shell.clone();
     rows.push(segmented_row(
-        "时间戳显示风格",
-        "时间戳显示风格",
+        e2::SETTING_TIMESTAMPS,
+        e2::SETTING_TIMESTAMPS,
         Some(timestamp_label(preferences.timestamp_format)),
         &TIMESTAMP_LABELS,
         selected,
@@ -151,28 +156,30 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
 
     let chrome_width = chrome.clone();
     rows.push(field_row(
-        "侧栏宽度重置",
-        "侧栏宽度重置",
-        Some("恢复设计令牌默认宽度"),
-        Button::new("settings-appearance-sidebar-width-button", "重置")
+        e2::SETTING_PANEL_WIDTH,
+        e2::SETTING_PANEL_WIDTH,
+        Some(e2::PANEL_WIDTH_HINT),
+        Button::new("settings-appearance-sidebar-width-button", e2::RESET)
             .variant(ButtonVariant::Secondary)
             .on_click(move |window, cx| {
-                chrome_width.send(WorkbenchAction::ResetPanelWidth(PanelId::Sidebar), window, cx)
+                chrome_width.send(
+                    WorkbenchAction::ResetPanelWidth(PanelId::Sidebar),
+                    window,
+                    cx,
+                )
             }),
     ));
 
     let chrome_motion = chrome.clone();
     rows.push(switch_row(
-        "减弱动效",
-        "减弱动效",
-        "关闭主题过渡与位移动效，仅保留即时状态变化",
+        e2::SETTING_REDUCE_MOTION,
+        e2::SETTING_REDUCE_MOTION,
+        e2::REDUCE_MOTION_HINT,
         ctx.reduce_motion,
-        move |_, window, cx| {
-            chrome_motion.send(WorkbenchAction::ToggleReduceMotion, window, cx)
-        },
+        move |_, window, cx| chrome_motion.send(WorkbenchAction::ToggleReduceMotion, window, cx),
     ));
 
-    rows.push(note(ctx, "预览区仅读取当前令牌，不写入任何新色值"));
+    rows.push(note(ctx, e2::PALETTE_PREVIEW_HINT));
     rows
 }
 
@@ -181,7 +188,7 @@ fn note(ctx: &SectionCtx<'_>, text: &'static str) -> AnyElement {
         .flex_none()
         .px(px(spacing::SPACE_2_PX))
         .text_size(px(crate::tokens::typography::TEXT_MICRO_PX))
-        .text_color(ctx.palette.text_ghost)
+        .text_color(ctx.palette.text_tertiary)
         .child(text)
         .into_any_element()
 }

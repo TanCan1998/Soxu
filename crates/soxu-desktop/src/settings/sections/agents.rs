@@ -1,6 +1,7 @@
 //! 分区 3：代理与路由器（真实诊断 + 探测间隔 + CLI 健康清单）。
 
-use gpui::{ParentElement, Styled, AnyElement, IntoElement, SharedString, div, px};
+use crate::i18n::wave_e2_text as e2;
+use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, ProbeStatus};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
@@ -9,21 +10,23 @@ use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, segmented_row, shell_handler};
 use crate::tokens::{radius, spacing, typography};
 
-const PROBE_LABELS: [&str; 3] = ["15 秒", "30 秒", "60 秒"];
+const PROBE_LABELS: [&str; 3] = [e2::SECONDS_15, e2::SECONDS_30, e2::SECONDS_60];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     let (mode_label, mode_tone) = match ctx.diagnostics.map(|diagnostics| diagnostics.mode) {
-        Some(EnvironmentMode::MagpieManaged) => ("Magpie 托管（共享路由）", BadgeTone::Accent),
-        Some(EnvironmentMode::StandaloneNative) => ("原生独立直连", BadgeTone::Neutral),
-        Some(EnvironmentMode::Unknown) => ("场景未知", BadgeTone::Warning),
-        None => ("尚未探测", BadgeTone::Neutral),
+        Some(EnvironmentMode::MagpieManaged) => (e2::ENVIRONMENT_MAGPIE_SHARED, BadgeTone::Accent),
+        Some(EnvironmentMode::StandaloneNative) => (e2::ENVIRONMENT_STANDALONE, BadgeTone::Neutral),
+        Some(EnvironmentMode::Unknown) => (e2::ENVIRONMENT_UNKNOWN, BadgeTone::Warning),
+        None => (e2::DIAGNOSTICS_UNPROBED, BadgeTone::Neutral),
     };
-    let rescan = shell_handler(ctx.shell, |shell, _, cx| shell.load_environment_diagnostics(cx));
+    let rescan = shell_handler(ctx.shell, |shell, _, cx| {
+        shell.load_environment_diagnostics(cx)
+    });
     rows.push(field_row(
-        "协同与原生直连检测",
-        "协同与原生直连检测",
-        Some("Magpie 已安装时走共享网关；缺失时无缝降级为原生目录扫描"),
+        e2::SETTING_ENVIRONMENT,
+        e2::SETTING_ENVIRONMENT,
+        Some(e2::ENVIRONMENT_MODE_HINT),
         div()
             .flex()
             .flex_row()
@@ -31,7 +34,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             .gap(px(spacing::SPACE_2_PX))
             .child(Badge::new(mode_label, mode_tone))
             .child(
-                Button::new("settings-agents-rescan", "重新探测")
+                Button::new("settings-agents-rescan", e2::DIAGNOSTICS_RESCAN)
                     .variant(ButtonVariant::Secondary)
                     .on_click(rescan),
             ),
@@ -43,9 +46,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         .unwrap_or_default();
     let shell = ctx.shell.clone();
     rows.push(segmented_row(
-        "后台健康探测间隔",
-        "后台健康探测间隔",
-        Some("空闲期探测 CLI 与网关的存活状态"),
+        e2::SETTING_PROBE_INTERVAL,
+        e2::SETTING_PROBE_INTERVAL,
+        Some(e2::PROBE_INTERVAL_HINT),
         &PROBE_LABELS,
         selected,
         84.0,
@@ -57,13 +60,13 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     ));
 
     rows.push(field_row(
-        "上下文压缩建议阈值",
-        "上下文压缩建议阈值",
-        Some("协议暂未提供该字段，阈值仍由守护进程按会话长度给出建议（Wave F 补齐）"),
+        e2::SETTING_COMPRESSION,
+        e2::SETTING_COMPRESSION,
+        Some(e2::COMPRESSION_HINT),
         div()
             .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(ctx.palette.text_ghost)
-            .child("只读：暂无持久化字段"),
+            .text_color(ctx.palette.text_tertiary)
+            .child(e2::COMPRESSION_READ_ONLY),
     ));
 
     rows.push(render_cli_health(ctx));
@@ -77,16 +80,16 @@ fn render_cli_health(ctx: &SectionCtx<'_>) -> AnyElement {
             list = list.child(
                 div()
                     .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(ctx.palette.text_ghost)
-                    .child("尚未探测：点击上方「重新探测」"),
+                    .text_color(ctx.palette.text_tertiary)
+                    .child(e2::DIAGNOSTICS_RESCAN_HINT),
             );
         }
         Some(diagnostics) if diagnostics.native_clis.is_empty() => {
             list = list.child(
                 div()
                     .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(ctx.palette.text_ghost)
-                    .child("未探测到任何原生 CLI"),
+                    .text_color(ctx.palette.text_tertiary)
+                    .child(e2::DIAGNOSTICS_CLI_EMPTY),
             );
         }
         Some(diagnostics) => {
@@ -107,7 +110,7 @@ fn render_cli_health(ctx: &SectionCtx<'_>) -> AnyElement {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .w(px(150.0))
+                                .w(gpui::relative(0.4))
                                 .text_color(ctx.palette.text_primary)
                                 .child(SharedString::from(cli.display_name.clone())),
                         )
@@ -115,10 +118,18 @@ fn render_cli_health(ctx: &SectionCtx<'_>) -> AnyElement {
                             div()
                                 .flex_shrink_0()
                                 .text_color(ctx.palette.text_tertiary)
-                                .child(cli.version.clone().unwrap_or_else(|| "版本未知".to_owned())),
+                                .child(
+                                    cli.version
+                                        .clone()
+                                        .unwrap_or_else(|| e2::VERSION_UNKNOWN.to_owned()),
+                                ),
                         )
                         .child(Badge::new(
-                            if cli.installed { "已安装" } else { "未安装" },
+                            if cli.installed {
+                                e2::CLI_INSTALLED
+                            } else {
+                                e2::CLI_NOT_INSTALLED
+                            },
                             tone,
                         )),
                 );
@@ -138,7 +149,7 @@ fn render_cli_health(ctx: &SectionCtx<'_>) -> AnyElement {
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(ctx.palette.text_secondary)
-                .child("原生代理健康清单"),
+                .child(e2::SETTING_CLI_HEALTH),
         )
         .child(list)
         .into_any_element()

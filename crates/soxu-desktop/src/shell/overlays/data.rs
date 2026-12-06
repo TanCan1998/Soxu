@@ -5,14 +5,12 @@
 //! - 失败必须可读（`Load::Failed` 保留中文原因），绝不静默降级成空列表；
 //! - 这里不持有 `Window`/`Context`，可在无 GPU 环境下完整单测。
 
+use crate::i18n::wave_e2_text as e2;
 use std::collections::BTreeSet;
 
 use soxu_protocol::{
-    CommitPlanPreview, EnvironmentDiagnostics, NativeHistoryEntry, PairedDeviceSummary,
-    PairingTransportMode, RewindPlanPreview,
+    EnvironmentDiagnostics, NativeHistoryEntry, PairedDeviceSummary, PairingTransportMode,
 };
-
-use crate::modals::commit::{CommitDraft, CommitFile};
 
 /// 载入态：区分「尚未请求 / 进行中 / 成功 / 失败」。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,8 +91,8 @@ impl InboxKind {
     /// 分组标题。
     pub(in crate::shell) const fn label(self) -> &'static str {
         match self {
-            Self::Approval => "待审批",
-            Self::Input => "待回答",
+            Self::Approval => e2::INBOX_APPROVAL_PENDING,
+            Self::Input => e2::INBOX_ANSWER_PENDING,
         }
     }
 }
@@ -139,10 +137,7 @@ pub(in crate::shell) struct OverlayContext {
     pub(in crate::shell) pairing_transport: PairingTransportMode,
 }
 
-impl OverlayContext {
-
-
-}
+impl OverlayContext {}
 
 /// 分诊过滤。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,9 +158,9 @@ impl InboxFilter {
     /// 标签。
     pub(in crate::shell) const fn label(self) -> &'static str {
         match self {
-            Self::All => "全部",
-            Self::Approvals => "审批",
-            Self::Inputs => "提问",
+            Self::All => e2::ALL,
+            Self::Approvals => e2::INBOX_APPROVAL,
+            Self::Inputs => e2::INBOX_QUESTION,
         }
     }
 
@@ -192,7 +187,10 @@ pub(in crate::shell) struct InboxData {
 
 impl InboxData {
     /// 按过滤与分组顺序列出可见条目。
-    pub(in crate::shell) fn visible<'a>(&'a self, context: &'a OverlayContext) -> Vec<&'a InboxItem> {
+    pub(in crate::shell) fn visible<'a>(
+        &'a self,
+        context: &'a OverlayContext,
+    ) -> Vec<&'a InboxItem> {
         context
             .inbox
             .iter()
@@ -203,15 +201,16 @@ impl InboxData {
     /// 切换过滤，并在选中项被过滤掉时把选中收敛到首个可见项。
     pub(in crate::shell) fn set_filter(&mut self, filter: InboxFilter, context: &OverlayContext) {
         self.filter = filter;
-        let still_visible = self
-            .selected
-            .as_deref()
-            .is_some_and(|key| context.inbox.iter().any(|item| item.key == key && filter.matches(item.kind)));
+        let still_visible = self.selected.as_deref().is_some_and(|key| {
+            context
+                .inbox
+                .iter()
+                .any(|item| item.key == key && filter.matches(item.kind))
+        });
         if !still_visible {
             self.selected = self.visible(context).first().map(|item| item.key.clone());
         }
     }
-
 
     /// 选中/取消选中一行（分诊面板点击）。
     #[allow(dead_code)] // 当前由分诊面板与回归测试共同覆盖
@@ -239,6 +238,50 @@ impl InboxData {
     }
 }
 
+/// 配对载荷与其倒计时请求状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct PairingData {
+    /// 当前传输模式的载荷。
+    pub(in crate::shell) offer: Load<super::PairingOffer>,
+    /// 已为哪个传输模式申请过载荷。
+    pub(in crate::shell) requested: Option<soxu_protocol::PairingTransportMode>,
+}
+
+impl PairingData {
+    /// 传输模式切换后旧载荷立即失效，避免两种模式的码混用。
+    pub(in crate::shell) fn retarget(
+        &mut self,
+        transport: soxu_protocol::PairingTransportMode,
+    ) -> bool {
+        if self.requested == Some(transport) {
+            return false;
+        }
+        self.requested = Some(transport);
+        self.offer = Load::Loading;
+        true
+    }
+
+    /// 载荷回包必须与当前传输模式一致。
+    pub(in crate::shell) fn accept(&mut self, offer: super::PairingOffer) -> bool {
+        if self.requested == Some(offer.offer.transport) {
+            self.offer = Load::Ready(offer);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 剩余秒数，用于自驱倒计时。
+    pub(in crate::shell) fn seconds_left(&self) -> Option<u64> {
+        self.offer.ready().map(|offer| {
+            (offer.code.expires_at - chrono::Utc::now())
+                .num_seconds()
+                .max(0)
+                .unsigned_abs()
+        })
+    }
+}
+
 /// 启动环境透视器状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::shell) struct InspectorData {
@@ -255,11 +298,17 @@ pub(in crate::shell) struct InspectorData {
 impl InspectorData {
     /// 申请诊断：仅当未请求或在途时返回 `false`（避免重复请求）。
     pub(in crate::shell) fn begin_diagnostics(&mut self) -> bool {
-        if self.diagnostics.is_loading() || self.diagnostics.ready().is_some() {
+        // 失败是稳定终态：只有用户显式重扫才能重新进入在途，避免死循环重发。
+        if !self.diagnostics.is_idle() {
             return false;
         }
         self.diagnostics = Load::Loading;
         true
+    }
+
+    /// 用户显式刷新历史：先复位终态再请求。
+    pub(in crate::shell) fn force_history(&mut self) {
+        self.history = Load::Idle;
     }
 
     /// 强制重扫诊断（用户点击「重新探测」）。
@@ -270,7 +319,8 @@ impl InspectorData {
     /// 申请历史清单。
     pub(in crate::shell) fn begin_history(&mut self, query: String) -> bool {
         self.history_query = query;
-        if self.history.is_loading() {
+        // 与诊断一致：失败是稳定终态，只有用户显式刷新才重新进入在途。
+        if !self.history.is_idle() {
             return false;
         }
         self.history = Load::Loading;
@@ -278,271 +328,8 @@ impl InspectorData {
     }
 }
 
-/// 结构化提交状态。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(in crate::shell) struct CommitData {
-    /// 目标工作区。
-    pub(in crate::shell) workspace_id: Option<String>,
-    /// 草稿（类型/范围/简述/正文/文件勾选）。
-    pub(in crate::shell) draft: CommitDraft,
-    /// 服务端预演计划。
-    pub(in crate::shell) preview: Load<CommitPlanPreview>,
-    /// 上次失败原因。
-    pub(in crate::shell) error: Option<String>,
-}
-
-impl CommitData {
-    /// 用当前工作区与变更清单准备草稿；已准备过则保持不变（不覆盖用户输入）。
-    pub(in crate::shell) fn prepare(
-        &mut self,
-        workspace_id: &str,
-        files: impl IntoIterator<Item = (String, u32, u32)>,
-    ) -> bool {
-        if self.workspace_id.as_deref() == Some(workspace_id) && !self.draft.files.is_empty() {
-            return false;
-        }
-        self.workspace_id = Some(workspace_id.to_owned());
-        self.draft.files = files
-            .into_iter()
-            .map(|(path, additions, deletions)| CommitFile::new(path, additions, deletions))
-            .collect();
-        self.preview = Load::Idle;
-        self.error = None;
-        true
-    }
-
-    /// 切换一行勾选。
-    pub(in crate::shell) fn toggle(&mut self, path: &str) -> bool {
-        let Some(index) = self.draft.files.iter().position(|file| file.path == path) else {
-            return false;
-        };
-        self.draft.toggle_file(index)
-    }
-
-    /// 勾选路径（服务端预演入参）。
-    pub(in crate::shell) fn selected_paths(&self) -> Vec<String> {
-        self.draft
-            .files
-            .iter()
-            .filter(|file| file.staged)
-            .map(|file| file.path.clone())
-            .collect()
-    }
-
-
-    /// 完整提交消息（回归测试与诊断用）。
-    #[allow(dead_code)] // 执行路径统一走 `draft_with(..).message()`
-    pub(in crate::shell) fn message(&self) -> String {
-        self.draft.message()
-    }
-
-    /// 把输入框中的简述/范围叠加到当前草稿（输入框是这两个字段的唯一真值源）。
-    pub(in crate::shell) fn draft_with(&self, summary: &str, scope: &str) -> CommitDraft {
-        let mut draft = self.draft.clone();
-        draft.summary = summary.to_owned();
-        draft.scope = scope.to_owned();
-        draft
-    }
-
-    /// 是否可以请求预演：有工作区、有勾选、门禁通过。
-    pub(in crate::shell) fn can_preview(&self) -> bool {
-        self.workspace_id.is_some()
-            && !self.selected_paths().is_empty()
-            && self.draft.gate().all_ok()
-    }
-
-    /// 进入预演在途态。
-    pub(in crate::shell) fn begin_preview(&mut self) {
-        self.preview = Load::Loading;
-        self.error = None;
-    }
-}
-
-/// 回退候选检查点行。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::shell) struct CheckpointRow {
-    /// 检查点标识。
-    pub(in crate::shell) id: String,
-    /// 回合序号。
-    pub(in crate::shell) turn_index: u32,
-    /// 变更文件数。
-    pub(in crate::shell) changed_files: u32,
-    /// 创建时间（RFC3339 原文）。
-    pub(in crate::shell) created_at: String,
-}
-
-impl CheckpointRow {
-    /// 行标题：`Turn 3 · 5 个文件`。
-    pub(in crate::shell) fn label(&self) -> String {
-        format!("Turn {} · {} 个文件", self.turn_index, self.changed_files)
-    }
-}
-
-/// 检查点回退状态。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(in crate::shell) struct RewindData {
-    /// 目标工作区。
-    pub(in crate::shell) workspace_id: Option<String>,
-    /// 目标会话。
-    pub(in crate::shell) session_id: Option<String>,
-    /// 候选检查点。
-    pub(in crate::shell) checkpoints: Load<Vec<CheckpointRow>>,
-    /// 选中的检查点。
-    pub(in crate::shell) selected: Option<String>,
-    /// 服务端预演计划。
-    pub(in crate::shell) preview: Load<RewindPlanPreview>,
-    /// 用户是否已阅读安全检查点说明。
-    pub(in crate::shell) acknowledged: bool,
-    /// 上次失败原因。
-    pub(in crate::shell) error: Option<String>,
-}
-
-impl RewindData {
-    /// 准备目标；同目标重复打开不重复请求。
-    pub(in crate::shell) fn prepare(&mut self, workspace_id: &str, session_id: &str) -> bool {
-        if self.workspace_id.as_deref() == Some(workspace_id)
-            && self.session_id.as_deref() == Some(session_id)
-        {
-            return false;
-        }
-        self.workspace_id = Some(workspace_id.to_owned());
-        self.session_id = Some(session_id.to_owned());
-        self.checkpoints = Load::Idle;
-        self.selected = None;
-        self.preview = Load::Idle;
-        self.acknowledged = false;
-        self.error = None;
-        true
-    }
-
-    /// 选中检查点；变更选择必须作废既有预演（票据只对同一计划有效）。
-    pub(in crate::shell) fn select(&mut self, id: &str) -> bool {
-        if self.selected.as_deref() == Some(id) {
-            return false;
-        }
-        self.selected = Some(id.to_owned());
-        self.preview = Load::Idle;
-        self.acknowledged = false;
-        true
-    }
-
-
-    /// 是否可以预演。
-    pub(in crate::shell) fn can_preview(&self) -> bool {
-        self.selected.is_some() && self.workspace_id.is_some() && self.session_id.is_some()
-    }
-}
+mod git;
+pub(in crate::shell) use git::{CheckpointRow, CommitData, RewindData, RewindScope};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn context() -> OverlayContext {
-        OverlayContext {
-            connected: true,
-            diagnostics: true,
-            native_history: true,
-            devices: Vec::new(),
-            magpie_managed: Some(true),
-            available_clis: vec!["pi".to_owned()],
-            pairing_transport: PairingTransportMode::LanDirect,
-            workspaces: vec![WorkspaceChoice {
-                id: "wks_1".to_owned(),
-                project: "Soxu".to_owned(),
-                branch: "main".to_owned(),
-                path: "/work/soxu".to_owned(),
-            }],
-            sessions: vec![SessionChoice {
-                id: "ses_1".to_owned(),
-                title: "会话一".to_owned(),
-                workspace_id: "wks_1".to_owned(),
-            }],
-            inbox: vec![
-                InboxItem {
-                    key: "a1".to_owned(),
-                    session_id: "ses_1".to_owned(),
-                    kind: InboxKind::Approval,
-                    title: "shell".to_owned(),
-                    project: Some("Soxu".to_owned()),
-                },
-                InboxItem {
-                    key: "q1".to_owned(),
-                    session_id: "ses_1".to_owned(),
-                    kind: InboxKind::Input,
-                    title: "选择方案".to_owned(),
-                    project: Some("Soxu".to_owned()),
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn load_only_requests_when_not_ready() {
-        let mut data = InspectorData::default();
-        assert!(data.begin_diagnostics());
-        assert!(data.diagnostics.is_loading());
-        assert!(!data.begin_diagnostics(), "在途时不得重复请求");
-        data.diagnostics = Load::Ready(EnvironmentDiagnostics::default());
-        assert!(!data.begin_diagnostics(), "已就绪时不得重复请求");
-        data.rescan_diagnostics();
-        assert!(data.diagnostics.is_loading(), "显式重扫必须重新进入在途");
-    }
-
-    #[test]
-    fn inbox_filter_confines_selection_and_tracks_unread() {
-        let context = context();
-        let mut inbox = InboxData::default();
-        assert_eq!(inbox.visible(&context).len(), 2);
-        inbox.toggle_selected("q1");
-        assert_eq!(inbox.selected.as_deref(), Some("q1"));
-        inbox.set_filter(InboxFilter::Approvals, &context);
-        assert_eq!(
-            inbox.selected.as_deref(),
-            Some("a1"),
-            "过滤掉选中项后必须收敛到首个可见项"
-        );
-        assert_eq!(inbox.visible(&context).len(), 1);
-        assert!(inbox.acknowledge("a1"));
-        assert!(!inbox.acknowledge("a1"), "已读标记必须幂等");
-        assert_eq!(inbox.unread(&context), 1);
-    }
-
-    #[test]
-    fn commit_selection_and_gate_drive_preview() {
-        let mut commit = CommitData::default();
-        assert!(commit.prepare(
-            "wks_1",
-            [
-                ("src/main.rs".to_owned(), 4, 1),
-                ("src/lib.rs".to_owned(), 2, 0)
-            ]
-        ));
-        assert!(!commit.can_preview(), "缺少简述时门禁不通过");
-        commit.draft.summary = "新增提交弹窗".to_owned();
-        commit.draft.scope = "desktop".to_owned();
-        assert_eq!(commit.selected_paths().len(), 2);
-        assert!(commit.toggle("src/lib.rs"));
-        assert_eq!(commit.selected_paths(), vec!["src/main.rs".to_owned()]);
-        assert!(commit.can_preview());
-        assert_eq!(commit.message(), "✨ feat(desktop): 新增提交弹窗");
-        assert!(
-            !commit.prepare("wks_1", [("ignored.rs".to_owned(), 1, 1)]),
-            "同工作区重复准备不得覆盖用户输入"
-        );
-    }
-
-    #[test]
-    fn rewind_requires_fresh_preview_after_selection_change() {
-        let mut rewind = RewindData::default();
-        assert!(rewind.prepare("wks_1", "ses_1"));
-        assert!(!rewind.prepare("wks_1", "ses_1"), "同目标不重复重置");
-        assert!(rewind.select("ckpt_1"));
-        assert!(!rewind.select("ckpt_1"), "重复选中不重置预演");
-        rewind.preview = Load::Loading;
-        assert!(rewind.select("ckpt_2"));
-        assert!(rewind.preview.is_idle(), "换目标必须作废旧预演");
-        assert!(!rewind.acknowledged);
-        assert!(rewind.can_preview());
-    }
-
-}
+mod tests;

@@ -1,5 +1,6 @@
 //! 新建调度表单：节奏解析、名称校验与本地可推导的运行预览。
 
+use crate::i18n::wave_e2_text as e2;
 use chrono::{DateTime, Utc};
 use soxu_protocol::{CronExpression, ScheduleCadence, ScheduleName};
 
@@ -22,18 +23,18 @@ impl CadenceKind {
     /// 标签。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Interval => "固定周期",
+            Self::Interval => e2::SCHEDULE_INTERVAL,
             Self::Cron => "cron",
-            Self::Heartbeat => "空闲心跳",
+            Self::Heartbeat => e2::SCHEDULE_HEARTBEAT,
         }
     }
 
     /// 取值提示。
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::Interval => "间隔秒数（60 ~ 2592000）",
-            Self::Cron => "cron 表达式，例如 0 3 * * *",
-            Self::Heartbeat => "心跳间隔秒数（30 ~ 2592000）",
+            Self::Interval => e2::SCHEDULE_INTERVAL_SECONDS,
+            Self::Cron => e2::SCHEDULE_CRON_EXAMPLE,
+            Self::Heartbeat => e2::SCHEDULE_HEARTBEAT_SECONDS,
         }
     }
 
@@ -90,11 +91,13 @@ impl ScheduleForm {
     pub fn cadence(&self) -> Result<ScheduleCadence, String> {
         let raw = self.value.trim();
         if raw.is_empty() {
-            return Err("请填写调度节奏取值".to_owned());
+            return Err(e2::SCHEDULE_CADENCE_REQUIRED.to_owned());
         }
         match self.kind {
             CadenceKind::Interval | CadenceKind::Heartbeat => {
-                let seconds: u32 = raw.parse().map_err(|_| "间隔必须是整数秒".to_owned())?;
+                let seconds: u32 = raw
+                    .parse()
+                    .map_err(|_| e2::SCHEDULE_INTEGER_REQUIRED.to_owned())?;
                 let cadence = if self.kind == CadenceKind::Interval {
                     ScheduleCadence::Interval {
                         every_seconds: seconds,
@@ -108,11 +111,11 @@ impl ScheduleForm {
                 // 协议只在反序列化时校验周期边界：序列化再反序列化复用同一份判据。
                 let json = serde_json::to_value(&cadence).map_err(|error| error.to_string())?;
                 serde_json::from_value::<ScheduleCadence>(json)
-                    .map_err(|error| format!("间隔不在协议允许区间：{error}"))
+                    .map_err(e2::schedule_interval_invalid)
             }
             CadenceKind::Cron => {
-                let expression = CronExpression::try_from(raw.to_owned())
-                    .map_err(|error| format!("cron 表达式非法：{error}"))?;
+                let expression =
+                    CronExpression::try_from(raw.to_owned()).map_err(e2::schedule_cron_invalid)?;
                 Ok(ScheduleCadence::Cron {
                     expression,
                     timezone: None,
@@ -123,8 +126,7 @@ impl ScheduleForm {
 
     /// 名称校验后的协议值。
     pub fn schedule_name(&self) -> Result<ScheduleName, String> {
-        ScheduleName::try_from(self.name.trim().to_owned())
-            .map_err(|error| format!("名称非法：{error}"))
+        ScheduleName::try_from(self.name.trim().to_owned()).map_err(e2::schedule_name_invalid)
     }
 
     /// 未来三次运行时间（仅固定周期/心跳可本地推导；cron 交由守护进程计算）。

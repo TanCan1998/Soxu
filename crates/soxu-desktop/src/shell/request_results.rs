@@ -14,6 +14,7 @@ impl WorkbenchShell {
             if self.daemon.snapshot_refresh.as_deref() == Some(resolution.request_id.as_str()) {
                 self.daemon.snapshot_refresh = None;
             }
+            let transport_uncertain = matches!(&resolution.outcome, RequestOutcome::Transport(_));
             match resolution.outcome {
                 RequestOutcome::SnapshotReconciled {
                     snapshot,
@@ -44,6 +45,9 @@ impl WorkbenchShell {
                     cx,
                 ),
                 RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
+                    if transport_uncertain {
+                        self.query_git_operation_status(resolution.context.as_ref(), cx);
+                    }
                     self.on_request_failed(
                         resolution.kind,
                         resolution.context,
@@ -75,7 +79,7 @@ impl WorkbenchShell {
             error.summary_zh.trim(),
             error.remediation_zh.trim()
         );
-        if self.apply_overlay_failure(kind, &message, cx) {
+        if self.apply_overlay_failure(kind, context.as_ref(), &message, cx) {
             self.sync_chrome(cx);
         }
         match (kind, context) {
@@ -265,14 +269,13 @@ impl WorkbenchShell {
                 PendingRequestKind::ListSchedules,
                 Some(RequestContext::Schedules { workspace_id }),
             ) => {
-                let rows = match result {
-                    RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(list))
-                        if list.workspace_id == workspace_id =>
-                    {
-                        Ok(list.schedules.clone())
-                    }
-                    _ => Err(unexpected_result_error().summary_zh),
-                };
+                let rows =
+                    match result {
+                        RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(
+                            list,
+                        )) if list.workspace_id == workspace_id => Ok(list.schedules.clone()),
+                        _ => Err(unexpected_result_error().summary_zh),
+                    };
                 self.set_schedule_result(&workspace_id, rows, cx);
                 return;
             }

@@ -1,5 +1,6 @@
 //! 设置分区的静态模型：几何常量、7 大分区表与取值文案映射。
 
+use crate::i18n::wave_e2_text as e2;
 use soxu_protocol::{
     AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, TimestampFormatMode,
     UiFontPresetId, WorktreeLocationMode,
@@ -90,13 +91,13 @@ impl SettingsSection {
     /// 分区名（§2.2 表格「分区名称」列）。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Appearance => "外观与主题",
-            Self::Fonts => "字体与排版",
-            Self::Agents => "代理与路由器",
-            Self::Workspace => "工作区与 Git",
-            Self::Security => "安全与审批红线",
-            Self::Remote => "移动遥控与配对",
-            Self::Shortcuts => "快捷键与关于",
+            Self::Appearance => e2::SECTION_APPEARANCE,
+            Self::Fonts => e2::SECTION_FONTS,
+            Self::Agents => e2::SECTION_AGENTS,
+            Self::Workspace => e2::SECTION_WORKSPACE,
+            Self::Security => e2::SECTION_SECURITY,
+            Self::Remote => e2::SECTION_REMOTE,
+            Self::Shortcuts => e2::SECTION_SHORTCUTS,
         }
     }
 
@@ -117,58 +118,58 @@ impl SettingsSection {
     pub const fn fields(self) -> &'static [&'static str] {
         match self {
             Self::Appearance => &[
-                "主题模式",
-                "界面语言",
-                "主题强调色",
-                "界面密度",
-                "正文行距",
-                "时间戳显示风格",
-                "侧栏宽度重置",
-                "减弱动效",
+                e2::SETTING_THEME,
+                e2::SETTING_LOCALE,
+                e2::SETTING_ACCENT,
+                e2::SETTING_DENSITY,
+                e2::SETTING_LINE_HEIGHT,
+                e2::SETTING_TIMESTAMPS,
+                e2::SETTING_PANEL_WIDTH,
+                e2::SETTING_REDUCE_MOTION,
             ],
             Self::Fonts => &[
-                "界面字体",
-                "UI 字号",
-                "代码字体跟随界面字体",
-                "代码字体",
-                "代码字号",
-                "制表符宽度",
-                "显示代码行号",
-                "自动换行",
-                "连字",
+                e2::SETTING_UI_FONT,
+                e2::SETTING_UI_FONT_SIZE,
+                e2::SETTING_CODE_FOLLOW,
+                e2::SETTING_CODE_FONT,
+                e2::SETTING_CODE_FONT_SIZE,
+                e2::SETTING_TAB_SIZE,
+                e2::SETTING_LINE_NUMBERS,
+                e2::SETTING_WRAP,
+                e2::SETTING_LIGATURES,
             ],
             Self::Agents => &[
-                "协同与原生直连检测",
-                "后台健康探测间隔",
-                "上下文压缩建议阈值",
-                "原生代理健康清单",
+                e2::SETTING_ENVIRONMENT,
+                e2::SETTING_PROBE_INTERVAL,
+                e2::SETTING_COMPRESSION,
+                e2::SETTING_CLI_HEALTH,
             ],
             Self::Workspace => &[
-                "默认基准分支",
-                "隔离工作树创建目录规则",
-                "跨工作树共享 Rust 编译缓存",
-                "关闭前未提交提醒",
-                "自动保存检查点",
-                "提交表情前缀",
+                e2::SETTING_DEFAULT_BRANCH,
+                e2::SETTING_WORKTREE_LOCATION,
+                e2::SETTING_SHARED_CARGO,
+                e2::SETTING_CLOSE_WARNING,
+                e2::SETTING_AUTO_CHECKPOINT,
+                e2::SETTING_COMMIT_EMOJI,
             ],
             Self::Security => &[
-                "默认权限档位",
-                "命令执行超时限制",
-                "界面主目录脱敏折叠",
-                "高危破坏性命令只读锁",
+                e2::SETTING_PERMISSION,
+                e2::SETTING_COMMAND_TIMEOUT,
+                e2::SETTING_REDACT_HOME,
+                e2::SETTING_REDLINE,
             ],
             Self::Remote => &[
-                "局域网直连服务",
-                "空闲自动锁定超时",
-                "二维码与 6 位动态配对码",
-                "已授权手机在线列表",
+                e2::SETTING_LAN,
+                e2::SETTING_IDLE_LOCK,
+                e2::SETTING_PAIRING,
+                e2::SETTING_DEVICES,
             ],
             Self::Shortcuts => &[
-                "分类快捷键对照表",
-                "版本与协议信息",
-                "重开新手三步引导",
-                "7 级色彩令牌自检表",
-                "恢复全部默认设置",
+                e2::SETTING_SHORTCUTS,
+                e2::SETTING_VERSIONS,
+                e2::SETTING_ONBOARDING,
+                e2::SETTING_PALETTE,
+                e2::SETTING_RESET_ALL,
             ],
         }
     }
@@ -302,66 +303,66 @@ pub fn field_row(
 /// 主题模式可读文案（偏好 Schema 的 `themeMode`，语义与 `settings.theme.*` 一致）。
 pub fn theme_mode_label(mode: soxu_protocol::ThemeMode) -> &'static str {
     match mode {
-        soxu_protocol::ThemeMode::Dark => "纯黑深色",
-        soxu_protocol::ThemeMode::Light => "纯净浅色",
-        soxu_protocol::ThemeMode::System => "跟随系统",
+        soxu_protocol::ThemeMode::Dark => e2::THEME_DARK,
+        soxu_protocol::ThemeMode::Light => e2::THEME_LIGHT,
+        soxu_protocol::ThemeMode::System => e2::THEME_SYSTEM,
     }
 }
 
 /// 强调色预设文案（`accentPreset`）。
 pub fn accent_label(preset: AccentPresetId) -> &'static str {
     match preset {
-        AccentPresetId::Emerald => "翡翠",
-        AccentPresetId::Ocean => "海洋",
-        AccentPresetId::Violet => "紫罗兰",
-        AccentPresetId::Amber => "琥珀",
-        AccentPresetId::Rose => "玫瑰",
-        AccentPresetId::Cyan => "青蓝",
-        AccentPresetId::Custom => "自定义",
+        AccentPresetId::Emerald => e2::ACCENT_JADE,
+        AccentPresetId::Ocean => e2::ACCENT_OCEAN,
+        AccentPresetId::Violet => e2::ACCENT_VIOLET,
+        AccentPresetId::Amber => e2::ACCENT_AMBER,
+        AccentPresetId::Rose => e2::ACCENT_ROSE,
+        AccentPresetId::Cyan => e2::ACCENT_CYAN,
+        AccentPresetId::Custom => e2::ACCENT_CUSTOM,
     }
 }
 
 /// 密度文案（`density`）。
 pub fn density_label(density: DensityMode) -> &'static str {
     match density {
-        DensityMode::Compact => "紧凑",
-        DensityMode::Comfortable => "舒适",
+        DensityMode::Compact => e2::DENSITY_COMPACT,
+        DensityMode::Comfortable => e2::DENSITY_COMFORTABLE,
     }
 }
 
 /// 行距文案（`uiLineHeight`）。
 pub fn line_height_label(mode: LineHeightMode) -> &'static str {
     match mode {
-        LineHeightMode::Compact => "紧凑",
-        LineHeightMode::Normal => "标准",
-        LineHeightMode::Relaxed => "宽松",
+        LineHeightMode::Compact => e2::DENSITY_COMPACT,
+        LineHeightMode::Normal => e2::DENSITY_STANDARD,
+        LineHeightMode::Relaxed => e2::DENSITY_RELAXED,
     }
 }
 
 /// 时间戳文案（`timestampFormat`）。
 pub fn timestamp_label(mode: TimestampFormatMode) -> &'static str {
     match mode {
-        TimestampFormatMode::Relative => "相对时间",
-        TimestampFormatMode::Absolute => "绝对时间",
+        TimestampFormatMode::Relative => e2::TIME_RELATIVE,
+        TimestampFormatMode::Absolute => e2::TIME_ABSOLUTE,
     }
 }
 
 /// 工作树位置文案（`worktreeLocation`）。
 pub fn worktree_label(mode: WorktreeLocationMode) -> &'static str {
     match mode {
-        WorktreeLocationMode::Sibling => "同级目录",
-        WorktreeLocationMode::Central => "集中管理",
+        WorktreeLocationMode::Sibling => e2::WORKTREE_SIBLING,
+        WorktreeLocationMode::Central => e2::WORKTREE_CENTRAL,
     }
 }
 
 /// 权限档位文案（`defaultPermission`）。
 pub fn permission_label(level: soxu_protocol::PermissionLevel) -> &'static str {
     match level {
-        soxu_protocol::PermissionLevel::Plan => "计划",
-        soxu_protocol::PermissionLevel::ReadOnly => "只读",
-        soxu_protocol::PermissionLevel::Ask => "询问",
-        soxu_protocol::PermissionLevel::AutoEdit => "自动编辑",
-        soxu_protocol::PermissionLevel::FullAccess => "完全访问",
+        soxu_protocol::PermissionLevel::Plan => e2::PERMISSION_PLAN,
+        soxu_protocol::PermissionLevel::ReadOnly => e2::PERMISSION_READ,
+        soxu_protocol::PermissionLevel::Ask => e2::PERMISSION_ASK,
+        soxu_protocol::PermissionLevel::AutoEdit => e2::PERMISSION_EDIT,
+        soxu_protocol::PermissionLevel::FullAccess => e2::PERMISSION_FULL,
         soxu_protocol::PermissionLevel::Turbo => "Turbo",
     }
 }

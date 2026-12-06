@@ -12,6 +12,22 @@
 //! 阶段边界（Issue #133）：纯状态与校验模型，**不执行任何 Git 写入**；
 //! 真实提交经 `soxu-protocol` 的 `CommitPlanPreview` 在 M6 由 daemon 承担。
 
+use super::ModalKind;
+use crate::i18n::{text::state as copy, wave_e2_text as e2};
+
+/// 当前协议对提交和回退的执行门禁，与界面及 RPC 入口共用。
+pub(crate) fn git_write_blocker(kind: ModalKind) -> Option<String> {
+    match kind {
+        ModalKind::Commit | ModalKind::Rewind => Some(format!(
+            "{}。{}{}",
+            copy::read_only_modal(kind.label()),
+            e2::GIT_WRITE_PROTOCOL_UNAVAILABLE,
+            copy::READ_ONLY_MODAL_HINT,
+        )),
+        ModalKind::Inspector | ModalKind::Pairing => None,
+    }
+}
+
 /// 简述最小字符数（`AGENTS.md` 提交规范：中文简明描述 `4~72` 字）。
 pub const SUMMARY_MIN_CHARS: usize = 4;
 
@@ -19,7 +35,7 @@ pub const SUMMARY_MIN_CHARS: usize = 4;
 pub const SUMMARY_MAX_CHARS: usize = 72;
 
 /// 「无范围」选项文案（首行省略括号段）。
-pub const SCOPE_NONE_LABEL: &str = "无范围";
+pub const SCOPE_NONE_LABEL: &str = e2::COMMIT_SCOPE_NONE;
 
 /// 提交范围预设（§3.2 组合选择器预设；自定义范围另行输入）。
 pub const SCOPE_PRESETS: [&str; 8] = [
@@ -87,7 +103,7 @@ impl CommitKind {
             Self::Refactor => "♻️",
             Self::Docs => "📝",
             Self::Chore => "🔧",
-            Self::Perf => "⚡",
+            Self::Perf => "\u{26a1}",
             Self::Test => "✅",
         }
     }
@@ -120,9 +136,9 @@ pub struct CommitFile {
     /// 是否勾选为待提交。
     pub staged: bool,
     /// 新增行数。
-    pub additions: u32,
+    pub additions: Option<u32>,
     /// 删除行数。
-    pub deletions: u32,
+    pub deletions: Option<u32>,
 }
 
 impl CommitFile {
@@ -131,14 +147,17 @@ impl CommitFile {
         Self {
             path: path.into(),
             staged: true,
-            additions,
-            deletions,
+            additions: Some(additions),
+            deletions: Some(deletions),
         }
     }
 
     /// 内联行统计：`+28 -4`。
     pub fn stat_label(&self) -> String {
-        format!("+{} -{}", self.additions, self.deletions)
+        match (self.additions, self.deletions) {
+            (Some(additions), Some(deletions)) => format!("+{additions} -{deletions}"),
+            _ => e2::COMMIT_STATS_UNKNOWN.to_owned(),
+        }
     }
 }
 
@@ -186,7 +205,8 @@ impl CommitDraft {
     /// 首行合成预览：`<emoji> <type>(<scope>): <简述>`。
     ///
     /// 无范围时省略括号段（与仓库提交规范一致）。
-    pub fn first_line(&self) -> String {        let scope = self.scope.trim();
+    pub fn first_line(&self) -> String {
+        let scope = self.scope.trim();
         if scope.is_empty() {
             format!(
                 "{} {}: {}",

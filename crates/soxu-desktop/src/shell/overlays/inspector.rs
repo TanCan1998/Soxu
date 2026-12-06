@@ -1,13 +1,16 @@
 //! 启动环境透视器：真实诊断 + 原生历史 + 脱敏折叠（`pages/04` §5.2）。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 
 use super::data::{InspectorData, Load, OverlayContext};
 use super::{Hooks, empty_line, note_line};
+use crate::modals::inspector::redact_home_in_paths;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, sizing, spacing, typography};
+use soxu_ui::BrandIcon;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
 /// 内网 IPv4 折叠：把 `10/8`、`192.168/16`、`172.16/12` 段替换为占位词。
@@ -22,14 +25,15 @@ pub(super) fn mask_private_ipv4(text: &str) -> String {
             .unwrap_or(tail.len());
         let candidate = &tail[..end];
         let octets: Vec<&str> = candidate.split('.').collect();
-        let private = octets.len() == 4
-            && octets[0] == "10"
+        let private = octets.len() == 4 && octets[0] == "10"
             || (octets.len() == 4 && octets[0] == "192" && octets[1] == "168")
             || (octets.len() == 4
                 && octets[0] == "172"
-                && octets[1].parse::<u8>().is_ok_and(|value| (16..=31).contains(&value)));
+                && octets[1]
+                    .parse::<u8>()
+                    .is_ok_and(|value| (16..=31).contains(&value)));
         if private && octets.iter().all(|octet| octet.parse::<u8>().is_ok()) {
-            out.push_str("内网地址已折叠");
+            out.push_str(e2::LAN_ADDRESS_REDACTED);
         } else {
             out.push_str(candidate);
         }
@@ -42,25 +46,25 @@ pub(super) fn mask_private_ipv4(text: &str) -> String {
 /// 诊断可用性说明。
 pub(super) fn mode_label(mode: EnvironmentMode) -> &'static str {
     match mode {
-        EnvironmentMode::MagpieManaged => "Magpie 托管",
-        EnvironmentMode::StandaloneNative => "原生独立直连",
-        EnvironmentMode::Unknown => "场景未知",
+        EnvironmentMode::MagpieManaged => e2::ENVIRONMENT_MAGPIE,
+        EnvironmentMode::StandaloneNative => e2::ENVIRONMENT_STANDALONE,
+        EnvironmentMode::Unknown => e2::ENVIRONMENT_UNKNOWN,
     }
 }
 
 fn probe_label(status: ProbeStatus) -> (&'static str, BadgeTone) {
     match status {
-        ProbeStatus::Available => ("可用", BadgeTone::Success),
-        ProbeStatus::Missing => ("缺失", BadgeTone::Warning),
-        ProbeStatus::Unreadable => ("不可读", BadgeTone::Warning),
-        ProbeStatus::Invalid => ("格式非法", BadgeTone::Danger),
-        ProbeStatus::NotChecked => ("未检测", BadgeTone::Neutral),
+        ProbeStatus::Available => (e2::PROBE_AVAILABLE, BadgeTone::Success),
+        ProbeStatus::Missing => (e2::PROBE_MISSING, BadgeTone::Warning),
+        ProbeStatus::Unreadable => (e2::PROBE_UNREADABLE, BadgeTone::Warning),
+        ProbeStatus::Invalid => (e2::PROBE_INVALID, BadgeTone::Danger),
+        ProbeStatus::NotChecked => (e2::PROBE_UNCHECKED, BadgeTone::Neutral),
     }
 }
 
 pub(super) fn render(
     data: &InspectorData,
-    _context: &OverlayContext,
+    context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
 ) -> Div {
@@ -69,13 +73,18 @@ pub(super) fn render(
         .flex_col()
         .gap(px(spacing::SPACE_2_PX))
         .min_h_0();
-    column = column.child(note_line("只读 · 敏感键已脱敏 · 内网地址已折叠", palette));
-    column = column.child(render_diagnostics(data, palette, hooks));
-    column = column.child(render_history(data, palette, hooks));
+    column = column.child(note_line(e2::DIAGNOSTICS_PRIVACY, palette));
+    column = column.child(render_diagnostics(data, context, palette, hooks));
+    column = column.child(render_history(data, context, palette, hooks));
     column
 }
 
-fn render_diagnostics(data: &InspectorData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_diagnostics(
+    data: &InspectorData,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
     let mut block = div()
         .flex()
         .flex_col()
@@ -97,7 +106,7 @@ fn render_diagnostics(data: &InspectorData, palette: &Palette, hooks: &Hooks) ->
                 div()
                     .text_size(px(typography::TEXT_CAPTION_PX))
                     .text_color(palette.text_secondary)
-                    .child("本机启动环境与路由"),
+                    .child(e2::DIAGNOSTICS_TITLE),
             )
             .child(
                 div()
@@ -105,20 +114,22 @@ fn render_diagnostics(data: &InspectorData, palette: &Palette, hooks: &Hooks) ->
                     .flex_row()
                     .gap(px(spacing::SPACE_1_PX))
                     .child(
-                        Button::new("inspector-rescan", "重新探测")
+                        Button::new("inspector-rescan", e2::DIAGNOSTICS_RESCAN)
                             .variant(ButtonVariant::Ghost)
+                            .disabled(!context.diagnostics)
                             .on_click(rescan),
                     )
                     .child(
-                        Button::new("inspector-copy", "复制摘要")
+                        Button::new("inspector-copy", e2::DIAGNOSTICS_COPY)
                             .variant(ButtonVariant::Secondary)
+                            .disabled(!context.diagnostics)
                             .on_click(copy),
                     ),
             ),
     );
     match &data.diagnostics {
-        Load::Idle => block.child(note_line("尚未请求诊断", palette)),
-        Load::Loading => block.child(note_line("正在探测本机环境…", palette)),
+        Load::Idle => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
+        Load::Loading => block.child(note_line(e2::DIAGNOSTICS_LOADING, palette)),
         Load::Failed(reason) => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
@@ -126,39 +137,67 @@ fn render_diagnostics(data: &InspectorData, palette: &Palette, hooks: &Hooks) ->
                 .child(reason.clone()),
         ),
         Load::Ready(diagnostics) => {
-            block = block.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(spacing::SPACE_1_PX))
-                    .child(Badge::new(mode_label(diagnostics.mode), BadgeTone::Accent))
-                    .child(match (diagnostics.gateway_checked, diagnostics.gateway_reachable) {
-                        (true, true) => Badge::new(
-                            match diagnostics.gateway_latency_ms {
-                                Some(latency) => format!("网关可达 {latency}ms"),
-                                None => "网关可达".to_owned(),
-                            },
-                            BadgeTone::Success,
-                        ),
-                        (true, false) => Badge::new("网关不可达", BadgeTone::Danger),
-                        (false, _) => Badge::new("网关未探测", BadgeTone::Neutral),
-                    })
-                    .child(Badge::new(
-                        format!(
-                            "MCP 共享 {} / 直连 {}",
-                            diagnostics.mcp.shared, diagnostics.mcp.direct
-                        ),
-                        BadgeTone::Neutral,
-                    ))
-                    .child(Badge::new(
-                        format!(
-                            "Skill 路由 {} / 直连 {}",
-                            diagnostics.skills.routed, diagnostics.skills.direct
-                        ),
-                        BadgeTone::Neutral,
-                    )),
-            );
+            let gateway = match (diagnostics.gateway_checked, diagnostics.gateway_reachable) {
+                (true, true) => (
+                    diagnostics.gateway_latency_ms.map_or_else(
+                        || e2::GATEWAY_REACHABLE.to_owned(),
+                        e2::gateway_reachable_latency,
+                    ),
+                    BadgeTone::Success,
+                ),
+                (true, false) => (e2::GATEWAY_UNREACHABLE.to_owned(), BadgeTone::Danger),
+                (false, _) => (e2::GATEWAY_UNCHECKED.to_owned(), BadgeTone::Neutral),
+            };
+            let metrics = [
+                (
+                    e2::DIAGNOSTICS_MODE.to_owned(),
+                    mode_label(diagnostics.mode).to_owned(),
+                    BadgeTone::Accent,
+                ),
+                (e2::DIAGNOSTICS_GATEWAY.to_owned(), gateway.0, gateway.1),
+                (
+                    e2::DIAGNOSTICS_MCP.to_owned(),
+                    e2::mcp_counts(diagnostics.mcp.shared, diagnostics.mcp.direct),
+                    BadgeTone::Neutral,
+                ),
+                (
+                    e2::DIAGNOSTICS_SKILLS.to_owned(),
+                    e2::skill_counts(diagnostics.skills.routed, diagnostics.skills.direct),
+                    BadgeTone::Neutral,
+                ),
+            ];
+            let mut grid = div()
+                .flex()
+                .flex_col()
+                .gap(px(spacing::SPACE_1_PX))
+                .child(note_line(e2::DIAGNOSTICS_METRICS, palette));
+            for pair in metrics.chunks(2) {
+                grid = grid.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(spacing::SPACE_2_PX))
+                        .children(pair.iter().map(|(label, value, tone)| {
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_col()
+                                .gap(px(spacing::SPACE_HALF_PX))
+                                .p(px(spacing::SPACE_2_PX))
+                                .rounded(px(radius::RADIUS_XS_PX))
+                                .bg(palette.surface_raised)
+                                .child(
+                                    div()
+                                        .text_size(px(typography::TEXT_MICRO_PX))
+                                        .text_color(palette.text_tertiary)
+                                        .child(label.clone()),
+                                )
+                                .child(Badge::new(value.clone(), *tone))
+                        })),
+                );
+            }
+            block = block.child(grid);
             let (mcp_label, mcp_tone) = probe_label(diagnostics.mcp.services_status);
             block = block.child(
                 div()
@@ -166,65 +205,105 @@ fn render_diagnostics(data: &InspectorData, palette: &Palette, hooks: &Hooks) ->
                     .flex_row()
                     .flex_wrap()
                     .gap(px(spacing::SPACE_1_PX))
-                    .child(Badge::new(format!("MCP 服务清单：{mcp_label}"), mcp_tone))
+                    .child(Badge::new(e2::inspector_mcp_entries(mcp_label), mcp_tone))
                     .child({
                         let (label, tone) = probe_label(diagnostics.skills.entries_status);
-                        Badge::new(format!("Skill 路由表：{label}"), tone)
+                        Badge::new(e2::inspector_skill_entries(label), tone)
                     }),
             );
             block = block.child(render_cli_health(&diagnostics.native_clis, palette));
+            block = block.child(super::inspector_env::render_env_presence(
+                &diagnostics.environment,
+                palette,
+            ));
             block
         }
     }
 }
 
+/// 原生 CLI 标识 → 官方品牌矢量。
+/// 原生 CLI 标识 → 官方品牌矢量。
+fn brand_icon(agent_id: &str) -> BrandIcon {
+    match agent_id {
+        "claude" => BrandIcon::Claude,
+        "codex" => BrandIcon::Codex,
+        "pi" => BrandIcon::Pi,
+        "agy" => BrandIcon::Agy,
+        "opencode" => BrandIcon::OpenCode,
+        "copilot" => BrandIcon::Copilot,
+        "qwen" => BrandIcon::Qwen,
+        _ => BrandIcon::Soxu,
+    }
+}
 fn render_cli_health(clis: &[NativeCliDiagnostics], palette: &Palette) -> Div {
     if clis.is_empty() {
-        return note_line("未探测到任何原生 CLI", palette);
+        return note_line(e2::DIAGNOSTICS_CLI_EMPTY, palette);
     }
-    let mut list = div().flex().flex_col().gap(px(spacing::SPACE_HALF_PX));
-    for cli in clis {
-        let (status, tone) = probe_label(cli.executable_status);
-        let version = cli.version.as_deref().unwrap_or("版本未知");
+    let mut grid = div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_1_PX))
+        .child(note_line(e2::CLI_HEALTH_MATRIX, palette));
+    for pair in clis.chunks(2) {
         let mut row = div()
             .flex()
             .flex_row()
-            .items_center()
             .gap(px(spacing::SPACE_2_PX))
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .child(
+            .children(pair.iter().map(|cli| {
+                let (status, tone) = probe_label(cli.executable_status);
+                let version = cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN);
                 div()
-                    .flex_shrink_0()
-                    .w(px(150.0))
-                    .text_color(if cli.installed {
-                        palette.text_primary
-                    } else {
-                        palette.text_ghost
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(spacing::SPACE_2_PX))
+                    .text_size(px(typography::TEXT_MICRO_PX))
+                    .child(brand_icon(&cli.agent_id).render_in(sizing::ICON_MD_PX, palette))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if cli.installed {
+                                palette.text_primary
+                            } else {
+                                palette.text_tertiary
+                            })
+                            .child(cli.display_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(palette.text_tertiary)
+                            .child(version.to_owned()),
+                    )
+                    .child(Badge::new(status, tone))
+                    .when(cli.supports_thinking, |cell| {
+                        cell.child(Badge::new(e2::THINKING_SUPPORT, BadgeTone::Neutral))
                     })
-                    .child(cli.display_name.clone()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(palette.text_tertiary)
-                    .child(version.to_owned()),
-            )
-            .child(Badge::new(status, tone));
-        if cli.supports_thinking {
-            row = row.child(Badge::new("思考档", BadgeTone::Neutral));
+                    .when(cli.supports_live_steer, |cell| {
+                        cell.child(Badge::new(e2::STEER_SUPPORT, BadgeTone::Neutral))
+                    })
+                    .when(cli.supports_history_listing, |cell| {
+                        cell.child(Badge::new(e2::HISTORY_SUPPORT, BadgeTone::Neutral))
+                    })
+            }));
+        if pair.len() == 1 {
+            row = row.child(div().flex_1());
         }
-        if cli.supports_live_steer {
-            row = row.child(Badge::new("热纠偏", BadgeTone::Neutral));
-        }
-        if cli.supports_history_listing {
-            row = row.child(Badge::new("历史可读", BadgeTone::Neutral));
-        }
-        list = list.child(row);
+        grid = grid.child(row);
     }
-    list
+    grid
 }
 
-fn render_history(data: &InspectorData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_history(
+    data: &InspectorData,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
     let mut block = div()
         .flex()
         .flex_col()
@@ -245,17 +324,18 @@ fn render_history(data: &InspectorData, palette: &Palette, hooks: &Hooks) -> Div
                 div()
                     .text_size(px(typography::TEXT_CAPTION_PX))
                     .text_color(palette.text_secondary)
-                    .child("本机原生历史（只读）"),
+                    .child(e2::HISTORY_TITLE),
             )
             .child(
-                Button::new("inspector-history-all", "读取最近 50 条")
+                Button::new("inspector-history-all", e2::HISTORY_FETCH)
                     .variant(ButtonVariant::Secondary)
+                    .disabled(!context.native_history)
                     .on_click(load_all),
             ),
     );
     match &data.history {
-        Load::Idle => block.child(note_line("尚未读取原生历史", palette)),
-        Load::Loading => block.child(note_line("正在读取…", palette)),
+        Load::Idle => block.child(note_line(e2::HISTORY_IDLE, palette)),
+        Load::Loading => block.child(note_line(e2::HISTORY_LOADING, palette)),
         Load::Failed(reason) => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
@@ -263,49 +343,76 @@ fn render_history(data: &InspectorData, palette: &Palette, hooks: &Hooks) -> Div
                 .child(reason.clone()),
         ),
         Load::Ready(entries) if entries.is_empty() => {
-            block.child(empty_line("没有可读的原生历史条目", palette))
+            block.child(empty_line(e2::HISTORY_EMPTY, palette))
         }
         Load::Ready(entries) => {
             let mut list = div()
                 .id("inspector-history")
                 .flex()
                 .flex_col()
-                .max_h(px(220.0))
+                .max_h(px(crate::tokens::sizing::SIDEBAR_ROW_HEIGHT_PX * 6.0))
                 .overflow_y_scroll();
+            let mut groups: std::collections::BTreeMap<
+                &str,
+                Vec<&soxu_protocol::NativeHistoryEntry>,
+            > = std::collections::BTreeMap::new();
             for entry in entries {
-                let project = entry
-                    .project_label
-                    .as_deref()
-                    .map_or_else(String::new, |project| format!(" · {project}"));
+                groups
+                    .entry(
+                        entry
+                            .project_label
+                            .as_deref()
+                            .unwrap_or(e2::HISTORY_UNGROUPED),
+                    )
+                    .or_default()
+                    .push(entry);
+            }
+            for (project, group) in groups {
                 list = list.child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
+                        .justify_between()
                         .gap(px(spacing::SPACE_2_PX))
                         .py(px(spacing::SPACE_HALF_PX))
                         .text_size(px(typography::TEXT_MICRO_PX))
+                        .text_color(palette.text_secondary)
+                        .child(redact_home_in_paths(project))
                         .child(
                             div()
-                                .flex_shrink_0()
                                 .text_color(palette.text_tertiary)
-                                .child(entry.agent_id.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(palette.text_primary)
-                                .child(format!("{}{project}", normalize_title(&entry.title))),
+                                .child(e2::HISTORY_TURNS_UNAVAILABLE),
                         ),
                 );
+                for entry in group {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(spacing::SPACE_2_PX))
+                            .py(px(spacing::SPACE_HALF_PX))
+                            .text_size(px(typography::TEXT_MICRO_PX))
+                            .child(
+                                brand_icon(&entry.agent_id).render_in(sizing::ICON_MD_PX, palette),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(palette.text_primary)
+                                    .child(normalize_title(&entry.title)),
+                            )
+                            .child(Badge::new(entry.agent_id.clone(), BadgeTone::Neutral)),
+                    );
+                }
             }
             block.child(list)
         }
     }
 }
-
 /// 标题脱敏归一：折叠内网地址并压缩空白。
 fn normalize_title(title: &str) -> String {
     let masked = mask_private_ipv4(title);
@@ -318,32 +425,37 @@ pub(super) fn summary(data: &InspectorData) -> String {
         return data.diagnostics.error().unwrap_or_default().to_owned();
     };
     let mut lines = Vec::new();
-    lines.push(format!("环境：{}", mode_label(diagnostics.mode)));
-    lines.push(format!(
-        "网关：{} / 延迟 {}ms",
+    lines.push(e2::environment_summary(mode_label(diagnostics.mode)));
+    lines.push(e2::gateway_summary(
         if diagnostics.gateway_reachable {
-            "可达"
+            e2::REACHABLE
         } else {
-            "不可达"
+            e2::UNREACHABLE
         },
         diagnostics
             .gateway_latency_ms
-            .map_or_else(|| "-".to_owned(), |latency| latency.to_string())
+            .map_or_else(|| "-".to_owned(), |latency| latency.to_string()),
     ));
-    lines.push(format!(
-        "MCP：共享 {} / 直连 {} / 未知 {}",
-        diagnostics.mcp.shared, diagnostics.mcp.direct, diagnostics.mcp.unknown
+    lines.push(e2::mcp_summary(
+        diagnostics.mcp.shared,
+        diagnostics.mcp.direct,
+        diagnostics.mcp.unknown,
     ));
-    lines.push(format!(
-        "Skill：路由 {} / 直连 {} / 未知 {}",
-        diagnostics.skills.routed, diagnostics.skills.direct, diagnostics.skills.unknown
+    lines.push(e2::skill_summary(
+        diagnostics.skills.routed,
+        diagnostics.skills.direct,
+        diagnostics.skills.unknown,
     ));
     for cli in &diagnostics.native_clis {
         lines.push(format!(
             "CLI {}：{} {}",
             cli.agent_id,
-            if cli.installed { "已安装" } else { "未安装" },
-            cli.version.as_deref().unwrap_or("版本未知")
+            if cli.installed {
+                e2::CLI_INSTALLED
+            } else {
+                e2::CLI_NOT_INSTALLED
+            },
+            cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN)
         ));
     }
     mask_private_ipv4(&lines.join("\n"))
@@ -367,6 +479,9 @@ mod tests {
 
     #[test]
     fn titles_are_normalized() {
-        assert_eq!(normalize_title("  项目   192.168.0.2  "), "项目 内网地址已折叠");
+        assert_eq!(
+            normalize_title("  项目   192.168.0.2  "),
+            "项目 内网地址已折叠"
+        );
     }
 }

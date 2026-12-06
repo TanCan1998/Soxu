@@ -1,5 +1,6 @@
 //! 标题栏调度看板：读取/新建/停用/删除/立即运行，全部走权威 RPC。
 
+use crate::i18n::wave_e2_text as e2;
 use gpui::{Context, ParentElement, Styled, WeakEntity, Window, div, px};
 use soxu_protocol::{
     DaemonFeature, IdempotencyKey, ListSchedulesRequest, RpcCommand, ScheduleRetryPolicy,
@@ -174,7 +175,7 @@ impl WorkbenchShell {
         form.name = form.name.trim().to_owned();
         if !form.filled() {
             if let Some(panel) = self.schedule_panel.as_mut() {
-                panel.set_failed("请填写名称、目标 agent 与触发指令".to_owned());
+                panel.set_failed(e2::SCHEDULE_FIELDS_REQUIRED.to_owned());
             }
             cx.notify();
             return;
@@ -347,7 +348,8 @@ impl WorkbenchShell {
                     });
                 }),
                 toggle_form: std::rc::Rc::new(move |window, app| {
-                    let _ = form_shell.update(app, |shell, cx| shell.toggle_schedule_form(window, cx));
+                    let _ =
+                        form_shell.update(app, |shell, cx| shell.toggle_schedule_form(window, cx));
                 }),
                 set_kind: std::rc::Rc::new(move |kind, _, app| {
                     let _ = kind_shell.update(app, |shell, cx| shell.set_schedule_kind(kind, cx));
@@ -364,7 +366,8 @@ impl WorkbenchShell {
             form_preview,
             &fields,
             &handlers,
-            &crate::theme::theme_state::current(cx).palette(),        );
+            &crate::theme::theme_state::current(cx).palette(),
+        );
         Some(
             Dialog::new("schedule-list-dialog")
                 .on_dismiss(dismiss.clone())
