@@ -1967,4 +1967,27 @@ pub mod wave_e2_text {
     pub(crate) const HISTORY_WRITE_UNAVAILABLE: &str =
         "当前协议未提供原生历史写入（续接/分叉）能力，此处只读展示";
     pub(crate) const HISTORY_READ_ONLY: &str = "只读";
+
+    // ── R1b：调度第 6 个 RPC、能力门控与模板 ──
+    pub(crate) const SCHEDULE_EDIT: &str = "编辑";
+    pub(crate) const SCHEDULE_SECTION_TIMED: &str = "定时调度";
+    pub(crate) const SCHEDULE_SECTION_HEARTBEAT: &str = "空闲心跳";
+    pub(crate) const SCHEDULE_TEMPLATE_TITLE: &str = "从模板开始";
+    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY: &str = "每日夜间整理";
+    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY: &str = "每周依赖巡检";
+    pub(crate) const SCHEDULE_TEMPLATE_IDLE: &str = "空闲心跳自检";
+    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY_PROMPT: &str = "整理昨日变更并输出待办清单";
+    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY_PROMPT: &str = "巡检依赖更新与安全公告";
+    pub(crate) const SCHEDULE_TEMPLATE_IDLE_PROMPT: &str = "空闲时自检构建与测试状态";
+    pub(crate) const SCHEDULE_CAPABILITY_MISSING: &str = "旧端未声明调度能力，新建与提交已禁用";
+    pub(crate) const SCHEDULE_HEARTBEAT_MISSING: &str = "旧端未声明心跳能力，空闲心跳栏不可新建";
+    pub(crate) const SCHEDULE_RUN_LOG_UNAVAILABLE: &str =
+        "协议未提供运行历史与未读失败计数，此处只展示最近一次时间";
+    pub(crate) const SCHEDULE_UPDATE_HINT: &str = "正在修改已有调度，保存后立即生效";
+
+    // ── R1b：分诊分组与批量已读 ──
+    pub(crate) const INBOX_ALL_READ: &str = "全部标为已读";
+    pub(crate) const INBOX_ATTENTION_UNAVAILABLE: &str =
+        "协议未提供失败/需关注聚合字段，此处只列待审批与待回答";
+    pub(crate) const INBOX_UNGROUPED: &str = "未归组";
 }

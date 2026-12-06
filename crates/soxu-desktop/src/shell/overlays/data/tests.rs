@@ -88,6 +88,20 @@ fn inbox_filter_confines_selection_and_tracks_unread() {
 }
 
 #[test]
+fn acknowledge_all_marks_visible_items_only() {
+    let context = context();
+    let mut inbox = InboxData::default();
+    inbox.set_filter(InboxFilter::Approvals, &context);
+    assert_eq!(inbox.acknowledge_all(&context), 1, "只标记当前可见项");
+    assert!(inbox.is_acknowledged("a1"));
+    assert!(!inbox.is_acknowledged("q1"));
+    assert_eq!(inbox.acknowledge_all(&context), 0, "幂等：无新增");
+    inbox.set_filter(InboxFilter::All, &context);
+    assert_eq!(inbox.acknowledge_all(&context), 1);
+    assert_eq!(inbox.unread(&context), 0);
+}
+
+#[test]
 fn commit_selection_and_gate_drive_preview() {
     let mut commit = CommitData::default();
     assert!(commit.prepare(

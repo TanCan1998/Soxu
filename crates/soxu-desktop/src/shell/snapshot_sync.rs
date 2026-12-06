@@ -206,6 +206,30 @@ impl WorkbenchShell {
             );
         });
         let snapshot = self.daemon.projection.snapshot();
+        // 会话 → 项目名：分诊面板必须能按项目分组，而不只是平铺会话。
+        let project_by_session: std::collections::BTreeMap<String, String> = snapshot
+            .map(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .filter_map(|session| {
+                        let workspace_id = match &session.target {
+                            soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                                workspace_id
+                            }
+                            soxu_protocol::SessionTarget::QuickChat { .. } => return None,
+                        };
+                        snapshot
+                            .workspaces
+                            .iter()
+                            .find(|workspace| &workspace.workspace_id == workspace_id)
+                            .map(|workspace| {
+                                (session.session_id.clone(), workspace.project_name.clone())
+                            })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let pending_count = self.daemon.status.counts.pending_approvals
             + snapshot.map_or(0, |snapshot| snapshot.pending_inputs.len());
         let inbox = self.state.inbox_open.then(|| {
@@ -283,7 +307,7 @@ impl WorkbenchShell {
                             session_id: approval.session_id.clone(),
                             kind: overlays::data::InboxKind::Approval,
                             title: approval.tool_kind.clone(),
-                            project: None,
+                            project: project_by_session.get(&approval.session_id).cloned(),
                         })
                         .chain(snapshot.pending_inputs.iter().map(|input| {
                             overlays::data::InboxItem {
@@ -291,7 +315,7 @@ impl WorkbenchShell {
                                 session_id: input.session_id.clone(),
                                 kind: overlays::data::InboxKind::Input,
                                 title: input.title.clone(),
-                                project: None,
+                                project: project_by_session.get(&input.session_id).cloned(),
                             }
                         }))
                 })

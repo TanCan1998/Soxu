@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
-use super::data::{InboxData, InboxFilter, InboxItem, InboxKind, OverlayContext};
+use super::data::{InboxData, InboxFilter, InboxItem, OverlayContext};
 use super::{Hooks, empty_line, note_line};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -60,15 +60,28 @@ pub(super) fn render(
             .on_click(set),
         );
     }
+    let all_read = hooks.run(|shell, _, cx| shell.acknowledge_all_inbox(cx));
+    filters = filters.child(
+        Button::new("inbox-all-read", e2::INBOX_ALL_READ)
+            .variant(ButtonVariant::Ghost)
+            .disabled(data.unread(context) == 0)
+            .on_click(all_read),
+    );
     column = column.child(filters);
+    column = column.child(note_line(e2::INBOX_ATTENTION_UNAVAILABLE, palette));
     let visible = data.visible(context);
     if visible.is_empty() {
         return column.child(empty_line(e2::INBOX_EMPTY, palette));
     }
-    let mut grouped: Vec<InboxKind> = Vec::new();
+    // 先按项目、再按会话分组：同一项目的多条待处理必须归于同一段。
+    let mut groups: Vec<String> = Vec::new();
     for item in &visible {
-        if !grouped.contains(&item.kind) {
-            grouped.push(item.kind);
+        let group = item
+            .project
+            .clone()
+            .unwrap_or_else(|| e2::INBOX_UNGROUPED.to_owned());
+        if !groups.contains(&group) {
+            groups.push(group);
         }
     }
     let mut list = div()
@@ -78,14 +91,19 @@ pub(super) fn render(
         .gap(px(spacing::SPACE_2_PX))
         .min_h_0()
         .overflow_y_scroll();
-    for kind in grouped {
+    for group in groups {
         list = list.child(
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_tertiary)
-                .child(kind.label()),
+                .child(SharedString::from(group.clone())),
         );
-        for item in visible.iter().filter(|item| item.kind == kind) {
+        for item in visible.iter().filter(|item| {
+            item.project
+                .clone()
+                .unwrap_or_else(|| e2::INBOX_UNGROUPED.to_owned())
+                == group
+        }) {
             list = list.child(render_row(data, item, palette, hooks));
         }
     }
@@ -148,6 +166,7 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
             },
             palette,
         ))
+        .child(Badge::new(item.kind.label(), BadgeTone::Neutral))
         .child(
             div()
                 .flex()

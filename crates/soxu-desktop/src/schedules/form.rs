@@ -46,6 +46,15 @@ impl CadenceKind {
             Self::Heartbeat => "600",
         }
     }
+
+    /// 由权威摘要的节奏反推表单类型（编辑时预填）。
+    pub const fn from_cadence(cadence: &soxu_protocol::ScheduleCadence) -> Self {
+        match cadence {
+            soxu_protocol::ScheduleCadence::Interval { .. } => Self::Interval,
+            soxu_protocol::ScheduleCadence::Cron { .. } => Self::Cron,
+            soxu_protocol::ScheduleCadence::Heartbeat { .. } => Self::Heartbeat,
+        }
+    }
 }
 
 /// 新建调度表单（内存草稿，提交时才校验）。
@@ -198,5 +207,26 @@ mod tests {
         form.prompt = "检查构建".to_owned();
         assert!(form.filled());
         assert!(form.schedule_name().is_ok());
+    }
+
+    /// 三个模板预填的取值必须能通过真实校验，且编辑时能反推回同一节奏类型。
+    #[test]
+    fn template_prefill_roundtrips_through_validation() {
+        for template in super::super::view::BoardTemplate::ALL {
+            let (name, kind, value, prompt) = template.prefill();
+            assert!(!name.trim().is_empty());
+            assert!(!prompt.trim().is_empty());
+            let form = ScheduleForm {
+                name: name.to_owned(),
+                kind,
+                value: value.to_owned(),
+                agent_id: "pi".to_owned(),
+                prompt: prompt.to_owned(),
+                paused: false,
+            };
+            assert!(form.filled(), "模板必须自带名称与触发指令");
+            let cadence = form.cadence().expect("模板取值必须合法");
+            assert_eq!(CadenceKind::from_cadence(&cadence), kind);
+        }
     }
 }

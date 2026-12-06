@@ -111,6 +111,8 @@ pub enum ScheduleWriteAction {
     Delete,
     /// 立即运行一次。
     Trigger,
+    /// 编辑已有定义（名称/节奏/参数）。
+    Update,
 }
 
 impl PendingRequestKind {
@@ -220,8 +222,11 @@ pub enum RequestContext {
         previous: Box<soxu_protocol::SoxuPreferences>,
         requested: Box<soxu_protocol::SoxuPreferences>,
     },
-    /// 将调度列表绑定到发起请求时的工作区。
-    Schedules { workspace_id: String },
+    /// 将调度列表绑定到发起请求时的工作区与列表代次。
+    Schedules {
+        workspace_id: String,
+        generation: u64,
+    },
     /// 归档/恢复一个目标。
     Archive {
         target: soxu_protocol::SessionTarget,

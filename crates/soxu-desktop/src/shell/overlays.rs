@@ -27,11 +27,13 @@ pub(super) mod inspector;
 mod inspector_env;
 mod inspector_summary;
 pub(super) mod onboarding;
+mod onboarding_actions;
 pub(super) mod pairing;
 mod render;
 mod requests;
 mod results;
 pub(super) mod rewind;
+mod schedules_board;
 mod toasts;
 
 use data::{CommitData, InboxData, InspectorData, OverlayContext, RewindData};

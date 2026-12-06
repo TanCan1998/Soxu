@@ -1,13 +1,14 @@
-//! 调度看板渲染：定义列表 + 节奏表单 + 未来运行预览 + 行内动作。
+//! 调度看板渲染：定时/心跳双栏 + 定义列表 + 节奏表单 + 诚实运行摘要。
 
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, IntoElement, ParentElement, SharedString, Styled, div, px};
-use soxu_protocol::{ScheduleCadence, ScheduleState, ScheduleSummary};
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+use soxu_protocol::{ScheduleCadence, ScheduleSummary};
+use soxu_ui::components::{Button, ButtonVariant};
 use soxu_ui::text_input::TextField;
 
-use super::{CadenceKind, SCHEDULE_HIT_TARGET_MIN_PX};
+use super::CadenceKind;
+use super::row::render_row;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 
@@ -19,6 +20,66 @@ pub(crate) type RowCmd = std::rc::Rc<dyn Fn(ScheduleSummary, &mut gpui::Window, 
 pub(crate) type VoidCmd = std::rc::Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
 /// 节奏类型切换回调。
 pub(crate) type KindCmd = std::rc::Rc<dyn Fn(CadenceKind, &mut gpui::Window, &mut gpui::App)>;
+/// 模板一键预填回调。
+pub(crate) type TemplateCmd = std::rc::Rc<dyn Fn(BoardTemplate, &mut gpui::Window, &mut gpui::App)>;
+
+/// 空看板时的三种常用模板（名称、节奏类型、取值、触发指令）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardTemplate {
+    /// 每日夜间整理。
+    Nightly,
+    /// 每周依赖巡检。
+    Weekly,
+    /// 空闲心跳自检。
+    Idle,
+}
+
+impl BoardTemplate {
+    /// 全部模板（顺序固定）。
+    pub(crate) const ALL: [Self; 3] = [Self::Nightly, Self::Weekly, Self::Idle];
+
+    /// 模板按钮文案。
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Nightly => e2::SCHEDULE_TEMPLATE_NIGHTLY,
+            Self::Weekly => e2::SCHEDULE_TEMPLATE_WEEKLY,
+            Self::Idle => e2::SCHEDULE_TEMPLATE_IDLE,
+        }
+    }
+
+    /// 预填内容：名称、节奏类型、取值、触发指令。
+    pub(crate) fn prefill(self) -> (&'static str, CadenceKind, &'static str, &'static str) {
+        match self {
+            Self::Nightly => (
+                e2::SCHEDULE_TEMPLATE_NIGHTLY,
+                CadenceKind::Cron,
+                "0 3 * * *",
+                e2::SCHEDULE_TEMPLATE_NIGHTLY_PROMPT,
+            ),
+            Self::Weekly => (
+                e2::SCHEDULE_TEMPLATE_WEEKLY,
+                CadenceKind::Cron,
+                "0 9 * * 1",
+                e2::SCHEDULE_TEMPLATE_WEEKLY_PROMPT,
+            ),
+            Self::Idle => (
+                e2::SCHEDULE_TEMPLATE_IDLE,
+                CadenceKind::Heartbeat,
+                "1800",
+                e2::SCHEDULE_TEMPLATE_IDLE_PROMPT,
+            ),
+        }
+    }
+}
+
+/// 看板能力门控（旧端缺能力时禁用入口并给中文原因）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BoardCaps {
+    /// 是否协商了调度能力。
+    pub(crate) schedules: bool,
+    /// 是否协商了心跳能力。
+    pub(crate) heartbeats: bool,
+}
 
 /// 看板动作回调（由壳层注入，全部经 `WeakEntity::update` 落到 `WorkbenchShell`）。
 pub(crate) struct BoardHandlers {
@@ -30,12 +91,16 @@ pub(crate) struct BoardHandlers {
     pub(crate) trigger: RowCmd,
     /// 删除。
     pub(crate) delete: RowCmd,
+    /// 编辑已有定义（预填表单）。
+    pub(crate) edit: RowCmd,
     /// 打开/关闭新建表单。
     pub(crate) toggle_form: VoidCmd,
     /// 切换节奏类型。
     pub(crate) set_kind: KindCmd,
-    /// 提交新建。
+    /// 提交新建或更新。
     pub(crate) submit: VoidCmd,
+    /// 用模板一键预填。
+    pub(crate) template: TemplateCmd,
 }
 
 /// 表单输入控件集合。
@@ -50,15 +115,31 @@ pub(crate) struct BoardFields<'a> {
     pub(crate) prompt: &'a Entity<TextField>,
 }
 
+/// 看板输入（只读状态集合）。
+pub(crate) struct BoardState<'a> {
+    /// 定义行。
+    pub(crate) rows: &'a [ScheduleSummary],
+    /// 当前选中。
+    pub(crate) selected: Option<&'a str>,
+    /// 错误行。
+    pub(crate) error: Option<&'a str>,
+    /// 正在编辑的定义（`None` 为新建）。
+    pub(crate) editing: Option<&'a str>,
+    /// 表单预演（节奏类型 + 未来运行时间）。
+    pub(crate) form: Option<(CadenceKind, Vec<String>)>,
+    /// 能力门控。
+    pub(crate) caps: BoardCaps,
+}
+
 pub(crate) fn render(
-    rows: &[ScheduleSummary],
-    selected: Option<&str>,
-    error: Option<&str>,
-    form: Option<(CadenceKind, Vec<String>)>,
+    state: &BoardState<'_>,
     fields: &BoardFields<'_>,
     handlers: &BoardHandlers,
     palette: &Palette,
 ) -> AnyElement {
+    let (selected, error, editing, caps) = (state.selected, state.error, state.editing, state.caps);
+    let rows = state.rows;
+    let form = state.form.as_ref();
     let mut column = div()
         .flex()
         .flex_col()
@@ -80,19 +161,20 @@ pub(crate) fn render(
             .child(
                 Button::new("schedule-board-new", e2::SCHEDULE_CREATE)
                     .variant(ButtonVariant::Secondary)
+                    .disabled(!caps.schedules)
                     .on_click({
                         let handler = handlers.toggle_form.clone();
                         move |window, cx| handler(window, cx)
                     }),
             ),
     );
+    if !caps.schedules {
+        column = column.child(warn_line(e2::SCHEDULE_CAPABILITY_MISSING, palette));
+    } else if !caps.heartbeats {
+        column = column.child(warn_line(e2::SCHEDULE_HEARTBEAT_MISSING, palette));
+    }
     if let Some(error) = error {
-        column = column.child(
-            div()
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.semantic_danger)
-                .child(SharedString::from(error.to_owned())),
-        );
+        column = column.child(warn_line(error, palette));
     }
     if rows.is_empty() {
         column = column.child(
@@ -102,132 +184,111 @@ pub(crate) fn render(
                 .text_color(palette.text_tertiary)
                 .child(e2::SCHEDULE_EMPTY),
         );
+        column = column.child(render_templates(handlers, palette));
     } else {
+        let timed: Vec<&ScheduleSummary> = rows
+            .iter()
+            .filter(|row| !matches!(row.cadence, ScheduleCadence::Heartbeat { .. }))
+            .collect();
+        let beats: Vec<&ScheduleSummary> = rows
+            .iter()
+            .filter(|row| matches!(row.cadence, ScheduleCadence::Heartbeat { .. }))
+            .collect();
         let mut list = div().id("schedule-board").flex().flex_col().min_h_0();
-        for row in rows {
-            list = list.child(render_row(row, selected, handlers, palette));
+        if !timed.is_empty() {
+            list = list
+                .child(section_header(e2::SCHEDULE_SECTION_TIMED, palette))
+                .children(
+                    timed
+                        .iter()
+                        .map(|row| render_row(row, selected, editing, handlers, palette)),
+                );
+        }
+        if !beats.is_empty() {
+            list = list
+                .child(section_header(e2::SCHEDULE_SECTION_HEARTBEAT, palette))
+                .children(
+                    beats
+                        .iter()
+                        .map(|row| render_row(row, selected, editing, handlers, palette)),
+                );
         }
         column = column.child(list);
+        column = column.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
+                .child(e2::SCHEDULE_RUN_LOG_UNAVAILABLE),
+        );
     }
     if let Some((kind, preview)) = form {
-        column = column.child(render_form(kind, &preview, fields, handlers, palette));
+        column = column.child(render_form(
+            *kind,
+            preview,
+            editing.is_some(),
+            caps,
+            fields,
+            handlers,
+            palette,
+        ));
     }
     column.into_any_element()
 }
 
-fn render_row(
-    row: &ScheduleSummary,
-    selected: Option<&str>,
-    handlers: &BoardHandlers,
-    palette: &Palette,
-) -> AnyElement {
-    let is_selected = selected == Some(row.schedule_id.as_str());
-    let mut line = div()
+fn warn_line(text: &str, palette: &Palette) -> AnyElement {
+    div()
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.semantic_danger)
+        .child(SharedString::from(text.to_owned()))
+        .into_any_element()
+}
+
+fn section_header(text: &str, palette: &Palette) -> AnyElement {
+    div()
+        .py(px(spacing::SPACE_HALF_PX))
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.text_tertiary)
+        .child(SharedString::from(text.to_owned()))
+        .into_any_element()
+}
+
+fn render_templates(handlers: &BoardHandlers, palette: &Palette) -> AnyElement {
+    let mut row = div()
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_HALF_PX))
+        .gap(px(spacing::SPACE_1_PX))
         .p(px(spacing::SPACE_2_PX))
         .rounded(px(radius::RADIUS_XS_PX))
-        .bg(if is_selected {
-            palette.interaction_selected
-        } else {
-            palette.surface_card_muted
-        })
-        .border_1()
-        .border_color(palette.border_subtle);
-    line = line.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(
-                Button::new(
-                    SharedString::from(format!("schedule-row:{}", row.schedule_id.as_str())),
-                    row.name.as_str().to_owned(),
-                )
-                .variant(ButtonVariant::Ghost)
-                .on_click({
-                    let id = row.schedule_id.as_str().to_owned();
-                    let select = handlers.select.clone();
-                    move |window, cx| select(id.clone(), window, cx)
-                }),
-            )
-            .child(Badge::new(
-                match row.state {
-                    ScheduleState::Active => e2::SCHEDULE_ACTIVE,
-                    ScheduleState::Paused => e2::SCHEDULE_DISABLED,
-                    ScheduleState::Expired => e2::SCHEDULE_EXPIRED,
-                },
-                match row.state {
-                    ScheduleState::Active => BadgeTone::Success,
-                    ScheduleState::Paused => BadgeTone::Warning,
-                    ScheduleState::Expired => BadgeTone::Neutral,
-                },
-            )),
-    );
-    line = line.child(
+        .bg(palette.surface_raised);
+    row = row.child(
         div()
             .text_size(px(typography::TEXT_MICRO_PX))
             .text_color(palette.text_tertiary)
-            .child(e2::schedule_timing(
-                cadence_label(&row.cadence),
-                row.next_run_at
-                    .map_or_else(|| e2::SCHEDULE_UNPLANNED.to_owned(), |at| at.to_rfc3339()),
-                row.last_run_at
-                    .map_or_else(String::new, |at| e2::schedule_last_run(at.to_rfc3339())),
-            )),
+            .child(e2::SCHEDULE_TEMPLATE_TITLE),
     );
-    let mut actions = div()
+    let mut buttons = div()
         .flex()
         .flex_row()
-        .gap(px(spacing::SPACE_1_PX))
-        .h(px(SCHEDULE_HIT_TARGET_MIN_PX));
-    actions = actions.child(
-        Button::new(
-            SharedString::from(format!("schedule-pause:{}", row.schedule_id.as_str())),
-            match row.state {
-                ScheduleState::Active => e2::SCHEDULE_DISABLE,
-                ScheduleState::Paused | ScheduleState::Expired => e2::SCHEDULE_RESUME,
-            },
-        )
-        .variant(ButtonVariant::Ghost)
-        .on_click({
-            let summary = row.clone();
-            let toggle = handlers.toggle_pause.clone();
-            move |window, cx| toggle(summary.clone(), window, cx)
-        }),
-    );
-    actions = actions.child(
-        Button::new(
-            SharedString::from(format!("schedule-trigger:{}", row.schedule_id.as_str())),
-            e2::SCHEDULE_RUN_NOW,
-        )
-        .variant(ButtonVariant::Secondary)
-        .on_click({
-            let summary = row.clone();
-            let trigger = handlers.trigger.clone();
-            move |window, cx| trigger(summary.clone(), window, cx)
-        }),
-    );
-    actions = actions.child(
-        Button::new(
-            SharedString::from(format!("schedule-delete:{}", row.schedule_id.as_str())),
-            e2::SCHEDULE_DELETE,
-        )
-        .variant(ButtonVariant::Ghost)
-        .on_click({
-            let summary = row.clone();
-            let delete = handlers.delete.clone();
-            move |window, cx| delete(summary.clone(), window, cx)
-        }),
-    );
-    line.child(actions).into_any_element()
+        .flex_wrap()
+        .gap(px(spacing::SPACE_1_PX));
+    for template in BoardTemplate::ALL {
+        buttons = buttons.child(
+            Button::new(template.label(), template.label())
+                .variant(ButtonVariant::Ghost)
+                .on_click({
+                    let handler = handlers.template.clone();
+                    move |window, cx| handler(template, window, cx)
+                }),
+        );
+    }
+    row.child(buttons).into_any_element()
 }
 
 fn render_form(
     kind: CadenceKind,
     preview: &[String],
+    editing: bool,
+    caps: BoardCaps,
     fields: &BoardFields<'_>,
     handlers: &BoardHandlers,
     palette: &Palette,
@@ -241,8 +302,17 @@ fn render_form(
         .bg(palette.surface_card_muted)
         .border_1()
         .border_color(palette.border_subtle);
+    if editing {
+        form = form.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_secondary)
+                .child(e2::SCHEDULE_UPDATE_HINT),
+        );
+    }
     let mut kinds = div().flex().flex_row().gap(px(spacing::SPACE_1_PX));
     for option in CadenceKind::ALL {
+        let disabled = option == CadenceKind::Heartbeat && !caps.heartbeats;
         kinds = kinds.child(
             Button::new(option.label(), option.label())
                 .variant(if option == kind {
@@ -250,6 +320,7 @@ fn render_form(
                 } else {
                     ButtonVariant::Ghost
                 })
+                .disabled(disabled)
                 .on_click({
                     let set_kind = handlers.set_kind.clone();
                     move |window, cx| set_kind(option, window, cx)
@@ -290,6 +361,7 @@ fn render_form(
     form.child(
         Button::new("schedule-board-submit", e2::SCHEDULE_SUBMIT)
             .variant(ButtonVariant::Secondary)
+            .disabled(!caps.schedules)
             .on_click({
                 let handler = handlers.submit.clone();
                 move |window, cx| handler(window, cx)

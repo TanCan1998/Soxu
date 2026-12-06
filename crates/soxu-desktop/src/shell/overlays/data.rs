@@ -223,6 +223,22 @@ impl InboxData {
         self.acknowledged.insert(key.to_owned())
     }
 
+    /// 全部标为已读（只影响当前可见条目，不伪造服务端状态）。
+    pub(in crate::shell) fn acknowledge_all(&mut self, context: &OverlayContext) -> usize {
+        let keys: Vec<String> = self
+            .visible(context)
+            .into_iter()
+            .map(|item| item.key.clone())
+            .collect();
+        let mut changed = 0;
+        for key in keys {
+            if self.acknowledged.insert(key) {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// 是否已读。
     pub(in crate::shell) fn is_acknowledged(&self, key: &str) -> bool {
         self.acknowledged.contains(key)

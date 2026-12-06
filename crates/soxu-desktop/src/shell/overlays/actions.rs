@@ -355,6 +355,16 @@ impl super::super::WorkbenchShell {
         });
     }
 
+    /// 当前可见待处理全部标为已读（本地已读集合，不伪造服务端状态）。
+    pub(crate) fn acknowledge_all_inbox(&mut self, cx: &mut gpui::Context<Self>) {
+        self.overlay_host.update(cx, |host, cx| {
+            let context = host.context().clone();
+            if host.inbox_mut().acknowledge_all(&context) > 0 {
+                cx.notify();
+            }
+        });
+    }
+
     /// 切换分诊过滤。
     pub(in crate::shell) fn set_inbox_filter(
         &mut self,
@@ -366,59 +376,6 @@ impl super::super::WorkbenchShell {
             host.inbox_mut().set_filter(filter, &context);
             cx.notify();
         });
-    }
-
-    /// 引导下一步。
-    pub(crate) fn onboarding_next(
-        &mut self,
-        _window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        let error = self.overlay_host.update(cx, |host, cx| {
-            let error = host.onboarding_mut().advance();
-            cx.notify();
-            error
-        });
-        self.report_onboarding_persist(error, cx);
-    }
-
-    /// 引导上一步。
-    pub(crate) fn onboarding_back(&mut self, cx: &mut gpui::Context<Self>) {
-        self.overlay_host.update(cx, |host, cx| {
-            host.onboarding_mut().retreat();
-            cx.notify();
-        });
-    }
-
-    /// 跳过引导（同时落盘完成标记，写失败必须可见）。
-    pub(crate) fn onboarding_skip(
-        &mut self,
-        _window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        let error = self.overlay_host.update(cx, |host, cx| {
-            let error = host.onboarding_mut().skip();
-            cx.notify();
-            error
-        });
-        self.report_onboarding_persist(error, cx);
-    }
-
-    /// 重开引导（设置第 7 分区）。
-    pub(crate) fn reopen_onboarding(&mut self, cx: &mut gpui::Context<Self>) {
-        let error = self
-            .overlay_host
-            .update(cx, |host, cx| host.reopen_onboarding(cx));
-        self.report_onboarding_persist(error, cx);
-        cx.notify();
-    }
-
-    /// 完成标记写入失败的可见反馈（弹窗内已同步展示，这里再做一次全局提示）。
-    fn report_onboarding_persist(&mut self, error: Option<String>, cx: &mut gpui::Context<Self>) {
-        let Some(message) = error else {
-            return;
-        };
-        self.toasts_push(ToastLevel::Danger, message, None, cx);
     }
 
     /// 应用设置补丁：写入草稿后走统一的偏好下发/落盘通道。

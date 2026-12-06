@@ -30,7 +30,13 @@ impl Render for OverlayHost {
                         .open(true)
                         .initial_focus(self.search.read(cx).focus_handle(cx))
                         .on_dismiss(self.actions.control(WorkbenchAction::Escape))
-                        .child(render_palette(state, &self.search, &palette, &self.actions)),
+                        .child(render_palette(
+                            state,
+                            &self.search,
+                            &palette,
+                            &self.actions,
+                            viewport,
+                        )),
                 ),
                 Layer::Settings {
                     dialog,
@@ -176,6 +182,7 @@ fn render_palette(
     field: &Entity<TextField>,
     palette: &Palette,
     actions: &ChromeActions,
+    viewport: gpui::Size<gpui::Pixels>,
 ) -> impl IntoElement {
     let mut results = div()
         .id("palette-results")
@@ -243,66 +250,76 @@ fn render_palette(
         );
     }
     div()
+        .size_full()
         .flex()
         .flex_col()
-        .min_h_0()
-        .w(px(search::PALETTE_WIDTH_PX))
-        .max_w_full()
-        .max_h(px(search::PALETTE_MAX_HEIGHT_PX))
-        .overflow_hidden()
+        .items_center()
+        .pt(viewport.height * (search::PALETTE_TOP_INSET_VH / 100.0))
         .child(
             div()
                 .flex()
-                .items_center()
-                .flex_none()
-                .h(px(search::PALETTE_INPUT_HEIGHT_PX))
-                .gap(px(spacing::SPACE_2_PX))
-                .px(px(spacing::SPACE_4_PX))
-                .border_b_1()
-                .border_color(palette.border_hairline)
-                .child(Icon::Search.render(sizing::ICON_MD_PX, palette.text_tertiary))
-                .child({
-                    let actions = actions.clone();
-                    let input = field.downgrade();
+                .flex_col()
+                .min_h_0()
+                .w(px(search::PALETTE_WIDTH_PX))
+                .max_w_full()
+                .max_h(px(search::PALETTE_MAX_HEIGHT_PX))
+                .overflow_hidden()
+                .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .on_key_down(move |event, window, cx| {
-                            let key = &event.keystroke;
-                            if key.key != "tab"
-                                || (gpui::Modifiers {
-                                    shift: false,
-                                    ..key.modifiers
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .h(px(search::PALETTE_INPUT_HEIGHT_PX))
+                        .gap(px(spacing::SPACE_2_PX))
+                        .px(px(spacing::SPACE_4_PX))
+                        .border_b_1()
+                        .border_color(palette.border_hairline)
+                        .child(Icon::Search.render(sizing::ICON_MD_PX, palette.text_tertiary))
+                        .child({
+                            let actions = actions.clone();
+                            let input = field.downgrade();
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .on_key_down(move |event, window, cx| {
+                                    let key = &event.keystroke;
+                                    if key.key != "tab"
+                                        || (gpui::Modifiers {
+                                            shift: false,
+                                            ..key.modifiers
+                                        })
+                                        .modified()
+                                    {
+                                        return;
+                                    }
+                                    let Some(input) = input.upgrade() else {
+                                        return;
+                                    };
+                                    let input = input.read(cx);
+                                    if !input.focus_handle(cx).is_focused(window) {
+                                        return;
+                                    }
+                                    if let Some(action) = crate::ui::keyboard::palette_action(
+                                        key,
+                                        true,
+                                        input.is_composing(),
+                                    ) {
+                                        actions.send(action, window, cx);
+                                    }
+                                    cx.stop_propagation();
                                 })
-                                .modified()
-                            {
-                                return;
-                            }
-                            let Some(input) = input.upgrade() else {
-                                return;
-                            };
-                            let input = input.read(cx);
-                            if !input.focus_handle(cx).is_focused(window) {
-                                return;
-                            }
-                            if let Some(action) =
-                                crate::ui::keyboard::palette_action(key, true, input.is_composing())
-                            {
-                                actions.send(action, window, cx);
-                            }
-                            cx.stop_propagation();
-                        })
-                        .child(field.clone())
-                }),
-        )
-        .child(results)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(spacing::SPACE_4_PX))
-                .p(px(spacing::SPACE_2_PX))
-                .children(search::FOOTER_HINTS.map(Keycap::new)),
+                                .child(field.clone())
+                        }),
+                )
+                .child(results)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(spacing::SPACE_4_PX))
+                        .p(px(spacing::SPACE_2_PX))
+                        .children(search::FOOTER_HINTS.map(Keycap::new)),
+                ),
         )
 }

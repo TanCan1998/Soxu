@@ -1,29 +1,33 @@
 //! 标题栏调度看板：读取/新建/停用/删除/立即运行，全部走权威 RPC。
 
 use crate::i18n::wave_e2_text as e2;
-use gpui::{Context, ParentElement, Styled, WeakEntity, Window, div, px};
+use gpui::{Context, Window};
 use soxu_protocol::{
     DaemonFeature, IdempotencyKey, ListSchedulesRequest, RpcCommand, ScheduleRetryPolicy,
     ScheduleState, ScheduleSummary, ScheduleTrigger, ScheduleValidityWindow,
 };
-use soxu_ui::components::{Button, ButtonVariant, Dialog};
-use soxu_ui::sp;
 
 use super::WorkbenchShell;
-use crate::i18n::{MsgKey, text::shell as copy};
-use crate::schedules::{CadenceKind, SCHEDULE_HIT_TARGET_MIN_PX, ScheduleForm, view};
+use crate::i18n::text::shell as copy;
+use crate::schedules::{CadenceKind, ScheduleForm, view};
 use crate::ui::requests::{PendingRequestKind, RequestContext, ScheduleWriteAction};
 use crate::ui::state::WorkbenchAction;
 use crate::ui::views::WorkbenchHost;
 
 /// 调度看板状态（数据来自守护进程；表单在内存中）。
 pub(super) struct SchedulePanel {
-    workspace_id: String,
-    rows: Option<Vec<ScheduleSummary>>,
-    error: Option<String>,
-    form_open: bool,
-    kind: CadenceKind,
-    selected: Option<String>,
+    pub(in crate::shell) workspace_id: String,
+    pub(in crate::shell) rows: Option<Vec<ScheduleSummary>>,
+    pub(in crate::shell) error: Option<String>,
+    pub(in crate::shell) form_open: bool,
+    pub(in crate::shell) kind: CadenceKind,
+    pub(in crate::shell) selected: Option<String>,
+    /// 正在编辑的定义标识（`None` 为新建）。
+    pub(in crate::shell) editing: Option<String>,
+    /// 列表代次：旧工作区/旧代次的回包不得覆盖新列表。
+    pub(in crate::shell) generation: u64,
+    /// 当前能力位（新建/提交与心跳栏共用）。
+    pub(in crate::shell) caps: view::BoardCaps,
 }
 
 impl SchedulePanel {
@@ -35,6 +39,9 @@ impl SchedulePanel {
             form_open: false,
             kind: CadenceKind::default(),
             selected: None,
+            editing: None,
+            generation: 0,
+            caps: view::BoardCaps::default(),
         }
     }
 
@@ -42,6 +49,12 @@ impl SchedulePanel {
     pub(super) fn set_loaded(&mut self, rows: Vec<ScheduleSummary>) {
         self.error = None;
         self.rows = Some(rows);
+    }
+
+    /// 推进代次并返回新值（每次发起列表请求）。
+    pub(super) fn next_generation(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
     }
 
     /// 失败回填（保留已加载列表）。
@@ -71,6 +84,13 @@ impl WorkbenchShell {
             return;
         }
         self.schedule_panel = Some(SchedulePanel::new(workspace_id));
+        let caps = view::BoardCaps {
+            schedules: self.daemon.status.supports(DaemonFeature::Schedules),
+            heartbeats: self.daemon.status.supports(DaemonFeature::Heartbeats),
+        };
+        if let Some(panel) = self.schedule_panel.as_mut() {
+            panel.caps = caps;
+        }
         self.reload_schedules(cx);
         cx.notify();
     }
@@ -84,20 +104,28 @@ impl WorkbenchShell {
         else {
             return;
         };
+        let generation = self
+            .schedule_panel
+            .as_mut()
+            .map_or(0, SchedulePanel::next_generation);
         self.send_request_with_context(
             PendingRequestKind::ListSchedules,
             RpcCommand::ListSchedules(ListSchedulesRequest {
                 workspace_id: workspace_id.clone(),
             }),
-            Some(RequestContext::Schedules { workspace_id }),
+            Some(RequestContext::Schedules {
+                workspace_id,
+                generation,
+            }),
             cx,
         );
     }
 
-    /// 列表结局回填（按工作区避免串台）。
+    /// 列表结局回填（按工作区与代次避免串台）。
     pub(super) fn set_schedule_result(
         &mut self,
         workspace_id: &str,
+        generation: Option<u64>,
         rows: Result<Vec<ScheduleSummary>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -105,6 +133,10 @@ impl WorkbenchShell {
             return;
         };
         if panel.workspace_id != workspace_id {
+            return;
+        }
+        if generation.is_some_and(|value| value < panel.generation) {
+            // 旧代次回包绝不得覆盖更新的列表。
             return;
         }
         match rows {
@@ -122,10 +154,15 @@ impl WorkbenchShell {
         cx.notify();
     }
 
-    fn toggle_schedule_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn toggle_schedule_form(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(panel) = self.schedule_panel.as_mut() {
             panel.form_open = !panel.form_open;
             if panel.form_open {
+                panel.editing = None;
                 let kind = panel.kind;
                 let value = kind.default_value().to_owned();
                 let (name, value_field, agent, prompt) =
@@ -134,12 +171,86 @@ impl WorkbenchShell {
                 value_field.update(cx, |field, cx| field.set_value(&value, cx));
                 agent.update(cx, |field, cx| field.set_value("", cx));
                 prompt.update(cx, |field, cx| field.set_value("", cx));
+            } else {
+                panel.editing = None;
             }
         }
         cx.notify();
     }
 
-    fn set_schedule_kind(&mut self, kind: CadenceKind, cx: &mut Context<Self>) {
+    /// 编辑已有定义：预填表单并将接下来的提交路由到 `UpdateSchedule`。
+    pub(in crate::shell) fn begin_edit_schedule(
+        &mut self,
+        summary: ScheduleSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = CadenceKind::from_cadence(&summary.cadence);
+        if let Some(panel) = self.schedule_panel.as_mut() {
+            panel.form_open = true;
+            panel.editing = Some(summary.schedule_id.as_str().to_owned());
+            panel.kind = kind;
+            panel.selected = Some(summary.schedule_id.as_str().to_owned());
+        }
+        let value = match &summary.cadence {
+            soxu_protocol::ScheduleCadence::Interval { every_seconds }
+            | soxu_protocol::ScheduleCadence::Heartbeat { every_seconds, .. } => {
+                every_seconds.to_string()
+            }
+            soxu_protocol::ScheduleCadence::Cron { expression, .. } => {
+                expression.as_str().to_owned()
+            }
+        };
+        let (name, value_field, agent, prompt) = self.overlay_host.read(cx).schedule_fields();
+        name.update(cx, |field, cx| field.set_value(summary.name.as_str(), cx));
+        value_field.update(cx, |field, cx| field.set_value(&value, cx));
+        agent.update(cx, |field, cx| {
+            field.set_value(&summary.trigger.agent_id, cx)
+        });
+        prompt.update(cx, |field, cx| field.set_value(&summary.trigger.text, cx));
+        cx.notify();
+    }
+
+    /// 模板一键预填（不提交，不伪造服务端状态）。
+    pub(in crate::shell) fn apply_schedule_template(
+        &mut self,
+        template: view::BoardTemplate,
+        cx: &mut Context<Self>,
+    ) {
+        let (name, kind, value, prompt) = template.prefill();
+        if let Some(panel) = self.schedule_panel.as_mut() {
+            panel.form_open = true;
+            panel.editing = None;
+            panel.kind = kind;
+        }
+        let (name_field, value_field, agent_field, prompt_field) =
+            self.overlay_host.read(cx).schedule_fields();
+        name_field.update(cx, |field, cx| field.set_value(name, cx));
+        value_field.update(cx, |field, cx| field.set_value(value, cx));
+        agent_field.update(cx, |field, cx| field.set_value("", cx));
+        prompt_field.update(cx, |field, cx| field.set_value(prompt, cx));
+        cx.notify();
+    }
+
+    /// 写操作失败：保留列表与表单草稿，只把原因显在错误行。
+    pub(super) fn fail_schedule_write(
+        &mut self,
+        workspace_id: &str,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.schedule_panel.as_mut()
+            && panel.workspace_id == workspace_id
+        {
+            panel.set_failed(reason);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn set_schedule_kind(
+        &mut self,
+        kind: CadenceKind,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(panel) = self.schedule_panel.as_mut() {
             panel.kind = kind;
             let value = kind.default_value().to_owned();
@@ -150,7 +261,7 @@ impl WorkbenchShell {
     }
 
     /// 用表单控件当前文本提交新建。
-    fn submit_schedule(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn submit_schedule(&mut self, cx: &mut Context<Self>) {
         let Some(workspace_id) = self
             .schedule_panel
             .as_ref()
@@ -194,6 +305,40 @@ impl WorkbenchShell {
         else {
             return;
         };
+        let editing = self
+            .schedule_panel
+            .as_ref()
+            .and_then(|panel| panel.editing.clone());
+        if let Some(schedule_id) = editing {
+            let Ok(schedule_id) = soxu_protocol::ScheduleId::try_from(schedule_id) else {
+                return;
+            };
+            self.send_request_with_context(
+                PendingRequestKind::ScheduleAction,
+                RpcCommand::UpdateSchedule(soxu_protocol::UpdateScheduleRequest {
+                    schedule_id: schedule_id.clone(),
+                    name: Some(name),
+                    cadence: Some(cadence),
+                    trigger: Some(ScheduleTrigger {
+                        agent_id: form.agent_id.clone(),
+                        model_id: None,
+                        permission: None,
+                        text: form.prompt.clone(),
+                    }),
+                    validity: None,
+                    retry: None,
+                }),
+                Some(RequestContext::ScheduleAction {
+                    workspace_id,
+                    schedule_id: schedule_id.as_str().to_owned(),
+                    action: ScheduleWriteAction::Update,
+                }),
+                cx,
+            );
+            // 表单保持打开：失败时草稿不丢，成功的收起由回包路径统一处理。
+            cx.notify();
+            return;
+        }
         self.send_request_with_context(
             PendingRequestKind::ScheduleCreate,
             RpcCommand::CreateSchedule(soxu_protocol::CreateScheduleRequest {
@@ -222,13 +367,11 @@ impl WorkbenchShell {
             }),
             cx,
         );
-        if let Some(panel) = self.schedule_panel.as_mut() {
-            panel.form_open = false;
-        }
+        // 不再提前关闭表单：失败要能就地修正，成功后由回包路径收起。
         cx.notify();
     }
 
-    fn dispatch_schedule_action(
+    pub(in crate::shell) fn dispatch_schedule_action(
         &mut self,
         summary: ScheduleSummary,
         action: ScheduleWriteAction,
@@ -243,6 +386,8 @@ impl WorkbenchShell {
         };
         let schedule_id = summary.schedule_id.clone();
         let command = match action {
+            // 编辑走 `submit_schedule` 的统一表单路径，不在此重复实现。
+            ScheduleWriteAction::Update => return,
             ScheduleWriteAction::Pause => {
                 RpcCommand::DisableSchedule(soxu_protocol::PauseScheduleRequest {
                     schedule_id: schedule_id.clone(),
@@ -280,112 +425,12 @@ impl WorkbenchShell {
         );
     }
 
-    pub(super) fn schedules_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {
-        let panel = self.schedule_panel.as_ref()?;
-        let shell: WeakEntity<Self> = cx.weak_entity();
-        let dismiss = {
-            let shell = shell.clone();
-            move |window: &mut Window, app: &mut gpui::App| {
-                let _ = shell.update(app, |shell, cx| shell.close_schedules(window, cx));
-            }
-        };
-        let rows = panel.rows.clone().unwrap_or_default();
-        let selected = panel.selected.clone();
-        let error = panel.error.clone();
-        let form_preview = panel.form_open.then(|| {
-            let kind = panel.kind;
-            let form = ScheduleForm {
-                kind,
-                value: {
-                    let (_, value_field, _, _) = self.overlay_host.read(cx).schedule_fields();
-                    value_field.read(cx).text().trim().to_owned()
-                },
-                name: String::new(),
-                agent_id: String::new(),
-                prompt: String::new(),
-                paused: false,
-            };
-            (kind, form.next_runs(chrono::Utc::now()))
-        });
-        let (name, value, agent, prompt) = self.overlay_host.read(cx).schedule_fields();
-        let fields = view::BoardFields {
-            name: &name,
-            value: &value,
-            agent: &agent,
-            prompt: &prompt,
-        };
-        let handlers = {
-            let select_shell = shell.clone();
-            let pause_shell = shell.clone();
-            let trigger_shell = shell.clone();
-            let delete_shell = shell.clone();
-            let form_shell = shell.clone();
-            let kind_shell = shell.clone();
-            let submit_shell = shell.clone();
-            view::BoardHandlers {
-                select: std::rc::Rc::new(move |id, _, app| {
-                    let _ = select_shell.update(app, |shell, cx| {
-                        if let Some(panel) = shell.schedule_panel.as_mut() {
-                            panel.selected = Some(id);
-                        }
-                        cx.notify();
-                    });
-                }),
-                toggle_pause: std::rc::Rc::new(move |summary, _, app| {
-                    let _ = pause_shell.update(app, |shell, cx| {
-                        shell.dispatch_schedule_action(summary, ScheduleWriteAction::Pause, cx)
-                    });
-                }),
-                trigger: std::rc::Rc::new(move |summary, _, app| {
-                    let _ = trigger_shell.update(app, |shell, cx| {
-                        shell.dispatch_schedule_action(summary, ScheduleWriteAction::Trigger, cx)
-                    });
-                }),
-                delete: std::rc::Rc::new(move |summary, _, app| {
-                    let _ = delete_shell.update(app, |shell, cx| {
-                        shell.dispatch_schedule_action(summary, ScheduleWriteAction::Delete, cx)
-                    });
-                }),
-                toggle_form: std::rc::Rc::new(move |window, app| {
-                    let _ =
-                        form_shell.update(app, |shell, cx| shell.toggle_schedule_form(window, cx));
-                }),
-                set_kind: std::rc::Rc::new(move |kind, _, app| {
-                    let _ = kind_shell.update(app, |shell, cx| shell.set_schedule_kind(kind, cx));
-                }),
-                submit: std::rc::Rc::new(move |_, app| {
-                    let _ = submit_shell.update(app, |shell, cx| shell.submit_schedule(cx));
-                }),
-            }
-        };
-        let board = view::render(
-            &rows,
-            selected.as_deref(),
-            error.as_deref(),
-            form_preview,
-            &fields,
-            &handlers,
-            &crate::theme::theme_state::current(cx).palette(),
-        );
-        Some(
-            Dialog::new("schedule-list-dialog")
-                .on_dismiss(dismiss.clone())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .gap(sp(12.0))
-                        .p(sp(20.0))
-                        .child(self.i18n.msg(MsgKey::SchedulesTitle))
-                        .child(div().min_h(px(SCHEDULE_HIT_TARGET_MIN_PX)).child(board))
-                        .child(
-                            Button::new("schedule-list-close", self.i18n.msg(MsgKey::CommonCancel))
-                                .variant(ButtonVariant::Ghost)
-                                .on_click(dismiss),
-                        ),
-                ),
-        )
+    /// 写成功后收起表单并清空编辑态（失败路径不动草稿）。
+    pub(super) fn settle_schedule_form(&mut self) {
+        if let Some(panel) = self.schedule_panel.as_mut() {
+            panel.form_open = false;
+            panel.editing = None;
+        }
     }
 
     pub(super) fn open_history_from_titlebar(

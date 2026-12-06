@@ -98,9 +98,12 @@ impl WorkbenchShell {
             }
             (
                 PendingRequestKind::ListSchedules,
-                Some(RequestContext::Schedules { workspace_id }),
+                Some(RequestContext::Schedules {
+                    workspace_id,
+                    generation,
+                }),
             ) => {
-                self.set_schedule_result(&workspace_id, Err(message), cx);
+                self.set_schedule_result(&workspace_id, Some(generation), Err(message), cx);
             }
             (
                 PendingRequestKind::ScheduleCreate,
@@ -110,7 +113,8 @@ impl WorkbenchShell {
                 PendingRequestKind::ScheduleAction,
                 Some(RequestContext::ScheduleAction { workspace_id, .. }),
             ) => {
-                self.set_schedule_result(&workspace_id, Err(message), cx);
+                // 写失败保留列表与表单草稿，只把原因显在错误行。
+                self.fail_schedule_write(&workspace_id, message, cx);
             }
             (PendingRequestKind::SubmitTurn, _) => {
                 self.composer
@@ -269,7 +273,10 @@ impl WorkbenchShell {
             }
             (
                 PendingRequestKind::ListSchedules,
-                Some(RequestContext::Schedules { workspace_id }),
+                Some(RequestContext::Schedules {
+                    workspace_id,
+                    generation,
+                }),
             ) => {
                 let rows =
                     match result {
@@ -278,7 +285,7 @@ impl WorkbenchShell {
                         )) if list.workspace_id == workspace_id => Ok(list.schedules.clone()),
                         _ => Err(unexpected_result_error().summary_zh),
                     };
-                self.set_schedule_result(&workspace_id, rows, cx);
+                self.set_schedule_result(&workspace_id, Some(generation), rows, cx);
                 return;
             }
             (
@@ -291,6 +298,7 @@ impl WorkbenchShell {
             ) => {
                 let _ = workspace_id;
                 self.reload_schedules(cx);
+                self.settle_schedule_form();
                 let label = kind.success_label().to_owned();
                 self.toasts_push(ToastLevel::Success, label, None, cx);
                 return;
