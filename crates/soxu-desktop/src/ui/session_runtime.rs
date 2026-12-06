@@ -15,7 +15,7 @@ use soxu_protocol::{
 use crate::timeline::gate::{ApprovalRisk, AskCard, AskOption, AskQuestion, PermissionGate};
 use crate::timeline::model::{
     ApprovalTarget, AskTarget, AskTargetOption, AskTargetQuestion, RowId, RowTone, TimelineRow,
-    TimelineRowTarget, TimelineSnapshot, ToolTarget, TurnId, TurnSnapshot,
+    TimelineRowTarget, TimelineSnapshot, TurnId, TurnSnapshot,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -562,13 +562,7 @@ fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             );
             targets.insert(
                 row_id,
-                TimelineRowTarget::Tool(ToolTarget {
-                    summary: tool.summary.clone(),
-                    preview_lines: tool.preview_lines.clone(),
-                    hidden_lines_count: tool.hidden_lines_count,
-                    status: tool.status,
-                    exit_code: tool.exit_code,
-                }),
+                TimelineRowTarget::Tool(crate::timeline::cards::project_tool_target(tool)),
             );
         }
 

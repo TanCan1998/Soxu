@@ -264,6 +264,9 @@ impl LiveSteps {
     }
 
     /// 转为对话流行（进行中 → 电光蓝，有阻塞 → 琥珀，否则中性）。
+    ///
+    /// 展开态明细由 `subtitle` 携带（每行一个步骤，从 `1 → N` 有序），
+    /// 避免快照再新增一套与行模型平行的步骤结构。
     pub fn row(&self, id: RowId) -> TimelineRow {
         let tone = if self.has_blocked() {
             RowTone::NeedsInput
@@ -276,6 +279,11 @@ impl LiveSteps {
         } else {
             RowTone::Neutral
         };
+        let detail = self
+            .ordered()
+            .map(|(ordinal, step)| format!("{ordinal}. {}", step.title))
+            .collect::<Vec<_>>()
+            .join("\n");
         TimelineRow::new(
             id,
             TimelineRowKind::LiveSteps,
@@ -283,6 +291,7 @@ impl LiveSteps {
             self.total(),
         )
         .expanded(self.expanded)
+        .with_subtitle(detail)
         .with_tone(tone)
     }
 }

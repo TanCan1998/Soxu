@@ -290,6 +290,9 @@ impl WorkbenchShell {
                     cx,
                 );
             }
+            // 统一剪贴板通道：工具卡「复制摘要/输出」与选区浮层「复制回答」共用本臂，
+            // Toast 文案固定为 `copy::TOOL_CONTENT_COPIED`；按来源细分文案登记为 R1 P2-2，
+            // 随 Wave E i18n 三语收口（不得在本臂内写死裸中文）。
             crate::timeline::view::TimelineEvent::CopyToolText { text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 self.toasts_push(
@@ -299,6 +302,47 @@ impl WorkbenchShell {
                     cx,
                 );
             }
+            // Wave C P1-3：选区引用 → 真实写入输入舱草稿（`ComposerView::append_quote`），
+            // 与 `CopyToolText`（剪贴板）彻底分离，不再冒充“已复制”。
+            crate::timeline::view::TimelineEvent::QuoteSelection { text } => {
+                let Some(quoted) = quote_payload(text) else {
+                    return;
+                };
+                let quoted = quoted.to_owned();
+                self.composer.update(cx, |composer, cx| {
+                    composer.append_quote(&quoted, window, cx);
+                });
+                self.toasts_push(
+                    ToastLevel::Info,
+                    crate::i18n::timeline_text::QUOTE_INSERTED.to_owned(),
+                    None,
+                    cx,
+                );
+            }
         }
+    }
+}
+
+/// 选区引用臂的纯投影：仅非空选区才写入输入舱草稿。
+///
+/// 拆成纯函数以便在无 GPUI 上下文的单测中验证「空选区不污染草稿」与
+/// 「原文（含换行）逐字透传」两条不变量；真正的草稿写入由
+/// `ComposerView::append_quote` 负责（其引用块渲染另有用例覆盖）。
+pub(super) fn quote_payload(text: &str) -> Option<&str> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote_payload;
+
+    #[test]
+    fn quote_payload_requires_non_blank_selection() {
+        assert_eq!(quote_payload(""), None);
+        assert_eq!(quote_payload("   \n\t "), None);
+        // 原文（含换行与行首空格）逐字透传，不在投影层裁剪。
+        let sample = "let x = 1;\n  let y = 2;";
+        assert_eq!(quote_payload(sample), Some(sample));
+        assert_eq!(quote_payload("  单行引用  "), Some("  单行引用  "));
     }
 }
