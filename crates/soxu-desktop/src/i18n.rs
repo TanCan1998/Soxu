@@ -1368,3 +1368,563 @@ pub mod composer_text {
         format!("已按新目标能力自动校准：{notice}")
     }
 }
+
+/// 右栏检视器（Wave E1 `#359`）用户可见文案的唯一来源。
+///
+/// 渲染文件与状态机只引用本模块常量/函数，不写裸中文字面量：
+/// `scripts/verify-gui-hygiene.ps1` 会把渲染文件里的裸中文、Unicode 占位图标与
+/// `text_ghost` 业务文案判为违例，本模块是唯一豁免点（与 [`text`] 同一策略）。
+/// 待 `design-system/soxu/i18n/*.json` 解冻后再整体迁入生成物。
+pub mod right_panel_text {
+    // ---- 页签与面板 ----
+    /// 页签：变更对比。
+    pub const TAB_DIFF: &str = "变更对比";
+    /// 页签：产物。
+    pub const TAB_ARTIFACT: &str = "产物";
+    /// 页签：工作区文件。
+    pub const TAB_FILES: &str = "工作区文件";
+    /// 页签：脚本。
+    pub const TAB_SCRIPTS: &str = "脚本";
+    /// 页签：终端。
+    pub const TAB_TERMINAL: &str = "终端";
+    /// 页签头无障碍角色名。
+    pub const TAB_LIST_ARIA: &str = "检视器页签";
+    /// 右栏根区域无障碍名。
+    pub const PANEL_ARIA: &str = "工作区检视器";
+    /// 行的陈旧提示（清单刚更新）。
+    pub const ROW_STALE: &str = "该行已不在当前清单中（清单刚更新）";
+
+    // ---- 通用控件 ----
+    /// 重试。
+    pub const COMMON_RETRY: &str = "重试";
+    /// 刷新。
+    pub const COMMON_REFRESH: &str = "刷新";
+    /// 关闭。
+    pub const COMMON_CLOSE: &str = "关闭";
+    /// 确认。
+    pub const COMMON_CONFIRM: &str = "确认";
+    /// 取消。
+    pub const COMMON_CANCEL: &str = "取消";
+    /// 复制。
+    pub const COMMON_COPY: &str = "复制";
+    /// 提交（打开提交模态）。
+    pub const COMMIT_ACTION: &str = "提交";
+    /// 条目计数徽标：`N 项`。
+    pub fn item_count(count: usize) -> String {
+        format!("{count} 项")
+    }
+
+    // ---- Diff 基准与视图形态 ----
+    /// 基准：未提交改动。
+    pub const DIFF_BASE_UNCOMMITTED: &str = "未提交改动";
+    /// 基准：对比某个引用。
+    pub fn diff_base_ref(reference: &str) -> String {
+        format!("对比 {reference}")
+    }
+    /// 基准：对比某个检查点。
+    pub fn diff_base_checkpoint(id: &str) -> String {
+        format!("对比检查点 {id}")
+    }
+    /// 基准下拉的无障碍名。
+    pub const DIFF_BASE_ARIA: &str = "Diff 基准选择";
+    /// 基准下拉的标签。
+    pub const DIFF_BASE_LABEL: &str = "对比基准";
+    /// 检查点候选的分组标题。
+    pub const DIFF_BASE_GROUP_CHECKPOINTS: &str = "检查点";
+    /// 检查点清单尚未读取。
+    pub const CKPT_IDLE: &str = "尚未读取检查点";
+    /// 检查点清单读取中。
+    pub const CKPT_LOADING: &str = "正在读取检查点";
+    /// 检查点清单不可用。
+    pub const CKPT_UNAVAILABLE: &str = "检查点清单不可用";
+    /// 会话还没有检查点。
+    pub const CKPT_EMPTY: &str = "该会话还没有检查点";
+    /// 检查点候选标签：`#4 · 86 文件`。
+    pub fn ckpt_item(turn: u32, files: u32) -> String {
+        format!("#{turn} · {files} 文件")
+    }
+    /// 检查点对比概览标题。
+    pub const CKPT_COMPARE_TITLE: &str = "检查点对比";
+    /// 检查点对比摘要：`86 文件 +120 -32`。
+    pub fn ckpt_compare_summary(files: usize, added: u32, deleted: u32) -> String {
+        format!("{files} 文件 +{added} -{deleted}")
+    }
+    /// 检查点对比覆盖不完整。
+    pub const CKPT_COMPARE_INCOMPLETE: &str = "对比覆盖不完整，仅展示已覆盖范围";
+    /// 检查点对比未展开（只统计已覆盖文件）。
+    pub const CKPT_COMPARE_IDLE: &str = "选定检查点后展示与最新检查点的差异概览";
+
+    /// 视图形态：单栏。
+    pub const DIFF_MODE_UNIFIED: &str = "单栏";
+    /// 视图形态：双栏。
+    pub const DIFF_MODE_SPLIT: &str = "双栏";
+    /// 窄面板强制回落单栏的提示。
+    pub const DIFF_SPLIT_NARROW: &str = "面板宽度不足 480px，已自动切回单栏";
+    /// 双栏左右两侧的列标题。
+    pub const DIFF_SPLIT_OLD: &str = "旧";
+    /// 双栏右侧列标题。
+    pub const DIFF_SPLIT_NEW: &str = "新";
+
+    /// 差异过长截断提示。
+    pub fn diff_truncated(lines: usize) -> String {
+        format!("差异过长，仅显示前 {lines} 行")
+    }
+
+    // ---- Diff 文件行与空态 ----
+    /// 空态：尚未读取变更。
+    pub const DIFF_IDLE_TITLE: &str = "尚未读取变更";
+    /// 空态说明。
+    pub const DIFF_IDLE_DESC: &str = "进入右栏或点刷新后会向守护进程请求工作树差异";
+    /// 空态修复建议。
+    pub const DIFF_IDLE_HINT: &str = "确认已选中工作区会话后点刷新";
+    /// 加载态标题。
+    pub const DIFF_LOADING_TITLE: &str = "正在读取变更";
+    /// 加载态说明。
+    pub const DIFF_LOADING_DESC: &str = "工作树差异在后台线程读取，界面保持可交互";
+    /// 失败态标题。
+    pub const DIFF_FAILED_TITLE: &str = "变更不可用";
+    /// 能力缺失态标题。
+    pub const DIFF_UNAVAILABLE_TITLE: &str = "守护进程未开启变更读取";
+    /// 无变更态标题。
+    pub const DIFF_EMPTY_TITLE: &str = "暂无变更";
+    /// 无变更态说明。
+    pub const DIFF_EMPTY_DESC: &str = "工作树与所选基准一致";
+    /// 失败态修复建议。
+    pub const DIFF_FAIL_HINT: &str = "重试一次；若持续失败请查看守护进程日志中的 request_id";
+    /// 过滤无结果标题。
+    pub const DIFF_FILTERED_TITLE: &str = "没有匹配的文件";
+    /// 过滤无结果说明。
+    pub const DIFF_FILTERED_DESC: &str = "调整 / 过滤词，或清空后查看全部变更";
+    /// 行统计：二进制。
+    pub const DIFF_STAT_BINARY: &str = "二进制";
+    /// 行统计：服务端未给出。
+    pub const DIFF_STAT_UNAVAILABLE: &str = "统计不可用";
+
+    // ---- 单文件补丁态 ----
+    /// 空态：选择文件。
+    pub const PATCH_IDLE_TITLE: &str = "选择一个文件查看补丁";
+    /// 空态说明。
+    pub const PATCH_IDLE_DESC: &str = "上方清单里的文件行可用鼠标点击或用方向键选择";
+    /// 加载态标题。
+    pub const PATCH_LOADING_TITLE: &str = "正在读取补丁";
+    /// 加载态说明。
+    pub const PATCH_LOADING_DESC: &str = "单文件统一 patch 在后台读取，界面保持可交互";
+    /// 失败态标题。
+    pub const PATCH_FAILED_TITLE: &str = "补丁不可用";
+    /// 能力缺失态标题。
+    pub const PATCH_UNAVAILABLE_TITLE: &str = "守护进程未开启补丁读取";
+    /// 就绪态标题（仅调试断言路径使用）。
+    pub const PATCH_READY_TITLE: &str = "补丁已就绪";
+    /// 就绪态不应进入空态卡片的调试断言。
+    pub const PATCH_READY_DEBUG: &str = "Ready 不应走空态卡片";
+
+    /// 跳过原因：预算。
+    pub const SKIP_BUDGET_TITLE: &str = "补丁超出单文件预算";
+    /// 跳过原因说明：预算。
+    pub const SKIP_BUDGET_DESC: &str =
+        "服务端不会返回半份补丁：请在编辑器或终端中查看该文件的完整差异";
+    /// 跳过原因：二进制。
+    pub const SKIP_BINARY_TITLE: &str = "二进制文件";
+    /// 跳过原因说明：二进制。
+    pub const SKIP_BINARY_DESC: &str = "Git 判定为二进制，行文本没有意义；请在外部工具中比较";
+    /// 跳过原因：无差异。
+    pub const SKIP_UNCHANGED_TITLE: &str = "该文件没有差异";
+    /// 跳过原因说明：无差异。
+    pub const SKIP_UNCHANGED_DESC: &str =
+        "该路径在当前基准与工作树之间完全一致；换个基准或选中其他文件";
+    /// 跳过原因：编码。
+    pub const SKIP_ENCODING_TITLE: &str = "补丁含非 UTF-8 字节";
+    /// 跳过原因说明：编码。
+    pub const SKIP_ENCODING_DESC: &str =
+        "无法作为行文本安全搬运：请用支持原始字节差异的工具打开该文件";
+
+    // ---- Files 页签 ----
+    /// 符号链接不可打开。
+    pub const FILE_BLOCKED_SYMLINK: &str = "符号链接只标记，不跟随、不展开";
+    /// 子模块不可打开。
+    pub const FILE_BLOCKED_SUBMODULE: &str = "子模块（gitlink）只标记，不递归";
+    /// 目录需要展开。
+    pub const FILE_BLOCKED_DIR: &str = "目录需要展开而不是打开";
+    /// 被忽略徽标。
+    pub const FILE_IGNORED_BADGE: &str = "忽略";
+    /// 截断原因：条目预算。
+    pub const FILE_INCOMPLETE_ENTRY: &str = "条目数达上限";
+    /// 截断原因：深度预算。
+    pub const FILE_INCOMPLETE_DEPTH: &str = "深度达上限";
+    /// 截断原因：字节预算。
+    pub const FILE_INCOMPLETE_BYTES: &str = "路径字节达上限";
+    /// 截断原因：路径不可表示。
+    pub const FILE_INCOMPLETE_PATH: &str = "存在无法表示为目标平台路径的条目";
+    /// 截断提示标题。
+    pub const FILES_TRUNCATED_TITLE: &str = "文件清单已截断";
+    /// 截断提示说明。
+    pub fn files_truncated_desc(reasons: &str, entries: u32, mib: u64, depth: u32) -> String {
+        format!("{reasons}（服务端上限 {entries} 条 / {mib} MiB / 深度 {depth}）")
+    }
+    /// 截断提示修复建议。
+    pub const FILES_TRUNCATED_HINT: &str = "展开具体目录按前缀重新加载，或清理未跟踪文件后刷新";
+    /// 空态：尚未载入。
+    pub const FILES_IDLE_TITLE: &str = "尚未载入文件树";
+    /// 空态说明。
+    pub const FILES_IDLE_DESC: &str = "工作区文件清单由守护进程按 Git 索引枚举，尚未发起请求";
+    /// 空态修复建议。
+    pub const FILES_IDLE_HINT: &str = "切到「工作区文件」页签会立即请求一次；也可点刷新";
+    /// 能力缺失标题。
+    pub const FILES_UNAVAILABLE_TITLE: &str = "守护进程未开启文件清单";
+    /// 失败标题。
+    pub const FILES_FAILED_TITLE: &str = "文件清单不可用";
+    /// 加载态标题。
+    pub const FILES_LOADING_TITLE: &str = "正在读取文件树";
+    /// 加载态说明。
+    pub const FILES_LOADING_DESC: &str = "按 Git 索引枚举工作区文件，界面保持可交互";
+    /// 过滤无结果标题。
+    pub const FILES_FILTERED_TITLE: &str = "没有匹配的文件";
+    /// 过滤无结果说明。
+    pub const FILES_FILTERED_DESC: &str = "调整 / 过滤词后重试";
+    /// 空工作区标题。
+    pub const FILES_EMPTY_TITLE: &str = "工作区没有可枚举文件";
+    /// 空工作区说明。
+    pub const FILES_EMPTY_DESC: &str = "Git 索引与未跟踪清单均为空；被忽略项默认不列出";
+
+    // ---- Scripts 页签 ----
+    /// 运行态：排队中。
+    pub const SCRIPT_QUEUED: &str = "排队中";
+    /// 运行态：运行中。
+    pub const SCRIPT_RUNNING: &str = "运行中";
+    /// 运行态：停止中。
+    pub const SCRIPT_STOPPING: &str = "停止中";
+    /// 运行态：已退出。
+    pub const SCRIPT_EXITED: &str = "已退出";
+    /// 运行态：失败。
+    pub const SCRIPT_FAILED: &str = "失败";
+    /// 运行态：已取消。
+    pub const SCRIPT_CANCELLED: &str = "已取消";
+    /// 运行态：尚未运行。
+    pub const SCRIPT_NOT_RUNNING: &str = "未运行";
+    /// 运行态：等待服务端确认。
+    pub const SCRIPT_PENDING_ACK: &str = "等待服务端确认";
+    /// 风险：低。
+    pub const RISK_LOW: &str = "低";
+    /// 风险：中。
+    pub const RISK_MEDIUM: &str = "中";
+    /// 风险：高。
+    pub const RISK_HIGH: &str = "高";
+    /// 风险：严重。
+    pub const RISK_CRITICAL: &str = "严重";
+    /// 风险徽标：`风险 高`。
+    pub fn risk_badge(label: &str) -> String {
+        format!("风险 {label}")
+    }
+    /// 风险等级：`高 级`。
+    pub fn risk_level(label: &str) -> String {
+        format!("{label} 级")
+    }
+    /// 工作目录：工作区根。
+    pub const SCRIPT_WORKDIR_ROOT: &str = "工作区根目录";
+    /// 工作目录：子目录。
+    pub fn script_workdir_sub(relative: &str) -> String {
+        format!("子目录 {relative}")
+    }
+    /// 生命周期相位与快照状态不一致的调试断言。
+    pub const SCRIPT_PHASE_MISMATCH: &str = "生命周期相位与快照状态必须一致";
+    /// 启动确认标题。
+    pub fn script_confirm_start(name: &str) -> String {
+        format!("确认启动「{name}」？")
+    }
+    /// 启动确认正文。
+    pub fn script_confirm_start_detail(risk: &str, workdir: &str, command: &str) -> String {
+        format!(
+            "风险等级：{risk}；工作目录：{workdir}；命令：{command}。高风险脚本会真实执行本地程序，可能修改文件或占用端口，请确认脚本内容可信。"
+        )
+    }
+    /// 强制停止确认标题。
+    pub fn script_confirm_force(name: &str) -> String {
+        format!("强制停止「{name}」？")
+    }
+    /// 强制停止确认正文。
+    pub const SCRIPT_CONFIRM_FORCE_DETAIL: &str = "强制停止会立即终止整个进程树，不再等待温和退出；未落盘的输出与临时文件可能丢失，服务端口会立刻断开。";
+    /// 空态：尚未读取清单。
+    pub const SCRIPT_EMPTY_IDLE_TITLE: &str = "尚未读取脚本清单";
+    /// 空态说明。
+    pub const SCRIPT_EMPTY_IDLE_DESC: &str = "切到「脚本」页签会自动读取工作区的 paseo.json";
+    /// 空态修复建议。
+    pub const SCRIPT_EMPTY_IDLE_HINT: &str = "选中工作区后点刷新";
+    /// 加载态标题。
+    pub const SCRIPT_EMPTY_LOADING_TITLE: &str = "正在读取脚本清单";
+    /// 加载态说明。
+    pub const SCRIPT_EMPTY_LOADING_DESC: &str = "清单在后台读取，界面保持可交互";
+    /// 失败标题。
+    pub const SCRIPT_EMPTY_FAILED_TITLE: &str = "脚本清单不可用";
+    /// 能力缺失标题。
+    pub const SCRIPT_EMPTY_UNAVAILABLE_TITLE: &str = "守护进程未开启脚本能力";
+    /// 权限不足标题。
+    pub const SCRIPT_EMPTY_DENIED_TITLE: &str = "当前权限不足以运行脚本";
+    /// 清单为空标题。
+    pub const SCRIPT_EMPTY_NONE_TITLE: &str = "该工作区没有受管脚本";
+    /// 未找到清单标题。
+    pub const SCRIPT_EMPTY_NO_MANIFEST_TITLE: &str = "未找到 paseo.json";
+    /// 清单里没有可运行脚本。
+    pub fn script_manifest_empty(manifest: &str) -> String {
+        format!("{manifest} 里没有声明可运行的脚本")
+    }
+    /// 未找到清单的修复建议。
+    pub const SCRIPT_EMPTY_NO_MANIFEST_HINT: &str =
+        "在工作区根目录的 paseo.json 中声明 scripts（程序 + 固定参数 + 风险等级），保存后点刷新";
+    /// 退出码徽标。
+    pub fn script_exit_code(code: i32) -> String {
+        format!("退出码 {code}")
+    }
+    /// 退出码未知。
+    pub const SCRIPT_EXIT_UNKNOWN: &str = "退出码未知";
+    /// 耗时徽标。
+    pub fn script_duration(text: &str) -> String {
+        format!("耗时 {text}")
+    }
+    /// 耗时未知。
+    pub const SCRIPT_DURATION_UNKNOWN: &str = "耗时未知";
+    /// 时长：`34秒`。
+    pub fn duration_seconds(seconds: u64) -> String {
+        format!("{seconds}秒")
+    }
+    /// 时长：`1分34秒`。
+    pub fn duration_minutes_seconds(minutes: u64, seconds: u64) -> String {
+        format!("{minutes}分{seconds}秒")
+    }
+    /// 时长：`850毫秒`。
+    pub fn duration_millis(millis: u64) -> String {
+        format!("{millis}毫秒")
+    }
+    /// 脚本详情标题。
+    pub const SCRIPT_DETAIL_TITLE: &str = "脚本详情（只读）";
+    /// 详情字段：脚本。
+    pub const SCRIPT_FIELD_NAME: &str = "脚本";
+    /// 详情字段：命令。
+    pub const SCRIPT_FIELD_COMMAND: &str = "命令";
+    /// 详情字段：风险。
+    pub const SCRIPT_FIELD_RISK: &str = "风险";
+    /// 详情字段：工作目录。
+    pub const SCRIPT_FIELD_WORKDIR: &str = "工作目录";
+    /// 详情字段：类型。
+    pub const SCRIPT_FIELD_KIND: &str = "类型";
+    /// 详情：常驻服务。
+    pub const SCRIPT_KIND_SERVICE: &str = "常驻服务";
+    /// 详情：一次性。
+    pub const SCRIPT_KIND_ONESHOT: &str = "一次性";
+    /// 详情字段：超时。
+    pub const SCRIPT_FIELD_TIMEOUT: &str = "超时";
+    /// 常驻脚本没有超时。
+    pub const SCRIPT_TIMEOUT_NONE: &str = "无（常驻）";
+    /// 超时秒数。
+    pub fn script_timeout_seconds(seconds: u64) -> String {
+        format!("{seconds} 秒")
+    }
+    /// 详情字段：运行 ID。
+    pub const SCRIPT_FIELD_RUN_ID: &str = "运行 ID";
+    /// 详情字段：状态。
+    pub const SCRIPT_FIELD_STATE: &str = "状态";
+    /// 详情字段：退出码。
+    pub const SCRIPT_FIELD_EXIT_CODE: &str = "退出码";
+    /// 退出码未知（详情）。
+    pub const SCRIPT_EXIT_CODE_UNKNOWN: &str = "未知（未退出或未上报）";
+    /// 耗时未知（详情）。
+    pub const SCRIPT_DURATION_UNKNOWN_DETAIL: &str = "未知（未结束）";
+    /// 详情字段：耗时。
+    pub const SCRIPT_FIELD_DURATION: &str = "耗时";
+    /// 详情字段：运行。
+    pub const SCRIPT_FIELD_RUN: &str = "运行";
+    /// 详情：尚未运行。
+    pub const SCRIPT_RUN_NONE: &str = "尚未运行";
+    /// 详情读取失败。
+    pub const SCRIPT_DETAIL_ERROR: &str = "详情读取失败";
+    /// 详情行无障碍名。
+    pub fn script_detail_aria(name: &str) -> String {
+        format!("查看脚本{name}详情")
+    }
+    /// 动作：详情。
+    pub const SCRIPT_ACTION_DETAIL: &str = "详情";
+    /// 动作：温和停止。
+    pub const SCRIPT_ACTION_STOP: &str = "温和停止";
+    /// 动作：强制停止。
+    pub const SCRIPT_ACTION_FORCE_STOP: &str = "强制停止";
+    /// 动作：启动。
+    pub const SCRIPT_ACTION_RUN: &str = "启动";
+    /// 过滤无结果标题。
+    pub const SCRIPT_FILTERED_TITLE: &str = "没有匹配的脚本";
+    /// 过滤无结果说明。
+    pub const SCRIPT_FILTERED_DESC: &str = "按名称或标识过滤。清空后可查看全部脚本。";
+
+    // ---- Terminal 页签 ----
+    /// 状态：未连接。
+    pub const TERM_STATUS_IDLE: &str = "未连接";
+    /// 状态：正在打开。
+    pub const TERM_STATUS_OPENING: &str = "正在打开";
+    /// 状态：运行中。
+    pub const TERM_STATUS_RUNNING: &str = "运行中";
+    /// 状态：进程已退出。
+    pub const TERM_STATUS_EXITED: &str = "进程已退出";
+    /// 状态：会话已关闭。
+    pub const TERM_STATUS_CLOSED: &str = "会话已关闭";
+    /// 状态：连接失败。
+    pub const TERM_STATUS_FAILED: &str = "连接失败";
+    /// 状态：能力未开启。
+    pub const TERM_STATUS_CAPABILITY: &str = "能力未开启";
+    /// 状态：权限不足。
+    pub const TERM_STATUS_DENIED: &str = "权限不足";
+    /// 未运行时的重连提示。
+    pub const TERM_HINT_RECONNECT: &str = "点「重连」可重新打开一个终端会话";
+    /// 退出态说明。
+    pub const TERM_EXITED_SUMMARY: &str = "进程已退出，会话不再接受输入";
+    /// 退出态修复建议。
+    pub const TERM_EXITED_HINT: &str = "点「重连」打开新的终端会话；退出前的输出仍保留在本地缓冲";
+    /// 重连分界线。
+    pub const TERM_REOPENED_NOTICE: &str =
+        "已重新打开终端会话；断开前的输出只存在于本地缓冲，服务端不提供历史回放。";
+    /// 服务端关闭说明。
+    pub const TERM_CLOSED_BY_SERVER: &str = "服务端已关闭该会话";
+    /// 失败摘要。
+    pub const TERM_FAILED_SUMMARY: &str = "服务端报告终端会话失败";
+    /// 失败修复建议。
+    pub const TERM_FAILED_HINT: &str = "点「重连」重新打开；若持续失败请查看守护进程日志";
+    /// 序号缺口说明。
+    pub fn term_sequence_gap(last_sequence: u64, seen: u64) -> String {
+        format!("进程退出前最后一片序号为 {last_sequence}，本地只收到 {seen}：中间输出已缺失")
+    }
+    /// 软退出说明。
+    pub const TERM_EXITED_SOFT: &str = "进程已退出；本地缓冲保留退出前的输出";
+    /// 本地关闭标题。
+    pub const TERM_CLOSED_LOCAL: &str = "会话已关闭";
+    /// 本地关闭说明。
+    pub const TERM_CLOSED_LOCAL_HINT: &str = "会话已关闭；缓冲内容仅为本地的历史输出";
+    /// 用户主动关闭。
+    pub const TERM_CLOSED_BY_USER: &str = "已按你的请求关闭";
+    /// 尺寸同步失败。
+    pub const TERM_RESIZE_FAILED: &str = "终端尺寸同步失败；输入仍可用，下一次布局变化会重试";
+    /// 本地清屏提示。
+    pub const TERM_CLEARED: &str = "已清屏（仅清空本地显示缓冲，进程仍在运行）";
+    /// 关闭原因：客户端请求。
+    pub const TERM_CLOSE_CLIENT: &str = "客户端请求关闭";
+    /// 关闭原因：空闲超时。
+    pub const TERM_CLOSE_IDLE: &str = "空闲超时关闭";
+    /// 关闭原因：守护进程。
+    pub const TERM_CLOSE_DAEMON: &str = "守护进程关闭";
+    /// 关闭原因：错误。
+    pub const TERM_CLOSE_ERROR: &str = "错误导致关闭";
+    /// 输出缓冲截断提示。
+    pub fn term_buffer_truncated(dropped: u64) -> String {
+        format!("输出超出本地缓冲上限，已丢弃最早的 {dropped} 字节")
+    }
+    /// 工具栏：重连。
+    pub const TERM_ACTION_RECONNECT: &str = "重连";
+    /// 工具栏：清屏。
+    pub const TERM_ACTION_CLEAR: &str = "清屏";
+    /// 工具栏：粘贴。
+    pub const TERM_ACTION_PASTE: &str = "粘贴";
+    /// 快捷键提示。
+    pub const TERM_HINT_KEYS: &str = "Tab 补全 · Esc 返回检视器";
+    /// 终端输出区无障碍名。
+    pub const TERM_OUTPUT_ARIA: &str = "受控终端。Tab 补全，Esc 返回检视器";
+    /// 空态标题。
+    pub const TERM_EMPTY_TITLE: &str = "尚未选择会话";
+    /// 空态说明。
+    pub const TERM_EMPTY_DESC: &str = "终端按会话隔离：先在中栏打开一个会话，再回到这里";
+    /// 空态修复建议。
+    pub const TERM_EMPTY_HINT: &str = "选中会话后会自动打开一个终端会话";
+    /// 门控标题。
+    pub const TERM_GATE_TITLE: &str = "暂不能打开终端";
+    /// 门控：无工作区。
+    pub const TERM_GATE_WORKSPACE: &str = "尚未选中工作区，当前没有可输入的终端。";
+    /// 门控修复：无工作区。
+    pub const TERM_GATE_WORKSPACE_HINT: &str = "请在左栏选中工作区。";
+    /// 门控：未连接。
+    pub const TERM_GATE_CONNECTION: &str = "守护进程未连接，暂时不能打开受控终端。";
+    /// 门控修复：未连接。
+    pub const TERM_GATE_CONNECTION_HINT: &str = "请在状态栏重连守护进程。";
+    /// 门控：能力缺失。
+    pub const TERM_GATE_CAPABILITY: &str = "守护进程未协商 controlled_pty 能力。";
+    /// 门控修复：能力缺失。
+    pub const TERM_GATE_CAPABILITY_HINT: &str = "请在宿主启用受控终端能力并重启守护进程。";
+
+    // ---- 产物（Artifact）页签 ----
+    /// 空态标题。
+    pub const ART_EMPTY_TITLE: &str = "暂无产物";
+    /// 空态说明。
+    pub const ART_EMPTY_DESC: &str = "计划、审阅与摘要类产物会在这里列出";
+    /// 空态修复建议。
+    pub const ART_EMPTY_HINT: &str = "在时间线中打开一次计划或审阅报告后再回到这里";
+    /// 列表标题。
+    pub const ART_LIST_TITLE: &str = "产物列表";
+    /// 详情标题。
+    pub const ART_DETAIL_TITLE: &str = "产物详情";
+    /// 复制动作。
+    pub const ART_COPY: &str = "复制";
+    /// 复制成功。
+    pub const ART_COPIED: &str = "产物已复制到剪贴板";
+    /// 审阅态：待审阅。
+    pub const ART_PENDING: &str = "待审阅";
+    /// 审阅态：已批准。
+    pub const ART_APPROVED: &str = "已批准";
+    /// 审阅态：已标注。
+    pub const ART_NOTED: &str = "已标注";
+    /// 只读边界说明。
+    pub const ART_READONLY_HINT: &str = "只读预览：批准执行留在时间线卡片中完成";
+    /// 联动边界说明（渲染在列表底部）。
+    pub const ART_SOURCE_HINT: &str = "产物来自本会话时间线，右栏只做只读预览与复制";
+
+    // ---- 检查点清单与对比 ----
+    /// 检查点清单：能力缺失。
+    pub const CHECKPOINTS_UNAVAILABLE: &str = "守护进程未开启检查点读取";
+    /// 检查点清单：能力缺失修复建议。
+    pub const CHECKPOINTS_UNAVAILABLE_HINT: &str = "请启用 workspace_diff 能力后重启守护进程";
+    /// 检查点清单：需要先选中工作区。
+    pub const CHECKPOINTS_WORKSPACE_REQUIRED: &str = "选中工作区后可按会话读取检查点";
+    /// 检查点对比：无工作区会话。
+    pub const CP_MISSING_WORKSPACE: &str = "没有可比较的工作区会话";
+    /// 检查点对比：会话缺失。
+    pub const CP_MISSING_SESSION: &str = "检查点对比必须绑定会话";
+
+    /// 终端输出缺口的行内标记。
+    pub fn term_output_gap(missing: u64) -> String {
+        format!("[输出缺口：缺少 {missing} 片输出，已无法补齐]")
+    }
+
+    /// 请求结局：检查点清单刷新成功。
+    pub const CHECKPOINTS_LISTED: &str = "检查点清单已刷新";
+    /// 请求结局：检查点对比读取成功。
+    pub const CHECKPOINTS_COMPARED: &str = "检查点对比已读取";
+    /// 请求结局：检查点清单读取失败。
+    pub const CHECKPOINTS_LIST_FAILED: &str = "读取检查点清单失败";
+    /// 请求结局：检查点对比读取失败。
+    pub const CHECKPOINTS_COMPARE_FAILED: &str = "读取检查点对比失败";
+
+    // ---- 行级内联批注 ----
+    /// 输入条占位。
+    pub const ANN_PLACEHOLDER: &str = "写下对这一行的评审意见";
+    /// 确认附着。
+    pub const ANN_CONFIRM: &str = "附着到输入舱";
+    /// 取消。
+    pub const ANN_CANCEL: &str = "取消";
+    /// 附着成功的可见反馈。
+    pub const ANN_CONFIRMED: &str = "评审意见已附着为审阅片段";
+    /// 复制意见。
+    pub const ANN_COPY: &str = "复制意见";
+    /// 行批注无障碍名。
+    pub fn ann_row_aria(line: u32) -> String {
+        format!("第 {line} 行批注")
+    }
+    /// 批注计数徽标。
+    pub fn ann_count(count: usize) -> String {
+        format!("{count} 条批注")
+    }
+    /// 批注已附着提示（含文件与行）。
+    pub fn ann_attached(path: &str, line: u32) -> String {
+        format!("{path}:{line}")
+    }
+
+    // ---- 全宽审阅 ----
+    /// 全宽审阅按钮文案。
+    pub const REVIEW_FULL_WIDTH_ON: &str = "全宽审阅";
+    /// 还原按钮文案。
+    pub const REVIEW_FULL_WIDTH_OFF: &str = "还原宽度";
+    /// 全宽审阅无障碍名。
+    pub const REVIEW_FULL_WIDTH_ARIA: &str = "切换全宽审阅模式（Esc 还原）";
+}

@@ -9,6 +9,7 @@ impl WorkbenchState {
         match self.right_panel.active {
             RightPanelTab::Diff => self.ensure_diff_loaded(),
             RightPanelTab::Files => self.ensure_files_loaded(),
+            RightPanelTab::Artifact => Vec::new(),
             RightPanelTab::Scripts => self.ensure_scripts_loaded(),
             // 终端由会话同步驱动（`SyncTerminalSession`），切页签本身不重复开窗。
             RightPanelTab::Terminal => Vec::new(),

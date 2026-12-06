@@ -83,6 +83,60 @@ impl WorkbenchShell {
                 };
                 self.state.right_panel.files.apply(request_id, tree);
             }
+            RequestContext::CheckpointList { .. } => {
+                let RpcResultData::CheckpointsListed(listed) = result else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                let items: Vec<crate::right_panel::CheckpointCandidate> = listed
+                    .checkpoints
+                    .iter()
+                    .map(|checkpoint| crate::right_panel::CheckpointCandidate {
+                        id: checkpoint.checkpoint_id.0.clone(),
+                        turn_index: checkpoint.turn_index,
+                        changed_files: checkpoint.changed_files,
+                        state: checkpoint.state,
+                    })
+                    .collect();
+                self.state
+                    .right_panel
+                    .diff
+                    .apply_checkpoints(request_id, items);
+            }
+            RequestContext::CheckpointCompare { from, to, .. } => {
+                let RpcResultData::CheckpointsCompared(compared) = result else {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                };
+                let _ = (from, to);
+                let added: u32 = compared
+                    .files
+                    .iter()
+                    .map(|file| file.added_lines.unwrap_or(0))
+                    .sum();
+                let deleted: u32 = compared
+                    .files
+                    .iter()
+                    .map(|file| file.deleted_lines.unwrap_or(0))
+                    .sum();
+                let incomplete = compared.incomplete_reason.is_some();
+                self.state.right_panel.diff.apply_compare(
+                    compared.files.len(),
+                    added,
+                    deleted,
+                    incomplete,
+                );
+            }
             RequestContext::ScriptList { .. } => {
                 let RpcResultData::ManagedScript(soxu_protocol::ScriptCommandResult::Listed(
                     listing,
@@ -224,6 +278,14 @@ impl WorkbenchShell {
             {
                 self.state.right_panel.diff.begin_list(None);
                 self.request_diff_list(cx);
+            }
+            crate::right_panel::RightPanelTab::Diff
+                if has_workspace_session
+                    && self.state.right_panel.diff.checkpoint_load
+                        == crate::right_panel::CheckpointListState::Idle =>
+            {
+                // 基准下拉需要候选：会话就绪且从未拉过时补一次（不阻塞渲染）。
+                self.request_checkpoints(cx);
             }
             crate::right_panel::RightPanelTab::Files
                 if self.state.right_panel.files.root().is_none()

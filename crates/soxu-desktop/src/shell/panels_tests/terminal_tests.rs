@@ -9,7 +9,7 @@ fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppConte
     visual.run_until_parked();
     visual.simulate_keystrokes("ctrl-j");
     visual.run_until_parked();
-    assert!(visual.debug_bounds("right-tab:3").is_none());
+    assert!(visual.debug_bounds("right-tab:4").is_none());
     visual.simulate_resize(size(px(1000.0), px(720.0)));
     visual.run_until_parked();
     visual.simulate_keystrokes("ctrl-j");
@@ -18,7 +18,7 @@ fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppConte
     window
         .update(cx, |shell, _, _| shell.connection = Some(connection))
         .expect("隔离记录连接");
-    click(visual, "right-tab:3");
+    click(visual, "right-tab:4");
     assert!(visual.debug_bounds("terminal-guide").is_some());
     assert!(request().is_none());
     click(visual, "right-tab:0");
@@ -43,10 +43,10 @@ fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppConte
             shell.apply_daemon_update(DaemonUpdate::Status(online_pty()), window, cx);
         })
         .expect("抽屉打开后选择工作区并完成握手");
-    click(visual, "right-tab:3");
+    click(visual, "right-tab:4");
     assert!(matches!(request().expect("抽屉内必须打开终端").operation,
         WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(args) if args.workspace_id == "w")));
-    click(visual, "right-tab:3");
+    click(visual, "right-tab:4");
     assert!(request().is_none(), "在途打开请求不得重复");
 }
 
@@ -124,7 +124,7 @@ fn historical_workspace_tab_cannot_authorize_terminal(cx: &mut TestAppContext) {
             })
             .expect("历史会话保留而工作区未选中");
         visual.run_until_parked();
-        click(visual, "right-tab:3");
+        click(visual, "right-tab:4");
         assert!(visual.debug_bounds("terminal-guide").is_some());
         assert!(visual.debug_bounds("terminal-output-scroll").is_none());
         assert!(request().is_none());
@@ -151,7 +151,7 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .update(cx, |shell, _, _| shell.connection = Some(connection))
         .expect("隔离记录连接");
     visual.run_until_parked();
-    click(visual, "right-tab:3");
+    click(visual, "right-tab:4");
     assert!(visual.debug_bounds("terminal-guide").is_some());
     assert!(visual.debug_bounds("terminal-output-scroll").is_none());
     assert!(request().is_none());

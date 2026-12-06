@@ -7,9 +7,13 @@ use gpui::{
 use soxu_ui::{a11y::A11yExt, text_input::TextField};
 
 use super::{WorkbenchHost, WorkbenchShell};
-use crate::right_panel::{self, PanelHost, PanelScroll, RightPanelState, ScrollSet, TerminalGate};
+use crate::i18n::right_panel_text as copy;
+use crate::right_panel::{
+    self, ListScroll, PanelHost, PanelScroll, RightPanelCommand, RightPanelState, ScrollSet,
+    TerminalGate,
+};
 use crate::theme::gpui_colors::Palette;
-use crate::ui::state::{PanelId, WorkbenchAction};
+use crate::ui::state::{PanelId, ToastLevel, WorkbenchAction};
 
 const CANVAS_MIN_PX: f32 = 380.0;
 const SPLITTER_LINE_PX: f32 = 1.0;
@@ -22,6 +26,17 @@ pub(super) struct PanelDrag {
 
 impl WorkbenchShell {
     pub(super) fn docked_widths(&self, viewport: f32, left: bool, right: bool) -> (f32, f32) {
+        // 全宽审阅模式（`pages/01` §8.3）：右栏吃掉中栏，画布不再保留最小宽度。
+        if right && self.state.right_panel.review_full_width {
+            let left_width = if left {
+                self.state.sidebar.width.min(
+                    (viewport - PanelId::Inspector.min_width()).max(PanelId::Sidebar.min_width()),
+                )
+            } else {
+                0.0
+            };
+            return (left_width, (viewport - left_width).max(0.0));
+        }
         let budget = (viewport - CANVAS_MIN_PX).max(0.0);
         let right_min = if right {
             PanelId::Inspector.min_width()
@@ -176,9 +191,9 @@ impl WorkbenchShell {
 
 #[derive(Default)]
 struct PanelScrolls {
-    diff_list: PanelScroll,
-    diff_patch: PanelScroll,
-    files: PanelScroll,
+    diff_list: ListScroll,
+    diff_patch: ListScroll,
+    files: ListScroll,
     scripts: PanelScroll,
     terminal: PanelScroll,
 }
@@ -188,11 +203,14 @@ pub(super) struct RightPanelView {
     focus: FocusHandle,
     terminal_focus: FocusHandle,
     filters: [Entity<TextField>; 3],
+    annotation_field: Entity<TextField>,
     state: RightPanelState,
     terminal_gate: TerminalGate,
     width: f32,
     palette: Palette,
     scrolls: [PanelScrolls; 2],
+    /// 当前批注输入条目标（用于判断是否需要清空旧草稿）。
+    annotation_target: Option<crate::right_panel::AnnotationTarget>,
     drawer: bool,
 }
 
@@ -209,18 +227,26 @@ impl RightPanelView {
             focus,
             terminal_focus: cx.focus_handle(),
             filters,
+            annotation_field: cx.new(|cx| TextField::new(copy::ANN_PLACEHOLDER, cx)),
             state: RightPanelState::default(),
             terminal_gate: TerminalGate::default(),
             width: 0.0,
             palette,
             scrolls: Default::default(),
+            annotation_target: None,
             drawer: false,
         }
     }
 
     #[cfg(test)]
     pub(super) fn files_scroll(&self) -> gpui::ScrollHandle {
-        self.scrolls[usize::from(self.drawer)].files.handle.clone()
+        self.scrolls[usize::from(self.drawer)].files.base_handle()
+    }
+
+    /// 测试专用：右栏视图持有的状态副本（用于断言同步是否真的到达视图）。
+    #[cfg(test)]
+    pub(super) fn snapshot(&self) -> &RightPanelState {
+        &self.state
     }
 
     pub(super) fn terminal_focus(&self) -> &FocusHandle {
@@ -271,6 +297,21 @@ impl RightPanelView {
                 }
             }
             self.state = state.clone();
+            // 批注输入条切换到新目标行时清空旧草稿，避免意见误附着到另一行。
+            if let Some(target) = state.diff.annotation_target.as_ref() {
+                let changed = self
+                    .annotation_target
+                    .as_ref()
+                    .is_none_or(|previous| previous.line_index != target.line_index);
+                if changed {
+                    self.annotation_target = Some(target.clone());
+                    self.annotation_field
+                        .update(cx, |field, cx| field.clear(cx));
+                }
+            } else if self.annotation_target.take().is_some() {
+                self.annotation_field
+                    .update(cx, |field, cx| field.clear(cx));
+            }
         }
         self.width = width;
         self.drawer = drawer;
@@ -290,6 +331,36 @@ impl PanelHost for RightPanelView {
         let shell = self.shell.clone();
         window.defer(cx, move |window, cx| {
             let _ = shell.update(cx, |shell, cx| shell.dispatch_workbench(action, window, cx));
+        });
+    }
+
+    fn send_panel_command(
+        &mut self,
+        command: RightPanelCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 批注草稿的确认需要读输入框正文：在这里就地取值，随命令一起送到壳层。
+        if command == RightPanelCommand::CommitAnnotationDraft {
+            let text = self.annotation_field.read(cx).text().to_owned();
+            let shell = self.shell.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.apply_right_panel_command(
+                        RightPanelCommand::CommitAnnotationDraft,
+                        Some(&text),
+                        window,
+                        cx,
+                    )
+                });
+            });
+            return;
+        }
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.apply_right_panel_command(command, None, window, cx)
+            });
         });
     }
 
@@ -342,15 +413,123 @@ impl Render for RightPanelView {
                     }
                 }),
             )
+            // `Esc` 还原全宽审阅：只在过滤输入态关闭时接管，不抢输入框的 Esc。
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || event.keystroke.key != "escape"
+                    || !this.state.review_full_width
+                    || this.state.filter_focus.is_some()
+                {
+                    return;
+                }
+                this.send_panel_command(RightPanelCommand::ToggleReviewFullWidth, window, cx);
+                cx.stop_propagation();
+            }))
             .child(right_panel::render(
                 &self.state,
                 &self.palette,
                 self.width,
                 self.filters.each_ref(),
+                &self.annotation_field,
                 self.terminal_gate,
                 &self.terminal_focus,
                 &scrolls,
                 cx,
             ))
+    }
+}
+
+impl WorkbenchShell {
+    /// 右栏自有的呈现命令落位点（`WAVE-E1-DECISION-1` 批准的零入侵通道）。
+    ///
+    /// 只处理「右栏呈现状态」：全宽审阅、基准下拉、行级批注与产物选中。
+    /// 任何需要业务副作用的事情仍然走 [`WorkbenchAction`]，这里不复制 reducer 逻辑。
+    /// `annotation_text` 仅在提交批注时携带输入框正文（由视图就地读取）。
+    pub(super) fn apply_right_panel_command(
+        &mut self,
+        command: RightPanelCommand,
+        annotation_text: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            RightPanelCommand::ToggleReviewFullWidth => {
+                self.state.right_panel.toggle_review_full_width();
+                cx.notify();
+            }
+            RightPanelCommand::SetDiffBaseMenu(open) => {
+                self.state.right_panel.diff.base_menu_open = open;
+                cx.notify();
+            }
+            RightPanelCommand::SelectDiffBase(base) => {
+                self.state.right_panel.diff.select_base(base);
+                let checkpoint = match &self.state.right_panel.diff.base {
+                    crate::right_panel::DiffBase::Checkpoint(id) => Some(id.clone()),
+                    _ => None,
+                };
+                // 换基准必须重取：旧清单属于旧基准，不得继续展示。
+                self.dispatch_workbench(WorkbenchAction::RetryDiff, window, cx);
+                if let Some(from) = checkpoint {
+                    // 检查点对比以「最新检查点」为终点；选中项就是最新时改看它到上一检查点。
+                    let mut candidates: Vec<(u32, String)> = self
+                        .state
+                        .right_panel
+                        .diff
+                        .checkpoints
+                        .iter()
+                        .map(|candidate| (candidate.turn_index, candidate.id.clone()))
+                        .collect();
+                    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
+                    let to = candidates
+                        .iter()
+                        .map(|(_, id)| id.clone())
+                        .find(|id| id != &from);
+                    if let Some(to) = to {
+                        self.request_checkpoint_compare(from, to, cx);
+                    }
+                }
+            }
+            RightPanelCommand::ToggleAnnotationDraft(line_index) => {
+                self.state
+                    .right_panel
+                    .diff
+                    .toggle_annotation_target(line_index);
+                cx.notify();
+            }
+            RightPanelCommand::CommitAnnotationDraft => {
+                let text = annotation_text.unwrap_or_default();
+                let attached = self.state.right_panel.diff.commit_annotation(text);
+                if let Some(annotation) = attached {
+                    self.toasts_push(
+                        ToastLevel::Info,
+                        copy::ANN_CONFIRMED.to_owned(),
+                        Some(annotation.anchor()),
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            RightPanelCommand::CancelAnnotationDraft => {
+                self.state.right_panel.diff.cancel_annotation();
+                cx.notify();
+            }
+            RightPanelCommand::RemoveAnnotation(line) => {
+                if self.state.right_panel.diff.remove_annotation(line) {
+                    self.toasts_push(ToastLevel::Info, copy::ANN_CONFIRMED.to_owned(), None, cx);
+                }
+                cx.notify();
+            }
+            RightPanelCommand::SelectArtifact(index) => {
+                self.state.right_panel.artifact.select(index);
+                cx.notify();
+            }
+            RightPanelCommand::CopyArtifact => {
+                if let Some(body) = self.state.right_panel.artifact.selected_body() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(body.to_owned()));
+                    self.toasts_push(ToastLevel::Info, copy::ART_COPIED.to_owned(), None, cx);
+                }
+                cx.notify();
+            }
+        }
     }
 }

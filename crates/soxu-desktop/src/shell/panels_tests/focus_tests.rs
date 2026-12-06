@@ -47,7 +47,7 @@ fn terminal_focus_returns_to_visible_control_when_input_disappears(cx: &mut Test
             })
             .expect("注册并选择有效工作区");
         visual.run_until_parked();
-        click(visual, "right-tab:3");
+        click(visual, "right-tab:4");
         let opening = request().expect("打开终端请求");
         assert!(
             matches!(opening.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::OpenPty(_)))
@@ -169,7 +169,7 @@ fn drawer_filters_share_escape_and_scripts_select_visible_rows(cx: &mut TestAppC
     visual.run_until_parked();
     visual.simulate_keystrokes("ctrl-j");
     visual.run_until_parked();
-    click(visual, "right-tab:1");
+    click(visual, "right-tab:2");
     window
         .update(cx, |shell, _, cx| {
             shell.state.right_panel.files = FileTree::from_paths(["中文.rs", "other.rs"]);
@@ -206,7 +206,7 @@ fn drawer_filters_share_escape_and_scripts_select_visible_rows(cx: &mut TestAppC
     assert!(visual.debug_bounds("right-drawer").is_none());
     visual.simulate_keystrokes("ctrl-j");
     visual.run_until_parked();
-    click(visual, "right-tab:2");
+    click(visual, "right-tab:3");
     window
         .update(cx, |shell, _, cx| {
             let scripts = &mut shell.state.right_panel.scripts;
@@ -285,7 +285,7 @@ fn files_scroll_restores_both_anchors_after_tab_and_drawer_round_trips(cx: &mut 
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
     visual.run_until_parked();
-    click(visual, "right-tab:1");
+    click(visual, "right-tab:2");
     window
         .update(cx, |shell, _, cx| {
             let paths = (0..100)
@@ -315,8 +315,8 @@ fn files_scroll_restores_both_anchors_after_tab_and_drawer_round_trips(cx: &mut 
             .expect("滚动当前挂载的 Files 页面");
     };
     let assert_tab_return = |visual: &mut VisualTestContext| {
+        click(visual, "right-tab:3");
         click(visual, "right-tab:2");
-        click(visual, "right-tab:1");
         assert!(visual.debug_bounds("files-filter").is_some());
     };
     let docked = current_scroll(cx);

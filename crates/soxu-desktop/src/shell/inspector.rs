@@ -289,6 +289,115 @@ impl WorkbenchShell {
         .detach();
     }
 
+    /// 检查点清单（`ListCheckpoints`）：Diff 页签需要基准候选时拉一次。
+    ///
+    /// 能力/工作区/会话三重门控都落到 Diff 状态机的可执行降级态，不伪造空清单。
+    pub(super) fn request_checkpoints(&mut self, cx: &mut Context<Self>) {
+        use crate::i18n::right_panel_text as cp;
+        use crate::right_panel::CheckpointListState;
+        let gate = if !self.daemon.status.supports(DaemonFeature::WorkspaceDiff) {
+            Some((
+                cp::CHECKPOINTS_UNAVAILABLE,
+                cp::CHECKPOINTS_UNAVAILABLE_HINT,
+            ))
+        } else {
+            match self.active_workspace_scope() {
+                None => Some((
+                    crate::i18n::text::shell::NO_WORKSPACE,
+                    cp::CHECKPOINTS_WORKSPACE_REQUIRED,
+                )),
+                Some((_, session_id)) if session_id.is_empty() => Some((
+                    crate::i18n::text::shell::CHECKPOINT_SESSION_REQUIRED,
+                    crate::i18n::text::shell::DIFF_CHECKPOINT_HINT,
+                )),
+                Some(_) => None,
+            }
+        };
+        if let Some((summary, remediation)) = gate {
+            self.state.right_panel.diff.fail_checkpoints(
+                None,
+                CheckpointListState::Unavailable {
+                    summary: summary.to_owned(),
+                    remediation: remediation.to_owned(),
+                },
+            );
+            cx.notify();
+            return;
+        }
+        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
+            return;
+        };
+        let command = RpcCommand::ListCheckpoints(soxu_protocol::ListCheckpointsRequest {
+            workspace_id: workspace_id.clone(),
+            session_id: session_id.clone(),
+        });
+        let context = RequestContext::CheckpointList {
+            workspace_id,
+            session_id,
+        };
+        if let Some(request_id) =
+            self.send_inspector_request(PendingRequestKind::CheckpointsList, command, context, cx)
+        {
+            self.state
+                .right_panel
+                .diff
+                .begin_checkpoints(Some(request_id));
+        }
+        cx.notify();
+    }
+
+    /// 检查点对比概览（`CompareCheckpoints`）：两端都必须是已发布检查点。
+    ///
+    /// 只用于工具栏下方的一行概览，不覆盖工作树 Diff 清单（两种基准语义不同）。
+    pub(super) fn request_checkpoint_compare(
+        &mut self,
+        from: String,
+        to: String,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::i18n::right_panel_text as cp;
+        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
+            self.state
+                .right_panel
+                .diff
+                .fail_compare(cp::CP_MISSING_WORKSPACE.to_owned());
+            cx.notify();
+            return;
+        };
+        if session_id.is_empty() {
+            self.state
+                .right_panel
+                .diff
+                .fail_compare(cp::CP_MISSING_SESSION.to_owned());
+            cx.notify();
+            return;
+        }
+        use soxu_protocol::{CheckpointBaseline, CheckpointDiffCompareRequest, CheckpointId};
+        let endpoint = |id: &str| CheckpointBaseline::Checkpoint {
+            checkpoint_id: CheckpointId(id.to_owned()),
+        };
+        let command = RpcCommand::CompareCheckpoints(CheckpointDiffCompareRequest {
+            workspace_id: workspace_id.clone(),
+            session_id: session_id.clone(),
+            from: endpoint(&from),
+            to: endpoint(&to),
+        });
+        let context = RequestContext::CheckpointCompare {
+            workspace_id,
+            session_id,
+            from,
+            to,
+        };
+        self.state.right_panel.diff.compare.loading = true;
+        let _ = self.send_inspector_request(
+            PendingRequestKind::CheckpointsCompare,
+            command,
+            context,
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(super) fn send_inspector_request(
         &mut self,
         kind: PendingRequestKind,
@@ -370,6 +479,31 @@ impl WorkbenchShell {
                     .right_panel
                     .files
                     .settle(request_id.unwrap_or(""), inspector::listing_state(error));
+            }
+            RequestContext::CheckpointList { .. } => {
+                use crate::right_panel::CheckpointListState;
+                let detail = || (error.summary_zh.clone(), error.remediation_zh.clone());
+                let state = if inspector::capability_missing(error) {
+                    CheckpointListState::Unavailable {
+                        summary: detail().0,
+                        remediation: detail().1,
+                    }
+                } else {
+                    CheckpointListState::Failed {
+                        summary: detail().0,
+                        remediation: detail().1,
+                    }
+                };
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_checkpoints(request_id, state);
+            }
+            RequestContext::CheckpointCompare { .. } => {
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_compare(error.summary_zh.clone());
             }
             RequestContext::ScriptList { .. } => {
                 self.state
