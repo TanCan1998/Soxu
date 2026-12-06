@@ -186,8 +186,7 @@ impl CommitDraft {
     /// 首行合成预览：`<emoji> <type>(<scope>): <简述>`。
     ///
     /// 无范围时省略括号段（与仓库提交规范一致）。
-    pub fn first_line(&self) -> String {
-        let scope = self.scope.trim();
+    pub fn first_line(&self) -> String {        let scope = self.scope.trim();
         if scope.is_empty() {
             format!(
                 "{} {}: {}",
@@ -203,6 +202,17 @@ impl CommitDraft {
                 scope,
                 self.summary.trim()
             )
+        }
+    }
+
+    /// 完整提交消息：首行按规范合成，正文非空时以空行分隔。
+    pub fn message(&self) -> String {
+        let first = self.first_line();
+        let body = self.body.trim();
+        if body.is_empty() {
+            first
+        } else {
+            format!("{first}\n\n{body}")
         }
     }
 

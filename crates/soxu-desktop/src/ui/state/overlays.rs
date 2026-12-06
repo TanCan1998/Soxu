@@ -200,15 +200,7 @@ impl WorkbenchState {
     pub(super) fn open_modal(&mut self, kind: ModalKind, ctx: &ActionContext<'_>) -> Vec<Effect> {
         match self.overlay.open_modal(kind, FocusReturn::WorkspaceRow) {
             OverlayOpen::Opened => {
-                if matches!(kind, ModalKind::Commit | ModalKind::Rewind) {
-                    // 写操作尚未开放：打开预览的同时必须给出可执行错误，不得静默。
-                    self.toasts.push(
-                        ToastLevel::Warning,
-                        copy::read_only_modal(kind.label()),
-                        Some(copy::READ_ONLY_MODAL_HINT.to_owned()),
-                        ctx.now_ms,
-                    );
-                }
+                // #359 E2：提交/回退已接真实预演与票据，不再发占位警告。
                 Vec::new()
             }
             OverlayOpen::AlreadyOpen => Vec::new(),

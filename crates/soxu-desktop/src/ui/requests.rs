@@ -71,8 +71,41 @@ pub enum PendingRequestKind {
     PtyWrite,
     /// 打开（或重新打开）一个本地 Git 仓库目录作为工作区（#322）。
     OpenWorkspace,
+    /// 本机启动环境与 Magpie 路由只读诊断（#359 E2）。
+    EnvironmentDiagnostics,
+    /// 本机原生 CLI 历史会话只读清单（#359 E2）。
+    NativeHistory,
+    /// 回退候选检查点清单（#359 E2，与 E1 的 `ListCheckpoints` 语义分开）。
+    RewindCheckpoints,
+    /// 回退计划预演（#359 E2）。
+    RewindPreview,
+    /// 回退执行（携带审批票据，不携带新计划）（#359 E2）。
+    RewindExecute,
+    /// 结构化提交预演（#359 E2）。
+    CommitPreview,
+    /// 结构化提交执行（携带审批票据）（#359 E2）。
+    CommitExecute,
+    /// 生成一次性扫码配对载荷与 6 位动态码（#359 E2）。
+    PairingOffer,
+    /// 吊销单台已配对设备（#359 E2）。
+    PairingRevoke,
+    /// 新建调度定义（#359 E2）。
+    ScheduleCreate,
+    /// 调度停用/恢复、删除、立即运行（#359 E2）。
+    ScheduleAction,
     /// 其他（保留扩展点，仍会得到明确失败）。
     Other,
+}
+
+/// 调度写动作（不含新建，新建走 [`PendingRequestKind::ScheduleCreate`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScheduleWriteAction {
+    /// 停用或恢复。
+    Pause,
+    /// 删除定义。
+    Delete,
+    /// 立即运行一次。
+    Trigger,
 }
 
 impl PendingRequestKind {
@@ -105,6 +138,17 @@ impl PendingRequestKind {
             Self::PtyResize => "终端尺寸已同步",
             Self::PtyWrite => "终端输入已投递",
             Self::OpenWorkspace => "工作区已打开",
+            Self::EnvironmentDiagnostics => "启动环境诊断已刷新",
+            Self::NativeHistory => "原生历史已读取",
+            Self::RewindCheckpoints => "检查点清单已加载",
+            Self::RewindPreview => "回退计划已生成",
+            Self::RewindExecute => "回退已执行",
+            Self::CommitPreview => "提交计划已生成",
+            Self::CommitExecute => "提交已执行",
+            Self::PairingOffer => "配对载荷已生成",
+            Self::PairingRevoke => "设备已吊销",
+            Self::ScheduleCreate => "调度已创建",
+            Self::ScheduleAction => "调度已更新",
             Self::Other => "请求已完成",
         }
     }
@@ -138,6 +182,17 @@ impl PendingRequestKind {
             Self::PtyResize => "调整终端尺寸失败",
             Self::PtyWrite => "终端操作失败",
             Self::OpenWorkspace => "打开工作区失败",
+            Self::EnvironmentDiagnostics => "读取启动环境诊断失败",
+            Self::NativeHistory => "读取原生历史失败",
+            Self::RewindCheckpoints => "加载检查点失败",
+            Self::RewindPreview => "生成回退计划失败",
+            Self::RewindExecute => "执行回退失败",
+            Self::CommitPreview => "生成提交计划失败",
+            Self::CommitExecute => "执行提交失败",
+            Self::PairingOffer => "生成配对载荷失败",
+            Self::PairingRevoke => "吊销设备失败",
+            Self::ScheduleCreate => "创建调度失败",
+            Self::ScheduleAction => "更新调度失败",
             Self::Other => "请求失败",
         }
     }
@@ -236,6 +291,51 @@ pub enum RequestContext {
     PtyResize { session_id: String },
     /// 打开工作区：用户选中的绝对路径（Toast 与陈旧判定用）。
     OpenWorkspace { path: String },
+    /// 原生历史清单：发起时的过滤词（陈旧响应回校验）。
+    NativeHistory { query: String },
+    /// 环境诊断（无参数，保留变体以便结局回填）。
+    EnvironmentDiagnostics,
+    /// 回退候选清单：工作区/会话二元组（陈旧响应回校验）。
+    RewindCheckpoints {
+        workspace_id: String,
+        session_id: String,
+    },
+    /// 回退预演：发起时的检查点与动作（计划只能回填给同一个目标）。
+    RewindPreview {
+        workspace_id: String,
+        session_id: String,
+        checkpoint_id: String,
+    },
+    /// 回退执行：预演的 `operation_id` 与计划摘要（票据只能用于同一计划）。
+    RewindExecute {
+        workspace_id: String,
+        operation_id: String,
+        plan_digest: String,
+    },
+    /// 提交预演：发起时的消息与文件集合（计划只能回填给同一草稿）。
+    CommitPreview {
+        workspace_id: String,
+        message: String,
+        selected_paths: Vec<String>,
+    },
+    /// 提交执行：预演的 `operation_id` 与计划摘要。
+    CommitExecute {
+        workspace_id: String,
+        operation_id: String,
+        plan_digest: String,
+    },
+    /// 配对载荷：发起时的传输模式。
+    PairingOffer { transport: soxu_protocol::PairingTransportMode },
+    /// 吊销设备：目标设备标识（失败要落到同一行）。
+    PairingRevoke { device_id: String },
+    /// 调度写动作：工作区与目标定义（结局只回填这一行）。
+    ScheduleAction {
+        workspace_id: String,
+        schedule_id: String,
+        action: ScheduleWriteAction,
+    },
+    /// 新建调度：发起时的工作区（结局只回填该工作区看板）。
+    ScheduleCreate { workspace_id: String },
 }
 
 /// 一次结局分派：把后台的 `request_id` 还原为 UI 语义。

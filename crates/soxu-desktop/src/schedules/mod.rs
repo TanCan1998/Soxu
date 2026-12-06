@@ -9,6 +9,9 @@
 //! 打开前上下文，模态锁定时拒绝打开并保留原焦点。
 
 pub mod view;
+mod form;
+pub use form::ScheduleForm;
+pub use form::CadenceKind;
 
 use soxu_protocol::{
     ScheduleId, ScheduleRunOutcome, ScheduleRunResult, ScheduleState, ScheduleSummary,

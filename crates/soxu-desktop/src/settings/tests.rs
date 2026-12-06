@@ -1,0 +1,223 @@
+//! 设置模型与状态机的回归测试。
+
+use super::model::{
+    ACCENT_PRESET_COUNT, COMMAND_TIMEOUT_CHOICES_SECS, DIALOG_HEIGHT_PX, DIALOG_WIDTH_PX,
+    LOCALE_PRESETS, MOBILE_ROW_HEIGHT_PX, NAV_WIDTH_PX, PROBE_INTERVAL_CHOICES_SECS,
+    REMOTE_IDLE_LOCK_CHOICES_MIN, SECTION_COUNT, SettingsGeometry, SettingsLayout,
+    SettingsSection, UI_FONT_SIZE_RANGE, code_preset, theme_mode_label,
+};
+use super::state::{SettingsDialog, SettingsPatch};
+use crate::focus::{FocusDecision, FocusLayer};
+use crate::font::CodeFontPreset;
+use crate::tokens::sizing;
+
+#[test]
+fn sections_match_design_table() {
+    assert_eq!(SettingsSection::ALL.len(), SECTION_COUNT);
+    let expected = [
+        ("外观与主题", "palette"),
+        ("字体与排版", "type"),
+        ("代理与路由器", "cpu"),
+        ("工作区与 Git", "git-branch"),
+        ("安全与审批红线", "shield-alert"),
+        ("移动遥控与配对", "smartphone"),
+        ("快捷键与关于", "keyboard"),
+    ];
+    for (index, (label, icon)) in expected.iter().enumerate() {
+        let section = SettingsSection::ALL[index];
+        assert_eq!(section.label(), *label);
+        assert_eq!(section.icon(), *icon);
+        assert_eq!(section.ordinal(), index + 1);
+        assert!(!section.fields().is_empty(), "{label} 应有细化配置项");
+    }
+}
+
+#[test]
+fn navigation_cycles_and_activates() {
+    let mut dialog = SettingsDialog::new();
+    assert_eq!(dialog.active_section(), SettingsSection::Appearance);
+    dialog.navigate(1);
+    assert_eq!(dialog.active_section(), SettingsSection::Fonts);
+    dialog.navigate(-1);
+    assert_eq!(dialog.active_section(), SettingsSection::Appearance);
+    dialog.navigate(-1);
+    assert_eq!(dialog.active_section(), SettingsSection::Shortcuts);
+    dialog.activate(SettingsSection::Security);
+    assert_eq!(dialog.active_section(), SettingsSection::Security);
+}
+
+#[test]
+fn search_filters_sections_and_fields() {
+    let mut dialog = SettingsDialog::new();
+    assert_eq!(dialog.filtered_sections().len(), SECTION_COUNT);
+    dialog.set_query("字体");
+    assert_eq!(dialog.filtered_sections(), vec![SettingsSection::Fonts]);
+    dialog.set_query("探测间隔");
+    assert_eq!(dialog.filtered_sections(), vec![SettingsSection::Agents]);
+    dialog.set_query("zzz");
+    assert!(dialog.filtered_sections().is_empty());
+}
+
+#[test]
+fn keyboard_navigation_respects_filter() {
+    let mut dialog = SettingsDialog::new();
+    dialog.navigate(1);
+    assert_eq!(dialog.active_section(), SettingsSection::Fonts);
+
+    dialog.set_query("自动");
+    let visible = dialog.filtered_sections();
+    assert!(visible.len() >= 2, "「自动」应命中多个分区：{visible:?}");
+    dialog.activate(visible[0]);
+    dialog.navigate(1);
+    assert_eq!(dialog.active_section(), visible[1]);
+
+    dialog.set_query("zzz");
+    dialog.activate(SettingsSection::Appearance);
+    dialog.navigate(1);
+    assert_eq!(dialog.active_section(), SettingsSection::Fonts);
+
+    dialog.set_query("探测间隔");
+    dialog.activate(SettingsSection::Appearance);
+    dialog.navigate(1);
+    assert_eq!(dialog.active_section(), SettingsSection::Agents);
+}
+
+#[test]
+fn geometry_switches_at_640() {
+    let desktop = SettingsGeometry::for_window(1280.0);
+    assert_eq!(desktop.layout, SettingsLayout::Desktop);
+    assert_eq!(desktop.width, DIALOG_WIDTH_PX);
+    assert_eq!(desktop.height, DIALOG_HEIGHT_PX);
+    assert_eq!(desktop.nav_width, NAV_WIDTH_PX);
+    assert_eq!(desktop.row_height(), sizing::SIDEBAR_ROW_HEIGHT_PX);
+
+    let mobile = SettingsGeometry::for_window(639.0);
+    assert_eq!(mobile.layout, SettingsLayout::MobileDrawer);
+    assert!(mobile.row_height() >= 44.0);
+    assert_eq!(MOBILE_ROW_HEIGHT_PX, sizing::TOUCH_HIT_MIN_PX);
+    assert_eq!(SettingsGeometry::for_window(640.0).layout, SettingsLayout::Desktop);
+}
+
+#[test]
+fn open_captures_and_escape_restores_focus() {
+    let mut dialog = SettingsDialog::new();
+    assert!(!dialog.is_open());
+    assert_eq!(
+        dialog.push_layer(FocusLayer::ComposerInput),
+        FocusDecision::Allowed
+    );
+    assert!(dialog.open_dialog());
+    assert!(!dialog.open_dialog(), "重复打开应被拒绝");
+    assert_eq!(
+        dialog.push_layer(FocusLayer::ReviewDiff),
+        FocusDecision::RejectedModalLock
+    );
+    assert!(dialog.handle_escape());
+    assert_eq!(dialog.effective_context(), "ComposerInput");
+    assert!(!dialog.handle_escape());
+}
+
+#[test]
+fn font_size_clamping_and_tab_cycle() {
+    let mut dialog = SettingsDialog::new();
+    assert_eq!(dialog.set_ui_font_size(9), UI_FONT_SIZE_RANGE.0);
+    assert_eq!(dialog.set_ui_font_size(99), UI_FONT_SIZE_RANGE.1);
+    assert_eq!(dialog.cycle_tab_size(), 4);
+    assert_eq!(dialog.cycle_tab_size(), 2);
+}
+
+#[test]
+fn code_font_follows_ui_toggle() {
+    let mut dialog = SettingsDialog::new();
+    assert!(dialog.code_font_picker_enabled());
+    assert_eq!(
+        dialog.effective_code_family(),
+        CodeFontPreset::JetBrainsMono.primary_family()
+    );
+    dialog.preferences_for_test().code_follows_ui = true;
+    assert!(!dialog.code_font_picker_enabled());
+    assert_eq!(dialog.effective_code_family(), "Inter");
+}
+
+#[test]
+fn patches_change_every_persisted_field() {
+    let mut dialog = SettingsDialog::new();
+    dialog.apply_patch(SettingsPatch::TabSize(4));
+    dialog.apply_patch(SettingsPatch::ProbeInterval(30));
+    dialog.apply_patch(SettingsPatch::CommandTimeout(0));
+    dialog.apply_patch(SettingsPatch::RemoteIdleLock(15));
+    dialog.apply_patch(SettingsPatch::ToggleLineNumbers);
+    dialog.apply_patch(SettingsPatch::ToggleWordWrap);
+    dialog.apply_patch(SettingsPatch::ToggleLigatures);
+    dialog.apply_patch(SettingsPatch::ToggleAutoCheckpoint);
+    dialog.apply_patch(SettingsPatch::ToggleSharedCargoTarget);
+    dialog.apply_patch(SettingsPatch::ToggleWarnUncommitted);
+    dialog.apply_patch(SettingsPatch::ToggleCommitEmojiPrefix);
+    dialog.apply_patch(SettingsPatch::ToggleRedactHome);
+    dialog.apply_patch(SettingsPatch::ToggleLanRemote);
+    dialog.apply_patch(SettingsPatch::CodeFontSize(99));
+    dialog.apply_patch(SettingsPatch::DefaultBranch("  ".to_owned()));
+    let preferences = dialog.preferences();
+    assert_eq!(preferences.tab_size, 4);
+    assert_eq!(preferences.probe_interval_sec, 30);
+    assert_eq!(preferences.command_timeout_sec, 0);
+    assert_eq!(preferences.remote_idle_lock_min, 15);
+    assert!(!preferences.show_line_numbers, "默认已开启，切换后应为关");
+    assert!(preferences.code_word_wrap);
+    assert!(!preferences.code_ligatures);
+    assert!(!preferences.auto_checkpoint);
+    assert!(!preferences.redact_home_path, "默认开启脱敏，切换后应为关");
+    assert_eq!(preferences.code_font_size, 17, "越界字号必须钳制");
+    assert_eq!(
+        preferences.default_branch,
+        SoxuPreferencesDefault::branch(),
+        "空分支名不得写入"
+    );
+    assert!(dialog.validate().is_empty(), "补丁后仍应全部合法");
+}
+
+#[test]
+fn reset_all_keeps_locale_and_restores_defaults() {
+    let mut dialog = SettingsDialog::new();
+    dialog.set_locale_preference("en-US");
+    dialog.apply_patch(SettingsPatch::TabSize(4));
+    dialog.apply_patch(SettingsPatch::ResetAll);
+    let preferences = dialog.preferences();
+    assert_eq!(preferences.locale, "en-US", "语言保持用户当前选择");
+    assert_eq!(preferences.tab_size, 2);
+    assert!(dialog.validate().is_empty());
+}
+
+#[test]
+fn validate_reports_out_of_range_values() {
+    let mut dialog = SettingsDialog::new();
+    dialog.preferences_for_test().ui_font_size = 30;
+    dialog.preferences_for_test().tab_size = 3;
+    let issues = dialog.validate();
+    assert!(issues.contains(&"ui_font_size"));
+    assert!(issues.contains(&"tab_size"));
+    assert!(!issues.contains(&"code_font_size"));
+}
+
+#[test]
+fn defaults_match_design_choices() {
+    let dialog = SettingsDialog::new();
+    assert!(dialog.validate().is_empty());
+    assert_eq!(dialog.appearance_summary().len(), 7);
+    assert_eq!(ACCENT_PRESET_COUNT, 6);
+    assert_eq!(LOCALE_PRESETS.len(), 3);
+    assert_eq!(PROBE_INTERVAL_CHOICES_SECS, [15, 30, 60]);
+    assert_eq!(COMMAND_TIMEOUT_CHOICES_SECS, [30, 120, 300, 0]);
+    assert_eq!(REMOTE_IDLE_LOCK_CHOICES_MIN, [5, 15, 30]);
+    assert_eq!(code_preset(soxu_protocol::CodeFontPresetId::FiraCode), CodeFontPreset::FiraCode);
+    assert_eq!(theme_mode_label(soxu_protocol::ThemeMode::Dark), "纯黑深色");
+}
+
+/// 默认分支的真实默认值（对齐 `SoxuPreferences::default()`）。
+struct SoxuPreferencesDefault;
+
+impl SoxuPreferencesDefault {
+    fn branch() -> String {
+        soxu_protocol::SoxuPreferences::default().default_branch
+    }
+}

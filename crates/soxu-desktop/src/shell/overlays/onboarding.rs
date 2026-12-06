@@ -1,0 +1,345 @@
+//! 首次启动三步引导：真实生态探测结果 + 项目绑定入口 + 遥控/快捷键速览。
+//!
+//! 首启判定用与本机偏好同目录的独立 `onboarding.json`（`WAVE-E2-DECISION-1`）：
+//! 协议暂未提供 `has_completed_onboarding`，迁移前只由桌面端本地持久化。
+
+use gpui::{Div, IntoElement, ParentElement, SharedString, Styled, div, px};
+use soxu_protocol::SoxuPreferences;
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+
+use super::data::OverlayContext;
+use super::{Hooks, note_line};
+use crate::onboarding::{
+    CARD_PADDING_PX, CARD_RADIUS_PX, CARD_WIDTH_PX, EcosystemSnapshot, NATIVE_CLIS,
+    OnboardingSignals, OnboardingState, OnboardingStep, PAIRING_URL_PREFIX, PROJECT_CHOICES,
+    PROMISE_BANNER, SHARED_TARGET_HINT, SHORTCUT_CARDS,
+};
+use crate::settings::onboarding_store::OnboardingStore;
+use crate::theme::gpui_colors::Palette;
+use crate::tokens::{radius, spacing, typography};
+
+/// 引导面板状态（引导机 + 本机完成标记 + 生态快照）。
+pub(in crate::shell) struct OnboardingPanel {
+    state: OnboardingState,
+    ecosystem: EcosystemSnapshot,
+    store: OnboardingStore,
+    /// 本次进程是否已经做过自动展示判定（避免反复弹窗）。
+    evaluated: bool,
+}
+
+impl Default for OnboardingPanel {
+    fn default() -> Self {
+        Self {
+            state: OnboardingState::new(),
+            ecosystem: EcosystemSnapshot::default(),
+            store: OnboardingStore::new(None),
+            evaluated: false,
+        }
+    }
+}
+
+impl OnboardingPanel {
+    /// 用真实数据目录构造（`None` 表示不落盘，测试与预览路径）。
+    pub(super) fn with_store(mut store: OnboardingStore) -> Self {
+        store.load();
+        Self {
+            store,
+            ..Self::default()
+        }
+    }
+
+    /// 依据最新上下文刷新生态快照并做一次自动展示判定。
+    pub(super) fn observe(&mut self, context: &OverlayContext, _preferences: &SoxuPreferences) {
+        self.ecosystem = EcosystemSnapshot {
+            magpie_managed: context.magpie_managed,
+            available_clis: NATIVE_CLIS
+                .into_iter()
+                .filter(|cli| context.available_clis.iter().any(|id| id == cli))
+                .collect(),
+        };
+        if self.evaluated {
+            return;
+        }
+        self.evaluated = true;
+        let signals = OnboardingSignals {
+            first_run: !self.store.completed() && context.workspaces.is_empty(),
+            has_completed: self.store.completed(),
+            has_workspace: !context.workspaces.is_empty(),
+        };
+        if self.state.should_auto_present(&signals) {
+            self.state.show();
+        }
+    }
+
+    /// 是否展示。
+    pub(super) fn is_visible(&self) -> bool {
+        self.state.is_visible()
+    }
+
+    /// 重新打开（设置 → 快捷键与关于）。
+    pub(super) fn reopen(&mut self) {
+        self.store.reset();
+        self.state.show();
+    }
+
+    /// 前进一步。
+    pub(super) fn advance(&mut self) {
+        if !self.state.advance() && self.state.finished().is_some() {
+            self.store.mark_completed();
+        }
+    }
+
+    /// 后退一步。
+    pub(super) fn retreat(&mut self) {
+        self.state.retreat();
+    }
+
+    /// 跳过引导（不写完成标记，下次首启仍会出现）。
+    pub(super) fn skip(&mut self) {
+        self.state.skip();
+    }
+
+}
+
+pub(super) fn render(
+    panel: &OnboardingPanel,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
+    let step = panel.state.step();
+    let next = hooks.run(|shell, window, cx| shell.onboarding_next(window, cx));
+    let back = hooks.run(|shell, _, cx| shell.onboarding_back(cx));
+    let skip = hooks.run(|shell, _, cx| shell.onboarding_skip(cx));
+    let card = div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_4_PX))
+        .w(px(CARD_WIDTH_PX))
+        .p(px(CARD_PADDING_PX))
+        .rounded(px(CARD_RADIUS_PX))
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.border_strong)
+        .text_color(palette.text_primary)
+        .child(render_progress(panel, palette))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
+                .child(format!("Step {}", panel.state.step_counter()))
+                .child(
+                    Button::new("onboarding-skip", "跳过引导")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(skip),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(spacing::SPACE_2_PX))
+                .child(
+                    div()
+                        .text_size(px(typography::TEXT_TITLE_PX))
+                        .child(step.title()),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::TEXT_CAPTION_PX))
+                        .text_color(palette.text_secondary)
+                        .child(step.subtitle()),
+                ),
+        )
+        .child(render_body(step, panel, context, palette))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(if step.previous().is_some() {
+                    Button::new("onboarding-back", "上一步")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(back)
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                })
+                .child(
+                    Button::new("onboarding-next", step.primary_action()).on_click(next),
+                ),
+        );
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(card)
+}
+
+fn render_progress(panel: &OnboardingPanel, palette: &Palette) -> Div {
+    let filled = panel.state.progress_filled();
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .gap(px(spacing::SPACE_1_PX))
+        .h(px(3.0));
+    for index in 0..panel.state.progress_total() {
+        row = row.child(
+            div()
+                .flex_1()
+                .h(px(3.0))
+                .rounded(px(radius::RADIUS_PILL_PX))
+                .bg(if index < filled {
+                    palette.semantic_accent
+                } else {
+                    palette.surface_control
+                }),
+        );
+    }
+    row
+}
+
+fn render_body(
+    step: OnboardingStep,
+    panel: &OnboardingPanel,
+    context: &OverlayContext,
+    palette: &Palette,
+) -> Div {
+    match step {
+        OnboardingStep::Ecosystem => render_ecosystem(panel, palette),
+        OnboardingStep::Project => render_project(context, palette),
+        OnboardingStep::Pairing => render_pairing(palette),
+    }
+}
+
+fn render_ecosystem(panel: &OnboardingPanel, palette: &Palette) -> Div {
+    let magpie = panel.ecosystem.magpie();
+    let mut column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX));
+    column = column.child(Badge::new(
+        match magpie {
+            crate::onboarding::MagpieStatus::Managed => "Magpie 已接管",
+            crate::onboarding::MagpieStatus::StandaloneNative => "未安装 Magpie · 原生直连",
+        },
+        match magpie {
+            crate::onboarding::MagpieStatus::Managed => BadgeTone::Accent,
+            crate::onboarding::MagpieStatus::StandaloneNative => BadgeTone::Neutral,
+        },
+    ));
+    let clis = panel.ecosystem.clis_in_order();
+    if clis.is_empty() {
+        column = column.child(note_line(
+            "未探测到已安装的原生 CLI（可稍后在设置第 3 分区重新探测）",
+            palette,
+        ));
+    } else {
+        let mut row = div().flex().flex_row().flex_wrap().gap(px(spacing::SPACE_1_PX));
+        for cli in clis {
+            row = row.child(Badge::new(cli, BadgeTone::Success));
+        }
+        column = column.child(row);
+    }
+    column.child(
+        div()
+            .p(px(spacing::SPACE_3_PX))
+            .rounded(px(radius::RADIUS_SM_PX))
+            .bg(palette.interaction_selection)
+            .text_size(px(typography::TEXT_CAPTION_PX))
+            .child(PROMISE_BANNER),
+    )
+}
+
+fn render_project(context: &OverlayContext, palette: &Palette) -> Div {
+    let mut column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX));
+    if context.workspaces.is_empty() {
+        for choice in PROJECT_CHOICES {
+            column = column.child(
+                div()
+                    .px(px(spacing::SPACE_3_PX))
+                    .py(px(spacing::SPACE_2_PX))
+                    .rounded(px(radius::RADIUS_SM_PX))
+                    .bg(palette.surface_card_muted)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .text_size(px(typography::TEXT_CAPTION_PX))
+                    .text_color(palette.text_secondary)
+                    .child(choice),
+            );
+        }
+    } else {
+        for workspace in context.workspaces.iter().take(4) {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(spacing::SPACE_3_PX))
+                    .py(px(spacing::SPACE_2_PX))
+                    .rounded(px(radius::RADIUS_SM_PX))
+                    .bg(palette.surface_card_muted)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(typography::TEXT_CAPTION_PX))
+                            .text_color(palette.text_primary)
+                            .child(SharedString::from(format!(
+                                "{} · {}",
+                                workspace.project, workspace.branch
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::TEXT_MICRO_PX))
+                            .text_color(palette.text_ghost)
+                            .child(workspace.path.clone()),
+                    ),
+            );
+        }
+    }
+    column.child(note_line(SHARED_TARGET_HINT, palette))
+}
+
+fn render_pairing(palette: &Palette) -> Div {
+    let column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX)).child(
+        div()
+            .px(px(spacing::SPACE_3_PX))
+            .py(px(spacing::SPACE_2_PX))
+            .rounded(px(radius::RADIUS_XS_PX))
+            .bg(palette.surface_terminal)
+            .text_size(px(typography::TEXT_MICRO_PX))
+            .text_color(palette.text_code)
+            .child(PAIRING_URL_PREFIX),
+    );
+    let mut row = div().flex().flex_row().gap(px(spacing::SPACE_1_PX));
+    for (chord, label) in SHORTCUT_CARDS {
+        row = row.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(spacing::SPACE_HALF_PX))
+                .px(px(spacing::SPACE_2_PX))
+                .py(px(spacing::SPACE_1_PX))
+                .rounded(px(radius::RADIUS_XS_PX))
+                .bg(palette.surface_card_muted)
+                .child(
+                    div()
+                        .text_size(px(typography::TEXT_MICRO_PX))
+                        .text_color(palette.text_primary)
+                        .child(chord),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::TEXT_MICRO_PX))
+                        .text_color(palette.text_tertiary)
+                        .child(label),
+                ),
+        );
+    }
+    column.child(row)
+}

@@ -27,6 +27,15 @@ impl WorkbenchShell {
         let search_field = cx.new(|cx| TextField::new(copy::SEARCH_PLACEHOLDER, cx));
         let settings_field = cx.new(|cx| TextField::new(copy::SETTINGS_SEARCH_PLACEHOLDER, cx));
         let pairing_field = cx.new(|cx| TextField::new(copy::PAIRING_PLACEHOLDER, cx));
+        // #359 E2：浮层真实输入控件（提交草稿、历史过滤、调度表单）。
+        let commit_summary = cx.new(|cx| TextField::new("提交简述（4~72 字）", cx));
+        let commit_scope = cx.new(|cx| TextField::new("范围，例如 desktop", cx));
+        let schedule_name = cx.new(|cx| TextField::new("调度名称", cx));
+        let schedule_value = cx.new(|cx| TextField::new("节奏取值", cx));
+        let schedule_agent = cx.new(|cx| TextField::new("目标 agent", cx));
+        let schedule_prompt = cx.new(|cx| TextField::new("触发指令", cx));
+        let onboarding_store = crate::settings::OnboardingStore::new(offline_data_dir());
+        let shell_weak = cx.weak_entity();
         let owner = cx.entity_id();
         let composer = cx.new(|cx| ComposerView::new(window, cx).with_cache_slot(owner));
         let timeline = cx.new(TimelineView::new);
@@ -39,11 +48,19 @@ impl WorkbenchShell {
         let overlay_host = cx.new(|_| {
             OverlayHost::new(
                 actions,
-                [
-                    search_field.clone(),
-                    settings_field.clone(),
-                    pairing_field.clone(),
-                ],
+                shell_weak,
+                overlays::OverlayFields {
+                    search: search_field.clone(),
+                    settings: settings_field.clone(),
+                    pairing: pairing_field.clone(),
+                    commit_summary,
+                    commit_scope,
+                    schedule_name,
+                    schedule_value,
+                    schedule_agent,
+                    schedule_prompt,
+                },
+                onboarding_store,
                 palette,
             )
         });

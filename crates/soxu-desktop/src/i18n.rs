@@ -301,9 +301,11 @@ pub mod text {
         }
         pub(crate) const MODAL_UNAVAILABLE_HINT: &str =
             "先关闭当前弹窗（Esc）再打开；同一时刻只允许一个模态";
+        #[allow(dead_code)] // 保留给 Wave F 只读入口
         pub(crate) fn read_only_modal(detail_1: impl std::fmt::Display) -> String {
             format!("{}尚未开放写操作", detail_1)
         }
+        #[allow(dead_code)] // 与 read_only_modal 配套保留
         pub(crate) const READ_ONLY_MODAL_HINT: &str =
             "当前仅显示预览和门禁状态。请从受授权的 Git 写入入口执行操作";
         pub(crate) fn file_revealed(path: impl std::fmt::Display) -> String {

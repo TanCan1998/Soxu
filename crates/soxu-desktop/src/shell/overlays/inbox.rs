@@ -1,0 +1,176 @@
+//! 待处理分诊面板：按来源/项目分组，一键跳转会话与标为已读。
+
+use gpui::prelude::*;
+use gpui::{Div, ParentElement, SharedString, Styled, div, px};
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+
+use super::data::{InboxData, InboxFilter, InboxItem, InboxKind, OverlayContext};
+use super::{Hooks, empty_line, note_line};
+use crate::theme::gpui_colors::Palette;
+use crate::tokens::{radius, spacing, typography};
+use crate::ui::state::WorkbenchAction;
+
+pub(super) fn render(
+    data: &InboxData,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_3_PX))
+        .p(px(spacing::SPACE_4_PX))
+        .min_h_0();
+    column = column.child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(typography::TEXT_TITLE_PX))
+                    .child("待处理分诊"),
+            )
+            .child(Badge::new(
+                format!("未读 {}", data.unread(context)),
+                if data.unread(context) > 0 {
+                    BadgeTone::Warning
+                } else {
+                    BadgeTone::Neutral
+                },
+            )),
+    );
+    let mut filters = div().flex().flex_row().gap(px(spacing::SPACE_1_PX));
+    for filter in InboxFilter::ALL {
+        let selected = data.filter == filter;
+        let set = hooks.run(move |shell, _, cx| shell.set_inbox_filter(filter, cx));
+        filters = filters.child(
+            Button::new(
+                SharedString::from(format!("inbox-filter:{}", filter.label())),
+                filter.label(),
+            )
+            .variant(if selected {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_click(set),
+        );
+    }
+    column = column.child(filters);
+    let visible = data.visible(context);
+    if visible.is_empty() {
+        return column.child(empty_line("当前过滤下没有待处理条目", palette));
+    }
+    let mut grouped: Vec<InboxKind> = Vec::new();
+    for item in &visible {
+        if !grouped.contains(&item.kind) {
+            grouped.push(item.kind);
+        }
+    }
+    let mut list = div()
+        .id("inbox-triage")
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_2_PX))
+        .min_h_0()
+        .overflow_y_scroll();
+    for kind in grouped {
+        list = list.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
+                .child(kind.label()),
+        );
+        for item in visible.iter().filter(|item| item.kind == kind) {
+            list = list.child(render_row(data, item, palette, hooks));
+        }
+    }
+    column.child(list)
+}
+
+fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hooks) -> Div {
+    let actions = hooks.chrome().clone();
+    let session_id = item.session_id.clone();
+    let row_id = item.key.clone();
+    let acknowledge = hooks.run(move |shell, _, cx| shell.acknowledge_inbox(&row_id, cx));
+    let acknowledged = data.is_acknowledged(&item.key);
+    let selected = data.selected.as_deref() == Some(item.key.as_str());
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_HALF_PX))
+        .p(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_XS_PX))
+        .bg(if selected {
+            palette.interaction_selected
+        } else {
+            palette.surface_card_muted
+        })
+        .border_1()
+        .border_color(palette.border_subtle)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(typography::TEXT_CAPTION_PX))
+                        .text_color(if acknowledged {
+                            palette.text_ghost
+                        } else {
+                            palette.text_primary
+                        })
+                        .child(item.title.clone()),
+                )
+                .child(Badge::new(
+                    if acknowledged { "已读" } else { "未读" },
+                    if acknowledged {
+                        BadgeTone::Neutral
+                    } else {
+                        BadgeTone::Accent
+                    },
+                )),
+        )
+        .child(note_line(
+            match &item.project {
+                Some(project) => format!("{project} · 会话 {session_id}"),
+                None => format!("会话 {session_id}"),
+            },
+            palette,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(spacing::SPACE_1_PX))
+                .child({
+                    let actions = actions.clone();
+                    Button::new(
+                        SharedString::from(format!("inbox-jump:{}", item.key)),
+                        "跳转会话",
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(move |window, cx| {
+                        actions.send(WorkbenchAction::ActivateSession(session_id.clone()), window, cx);
+                    })
+                })
+                .child(
+                    Button::new(
+                        SharedString::from(format!("inbox-ack:{}", item.key)),
+                        "标为已读",
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(acknowledged)
+                    .on_click(acknowledge),
+                ),
+        )
+}

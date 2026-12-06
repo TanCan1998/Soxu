@@ -75,6 +75,9 @@ impl WorkbenchShell {
             error.summary_zh.trim(),
             error.remediation_zh.trim()
         );
+        if self.apply_overlay_failure(kind, &message, cx) {
+            self.sync_chrome(cx);
+        }
         match (kind, context) {
             (
                 PendingRequestKind::UpdatePreferences,
@@ -93,11 +96,17 @@ impl WorkbenchShell {
                 PendingRequestKind::ListSchedules,
                 Some(RequestContext::Schedules { workspace_id }),
             ) => {
-                self.set_schedule_result(
-                    &workspace_id,
-                    schedules::SchedulePanel::Failed(message),
-                    cx,
-                );
+                self.set_schedule_result(&workspace_id, Err(message), cx);
+            }
+            (
+                PendingRequestKind::ScheduleCreate,
+                Some(RequestContext::ScheduleCreate { workspace_id }),
+            )
+            | (
+                PendingRequestKind::ScheduleAction,
+                Some(RequestContext::ScheduleAction { workspace_id, .. }),
+            ) => {
+                self.set_schedule_result(&workspace_id, Err(message), cx);
             }
             (PendingRequestKind::SubmitTurn, _) => {
                 self.composer
@@ -202,6 +211,10 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.apply_overlay_result(kind, context.as_ref(), result, cx) {
+            self.sync_chrome(cx);
+            return;
+        }
         if kind == PendingRequestKind::GetStateSnapshot {
             let error = unexpected_result_error();
             self.push_error_toast(
@@ -252,15 +265,29 @@ impl WorkbenchShell {
                 PendingRequestKind::ListSchedules,
                 Some(RequestContext::Schedules { workspace_id }),
             ) => {
-                let panel = match result {
+                let rows = match result {
                     RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(list))
                         if list.workspace_id == workspace_id =>
                     {
-                        schedules::SchedulePanel::Loaded(list.schedules.clone())
+                        Ok(list.schedules.clone())
                     }
-                    _ => schedules::SchedulePanel::Failed(unexpected_result_error().summary_zh),
+                    _ => Err(unexpected_result_error().summary_zh),
                 };
-                self.set_schedule_result(&workspace_id, panel, cx);
+                self.set_schedule_result(&workspace_id, rows, cx);
+                return;
+            }
+            (
+                PendingRequestKind::ScheduleCreate,
+                Some(RequestContext::ScheduleCreate { workspace_id }),
+            )
+            | (
+                PendingRequestKind::ScheduleAction,
+                Some(RequestContext::ScheduleAction { workspace_id, .. }),
+            ) => {
+                let _ = workspace_id;
+                self.reload_schedules(cx);
+                let label = kind.success_label().to_owned();
+                self.toasts_push(ToastLevel::Success, label, None, cx);
                 return;
             }
             (

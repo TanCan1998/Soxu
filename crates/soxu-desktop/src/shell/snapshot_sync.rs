@@ -59,14 +59,11 @@ impl WorkbenchShell {
         self.pending_preferences = false;
         let previous = self.preferences.current().clone();
         let draft = self.state.settings().preferences();
-        let mut requested = previous.clone();
-        requested.theme_mode = draft.theme_mode;
+        // #359 E2：7 分区草稿是全部偏好字段的真值源；只有壳层独占的窗口内派生值
+        // （语言/动效/面板宽度）以壳层实时状态为准，避免两边抢写。
+        let mut requested = draft.clone();
         requested.locale.clone_from(&self.state.locale);
         requested.reduce_motion = self.state.reduce_motion;
-        requested.density = draft.density;
-        requested.ui_font_size = draft.ui_font_size;
-        requested.accent_preset = draft.accent_preset;
-        requested.code_follows_ui = draft.code_follows_ui;
         requested.left_sidebar_width = self.state.sidebar.width.round() as u16;
         requested.right_inspector_width = self.state.inspector.width.round() as u16;
         if requested == previous {
@@ -152,6 +149,9 @@ impl WorkbenchShell {
         if draft.preferences().code_follows_ui != preferences.code_follows_ui {
             draft.toggle_code_follows_ui();
         }
+        // 其余字段（行距/时间戳/字体/制表符/探测间隔/工作区与安全项）以守护进程
+        // 回填为准整体对齐，避免初始化后草稿仍是默认值。
+        draft.adopt_persisted(&preferences);
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
     }
@@ -232,12 +232,77 @@ impl WorkbenchShell {
                 palette,
                 self.state.import_history_open,
                 chrome::SidebarInbox {
-                    entries: inbox,
+                    entries: inbox.clone(),
                     pending_count,
                 },
                 cx,
             );
         });
+        let context = overlays::data::OverlayContext {
+            connected: matches!(self.daemon.status.state, ConnectionState::Online),
+            diagnostics: self
+                .daemon
+                .status
+                .supports(DaemonFeature::EnvironmentDiagnostics),
+            native_history: self.daemon.status.supports(DaemonFeature::NativeHistoryListing),
+            workspaces: snapshot
+                .iter()
+                .flat_map(|snapshot| snapshot.workspaces.iter())
+                .map(|workspace| overlays::data::WorkspaceChoice {
+                    id: workspace.workspace_id.clone(),
+                    project: workspace.project_name.clone(),
+                    branch: workspace.branch.clone(),
+                    path: workspace.display_path.clone(),
+                })
+                .collect(),
+            sessions: snapshot
+                .iter()
+                .flat_map(|snapshot| snapshot.sessions.iter())
+                .map(|session| overlays::data::SessionChoice {
+                    id: session.session_id.clone(),
+                    title: session.title.clone(),
+                    workspace_id: match &session.target {
+                        soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                            workspace_id.clone()
+                        }
+                        soxu_protocol::SessionTarget::QuickChat { .. } => String::new(),
+                    },
+                })
+                .collect(),
+            inbox: snapshot
+                .into_iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .pending_approvals
+                        .iter()
+                        .map(|approval| overlays::data::InboxItem {
+                            key: format!("approval:{}", approval.approval_id),
+                            session_id: approval.session_id.clone(),
+                            kind: overlays::data::InboxKind::Approval,
+                            title: approval.tool_kind.clone(),
+                            project: None,
+                        })
+                        .chain(snapshot.pending_inputs.iter().map(|input| {
+                            overlays::data::InboxItem {
+                                key: format!("input:{}", input.request_id),
+                                session_id: input.session_id.clone(),
+                                kind: overlays::data::InboxKind::Input,
+                                title: input.title.clone(),
+                                project: None,
+                            }
+                        }))
+                })
+                .collect(),
+            devices: snapshot
+                .map(|snapshot| snapshot.paired_devices.clone())
+                .unwrap_or_default(),
+            magpie_managed: self.overlay_host.read(cx).magpie_managed(),
+            available_clis: self.overlay_host.read(cx).available_clis(),
+            pairing_transport: self.state.pairing.mode,
+        };
+        self.overlay_host
+            .update(cx, |host, cx| host.sync_context(context, cx));
+        self.sync_overlay_data(cx);
         self.sync_statusbar(cx);
         self.overlay_host
             .update(cx, |host, cx| host.sync(&self.state, palette, cx));
