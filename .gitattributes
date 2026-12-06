@@ -54,12 +54,30 @@ aoci.code.txt linguist-generated=true
 aoci.database.txt linguist-generated=true
 .aoci/baseline.json linguist-generated=true
 
-# 6. 上游资产、文档与实验代码（修正 GitHub Linguist 仓库语言占比）
+# 6. 上游资产、文档与非 Soxu 产品源码文件/目录（修正 GitHub Linguist 仓库语言占比；保留 PR Diff 可审阅性）
 docs/** linguist-documentation=true
 design-system/** linguist-documentation=true
 .agents/** linguist-documentation=true
 crates/soxu-ui/assets/icons/** linguist-vendored=true
-scripts/experiments/** linguist-detectable=false
+
+# 排除工程脚本、Hook、CI、测试夹具与辅助配置目录的语言统计
+scripts/** linguist-detectable=false
+.githooks/** linguist-detectable=false
+.github/** linguist-detectable=false
+.aoci/** linguist-detectable=false
+.pi/** linguist-detectable=false
+apps/mobile-web/scripts/** linguist-detectable=false
+crates/*/tests/fixtures/** linguist-detectable=false
+
+# 兜底排除各类非 Soxu 产品源码的脚本后缀
+*.ps1 linguist-detectable=false
+*.psm1 linguist-detectable=false
+*.psd1 linguist-detectable=false
+*.sh linguist-detectable=false
+*.bat linguist-detectable=false
+*.cmd linguist-detectable=false
+*.py linguist-detectable=false
+*.cs linguist-detectable=false
 
 # 7. Release 源码归档（git archive）排除开发期与治理期文件
 .agents/ export-ignore
