@@ -228,6 +228,66 @@ fn checkpoint_status_line_retries_through_panel_command(cx: &mut TestAppContext)
         .expect("重试已路由");
 }
 
+/// 1280 并排下全宽真的吃满可用工作区；Esc 还原宽度并把焦点还给右栏。
+#[gpui::test]
+fn review_full_width_widens_docked_panel_and_escape_restores(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    visual.run_until_parked();
+    let docked = visual.debug_bounds("right-panel").expect("并排右栏");
+    click(&mut visual, "review-full-width");
+    let full = visual.debug_bounds("right-panel").expect("全宽右栏");
+    assert!(
+        full.size.width > docked.size.width + px(100.0),
+        "全宽审阅必须真的改变右栏边界：{} -> {}",
+        docked.size.width,
+        full.size.width
+    );
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    let restored = visual.debug_bounds("right-panel").expect("还原后右栏");
+    assert!((restored.size.width - docked.size.width).abs() < px(1.0));
+    window
+        .update(cx, |shell, window, cx| {
+            assert!(!shell.state.right_panel.review_full_width);
+            assert!(shell.diff_focus.is_focused(window));
+            let _ = cx;
+        })
+        .expect("Esc 还原宽度并还焦");
+}
+
+/// 800x480 窄窗抽屉：全宽按钮禁用、宽度不变，并给出可见原因。
+#[gpui::test]
+fn review_full_width_is_disabled_in_narrow_drawer(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(480.0)), WorkbenchShell::new);
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("right-drawer").is_some(),
+        "窄窗右栏应为抽屉"
+    );
+    assert!(
+        visual.debug_bounds("review-full-width-hint").is_some(),
+        "抽屉下必须给出禁用原因"
+    );
+    let before = visual.debug_bounds("right-panel").expect("抽屉右栏");
+    click(&mut visual, "review-full-width");
+    let after = visual.debug_bounds("right-panel").expect("点击后抽屉右栏");
+    assert!((after.size.width - before.size.width).abs() < px(1.0));
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                !shell.state.right_panel.review_full_width,
+                "禁用态不得改状态"
+            );
+        })
+        .expect("抽屉下点击不改状态");
+}
+
 /// 区段头通栏，左右侧保留独立的点击位置。
 #[gpui::test]
 fn split_mode_renders_rows(cx: &mut TestAppContext) {

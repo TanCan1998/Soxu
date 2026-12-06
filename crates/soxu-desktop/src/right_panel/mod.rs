@@ -368,6 +368,7 @@ pub(crate) fn render<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
     panel_width: f32,
+    drawer: bool,
     filters: [&Entity<TextField>; 3],
     annotation_field: &Entity<TextField>,
     terminal_gate: TerminalGate,
@@ -385,7 +386,11 @@ pub(crate) fn render<V: PanelHost>(
         .bg(palette.surface_sidebar)
         .border_l_1()
         .border_color(palette.border_hairline)
-        .child(tabs::tab_header(state, palette, cx));
+        .child(tabs::tab_header(state, palette, drawer, cx));
+
+    if drawer {
+        panel = panel.child(tabs::full_width_drawer_hint(palette));
+    }
 
     if state.active == RightPanelTab::Terminal
         && let Some(empty) = terminal_gate.empty()

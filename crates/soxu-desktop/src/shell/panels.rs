@@ -350,6 +350,10 @@ impl PanelHost for RightPanelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 抽屉拿走整个工作区宽度，全宽审阅此时无意义：直接拒绝，保持呈现态不变。
+        if self.drawer && command == RightPanelCommand::ToggleReviewFullWidth {
+            return;
+        }
         let draft_action = matches!(
             command,
             RightPanelCommand::CommitAnnotationDraft | RightPanelCommand::CancelAnnotationDraft
@@ -426,6 +430,7 @@ impl Render for RightPanelView {
         };
         div()
             .id("right-panel")
+            .debug_selector(|| "right-panel".into())
             .size_full()
             .min_h_0()
             .min_w_0()
@@ -455,6 +460,8 @@ impl Render for RightPanelView {
                     this.send_panel_command(RightPanelCommand::CancelAnnotationDraft, window, cx);
                 } else if this.state.review_full_width && this.state.filter_focus.is_none() {
                     this.send_panel_command(RightPanelCommand::ToggleReviewFullWidth, window, cx);
+                    // `Esc` 退出全宽后把焦点收回右栏根，避免光标留在已移位的旧控件。
+                    this.focus.focus(window, cx);
                 } else {
                     return;
                 }
@@ -464,6 +471,7 @@ impl Render for RightPanelView {
                 &self.state,
                 &self.palette,
                 self.width,
+                self.drawer,
                 self.filters.each_ref(),
                 &self.annotation_field,
                 self.terminal_gate,

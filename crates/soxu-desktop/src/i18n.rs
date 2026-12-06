@@ -1939,4 +1939,6 @@ pub mod right_panel_text {
     pub const REVIEW_FULL_WIDTH_OFF: &str = "还原宽度";
     /// 全宽审阅无障碍名。
     pub const REVIEW_FULL_WIDTH_ARIA: &str = "切换全宽审阅模式（Esc 还原）";
+    /// 抽屉态下全宽审阅的禁用原因（同时作为可见提示）。
+    pub const REVIEW_FULL_WIDTH_DRAWER_DISABLED: &str = "仅宽屏并排模式支持全宽审阅";
 }

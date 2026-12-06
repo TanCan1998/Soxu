@@ -20,6 +20,7 @@ const TAB_ICON_PX: f32 = 12.0;
 pub(crate) fn tab_header<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
+    drawer: bool,
     cx: &mut Context<V>,
 ) -> gpui::Stateful<Div> {
     let mut header = div()
@@ -78,12 +79,19 @@ pub(crate) fn tab_header<V: PanelHost>(
     }
     header
         .child(div().flex_1().min_w_0())
-        .child(full_width_toggle(state.review_full_width, palette, cx))
+        .child(full_width_toggle(
+            state.review_full_width,
+            drawer,
+            palette,
+            cx,
+        ))
 }
 
-/// 全宽审阅模式切换键：`Esc` 由壳层在右栏根键位上还原。
+/// 全宽审阅只在并排布局下有意义；窄窗抽屉会隐式吃掉整个工作区，
+/// 此时按钮禁用并附一条可见原因，绝不画成可点却无效。
 fn full_width_toggle<V: PanelHost>(
     full: bool,
+    drawer: bool,
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
@@ -94,12 +102,20 @@ fn full_width_toggle<V: PanelHost>(
     } else {
         Icon::Maximize2
     };
-    let icon_color = if full {
+    let enabled = !drawer;
+    let icon_color = if !enabled {
+        palette.text_tertiary
+    } else if full {
         palette.action_on_inverse
     } else {
         palette.text_secondary
     };
-    div()
+    let label = if enabled {
+        copy::REVIEW_FULL_WIDTH_ARIA
+    } else {
+        copy::REVIEW_FULL_WIDTH_DRAWER_DISABLED
+    };
+    let mut button = div()
         .id("review-full-width")
         .debug_selector(|| "review-full-width".into())
         .flex_none()
@@ -109,20 +125,45 @@ fn full_width_toggle<V: PanelHost>(
         .w(px(spacing::SPACE_6_PX))
         .h(px(spacing::SPACE_6_PX))
         .rounded(px(radius::RADIUS_XS_PX))
-        .a11y_toggle(copy::REVIEW_FULL_WIDTH_ARIA, full)
+        .a11y_button(label)
+        .a11y_disabled(!enabled)
         .tab_index(0)
+        .tab_stop(enabled)
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(palette.border_focus_ring))
-        .when(full, |button| button.bg(palette.action_inverse))
-        .hover(move |style| style.bg(hover_bg))
-        .active(move |style| style.bg(pressed_bg))
-        .cursor_pointer()
-        .on_click(crate::right_panel::cmd(
-            cx,
-            RightPanelCommand::ToggleReviewFullWidth,
-        ))
-        .child(Icon::render(icon, TAB_ICON_PX, icon_color))
+        .when(enabled, |button| {
+            button
+                .when(full, |button| button.bg(palette.action_inverse))
+                .hover(move |style| style.bg(hover_bg))
+                .active(move |style| style.bg(pressed_bg))
+                .cursor_pointer()
+                .on_click(crate::right_panel::cmd(
+                    cx,
+                    RightPanelCommand::ToggleReviewFullWidth,
+                ))
+        })
+        .child(Icon::render(icon, TAB_ICON_PX, icon_color));
+    if !enabled {
+        button = button.text_color(palette.text_tertiary);
+    }
+    button
+}
+
+/// 抽屉态下的全宽禁用原因（单行可见，不只依赖无障碍标签）。
+pub(crate) fn full_width_drawer_hint(palette: &Palette) -> impl IntoElement {
+    div()
+        .id("review-full-width-hint")
+        .debug_selector(|| "review-full-width-hint".into())
+        .w_full()
+        .px(px(spacing::SPACE_2_PX))
+        .py(px(spacing::SPACE_HALF_PX))
+        .bg(palette.surface_sidebar)
+        .border_b_1()
+        .border_color(palette.border_hairline)
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.text_tertiary)
+        .child(copy::REVIEW_FULL_WIDTH_DRAWER_DISABLED)
 }
 
 /// 兼容断言：确保页签头高度取自无障碍热区令牌。
