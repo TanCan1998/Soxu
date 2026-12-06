@@ -7,8 +7,10 @@ mod highlight;
 mod parser;
 mod render;
 mod selection;
+mod selection_host;
 
 pub use self::highlight::highlight;
 pub use self::parser::{Block, Inline, block_plain_text, parse, plain_text};
 pub use self::render::{MarkdownView, SelectableText, markdown_plain_text};
 pub use self::selection::{SelectableState, TextLayout, TextSelection, floor_boundary};
+pub use self::selection_host::SelectionHost;
