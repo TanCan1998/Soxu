@@ -96,8 +96,14 @@ impl WorkbenchShell {
                 }),
                 cx,
             );
-        } else {
-            self.preferences.persist();
+        } else if !self.preferences.persist() {
+            // 离线落盘失败必须可见：否则用户以为已保存，重启后静默回退。
+            self.push_error_toast(
+                crate::i18n::text::PREF_SAVE_FAILED,
+                copy::PREF_PERSIST_FAILED.to_owned(),
+                copy::PREF_PERSIST_FAILED_HINT.to_owned(),
+                cx,
+            );
         }
         self.sync_chrome(cx);
         cx.notify();

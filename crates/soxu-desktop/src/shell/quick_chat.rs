@@ -4,6 +4,8 @@ use gpui::{Context, Window};
 use soxu_protocol::{ActiveTurnBehavior, ComposerChip, RpcCommand, RpcResultData};
 
 use super::{SessionTab, ToastLevel, WorkbenchShell, unexpected_result_error};
+use crate::daemon::ConnectionState;
+use crate::i18n::text::shell as copy;
 use crate::ui::requests::{PendingRequestKind, RequestContext};
 
 const SESSION_WAIT_MS: u64 = 5_000;
@@ -60,6 +62,14 @@ impl FirstMessage {
 
     fn session_wait_expired(&self, now_ms: u64) -> bool {
         matches!(self.stage, Stage::AwaitingSession { deadline_ms, .. } if now_ms >= deadline_ms)
+    }
+
+    /// 已创建但尚未拿到真实会话 ID 的快速对话（超时时用于撤销）。
+    fn pending_chat_id(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::AwaitingSession { chat_id, .. } => Some(chat_id),
+            Stage::Creating | Stage::Sending { .. } => None,
+        }
     }
 }
 
@@ -171,20 +181,46 @@ impl WorkbenchShell {
     }
 
     pub(super) fn expire_first_message(&mut self, cx: &mut Context<Self>) {
-        if self
+        if !self
             .first_message
             .as_ref()
             .is_some_and(|first| first.session_wait_expired(self.now_ms))
         {
-            let error = unexpected_result_error();
-            self.fail_first_message(&error.summary_zh, cx);
-            self.push_error_toast(
-                PendingRequestKind::SubmitTurn.failure_title(),
-                error.summary_zh,
-                error.remediation_zh,
+            return;
+        }
+        // 超时时服务端已建好空快速对话，必须顺手归档，否则重试会再建一条。
+        let orphan = self
+            .first_message
+            .as_ref()
+            .and_then(|first| first.pending_chat_id())
+            .map(str::to_owned);
+        if let Some(chat_id) = orphan
+            && self.connection.is_some()
+            && self.daemon.status.state == ConnectionState::Online
+        {
+            self.send_request_with_context(
+                PendingRequestKind::Archive,
+                RpcCommand::ArchiveTarget {
+                    target: soxu_protocol::SessionTarget::QuickChat {
+                        chat_id: chat_id.clone(),
+                    },
+                    archived: true,
+                },
+                Some(RequestContext::Archive {
+                    target: soxu_protocol::SessionTarget::QuickChat { chat_id },
+                    archived: true,
+                }),
                 cx,
             );
         }
+        let message = copy::first_message_expired();
+        self.fail_first_message(&message, cx);
+        self.push_error_toast(
+            PendingRequestKind::SubmitTurn.failure_title(),
+            message.clone(),
+            copy::FIRST_MESSAGE_EXPIRED_HINT.to_owned(),
+            cx,
+        );
     }
 }
 

@@ -71,7 +71,17 @@ pub mod text {
         pub(crate) const SCHEDULES_UNAVAILABLE: &str = "当前守护进程未开启调度能力";
         pub(crate) const SCHEDULES_LOADED: &str = "调度列表已加载";
         pub(crate) const SCHEDULES_LOAD_FAILED: &str = "加载调度列表失败";
+        pub(crate) fn first_message_expired() -> String {
+            "快速对话已创建，但未在预期时间内拿到会话，首条消息未发送".to_owned()
+        }
+
+        pub(crate) const FIRST_MESSAGE_EXPIRED_HINT: &str =
+            "已自动归档这个空对话；草稿已保留，可重试或从左侧快速对话中继续";
+
         pub(crate) const DISMISS_TOAST: &str = "关闭提示";
+        pub(crate) const PREF_PERSIST_FAILED: &str = "偏好未保存到本机";
+        pub(crate) const PREF_PERSIST_FAILED_HINT: &str =
+            "检查应用数据目录权限与磁盘空间后重试；本次修改仅在当前会话生效";
         pub(crate) const SIDEBAR_TITLE: &str = "快速对话与项目树";
         pub(crate) const SIDEBAR_OPEN_WORKSPACE: &str = "打开工作区…";
         pub(crate) const IMPORT_HISTORY: &str = "导入本地历史";

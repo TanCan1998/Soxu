@@ -102,6 +102,47 @@ fn shell_mutations_keep_authoritative_state_on_failure(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn offline_persist_failure_is_visible_and_keeps_state(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let handle = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    handle
+        .update(cx, |shell, window, cx| {
+            assert!(shell.connection.is_none(), "无连接即离线路径");
+            shell.dispatch_workbench(super::WorkbenchAction::ToggleReduceMotion, window, cx);
+            shell.flush_runtime_bindings(window, cx);
+            assert!(
+                shell.preferences.current().reduce_motion,
+                "离线也必须在当前会话生效"
+            );
+            let toast = shell.state.toasts.latest().expect("落盘失败必须可见");
+            let titles: Vec<_> = shell
+                .state
+                .toasts
+                .iter()
+                .map(|toast| (toast.level, toast.title.clone()))
+                .collect();
+            assert_eq!(toast.level, ToastLevel::Danger, "实际队列：{titles:?}");
+            assert!(
+                titles
+                    .iter()
+                    .any(|(_, title)| title.starts_with(crate::i18n::text::PREF_SAVE_FAILED)),
+                "必须提示保存失败，实际：{titles:?}"
+            );
+            assert!(
+                toast
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains("应用数据目录权限")),
+                "必须给出可执行修复建议"
+            );
+        })
+        .expect("离线偏好落盘失败可见");
+}
+
+#[gpui::test]
 fn online_preferences_request_rolls_back_on_failure(cx: &mut TestAppContext) {
     cx.update(|app| {
         soxu_ui::init(app);

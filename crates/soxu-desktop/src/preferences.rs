@@ -363,14 +363,43 @@ mod tests {
 
     #[test]
     fn offline_roundtrip_uses_isolated_directory() {
-        let dir = std::env::temp_dir().join(format!("soxu-preferences-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "soxu-preferences-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("preferences.json");
         let mut store = PreferencesStore::new(Some(dir.clone()));
         store.current.ui_font_size = 15;
         assert!(store.persist());
         let mut reloaded = PreferencesStore::new(Some(dir.clone()));
         reloaded.load();
         assert_eq!(reloaded.current().ui_font_size, 15);
-        assert_eq!(reloaded.persist(), reloaded.persist());
+        let first = std::fs::read(&path).expect("首次写入存在");
+        assert!(reloaded.persist(), "二次写入必须成功");
+        let second = std::fs::read(&path).expect("二次写入存在");
+        assert_eq!(first, second, "同值重复写入必须字节稳定");
+        assert!(dir.join("preferences.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unwritable_directory_reports_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxu-preferences-missing-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let mut store = PreferencesStore::new(Some(dir.join("nested")));
+        store.current.locale = "en-US".to_owned();
+        // 父路径被普通文件占位：目录无法建立，必须返回 false 而非静默成功。
+        std::fs::create_dir_all(&dir).expect("夹具目录");
+        std::fs::write(dir.join("nested"), b"occupied").expect("占位文件");
+        assert!(!store.persist(), "不可写目录必须如实报错");
+        assert!(
+            !PreferencesStore::new(None).persist(),
+            "无目录时不得声称已保存"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
