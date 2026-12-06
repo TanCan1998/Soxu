@@ -46,6 +46,9 @@ $rustSummary = if ($plan.rust) {
   "跳过"
 }
 $planMode = if ($plan.PSObject.Properties["mode"]) { $plan.mode } else { "legacy" }
+# GUI 门禁触发面：rustPackages 命中 soxu-ui / soxu-desktop，或全量 / 前端变更。
+# 只改 Rust GUI 时不得因为误触发前端构建而重写 design-system/soxu/preview.html。
+$guiTouched = $plan.full -or $plan.mobileWeb -or @($plan.rustPackages) -contains 'soxu-ui' -or @($plan.rustPackages) -contains 'soxu-desktop'
 $planPlatforms = if ($plan.PSObject.Properties["requiredPlatforms"]) { @($plan.requiredPlatforms) -join ',' } else { "" }
 Write-Host ("==> 门禁范围：full={0} | mode={1} | files={2} | rust={3} | mobileWeb={4} | paseo={5} | platforms={6}" -f $plan.full, $planMode, $plan.changedFiles.Count, $rustSummary, $plan.mobileWeb, $plan.paseoOrchestration, $planPlatforms) -ForegroundColor DarkCyan
 # 变更路径只用于追溯；无法归因或回退时把原因全部打出来，避免“跳过了但没人知道为什么”。
@@ -73,7 +76,7 @@ Invoke-Step "[1/7] 校验 Git Emoji 提交历史与隐私安全..." {
   }
 }
 
-if ($plan.mobileWeb) {
+if ($plan.mobileWeb -or $guiTouched) {
   Invoke-Step "[2/7] 校验双端设计令牌同源无漂移 (tokens.json -> CSS)..." {
     node scripts/sync-design-tokens.mjs --check
   }
@@ -81,10 +84,27 @@ if ($plan.mobileWeb) {
   Write-Host "==> [2/7] 跳过设计令牌同源校验（未触及前端或设计系统）" -ForegroundColor DarkGray
 }
 
-if ($plan.mobileWeb -or $plan.paseoOrchestration) {
-  Invoke-Step "[3/7] 校验设计规范完整性 / Paseo 编排回归..." {
-    if ($plan.mobileWeb) {
+# GUI 卫生与 i18n 防呆脚本的自测：只改门禁脚本时不跑等于让规则静默失效。
+$changedForSelfTest = @($plan.changedFiles)
+$selfTestMap = @(
+  @{ Script = 'scripts/verify-gui-hygiene.ps1'; Label = '[2.1/7] GUI 视觉卫生门禁自测...'; Run = { pwsh -NoProfile -File scripts/tests/test-verify-gui-hygiene.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } },
+  @{ Script = 'scripts/cargo-slot.ps1'; Label = '[2.2/7] 构建槽位僵尸回收回归...'; Run = { pwsh -NoProfile -File scripts/tests/test-cargo-slot.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } },
+  @{ Script = 'scripts/sync-i18n.mjs'; Label = '[2.3/7] 三语同源生成器自检...'; Run = { node scripts/sync-i18n.mjs --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } }
+)
+foreach ($selfTest in $selfTestMap) {
+  if ($plan.full -or $changedForSelfTest -contains $selfTest.Script) {
+    Invoke-Step $selfTest.Label $selfTest.Run
+  }
+}
+
+if ($guiTouched -or $plan.paseoOrchestration) {
+  Invoke-Step "[3/7] 校验设计规范完整性 / 三语同源 / GUI 视觉卫生 / Paseo 编排回归..." {
+    if ($guiTouched) {
       node scripts/verify-design-system.mjs
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      node scripts/sync-i18n.mjs --check
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      pwsh -NoProfile -File scripts/verify-gui-hygiene.ps1
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     if ($plan.paseoOrchestration) {
@@ -92,7 +112,7 @@ if ($plan.mobileWeb -or $plan.paseoOrchestration) {
     }
   }
 } else {
-  Write-Host "==> [3/7] 跳过设计规范与 Paseo 编排回归（均未触及）" -ForegroundColor DarkGray
+  Write-Host "==> [3/7] 跳过设计规范、三语同源、GUI 卫生与 Paseo 编排回归（均未触及）" -ForegroundColor DarkGray
 }
 
 if ($plan.rust) {
