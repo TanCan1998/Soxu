@@ -25,7 +25,7 @@
 
 ### 2.1 主线与交付口径
 
-- **主线基线**：`main` = `e059847`（`= origin/main`，2026-12-06 已合入 Wave A2 `#363` / `#354`（`e059847`）与 Wave A1 `#362` / `#353`（`d18db41`）；此前 `c6428b5` 已合入治理稳健性收口与 Wave 1–3 / `r4` 本地预览包）。2026-12-06 经设计还原与工程防返工全面审计（[`gui-implementation-plan-2026-12-06.md`](../dev/gui-implementation-plan-2026-12-06.md) / [`ADR-016`](DECISIONS.md#adr-016gui-设计还原与工程防返工总重规划2026-12-06)），启动 **Wave A1 → Wave F（`#353`–`#360`）** 完整设计还原、Popup/动效/i18n 闭环与工程治本重规划；当前 Wave A1 / Wave A2 均已闭环，下一执行波次为 Wave B（`#355`）。
+- **主线基线**：`main` = `f4d9ace`（`= origin/main`，2026-12-06 已合入 Wave A1 `#362`/`#353` `d18db41`、Wave A2 `#363`/`#354` `e059847`、治理 `#364` `b3336b4`、Wave E0 `#365`/`#358` `0974336`、`.gitattributes` `#366` `f40e7b7`、Wave B `#367`/`#355` `4668c2b`、Wave D `#369`/`#357` `3b44a7a` 与 Wave C `#368`/`#356` `f4d9ace`；此前 `c6428b5` 已合入 `r4` 本地预览包）。下一执行波次为并行 **Wave E1 ∥ Wave E2（`#359`）**，随后收口 **Wave F（`#360`）**。
 - **本轮交付口径**：只交付 **GPUI 程序版预览**；Web/PWA 预览保留既有验收记录，不作为本轮交付物或完成判据。
 - **可交付程序版 r4（当前）**：`target/preview-evidence/package-20261205-r4/`，14 文件（清单 13 项 + `manifest.json` 2,523 B / `4475A2F79DF75E9391B64D39779E871C28E0ECFDFF99EAE7A95555FE1D6A7798`）。一键包 `target/preview-evidence/soxu-gpui-preview-20261205-r4.zip`，7,523,386 B，SHA-256 `BD5F06879FCE9D9C894E479C7238BF30D061FA13DE5A70E4E5624F36DA38CC2E`（14/14 成员与 CRC 通过）；包内 `soxu-desktop-preview.exe` 21,597,184 B，SHA-256 `B9B78AE0F0BDBF7832E9FC0943A4F77D387B2B032E1010A7FC715397E5C7E67F`，夹具 `session-preview.json` 2,192 B / `67B742927D1AB0FE614B3128C0B874BFBC30A4EA872D788130B18FBFDF25E648`，`README.md` 841 B / `EC9757A6AF875275B6DE644888809064B92A85F34DED64A8555D557AF52C6948`。包内程序构建于 `56935eb607b7be90257a38daa1f30c28c8f6e501`（与合入 `main` 的 `32c71a2` 在 `crates/**` 零源码差异）。`.cmd` 启动器已升级 `start "" /wait`；双次独立冷启动 PNG 逐字节一致（夹具 `3850A80AD7C4273907194653E4617F0C084AA3B8B17AC6DBBF1DECAC733082E2`、空态 `FA870628B95C6CDA20F156C4BFF254F00DAE15C825DD3978211A8F9C712AF0E3`）。静态夹具不依赖 Daemon，空态入口尝试连接隔离测试端口 `127.0.0.1:18699`（无 daemon 时提示未连接）。
 - **历史预览包 r3 / r2 / r1（仅保留入口）**：r3 `package-20261130-r3/` / `soxu-gpui-preview-20261130-r3.zip`（6,315,700 B / `140520F5…251`，二进制 `497A366C…273` 构建于 `b1ca332`，已由 r4 替代）；r2 `soxu-gpui-preview-20261130-r2.zip` 4,957,346 B / `A65F1BFD…430`；r1 `soxu-gpui-preview-20261130-r1.zip` 4,666,060 B。三者只作历史入口，不再是当前交付。
@@ -51,10 +51,16 @@
 - **工具卡交互与证据 SHA**：`PostMessage` 合成鼠标消息两轮无变化；改用 Anode seat 真实输入，按像素边界取卡头中心 `seat(1174,541)`，完成展开 → 折叠 → 展开三态往返。折叠态 client `222CE09B…4582C`（60,156 B），恢复展开态回到 `53E8C006…98DDB`（60,378 B）；静态夹具与真实连接 client/window 截图分别与 r3 包内证据逐字节一致。**不得把合成消息失败写成产品不可交互。**
 - **窗口边界候选缺陷**：`crates/soxu-desktop/src/main.rs:84-89` 使用固定 `Bounds::centered(None, size(1120,720), cx)`，没有按显示器可见区钳制；在座位 `1280×720 @150%` 下外框 1702×1091 物理 px，纵向溢出。参考 padu 的 `apps/desktop/src/app.rs:527 default_window_bounds` → `compute_default_window_bounds(display.visible_bounds())`（可见区 90%/88% + MIN 下限）可作为后续修复参照；本轮未改业务源码，单列候选，不与内存泄漏混同。
 
-### 2.3 最近合入（`#286`–`#363`）
+### 2.3 最近合入（`#286`–`#369`）
 
 | PR / Issue | 合入 | 内容 |
 | :--- | :--- | :--- |
+| `#368` / `#356` | `f4d9ace` | Wave C 交付：时间线 `timeline/{cards,gate,view}` 拆分、`gpui::list`（`list_sync.rs`）真实虚拟化、五类 Oryn 工具卡生产限流投影（`project_tool_target`）、审批/提问卡柔和边框与 200ms 坍缩、贯穿线检查点与选区引用写入输入舱（`QuoteSelection -> ComposerView::append_quote`）；R2 `[APPROVE]`（`P0=0/P1=0/P2=6`），`lib 561` + 集成全绿，CI 全绿，`#356` 关单 |
+| `#369` / `#357` | `3b44a7a` | Wave D 交付：`composer/{view,stats,mod}` 拆分、三态悬浮输入舱（760px/#212121/22px）、一体化 `Agent·模型·思考` 选择器与 `lost-controls` 微提示、三色 `ProgressRing`、`SessionStatsPopover`、变更药丸与挂耳队列、`250ms` 防抖 `SaveDraft`、`#` 空态防吞 Enter 与 5 条既有回归用例恢复；R2 `[APPROVE]`（`P0=0/P1=0/P2=6`），`590 passed`，CI 全绿，`#357` 关单 |
+| `#367` / `#355` | `4668c2b` | Wave B 交付：`shell` / `ui` 拆解与 `ui/{widgets,text_field}.rs` 清零、`PreferencesStore` 托管偏好、空态单输入舱、顶栏 HoverExpandDock、左栏项目/Worktree 树与归档区、会话页签与子代理轨、底栏五态与计数修复；R2 `[APPROVE]`（`P0=0/P1=0/P2=8`），CI 全绿，`#355` 关单 |
+| `#366` / — | `f40e7b7` | `.gitattributes` 工程优化：脚本/Hooks LF 强制、Rust/TS/Markdown diff driver、二进制标记与 `linguist-generated` / `export-ignore` 归一化 |
+| `#365` / `#358` | `0974336` | Wave E0 交付：只读协议/Daemon `GetEnvironmentDiagnostics`（Magpie 双态拓扑 + 7 CLI）与 `ListNativeHistory`（本机原生会话只读列表）；R1 `[APPROVE]`，`1150 passed`（`17 ignored`），CI 全绿，`#358` 关单 |
+| `#364` / — | `b3336b4` | Wave A1 跟进治理：`check-all.ps1` 与 `ci.yml` 补齐 `--examples` 测试覆盖及台账收口 |
 | `#363` / `#354` | `e059847` | Wave A2 交付：`crates/soxu-ui` 组件拆分（`components/mod.rs` 收敛）、45+ Lucide 图标与 7 CLI 品牌 SVG 入库 `src/assets`、完整 Popup（ContextMenu / Menu / Popover 与焦点管理）、`TypographyConfig` / `UiLabels` / `motion.rs`、`MarkdownView` 与跨段拖选/代码高亮；主控 R1 六条阻断（B1–B6）在 PR 内返工后合入，**B6 跨段拖选在 `crates/soxu-ui` 内实现、未降级为整段选择** |
 | `#362` / `#353` | `d18db41` | Wave A1 交付：三语同源 i18n 生成器 `scripts/sync-i18n.mjs`（`zh-CN`/`zh-TW`/`en-US` 320 键，移动端 TS 与桌面端 Rust 生成物同源）与 `scripts/verify-gui-hygiene.ps1` 视觉卫生防呆门禁 + 回归自测入库，同步补齐 `check-all.ps1` 自测接线、`soxu-gui-visual-spec` 与 `REVIEW-TEMPLATE` 体量口径；共 17 文件，远端三平台 CI `8/8` 全绿，`#353` 关单；主控审核遗留 P2-1/4/5/6/11 由本波 `#353-FOLLOWUP` 跟进修复 |
 | `#351` / `#340` | `3cb9890` | `crates/soxu-ui` 独立交互式 Gallery 示例页（`cargo run -p soxu-ui --example gallery`，涵盖 3 组 20+ 控件、Light/Dark、320px 窄宽尾部省略、GPUI 减弱动效标志及模拟开关、`SOXU_FRAME_LOG` 采样）；`Cargo.toml`/`Cargo.lock` 仅 `[dev-dependencies]` 最小同步同源 `gpui-pre-platform = "=0.3.14"`；同步移除 `AGENTS.md` 与 `gpui-component-workflow/SKILL.md` `[待确认]` 标注；独立审核 R1–R2（`P0=0/P1=0/P2=0`，库 62 + Gallery 12 全绿），三平台 CI 8/8 全绿，`#340` 关单 |
@@ -108,7 +114,11 @@
 
 ### 2.5 进行中与未闭合
 
-- **【2026-12-06 Wave A1 / A2 均已闭环】`#353` Wave A1 已由 `#362`（`d18db41`）合入并关闭**（三语同源 i18n 底座 + GUI 工程防呆门禁，含 `verify-gui-hygiene.ps1` 自测接线）；**`#354` Wave A2 已由 `#363`（`e059847`）合入**，主控 R1 六条阻断（B1–B6）已在 PR 内返工闭环，B6 跨段拖选在 `crates/soxu-ui` 内实现。下一执行波次为 Wave B（`#355`）。本波 `#353-FOLLOWUP` 只做门禁补盲与台账治理，不改 `crates/**` / `apps/**` / `design-system/**`。
+- **【2026-12-07 Wave A1/A2/E0/B/D/C 已全部闭环】**：`#353`（`d18db41`）、`#354`（`e059847`）、`#358`（`0974336`）、`#355`（`4668c2b`）、`#357`（`3b44a7a`）、`#356`（`f4d9ace`）均已锁 SHA 合入 `main` 并关单，F 盘当前可用约 73.6 GiB（`target/preview-evidence/` 完整保留）。
+- **Wave C / Wave D / Wave E0 非阻断 P2 后续追踪项（集中至 Wave E / F 收口）**：
+  - Wave E0 P2-11：`crates/soxu-daemon/src/state/discovery.rs` AOCI 维护随 Wave F 统一 `aoci_maintain` 收口；
+  - Wave D P2（`#369`）：`R2-a`（提交后清 `autocomplete`）、`R2-b`（补回 3 处子断言含 `composer-disconnected` 渲染断言）、`P2-3`（`lost-controls` 3.5s 到期重绘定时器）、`P2-5`（队列 28×28 外扩 44px 热区与常量去重）；
+  - Wave C P2（`#368`）：`P2-3`（`pseudo_lines` 协议扩展）、`P2-5`（`parse_diff_tally` 改协议字段）、Daemon 实盘 `tools: Vec::new()` 与 `steer_badge` 占位、`Artifact` 右栏联动（随 Wave E `#359`）、`timeline_text`/`composer_text` 三语迁入 `design-system/soxu/i18n/*.json` 与全量四视口视觉截图（随 Wave E/F `#360`）。
 - **【2026-12-05 `#309` 真机验收与 `r4` 预览包交付】PR `#349` 已合入 `32c71a2`**：Wave 1–3（`#337`/`#338`/`#342`/`#345`）与 `r4` 真机基线验证已闭环，完整报告、95 组证据矩阵与交付哈希见 [`desktop-preview-qa-r4-2026-12-05.md`](../dev/desktop-preview-qa-r4-2026-12-05.md)、[`desktop-preview-qa-matrix-2026-12-05.md`](../dev/desktop-preview-qa-matrix-2026-12-05.md) 与 [`desktop-preview-r4-release-2026-12-05.md`](../dev/desktop-preview-r4-release-2026-12-05.md)。`#309` 保持 **OPEN**，剩余仅物理 90Hz+ 真屏帧率、真实读屏播报、系统原生中文 IME 候选窗以及业务提交/审批写链路待后续专项验收。
 - **`#305` UI 产品化史诗（OPEN，当前主线）**：`#306`（`#313`/`9bf0d91`）、`#311`（`#314`/`7afa94c`）、`#307` MS1（`#318`/`7687517`）、`#316`（`#319`/`bef0c5f`）、`#308` 右栏（`#324`/`3642861`）、`#322`（`#328`/`cd1492a`）、Wave 1（`#338`/`#341`/`1e0b966`）、Wave 2（`#342`/`#344`/`ed81eeb`）、Wave 3（`#345`/`#347`/`80a4499`）、`#309` r4 实机验收（`#349`/`32c71a2`）、`#340` Gallery（`#351`/`3cb9890`）、Wave A1（`#353`/`#362`/`d18db41`）与 **Wave A2（`#354`/`#363`/`e059847`）** 均已合入。
 - **本波收口状态（2026-12-05）**：`main = 3cb9890`，`git worktree list` 主检出之外仅保留本治理小 PR 工作树，主检出 `target/debug`、`target/tmp`、`target-review-340` 与已合入分支/工作树（`qa/309-r4-acceptance`、`docs-qa309-closeout`、`feat-340-ui-gallery`）均已回收，保留 `target/preview-evidence/package-20261205-r4/` 与 `soxu-gpui-preview-20261205-r4.zip` 完好，F 盘可用约 **`88.42 GiB`**；`#340` 心跳 `35505b51` 已删除，Anode Session 4 维持 `1280×720@100%` 且租约已归还。
@@ -124,11 +134,11 @@
 ### 2.6 下一步队列（按可执行性排序）
 
 1. **GUI 设计还原与防返工重规划波次（`#305` / `#353`–`#360`，见 [`gui-implementation-plan-2026-12-06.md`](../dev/gui-implementation-plan-2026-12-06.md)）**：
-   - **Wave A1 / Wave A2 均已闭环**（`#353` → `#362`/`d18db41`；`#354` → `#363`/`e059847`，含 `crates/soxu-ui` 组件拆分 / 45+ Lucide 与 7 CLI 品牌 SVG / `TypographyConfig` / `UiLabels` / Popup / 高刷动效 / `MarkdownView` + 跨段拖选），下一执行波次为 **Wave B（`#355`）**：壳层与状态拆解 + 顶栏/空态/左栏/页签/子代理轨/底栏还原 + `PreferencesStore`；
-   - **Wave C（`#356`）∥ Wave D（`#357`）**：时间线虚拟化/Oryn 工具卡/选区引用/审批坍缩/检查点 与 三态输入舱/模型选择器/挂耳队列/遥测圆环；
-   - **Wave E0（`#358`）**：只读环境诊断（Magpie/7 CLI）与本地历史列表协议 PR；
-   - **Wave E（`#359`）**：右栏 5 页签+真 Split Diff、7 分区设置中心与全套弹窗/向导/收件箱/调度闭环；
-   - **Wave F（`#360` / `#309`）**：多场景黄金夹具、五视口×双主题×三语言 Anode 验收、物理 90Hz+/原生中文 IME/读屏核验、统一 AOCI `aoci_maintain` 收口与 `r5` 预览包交付。
+   - **已闭环波次**：Wave A1（`#353`/`#362`/`d18db41`）、Wave A2（`#354`/`#363`/`e059847`）、Wave E0（`#358`/`#365`/`0974336`）、Wave B（`#355`/`#367`/`4668c2b`）、Wave D（`#357`/`#369`/`3b44a7a`）、Wave C（`#356`/`#368`/`f4d9ace`）；
+   - **当前执行波次 — Wave E（`#359` = 并行 `Wave E1 ∥ Wave E2`）**：
+     - **Wave E1**：右栏 5 页签（含 `Artifact` + `Timeline` 联动）与全宽审阅、真 Split 双栏 Diff + 行级批注、`uniform_list` + `OverlayScrollbar`、Checkpoint 基准下拉、清零 `text_ghost`；
+     - **Wave E2**：7 分区设置中心拆 7 文件并持久化至 `UpdatePreferences`、Magpie 诊断中心 + 原生历史导入（消费 E0）、二维码配对/Git 提交/Rewind 预览窗、Onboarding 向导、Schedules/Heartbeats 看板 + `InboxTriageView`、Search 对齐；
+   - **后续收尾 — Wave F（`#360` / `#309`）**：多场景黄金夹具、`verify-gui-hygiene -Strict`、Wave C/D 非阻断 i18n/定时器收尾、五视口×双主题×三语言 Anode 验收、物理 90Hz+/原生中文 IME/读屏核验、全仓 AOCI `aoci_maintain` 收口与 `r5` 预览包交付。
 2. **内存与容量治理（`#210`/`#155`）**：PWA 长时观测；DB 空闲页（debug 1.4 GB 文件中约 113 MB）与 `VACUUM` 策略单独立项（`#155` 待裁决），不混入「内存泄漏」结论；`DaemonProjection` 的完整 `StateSnapshot` 持有另列内存结构风险。
 3. **M6-D 远端发版（`#295`）**：等用户确认 `0.1.0` 并授权 `v0.1.0` tag，以及主仓 `SOXU_RELEASES_TOKEN` 配置；在此之前不建 tag。
 4. **M3 写入口**：hooks/签名适配与崩溃恢复执行；`Execute*` 仍需用户授权模型。
