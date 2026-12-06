@@ -4,7 +4,7 @@ use gpui::{
 };
 use soxu_ui::{Palette, ThemeMode, frame_probe, px, theme::state};
 
-use super::{Gallery, NARROW_WIDTH, frame_destination, secondary_k};
+use super::{GALLERY_GROUP_COUNT, Gallery, NARROW_WIDTH, frame_destination, secondary_k};
 
 fn open(cx: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
     cx.update(soxu_ui::init);
@@ -27,10 +27,11 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 fn group(gallery: &Entity<Gallery>, cx: &mut VisualTestContext, index: usize) {
+    assert!(index < GALLERY_GROUP_COUNT, "分组下标越界");
     let filter = bounds(cx, "gallery-filter");
     cx.simulate_click(
         point(
-            filter.left() + filter.size.width * ((index as f32 + 0.5) / 4.0),
+            filter.left() + filter.size.width * ((index as f32 + 0.5) / GALLERY_GROUP_COUNT as f32),
             filter.center().y,
         ),
         Modifiers::default(),
@@ -47,6 +48,14 @@ fn select_narrow(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) {
     );
     cx.run_until_parked();
     assert!(gallery.read_with(cx, |gallery, _| gallery.narrow));
+}
+
+fn wait_exit_window(cx: &mut VisualTestContext) {
+    // 模态退场窗口为 150ms（220ms 入 / 150ms 出），期间由 inert 遮罩阻断穿透；
+    // 需要立刻重新触发模态的用例必须等窗口结束后再点击。
+    std::thread::sleep(std::time::Duration::from_millis(170));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
 }
 
 fn assert_tab_skips(cx: &mut VisualTestContext, disabled: &[Point<Pixels>]) {
@@ -336,6 +345,7 @@ fn modal_escape_and_scrim_dismiss_and_restore_focus(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(!gallery.read_with(cx, |gallery, _| gallery.advanced.dialog_open));
         assert!(cx.update(|window, _| trigger.is_focused(window)));
+        wait_exit_window(cx);
     }
 }
 
@@ -435,5 +445,24 @@ fn frame_probe_accepts_flags_and_preserves_output_path() {
     assert_eq!(
         frame_destination(Some(" 采样.tsv ".as_ref())),
         Some(frame_probe::Destination::File(" 采样.tsv ".into()))
+    );
+}
+
+#[gpui::test]
+fn fifth_group_renders_icons_and_markdown_and_keeps_filters_aligned(cx: &mut TestAppContext) {
+    assert_eq!(GALLERY_GROUP_COUNT, super::GALLERY_GROUPS.len());
+    let (gallery, cx) = open(cx);
+    for index in 1..GALLERY_GROUP_COUNT {
+        group(&gallery, cx, index);
+        assert_eq!(gallery.read_with(cx, |gallery, _| gallery.filter), index);
+    }
+    group(&gallery, cx, 4);
+    assert!(
+        cx.debug_bounds("wave-a2-brands").is_some(),
+        "第 5 段必须渲染品牌图标分组"
+    );
+    assert!(
+        cx.debug_bounds("wave-a2-markdown").is_some(),
+        "第 5 段必须渲染 Markdown 分组"
     );
 }

@@ -137,6 +137,123 @@ pub struct Leaving<T> {
     pub cue: Cue,
 }
 
+/// 通用显隐阶段：入场 / 稳定 / 退场，`t` 为 `0..=1` 归一化进度。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Presence {
+    /// 完全隐藏，不渲染任何节点。
+    Hidden,
+    /// 入场中。
+    Entering(f32),
+    /// 稳定显示。
+    Visible,
+    /// 退场中。
+    Leaving(f32),
+}
+
+impl Presence {
+    /// 内容不透明度：入场渐显、退场渐隐。
+    pub fn opacity(self) -> f32 {
+        match self {
+            Self::Hidden => 0.0,
+            Self::Entering(t) => ease_out_expo(t),
+            Self::Visible => 1.0,
+            Self::Leaving(t) => 1.0 - t.clamp(0.0, 1.0),
+        }
+    }
+
+    /// 是否处于退场中间帧（需要挂载 `inert()` 并请求下一帧）。
+    pub fn is_leaving(self) -> bool {
+        matches!(self, Self::Leaving(_))
+    }
+}
+
+/// 入场 / 退场计时器：宿主传入目标开关，渲染层只读阶段。
+///
+/// 与 [`Cue`] / [`Leaving`] 同一语义：退场从关闭瞬间起算固定时长，期间由
+/// [`inert`] 阻断穿透；减弱动效下首帧即卸载，不做中间帧。
+#[derive(Clone, Copy, Debug)]
+pub struct PresenceClock {
+    open: bool,
+    since: Instant,
+    enter: Duration,
+    exit: Duration,
+}
+
+impl PresenceClock {
+    /// 以目标开关与入 / 退场时长（毫秒）创建计时器。
+    ///
+    /// 以「关闭」创建时把计时起点前移一个退场时长，使首帧直接是 [`Presence::Hidden`]，
+    /// 不会在挂载瞬间闪出一帧退场遮罩。
+    pub fn new(open: bool, enter_ms: u64, exit_ms: u64) -> Self {
+        let enter = Duration::from_millis(enter_ms);
+        let exit = Duration::from_millis(exit_ms);
+        let now = Instant::now();
+        Self {
+            open,
+            since: if open {
+                now
+            } else {
+                now.checked_sub(exit).unwrap_or(now)
+            },
+            enter,
+            exit,
+        }
+    }
+
+    /// 同步宿主开关；开关真正翻转时重置计时起点。返回是否发生变化。
+    pub fn sync(&mut self, open: bool, now: Instant) -> bool {
+        if self.open == open {
+            return false;
+        }
+        self.open = open;
+        self.since = now;
+        true
+    }
+
+    /// 当前是否以「展开」为目标。
+    pub fn open(&self) -> bool {
+        self.open
+    }
+
+    /// 读取本帧阶段；减弱动效下直接给出终态（首帧即卸载）。
+    pub fn phase(&self, now: Instant, reduced: bool) -> Presence {
+        if reduced {
+            return if self.open {
+                Presence::Visible
+            } else {
+                Presence::Hidden
+            };
+        }
+        let (total, open) = (if self.open { self.enter } else { self.exit }, self.open);
+        let progress = if total.is_zero() {
+            1.0
+        } else {
+            (now.saturating_duration_since(self.since).as_secs_f32() / total.as_secs_f32())
+                .clamp(0.0, 1.0)
+        };
+        if open {
+            if progress >= 1.0 {
+                Presence::Visible
+            } else {
+                Presence::Entering(progress)
+            }
+        } else if progress >= 1.0 {
+            Presence::Hidden
+        } else {
+            Presence::Leaving(progress)
+        }
+    }
+}
+
+fn ease_out_expo(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        1.0
+    } else {
+        1.0 - 2.0_f32.powf(-10.0 * t)
+    }
+}
+
 /// 运行中的状态圆点。由原生场景更新透明度，不逐帧重渲染控件树。
 pub struct Pulse {
     color: Hsla,
@@ -247,5 +364,39 @@ mod tests {
         tween.retarget(0.0, midway);
         assert_eq!(tween.width(midway, false), visible);
         assert_eq!(tween.width(midway + duration, false), 0.0);
+    }
+
+    #[test]
+    fn presence_clock_enters_holds_and_leaves_on_synthetic_time() {
+        let mut clock = PresenceClock::new(false, 220, 150);
+        let start = Instant::now() + Duration::from_millis(300);
+        assert_eq!(clock.phase(start, false), Presence::Hidden);
+        assert!(clock.sync(true, start));
+        assert_eq!(
+            clock.phase(start + Duration::from_millis(110), false),
+            Presence::Entering(0.5)
+        );
+        assert_eq!(
+            clock.phase(start + Duration::from_millis(220), false),
+            Presence::Visible
+        );
+        assert!(!clock.sync(true, start));
+        assert!(clock.sync(false, start + Duration::from_millis(300)));
+        let leaving = clock.phase(start + Duration::from_millis(375), false);
+        assert!(leaving.is_leaving(), "退场窗口必须处于 Leaving 阶段");
+        assert!((leaving.opacity() - 0.5).abs() < 0.01);
+        assert_eq!(
+            clock.phase(start + Duration::from_millis(450), false),
+            Presence::Hidden
+        );
+    }
+
+    #[test]
+    fn reduced_motion_unmounts_on_the_first_frame_in_both_directions() {
+        let now = Instant::now();
+        let mut clock = PresenceClock::new(true, 220, 150);
+        assert_eq!(clock.phase(now, true), Presence::Visible);
+        clock.sync(false, now);
+        assert_eq!(clock.phase(now, true), Presence::Hidden);
     }
 }

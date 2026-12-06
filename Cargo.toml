@@ -28,6 +28,8 @@ clap = { version = "4.6.9", features = ["derive"] }
 futures-util = "0.3.34"
 # 桌面与自绘组件库共享同一套原生 GPUI 类型。
 gpui = { package = "gpui-pre", version = "=0.3.14" }
+# Markdown 渲染底座：零业务依赖的纯解析器，HTML 功能关闭后不引入额外解析栈。
+pulldown-cmark = { version = "0.13.6", default-features = false }
 rand = "0.10.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rust-embed = "8.14.0"

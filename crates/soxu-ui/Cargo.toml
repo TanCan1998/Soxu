@@ -15,6 +15,7 @@ test-support = []
 # 与 GPUI 锁定的 0.24.1 同源：其节点回调不接受 AccessKit 0.25 的类型。
 accesskit = "=0.24.1"
 gpui.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
