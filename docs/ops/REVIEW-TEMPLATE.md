@@ -39,9 +39,9 @@ Soxu / REVIEW TEMPLATE / 2026-12-02
 ### 2.5 单文件体量（软上限 500 行）
 
 - 新增或重构的渲染文件软上限 **500 行**；审核需在对照表逐文件给出 `wc -l` 实测值。
-- 超过 500 行必须说明拆分计划；超过 **750 行**在 `pwsh -NoProfile -File scripts/verify-gui-hygiene.ps1 -Strict` 下计阻塞，不得合入。
+- 超过 500 行必须说明拆分计划；超过 **750 行**在 `pwsh -NoProfile -File scripts/verify-gui-hygiene.ps1 -Strict` 下计阻塞，不得合入。增量模式下只有**本轮新增**的 >750 行文件使退出码非零，基准提交前既存的存量文件仅输出 `[WARN-SIZE]` 告警。
 - 只拆「按分区 / 按职责」的小文件（200–400 行为宜），禁止为压行数把逻辑塞进超长 `match` 或宏；拆分后必须保持原有测试全绿。
-- 引用依据：`MASTER.md` §4、`docs/dev/gui-implementation-plan-2026-12-06.md` §八 与 `.agents/skills/soxu-gui-visual-spec/SKILL.md` §8。
+- 引用依据：`docs/dev/gui-implementation-plan-2026-12-06.md` §八（软上限 500 行，超 700 行需说明或拆分）与 `.agents/skills/soxu-gui-visual-spec/SKILL.md` §8（`>500` WARN、`>750` 在 `verify-gui-hygiene -Strict` 计阻塞）。**既有存量文件受增量基线豁免，仅新增/重构渲染文件适用上述体量门禁。**
 
 ### 2.6 UI 控件 ↔ 协议能力接线核查（严禁占位 Toast 死按钮）
 
