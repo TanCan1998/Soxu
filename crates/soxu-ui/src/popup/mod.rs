@@ -9,10 +9,12 @@
 //! - [`Menu`] / [`MenuItem`]：完整菜单（Entry / Submenu / Header / Separator / Custom）；
 //! - [`ActivePopover`]：进程级单活互斥槽，打开新浮层时自动关闭上一个非父子浮层。
 
+mod context_menu;
 mod focus;
 mod menu;
 mod popover;
 
+pub use self::context_menu::ContextMenu;
 pub use self::focus::{focus_after_layout, restore_focus};
 pub use self::menu::{Menu, MenuItem, MenuItemKind, MenuState};
 pub use self::popover::{

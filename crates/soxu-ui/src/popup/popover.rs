@@ -4,8 +4,9 @@ use std::{rc::Rc, time::Instant};
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, ElementId, Entity, EntityId, FocusHandle,
-    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce,
-    Size, Styled, WeakEntity, Window, anchored, deferred, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Point,
+    RenderOnce, SharedString, Size, Styled, WeakEntity, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px,
 };
 
 use super::focus::{focus_after_layout, restore_focus};
@@ -171,6 +172,11 @@ impl PopupState {
         self.trigger_bounds
     }
 
+    /// 更新触发器矩形；上下文菜单通常显式传 `None`（点外即关闭）。
+    pub fn set_trigger_bounds(&mut self, bounds: Option<Bounds<Pixels>>) {
+        self.trigger_bounds = bounds;
+    }
+
     /// 标记合法父菜单，用于单活互斥豁免。
     pub fn set_parent(&mut self, parent: Option<EntityId>) {
         self.parent = parent;
@@ -301,6 +307,11 @@ impl PopupState {
         true
     }
 
+    /// 是否仍有待处理的取焦请求（真正的取焦由渲染层在已渲染帧消费）。
+    pub fn wants_focus(&self) -> bool {
+        self.focus_pending
+    }
+
     /// 是否需要在下一帧请求两帧后取焦。
     pub fn take_focus_request(&mut self) -> Option<FocusHandle> {
         self.focus_pending.then(|| {
@@ -394,6 +405,7 @@ pub struct PopupSurface {
     gap: f32,
     priority: usize,
     panel: PanelRenderer,
+    debug: Option<String>,
 }
 
 impl PopupSurface {
@@ -415,6 +427,7 @@ impl PopupSurface {
             gap: 6.0,
             priority: 95,
             panel: Rc::new(panel),
+            debug: None,
         }
     }
 
@@ -427,6 +440,12 @@ impl PopupSurface {
     /// 绘制层级；菜单 / 下拉默认 95，高于 `Dialog` 的 70。
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
+        self
+    }
+
+    /// 为渲染面断言登记调试选择器（只影响测试）。
+    pub fn debug_selector(mut self, selector: impl Into<String>) -> Self {
+        self.debug = Some(selector.into());
         self
     }
 }
@@ -457,12 +476,28 @@ impl RenderOnce for PopupSurface {
 
         let state = self.state.clone();
         let focus = state.read(cx).focus_handle();
-        if let Some(focus) = state.update(cx, |state, _| state.take_focus_request())
-            && focus.is_rendered(window)
-        {
-            focus_after_layout(focus, window);
+        // 首帧布局尚未提交时 `is_rendered` 为假；此时保留请求，下一帧再消费，
+        // 否则浮层永远不会取得焦点、Esc / 方向键也就无处可去。
+        if state.read(cx).wants_focus() && focus.is_rendered(window) {
+            let taken = state.update(cx, |state, _| state.take_focus_request());
+            if let Some(pending) = taken {
+                focus_after_layout(pending, window);
+            }
         }
         let weak_dismiss = state.downgrade();
+        let weak_keys = state.downgrade();
+        // 视口高度决定菜单可用高度：扣除上下 8px 边距，超出后由内部滚动条承接。
+        let max_height = (work_area.size.height - px(2.0 * self.gap)).max(px(64.0));
+        let debug = self.debug.clone();
+        let scroll_id = SharedString::from(format!("popup-scroll-{:?}", self.id));
+        let body = div()
+            .id(scroll_id.clone())
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .w_full()
+            .debug_selector(|| "popup-scroll".into())
+            .child((self.panel.as_ref())(window, cx));
         let mut surface = div()
             .id(self.id)
             .occlude()
@@ -479,12 +514,42 @@ impl RenderOnce for PopupSurface {
             .opacity(phase.opacity())
             .track_focus(&focus)
             .key_context("SoxuMenu")
+            .when_some(debug, |surface, selector| {
+                surface.debug_selector(move || selector.clone())
+            })
             .on_mouse_down_out(move |event: &MouseDownEvent, _, cx| {
                 let _ = weak_dismiss.update(cx, |state, cx| {
                     state.dismiss_on_outside(event.position, cx);
                 });
             })
-            .child((self.panel.as_ref())(window, cx));
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                let key = match event.keystroke.key.as_ref() {
+                    "escape" => Some(PopupKey::Escape),
+                    "enter" => Some(PopupKey::Enter),
+                    "up" => Some(PopupKey::Up),
+                    "down" => Some(PopupKey::Down),
+                    "home" => Some(PopupKey::Home),
+                    "end" => Some(PopupKey::End),
+                    "left" => Some(PopupKey::Left),
+                    "right" => Some(PopupKey::Right),
+                    _ => None,
+                };
+                let Some(key) = key else {
+                    return;
+                };
+                let outcome = weak_keys.update(cx, |state, cx| state.handle_key(key, cx));
+                if matches!(outcome, Ok(KeyOutcome::Dismissed) | Ok(KeyOutcome::Handled)) {
+                    // 浮层用掉的 Esc / 方向键不再传给底层（例如时间线的 StopTurn）。
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                crate::scrollbar::ScrollArea::new(
+                    SharedString::from(format!("popup-scroll-area-{:?}", scroll_id)),
+                    body,
+                )
+                .max_height(max_height),
+            );
         if leaving {
             surface = surface.child(inert());
         }
