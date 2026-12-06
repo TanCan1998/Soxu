@@ -3,7 +3,7 @@
 //! ## 为什么需要这一层
 //!
 //! GPUI 的按键先派发给**持有焦点的元素**，再沿祖先链冒泡。
-//! [`crate::ui::text_field::TextField`] 只消费文本相关键（`enter` / `escape` /
+//! [`soxu_ui::text_input::TextField`] 只消费文本相关键（`enter` / `escape` /
 //! `backspace` / `left` / `right` / `home` / `end`），`↑↓` / `⇥` 一律返回 `false`
 //! 继续冒泡。单行输入框对 `↑↓` 本来就没有文本语义（不存在换行光标移动），
 //! 因此**列表导航必须挂在「拥有焦点的面板」而不是输入框里**——这与参考项目 padu
@@ -17,7 +17,7 @@
 //! 说明了两段 `Esc` 的分工：**输入框先清空并消费，空了才把按键放行给面板**。
 //! Soxu 的 `TextField` 用同样的分工实现（`Cancelled` 事件 + `stop_propagation`），
 //! 所以本模块**故意不映射 `enter` / `escape`**：它们必须留在
-//! [`TextFieldEvent`] 的真实路径上，否则会出现「输入框与壳层各判一次 Esc」的分裂。
+//! [`TextInputEvent`] 的真实路径上，否则会出现「输入框与壳层各判一次 Esc」的分裂。
 //!
 //! ## 边界
 //!
@@ -31,7 +31,7 @@ use gpui::Keystroke;
 use crate::right_panel::RightPanelTab;
 use crate::search::PaletteKey;
 use crate::ui::state::{ToastLevel, WorkbenchAction};
-use crate::ui::text_field::TextFieldEvent;
+use soxu_ui::text_input::TextInputEvent;
 
 /// 设置搜索框 `Enter` 的边界文案（当前无提交语义，必须显式说明而不是伪装成功）。
 pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = "设置搜索不支持 Enter 提交";
@@ -61,7 +61,7 @@ pub fn palette_nav_key(keystroke: &Keystroke) -> Option<PaletteKey> {
 /// 三条边界：
 /// 1. 面板**未打开**时返回 `None`：`↑↓` / `⇥` 绝不能影响工作台；
 /// 2. IME 组合期（`composing`）返回 `None`：`↑↓` 属于候选窗选词，不得被列表吞掉；
-/// 3. `enter` / `escape` 永不在此裁决，它们走 [`TextFieldEvent`]。
+/// 3. `enter` / `escape` 永不在此裁决，它们走 [`TextInputEvent`]。
 pub fn palette_action(
     keystroke: &Keystroke,
     palette_open: bool,
@@ -236,12 +236,12 @@ pub fn right_panel_action(
 }
 
 /// 命令面板输入框事件 → 动作（`Enter` 提交、`Esc` 两段、输入即时收窄）。
-pub fn search_field_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
+pub fn search_field_action(event: TextInputEvent, text: &str) -> WorkbenchAction {
     match event {
-        TextFieldEvent::Changed => WorkbenchAction::SetSearchQuery(text.to_owned()),
-        TextFieldEvent::Submitted => WorkbenchAction::SearchConfirm,
+        TextInputEvent::Changed => WorkbenchAction::SetSearchQuery(text.to_owned()),
+        TextInputEvent::Submitted => WorkbenchAction::SearchConfirm,
         // 单一 `Esc` 裁决者：交给 `OverlayHost::escape` 决定清空还是关闭并还焦。
-        TextFieldEvent::Cancelled => WorkbenchAction::Escape,
+        TextInputEvent::Cancelled => WorkbenchAction::Escape,
     }
 }
 
@@ -250,24 +250,24 @@ pub fn search_field_action(event: TextFieldEvent, text: &str) -> WorkbenchAction
 /// `Cancelled` 必须进入 `Escape` 动作链：以前只处理 `Changed`，
 /// 输入框消费掉 `Esc` 之后覆盖层收不到任何信号，于是「按两次 Esc 也关不掉设置」。
 /// `Submitted` 目前没有提交语义，用 Warning Toast 显式说明边界，不伪装成功。
-pub fn settings_field_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
+pub fn settings_field_action(event: TextInputEvent, text: &str) -> WorkbenchAction {
     match event {
-        TextFieldEvent::Changed => WorkbenchAction::SetSettingsQuery(text.to_owned()),
-        TextFieldEvent::Submitted => WorkbenchAction::Notify {
+        TextInputEvent::Changed => WorkbenchAction::SetSettingsQuery(text.to_owned()),
+        TextInputEvent::Submitted => WorkbenchAction::Notify {
             level: ToastLevel::Warning,
             title: SETTINGS_SUBMIT_BOUNDARY_TITLE.to_owned(),
             detail: Some(SETTINGS_SUBMIT_BOUNDARY_DETAIL.to_owned()),
         },
-        TextFieldEvent::Cancelled => WorkbenchAction::Escape,
+        TextInputEvent::Cancelled => WorkbenchAction::Escape,
     }
 }
 
 /// 配对输入框事件 → 动作（`Enter` 提交配对请求）。
-pub fn pairing_field_action(event: TextFieldEvent, text: &str) -> WorkbenchAction {
+pub fn pairing_field_action(event: TextInputEvent, text: &str) -> WorkbenchAction {
     match event {
-        TextFieldEvent::Changed => WorkbenchAction::SetPairingInput(text.to_owned()),
-        TextFieldEvent::Submitted => WorkbenchAction::PairingSubmit,
-        TextFieldEvent::Cancelled => WorkbenchAction::CloseModal,
+        TextInputEvent::Changed => WorkbenchAction::SetPairingInput(text.to_owned()),
+        TextInputEvent::Submitted => WorkbenchAction::PairingSubmit,
+        TextInputEvent::Cancelled => WorkbenchAction::CloseModal,
     }
 }
 
@@ -344,7 +344,7 @@ mod tests {
             palette_action(&ks("shift-tab"), true, false),
             Some(WorkbenchAction::SearchSectionJump(-1))
         );
-        // `Enter` / `Esc` 由 `TextFieldEvent` 派发，壳层不得抢裁决（否则一次 Esc 会被判两次）。
+        // `Enter` / `Esc` 由 `TextInputEvent` 派发，壳层不得抢裁决（否则一次 Esc 会被判两次）。
         assert_eq!(palette_action(&ks("enter"), true, false), None);
         assert_eq!(palette_action(&ks("escape"), true, false), None);
     }
@@ -412,28 +412,28 @@ mod tests {
     #[test]
     fn field_events_map_to_existing_actions() {
         assert_eq!(
-            search_field_action(TextFieldEvent::Changed, "设置"),
+            search_field_action(TextInputEvent::Changed, "设置"),
             WorkbenchAction::SetSearchQuery("设置".to_owned())
         );
         assert_eq!(
-            search_field_action(TextFieldEvent::Submitted, "设置"),
+            search_field_action(TextInputEvent::Submitted, "设置"),
             WorkbenchAction::SearchConfirm
         );
         assert_eq!(
-            search_field_action(TextFieldEvent::Cancelled, ""),
+            search_field_action(TextInputEvent::Cancelled, ""),
             WorkbenchAction::Escape
         );
 
         assert_eq!(
-            settings_field_action(TextFieldEvent::Changed, "字体"),
+            settings_field_action(TextInputEvent::Changed, "字体"),
             WorkbenchAction::SetSettingsQuery("字体".to_owned())
         );
         assert_eq!(
-            settings_field_action(TextFieldEvent::Cancelled, ""),
+            settings_field_action(TextInputEvent::Cancelled, ""),
             WorkbenchAction::Escape,
             "设置搜索框 Esc 必须进入 Escape 动作链，否则覆盖层收不到关闭信号"
         );
-        match settings_field_action(TextFieldEvent::Submitted, "") {
+        match settings_field_action(TextInputEvent::Submitted, "") {
             WorkbenchAction::Notify {
                 level,
                 title,
@@ -447,16 +447,16 @@ mod tests {
         }
 
         assert_eq!(
-            pairing_field_action(TextFieldEvent::Changed, "123456"),
+            pairing_field_action(TextInputEvent::Changed, "123456"),
             WorkbenchAction::SetPairingInput("123456".to_owned())
         );
         assert_eq!(
-            pairing_field_action(TextFieldEvent::Submitted, "123456"),
+            pairing_field_action(TextInputEvent::Submitted, "123456"),
             WorkbenchAction::PairingSubmit,
             "配对输入框 Enter 的事件链必须真实存在"
         );
         assert_eq!(
-            pairing_field_action(TextFieldEvent::Cancelled, ""),
+            pairing_field_action(TextInputEvent::Cancelled, ""),
             WorkbenchAction::CloseModal
         );
     }
@@ -691,7 +691,7 @@ mod tests {
         }
 
         // 设置搜索框 Esc：Cancelled → Escape → 关闭并登记还焦。
-        let action = settings_field_action(TextFieldEvent::Cancelled, "");
+        let action = settings_field_action(TextInputEvent::Cancelled, "");
         let effects = state.dispatch(action, &ctx);
         assert!(!state.overlay.settings().is_open(), "Esc 必须真的关闭设置");
         assert_eq!(

@@ -42,6 +42,7 @@ use crate::search::{SearchAction, SearchCatalog, SearchItem, SearchSection};
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::{self};
 use crate::timeline::{TimelineView, model::TimelineSnapshot};
+use crate::ui::easing::ease_out_expo;
 use crate::ui::interrupt::{INTERRUPT_IDLE_TIMEOUT_MS, InterruptCoordinator, InterruptRequest};
 use crate::ui::overlay::OverlayKind;
 use crate::ui::requests::{PendingRequestKind, RequestContext, RequestResolution, RequestTracker};
@@ -50,11 +51,9 @@ use crate::ui::state::{
     ActionBus, Effect, FocusTarget, PanelId, ToastLevel, WorkbenchAction, WorkbenchState,
 };
 use crate::ui::tabs::{SessionTab, TabStatus};
-use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::tree::SidebarRow;
 use crate::ui::views::{self, ShellFocusHandles, WorkbenchHost};
-use crate::ui::widgets::ease_out_expo;
-use soxu_ui::text_input::{TextField as FilterField, TextInputEvent};
+use soxu_ui::text_input::{TextField, TextField as FilterField, TextInputEvent};
 pub(crate) mod chrome;
 #[cfg(test)]
 mod interrupt_refresh_tests;
@@ -326,7 +325,7 @@ impl WorkbenchShell {
         // 事件到动作的映射集中在 [`crate::ui::keyboard`]（唯一映射点，可无窗口单测）。
         let search_sub = cx.subscribe(
             &shell.search_field,
-            |this, entity, event: &TextFieldEvent, cx| {
+            |this, entity, event: &TextInputEvent, cx| {
                 let text = entity.read(cx).text().to_owned();
                 let action = crate::ui::keyboard::search_field_action(*event, &text);
                 this.dispatch_action(action, cx);
@@ -336,7 +335,7 @@ impl WorkbenchShell {
         // 否则输入框吞掉 Esc 之后覆盖层永远收不到关闭信号（返工缺陷 6）。
         let settings_sub = cx.subscribe(
             &shell.settings_field,
-            |this, entity, event: &TextFieldEvent, cx| {
+            |this, entity, event: &TextInputEvent, cx| {
                 let text = entity.read(cx).text().to_owned();
                 let action = crate::ui::keyboard::settings_field_action(*event, &text);
                 this.dispatch_action(action, cx);
@@ -344,7 +343,7 @@ impl WorkbenchShell {
         );
         let pairing_sub = cx.subscribe(
             &shell.pairing_field,
-            |this, entity, event: &TextFieldEvent, cx| {
+            |this, entity, event: &TextInputEvent, cx| {
                 let text = entity.read(cx).text().to_owned();
                 let action = crate::ui::keyboard::pairing_field_action(*event, &text);
                 this.dispatch_action(action, cx);
@@ -3169,7 +3168,7 @@ impl WorkbenchShell {
             .saturating_duration_since(transition.started)
             .as_secs_f32()
             * 1000.0;
-        let ratio = (elapsed_ms / crate::ui::widgets::THEME_MS as f32).clamp(0.0, 1.0);
+        let ratio = (elapsed_ms / crate::ui::easing::THEME_MS as f32).clamp(0.0, 1.0);
         let target = theme_state::current(cx).resolved_palette();
         let palette = if ratio >= 1.0
             || cx.reduce_motion()
@@ -5360,7 +5359,7 @@ mod tests {
                 assert_shared(shell, cx, Palette::dark());
                 let start = shell.theme_transition.as_ref().expect("应启动过渡").started;
                 shell.advance_theme_frame(
-                    start + Duration::from_millis(crate::ui::widgets::THEME_MS / 2),
+                    start + Duration::from_millis(crate::ui::easing::THEME_MS / 2),
                     cx,
                 );
                 assert_shared(

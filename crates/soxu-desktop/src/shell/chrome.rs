@@ -20,9 +20,9 @@ use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
 use crate::tokens::{layout, motion, radius, sizing, spacing, typography};
 use crate::ui::state::{Density, ToastLevel, WorkbenchAction};
+use crate::ui::status::{status_color, status_dot};
 use crate::ui::tree::{SidebarRow, SidebarRowKind, TreeStatus};
 use crate::ui::views::{ShellFocusHandles, WorkbenchHost};
-use crate::ui::widgets::{status_color, status_dot};
 use crate::ui::window_controls::{self, WindowChromePlan, WindowControls, current_platform};
 
 #[derive(Clone)]

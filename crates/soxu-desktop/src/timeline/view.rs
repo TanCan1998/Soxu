@@ -41,7 +41,7 @@ use crate::timeline::model::{
 };
 use crate::timeline::{cards, rail, text, window};
 use crate::tokens::typography;
-use crate::ui::text_field::TextField;
+use soxu_ui::text_input::TextField;
 
 #[cfg(test)]
 type AssistantLayout = (

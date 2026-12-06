@@ -44,6 +44,8 @@ pub mod text {
     pub const SUBAGENT_RAIL: &str = "子代理轨";
     /// 子代理独立成页签。
     pub const DETACH_LABEL: &str = "独立成页签";
+    /// 新建快速对话（页签条固定 `+` 按钮）。
+    pub const NEW_QUICK_CHAT: &str = "新建快速对话";
     /// 本地历史导入空态（Wave E 接入真实数据前的显式空列表）。
     pub const IMPORT_EMPTY: &str = "尚未发现可导入的本地历史；连接守护进程后在此列出可导入项";
     /// 偏好已保存。

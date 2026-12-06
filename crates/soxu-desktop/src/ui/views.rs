@@ -24,9 +24,10 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use crate::ui::state::{ActionContext, PanelId, WorkbenchAction, WorkbenchState};
 use crate::ui::tabs::{SessionTabs, TAB_STRIP_HEIGHT_PX, TabCloseOutcome, TabStatus};
-use crate::ui::text_field::TextField;
+
+use crate::ui::status::{status_color, status_dot};
 use crate::ui::tree::{SidebarRow, SidebarTree, TreeStatus};
-use crate::ui::widgets::{ButtonLook, IconGlyph, icon_button, status_color, status_dot};
+use soxu_ui::text_input::TextField;
 
 /// 壳层对视图暴露的最小能力（渲染函数只依赖这条接口，便于测试替身）。
 pub trait WorkbenchHost: 'static + Render {
@@ -195,7 +196,7 @@ pub fn render_tab_strip<V: WorkbenchHost>(
                         .text_color(palette.text_tertiary)
                         .hover(move |style| style.text_color(palette.semantic_danger))
                         .on_click(act(cx, WorkbenchAction::CloseTab(tab.session_id.clone())))
-                        .child(IconGlyph::Close.glyph()),
+                        .child(soxu_ui::Icon::X.render(12.0, palette.text_tertiary)),
                 ),
         );
     }
@@ -213,12 +214,19 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         .border_color(palette.border_hairline)
         .child(strip)
         // `+` 固定在滚动容器之外，不随页签滚走。
-        .child(
-            icon_button("tab-new", IconGlyph::Plus, ButtonLook::normal(), palette)
-                .size(px(24.0))
-                .on_click(act(cx, WorkbenchAction::CreateQuickChat))
-                .child(""),
-        )
+        .child({
+            let shell = cx.weak_entity();
+            soxu_ui::components::IconButton::new(
+                "tab-new",
+                soxu_ui::Icon::Plus,
+                crate::i18n::text::NEW_QUICK_CHAT,
+            )
+            .on_click(move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.dispatch_workbench(WorkbenchAction::CreateQuickChat, window, cx);
+                });
+            })
+        })
 }
 
 /// 关闭最后一个页签后居中挂载同一个真实输入舱。

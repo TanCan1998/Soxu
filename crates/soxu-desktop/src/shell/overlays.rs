@@ -16,7 +16,7 @@ use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::{
     Density, Toast as ToastMessage, ToastLevel, WorkbenchAction, WorkbenchState,
 };
-use crate::ui::text_field::TextField;
+use soxu_ui::text_input::TextField;
 
 #[derive(PartialEq, Eq)]
 enum Layer {
