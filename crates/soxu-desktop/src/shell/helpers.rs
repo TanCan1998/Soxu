@@ -88,7 +88,9 @@ pub(super) fn request_workspace(context: &RequestContext) -> Option<&str> {
         RequestContext::DiffList { workspace_id, .. }
         | RequestContext::DiffReview { workspace_id, .. }
         | RequestContext::DirectoryListing { workspace_id, .. }
-        | RequestContext::ScriptList { workspace_id } => Some(workspace_id.as_str()),
+        | RequestContext::ScriptList { workspace_id }
+        | RequestContext::CheckpointList { workspace_id, .. }
+        | RequestContext::CheckpointCompare { workspace_id, .. } => Some(workspace_id.as_str()),
         _ => None,
     }
 }
@@ -96,4 +98,29 @@ pub(super) fn request_workspace(context: &RequestContext) -> Option<&str> {
 /// 上下文是否已不属于当前权威工作区：陈旧响应一律丢弃，不写回视图。
 pub(super) fn request_is_stale(context: &RequestContext, current: Option<&str>) -> bool {
     request_workspace(context).is_some_and(|workspace_id| current != Some(workspace_id))
+}
+
+/// 请求绑定的会话（检查点两类必须绑定会话）。
+pub(super) fn request_session(context: &RequestContext) -> Option<&str> {
+    match context {
+        RequestContext::CheckpointList { session_id, .. }
+        | RequestContext::CheckpointCompare { session_id, .. } => Some(session_id.as_str()),
+        _ => None,
+    }
+}
+
+/// 检查点两类请求是否仍属于当前工作区、会话与检查点作用域。
+pub(super) fn checkpoint_request_is_stale(
+    context: &RequestContext,
+    current_workspace: Option<&str>,
+    current_session: Option<&str>,
+    scope: Option<&(String, String)>,
+) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    request_is_stale(context, current_workspace)
+        || request_workspace(context) != Some(scope.0.as_str())
+        || request_session(context) != Some(scope.1.as_str())
+        || current_session != Some(scope.1.as_str())
 }

@@ -560,6 +560,14 @@ impl WorkbenchShell {
                 self.state.right_panel.artifact.select(index);
                 cx.notify();
             }
+            RightPanelCommand::RetryCheckpoints => {
+                self.request_checkpoints(cx);
+            }
+            RightPanelCommand::RetryCheckpointCompare => {
+                if let Some((from, to)) = self.state.right_panel.diff.compare_request.clone() {
+                    self.request_checkpoint_compare(from, to, cx);
+                }
+            }
             RightPanelCommand::CopyArtifact => {
                 if let Some(body) = self.state.right_panel.artifact.selected_body() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(body.to_owned()));

@@ -116,6 +116,10 @@ pub enum RightPanelCommand {
     RemoveAnnotation(AnnotationKey),
     /// 选中产物条目。
     SelectArtifact(usize),
+    /// 重新拉取检查点清单（失败后重试）。
+    RetryCheckpoints,
+    /// 重发当前检查点对比端点对。
+    RetryCheckpointCompare,
     /// 复制产物正文（壳层负责写系统剪贴板并给出可见反馈）。
     CopyArtifact,
 }

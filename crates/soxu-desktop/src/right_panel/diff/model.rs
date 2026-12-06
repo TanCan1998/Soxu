@@ -223,6 +223,8 @@ pub enum CheckpointListState {
 /// 检查点对比概览（`RpcCommand::CompareCheckpoints` 的展示投影）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckpointCompareState {
+    /// 最近一次对比请求 ID。
+    pub token: Option<String>,
     /// 是否正在读取。
     pub loading: bool,
     /// 文件名数量（已覆盖范围）。
@@ -233,6 +235,8 @@ pub struct CheckpointCompareState {
     pub deleted: u32,
     /// 服务端报告覆盖不完整。
     pub incomplete: bool,
+    /// 实际对比端点：`(from, to)`。
+    pub endpoints: Option<(String, String)>,
     /// 失败摘要（`None` 表示未失败）。
     pub error: Option<String>,
 }
@@ -281,6 +285,10 @@ pub struct DiffState {
     pub checkpoint_token: Option<String>,
     /// 检查点对比概览。
     pub compare: CheckpointCompareState,
+    /// 最近一次检查点清单作用域：`(workspace_id, session_id)`。
+    pub checkpoint_scope: Option<(String, String)>,
+    /// 当前所选对比端点对（工具栏展示）。
+    pub compare_request: Option<(String, String)>,
     /// 已附着的行级内联批注。
     pub annotations: Vec<Annotation>,
     /// 内联批注输入条的目标行（`None` 表示输入条收起）。
@@ -307,6 +315,8 @@ impl Default for DiffState {
             checkpoint_load: CheckpointListState::Idle,
             checkpoint_token: None,
             compare: CheckpointCompareState::default(),
+            checkpoint_scope: None,
+            compare_request: None,
             annotations: Vec::new(),
             annotation_target: None,
         }

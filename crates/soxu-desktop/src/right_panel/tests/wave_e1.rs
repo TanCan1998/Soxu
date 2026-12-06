@@ -45,6 +45,10 @@ fn open_draft(diff: &mut DiffState, line_index: usize, side: DiffSide) {
     diff.toggle_annotation_target(target);
 }
 
+fn scope() -> (String, String) {
+    ("w1".to_owned(), "s1".to_owned())
+}
+
 /// 五页签顺序中 `Artifact` 的序号与过滤目标（§8.3）。
 #[test]
 fn artifact_tab_has_no_filter_and_sits_second() {
@@ -113,22 +117,23 @@ fn review_full_width_toggles_without_touching_data() {
 #[test]
 fn checkpoint_list_rejects_stale_responses() {
     let mut diff = DiffState::default();
-    diff.begin_checkpoints(Some("req-2".to_owned()));
+    diff.begin_checkpoints(Some("req-2".to_owned()), Some(&scope()));
     assert_eq!(diff.checkpoint_load, CheckpointListState::Loading);
 
     assert!(
-        !diff.apply_checkpoints("req-1", vec![candidate("c1", 1, 2)]),
+        !diff.apply_checkpoints("req-1", &scope(), vec![candidate("c1", 1, 2)]),
         "旧请求不得覆盖新清单"
     );
     assert!(diff.checkpoints.is_empty());
 
-    assert!(diff.apply_checkpoints("req-2", vec![candidate("c1", 1, 2)]));
+    assert!(diff.apply_checkpoints("req-2", &scope(), vec![candidate("c1", 1, 2)]));
     assert_eq!(diff.checkpoint_load, CheckpointListState::Ready);
     assert_eq!(diff.checkpoints.len(), 1);
 
-    diff.begin_checkpoints(Some("req-3".to_owned()));
+    diff.begin_checkpoints(Some("req-3".to_owned()), Some(&scope()));
     assert!(!diff.fail_checkpoints(
         Some("req-2"),
+        Some(&scope()),
         CheckpointListState::Failed {
             summary: "过期失败".to_owned(),
             remediation: String::new(),
@@ -141,8 +146,12 @@ fn checkpoint_list_rejects_stale_responses() {
 #[test]
 fn base_candidates_include_checkpoints_and_reset_patch() {
     let mut diff = parsed_state();
-    diff.begin_checkpoints(Some("req-1".to_owned()));
-    assert!(diff.apply_checkpoints("req-1", vec![candidate("c1", 1, 2), candidate("c2", 4, 86)]));
+    diff.begin_checkpoints(Some("req-1".to_owned()), Some(&scope()));
+    assert!(diff.apply_checkpoints(
+        "req-1",
+        &scope(),
+        vec![candidate("c1", 1, 2), candidate("c2", 4, 86)]
+    ));
     let candidates = diff.base_candidates();
     assert!(candidates.contains(&DiffBase::Checkpoint("c2".to_owned())));
     assert_eq!(candidates.len(), 4, "未提交 + origin/main + 两个检查点");
@@ -151,13 +160,73 @@ fn base_candidates_include_checkpoints_and_reset_patch() {
     assert!(labels.iter().any(|label| label.contains("#4")));
 
     diff.compare.files = 3;
-    diff.begin_checkpoints(None);
+    diff.begin_checkpoints(None, Some(&scope()));
     diff.select_base(DiffBase::Checkpoint("c2".to_owned()));
     assert_eq!(diff.base, DiffBase::Checkpoint("c2".to_owned()));
     assert_eq!(diff.patch, PatchState::Idle);
     assert!(diff.parsed.is_empty());
     assert_eq!(diff.compare.files, 0, "换基准后旧的对比概览必须失效");
     assert!(!diff.base_menu_open);
+}
+
+#[test]
+fn checkpoint_list_resets_when_session_or_workspace_changes() {
+    let first = ("w1".to_owned(), "s1".to_owned());
+    let second = ("w1".to_owned(), "s2".to_owned());
+    let other = ("w2".to_owned(), "s1".to_owned());
+    let mut diff = DiffState::default();
+    diff.begin_checkpoints(Some("req-1".to_owned()), Some(&first));
+    assert!(diff.apply_checkpoints("req-1", &first, vec![candidate("c1", 1, 2)]));
+    assert_eq!(diff.checkpoints.len(), 1);
+
+    // 同工作区切会话：迟到清单不得回填，新作用域旧清单已失效。
+    diff.begin_checkpoints(Some("req-2".to_owned()), Some(&second));
+    assert!(diff.checkpoints.is_empty(), "换会话后旧清单必须失效");
+    assert!(!diff.apply_checkpoints("req-1", &first, vec![candidate("c9", 9, 9)]));
+
+    // 跨工作区：作用域不再匹配即拒绝。
+    diff.begin_checkpoints(Some("req-3".to_owned()), Some(&other));
+    assert!(!diff.fail_checkpoints(
+        Some("req-2"),
+        Some(&second),
+        CheckpointListState::Failed {
+            summary: "旧会话失败".to_owned(),
+            remediation: String::new(),
+        }
+    ));
+    assert_eq!(diff.checkpoint_load, CheckpointListState::Loading);
+}
+
+#[test]
+fn compare_drops_late_response_after_newer_request() {
+    let mut diff = DiffState {
+        compare_request: Some(("c4".to_owned(), "c1".to_owned())),
+        ..DiffState::default()
+    };
+    diff.compare.token = Some("req-1".to_owned());
+    diff.compare.loading = true;
+
+    // 换端点对重发：新的 request_id 与端点一起接管。
+    diff.compare_request = Some(("c3".to_owned(), "c2".to_owned()));
+    diff.compare.token = Some("req-2".to_owned());
+    assert!(
+        !diff.compare_response_is_current("req-1", "c4", "c1"),
+        "第一次请求的迟到成功必须丢弃"
+    );
+    assert!(
+        !diff.compare_response_is_current("req-2", "c4", "c1"),
+        "端点对也不得跨用"
+    );
+    assert!(diff.compare_response_is_current("req-2", "c3", "c2"));
+
+    diff.apply_compare(3, 5, 1, false);
+    assert_eq!(
+        diff.compare.endpoints,
+        Some(("c3".to_owned(), "c2".to_owned()))
+    );
+    // 断线重试：同一端点对重新发请求后旧失败不得覆盖新态。
+    diff.compare.token = Some("req-3".to_owned());
+    assert!(!diff.compare_response_is_current("req-2", "c3", "c2"));
 }
 
 /// 检查点对比概览：覆盖不完整也如实展示，失败只落摘要。

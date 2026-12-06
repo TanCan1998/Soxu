@@ -1883,6 +1883,12 @@ pub mod right_panel_text {
     pub const CP_MISSING_WORKSPACE: &str = "没有可比较的工作区会话";
     /// 检查点对比：会话缺失。
     pub const CP_MISSING_SESSION: &str = "检查点对比必须绑定会话";
+    /// 检查点失败后的重试。
+    pub const CKPT_RETRY: &str = "重试";
+    /// 当前对比端点对：`#4 -> #1`。
+    pub fn ckpt_endpoints(from: &str, to: &str) -> String {
+        format!("对比 {from} -> {to}")
+    }
 
     /// 终端输出缺口的行内标记。
     pub fn term_output_gap(missing: u64) -> String {

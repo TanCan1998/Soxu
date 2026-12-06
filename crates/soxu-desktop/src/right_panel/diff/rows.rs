@@ -312,7 +312,13 @@ pub(crate) fn annotation_bar<V: PanelHost>(
 }
 
 /// 检查点清单状态 / 对比概览的一行提示（不打断工具栏密度）。
-pub(crate) fn checkpoint_status_line(state: &RightPanelState, palette: &Palette) -> Option<Div> {
+///
+/// 失败不提供无路可走的死胡同：右端始终有重试入口（清单刷新 / 重发当前对比）。
+pub(crate) fn checkpoint_status_line<V: PanelHost>(
+    state: &RightPanelState,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> Option<gpui::AnyElement> {
     let diff = &state.diff;
     let (text, is_error) = match &diff.checkpoint_load {
         CheckpointListState::Idle => return None,
@@ -346,25 +352,71 @@ pub(crate) fn checkpoint_status_line(state: &RightPanelState, palette: &Palette)
         CheckpointListState::Failed { summary, .. }
         | CheckpointListState::Unavailable { summary, .. } => (summary.clone(), true),
     };
-    Some(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .px(px(spacing::SPACE_3_PX))
-            .py(px(spacing::SPACE_HALF_PX))
-            .bg(palette.surface_card)
-            .border_b_1()
-            .border_color(palette.border_hairline)
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(if is_error {
-                palette.semantic_danger
-            } else {
-                palette.text_tertiary
-            })
-            .child(text),
-    )
+    let endpoints = diff
+        .compare_request
+        .as_ref()
+        .map(|(from, to)| copy::ckpt_endpoints(from, to));
+    let retry = if matches!(
+        diff.checkpoint_load,
+        CheckpointListState::Failed { .. } | CheckpointListState::Unavailable { .. }
+    ) {
+        Some(RightPanelCommand::RetryCheckpoints)
+    } else if diff.compare.error.is_some() && diff.compare_request.is_some() {
+        Some(RightPanelCommand::RetryCheckpointCompare)
+    } else {
+        None
+    };
+    let line = div()
+        .id("checkpoint-status")
+        .debug_selector(|| "checkpoint-status".into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(spacing::SPACE_2_PX))
+        .w_full()
+        .px(px(spacing::SPACE_3_PX))
+        .py(px(spacing::SPACE_HALF_PX))
+        .bg(palette.surface_card)
+        .border_b_1()
+        .border_color(palette.border_hairline)
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(if is_error {
+                    palette.semantic_danger
+                } else {
+                    palette.text_tertiary
+                })
+                .child(text),
+        )
+        .when_some(endpoints, |line, endpoints| {
+            line.child(
+                div()
+                    .id("checkpoint-endpoints")
+                    .debug_selector(|| "checkpoint-endpoints".into())
+                    .flex_none()
+                    .text_color(palette.text_secondary)
+                    .child(endpoints),
+            )
+        })
+        .when_some(retry, |line, command| {
+            line.child(
+                widgets::toolbar_chip_state(
+                    "checkpoint-retry",
+                    copy::CKPT_RETRY,
+                    false,
+                    true,
+                    palette,
+                    None,
+                    cx,
+                )
+                .debug_selector(|| "checkpoint-retry".into())
+                .on_click(cmd(cx, command)),
+            )
+        });
+    Some(line.into_any_element())
 }
 
 /// 窄面板回落单栏时的可见提示（`pages/01` §8.3 硬约束）。

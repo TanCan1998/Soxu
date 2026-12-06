@@ -195,6 +195,39 @@ fn assert_annotation_target(
         .expect("读取批注目标");
 }
 
+#[gpui::test]
+fn checkpoint_status_line_retries_through_panel_command(cx: &mut TestAppContext) {
+    use crate::right_panel::CheckpointListState;
+    let window = mount_split_patch(cx, "@@ -1,1 +1,1 @@\n-old\n+new");
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.state.right_panel.diff.checkpoint_load = CheckpointListState::Failed {
+                summary: "读取失败".to_owned(),
+                remediation: "重试一次".to_owned(),
+            };
+            cx.notify();
+        })
+        .expect("失败态夹具");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("checkpoint-retry").is_some(),
+        "失败后必须有不迷路的入口"
+    );
+    click(&mut visual, "checkpoint-retry");
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                matches!(
+                    shell.state.right_panel.diff.checkpoint_load,
+                    CheckpointListState::Unavailable { .. } | CheckpointListState::Loading
+                ),
+                "重试经由面板命令真实重发了清单请求"
+            );
+        })
+        .expect("重试已路由");
+}
+
 /// 区段头通栏，左右侧保留独立的点击位置。
 #[gpui::test]
 fn split_mode_renders_rows(cx: &mut TestAppContext) {

@@ -84,6 +84,9 @@ impl WorkbenchShell {
                 self.state.right_panel.files.apply(request_id, tree);
             }
             RequestContext::CheckpointList { .. } => {
+                let Some(scope) = self.state.right_panel.diff.checkpoint_scope.clone() else {
+                    return;
+                };
                 let RpcResultData::CheckpointsListed(listed) = result else {
                     self.apply_inspector_failure(
                         context,
@@ -106,9 +109,17 @@ impl WorkbenchShell {
                 self.state
                     .right_panel
                     .diff
-                    .apply_checkpoints(request_id, items);
+                    .apply_checkpoints(request_id, &scope, items);
             }
             RequestContext::CheckpointCompare { from, to, .. } => {
+                if !self
+                    .state
+                    .right_panel
+                    .diff
+                    .compare_response_is_current(request_id, from, to)
+                {
+                    return;
+                }
                 let RpcResultData::CheckpointsCompared(compared) = result else {
                     self.apply_inspector_failure(
                         context,
@@ -118,7 +129,6 @@ impl WorkbenchShell {
                     );
                     return;
                 };
-                let _ = (from, to);
                 let added: u32 = compared
                     .files
                     .iter()

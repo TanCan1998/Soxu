@@ -316,6 +316,7 @@ impl WorkbenchShell {
         if let Some((summary, remediation)) = gate {
             self.state.right_panel.diff.fail_checkpoints(
                 None,
+                None,
                 CheckpointListState::Unavailable {
                     summary: summary.to_owned(),
                     remediation: remediation.to_owned(),
@@ -331,17 +332,22 @@ impl WorkbenchShell {
             workspace_id: workspace_id.clone(),
             session_id: session_id.clone(),
         });
+        let scope = (workspace_id.clone(), session_id.clone());
         let context = RequestContext::CheckpointList {
             workspace_id,
             session_id,
         };
+        self.state
+            .right_panel
+            .diff
+            .begin_checkpoints(None, Some(&scope));
         if let Some(request_id) =
             self.send_inspector_request(PendingRequestKind::CheckpointsList, command, context, cx)
         {
             self.state
                 .right_panel
                 .diff
-                .begin_checkpoints(Some(request_id));
+                .begin_checkpoints(Some(request_id), Some(&scope));
         }
         cx.notify();
     }
@@ -356,22 +362,20 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         use crate::i18n::right_panel_text as cp;
-        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
-            self.state
-                .right_panel
-                .diff
-                .fail_compare(cp::CP_MISSING_WORKSPACE.to_owned());
+        let Some((workspace_id, session_id)) = self
+            .active_workspace_scope()
+            .filter(|(_, session_id)| !session_id.is_empty())
+        else {
+            let message = if self.active_workspace_id().is_some() {
+                cp::CP_MISSING_SESSION
+            } else {
+                cp::CP_MISSING_WORKSPACE
+            };
+            self.state.right_panel.diff.fail_compare(message.to_owned());
             cx.notify();
             return;
         };
-        if session_id.is_empty() {
-            self.state
-                .right_panel
-                .diff
-                .fail_compare(cp::CP_MISSING_SESSION.to_owned());
-            cx.notify();
-            return;
-        }
+        self.state.right_panel.diff.compare_request = Some((from.clone(), to.clone()));
         use soxu_protocol::{CheckpointBaseline, CheckpointDiffCompareRequest, CheckpointId};
         let endpoint = |id: &str| CheckpointBaseline::Checkpoint {
             checkpoint_id: CheckpointId(id.to_owned()),
@@ -385,16 +389,22 @@ impl WorkbenchShell {
         let context = RequestContext::CheckpointCompare {
             workspace_id,
             session_id,
-            from,
-            to,
+            from: from.clone(),
+            to: to.clone(),
         };
-        self.state.right_panel.diff.compare.loading = true;
-        let _ = self.send_inspector_request(
+        self.state.right_panel.diff.compare = crate::right_panel::diff::CheckpointCompareState {
+            loading: true,
+            endpoints: Some((from.clone(), to.clone())),
+            ..crate::right_panel::diff::CheckpointCompareState::default()
+        };
+        if let Some(request_id) = self.send_inspector_request(
             PendingRequestKind::CheckpointsCompare,
             command,
             context,
             cx,
-        );
+        ) {
+            self.state.right_panel.diff.compare.token = Some(request_id);
+        }
         cx.notify();
     }
 
@@ -425,6 +435,22 @@ impl WorkbenchShell {
                 None
             }
         }
+    }
+
+    /// 检查点清单响应是否已不属于当前作用域（换工作区、换会话或重新拉过清单）。
+    fn checkpoint_failure_is_stale(
+        &self,
+        context: &RequestContext,
+        request_id: Option<&str>,
+    ) -> bool {
+        let diff = &self.state.right_panel.diff;
+        let session = self.active_workspace_session().map(|(_, session)| session);
+        super::helpers::checkpoint_request_is_stale(
+            context,
+            self.active_workspace_id().as_deref(),
+            session.as_deref(),
+            diff.checkpoint_scope.as_ref(),
+        ) || request_id.is_some_and(|id| diff.checkpoint_token.as_deref() != Some(id))
     }
 
     /// 右栏响应的权威校验：上下文里的工作区若已不是当前选中，判为陈旧并丢弃。
@@ -482,6 +508,10 @@ impl WorkbenchShell {
             }
             RequestContext::CheckpointList { .. } => {
                 use crate::right_panel::CheckpointListState;
+                if self.checkpoint_failure_is_stale(context, request_id) {
+                    cx.notify();
+                    return;
+                }
                 let detail = || (error.summary_zh.clone(), error.remediation_zh.clone());
                 let state = if inspector::capability_missing(error) {
                     CheckpointListState::Unavailable {
@@ -494,12 +524,21 @@ impl WorkbenchShell {
                         remediation: detail().1,
                     }
                 };
+                let scope = self.state.right_panel.diff.checkpoint_scope.clone();
                 self.state
                     .right_panel
                     .diff
-                    .fail_checkpoints(request_id, state);
+                    .fail_checkpoints(request_id, scope.as_ref(), state);
             }
-            RequestContext::CheckpointCompare { .. } => {
+            RequestContext::CheckpointCompare { from, to, .. } => {
+                if !self.state.right_panel.diff.compare_response_is_current(
+                    request_id.unwrap_or_default(),
+                    from,
+                    to,
+                ) {
+                    cx.notify();
+                    return;
+                }
                 self.state
                     .right_panel
                     .diff

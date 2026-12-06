@@ -327,15 +327,26 @@ impl crate::right_panel::diff::model::DiffState {
         true
     }
 
-    /// 登记一次检查点清单请求；返回的令牌由壳层回填。
-    pub fn begin_checkpoints(&mut self, token: Option<String>) {
+    /// 登记一次检查点清单请求；作用域或令牌变化即作废旧清单。
+    pub fn begin_checkpoints(&mut self, token: Option<String>, scope: Option<&(String, String)>) {
+        if scope.is_some() && self.checkpoint_scope.as_ref() != scope {
+            self.checkpoints.clear();
+            self.checkpoint_scope = scope.cloned();
+        }
         self.checkpoint_load = CheckpointListState::Loading;
         self.checkpoint_token = token;
     }
 
-    /// 应用检查点清单结果；`request_id` 不匹配即判为陈旧并丢弃。
-    pub fn apply_checkpoints(&mut self, request_id: &str, items: Vec<CheckpointCandidate>) -> bool {
-        if self.checkpoint_token.as_deref() != Some(request_id) {
+    /// 应用检查点清单结果；请求 ID 与作用域任一不匹配即判为陈旧并丢弃。
+    pub fn apply_checkpoints(
+        &mut self,
+        request_id: &str,
+        scope: &(String, String),
+        items: Vec<CheckpointCandidate>,
+    ) -> bool {
+        if self.checkpoint_token.as_deref() != Some(request_id)
+            || self.checkpoint_scope.as_ref() != Some(scope)
+        {
             return false;
         }
         self.checkpoints = items;
@@ -347,8 +358,12 @@ impl crate::right_panel::diff::model::DiffState {
     pub fn fail_checkpoints(
         &mut self,
         request_id: Option<&str>,
+        scope: Option<&(String, String)>,
         state: CheckpointListState,
     ) -> bool {
+        if scope.is_some() && self.checkpoint_scope.as_ref() != scope {
+            return false;
+        }
         match (request_id, self.checkpoint_token.as_deref()) {
             (Some(id), Some(token)) if id != token => return false,
             (Some(_), None) => return false,
@@ -359,9 +374,20 @@ impl crate::right_panel::diff::model::DiffState {
         true
     }
 
+    /// 对比响应是否仍是当前在途请求（请求 ID 与端点对同时匹配）。
+    pub fn compare_response_is_current(&self, request_id: &str, from: &str, to: &str) -> bool {
+        self.compare.token.as_deref() == Some(request_id)
+            && self
+                .compare_request
+                .as_ref()
+                .is_some_and(|(current_from, current_to)| current_from == from && current_to == to)
+    }
+
     /// 写入检查点对比概览（覆盖不完整也如实展示）。
     pub fn apply_compare(&mut self, files: usize, added: u32, deleted: u32, incomplete: bool) {
         self.compare = CheckpointCompareState {
+            token: self.compare.token.clone(),
+            endpoints: self.compare_request.clone(),
             loading: false,
             files,
             added,

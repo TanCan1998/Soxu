@@ -17,7 +17,7 @@ use crate::right_panel::diff::patch_view::patch_list;
 use crate::right_panel::diff::rows::{annotation_bar, checkpoint_status_line, split_narrow_hint};
 use crate::right_panel::diff::{DIFF_LIST_MAX_HEIGHT_PX, PatchState};
 use crate::right_panel::{
-    PanelHost, RightPanelCommand, RightPanelEmpty, RightPanelState, RowClick, ScrollSet, act,
+    PanelHost, RightPanelCommand, RightPanelEmpty, RightPanelState, RowClick, ScrollSet, act, cmd,
     weak_act, widgets,
 };
 use crate::theme::gpui_colors::Palette;
@@ -65,6 +65,24 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
         .selected(base_index)
         .on_toggle(toggle)
         .on_select(select);
+    // 清单不可用/失败时，基准下拉旁直接给重试，不让用户重新去开页签。
+    let base_retry = matches!(
+        state.diff.checkpoint_load,
+        crate::right_panel::CheckpointListState::Failed { .. }
+            | crate::right_panel::CheckpointListState::Unavailable { .. }
+    );
+    let retry_chip = widgets::toolbar_chip_state(
+        "diff-base-retry",
+        copy::CKPT_RETRY,
+        false,
+        base_retry,
+        palette,
+        None,
+        cx,
+    )
+    .when(base_retry, |chip| {
+        chip.on_click(cmd(cx, RightPanelCommand::RetryCheckpoints))
+    });
 
     div()
         .flex()
@@ -88,6 +106,13 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                         .flex_none()
                         .a11y(gpui::Role::Group, copy::DIFF_BASE_ARIA)
                         .child(dropdown),
+                )
+                .child(
+                    div()
+                        .id("diff-base-inline-retry")
+                        .debug_selector(|| "diff-base-inline-retry".into())
+                        .flex_none()
+                        .when(base_retry, |slot| slot.child(retry_chip)),
                 )
                 .child(widgets::toolbar_chip(
                     "diff-mode",
@@ -123,7 +148,7 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                         .child(copy::COMMIT_ACTION),
                 ),
         )
-        .children(checkpoint_status_line(state, palette))
+        .children(checkpoint_status_line(state, palette, cx))
 }
 
 /// 文件清单行：路径 + 行统计（点击选中该文件）。
