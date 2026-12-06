@@ -305,10 +305,10 @@ impl WorkbenchShell {
             // Wave C P1-3：选区引用 → 真实写入输入舱草稿（`ComposerView::append_quote`），
             // 与 `CopyToolText`（剪贴板）彻底分离，不再冒充“已复制”。
             crate::timeline::view::TimelineEvent::QuoteSelection { text } => {
-                if text.trim().is_empty() {
+                let Some(quoted) = quote_payload(text) else {
                     return;
-                }
-                let quoted = text.clone();
+                };
+                let quoted = quoted.to_owned();
                 self.composer.update(cx, |composer, cx| {
                     composer.append_quote(&quoted, window, cx);
                 });
@@ -320,5 +320,29 @@ impl WorkbenchShell {
                 );
             }
         }
+    }
+}
+
+/// 选区引用臂的纯投影：仅非空选区才写入输入舱草稿。
+///
+/// 拆成纯函数以便在无 GPUI 上下文的单测中验证「空选区不污染草稿」与
+/// 「原文（含换行）逐字透传」两条不变量；真正的草稿写入由
+/// `ComposerView::append_quote` 负责（其引用块渲染另有用例覆盖）。
+pub(super) fn quote_payload(text: &str) -> Option<&str> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote_payload;
+
+    #[test]
+    fn quote_payload_requires_non_blank_selection() {
+        assert_eq!(quote_payload(""), None);
+        assert_eq!(quote_payload("   \n\t "), None);
+        // 原文（含换行与行首空格）逐字透传，不在投影层裁剪。
+        let sample = "let x = 1;\n  let y = 2;";
+        assert_eq!(quote_payload(sample), Some(sample));
+        assert_eq!(quote_payload("  单行引用  "), Some("  单行引用  "));
     }
 }
