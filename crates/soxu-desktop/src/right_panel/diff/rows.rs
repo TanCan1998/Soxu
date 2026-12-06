@@ -286,7 +286,14 @@ pub(crate) fn annotation_bar<V: PanelHost>(
                 .flex_row()
                 .items_center()
                 .gap(px(spacing::SPACE_2_PX))
-                .child(div().flex_1().min_w_0().child(field.clone()))
+                .child(
+                    div()
+                        .id("annotation-input")
+                        .debug_selector(|| "annotation-input".into())
+                        .flex_1()
+                        .min_w_0()
+                        .child(field.clone()),
+                )
                 .child(action(
                     copy::ANN_CONFIRM,
                     "annotation-commit",

@@ -237,3 +237,90 @@ fn split_uneven_pair_clicks_use_real_indices_and_ignore_gap(cx: &mut TestAppCont
     click(&mut visual, "diff-split-half:2:1");
     assert_annotation_target(window, cx, 2, DiffSide::Old, 11);
 }
+
+fn open_split_annotation(
+    cx: &mut TestAppContext,
+) -> (
+    gpui::WindowHandle<WorkbenchShell>,
+    VisualTestContext,
+    Entity<soxu_ui::text_input::TextField>,
+) {
+    use gpui::Focusable;
+    let window = mount_split_patch(cx, "@@ -10,1 +20,1 @@\n-old\n+new");
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    visual.run_until_parked();
+    click(&mut visual, "diff-split-half:1:1");
+    for _ in 0..2 {
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    }
+    let field = window
+        .update(cx, |shell, _, cx| {
+            shell.right_panel.read(cx).annotation_field()
+        })
+        .expect("批注输入框");
+    assert!(visual.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window)));
+    (window, visual, field)
+}
+
+#[gpui::test]
+fn annotation_enter_quotes_in_composer_and_badge_deletes_without_reopening(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual, _) = open_split_annotation(cx);
+    visual.simulate_input("这里应补回归测试");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(
+                shell.composer.read(cx).draft_text(cx),
+                "> src/lib.rs:20 (新)\n> 这里应补回归测试\n"
+            );
+            assert!(shell.state.right_panel.diff.annotation_target.is_none());
+            assert_eq!(shell.state.right_panel.diff.annotations.len(), 1);
+        })
+        .expect("批注写入草稿");
+    click(&mut visual, "annotation-badge:new:20");
+    window
+        .update(cx, |shell, _, _| {
+            assert!(shell.state.right_panel.diff.annotations.is_empty());
+            assert!(shell.state.right_panel.diff.annotation_target.is_none());
+        })
+        .expect("徽标只删除对应批注");
+}
+
+#[gpui::test]
+fn annotation_ime_enter_and_escape_do_not_submit_or_close_draft(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (window, mut visual, field) = open_split_annotation(cx);
+    field.update_in(&mut visual, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, "预编辑", None, window, cx);
+    });
+    visual.simulate_keystrokes("enter");
+    assert!(field.read_with(&visual, |field, _| field.is_composing()));
+    visual.simulate_keystrokes("escape");
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.state.right_panel.diff.annotation_target.is_some());
+            assert!(shell.state.right_panel.diff.annotations.is_empty());
+            assert!(shell.composer.read(cx).draft_text(cx).is_empty());
+            assert!(field.read(cx).is_empty());
+        })
+        .expect("Esc 仅结束输入法预编辑");
+}
+
+#[gpui::test]
+fn annotation_escape_returns_focus_to_diff_panel(cx: &mut TestAppContext) {
+    let (window, mut visual, _) = open_split_annotation(cx);
+    visual.simulate_input("未确认的批注");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, window, cx| {
+            assert!(shell.state.right_panel.diff.annotation_target.is_none());
+            assert!(shell.diff_focus.is_focused(window));
+            assert!(shell.composer.read(cx).draft_text(cx).is_empty());
+        })
+        .expect("取消后还焦 Diff");
+}

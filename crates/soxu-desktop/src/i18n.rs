@@ -1906,7 +1906,7 @@ pub mod right_panel_text {
     /// 取消。
     pub const ANN_CANCEL: &str = "取消";
     /// 附着成功的可见反馈。
-    pub const ANN_CONFIRMED: &str = "评审意见已附着为审阅片段";
+    pub const ANN_CONFIRMED: &str = "评审意见已写入输入舱草稿";
     /// 复制意见。
     pub const ANN_COPY: &str = "复制意见";
     /// 行批注无障碍名。

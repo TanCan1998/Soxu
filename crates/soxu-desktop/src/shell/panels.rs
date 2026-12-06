@@ -1,10 +1,13 @@
 //! 右栏的呈现投影和跨页签的窗口资源。实际动作仍由工作台归约。
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, Render, Role, WeakEntity, Window, div, prelude::*,
-    px,
+    Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, Subscription, WeakEntity,
+    Window, div, prelude::*, px,
 };
-use soxu_ui::{a11y::A11yExt, text_input::TextField};
+use soxu_ui::{
+    a11y::A11yExt,
+    text_input::{TextField, TextInputEvent},
+};
 
 use super::{WorkbenchHost, WorkbenchShell};
 use crate::i18n::right_panel_text as copy;
@@ -204,6 +207,7 @@ pub(super) struct RightPanelView {
     terminal_focus: FocusHandle,
     filters: [Entity<TextField>; 3],
     annotation_field: Entity<TextField>,
+    annotation_subscription: Option<Subscription>,
     state: RightPanelState,
     terminal_gate: TerminalGate,
     width: f32,
@@ -228,6 +232,7 @@ impl RightPanelView {
             terminal_focus: cx.focus_handle(),
             filters,
             annotation_field: cx.new(|cx| TextField::new(copy::ANN_PLACEHOLDER, cx)),
+            annotation_subscription: None,
             state: RightPanelState::default(),
             terminal_gate: TerminalGate::default(),
             width: 0.0,
@@ -247,6 +252,11 @@ impl RightPanelView {
     #[cfg(test)]
     pub(super) fn snapshot(&self) -> &RightPanelState {
         &self.state
+    }
+
+    #[cfg(test)]
+    pub(super) fn annotation_field(&self) -> Entity<TextField> {
+        self.annotation_field.clone()
     }
 
     pub(super) fn terminal_focus(&self) -> &FocusHandle {
@@ -340,26 +350,34 @@ impl PanelHost for RightPanelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 批注草稿的确认需要读输入框正文：在这里就地取值，随命令一起送到壳层。
-        if command == RightPanelCommand::CommitAnnotationDraft {
-            let text = self.annotation_field.read(cx).text().to_owned();
-            let shell = self.shell.clone();
-            window.defer(cx, move |window, cx| {
-                let _ = shell.update(cx, |shell, cx| {
-                    shell.apply_right_panel_command(
-                        RightPanelCommand::CommitAnnotationDraft,
-                        Some(&text),
-                        window,
-                        cx,
-                    )
-                });
-            });
+        let draft_action = matches!(
+            command,
+            RightPanelCommand::CommitAnnotationDraft | RightPanelCommand::CancelAnnotationDraft
+        );
+        let field = self.annotation_field.read(cx);
+        if draft_action && field.is_composing() {
             return;
         }
+        let text =
+            (command == RightPanelCommand::CommitAnnotationDraft).then(|| field.text().to_owned());
+        let focus = matches!(command, RightPanelCommand::ToggleAnnotationDraft(_))
+            .then(|| field.focus_handle(cx));
+        let expected_target = self.state.diff.annotation_target.clone();
         let shell = self.shell.clone();
         window.defer(cx, move |window, cx| {
             let _ = shell.update(cx, |shell, cx| {
-                shell.apply_right_panel_command(command, None, window, cx)
+                if draft_action && shell.state.right_panel.diff.annotation_target != expected_target
+                {
+                    return;
+                }
+                shell.apply_right_panel_command(command, text.as_deref(), window, cx);
+                if let Some(focus) = focus {
+                    if shell.state.right_panel.diff.annotation_target.is_some() {
+                        soxu_ui::popup::focus_after_layout(focus, window);
+                    } else {
+                        shell.diff_focus.focus(window, cx);
+                    }
+                }
             });
         });
     }
@@ -381,7 +399,21 @@ impl PanelHost for RightPanelView {
 }
 
 impl Render for RightPanelView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.annotation_subscription.get_or_insert_with(|| {
+            cx.subscribe_in(
+                &self.annotation_field,
+                window,
+                |this, _, event: &TextInputEvent, window, cx| {
+                    let command = match event {
+                        TextInputEvent::Submitted => RightPanelCommand::CommitAnnotationDraft,
+                        TextInputEvent::Cancelled => RightPanelCommand::CancelAnnotationDraft,
+                        TextInputEvent::Changed => return,
+                    };
+                    this.send_panel_command(command, window, cx);
+                },
+            )
+        });
         #[cfg(test)]
         soxu_ui::redraw::drawing(cx.entity_id());
         let current = &self.scrolls[usize::from(self.drawer)];
@@ -413,16 +445,19 @@ impl Render for RightPanelView {
                     }
                 }),
             )
-            // `Esc` 还原全宽审阅：只在过滤输入态关闭时接管，不抢输入框的 Esc。
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified()
-                    || event.keystroke.key != "escape"
-                    || !this.state.review_full_width
-                    || this.state.filter_focus.is_some()
-                {
+                if event.keystroke.modifiers.modified() || event.keystroke.key != "escape" {
                     return;
                 }
-                this.send_panel_command(RightPanelCommand::ToggleReviewFullWidth, window, cx);
+                if this.state.active == crate::right_panel::RightPanelTab::Diff
+                    && this.state.diff.annotation_target.is_some()
+                {
+                    this.send_panel_command(RightPanelCommand::CancelAnnotationDraft, window, cx);
+                } else if this.state.review_full_width && this.state.filter_focus.is_none() {
+                    this.send_panel_command(RightPanelCommand::ToggleReviewFullWidth, window, cx);
+                } else {
+                    return;
+                }
                 cx.stop_propagation();
             }))
             .child(right_panel::render(
@@ -497,17 +532,24 @@ impl WorkbenchShell {
                 let text = annotation_text.unwrap_or_default();
                 let attached = self.state.right_panel.diff.commit_annotation(text);
                 if let Some(annotation) = attached {
+                    let anchor = annotation.key.anchor();
+                    let formatted = format!("{anchor}\n{}", annotation.text);
+                    self.composer.update(cx, |composer, cx| {
+                        composer.append_quote(&formatted, window, cx);
+                    });
                     self.toasts_push(
                         ToastLevel::Info,
                         copy::ANN_CONFIRMED.to_owned(),
-                        Some(annotation.key.anchor()),
+                        Some(anchor),
                         cx,
                     );
                 }
+                self.diff_focus.focus(window, cx);
                 cx.notify();
             }
             RightPanelCommand::CancelAnnotationDraft => {
                 self.state.right_panel.diff.cancel_annotation();
+                self.diff_focus.focus(window, cx);
                 cx.notify();
             }
             RightPanelCommand::RemoveAnnotation(key) => {
