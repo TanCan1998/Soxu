@@ -147,6 +147,10 @@ if ($plan.rust) {
     }
     Invoke-Step "[6/7] 运行全工作区 Rust 测试..." {
       cargo test --workspace --locked --jobs $rustJobs -- --test-threads=$env:RUST_TEST_THREADS
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # `cargo test` 默认目标集不含 examples/*.rs：不显式加 `--examples` 时，
+      # gallery.rs 里的 #[gpui::test] 在本地与远端 CI 都会静默隐身（L-047）。
+      cargo test -p soxu-ui --examples --locked --jobs $rustJobs -- --test-threads=$env:RUST_TEST_THREADS
     }
   } elseif ($pkgArgs.Count -gt 0) {
     Invoke-Step "[5/7] 运行增量 Clippy 检查 ($($plan.rustPackages -join ', '))..." {
@@ -154,6 +158,11 @@ if ($plan.rust) {
     }
     Invoke-Step "[6/7] 运行增量 Rust 测试 ($($plan.rustPackages -join ', '))..." {
       cargo test @pkgArgs --locked --jobs $rustJobs -- --test-threads=$env:RUST_TEST_THREADS
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # 命中 soxu-ui 时必须再跑 examples 目标，否则从库侧改动的示例回归不会被本地门禁拦住。
+      if (@($plan.rustPackages) -contains 'soxu-ui') {
+        cargo test -p soxu-ui --examples --locked --jobs $rustJobs -- --test-threads=$env:RUST_TEST_THREADS
+      }
     }
   } else {
     Write-Error "❌ 检测器给出 crates 范围但包列表为空，拒绝误跳过 Clippy 与测试"

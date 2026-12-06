@@ -1,5 +1,7 @@
 # Rust & Cargo 构建产物
 /target/
+# 主控审查缓存目录（并发审查各自独立，不得计入工作树脏文件）
+/target-review-*/
 **/*.rs.bk
 *.pdb
 

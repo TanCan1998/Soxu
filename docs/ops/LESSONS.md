@@ -26,8 +26,6 @@
 | `L-014` | 测试夹具后台维护 | 夹具 Git 命令必须与生产只读入口同源加 `-c maintenance.auto=false -c gc.auto=0`，且集中到唯一构造点；回归用 trace2 `child_start`/`child_exit`，启动与退出须同 `sid` + 同 `child_id`；正向对照加 `*autoDetach=false`；trace 目标须去掉 Windows `canonicalize` 的 `\\?\` 前缀（Git 会静默不写，UNC 需降为 `\\server\share`），`written=false` 一律判观察无效；trace 名在独占夹具根内唯一，不预删 | `L3 · Seen 3×` | 本文 / 波次验收（`SKILL.md`、防呆脚本均待主控落地） |
 | `L-024` | 前端预览生成物越界 | `build:preview` / 设计门禁会重写 `design-system/soxu/preview.html`（常不在任务的 Owned Paths 内）：跑完必 `git restore -- design-system/soxu/preview.html`，PR 不得携带该生成物；确需更新预览页另开设计系统任务 | `L3 · Seen 3×` | 本文 / 波次验收（`CODE_STANDARDS.md` 与防呆脚本待主控落地） |
 | `L-025` | 工作树创建、回收与合入判定 | 创建时显式传 `--path` 并核对 `git worktree list`（Paseo 可能空 stdout 但已建树，重复调用会生成 `-1` 后缀）；`gh pr merge --squash --delete-branch` 报 `failed to delete ... Permission denied` 时合并已生效：以 PR `state=MERGED` 与 `main` HEAD 为准，不要重跑合并。回收顺序为 `paseo workspace archive <wks>` → 确认 `git worktree list` 已无该树 → `git diff --stat main <branch>` 为空 → `git branch -D <branch>`；目录可能已被 Paseo 回收，禁止先 `git worktree remove --force`。若代理仍以该目录为 cwd，先 `paseo stop <agent>` 再归档 | `L2 · Seen 4×` | 本文 / 波次验收 |
-| `L-026` | Windows 进程身份与父链 | `ppid` 会被 PID 复用：父链归属必须同时满足「父仍在同一快照」且「父出生时间不晚于子」；`start_time == 0` 的身份只保留诊断/复核，**绝不下发 `taskkill`**，并让复核得到 `Unavailable(snapshot_identity_unverified)` | `L3 · Seen 1×` | `process_job.rs` / 本文 / 波次验收 |
-| `L-027` | ConPTY 读泵与取消证据 | Windows ConPTY 读端不保证 EOF；进程树证明与输出泵收敛必须分层，未收敛计入 `unconfirmed`/`timed_out`，**禁止调大 `PTY_PUMP_JOIN_GRACE`** 或清空证据。取消路径必用读终态判据：`CancelSynchronousIo` 成功 ≠ 读被中止，`ERROR_OPERATION_ABORTED(995)` 才算中止，`ERROR_BROKEN_PIPE(109)` 是 EOF；父进程 std 句柄被重定向时 ConPTY 子进程会绕开伪控制台，`CreateProcess` 期间须临时清空并恢复 std 句柄 | `L3 · Seen 2×` | `pty/backend.rs` / 本文 / 波次验收 |
 | `L-030` | PR 正文与最终 diff | 向已开 PR 追加提交后，正文里的范围/文件清单/证据会与最终 diff 脱节：每次追加提交都要重写正文的「改动范围/证据/已知边界」，合入前以 `gh pr diff --name-only` 对照正文自检，禁止沿用首版描述 | `L2 · Seen 1× (2026-11-30)` | 本文 / 波次验收 |
 | `L-031` | GPUI 程序预览取证与并发锁 | 七点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸；④ 阅读列宽必须是 `min(760, 实际中栏宽 − 导航轨占宽)`，空态不能暴露裁切，必须用非空夹具在右栏 Docked 验证；⑤ Windows GUI 采样会锁住 `target\release\*.exe`：先复制到 `%TEMP%` 再启动，禁止为解锁杀对端进程或另起 target 重编；⑥ `PrintWindow(PW_RENDERFULLCONTENT)` 若按 **client 尺寸**建图，窗口边框（本机 DPI 144 为 11 px）会让画面整体右移并把紧贴右缘的 UI 伪装成「右侧裁切」：必须按 **window 尺寸**建图，再用 `ClientToScreen(0,0)` 相对窗口原点的偏移裁出客户区，旧 client 尺寸图的 SHA 不得用于裁切判定；⑦ 结论更正后必须同批刷新 README、findings、manifest 与压缩包文件名，旧图只标记历史并退出验收；重新打包后逐文件复核字节/SHA，禁止沿用旧清单；⑧ 同场景重复取证 SHA 必须一致，与上一轮包同场景逐字节一致才能声称「渲染零回归」；⑨ `gpui-pre-windows 0.3.14` 关闭期打印无效句柄日志（`0x80070578`/`0x80040102`）属上游 `Drop` 关闭顺序噪声：只有 exit 0 + residual 0 + 句柄/线程从峰值回落三者同时成立才可如此判定，不得据此声称无泄漏，也不得靠升级依赖掩盖 | `L2 · Seen 5× (2026-11-30，#288/#290/#294 + 独立复核 + r3)` | 本文 / 程序预览验收（`CODE_STANDARDS.md` 晋升待主控落地） |
 | `L-032` | 子代理派发边界 | 子代理只执行主控分配的任务，**禁止**创建、派发或续派下一层 Paseo 代理；发现需要新代理时立即 `[BLOCKED / NEED-DECISION]` 上报，由主控统一派发 | `L2 · Seen 1× (2026-11-30)` | 本文 / `SKILL.md`（晋升 `AGENTS.md` 第三章第 4 条待主控排期） |
@@ -44,6 +42,8 @@
 | `L-043` | GPUI 焦点单一事实源与节点卸载还焦 | ① 过滤框快捷键（`/`）与 `Escape` 路由禁止用异步/局部布尔标记 `filter_focus` 替代真实 `FocusHandle::is_focused(window)`，否则鼠标或 `Tab` 进出后会吞字清空或让导航脱节；② 终端/子输入节点因断线、失能、工作区移除或非鼠标切页卸载时，即便外层容器仍可见，也必须在同步阶段检测实际焦点句柄并集中还焦至可见控件 | `L2 · Seen 1× (2026-12-05, #345)` | `shell.rs` / `ui/keyboard.rs` / 本文 |
 | `L-044` | Pi 缓存门禁隔离、锁进程回收与 `clean-targets` 保护 | ① 工作树运行 `pi` 生成 `.pi/agent/.agentrouter-*` 已精准入 `.gitignore`，严禁随手删运行期缓存；② Anode 进程锁 `target/debug/*.exe` 时核验 `ExecutablePath` 后仅回收该孤立 PID；③ `scripts/clean-targets.ps1` 已修为 `Test-IdleSeconds 30`（30 秒非 30 分钟）并默认保护 `preview-evidence` 不整目录误删，附 `scripts/tests/test-clean-targets.ps1` 回归 | `L2 · Seen 1× (2026-12-05, #345/#351)` | `.gitignore` / `scripts/clean-targets.ps1` / 本文 |
 | `L-045` | GPUI 抽屉/动效退场与预览包一致性 | ① `<900px`/`<1120px` 双断点抽屉必须把 `tab_group()` 换成显式双向 Tab 环绕（`soxu_ui::keynav::step_within`），且在退场动画帧阻断内部键入/聚焦、仅放行反向重开与卸载后延迟还焦，并用虚拟时钟补常规动效单测；② Anode 坐标点击需以实时客户区矩形换算并配合硬件扫描码测试 ConPTY；③ 预览包 r4 重新打包后必须用脚本核验包内 sidecar/matrix 与主源码 commit 及 SHA 同源，删除已失效历史条目防过时引用 | `L2 · Seen 1× (2026-12-05, #309)` | `shell.rs` / `desktop-preview-qa-r4` / 本文 |
+| `L-046` | Paseo `send` 长文本投递 | 严禁把含空格/`#` 的正文作为命令行位置参数传给 `paseo send`（PowerShell/批处理包装会在首个单词处截断，任务书变形为一行标题）；一律写入 UTF-8 文件走 `scripts/paseo-dispatch.ps1`（`--prompt-file` + SHA-256 核验），投递后回核代理日志里的 `user_message.text` 与文件全文一致 | `L2 · Seen 1× (2026-12-06, #353-FOLLOWUP)` | `scripts/paseo-dispatch.ps1` / 本文 |
+| `L-047` | `cargo test` 目标集盲区 | `cargo test` 默认目标集**不含** `examples/*.rs`：不加 `--all-targets` / `--examples` 时 `examples/gallery.rs` 里的 `#[gpui::test]` 在本地与远端 CI 双重隐身；凡含示例测试的 crate，本地 `check-all.ps1` 与 `ci.yml` 必须显式跑 `cargo test -p <crate> --examples --locked`，且两段日志合并进同一个 `cargo-test` 阶段证据 | `L2 · Seen 1× (2026-12-06, #351/#362)` | `scripts/check-all.ps1` / `.github/workflows/ci.yml` / 本文 |
 
 ---
 
@@ -316,6 +316,18 @@
 - **预防动作**：① 抽屉与模态层必须用 `soxu_ui::keynav::step_within` 实现双向 Tab 环绕，退场动画期间根节点捕获并截断键入/激活、仅放行反向重开（`Ctrl/Cmd+B`）并把 `RestoreLeftDrawerFocus` 延后至遮罩卸载帧，同时在 GPUI 常规动效下用虚拟时钟覆盖全路径单测；② Anode 实窗点击一律按实时 `ClientToScreen` 客户区换算并配合硬件扫描码验证 ConPTY；③ 重新打包 `r4`（及清理主检出 `target/debug`）后必须用脚本逐文件复核 ZIP/manifest SHA-256 与源码 commit 一致性，清除失效矩阵历史行，且清缓存严禁对含 `target/preview-evidence/` 的根目录跑整树递归删除。
 - **验证方式**：PR `#349` R1–R4 审核 `P0=0/P1=0/P2=0`，桌面 560 测试全绿，`r4` 包 13/13 + `manifest.json`（ZIP `7,523,386 B` / `BD5F0687...`）双次冷启动截图逐字节一致且与 `32c71a2` 主线源码零代码差异。
 
+### `L-046` Paseo `send` 长文本不得走命令行位置参数
+
+- **场景与根因**（`Seen 1× (2026-12-06, #353-FOLLOWUP)`）：多行任务书直接作为 `paseo send` 的位置参数传入时，Windows 侧 PowerShell/批处理包装按空白切分参数，`#` 与空格使其在首个单词处截断，代理收到的 `user_message.text` 只剩一行标题，任务书正文丢失而调用侧退出码仍为 0。
+- **预防动作**：多行任务书一律写入 UTF-8 文件，经 `scripts/paseo-dispatch.ps1` 以 `--prompt-file` 投递并核验 SHA-256；投递后必须回核目标代理日志里的 `user_message.text` 与文件全文逐字一致，缺失或截断时向同一代理补发并复核，不得以退出码 0 代替全文送达。
+- **验证方式**：本波任务书经 `--prompt-file` 投递后日志全文与源文件一致（含 `#353`、`B1–B6` 等含空格/井号片段），开工回执可完整引用任务书小节。
+
+### `L-047` `cargo test` 默认目标集不含 `examples/*.rs`
+
+- **场景与根因**（`Seen 1× (2026-12-06, #351/#362)`）：Wave A1 审核发现 7/12 项示例测试失败未在本地门禁与远端 CI 暴露——`cargo test --workspace` 与 `cargo test -p soxu-ui` 均不编译 `examples/gallery.rs`，其中的 `#[gpui::test]` 从未执行，分段数变更类回归因此双重隐身。
+- **预防动作**：本地 `scripts/check-all.ps1` 在 `[6/7]` 的 `workspace` 分支与命中 `soxu-ui` 的增量分支显式追加 `cargo test -p soxu-ui --examples --locked`；`.github/workflows/ci.yml` 的 `Run scoped unit & integration tests` 在 `RUST_SCOPE=workspace` 或包参数含 `soxu-ui` 时同口径追加，示例日志合并进同一份 `cargo-test` 阶段证据（计数由采集脚本汇总全部 `test result` 行）。
+- **验证方式**：`verify-ci-gate.ps1 -Mode Contract` 与 `test-ci-gate.ps1` 静态断言仍全部满足（阶段名、`-ExitCode`、采集调用形态不变）；断开示例测试后本地门禁与 CI 均可复现失败。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -342,4 +354,6 @@
 - `L-020` 同因扩围由主控裁决并入同一 PR：`L2 · Seen 1×`，扩白名单与停机上报流程已纳入 `AGENTS.md` 与 `SKILL.md` 常规协议，为给 `L-043` 腾出活跃位归档，详情保留在第三节。
 - `L-028` 本地门禁被外层超时终止时先查作用域计划：`L2 · Seen 1×`，`detect-check-scope` 与退出码判据已稳定多波且仅留存低频参考，为给 `L-044` 腾出活跃位归档，详情保留在第三节。
 - `L-029` 预览伺服旧产物（`4176`/`4177` `dist-preview/` vs `dist/`）：`L3 · Seen 3× (2026-11-30)`，属历史 Web/PWA 预览双产物伺服口径，当前交付重心已稳态收敛至 GPUI 程序版 `r4` 且连续多波零复发，为给 `L-045` 腾出活跃位归档，详情保留在第三节。
-- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024` ~ `L-027`、`L-030` ~ `L-045`（共 25 条，仍在上限；再加新条目前须先归档一条）
+- `L-026` Windows 进程身份与父链：`L3 · Seen 1×`，已由 `crates/soxu-core` `process_job.rs` 纯逻辑回归与 `AGENTS.md` 第一章安全红线（未核实身份绝不终止进程）机器防呆，连续多波零复发，为给 `L-046` 腾出活跃位归档，规则正文保留在第三节。
+- `L-027` ConPTY 读泵与取消证据：`L3 · Seen 2×`，`PTY_PUMP_JOIN_GRACE` 与读终态判据已由 `pty/backend.rs` 回归用例与 `L-034` 归因流程固化，`#245` 长期挂起期间不再依赖派发前记忆，为给 `L-047` 腾出活跃位归档，规则正文保留在第三节。
+- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024`、`L-025`、`L-030` ~ `L-047`（共 25 条，仍在上限；再加新条目前须先归档一条）
