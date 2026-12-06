@@ -11,6 +11,12 @@ use crate::theme::tokens;
 pub const SHEET_ENTER_MS: u64 = 220;
 /// 抽屉退场时长。
 pub const SHEET_EXIT_MS: u64 = 150;
+/// 页签左右内边距。
+const TAB_PADDING_X_PX: f32 = 10.0;
+/// 页签最大宽度（超出后截断标题）。
+const TAB_MAX_WIDTH_PX: f32 = 200.0;
+/// 角标左右内边距。
+const BADGE_PADDING_X_PX: f32 = 5.0;
 
 /// 40px 页签条中的单个页签。
 #[derive(gpui::IntoElement)]
@@ -80,8 +86,8 @@ impl RenderOnce for TabItem {
             .items_center()
             .gap(px(6.0))
             .h(px(40.0))
-            .px(px(10.0))
-            .max_w(px(200.0))
+            .px(px(TAB_PADDING_X_PX))
+            .max_w(px(TAB_MAX_WIDTH_PX))
             .rounded(px(tokens::radius::RADIUS_SM_PX))
             .role(gpui::Role::Tab)
             .aria_label(self.label.clone())
@@ -111,7 +117,7 @@ impl RenderOnce for TabItem {
         if let Some(badge) = self.badge {
             tab = tab.child(
                 div()
-                    .px(px(5.0))
+                    .px(px(BADGE_PADDING_X_PX))
                     .rounded_full()
                     .bg(palette.semantic_accent_soft)
                     .text_size(px(tokens::typography::TEXT_MICRO_PX))

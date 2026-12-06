@@ -128,7 +128,6 @@ macro_rules! brand_icons {
         pub enum BrandIcon {
             $(
                 $(#[$meta])*
-                #[doc = concat!("品牌 `", $name, "`。")]
                 $variant,
             )*
         }
@@ -193,9 +192,37 @@ impl Icon {
 }
 
 impl BrandIcon {
+    /// 官方品牌色（与 `apps/mobile-web/src/components/AgentIcon.tsx` 的
+    /// `AGENT_BRAND_COLORS` 一致）；未指定官方色的品牌返回 `None`，表示随主题前景色。
+    pub fn brand_color(self) -> Option<Hsla> {
+        match self {
+            Self::Claude => Some(crate::theme::palette::solid_hsla(
+                crate::theme::palette::brand::CLAUDE,
+            )),
+            Self::Agy => Some(crate::theme::palette::solid_hsla(
+                crate::theme::palette::brand::AGY,
+            )),
+            Self::Qwen => Some(crate::theme::palette::solid_hsla(
+                crate::theme::palette::brand::QWEN,
+            )),
+            Self::Codex | Self::Pi | Self::OpenCode | Self::Copilot | Self::Soxu => None,
+        }
+    }
+
     /// 按给定逻辑尺寸渲染品牌矢量；多色资产（如 Codex 渐变）保持原始配比。
     pub fn render(self, size: f32) -> Svg {
         svg().path(self.path()).w(px(size)).h(px(size)).flex_none()
+    }
+
+    /// 按官方品牌色渲染；无官方色者回落到传入色板的前景色。
+    pub fn render_in(self, size: f32, palette: &crate::theme::Palette) -> Svg {
+        let color = self.brand_color().unwrap_or(palette.text_primary);
+        svg()
+            .path(self.path())
+            .w(px(size))
+            .h(px(size))
+            .flex_none()
+            .text_color(color)
     }
 }
 

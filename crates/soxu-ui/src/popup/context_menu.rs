@@ -10,6 +10,11 @@ use gpui::{
 use super::menu::{Menu, MenuItem, MenuState};
 use super::popover::{PopupState, PopupSurface};
 
+/// 上下文菜单默认宽度。
+const CONTEXT_MENU_WIDTH_PX: f32 = 240.0;
+/// 上下文菜单默认估测高度（用于四边翻转）。
+const CONTEXT_MENU_HEIGHT_PX: f32 = 320.0;
+
 type SelectHandler = Rc<dyn Fn(&ElementId, &mut Window, &mut App)>;
 
 /// 上下文菜单：`PopupSurface`（指针锚点、无触发器矩形）+ `Menu` 的组合封装。
@@ -45,8 +50,8 @@ impl ContextMenu {
             items,
             position: Point::default(),
             size: Size {
-                width: px(240.0),
-                height: px(320.0),
+                width: px(CONTEXT_MENU_WIDTH_PX),
+                height: px(CONTEXT_MENU_HEIGHT_PX),
             },
             trigger_bounds: None,
             title: None,

@@ -30,7 +30,11 @@ impl RenderOnce for Keycap {
             .text_color(palette.text_tertiary)
             .a11y(
                 gpui::Role::Label,
-                SharedString::from(format!("按键 {}", self.keys)),
+                SharedString::from(
+                    crate::labels::current(cx)
+                        .keycap_label
+                        .replace("{}", self.keys.as_ref()),
+                ),
             )
             .child(self.keys)
     }

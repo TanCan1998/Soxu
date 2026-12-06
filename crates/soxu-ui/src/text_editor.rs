@@ -4,6 +4,9 @@
 //! 不派发；`PressEnter` 只在非组合态派发，Shift+Enter 由编辑器自己插入换行；组合期
 //! `Enter` / `Shift+Enter` / `Mod+Enter` / `Esc` 全部吞掉，绝不提交或取消。
 
+/// 光标竖线宽度（亚像素宽度保证高 DPI 下不断线）。
+const CARET_WIDTH_PX: f32 = 1.5;
+
 mod layout;
 
 use std::{cell::Cell, ops::Range, rc::Rc};
@@ -494,8 +497,9 @@ impl Render for TextEditorState {
         } else {
             window.viewport_size().width.max(px(1.0))
         };
+        // 空内容占位文案提高一档对比度（text_ghost 仅保留给禁用态）。
         let color = if empty {
-            palette.text_ghost
+            palette.text_tertiary
         } else {
             palette.text_primary
         };
@@ -618,7 +622,7 @@ impl Render for TextEditorState {
                             window.paint_quad(fill(
                                 Bounds::new(
                                     bounds.origin + caret + point(px(0.0), px(2.0)),
-                                    size(px(1.5), row - px(4.0)),
+                                    size(px(CARET_WIDTH_PX), row - px(4.0)),
                                 ),
                                 palette.text_primary,
                             ));

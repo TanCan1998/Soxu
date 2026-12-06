@@ -35,6 +35,17 @@ pub fn translucent_hsla(token: u32) -> Hsla {
     rgba(token).into()
 }
 
+/// 官方品牌色常量：与 `apps/mobile-web/src/components/AgentIcon.tsx` 的
+/// `AGENT_BRAND_COLORS` 一致，属于外部品牌口径，不参与主题插值。
+pub mod brand {
+    /// 克劳德（Claude Code）品牌色。
+    pub const CLAUDE: u32 = 0xD97757;
+    /// Antigravity 品牌色。
+    pub const AGY: u32 = 0x4388F0;
+    /// Qwen Code 品牌色。
+    pub const QWEN: u32 = 0x615CED;
+}
+
 /// 语义色板：把一组语义令牌映射为 GPUI [`Hsla`]，供视图直接着色。
 ///
 /// 每个字段都在文档注释中标明其对应的源令牌路径，保证与 `tokens.json` 的映射可审计。

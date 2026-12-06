@@ -32,7 +32,10 @@ pub struct UiLabels {
     /// 快捷键录制占位提示。
     pub shortcut_press_new: SharedString,
     /// 关闭类操作的通用名称。
+    /// 键帽无障碍名称模板（`{}` 为按键文案）。
     pub close: SharedString,
+    /// 键帽无障碍名称模板（`{}` 为按键文案）。
+    pub keycap_label: SharedString,
 }
 
 impl Default for UiLabels {
@@ -45,18 +48,23 @@ impl UiLabels {
     /// 简体中文默认文案（与原硬编码值逐字一致）。
     pub fn zh_cn() -> Self {
         Self {
-            cut: SharedString::from("剪切"),
-            copy: SharedString::from("复制"),
-            paste: SharedString::from("粘贴"),
-            select_all: SharedString::from("全选"),
-            undo: SharedString::from("撤销"),
-            redo: SharedString::from("重做"),
-            editor_aria_label: SharedString::from("输入指令"),
-            dialog_aria_label: SharedString::from("对话框"),
-            segmented_aria_label: SharedString::from("分段选择"),
-            shortcut_recording: SharedString::from("正在录制快捷键"),
-            shortcut_press_new: SharedString::from("按下新组合…"),
-            close: SharedString::from("关闭"),
+            cut: SharedString::from("\u{526a}\u{5207}"),   // "剪切"
+            copy: SharedString::from("\u{590d}\u{5236}"),  // "复制"
+            paste: SharedString::from("\u{7c98}\u{8d34}"), // "粘贴"
+            select_all: SharedString::from("\u{5168}\u{9009}"), // "全选"
+            undo: SharedString::from("\u{64a4}\u{9500}"),  // "撤销"
+            redo: SharedString::from("\u{91cd}\u{505a}"),  // "重做"
+            editor_aria_label: SharedString::from("\u{8f93}\u{5165}\u{6307}\u{4ee4}"), // "输入指令"
+            dialog_aria_label: SharedString::from("\u{5bf9}\u{8bdd}\u{6846}"), // "对话框"
+            segmented_aria_label: SharedString::from("\u{5206}\u{6bb5}\u{9009}\u{62e9}"), // "分段选择"
+            shortcut_recording: SharedString::from(
+                "\u{6b63}\u{5728}\u{5f55}\u{5236}\u{5feb}\u{6377}\u{952e}",
+            ), // "正在录制快捷键"
+            shortcut_press_new: SharedString::from(
+                "\u{6309}\u{4e0b}\u{65b0}\u{7ec4}\u{5408}\u{2026}",
+            ), // "按下新组合…"
+            close: SharedString::from("\u{5173}\u{95ed}"),                                // "关闭"
+            keycap_label: SharedString::from("\u{6309}\u{952e} {}"), // "按键 {}"
         }
     }
 

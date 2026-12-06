@@ -3,6 +3,9 @@
 use super::common::*;
 
 /// 快捷键录制器：展示态与录制态分离，录制中吞掉按键交给宿主。
+/// 录制按钮高度。
+const RECORDER_HEIGHT_PX: f32 = 28.0;
+
 #[derive(gpui::IntoElement)]
 pub struct ShortcutRecorder {
     id: ElementId,
@@ -62,7 +65,7 @@ impl RenderOnce for ShortcutRecorder {
             .items_center()
             .justify_center()
             .min_w(px(96.0))
-            .h(px(28.0))
+            .h(px(RECORDER_HEIGHT_PX))
             .px(px(8.0))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()

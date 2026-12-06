@@ -58,13 +58,13 @@ impl WaveA2 {
             grid = grid.child(
                 column(spacing::SPACE_1_PX)
                     .items_center()
-                    .child(brand.render(24.0))
+                    .child(brand.render_in(24.0, &palette))
                     .child(caption(palette, brand.name())),
             );
         }
         section(
             "wave-a2-brands",
-            "7 大 CLI 官方品牌矢量与 Soxu 双几何徽标",
+            "7 大 CLI 官方品牌矢量（官方品牌色）与 Soxu 双几何徽标",
             panel("wave-a2-brands-panel", "品牌图标", grid),
         )
     }

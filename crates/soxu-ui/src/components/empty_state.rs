@@ -8,6 +8,9 @@ use gpui::{
 use crate::assets::Icon;
 use crate::theme::{state as theme_state, tokens};
 
+/// 说明文案最大宽度，避免长句撑满整块面板。
+const EMPTY_STATE_MAX_WIDTH_PX: f32 = 320.0;
+
 /// 居中空态占位。
 #[derive(gpui::IntoElement)]
 pub struct EmptyState {
@@ -66,7 +69,7 @@ impl RenderOnce for EmptyState {
         if let Some(description) = self.description {
             column = column.child(
                 div()
-                    .max_w(px(320.0))
+                    .max_w(px(EMPTY_STATE_MAX_WIDTH_PX))
                     .text_size(px(tokens::typography::TEXT_CAPTION_PX))
                     .text_color(palette.text_secondary)
                     .child(description),

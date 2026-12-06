@@ -304,6 +304,9 @@ fn step(items: &[MenuItem], from: Option<usize>, delta: isize) -> Option<usize> 
 type SelectHandler = Rc<dyn Fn(&ElementId, &mut Window, &mut App)>;
 
 /// 菜单面板：键盘可导航、禁用项保留占位、危险项绯红前景。
+/// 菜单面板最小宽度。
+const MENU_MIN_WIDTH_PX: f32 = 220.0;
+
 #[derive(gpui::IntoElement)]
 pub struct Menu {
     id: ElementId,
@@ -349,7 +352,7 @@ impl RenderOnce for Menu {
             .id(self.id)
             .flex()
             .flex_col()
-            .min_w(px(220.0))
+            .min_w(px(MENU_MIN_WIDTH_PX))
             .py(px(4.0))
             .role(gpui::Role::Menu)
             .key_context("SoxuMenu");
@@ -518,7 +521,8 @@ impl RenderOnce for Menu {
 /// 注册菜单键位：`SoxuMenu` 与 `SoxuMenu > TextInput` / `SoxuMenu > Input`。
 ///
 /// 全部使用字面平台键名，绝不向 `KeyBinding::new` 传 `"secondary-"`（会在解析期 panic）。
-/// 菜单键位必须在 `text_input` 之后注册，保证浮层内的输入框优先消费文本编辑按键。
+/// GPUI 按 `KeyContext` **深度优先**匹配、同深度才看注册顺序；`SoxuMenu > Input` 因
+/// 上下文更深而天然优先于菜单层，无需依赖本函数的注册时机。
 pub fn init(cx: &mut App) {
     let mut bindings = Vec::new();
     for context in ["SoxuMenu", "SoxuMenu > TextInput", "SoxuMenu > Input"] {

@@ -3,6 +3,9 @@
 use super::common::*;
 
 /// 分段控制器：指示条按选中序号等分，弹簧推进由 `with_animation` 驱动。
+/// 分段控制器高度（与 32px 命中区留 2px 内边距）。
+const SEGMENTED_HEIGHT_PX: f32 = 28.0;
+
 #[derive(gpui::IntoElement)]
 pub struct Segmented {
     id: ElementId,
@@ -65,7 +68,7 @@ impl RenderOnce for Segmented {
             .flex()
             .items_center()
             .w(self.width)
-            .h(px(28.0))
+            .h(px(SEGMENTED_HEIGHT_PX))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .bg(palette.surface_inset)
             .border_1()

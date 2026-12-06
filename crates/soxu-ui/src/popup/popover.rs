@@ -19,6 +19,9 @@ pub const POPUP_ENTER_MS: u64 = 160;
 /// 退场时长（`ease_fast`）。
 pub const POPUP_EXIT_MS: u64 = 120;
 
+/// 浮层最小可用高度：视口再小也保留一行菜单的可交互区。
+const POPUP_MIN_HEIGHT_PX: f32 = 64.0;
+
 /// 浮层内容渲染闭包：延迟到真正渲染帧再构建子树。
 type PanelRenderer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -487,7 +490,7 @@ impl RenderOnce for PopupSurface {
         let weak_dismiss = state.downgrade();
         let weak_keys = state.downgrade();
         // 视口高度决定菜单可用高度：扣除上下 8px 边距，超出后由内部滚动条承接。
-        let max_height = (work_area.size.height - px(2.0 * self.gap)).max(px(64.0));
+        let max_height = (work_area.size.height - px(2.0 * self.gap)).max(px(POPUP_MIN_HEIGHT_PX));
         let debug = self.debug.clone();
         let scroll_id = SharedString::from(format!("popup-scroll-{:?}", self.id));
         let body = div()

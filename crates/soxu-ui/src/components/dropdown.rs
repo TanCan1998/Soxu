@@ -3,6 +3,9 @@
 use super::common::*;
 
 /// 下拉浮层：与 popup 模块共享工作区钳制，条目带禁用与选中态。
+/// 下拉面板最小宽度（保证长选项可读且不撑破容器）。
+const DROPDOWN_MIN_WIDTH_PX: f32 = 136.0;
+
 #[derive(gpui::IntoElement)]
 pub struct Dropdown {
     id: ElementId,
@@ -153,7 +156,7 @@ impl RenderOnce for Dropdown {
                 .occlude()
                 .key_context("Menu")
                 .role(gpui::Role::ListBox)
-                .min_w(px(136.0))
+                .min_w(px(DROPDOWN_MIN_WIDTH_PX))
                 .rounded(px(tokens::radius::RADIUS_MD_PX))
                 .border_1()
                 .border_color(palette.border_strong)
