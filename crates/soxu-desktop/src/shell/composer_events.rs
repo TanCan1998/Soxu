@@ -283,6 +283,9 @@ impl WorkbenchShell {
                     cx,
                 );
             }
+            // 统一剪贴板通道：工具卡「复制摘要/输出」与选区浮层「复制回答」共用本臂，
+            // Toast 文案固定为 `copy::TOOL_CONTENT_COPIED`；按来源细分文案登记为 R1 P2-2，
+            // 随 Wave E i18n 三语收口（不得在本臂内写死裸中文）。
             crate::timeline::view::TimelineEvent::CopyToolText { text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 self.toasts_push(

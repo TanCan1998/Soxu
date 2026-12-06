@@ -185,6 +185,48 @@ fn changed_files_visibility_collapses_three_and_caps_twelve() {
     assert_eq!(few.visible(), 3);
 }
 
+/// P2-1：五类卡片 → `TimelineRow` 投影（拆分前 `cards_project_into_timeline_rows` 的平移）。
+#[test]
+fn five_card_kinds_project_into_timeline_rows() {
+    use crate::timeline::model::{RowTone, TimelineRowKind};
+
+    // 1. 只读探索聚合：折叠态正文行数收敛到 4 条预览。
+    let read = ReadGroupCard::new(paths(6), 42, 400).row(1);
+    assert_eq!(read.kind, TimelineRowKind::ToolCard);
+    assert!(read.title.contains("已检索并读取 6 个文件"));
+    assert_eq!(read.body_lines, ACTIVITY_PREVIEW_LIMIT);
+    assert!(!read.expanded);
+
+    // 2. 文件编辑：正文行数 = +/- 合计。
+    let edit = EditCard::new("crates/soxu-core/src/lib.rs", 24, 5).row(2);
+    assert_eq!(edit.kind, TimelineRowKind::ToolCard);
+    assert_eq!(edit.body_lines, 29);
+    assert_eq!(edit.tone, RowTone::Neutral);
+
+    // 3. 终端：失败 → 绯红且默认展开；运行中 → 电光蓝。
+    let failing = TerminalCard::new("cargo clippy", Some(101), 900).row(3);
+    assert_eq!(failing.tone, RowTone::Danger);
+    assert!(failing.expanded);
+    let running = TerminalCard::new("pnpm build", None, 300).row(4);
+    assert_eq!(running.tone, RowTone::Running);
+    assert!(!running.expanded);
+
+    // 4. MCP：副标题携带路由来源标签。
+    let mcp = McpCard::new("aoci", "aoci_maintain", McpRoute::DirectWorkspace, 300).row(5);
+    assert_eq!(
+        mcp.subtitle.as_deref(),
+        Some(McpRoute::DirectWorkspace.label())
+    );
+
+    // 5. 子代理：待审批 → 琥珀且展开。
+    let mut sub = SubagentCard::new("pi", "coding-high", "巡检文档");
+    sub.pending_approval = true;
+    let row = sub.row(6);
+    assert_eq!(row.kind, TimelineRowKind::ToolCard);
+    assert_eq!(row.tone, RowTone::NeedsInput);
+    assert!(row.expanded);
+}
+
 #[test]
 fn activity_groups_merge_only_consecutive_same_kind() {
     let groups = merge_activity_groups(&[

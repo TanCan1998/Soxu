@@ -168,7 +168,7 @@ impl TimelineView {
                 .gap(px(spacing::SPACE_1_PX))
                 .p(px(spacing::SPACE_2_PX))
                 .rounded(px(radius::RADIUS_XS_PX))
-                .bg(palette.surface_canvas)
+                .bg(output_surface(palette, target))
                 .font_family(crate::font::FontConfig::default().effective_code_family())
                 .text_size(px(crate::timeline::geometry::TEXT_CAPTION_PX))
                 .text_color(palette.text_primary);
@@ -206,7 +206,7 @@ impl TimelineView {
                                 .id("tool-output-content")
                                 .p(px(spacing::SPACE_2_PX))
                                 .rounded(px(radius::RADIUS_XS_PX))
-                                .bg(palette.surface_canvas)
+                                .bg(output_surface(palette, target))
                                 .font_family(
                                     crate::font::FontConfig::default().effective_code_family(),
                                 )
@@ -255,5 +255,16 @@ impl TimelineView {
         }
         let _ = cx;
         details
+    }
+}
+
+/// 工具输出区底色：终端命令用 `#050505` 黑匣子令牌，其余卡片用画布底色。
+///
+/// 设计基准：`pages/03-timeline-tools-and-checkpoints.md` §2 第 3 条（`#050505` 终端黑匣子）。
+fn output_surface(palette: &Palette, target: &ToolTarget) -> gpui::Hsla {
+    if matches!(target.kind, crate::timeline::model::ToolKind::Terminal) {
+        palette.surface_terminal
+    } else {
+        palette.surface_canvas
     }
 }

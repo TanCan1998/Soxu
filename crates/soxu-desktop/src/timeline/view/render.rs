@@ -445,6 +445,8 @@ impl TimelineView {
                     &focus,
                     palette,
                 );
+                // 复用 `CopyToolText` 作为统一剪贴板通道：壳层 Toast 文案为「已复制工具卡内容」，
+                // 本按钮与工具卡复制共用同一通道，文案差异登记为 R1 P2-2，待 Wave E i18n 收口。
                 activate(button, cx, move |_, _, cx| {
                     cx.emit(super::TimelineEvent::CopyToolText {
                         text: copy_text.clone(),

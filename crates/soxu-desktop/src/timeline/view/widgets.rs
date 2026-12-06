@@ -6,7 +6,6 @@ use soxu_ui::a11y::A11yExt;
 use soxu_ui::assets::Icon;
 use soxu_ui::keynav::ActivationExt;
 
-use crate::composer::hsla_transparent;
 use crate::theme::gpui_colors;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::tokens::{radius, spacing};
@@ -150,5 +149,5 @@ pub(super) fn card_button(
 
 /// 透明描边占位（避免按钮位跳动）。
 pub(super) fn transparent_border() -> Hsla {
-    hsla_transparent()
+    gpui::transparent_black()
 }
