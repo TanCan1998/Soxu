@@ -439,6 +439,19 @@ jobs:
           $start = Get-Date
           & cargo @cargoArgs 2>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
+          # `cargo test` 的默认目标集不含 examples/*.rs：不显式加 `--examples` 时，
+          # gallery.rs 里的 #[gpui::test] 在本地与远端 CI 都会静默隐身（L-047）。
+          # 两段日志合并为同一份 cargo-test 证据，计数由采集脚本汇总全部 test result 行。
+          $needsExamples = ($env:RUST_SCOPE -eq 'workspace') -or (@($pkgArgs) -contains 'soxu-ui')
+          if ($needsExamples) {
+            $examplesLog = Join-Path $env:RUNNER_TEMP 'cargo-test-examples.log'
+            $examplesArgs = @('test', '-p', 'soxu-ui', '--examples', '--locked')
+            Write-Host "示例目标: cargo $($examplesArgs -join ' ')"
+            & cargo @examplesArgs 2>&1 | Tee-Object -FilePath $examplesLog
+            $examplesCode = $LASTEXITCODE
+            Get-Content -LiteralPath $examplesLog -Encoding utf8 | Add-Content -LiteralPath $log -Encoding utf8
+            if ($code -eq 0) { $code = $examplesCode }
+          }
           $ms = ((Get-Date) - $start).TotalMilliseconds
           pwsh -NoProfile -File scripts/collect-ci-evidence.ps1 -Mode Stage -StagesPath $stages -Name cargo-test `
             -Command ('cargo ' + ($cargoArgs -join ' ')) -ExitCode $code -DurationMs $ms -LogPath $log
@@ -553,6 +566,10 @@ jobs:
 
       - name: Check design tokens sync
         run: node ../../scripts/sync-design-tokens.mjs --check
+
+      # Wave A1 新增三语同源生成器：移动端只靠 build 不会发现词典漂移，必须显式 --check。
+      - name: Check i18n source sync (zh-CN / zh-TW / en-US)
+        run: node ../../scripts/sync-i18n.mjs --check
 
       - name: Build standalone desktop preview
         run: pnpm run build:preview
