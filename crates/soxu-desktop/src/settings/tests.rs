@@ -93,6 +93,7 @@ fn geometry_switches_at_640() {
 
     let mobile = SettingsGeometry::for_window(639.0);
     assert_eq!(mobile.layout, SettingsLayout::MobileDrawer);
+    assert_eq!(mobile.width, 639.0);
     assert!(mobile.row_height() >= 44.0);
     assert_eq!(MOBILE_ROW_HEIGHT_PX, sizing::TOUCH_HIT_MIN_PX);
     assert_eq!(
@@ -118,6 +119,14 @@ fn open_captures_and_escape_restores_focus() {
     assert!(dialog.handle_escape());
     assert_eq!(dialog.effective_context(), "ComposerInput");
     assert!(!dialog.handle_escape());
+}
+
+#[test]
+fn escape_without_previous_layer_falls_back_to_global() {
+    let mut dialog = SettingsDialog::new();
+    assert!(dialog.open_dialog());
+    assert!(dialog.handle_escape());
+    assert_eq!(dialog.effective_context(), "WorkbenchGlobal");
 }
 
 #[test]
@@ -196,9 +205,11 @@ fn validate_reports_out_of_range_values() {
     let mut dialog = SettingsDialog::new();
     dialog.preferences_for_test().ui_font_size = 30;
     dialog.preferences_for_test().tab_size = 3;
+    dialog.preferences_for_test().probe_interval_sec = 45;
     let issues = dialog.validate();
     assert!(issues.contains(&"ui_font_size"));
     assert!(issues.contains(&"tab_size"));
+    assert!(issues.contains(&"probe_interval_sec"));
     assert!(!issues.contains(&"code_font_size"));
 }
 
@@ -206,7 +217,11 @@ fn validate_reports_out_of_range_values() {
 fn defaults_match_design_choices() {
     let dialog = SettingsDialog::new();
     assert!(dialog.validate().is_empty());
-    assert_eq!(dialog.appearance_summary().len(), 7);
+    let summary = dialog.appearance_summary();
+    assert_eq!(summary.len(), 7);
+    assert_eq!(summary[0], ("主题模式", "纯黑深色".to_owned()));
+    assert_eq!(summary[1], ("界面语言", "zh-CN".to_owned()));
+    assert_eq!(summary[2], ("主题强调色", "翡翠".to_owned()));
     assert_eq!(ACCENT_PRESET_COUNT, 6);
     assert_eq!(LOCALE_PRESETS.len(), 3);
     assert_eq!(PROBE_INTERVAL_CHOICES_SECS, [15, 30, 60]);
