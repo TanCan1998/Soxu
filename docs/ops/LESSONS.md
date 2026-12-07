@@ -32,7 +32,6 @@
 | `L-033` | 指针状态机（GPUI 类） | 自绘可点击控件的「按下」必须**双路径清理**：`on_mouse_up` 只在 `hitbox.is_hovered(window)` 为真时回调，故还须绑 `on_mouse_up_out` 清 `pressed`（按住拖出时仍保持按下态，仅松开时清），否则按钮永久停在按下色 | `L2 · Seen 1×` | `ui/window_controls.rs` / 本文 |
 | `L-034` | CI 红灯归因与测试稳健性 | 失败先归因再动手：`git diff <base>..<head> -- <failing file>` 证明零改动 → 本机串行重复 ≥10 次 → 定位时序/环境假设（如 `sleep(700ms)` 或 `RUST_TEST_THREADS=1` 下 `libtest` 同行拼接）→ 改确定性信号或解析；禁盲目 rerun 或改业务代码 | `L2 · Seen 2× (2026-12-05)` | `daemon_connect.rs` / `pty_lifecycle.rs` / 本文 |
 | `L-035` | 能力断言与「缺口」定性 | 凡声称「框架不支持 / 无此 API / 原语缺失」，必须给依赖源码 `file:line`；「本轮未实现」与「框架做不到」严格区分。本波两次误判（动画 API、`ScrollHandle`）都因浅层 grep 就下结论 | `L2 · Seen 2×` | `docs/ops/REVIEW-TEMPLATE.md` 声明核对段 / 本文 |
-| `L-036` | GUI 证据流水线 | 截图必须落盘 + sidecar（`method / request_id / behavior / result`），SHA 表由 `scripts/verify-evidence.ps1` 生成，作者不手写 SHA；自测用 `-SelfTest` | `L2 · Seen 1×` | `scripts/verify-evidence.ps1` / 本文 |
 | `L-037` | 修复轮提交粒度 | 一条阻断 = 一个可回退提交，禁止把多条阻断压进单个巨提交：否则下轮只能整块重验、无法分条归因（`#322` R1 的 `a044f03` 一次改 22 文件，直接导致 R2 冒出 3 条新缺陷却无法定位来源） | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-038` | 拒绝语义可达性 | 新增「拒绝」分支时必须同时写一条**「允许路径可达」**用例：`#322` 的 `ForgetWorkspace` 先拒绝活动会话，而全仓会话只归档不删除 → 任何建过会话的工作区永久删不掉，两轮审核才发现 | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-039` | GPUI 跨平台键绑定与 Action-IME 护栏 | ① `gpui-pre-0.3.14` `KeyBinding::new` 以 `os = None` 解析键位串，传入 `"secondary-..."` 会运行期 panic：必走 `KeyBinding::load(..., cx)` 或 `#[cfg(target_os = "macos")]` + `keystroke.secondary(cx)`，禁写 `platform \|\| control`；② GPUI 先派发 `Action` 再走 `on_key_down`，`ConfirmEntry` 等 Action 须显式查 `marked_text_range().is_some()` 保护 IME | `L2 · Seen 1× (2026-12-04, #338)` | `.agents/skills/gpui-interaction-crossplatform/SKILL.md` / 本文 |
@@ -43,7 +42,8 @@
 | `L-044` | Pi 缓存门禁隔离、锁进程回收与 `clean-targets` 保护 | ① 工作树运行 `pi` 生成 `.pi/agent/.agentrouter-*` 已精准入 `.gitignore`，严禁随手删运行期缓存；② Anode 进程锁 `target/debug/*.exe` 时核验 `ExecutablePath` 后仅回收该孤立 PID；③ `scripts/clean-targets.ps1` 已修为 `Test-IdleSeconds 30`（30 秒非 30 分钟）并默认保护 `preview-evidence` 不整目录误删，附 `scripts/tests/test-clean-targets.ps1` 回归 | `L2 · Seen 1× (2026-12-05, #345/#351)` | `.gitignore` / `scripts/clean-targets.ps1` / 本文 |
 | `L-045` | GPUI 抽屉/动效退场与预览包一致性 | ① `<900px`/`<1120px` 双断点抽屉必须把 `tab_group()` 换成显式双向 Tab 环绕（`soxu_ui::keynav::step_within`），且在退场动画帧阻断内部键入/聚焦、仅放行反向重开与卸载后延迟还焦，并用虚拟时钟补常规动效单测；② Anode 坐标点击需以实时客户区矩形换算并配合硬件扫描码测试 ConPTY；③ 预览包 r4 重新打包后必须用脚本核验包内 sidecar/matrix 与主源码 commit 及 SHA 同源，删除已失效历史条目防过时引用 | `L2 · Seen 1× (2026-12-05, #309)` | `shell.rs` / `desktop-preview-qa-r4` / 本文 |
 | `L-046` | Paseo `send` 长文本投递 | 严禁把含空格/`#` 的正文作为命令行位置参数传给 `paseo send`（PowerShell/批处理包装会在首个单词处截断，任务书变形为一行标题）；一律写入 UTF-8 文件走 `scripts/paseo-dispatch.ps1`（`--prompt-file` + SHA-256 核验），投递后回核代理日志里的 `user_message.text` 与文件全文一致 | `L2 · Seen 1× (2026-12-06, #353-FOLLOWUP)` | `scripts/paseo-dispatch.ps1` / 本文 |
-| `L-047` | `cargo test` 目标集盲区 | `cargo test` 默认目标集**不含** `examples/*.rs`：不加 `--all-targets` / `--examples` 时 `examples/gallery.rs` 里的 `#[gpui::test]` 在本地与远端 CI 双重隐身；凡含示例测试的 crate，本地 `check-all.ps1` 与 `ci.yml` 必须显式跑 `cargo test -p <crate> --examples --locked`，且两段日志合并进同一个 `cargo-test` 阶段证据 | `L2 · Seen 1× (2026-12-06, #351/#362)` | `scripts/check-all.ps1` / `.github/workflows/ci.yml` / 本文 |
+| `L-048` | Anode 座席与 Paseo 结构化输出 | Windows Store MSIX `pwsh.exe` 在 Anode Session 4 内执行报 `Access Denied`（exit 1）：`cargo build` 与 PowerShell 门禁一律在**宿主机**运行，只有原生 `.exe`/`.cmd`/Python 取证脚本在 Session 4 内运行；调用 `paseo-run-pi.ps1`/`paseo-dispatch.ps1`/`paseo-ctl.ps1` 与 `gh` 等需解析 JSON/`agentId` 的命令统一前置 `rtk bypass`，避免浓缩输出截断关键结构化字段 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/paseo-run-pi.ps1` / 本文 |
+| `L-049` | 实机矩阵截图验收 | `verify-evidence.ps1` 只校验文件存在、sidecar 完整性与清单 SHA-256，**不替代**交互内容断言（命令面板含过滤词时首次 `Esc` 只清词、二次 `Esc` 才关闭，单次 `Esc` 会拍出与打开态逐字节相同的 PNG）；交稿前须对全量截图做 SHA-256 分组查重与 UIA 目标节点归零核验，零视觉增量/同字节帧须单独列明原因，严禁把未生效交互写成已核对 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/verify-evidence.ps1` / 本文 |
 
 ---
 
@@ -328,6 +328,18 @@
 - **预防动作**：本地 `scripts/check-all.ps1` 在 `[6/7]` 的 `workspace` 分支与命中 `soxu-ui` 的增量分支显式追加 `cargo test -p soxu-ui --examples --locked`；`.github/workflows/ci.yml` 的 `Run scoped unit & integration tests` 在 `RUST_SCOPE=workspace` 或包参数含 `soxu-ui` 时同口径追加，示例日志合并进同一份 `cargo-test` 阶段证据（计数由采集脚本汇总全部 `test result` 行）。
 - **验证方式**：`verify-ci-gate.ps1 -Mode Contract` 与 `test-ci-gate.ps1` 静态断言仍全部满足（阶段名、`-ExitCode`、采集调用形态不变）；断开示例测试后本地门禁与 CI 均可复现失败。
 
+### `L-048` Anode Session 4 宿主机/座席双环境边界与 `rtk bypass` 结构化输出保护
+
+- **场景与根因**（`Seen 1× (2026-12-07, #360/PR #380)`）：① 座席内 PowerShell 来自 Windows Store 的 MSIX 包，其执行别名只在交互式桌面会话内解析，在 Anode Session 4 的后台会话里调用 `pwsh.exe` 直接 `Access Denied`（exit 1），并非脚本错误；② 经 `rtk` 包装的 `paseo-ctl.ps1`、`paseo-dispatch.ps1`、`gh` 等命令会走精简/浓缩输出，`--json` 结果被折叠后丢失 `agentId`、`request_id`、`user_message.text` 等关键字段，据此判断代理状态会得出相反的结论（与 `L-028` 的「`logs`/`inspect` 静默空且 exit 0」同族但根因不同：这次是输出被压缩而非命令空返回）。
+- **预防动作**：① 职责二分——`cargo build`/`cargo test`/`clippy`、`check-all.ps1`、`mise-doctor.ps1`、`verify-gui-hygiene.ps1` 等 PowerShell 门禁**只在宿主机**运行；Anode Session 4 内只运行原生 `.exe`/`.cmd` 与 Python 取证脚本（`PrintWindow`、`SetWindowPos`、`UIA` 快照、帧探针采样）。不要试图给座席装 PowerShell 或用 `cmd.exe` 转发 `pwsh`。② 凡需要读取结构化字段的命令一律前置 `rtk bypass` 直取原文，并在 `--json` 后按需用 `--jq` 收敛字段，而不是靠目测浓缩摘要。
+- **验证方式**：Wave F3 全程 `cargo build --release --locked --jobs 2 -p soxu-desktop -p soxu-daemon` 经 `scripts/cargo-slot.ps1` 在宿主机完成（1 分 42 秒），座席侧只执行 `anode exec` → `cmd.exe` 启动预览与 Python 取图；`paseo-ctl.ps1 ls --json`、`gh pr view --json` 加 `rtk bypass` 后字段完整，代理 ID 与任务书全文核验一致。**状态**：活跃（`L2 · Seen 1×`）。
+
+### `L-049` 实机矩阵截图必须做全量散列查重与 UIA 节点归零自证
+
+- **场景与根因**（`Seen 1× (2026-12-07, #360/PR #380)`）：`scripts/verify-evidence.ps1` 的职责是「文件存在 + sidecar 完整性 + 清单 SHA-256 对账」，它对 64 张截图全部通过并不蕴含「每张图拍到了预期的交互结果」。Wave F3 中命令面板存在过滤词时首次 `Esc` 只清空过滤词、面板仍在，此时取图会得到与打开态**逐字节相同**的 PNG；同理权限胶囊 6 次点击保持单档时，`c-permission-1..6` 六张图与 `a-rich-dark-1280x720` 字节完全一致。若只跑 SHA 对账，这类「未生效交互」会被当成已核对证据。
+- **预防动作**：① 交稿前对全量截图按 SHA-256 分组查重，同字节帧必须单独成表并逐组写出原因（能力降级、交互未生效、确定性复现），不得混入独立视觉证据计数；② 对每个「应当发生变化」的交互，同时核验 UIA 节点归零/新增断言（如关闭后目标输入框节点数应为 0、按钮节点数从 N 降为 0），把「节点变化」而不是「图像看起来不同」作为判据；③ 交互断言与静态截图分开归档，静态帧只证明布局与配色，不证明交互链路；④ 脚本校验通过不得写成「交互已全部核对」。
+- **验证方式**：Wave F3 交付把 `c-permission-1..6` 明确标注为「仅作逐次点击记录，不作独立视觉证据」，命令面板关闭态以「UIA 面板输入框 0 个、节点数 22→7」为判据并写进验收矩阵，`c-palette-open`/`c-palette-filter`/`c-palette-closed` 三张分别对应打开、过滤词、真关闭三态。**状态**：活跃（`L2 · Seen 1×`）。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -356,4 +368,6 @@
 - `L-029` 预览伺服旧产物（`4176`/`4177` `dist-preview/` vs `dist/`）：`L3 · Seen 3× (2026-11-30)`，属历史 Web/PWA 预览双产物伺服口径，当前交付重心已稳态收敛至 GPUI 程序版 `r4` 且连续多波零复发，为给 `L-045` 腾出活跃位归档，详情保留在第三节。
 - `L-026` Windows 进程身份与父链：`L3 · Seen 1×`，已由 `crates/soxu-core` `process_job.rs` 纯逻辑回归与 `AGENTS.md` 第一章安全红线（未核实身份绝不终止进程）机器防呆，连续多波零复发，为给 `L-046` 腾出活跃位归档，规则正文保留在第三节。
 - `L-027` ConPTY 读泵与取消证据：`L3 · Seen 2×`，`PTY_PUMP_JOIN_GRACE` 与读终态判据已由 `pty/backend.rs` 回归用例与 `L-034` 归因流程固化，`#245` 长期挂起期间不再依赖派发前记忆，为给 `L-047` 腾出活跃位归档，规则正文保留在第三节。
-- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024`、`L-025`、`L-030` ~ `L-047`（共 25 条，仍在上限；再加新条目前须先归档一条）
+- `L-036` GUI 证据必须脚本化核对：`L2 · Seen 1×`，`scripts/verify-evidence.ps1` 已把「截图落盘 + sidecar + SHA 表生成」完全机器化（`-SelfTest` 覆盖三条退出码路径），作者不再手写 SHA，连续多波零复发，为给 `L-048` 腾出活跃位归档，规则正文保留在第三节。**注意边界**：脚本化只保证「文件与散列一致」，不替代交互内容断言——该补充由新条目 `L-049` 承接，两条不冲突。
+- `L-047` `cargo test` 默认目标集不含 `examples/*.rs`：`L2 · Seen 1×`，已由 `scripts/check-all.ps1`（`[6/7]` workspace 分支与命中 `soxu-ui` 的增量分支追加 `cargo test -p soxu-ui --examples --locked`）与 `.github/workflows/ci.yml` 双端机器防呆，示例测试不再是本地与远端双重盲区，为给 `L-049` 腾出活跃位归档，规则正文保留在第三节。
+- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024`、`L-025`、`L-030` ~ `L-035`、`L-037` ~ `L-046`、`L-048`、`L-049`（共 25 条，仍在上限；再加新条目前须先归档一条）
