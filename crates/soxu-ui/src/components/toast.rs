@@ -61,10 +61,13 @@ impl RenderOnce for Toast {
             return div().id(id).size_0();
         }
         let leaving = phase.is_leaving();
-        let selector = format!("toast-{}", self.message);
         let mut toast = div()
+            .debug_selector(|| id.to_string())
             .id(id)
-            .debug_selector(move || selector.clone())
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .whitespace_normal()
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
