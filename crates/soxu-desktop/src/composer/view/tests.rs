@@ -4,7 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use chrono::Utc;
-use gpui::{EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, Window, WindowHandle};
+use gpui::{
+    EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext, Window,
+    WindowHandle, px,
+};
 use soxu_protocol::{
     AgentCapabilityDescriptor, ComposerChipKind, ModelDescriptor, PermissionLevel,
     PermissionOptionMeta, PermissionTone, QueuedMessageItem, SessionSummary, SessionTarget,
@@ -19,36 +22,62 @@ use crate::i18n::composer_text as copy;
 
 /// 建立带一个空闲会话且已连接的真实输入舱窗口。
 fn open_composer(cx: &mut TestAppContext) -> WindowHandle<ComposerView> {
+    init_test_app(cx);
+    let handle = cx.add_window(ComposerView::new);
+    handle
+        .update(cx, seed_active_session)
+        .expect("测试窗口应可更新");
+    handle
+}
+
+/// 建立指定视口尺寸的真实输入舱窗口（实窗几何回归专用）。
+fn open_composer_at(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+) -> WindowHandle<ComposerView> {
+    init_test_app(cx);
+    let handle = cx.open_window(gpui::size(px(width), px(height)), ComposerView::new);
+    handle
+        .update(cx, seed_active_session)
+        .expect("测试窗口应可更新");
+    handle
+}
+
+/// 注入全局主题、绑定与按键环境。
+fn init_test_app(cx: &mut TestAppContext) {
     cx.update(|cx| {
         soxu_ui::init(cx);
         init_autocomplete_keys(cx);
     });
-    let handle = cx.add_window(ComposerView::new);
-    handle
-        .update(cx, |view, window, cx| {
-            let summary = SessionSummary {
-                session_id: "s1".to_owned(),
-                target: SessionTarget::QuickChat {
-                    chat_id: "chat-1".to_owned(),
-                },
-                title: "测试会话".to_owned(),
-                agent_id: "codex".to_owned(),
-                model_id: "gpt-6.2-sol".to_owned(),
-                thinking: None,
-                permission: PermissionLevel::default(),
-                lifecycle: TurnLifecycleState::Idle,
-                bucket: WorkspaceBucket::Done,
-                archived: false,
-                native_session_id: None,
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-            };
-            view.update_session(&summary, cx);
-            view.set_active_session(Some("s1"), window, cx);
-            view.set_connected(true, cx);
-        })
-        .expect("测试窗口应可更新");
-    handle
+}
+
+/// 注入一个空闲会话并把输入舱置为已连接。
+fn seed_active_session(
+    view: &mut ComposerView,
+    window: &mut Window,
+    cx: &mut gpui::Context<ComposerView>,
+) {
+    let summary = SessionSummary {
+        session_id: "s1".to_owned(),
+        target: SessionTarget::QuickChat {
+            chat_id: "chat-1".to_owned(),
+        },
+        title: "测试会话".to_owned(),
+        agent_id: "codex".to_owned(),
+        model_id: "gpt-6.2-sol".to_owned(),
+        thinking: None,
+        permission: PermissionLevel::default(),
+        lifecycle: TurnLifecycleState::Idle,
+        bucket: WorkspaceBucket::Done,
+        archived: false,
+        native_session_id: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    view.update_session(&summary, cx);
+    view.set_active_session(Some("s1"), window, cx);
+    view.set_connected(true, cx);
 }
 
 fn agent(id: &str, installed: bool, live_steer: bool) -> AgentCapabilityDescriptor {
@@ -842,5 +871,192 @@ fn hash_hint_does_not_swallow_enter_submit(cx: &mut TestAppContext) {
     assert!(
         matches!(events.borrow().as_slice(), [ComposerEvent::Submit { .. }]),
         "# 说明块存在时 Enter 必须落到提交流程，而不是被吞掉"
+    );
+}
+
+/// 把窗口推进到几何稳定的一帧：文本块与控件需要完成宽度测量。
+fn settle_frames(visual: &mut VisualTestContext) {
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+}
+
+/// 左控制行三钮的真实几何：两两不交叠、完整落在控制行内，且各自宽度符合形态（P1-A 叠撞回归）。
+///
+/// `expect_permission_label` 为 `false` 时断言权限钮已按 `show_permission_label` 契约
+/// 退化为纯图标钮（`pages/02` §三.2 的超窄降级要求）。
+fn assert_left_control_row_is_disjoint(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    expect_permission_label: bool,
+) {
+    let handle = open_composer_at(cx, width, height);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+
+    let row = visual
+        .debug_bounds("composer-control-row")
+        .expect("控制行必须渲染");
+    let plus = visual
+        .debug_bounds("composer-plus")
+        .expect("`+` 附件钮必须渲染");
+    let permission = visual
+        .debug_bounds("composer-permission")
+        .expect("常驻权限钮必须渲染");
+    let handoff = visual
+        .debug_bounds("composer-handoff")
+        .expect("移交钮必须渲染");
+    let handoff_label = visual
+        .debug_bounds("composer-handoff-label")
+        .expect("移交钮必须渲染可见文字");
+
+    for (name, bounds) in [
+        ("composer-plus", plus),
+        ("composer-permission", permission),
+        ("composer-handoff", handoff),
+    ] {
+        assert!(
+            bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
+            "{name} 必须有真实几何：{bounds:?}"
+        );
+        assert!(
+            bounds.left() >= row.left()
+                && bounds.right() <= row.right()
+                && bounds.top() >= row.top()
+                && bounds.bottom() <= row.bottom(),
+            "{name} 必须完整落在控制行内：{bounds:?} vs {row:?}"
+        );
+    }
+
+    assert!(!plus.intersects(&permission), "`+` 与权限钮不得交叠");
+    assert!(!permission.intersects(&handoff), "权限钮与移交钮不得交叠");
+    assert!(!plus.intersects(&handoff), "`+` 与移交钮不得交叠");
+
+    // 权限钮标签：宽屏必须真实排版，超窄区间必须消失（退化为纯图标）。
+    let permission_label = visual.debug_bounds("composer-permission-label");
+    if expect_permission_label {
+        let label = permission_label.expect("宽屏下权限钮必须展示可见中文标签");
+        assert!(
+            label.size.width > px(0.0)
+                && label.left() >= permission.left()
+                && label.right() <= permission.right(),
+            "权限标签必须是实际排版且落在权限钮内部：{label:?} vs {permission:?}"
+        );
+    } else {
+        assert!(
+            permission_label.is_none(),
+            "超窄区间权限钮必须退化为纯图标钮，实际仍渲染标签：{permission_label:?}"
+        );
+    }
+
+    // `+` 是纯图标钮：宽度锁定为一个控制高度，绝不会被 ARIA 文案撑开。
+    let control_height = crate::composer::spec::CONTROL_HEIGHT_PX;
+    assert!(
+        (plus.size.width - px(control_height)).abs() < px(0.5),
+        "`+` 必须是 `CONTROL_HEIGHT_PX` 见方的纯图标钮，实际 {plus:?}"
+    );
+    // 移交钮包含图标 + 「@移交」文字，必须自适应撑宽（旧实现固定 28px 才会叠撞）。
+    assert!(
+        handoff.size.width > px(control_height) + px(8.0),
+        "移交钮宽度必须容纳图标与文字，实际 {handoff:?}"
+    );
+    assert!(
+        handoff_label.size.width > px(0.0)
+            && handoff_label.left() >= handoff.left()
+            && handoff_label.right() <= handoff.right(),
+        "移交文字必须是实际排版且落在按钮内部：{handoff_label:?} vs {handoff:?}"
+    );
+}
+
+/// `1280×720` 桌面视口下左控制行不得出现任何叠撞。
+#[gpui::test]
+fn left_control_row_buttons_never_overlap_at_desktop_viewport(cx: &mut TestAppContext) {
+    assert_left_control_row_is_disjoint(cx, 1280.0, 720.0, true);
+}
+
+/// `800×480` 最小视口下左控制行不得出现任何叠撞（窄视口挤压回归）。
+#[gpui::test]
+fn left_control_row_buttons_never_overlap_at_minimum_viewport(cx: &mut TestAppContext) {
+    assert_left_control_row_is_disjoint(cx, 800.0, 480.0, true);
+}
+
+/// `360×480` 超窄视口（`MIN_WINDOW_WIDTH`，低于 `BREAKPOINT_ULTRA_COMPACT_PX`）：
+/// 权限钮必须按契约退化为纯图标钮，且左行三钮仍不叠撞、不越界。
+#[gpui::test]
+fn left_control_row_degrades_permission_label_at_ultra_narrow_viewport(cx: &mut TestAppContext) {
+    assert_left_control_row_is_disjoint(cx, 360.0, 480.0, false);
+}
+
+/// 队列动作钮几何防呆：固定 `QUEUE_CONTROL_PX` 方盒、两两不交叠且不越出队列行。
+///
+/// 队列按钮内部**只允许图标**（`button_shell` + 图标子节点），中文标签只走 `aria_label`；
+/// 一旦有人把标签塞回固定方盒就会撑破几何，本用例随即失败（P2-3）。
+#[gpui::test]
+fn queue_action_buttons_stay_square_without_overflow(cx: &mut TestAppContext) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    handle
+        .update(cx, |view, _window, cx| {
+            view.agents = vec![agent("codex", true, true)];
+            view.update_queue("s1", vec![queued("q1"), queued("q2")], cx);
+        })
+        .expect("测试窗口应可更新");
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+
+    let row = visual.debug_bounds("queue-row:q1").expect("队列行必须渲染");
+    let control = crate::composer::queue::QUEUE_CONTROL_PX;
+    let actions = crate::composer::queue::actions(true);
+    assert!(!actions.is_empty(), "队列必须至少有可用动作钮");
+
+    let mut bounds = Vec::new();
+    for action in &actions {
+        // `debug_bounds` 只接受 `&'static str`；测试内小量泄漏选择器字符串最简单。
+        let selector: &'static str =
+            Box::leak(format!("queue-action:q1:{:?}", action.kind).into_boxed_str());
+        let button = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} 必须渲染"));
+        assert!(
+            (button.size.width - px(control)).abs() < px(0.5)
+                && (button.size.height - px(control)).abs() < px(0.5),
+            "{selector} 必须是 {control}×{control} 纯图标方盒，实际 {button:?}"
+        );
+        assert!(
+            button.left() >= row.left()
+                && button.right() <= row.right()
+                && button.top() >= row.top()
+                && button.bottom() <= row.bottom(),
+            "{selector} 必须完整落在队列行内：{button:?} vs {row:?}"
+        );
+        bounds.push((selector, button));
+    }
+
+    for (index, (name, current)) in bounds.iter().enumerate() {
+        for (other_name, other) in bounds.iter().skip(index + 1) {
+            assert!(
+                !current.intersects(other),
+                "{name} 与 {other_name} 不得交叠"
+            );
+        }
+    }
+
+    // 动作组总跨度必须严格等于 `钮宽 × 数量 + 间距 × 间隔数`：任何额外可见文本
+    // 或宽度改道都会打破这个等式。
+    let expected_span = px(control) * actions.len() as f32
+        + px(crate::composer::queue::QUEUE_CONTROL_GAP_PX) * (actions.len() - 1) as f32;
+    let actual_span = bounds
+        .last()
+        .map(|(_, last)| last.right())
+        .unwrap_or(row.left())
+        - bounds
+            .first()
+            .map(|(_, first)| first.left())
+            .unwrap_or(row.left());
+    assert!(
+        (actual_span - expected_span).abs() < px(1.0),
+        "队列动作组跨度必须为 {expected_span:?}，实际 {actual_span:?}"
     );
 }

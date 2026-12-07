@@ -8,7 +8,7 @@ use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*,
 use soxu_protocol::{ActiveTurnBehavior, QueuedMessageItem};
 use soxu_ui::Icon;
 
-use super::controls::button_base;
+use super::controls::button_shell;
 use super::keys::activate_control;
 use super::{ComposerEvent, ComposerView};
 use crate::composer::spec;
@@ -101,7 +101,10 @@ impl ComposerView {
             let focus = self.focus_for(focus_key, cx);
             let session_owned = session_id.to_owned();
             let queue_owned = queue_id.clone();
-            let element = button_base(
+            // 无障碍文案只由 `button_shell` 的 `aria_label` 承载；按钮是固定方盒，
+            // 内部**只放图标**，否则中文标签会溢出 28×28 方框造成叠字（P2-3 回归点）。
+            let debug_id = format!("queue-action:{queue_id}:{:?}", action.kind);
+            let element = button_shell(
                 ElementId::Name(SharedString::from(format!(
                     "queue-{:?}:{queue_id}",
                     action.kind
@@ -113,7 +116,7 @@ impl ComposerView {
             .h(px(queue::QUEUE_CONTROL_PX))
             .w(px(queue::QUEUE_CONTROL_PX))
             .px(px(spacing::SPACE_HALF_PX))
-            .aria_label(action.label)
+            .debug_selector(move || debug_id.clone())
             .child(action.icon.render(
                 spec::INLINE_ICON_PX,
                 if action.enabled {
@@ -153,12 +156,14 @@ impl ComposerView {
             ));
         }
 
+        let row_selector = format!("queue-row:{queue_id}");
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(spacing::SPACE_2_PX))
             .h(px(queue::QUEUE_ROW_HEIGHT_PX))
+            .debug_selector(move || row_selector.clone())
             .px(px(spacing::SPACE_1_PX))
             .rounded(px(radius::RADIUS_SM_PX))
             .border_1()

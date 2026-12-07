@@ -8,10 +8,16 @@ use gpui::{
 };
 
 /// 一次排版结果：按可用宽度换行后的行走线集合。
+///
+/// 除文本与宽度，本结构同时**冻结**整形时使用的 `font_size`、`row` 与全部
+/// [`TextRun`]：主题切换只改变 `runs` 颜色而不改变文本与宽度，若不复核样式，
+/// 旧排版会带着深色主题的近白字被无限复用。
 pub struct TextLayout {
     text: SharedString,
     width: Pixels,
+    font_size: Pixels,
     row: Pixels,
+    runs: Vec<TextRun>,
     lines: Vec<WrappedLine>,
 }
 
@@ -33,14 +39,46 @@ impl TextLayout {
         Self {
             text,
             width,
+            font_size,
             row,
+            runs: runs.to_vec(),
             lines,
         }
     }
 
     /// 同一份文本与宽度是否可直接复用。
+    ///
+    /// **仅看文本与宽度不足以判定可复用**：需要样式敏感判断时必须用
+    /// [`TextLayout::matches_styled`]，否则主题切换后颜色不会刷新。
     pub fn matches(&self, text: &str, width: Pixels) -> bool {
         self.text == text && self.width == width
+    }
+
+    /// 同一份文本、宽度与**全部排版样式**是否可直接复用。
+    ///
+    /// 逐字段比对 `font_size`、`row` 与每段 `TextRun` 的字节长度、字体、
+    /// 前景色、背景色、下划线与删除线；任何一项不等都必须重新整形。
+    pub fn matches_styled(
+        &self,
+        text: &str,
+        runs: &[TextRun],
+        font_size: Pixels,
+        width: Pixels,
+        row: Pixels,
+    ) -> bool {
+        self.matches(text, width)
+            && self.font_size == font_size
+            && self.row == row
+            && runs_equal(&self.runs, runs)
+    }
+
+    /// 首段文本样式的前景色（实窗回归测试断言主题切换已生效）。
+    ///
+    /// 观测点由测试侧（`text_view` 的 `layout_probe`）在元素渲染路径上读取，
+    /// 生产构造函数 [`TextLayout::new`] 不参与任何测试探针。
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn first_run_color(&self) -> Option<Hsla> {
+        self.runs.first().map(|run| run.color)
     }
 
     /// 文本原始字节长度。
@@ -151,6 +189,20 @@ impl TextLayout {
             y += self.row;
         }
     }
+}
+
+/// 逐段比对两份 `TextRun` 的视觉字段；字段集合取自 `gpui-pre-0.3.14` 的
+/// `TextRun` 定义（`len/font/color/background_color/underline/strikethrough`）。
+fn runs_equal(left: &[TextRun], right: &[TextRun]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(current, next)| {
+            current.len == next.len
+                && current.font == next.font
+                && current.color == next.color
+                && current.background_color == next.background_color
+                && current.underline == next.underline
+                && current.strikethrough == next.strikethrough
+        })
 }
 
 /// 选区模型：`anchor` 固定、`head` 随指针移动，支持双向前后拖选。
@@ -373,5 +425,66 @@ mod tests {
         selection.clear();
         assert!(selection.is_empty());
         assert_eq!(selection.text("0123456789"), "");
+    }
+
+    /// 主题切换只改 `runs[0].color`、文本与宽度不变：缓存也必须判定失效。
+    #[gpui::test]
+    fn matches_styled_invalidates_on_color_font_size_row_and_width(cx: &mut gpui::TestAppContext) {
+        let visual = cx.add_empty_window();
+        let dark = crate::theme::Palette::dark();
+        let light = crate::theme::Palette::light();
+        assert_ne!(
+            dark.text_primary, light.text_primary,
+            "两套色板前景色必须不同"
+        );
+
+        let text: SharedString = "深浅主题正文".into();
+        let dark_runs = vec![crate::markdown::inline::text_run(
+            text.as_ref(),
+            crate::markdown::inline::RunStyle::body(&dark),
+        )];
+        let light_runs = vec![crate::markdown::inline::text_run(
+            text.as_ref(),
+            crate::markdown::inline::RunStyle::body(&light),
+        )];
+        let layout = visual.update(|window, _| {
+            TextLayout::new(
+                text.clone(),
+                &dark_runs,
+                px(14.0),
+                px(240.0),
+                px(20.0),
+                window,
+            )
+        });
+
+        assert!(
+            layout.matches_styled(text.as_ref(), &dark_runs, px(14.0), px(240.0), px(20.0)),
+            "完全相同时必须命中缓存"
+        );
+        assert!(
+            layout.matches(text.as_ref(), px(240.0)),
+            "旧接口必须保持向后兼容"
+        );
+        assert!(
+            !layout.matches_styled(text.as_ref(), &light_runs, px(14.0), px(240.0), px(20.0)),
+            "仅切换主题颜色也必须判定失效，否则浅色主题会继续画深色白字"
+        );
+        assert!(
+            !layout.matches_styled(text.as_ref(), &dark_runs, px(15.0), px(240.0), px(20.0)),
+            "字号变化必须失效"
+        );
+        assert!(
+            !layout.matches_styled(text.as_ref(), &dark_runs, px(14.0), px(240.0), px(22.0)),
+            "行高变化必须失效"
+        );
+        assert!(
+            !layout.matches_styled(text.as_ref(), &dark_runs, px(14.0), px(241.0), px(20.0)),
+            "宽度变化必须失效"
+        );
+        assert!(
+            !layout.matches_styled("另一段文本", &dark_runs, px(14.0), px(240.0), px(20.0)),
+            "文本变化必须失效"
+        );
     }
 }

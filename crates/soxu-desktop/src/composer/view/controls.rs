@@ -27,10 +27,11 @@ impl ComposerView {
         snap: &ViewSnapshot,
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let left = self.control_left(snap, palette, cx);
         let right = self.control_right(snap, palette, cx);
         div()
+            .id(ElementId::Name(SharedString::from("composer-control-row")))
             .flex()
             .flex_row()
             .items_center()
@@ -38,6 +39,7 @@ impl ComposerView {
             .gap(px(spacing::SPACE_2_PX))
             .px(px(spacing::SPACE_3_PX))
             .pb(px(spacing::SPACE_2_PX))
+            .debug_selector(|| "composer-control-row".into())
             .child(left)
             .child(right)
     }
@@ -64,7 +66,8 @@ impl ComposerView {
                 copy::PLUS_ARIA,
                 palette.text_secondary,
                 palette,
-            ),
+            )
+            .debug_selector(|| "composer-plus".into()),
             true,
             300,
             &plus_focus,
@@ -77,8 +80,12 @@ impl ComposerView {
         let permission_color = tone_color(snap.permission.meta().tone, palette);
         let permission_focus = self.focus_for("composer-permission", cx);
         let permission_enabled = !snap.switch_pending;
+        // 超窄区间契约：`content_width < BREAKPOINT_ULTRA_COMPACT_PX` 时退化为纯图标钮，
+        // 由 `PermissionState::show_label` 统一定夺，渲染层不得硬锁中文标签。
+        let show_permission_label = snap.permission.show_label(&snap.geometry);
         let permission_button = div()
             .id(ElementId::Name(SharedString::from("composer-permission")))
+            .role(gpui::Role::Button)
             .flex()
             .flex_row()
             .items_center()
@@ -93,13 +100,26 @@ impl ComposerView {
             })
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(permission_color)
+            // 常驻权限钮不参与收缩、不换行：宽屏展示中文标签，超窄区间按契约只留图标，
+            // 因此任何视口下文字都不会被挤进相邻按钮。
+            .flex_none()
+            .whitespace_nowrap()
+            .debug_selector(|| "composer-permission".into())
             .opacity(if permission_enabled { 1.0 } else { 0.55 })
             .aria_label(snap.permission.aria_label())
             .child(
                 permission_icon(snap.permission.meta().tone)
                     .render(spec::CONTROL_ICON_PX, permission_color),
             )
-            .child(SharedString::from(snap.permission.meta().label.to_owned()))
+            .when(show_permission_label, |control| {
+                control.child(
+                    div()
+                        .debug_selector(|| "composer-permission-label".into())
+                        .text_size(px(typography::TEXT_CAPTION_PX))
+                        .whitespace_nowrap()
+                        .child(SharedString::from(snap.permission.meta().label.to_owned())),
+                )
+            })
             .when(permission_enabled, |control| {
                 control
                     .hover(|style| style.bg(palette.interaction_hover))
@@ -129,20 +149,31 @@ impl ComposerView {
 
         // `@` 移交：选中后仅切自身选中态（紫罗兰柔底 + 描边），图标与文字不变。
         let handoff_focus = self.focus_for("composer-handoff", cx);
-        let handoff_button = icon_button(
-            "composer-handoff",
-            Icon::AtSign,
+        let handoff_color = if snap.handoff_active {
+            palette.semantic_handoff
+        } else {
+            palette.text_secondary
+        };
+        // 图标 + 「@移交」文字并列：必须走无文本底座并按内容自适应宽度，
+        // 绝不复用固定 `28px` 的纯图标按钮（那会把文字与图标压在同一方盒里叠撞）。
+        let handoff_button = button_shell(
+            ElementId::Name(SharedString::from("composer-handoff")),
             copy::HANDOFF_ARIA,
-            if snap.handoff_active {
-                palette.semantic_handoff
-            } else {
-                palette.text_secondary
-            },
+            true,
             palette,
         )
+        .flex_none()
+        .gap(px(spacing::SPACE_1_PX))
+        .px(px(spacing::SPACE_1_5_PX))
+        .whitespace_nowrap()
+        .text_color(handoff_color)
+        .debug_selector(|| "composer-handoff".into())
+        .child(Icon::AtSign.render(spec::CONTROL_ICON_PX, handoff_color))
         .child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
+                .whitespace_nowrap()
+                .debug_selector(|| "composer-handoff-label".into())
                 .child(text::msg(crate::i18n::MsgKey::ComposerHandoff)),
         )
         .when(snap.handoff_active, |button| {
@@ -353,7 +384,10 @@ impl ComposerView {
     }
 }
 
-/// 图标按钮：透明底 + 圆角 + 悬停高亮。
+/// 纯图标按钮：固定方形热区，只画图标。
+///
+/// 尺寸恒为 `CONTROL_HEIGHT_PX` 见方，因此内部**只能**放图标元素；
+/// 任何需要并排文字的控件都必须改用 [`button_shell`] 自适应宽度。
 fn icon_button(
     id: &'static str,
     icon: Icon,
@@ -361,15 +395,15 @@ fn icon_button(
     color: Hsla,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
-    button_base(
+    button_shell(
         ElementId::Name(SharedString::from(id)),
         SharedString::from(aria),
         true,
         palette,
     )
+    .flex_none()
     .w(px(spec::CONTROL_HEIGHT_PX))
     .px(px(spacing::SPACE_HALF_PX))
-    .aria_label(aria)
     .child(icon.render(spec::CONTROL_ICON_PX, color))
 }
 
@@ -411,23 +445,25 @@ fn send_look(
     }
 }
 
-/// 通用小按钮：透明底 + 悬停高亮，`28px` 高、`8px` 圆角。
-pub(crate) fn button_base(
+/// 无文本底座：只装配 id、语义角色、ARIA 文案与交互外观。
+///
+/// **绝不在底座内追加 `aria` 文本子节点**：`aria` 只用于无障碍朗读，
+/// 由调用方决定是否另外渲染可见文字（纯图标按钮就只放图标）。
+pub(super) fn button_shell(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
+    aria: impl Into<SharedString>,
     enabled: bool,
     palette: &Palette,
 ) -> Stateful<Div> {
-    let label = label.into();
+    let aria = aria.into();
     gpui::div()
         .id(id)
         .role(gpui::Role::Button)
-        .aria_label(label.clone())
+        .aria_label(aria)
         .flex()
         .items_center()
         .justify_center()
         .h(px(spec::CONTROL_HEIGHT_PX))
-        .px(px(spacing::SPACE_2_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .border_1()
         .border_color(hsla_transparent())
@@ -448,5 +484,17 @@ pub(crate) fn button_base(
                 .hover(|style| style.bg(palette.interaction_hover))
                 .active(|style| style.bg(palette.interaction_pressed))
         })
+}
+
+/// 通用文本按钮：无文本底座 + 可见文字标签，`28px` 高、`8px` 圆角。
+pub(crate) fn button_base(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    enabled: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let label = label.into();
+    button_shell(id, label.clone(), enabled, palette)
+        .px(px(spacing::SPACE_2_PX))
         .child(label)
 }
