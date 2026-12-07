@@ -1,5 +1,7 @@
 //! 右栏数据面请求与失败回填。
 
+pub(super) mod checkpoints;
+
 use super::*;
 use crate::i18n::text::shell as copy;
 
@@ -370,6 +372,40 @@ impl WorkbenchShell {
                     .right_panel
                     .files
                     .settle(request_id.unwrap_or(""), inspector::listing_state(error));
+            }
+            RequestContext::CheckpointList { .. } => {
+                use crate::right_panel::CheckpointListState;
+                if self.checkpoint_failure_is_stale(context, request_id) {
+                    cx.notify();
+                    return;
+                }
+                let detail = || (error.summary_zh.clone(), error.remediation_zh.clone());
+                let state = if inspector::capability_missing(error) {
+                    CheckpointListState::Unavailable {
+                        summary: detail().0,
+                        remediation: detail().1,
+                    }
+                } else {
+                    CheckpointListState::Failed {
+                        summary: detail().0,
+                        remediation: detail().1,
+                    }
+                };
+                let scope = self.state.right_panel.diff.checkpoint_scope.clone();
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_checkpoints(request_id, scope.as_ref(), state);
+            }
+            RequestContext::CheckpointCompare { .. } => {
+                if !self.checkpoint_compare_is_current(context, request_id) {
+                    cx.notify();
+                    return;
+                }
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_compare(error.summary_zh.clone());
             }
             RequestContext::ScriptList { .. } => {
                 self.state

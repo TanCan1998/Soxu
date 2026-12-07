@@ -9,6 +9,7 @@ impl WorkbenchState {
         match self.right_panel.active {
             RightPanelTab::Diff => self.ensure_diff_loaded(),
             RightPanelTab::Files => self.ensure_files_loaded(),
+            RightPanelTab::Artifact => Vec::new(),
             RightPanelTab::Scripts => self.ensure_scripts_loaded(),
             // 终端由会话同步驱动（`SyncTerminalSession`），切页签本身不重复开窗。
             RightPanelTab::Terminal => Vec::new(),
@@ -171,7 +172,9 @@ impl WorkbenchState {
                 .toggle_right_drawer(FocusReturn::InspectorToggle);
         }
         self.right_panel.activate(RightPanelTab::Diff);
-        self.right_panel.diff.base = crate::right_panel::DiffBase::Checkpoint(checkpoint_id);
+        self.right_panel
+            .diff
+            .select_base(crate::right_panel::DiffBase::Checkpoint(checkpoint_id));
         let mut effects = self.reload_diff();
         self.toasts.push(
             ToastLevel::Info,

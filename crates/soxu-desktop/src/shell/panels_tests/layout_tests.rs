@@ -70,6 +70,8 @@ fn right_filter_accepts_chinese_and_does_not_repaint_siblings(cx: &mut TestAppCo
         .expect("右栏焦点");
     visual.run_until_parked();
     let stable = siblings.map(soxu_ui::redraw::renders);
+    // 五页签顺序（§8.3）：`Diff → Artifact → Files`，两次 `→` 落到文件树页签。
+    visual.simulate_keystrokes("right");
     visual.simulate_keystrokes("right");
     visual.run_until_parked();
     window
@@ -91,8 +93,8 @@ fn real_filter_focus_preserves_slash_and_releases_tab_navigation(cx: &mut TestAp
     visual.run_until_parked();
     for (tab, tab_selector, field_selector) in [
         (RightPanelTab::Diff, "right-tab:0", "diff-filter"),
-        (RightPanelTab::Files, "right-tab:1", "files-filter"),
-        (RightPanelTab::Scripts, "right-tab:2", "scripts-filter"),
+        (RightPanelTab::Files, "right-tab:2", "files-filter"),
+        (RightPanelTab::Scripts, "right-tab:3", "scripts-filter"),
     ] {
         click(visual, tab_selector);
         let (field, root) = window
@@ -101,7 +103,7 @@ fn real_filter_focus_preserves_slash_and_releases_tab_navigation(cx: &mut TestAp
                     RightPanelTab::Diff => &shell.diff_filter_field,
                     RightPanelTab::Files => &shell.file_filter_field,
                     RightPanelTab::Scripts => &shell.scripts_filter_field,
-                    RightPanelTab::Terminal => unreachable!(),
+                    RightPanelTab::Artifact | RightPanelTab::Terminal => unreachable!(),
                 };
                 (field.clone(), shell.diff_focus.clone())
             })

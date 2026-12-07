@@ -1,13 +1,22 @@
 //! 右栏的呈现投影和跨页签的窗口资源。实际动作仍由工作台归约。
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, Render, Role, WeakEntity, Window, div, prelude::*,
-    px,
+    Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, Subscription, WeakEntity,
+    Window, div, prelude::*, px,
 };
-use soxu_ui::{a11y::A11yExt, text_input::TextField};
+use soxu_ui::{
+    a11y::A11yExt,
+    text_input::{TextField, TextInputEvent},
+};
+
+mod commands;
 
 use super::{WorkbenchHost, WorkbenchShell};
-use crate::right_panel::{self, PanelHost, PanelScroll, RightPanelState, ScrollSet, TerminalGate};
+use crate::i18n::right_panel_text as copy;
+use crate::right_panel::{
+    self, ListScroll, PanelHost, PanelScroll, RightPanelCommand, RightPanelState, ScrollSet,
+    TerminalGate,
+};
 use crate::theme::gpui_colors::Palette;
 use crate::ui::state::{PanelId, WorkbenchAction};
 
@@ -22,6 +31,17 @@ pub(super) struct PanelDrag {
 
 impl WorkbenchShell {
     pub(super) fn docked_widths(&self, viewport: f32, left: bool, right: bool) -> (f32, f32) {
+        // 全宽审阅模式（`pages/01` §8.3）：右栏吃掉中栏，画布不再保留最小宽度。
+        if right && self.state.right_panel.review_full_width {
+            let left_width = if left {
+                self.state.sidebar.width.min(
+                    (viewport - PanelId::Inspector.min_width()).max(PanelId::Sidebar.min_width()),
+                )
+            } else {
+                0.0
+            };
+            return (left_width, (viewport - left_width).max(0.0));
+        }
         let budget = (viewport - CANVAS_MIN_PX).max(0.0);
         let right_min = if right {
             PanelId::Inspector.min_width()
@@ -86,8 +106,8 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (id, label, direction) = match panel {
-            PanelId::Sidebar => ("sidebar-splitter", "调整左栏宽度", 1.0),
-            PanelId::Inspector => ("inspector-splitter", "调整右栏宽度", -1.0),
+            PanelId::Sidebar => ("sidebar-splitter", copy::SPLITTER_SIDEBAR, 1.0),
+            PanelId::Inspector => ("inspector-splitter", copy::SPLITTER_INSPECTOR, -1.0),
         };
         let outset = px(crate::tokens::spacing::SPACE_1_PX);
         let hit = div()
@@ -146,7 +166,7 @@ impl WorkbenchShell {
         }))
         .render(hit, div(), window, cx)
         .a11y(Role::Splitter, label)
-        .aria_value(format!("{width:.0} 像素"))
+        .aria_value(copy::splitter_width(width))
         .tab_index(0)
         .border_1()
         .border_color(gpui::transparent_black())
@@ -176,9 +196,9 @@ impl WorkbenchShell {
 
 #[derive(Default)]
 struct PanelScrolls {
-    diff_list: PanelScroll,
-    diff_patch: PanelScroll,
-    files: PanelScroll,
+    diff_list: ListScroll,
+    diff_patch: ListScroll,
+    files: ListScroll,
     scripts: PanelScroll,
     terminal: PanelScroll,
 }
@@ -188,11 +208,15 @@ pub(super) struct RightPanelView {
     focus: FocusHandle,
     terminal_focus: FocusHandle,
     filters: [Entity<TextField>; 3],
+    annotation_field: Entity<TextField>,
+    annotation_subscription: Option<Subscription>,
     state: RightPanelState,
     terminal_gate: TerminalGate,
     width: f32,
     palette: Palette,
     scrolls: [PanelScrolls; 2],
+    /// 当前批注输入条目标（用于判断是否需要清空旧草稿）。
+    annotation_target: Option<crate::right_panel::AnnotationTarget>,
     drawer: bool,
 }
 
@@ -209,18 +233,32 @@ impl RightPanelView {
             focus,
             terminal_focus: cx.focus_handle(),
             filters,
+            annotation_field: cx.new(|cx| TextField::new(copy::ANN_PLACEHOLDER, cx)),
+            annotation_subscription: None,
             state: RightPanelState::default(),
             terminal_gate: TerminalGate::default(),
             width: 0.0,
             palette,
             scrolls: Default::default(),
+            annotation_target: None,
             drawer: false,
         }
     }
 
     #[cfg(test)]
     pub(super) fn files_scroll(&self) -> gpui::ScrollHandle {
-        self.scrolls[usize::from(self.drawer)].files.handle.clone()
+        self.scrolls[usize::from(self.drawer)].files.base_handle()
+    }
+
+    /// 测试专用：右栏视图持有的状态副本（用于断言同步是否真的到达视图）。
+    #[cfg(test)]
+    pub(super) fn snapshot(&self) -> &RightPanelState {
+        &self.state
+    }
+
+    #[cfg(test)]
+    pub(super) fn annotation_field(&self) -> Entity<TextField> {
+        self.annotation_field.clone()
     }
 
     pub(super) fn terminal_focus(&self) -> &FocusHandle {
@@ -271,6 +309,21 @@ impl RightPanelView {
                 }
             }
             self.state = state.clone();
+            // 批注输入条切换到新目标行时清空旧草稿，避免意见误附着到另一行。
+            if let Some(target) = state.diff.annotation_target.as_ref() {
+                let changed = self
+                    .annotation_target
+                    .as_ref()
+                    .is_none_or(|previous| previous != target);
+                if changed {
+                    self.annotation_target = Some(target.clone());
+                    self.annotation_field
+                        .update(cx, |field, cx| field.clear(cx));
+                }
+            } else if self.annotation_target.take().is_some() {
+                self.annotation_field
+                    .update(cx, |field, cx| field.clear(cx));
+            }
         }
         self.width = width;
         self.drawer = drawer;
@@ -293,6 +346,48 @@ impl PanelHost for RightPanelView {
         });
     }
 
+    fn send_panel_command(
+        &mut self,
+        command: RightPanelCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 抽屉拿走整个工作区宽度，全宽审阅此时无意义：直接拒绝，保持呈现态不变。
+        if self.drawer && command == RightPanelCommand::ToggleReviewFullWidth {
+            return;
+        }
+        let draft_action = matches!(
+            command,
+            RightPanelCommand::CommitAnnotationDraft | RightPanelCommand::CancelAnnotationDraft
+        );
+        let field = self.annotation_field.read(cx);
+        if draft_action && field.is_composing() {
+            return;
+        }
+        let text =
+            (command == RightPanelCommand::CommitAnnotationDraft).then(|| field.text().to_owned());
+        let focus = matches!(command, RightPanelCommand::ToggleAnnotationDraft(_))
+            .then(|| field.focus_handle(cx));
+        let expected_target = self.state.diff.annotation_target.clone();
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                if draft_action && shell.state.right_panel.diff.annotation_target != expected_target
+                {
+                    return;
+                }
+                shell.apply_right_panel_command(command, text.as_deref(), window, cx);
+                if let Some(focus) = focus {
+                    if shell.state.right_panel.diff.annotation_target.is_some() {
+                        soxu_ui::popup::focus_after_layout(focus, window);
+                    } else {
+                        shell.diff_focus.focus(window, cx);
+                    }
+                }
+            });
+        });
+    }
+
     fn measure_terminal(
         &mut self,
         width: f32,
@@ -310,7 +405,21 @@ impl PanelHost for RightPanelView {
 }
 
 impl Render for RightPanelView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.annotation_subscription.get_or_insert_with(|| {
+            cx.subscribe_in(
+                &self.annotation_field,
+                window,
+                |this, _, event: &TextInputEvent, window, cx| {
+                    let command = match event {
+                        TextInputEvent::Submitted => RightPanelCommand::CommitAnnotationDraft,
+                        TextInputEvent::Cancelled => RightPanelCommand::CancelAnnotationDraft,
+                        TextInputEvent::Changed => return,
+                    };
+                    this.send_panel_command(command, window, cx);
+                },
+            )
+        });
         #[cfg(test)]
         soxu_ui::redraw::drawing(cx.entity_id());
         let current = &self.scrolls[usize::from(self.drawer)];
@@ -323,13 +432,14 @@ impl Render for RightPanelView {
         };
         div()
             .id("right-panel")
+            .debug_selector(|| "right-panel".into())
             .size_full()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
             .track_focus(&self.focus)
             .tab_index(0)
-            .a11y(Role::Group, "工作区检视器")
+            .a11y(Role::Group, copy::PANEL_ARIA)
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(|style| style.border_color(self.palette.border_focus_ring))
@@ -342,11 +452,30 @@ impl Render for RightPanelView {
                     }
                 }),
             )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() || event.keystroke.key != "escape" {
+                    return;
+                }
+                if this.state.active == crate::right_panel::RightPanelTab::Diff
+                    && this.state.diff.annotation_target.is_some()
+                {
+                    this.send_panel_command(RightPanelCommand::CancelAnnotationDraft, window, cx);
+                } else if this.state.review_full_width && this.state.filter_focus.is_none() {
+                    this.send_panel_command(RightPanelCommand::ToggleReviewFullWidth, window, cx);
+                    // `Esc` 退出全宽后把焦点收回右栏根，避免光标留在已移位的旧控件。
+                    this.focus.focus(window, cx);
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+            }))
             .child(right_panel::render(
                 &self.state,
                 &self.palette,
                 self.width,
+                self.drawer,
                 self.filters.each_ref(),
+                &self.annotation_field,
                 self.terminal_gate,
                 &self.terminal_focus,
                 &scrolls,

@@ -56,6 +56,10 @@ pub enum PendingRequestKind {
     DiffReview,
     /// 工作区文件清单（#308 只读）。
     WorkspaceFiles,
+    /// 会话检查点清单（#359 只读）。
+    CheckpointsList,
+    /// 检查点对比概览（#359 只读）。
+    CheckpointsCompare,
     /// 受管脚本清单（#308 只读）。
     ScriptsList,
     /// 启动脚本（#308）。
@@ -137,6 +141,8 @@ impl PendingRequestKind {
             Self::WorkspaceDiff => e2::DIFF_LIST_REFRESHED,
             Self::DiffReview => e2::DIFF_PATCH_LOADED,
             Self::WorkspaceFiles => e2::FILES_LOADED,
+            Self::CheckpointsList => crate::i18n::right_panel_text::CHECKPOINTS_LISTED,
+            Self::CheckpointsCompare => crate::i18n::right_panel_text::CHECKPOINTS_COMPARED,
             Self::ScriptsList => e2::SCRIPTS_REFRESHED,
             Self::ScriptRun => e2::SCRIPT_RUN_REQUESTED,
             Self::ScriptStop => e2::SCRIPT_STOP_REQUESTED,
@@ -183,6 +189,8 @@ impl PendingRequestKind {
             Self::WorkspaceDiff => e2::DIFF_LIST_REFRESH_FAILED,
             Self::DiffReview => e2::DIFF_PATCH_LOAD_FAILED,
             Self::WorkspaceFiles => e2::FILES_LOAD_FAILED,
+            Self::CheckpointsList => crate::i18n::right_panel_text::CHECKPOINTS_LIST_FAILED,
+            Self::CheckpointsCompare => crate::i18n::right_panel_text::CHECKPOINTS_COMPARE_FAILED,
             Self::ScriptsList => e2::SCRIPTS_REFRESH_FAILED,
             Self::ScriptRun => e2::SCRIPT_RUN_FAILED,
             Self::ScriptStop => e2::SCRIPT_STOP_FAILED,
@@ -290,6 +298,18 @@ pub enum RequestContext {
     DirectoryListing {
         workspace_id: String,
         prefix: String,
+    },
+    /// 检查点清单：工作区 + 会话（陈旧响应回校验）。
+    CheckpointList {
+        workspace_id: String,
+        session_id: String,
+    },
+    /// 检查点对比：端点 ID 对（陈旧响应回校验）。
+    CheckpointCompare {
+        workspace_id: String,
+        session_id: String,
+        from: String,
+        to: String,
     },
     /// 脚本清单：工作区（陈旧响应回校验）。
     ScriptList { workspace_id: String },
