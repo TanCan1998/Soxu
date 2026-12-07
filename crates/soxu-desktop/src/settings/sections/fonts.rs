@@ -76,7 +76,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::UI_FONT_SIZE_HINT),
         &["12", "13", "14", "15", "16", "17"],
         selected,
-        44.0,
+        34.0,
         move |index, window, cx| {
             if let Some(size) = UI_SIZES.get(index).copied() {
                 chrome.send(WorkbenchAction::SetUiFontSize(size), window, cx);
@@ -150,7 +150,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::FONT_PREVIEW_ONLY),
         &["11", "12", "13", "14", "15", "16", "17"],
         selected,
-        38.0,
+        32.0,
         move |index, window, cx| {
             if let Some(size) = CODE_SIZES.get(index).copied() {
                 patch_handler(&shell_size, SettingsPatch::CodeFontSize(size))(window, cx);
@@ -166,7 +166,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::PERSISTENCE_ONLY),
         &TAB_LABELS,
         selected,
-        80.0,
+        56.0,
         move |index, window, cx| {
             let size = if index == 0 { 2 } else { 4 };
             patch_handler(&shell_tab, SettingsPatch::TabSize(size))(window, cx);

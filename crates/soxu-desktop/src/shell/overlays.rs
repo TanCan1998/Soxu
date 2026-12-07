@@ -143,9 +143,32 @@ pub(super) struct OverlayHost {
     pairing: data::PairingData,
     /// 配对倒计时定时器：关闭或失效即丢弃。
     pairing_countdown: Option<gpui::Task<()>>,
-    /// 引导卡片的焦点句柄（卡片内 Tab 循环与 `Esc` 跳过；不主动抢焦点）。
+    /// 焦点范围用于把 Tab 循环限制在引导内部。
     onboarding_focus: gpui::FocusHandle,
+    onboarding_return_focus: Option<gpui::FocusHandle>,
     _input_observers: Vec<gpui::Subscription>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_FIRST_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+struct FirstRunFixture(bool, std::marker::PhantomData<std::rc::Rc<()>>);
+
+#[cfg(test)]
+impl FirstRunFixture {
+    fn enable() -> Self {
+        Self(TEST_FIRST_RUN.replace(true), std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for FirstRunFixture {
+    fn drop(&mut self) {
+        TEST_FIRST_RUN.set(self.0);
+    }
 }
 
 impl OverlayHost {
@@ -157,6 +180,16 @@ impl OverlayHost {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(test)]
+        let onboarding_store = {
+            let mut store = onboarding_store;
+            if !TEST_FIRST_RUN.get() {
+                // 普通窗口夹具从引导已完成的状态开始。
+                store = crate::settings::onboarding_store::OnboardingStore::in_memory();
+                let _ = store.mark_completed();
+            }
+            store
+        };
         let input_observers = vec![
             cx.observe(&fields.commit_summary, |host, _, cx| {
                 host.sync_commit_fields(cx)
@@ -193,6 +226,7 @@ impl OverlayHost {
             pairing: data::PairingData::default(),
             pairing_countdown: None,
             onboarding_focus: cx.focus_handle(),
+            onboarding_return_focus: None,
             _input_observers: input_observers,
         }
     }
@@ -272,6 +306,14 @@ impl OverlayHost {
     /// 引导面板可变入口。
     pub(in crate::shell) fn onboarding_mut(&mut self) -> &mut onboarding::OnboardingPanel {
         &mut self.onboarding
+    }
+
+    pub(in crate::shell) fn onboarding_visible(&self) -> bool {
+        self.onboarding.is_visible()
+    }
+
+    pub(in crate::shell) fn onboarding_focus(&self) -> &gpui::FocusHandle {
+        &self.onboarding_focus
     }
 
     /// Magpie 是否接管（诊断未就绪时为 `None`）。
@@ -369,10 +411,10 @@ impl OverlayHost {
         }
         self.onboarding
             .observe(&self.context, state.settings().preferences());
-        if self.onboarding.is_visible() {
+        if self.onboarding_visible() {
+            layers.clear();
             layers.push(Layer::Onboarding);
-        }
-        if state.inbox_open {
+        } else if state.inbox_open {
             layers.push(Layer::InboxTriage);
         }
         let toasts_changed = !self.toasts.iter().eq(state.toasts.iter());
@@ -402,13 +444,6 @@ impl OverlayHost {
         if !self.layers.is_empty() {
             cx.notify();
         }
-    }
-
-    /// 重新打开新手引导（设置 → 快捷键与关于）。
-    pub(super) fn reopen_onboarding(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let error = self.onboarding.reopen();
-        cx.notify();
-        error
     }
 
     #[cfg(test)]

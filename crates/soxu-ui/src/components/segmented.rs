@@ -116,6 +116,8 @@ impl RenderOnce for Segmented {
                 .justify_center()
                 .w(segment_width)
                 .h_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .border_1()
                 .border_color(transparent_black())
                 .track_focus(&focus.clone().tab_stop(!disabled && self.change.is_some()))

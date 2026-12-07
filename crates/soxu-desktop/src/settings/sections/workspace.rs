@@ -26,6 +26,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         e2::SETTING_DEFAULT_BRANCH,
         Some(e2::PERSISTENCE_ONLY),
         &labels,
+        None,
         move |index, window, cx| {
             if let Some(branch) = BASE_BRANCH_PRESETS.get(index).copied() {
                 patch_handler(
@@ -44,7 +45,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::PERSISTENCE_ONLY),
         &WORKTREE_LABELS,
         selected,
-        96.0,
+        76.0,
         move |index, window, cx| {
             let mode = if index == 0 {
                 WorktreeLocationMode::Sibling

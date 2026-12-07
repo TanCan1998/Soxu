@@ -11,6 +11,7 @@ use soxu_ui::components::{Button, ButtonVariant, Keycap, ShortcutRecorder};
 
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, shell_handler};
+use crate::shell::WorkbenchShell;
 use crate::theme::gpui_colors::{Palette, solid_hsla};
 use crate::tokens::{color::dark, radius, sizing, spacing, typography};
 
@@ -168,7 +169,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             .child(e2::protocol_version(soxu_protocol::PROTOCOL_VERSION)),
     ));
 
-    let reopen = shell_handler(ctx.shell, |shell, _, cx| shell.reopen_onboarding(cx));
+    let reopen = shell_handler(ctx.shell, WorkbenchShell::reopen_onboarding);
     rows.push(field_row(
         e2::SETTING_ONBOARDING,
         e2::SETTING_ONBOARDING,
