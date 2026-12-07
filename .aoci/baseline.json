@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-07T15:24:44Z",
+  "updated_at": "2026-12-07T15:26:17Z",
   "files": {
     ".agents/skills/gpui-api-truth/SKILL.md": {
       "role": "index",
@@ -35,9 +35,21 @@
     },
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
-      "sha256": "200e1a266353fdd82dbe93281946970c49691060692ed53725488ba7b8fc136b",
-      "size": 20034,
-      "normalized_sha256": "200e1a266353fdd82dbe93281946970c49691060692ed53725488ba7b8fc136b"
+      "sha256": "c3a5cc95a56d46ac701017df89465f9e6256b28da0a2610d757dcf6badbbda66",
+      "size": 20786,
+      "normalized_sha256": "c3a5cc95a56d46ac701017df89465f9e6256b28da0a2610d757dcf6badbbda66"
+    },
+    ".agents/skills/soxu-gui-visual-spec/SKILL.md": {
+      "role": "index",
+      "sha256": "73634cb05f589afd12e9dd1f15bd8b44e544ec0466a55b3d1ba06c7628d27772",
+      "size": 12728,
+      "normalized_sha256": "73634cb05f589afd12e9dd1f15bd8b44e544ec0466a55b3d1ba06c7628d27772"
+    },
+    ".cargo/config.toml": {
+      "role": "index",
+      "sha256": "ec9c5b859bedc5f625fce5cdfc29b8e0c7cbf22e51569667e82979d532a8840f",
+      "size": 716,
+      "normalized_sha256": "ec9c5b859bedc5f625fce5cdfc29b8e0c7cbf22e51569667e82979d532a8840f"
     },
     ".editorconfig": {
       "role": "index",
@@ -47,9 +59,9 @@
     },
     ".gitattributes": {
       "role": "index",
-      "sha256": "8d69ec4c38453eac66df416c2f603a7a2e7c933e5c6f76840abcb8ef51ca2e40",
-      "size": 118,
-      "normalized_sha256": "8d69ec4c38453eac66df416c2f603a7a2e7c933e5c6f76840abcb8ef51ca2e40"
+      "sha256": "87efa98d88f25851fc1eea600f5a363c4878146ca6c7a791690cdf1eb2b487e8",
+      "size": 3282,
+      "normalized_sha256": "87efa98d88f25851fc1eea600f5a363c4878146ca6c7a791690cdf1eb2b487e8"
     },
     ".githooks/commit-msg": {
       "role": "index",
@@ -137,9 +149,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0872d9323e8909a4242652d2f607853e1349b4a05447300a9a39a38f88a93a7f",
-      "size": 201726,
-      "normalized_sha256": "0872d9323e8909a4242652d2f607853e1349b4a05447300a9a39a38f88a93a7f"
+      "sha256": "974ffbfc7160f1cd1cb12f80d5ad510c8651316bdb21bd746112a7a80e1dd476",
+      "size": 203279,
+      "normalized_sha256": "974ffbfc7160f1cd1cb12f80d5ad510c8651316bdb21bd746112a7a80e1dd476"
     },
     "aoci.meta.txt": {
       "role": "index",

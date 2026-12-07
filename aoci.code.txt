@@ -2,7 +2,7 @@
 
 ===F:/workplace/Paseo/work/Soxu/===
 .editorconfig[FC3T]: F:声明仓库统一的字符编码、换行、尾随空白与缩进规则 | R:- | A:- | S:-
-.gitattributes[FC5T]: F:配置 Git 文本换行与二进制文件属性 | R:- | A:text,eol,binary | S:默认自动判定文本并使用 LF；PowerShell 脚本强制使用 LF，CMD 和 BAT 脚本强制使用 CRLF；PNG、ICO 和 WOFF2 按二进制处理。
+.gitattributes[FV6T]: F:声明全仓换行归一、脚本与源码 diff 驱动、二进制资产、Linguist 生成物与文档统计排除及发布归档 export-ignore 规则 | R:code:.editorconfig,code:.gitignore | A:text,eol,binary,linguist-generated,export-ignore | S:全仓默认 LF，仅 *.cmd/*.bat 强制 CRLF；.agents/、.aoci/ 与 aoci*.txt 均 export-ignore，git archive 产物不含治理资产；生成物标记 linguist-generated 使其在 PR 折叠且不污染语言统计
 .gitignore[FV5T]: F:定义 Git 忽略规则，覆盖构建产物、前端依赖与 dist、私有凭据与本地覆盖配置、参考副本与工作树隔离目录、本地 AI 宿主状态、AOCI/CodeGraph 本地索引以及 ConPTY 实验运行产物 | R:- | A:.codex/config.toml,.agents/local/,/.pi/npm/,scripts/experiments/conpty-cancel/results/ | S:保留 .env.example、.pi/settings.json、.vscode 配置、.aoci/ 知识索引与 .agents/skills/ 共享技能纳入版本控制；/.refs/ 与 /.worktrees/ 严禁提交；ConPTY 实验只忽略 results/ 运行产物，实验源码、README 与 worker 脚本仍需入库
 .gitleaks.toml[FS7T]: F:扩展 Gitleaks 默认规则，检测硬编码的 Windows、macOS 和 Linux 用户目录路径，并按文件路径匹配 Magpie 或 Paseo 本地凭据及密钥文件 | R:code:scripts/verify-commits-and-privacy.ps1 | A:hardcoded-windows-user-home,hardcoded-unix-user-home,magpie-or-paseo-local-secret-file | S:两条用户目录规则均要求用户名至少两个字符且后接路径分隔符，各有独立的用户名白名单；全局白名单精确排除本配置和校验脚本。
 AGENTS.md[SG9M]: F:规定Soxu安全红线、Worktree隔离、pi派发与Python放行环境、分级门禁、30秒接手与自主经验闭环及AOCI维护 | R:code:scripts/check-all.ps1,code:scripts/paseo-run-pi.ps1,code:.agents/skills/paseo-orchestrator/SKILL.md,code:docs/ops/PROGRESS.md,code:docs/ops/DECISIONS.md,code:docs/ops/CODE_STANDARDS.md,code:docs/ops/LESSONS.md | A:Owned Paths,Git Emoji 提交规范,Continuous Self-Improvement,Stateless Handoff,AOCI 仓库认知 | S:高危停机报批禁--no-verify与个人路径；仅派pi且放行python注PYTHONUTF8=1；check-all默认增量展开反向依赖，-Full全量；自主优化禁改aoci托管区块且速查表<=25条
@@ -284,7 +284,7 @@ daemon-store.ts[IN7L]: F:Daemon 快照与事件到视图模型的映射层：注
 catch-up.ts[TN7T]: F:追平分页纯函数：从 after_seq 逐页续读到 latest_seq，页内跳过重复序号，空页未到头部或超过页数上限直接抛错，返回应用条数与末序号 | R:code:apps/mobile-web/src/lib/daemon-client.ts,code:apps/mobile-web/src/lib/daemon-protocol.ts,code:apps/mobile-web/src/main.tsx | A:catchUpToHead,DEFAULT_CATCH_UP_PAGE_SIZE,DEFAULT_CATCH_UP_MAX_PAGES | S:单页 500 条是服务端上限；游标只能推进到最后一条已应用事件，返回的 latest_seq 只能用于判断是否追平、不能直接当游标；单页失败必须原样上抛让调用方保留原游标
 
 ===F:/workplace/Paseo/work/Soxu/.agents/skills/paseo-orchestrator/===
-SKILL.md[SW8M]: F:指导跨端 Paseo 的 pi 派发、参考 AOCI/CodeGraph 复用、任务书全文核验、阻塞裁决、合入收口、Seen 经验晋升与 Pi 上下文治理 | R:code:AGENTS.md,code:.pi/settings.json,code:docs/ops/LESSONS.md,code:docs/ops/CODE_STANDARDS.md,code:scripts/paseo-ctl.ps1,code:scripts/paseo-run-pi.ps1,code:scripts/paseo-dispatch.ps1,code:scripts/paseo-reference-context.ps1 | A:paseo-orchestrator,参考 AOCI,参考 CodeGraph,派发任务并核验全文送达,阻塞协同闭环,Pi 上下文治理与缓存稳定性规约 | S:合入带--match-head-commit且裸写Closes；并行禁mise run且放行python并注PYTHONUTF8=1；参考索引缺失只报告并回退源码，禁止对参考根init/scan/重建
+SKILL.md[SW8M]: F:指导跨端 Paseo 的 pi 派发、参考 AOCI/CodeGraph 复用、任务书全文核验、隔离与共享矩阵、阻塞裁决、合入收口、经验晋升与 Pi 上下文治理 | R:code:AGENTS.md,code:.pi/settings.json,code:docs/ops/LESSONS.md,code:docs/ops/CODE_STANDARDS.md,code:scripts/paseo-ctl.ps1,code:scripts/paseo-run-pi.ps1,code:scripts/paseo-dispatch.ps1,code:scripts/paseo-reference-context.ps1 | A:paseo-orchestrator,派发任务并核验全文送达,阻塞协同闭环,Pi 上下文治理与缓存稳定性规约 | S:严禁裸调 paseo（shim 未入 PATH），统一 scripts/paseo-ctl.ps1 且 stdout 纯净；并行禁 mise run 并注 PYTHONUTF8=1；合入须 --match-head-commit 且裸写 Closes；参考索引缺失只报告并回退源码，禁对参考根 init/scan
 
 ===F:/workplace/Paseo/work/Soxu/crates/soxu-daemon/src/state/===
 native.rs[AW8L]: F:调度回环七类只读原生回合、Pi 纠偏、续接、Stop 和 FIFO，持久化消息与确认，启动前复核可信资产与目标目录 | R:code:crates/soxu-daemon/src/store.rs,code:crates/soxu-daemon/src/state/worktrees.rs,code:crates/soxu-drivers/src/process.rs,code:crates/soxu-daemon/src/antigravity.rs,code:crates/soxu-daemon/src/native_assets.rs,code:crates/soxu-protocol/src/rpc.rs | A:with_native_driver_set,with_native_asset_guard,handle_transport_rpc,SubmitTurn,StopTurn,native_target | S:AGY 仅本机未归档只读 QuickChat，要求私有守卫并持有资产到回合结束。资产拒绝保留队首，Stop 暂停 FIFO。Pi active 时同轮仅一条待确认，退出或超时标未知。Codex 即时存原生 ID，其余成功后存。Worktree 目标只经 worktrees.rs 复核后取目录，绝不回退 project.root_path；Copilot、OpenCode、AGY 仍限快聊。
@@ -470,4 +470,10 @@ SKILL.md[SG7S]: F:规范焦点链与 AccessKit 语义、复合控件键盘五态
 
 ===F:/workplace/Paseo/work/Soxu/.agents/skills/gpui-layout-theming/===
 SKILL.md[SG7S]: F:约束设计令牌单源链路、Taffy 滚动与截断布局坑解法、浮层四要素及高刷局部重绘与帧探针性能红线 | R:code:design-system/soxu/tokens.json,code:scripts/sync-design-tokens.mjs,code:crates/soxu-ui/src/popup/mod.rs,code:crates/soxu-ui/src/frame_probe.rs | A:deferred,anchored,uniform_list,Entity::cached,SOXU_FRAME_LOG,min_h_0 | S:从窗口根到滚动元素的每层 Flex 祖先都要补 .min_h_0()/.min_w_0()，否则 Taffy min-auto 使滚动失效；window.refresh() 会击穿全窗 Entity::cached
+
+===F:/workplace/Paseo/work/Soxu/.agents/skills/soxu-gui-visual-spec/===
+SKILL.md[SU8S]: F:速查 Soxu 四栏像素规格、表面海拔与文字令牌、输入舱三态投递、14 类 Popup 契约、9 项弹窗验收、T1–T4 动效矩阵与审核禁令 | R:code:design-system/soxu/MASTER.md,code:design-system/soxu/tokens.json,code:crates/soxu-ui/src/popup/mod.rs,code:scripts/verify-gui-hygiene.ps1,code:scripts/verify-design-system.mjs | A:四栏像素规格卡,14 类 Popup 契约,Popup 9 项自动化验收,T1–T4 动效矩阵,常见禁令 | S:与 design-system 真相源冲突时以真相源为准；text.ghost 仅许 placeholder/disabled/装饰，业务文案使用即被 verify-gui-hygiene.ps1 拦截；priority Dialog70/Palette80/弹窗内下拉95/Toast100；渲染文件>500 行 WARN、>750 行 -Strict 阻塞
+
+===F:/workplace/Paseo/work/Soxu/.cargo/===
+config.toml[FV7T]: F:将全仓 cargo 构建并发与测试线程钉为 4，避免 16 逻辑核上并行 rustc 与测试进程打满 CPU 致桌面卡顿 | R:code:mise.toml,code:scripts/cargo-slot.ps1 | A:build.jobs,env.RUST_TEST_THREADS | S:force=false 不覆盖已有环境变量，临时放宽须用 cargo --jobs N 或 CARGO_BUILD_JOBS；配置随检出复制，对每个 worktree 生效
 
