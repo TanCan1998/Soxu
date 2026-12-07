@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "turns": [{ "id": 1, "index": 0, "prompt_preview": "单轮单行", "first_row": 0 }],
+  "rows": [
+    { "id": 42, "kind": "user_message", "title": "第一行", "body_lines": 1 },
+    { "id": 42, "kind": "assistant_message", "title": "重复行 id", "body_lines": 1 }
+  ]
+}

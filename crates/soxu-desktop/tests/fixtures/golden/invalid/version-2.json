@@ -1,0 +1,5 @@
+{
+  "version": 2,
+  "turns": [{ "id": 1, "index": 0, "prompt_preview": "版本 2 尚未支持", "first_row": 0 }],
+  "rows": [{ "id": 1, "kind": "user_message", "title": "版本 2 示例", "body_lines": 1 }]
+}

@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "pins": { "live_turn": 99 },
+  "turns": [{ "id": 1, "index": 0, "prompt_preview": "只有一轮", "first_row": 0 }],
+  "rows": [{ "id": 1, "kind": "user_message", "title": "只有一行", "body_lines": 1 }]
+}

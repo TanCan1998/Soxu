@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "scenario": "unknown-field-must-be-rejected",
+  "turns": [{ "id": 1, "index": 0, "prompt_preview": "未知顶层字段", "first_row": 0 }],
+  "rows": [{ "id": 1, "kind": "user_message", "title": "唯一一行", "body_lines": 1 }]
+}
