@@ -6,8 +6,8 @@ use soxu_protocol::PermissionLevel;
 
 use super::super::model::{COMMAND_TIMEOUT_CHOICES_SECS, permission_label};
 use super::super::state::SettingsPatch;
-use super::{SectionCtx, patch_handler, segmented_row, switch_row};
-use crate::tokens::typography;
+use super::{SectionCtx, chips_row, patch_handler, segmented_row, switch_row};
+use crate::tokens::{spacing, typography};
 
 const PERMISSION_ORDER: [PermissionLevel; 6] = [
     PermissionLevel::Plan,
@@ -37,18 +37,24 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let shell = ctx.shell.clone();
     let mut rows = Vec::new();
 
-    let selected = PERMISSION_ORDER
+    let permission_chips: Vec<(&'static str, bool)> = PERMISSION_LABELS
         .iter()
-        .position(|level| *level == preferences.default_perm_mode)
-        .unwrap_or(2);
+        .enumerate()
+        .map(|(index, label)| {
+            (
+                *label,
+                PERMISSION_ORDER[index] == preferences.default_perm_mode,
+            )
+        })
+        .collect();
     let shell_perm = shell.clone();
-    rows.push(segmented_row(
+    rows.push(chips_row(
         e2::SETTING_PERMISSION,
         e2::SETTING_PERMISSION,
         Some(e2::PERSISTENCE_ONLY),
-        &PERMISSION_LABELS,
-        selected,
-        72.0,
+        &permission_chips,
+        // 控件槽按内容取宽，限制胶囊组宽度才能给左侧说明和窄窗留出空间。
+        Some(px(spacing::SPACE_8_PX * 8.0)),
         move |index, window, cx| {
             if let Some(level) = PERMISSION_ORDER.get(index).copied() {
                 patch_handler(&shell_perm, SettingsPatch::PermissionLevel(level))(window, cx);
@@ -67,7 +73,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::PERSISTENCE_ONLY),
         &TIMEOUT_LABELS,
         selected,
-        88.0,
+        56.0,
         move |index, window, cx| {
             if let Some(seconds) = COMMAND_TIMEOUT_CHOICES_SECS.get(index).copied() {
                 patch_handler(&shell_timeout, SettingsPatch::CommandTimeout(seconds))(window, cx);

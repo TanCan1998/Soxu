@@ -51,7 +51,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::PERSISTENCE_ONLY),
         &PROBE_LABELS,
         selected,
-        84.0,
+        56.0,
         move |index, window, cx| {
             if let Some(seconds) = PROBE_INTERVAL_CHOICES_SECS.get(index).copied() {
                 patch_handler(&shell, SettingsPatch::ProbeInterval(seconds))(window, cx);

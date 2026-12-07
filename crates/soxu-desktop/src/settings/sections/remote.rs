@@ -39,7 +39,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::IDLE_LOCK_HINT),
         &IDLE_LOCK_LABELS,
         selected,
-        88.0,
+        56.0,
         move |index, window, cx| {
             if let Some(minutes) = REMOTE_IDLE_LOCK_CHOICES_MIN.get(index).copied() {
                 patch_handler(&shell_lock, SettingsPatch::RemoteIdleLock(minutes))(window, cx);

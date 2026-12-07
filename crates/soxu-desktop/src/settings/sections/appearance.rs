@@ -51,7 +51,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::THEME_MODE_HINT),
         &THEME_LABELS,
         theme_selected,
-        120.0,
+        76.0,
         move |index, window, cx| {
             if let Some(mode) = crate::theme::theme_state::ThemeMode::ALL
                 .get(index)
@@ -95,6 +95,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             e2::ACCENT_PRESET_HINT
         }),
         &accent_labels,
+        None,
         move |index, window, cx| {
             if let Some(preset) = ACCENT_ORDER.get(index).copied() {
                 chrome_accent.send(WorkbenchAction::SetAccentPreset(preset), window, cx);
@@ -138,7 +139,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::FONT_PREVIEW_ONLY),
         &LINE_HEIGHT_LABELS,
         selected,
-        88.0,
+        52.0,
         move |index, window, cx| {
             let mode = match index {
                 0 => LineHeightMode::Compact,
@@ -160,7 +161,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::PERSISTENCE_ONLY),
         &TIMESTAMP_LABELS,
         selected,
-        104.0,
+        76.0,
         move |index, window, cx| {
             let mode = if index == 0 {
                 TimestampFormatMode::Relative

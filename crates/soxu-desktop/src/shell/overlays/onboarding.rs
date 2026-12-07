@@ -4,7 +4,10 @@
 //! 协议暂未提供 `has_completed_onboarding`，迁移前只由桌面端本地持久化。
 
 use crate::i18n::wave_e2_text as e2;
-use gpui::{Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    App, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, px,
+};
 use soxu_protocol::SoxuPreferences;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
@@ -90,11 +93,11 @@ impl OnboardingPanel {
 
     /// 前进一步；走到最后一步时写入完成标记，写失败时返回可见原因。
     pub(super) fn advance(&mut self) -> Option<String> {
-        let finished = self.state.advance();
-        if !finished || self.state.finished().is_none() {
-            return None;
+        if self.state.complete() {
+            return self.persist_completion();
         }
-        self.persist_completion()
+        self.state.advance();
+        None
     }
 
     /// 后退一步。
@@ -124,10 +127,8 @@ pub(super) fn render(
     hooks: &Hooks,
 ) -> Div {
     let step = panel.state.step();
-    let next = hooks.run(|shell, window, cx| shell.onboarding_next(window, cx));
     let back = hooks.run(|shell, _, cx| shell.onboarding_back(cx));
     let skip = hooks.run(|shell, window, cx| shell.onboarding_skip(window, cx));
-    let escape = hooks.run(|shell, window, cx| shell.onboarding_skip(window, cx));
     let card = div()
         .flex()
         .flex_col()
@@ -203,22 +204,44 @@ pub(super) fn render(
                 } else {
                     div().into_any_element()
                 })
-                .child(Button::new("onboarding-next", step.primary_action()).on_click(next)),
+                .child(PrimaryButton {
+                    label: step.primary_action(),
+                    hooks: hooks.clone(),
+                }),
         );
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
+        .bg(palette.surface_scrim)
+        .occlude()
         .track_focus(focus)
         .tab_group()
-        .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                cx.stop_propagation();
-                escape(window, cx);
-            }
-        })
+        .debug_selector(|| "onboarding-scrim".into())
         .child(card)
+}
+
+#[derive(gpui::IntoElement)]
+struct PrimaryButton {
+    label: &'static str,
+    hooks: Hooks,
+}
+
+impl RenderOnce for PrimaryButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state("onboarding-primary-focus", cx, |window, cx| {
+            let focus = cx.focus_handle();
+            soxu_ui::popup::focus_after_layout(focus.clone(), window);
+            focus
+        });
+        Button::new("onboarding-next", self.label)
+            .focus(focus.read(cx).clone())
+            .on_click(
+                self.hooks
+                    .run(|shell, window, cx| shell.onboarding_next(window, cx)),
+            )
+    }
 }
 
 fn render_progress(panel: &OnboardingPanel, palette: &Palette) -> Div {

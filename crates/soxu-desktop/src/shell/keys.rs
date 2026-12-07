@@ -31,6 +31,25 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        if self.overlay_host.read(cx).onboarding_visible() {
+            // 子控件先处理输入与激活键。冒泡至壳层时只接管引导键和工作台快捷键。
+            match workbench_shortcut(keystroke, cx) {
+                Some(WorkbenchAction::Escape) => {
+                    if !self.composer.read(cx).is_composing(window, cx) {
+                        self.onboarding_skip(window, cx);
+                        cx.stop_propagation();
+                    }
+                }
+                Some(_) => cx.stop_propagation(),
+                None if is_tab_navigation(keystroke) => {
+                    let scope = self.overlay_host.read(cx).onboarding_focus().clone();
+                    soxu_ui::keynav::step_within(&scope, !keystroke.modifiers.shift, window, cx);
+                    cx.stop_propagation();
+                }
+                None => {}
+            }
+            return;
+        }
         if self.schedule_panel.is_some() {
             if keystroke.key == "escape" && !keystroke.modifiers.modified() {
                 self.close_schedules(window, cx);
@@ -92,22 +111,7 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
-        let modifiers = keystroke.modifiers;
-        let secondary = modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1;
-        let action = match (secondary, keystroke.key.as_str()) {
-            (true, "k") => Some(WorkbenchAction::OpenSearch),
-            _ if crate::settings::is_recorded_search_chord(keystroke, cx) => {
-                Some(WorkbenchAction::OpenSearch)
-            }
-            (true, "b") => Some(WorkbenchAction::ToggleSidebar),
-            (true, "j") => Some(WorkbenchAction::ToggleInspector),
-            (true, ",") => Some(WorkbenchAction::OpenSettings),
-            (true, "w") => Some(WorkbenchAction::CloseActiveTab),
-            (true, "pagedown") => Some(WorkbenchAction::CycleTab(1)),
-            (true, "pageup") => Some(WorkbenchAction::CycleTab(-1)),
-            (false, "escape") if !modifiers.modified() => Some(WorkbenchAction::Escape),
-            _ => None,
-        };
+        let action = workbench_shortcut(keystroke, cx);
         if matches!(action, Some(WorkbenchAction::Escape))
             && self.composer.read(cx).is_composing(window, cx)
         {
@@ -116,13 +120,8 @@ impl WorkbenchShell {
         if let Some(action) = action {
             self.dispatch_workbench(action, window, cx);
             cx.stop_propagation();
-        } else if keystroke.key == "tab"
-            && !(gpui::Modifiers {
-                shift: false,
-                ..modifiers
-            })
-            .modified()
-        {
+        } else if is_tab_navigation(keystroke) {
+            let backwards = keystroke.modifiers.shift;
             let overlay = &self.state.overlay;
             let drawer_scope = if overlay.modal_open() || overlay.palette().is_open() {
                 None
@@ -134,13 +133,42 @@ impl WorkbenchShell {
                 None
             };
             if let Some(scope) = drawer_scope {
-                soxu_ui::keynav::step_within(scope, !modifiers.shift, window, cx);
-            } else if modifiers.shift {
+                soxu_ui::keynav::step_within(scope, !backwards, window, cx);
+            } else if backwards {
                 window.focus_prev(cx);
             } else {
                 window.focus_next(cx);
             }
             cx.stop_propagation();
         }
+    }
+}
+
+fn is_tab_navigation(keystroke: &gpui::Keystroke) -> bool {
+    // 只允许 `Shift` 作为 Tab 导航的修饰键，其余修饰键交给快捷键裁决。
+    let modifiers = keystroke.modifiers;
+    keystroke.key == "tab"
+        && !modifiers.control
+        && !modifiers.alt
+        && !modifiers.platform
+        && !modifiers.function
+}
+
+fn workbench_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> Option<WorkbenchAction> {
+    let modifiers = keystroke.modifiers;
+    let secondary = modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1;
+    match (secondary, keystroke.key.as_str()) {
+        (true, "k") => Some(WorkbenchAction::OpenSearch),
+        _ if crate::settings::is_recorded_search_chord(keystroke, cx) => {
+            Some(WorkbenchAction::OpenSearch)
+        }
+        (true, "b") => Some(WorkbenchAction::ToggleSidebar),
+        (true, "j") => Some(WorkbenchAction::ToggleInspector),
+        (true, ",") => Some(WorkbenchAction::OpenSettings),
+        (true, "w") => Some(WorkbenchAction::CloseActiveTab),
+        (true, "pagedown") => Some(WorkbenchAction::CycleTab(1)),
+        (true, "pageup") => Some(WorkbenchAction::CycleTab(-1)),
+        (false, "escape") if !modifiers.modified() => Some(WorkbenchAction::Escape),
+        _ => None,
     }
 }

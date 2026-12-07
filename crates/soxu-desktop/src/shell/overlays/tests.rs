@@ -7,7 +7,177 @@ use crate::preview::PreviewTimeline;
 use crate::timeline::model::TimelineSnapshot;
 use crate::ui::views::WorkbenchHost;
 use gpui::{EntityInputHandler, Focusable, TestAppContext};
-use soxu_protocol::{CommitPreviewRequest, RpcCommand};
+use soxu_protocol::{CommitPreviewRequest, PermissionLevel, RpcCommand};
+
+#[gpui::test]
+fn first_run_blocks_workbench_until_dismissed_and_replaces_settings(cx: &mut TestAppContext) {
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Windows,
+        target: gpui::PlatformTarget::Native,
+    });
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_reduce_motion(true);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    // 守卫必须在开窗前一直存活：壳层可能在首帧才构造，提前释放会让首启失效。
+    let _first_run = FirstRunFixture::enable();
+    let viewport = gpui::size(px(1280.), px(720.));
+    let handle = cx.open_window(viewport, super::super::WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+    draw_modal(visual);
+    let scrim = visual.debug_bounds("onboarding-scrim").expect("首启遮罩");
+    assert!((scrim.size.width.as_f32() - viewport.width.as_f32()).abs() < 1.0);
+    assert!((scrim.size.height.as_f32() - viewport.height.as_f32()).abs() < 1.0);
+    assert!(visual.debug_bounds("soxu-dialog-panel").is_none());
+
+    let sidebar_before = handle
+        .update(cx, |shell, window, cx| {
+            let host = shell.overlay_host.read(cx);
+            assert!(matches!(host.layers.as_slice(), [Layer::Onboarding]));
+            assert!(host.onboarding_focus().contains_focused(window, cx));
+            let sidebar = shell.state.sidebar.visible;
+            for action in [
+                WorkbenchAction::OpenSettings,
+                WorkbenchAction::OpenSearch,
+                WorkbenchAction::OpenModal(ModalKind::Pairing),
+                WorkbenchAction::ToggleInbox,
+                WorkbenchAction::ToggleSidebar,
+                WorkbenchAction::ToggleInspector,
+            ] {
+                shell.dispatch_workbench(action, window, cx);
+            }
+            sidebar
+        })
+        .expect("首启锁住壳层动作");
+    let sidebar_button = visual
+        .debug_bounds("titlebar-sidebar-toggle")
+        .expect("底层侧栏按钮");
+    visual.simulate_click(sidebar_button.center(), gpui::Modifiers::none());
+    visual.simulate_keystrokes("ctrl-, ctrl-k ctrl-b");
+    for key in ["tab", "tab", "shift-tab"] {
+        visual.simulate_keystrokes(key);
+        visual.run_until_parked();
+        handle
+            .update(cx, |shell, window, cx| {
+                let host = shell.overlay_host.read(cx);
+                assert!(host.onboarding_focus().contains_focused(window, cx));
+            })
+            .expect("Tab 焦点留在引导内");
+    }
+    handle
+        .update(cx, |shell, _, cx| {
+            assert_eq!(shell.state.sidebar.visible, sidebar_before);
+            assert!(!shell.state.settings().is_open());
+            assert!(!shell.state.overlay.palette().is_open());
+            assert!(!shell.state.overlay.modals().is_open());
+            assert!(!shell.state.inbox_open);
+            assert!(matches!(
+                shell.overlay_host.read(cx).layers.as_slice(),
+                [Layer::Onboarding]
+            ));
+        })
+        .expect("指针和快捷键未打开第二层");
+
+    visual.simulate_keystrokes("escape");
+    draw_modal(visual);
+    assert!(visual.debug_bounds("onboarding-scrim").is_none());
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenSearch, window, cx);
+            shell.dispatch_workbench(WorkbenchAction::SetSearchQuery("设置".into()), window, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+            shell.dispatch_workbench(WorkbenchAction::ToggleInbox, window, cx);
+            assert!(shell.state.settings().is_open());
+            assert!(shell.state.overlay.palette().has_query());
+            assert!(shell.state.inbox_open);
+            shell.reopen_onboarding(window, cx);
+            assert!(!shell.state.settings().is_open());
+            assert!(!shell.state.overlay.palette().is_open());
+            assert!(!shell.state.inbox_open);
+            assert!(matches!(
+                shell.overlay_host.read(cx).layers.as_slice(),
+                [Layer::Onboarding]
+            ));
+        })
+        .expect("重开引导替换已打开的覆盖层");
+    draw_modal(visual);
+    assert!(visual.debug_bounds("onboarding-scrim").is_some());
+    assert!(visual.debug_bounds("soxu-dialog-panel").is_none());
+    for _ in 0..3 {
+        visual.simulate_keystrokes("enter");
+        draw_modal(visual);
+    }
+    assert!(visual.debug_bounds("onboarding-scrim").is_none());
+    handle
+        .update(cx, |shell, window, _| {
+            assert!(shell.focus_handles.settings.is_focused(window));
+        })
+        .expect("完成引导后还焦到设置入口");
+}
+
+#[gpui::test]
+fn permission_chips_wrap_fit_and_preserve_selection(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_reduce_motion(true);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let handle = cx.open_window(
+        gpui::size(px(800.), px(480.)),
+        super::super::WorkbenchShell::new,
+    );
+    let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+    let (connection, mut next) = DaemonConnection::recording();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.daemon.status.state = ConnectionState::Online;
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+            shell.dispatch_workbench(
+                WorkbenchAction::SelectSettingsSection(crate::settings::SettingsSection::Security),
+                window,
+                cx,
+            );
+        })
+        .expect("在窄窗口打开安全设置");
+    draw_modal(visual);
+    let section = visual.debug_bounds("settings-section").expect("设置正文");
+    let chips = [
+        "settings-chip:默认权限档位:0:false",
+        "settings-chip:默认权限档位:1:false",
+        "settings-chip:默认权限档位:2:true",
+        "settings-chip:默认权限档位:3:false",
+        "settings-chip:默认权限档位:4:false",
+        "settings-chip:默认权限档位:5:false",
+    ]
+    .map(|selector| visual.debug_bounds(selector).expect(selector));
+    assert!(chips[5].origin.y > chips[0].origin.y, "权限胶囊应自动换行");
+    for (index, chip) in chips.iter().enumerate() {
+        assert!(chip.origin.x >= section.origin.x && chip.right() <= section.right());
+        assert!(chip.origin.y >= section.origin.y && chip.bottom() <= section.bottom());
+        assert!(chips[..index].iter().all(|other| !chip.intersects(other)));
+    }
+    visual.simulate_click(chips[1].center(), gpui::Modifiers::none());
+    draw_modal(visual);
+    assert!(
+        visual
+            .debug_bounds("settings-chip:默认权限档位:1:true")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-chip:默认权限档位:2:false")
+            .is_some()
+    );
+    let WorkerRequest::Rpc(command) = next().expect("切换权限应下发偏好").operation else {
+        panic!("应为 RPC");
+    };
+    let RpcCommand::UpdatePreferences(preferences) = *command else {
+        panic!("应为偏好更新");
+    };
+    assert_eq!(preferences.default_perm_mode, PermissionLevel::ReadOnly);
+}
 
 #[gpui::test]
 fn settings_pairing_button_replaces_modal_and_returns_focus(cx: &mut TestAppContext) {

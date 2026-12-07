@@ -13,6 +13,24 @@ impl WorkbenchHost for WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay_host.read(cx).onboarding_visible()
+            && matches!(
+                action,
+                WorkbenchAction::OpenSettings
+                    | WorkbenchAction::OpenSearch
+                    | WorkbenchAction::OpenModal(_)
+                    | WorkbenchAction::RunSearchAction(_)
+                    | WorkbenchAction::SearchConfirm
+                    | WorkbenchAction::ToggleInbox
+                    | WorkbenchAction::ToggleSidebar
+                    | WorkbenchAction::ToggleInspector
+                    | WorkbenchAction::ToggleDrawer(_)
+                    | WorkbenchAction::CloseActiveTab
+                    | WorkbenchAction::CycleTab(_)
+            )
+        {
+            return;
+        }
         let save_width = self.panel_drag.is_none()
             && matches!(
                 action,
