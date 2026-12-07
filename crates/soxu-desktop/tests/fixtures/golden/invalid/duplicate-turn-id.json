@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "turns": [
+    { "id": 7, "index": 0, "prompt_preview": "重复轮次 id 的第一条", "first_row": 0 },
+    { "id": 7, "index": 1, "prompt_preview": "重复轮次 id 的第二条", "first_row": 1 }
+  ],
+  "rows": [
+    { "id": 1, "kind": "user_message", "title": "第一行", "body_lines": 1 },
+    { "id": 2, "kind": "user_message", "title": "第二行", "body_lines": 1 }
+  ]
+}

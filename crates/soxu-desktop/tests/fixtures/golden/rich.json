@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "live_steps": "正在核对四栏像素规格 · 3/5",
+  "pins": {
+    "live_turn": 5,
+    "selected_turn": 3
+  },
+  "turns": [
+    { "id": 1, "index": 0, "prompt_preview": "把时间线的每一类行都渲染一遍", "first_row": 0 },
+    { "id": 2, "index": 1, "prompt_preview": "检查工具卡折叠与展开的差异", "first_row": 2 },
+    { "id": 3, "index": 2, "prompt_preview": "确认高风险操作会走审批门", "first_row": 4, "needs_input": true },
+    { "id": 4, "index": 3, "prompt_preview": "记录一次检查点后再继续", "first_row": 6, "checkpoint": 1 },
+    { "id": 5, "index": 4, "prompt_preview": "收尾的实时步骤摘要", "first_row": 8 }
+  ],
+  "rows": [
+    {
+      "id": 1,
+      "kind": "user_message",
+      "title": "请把会话时间线的每一类行都渲染一遍，并覆盖全部五种色调。",
+      "body_lines": 1
+    },
+    {
+      "id": 2,
+      "kind": "assistant_message",
+      "title": "助手",
+      "subtitle": "已覆盖用户消息、助手回复、工具卡、审批门、提问卡、检查点与实时步骤七类行。\n本节同时放入一段超长英文标识符 ToolCallId::from_parts(workspace=soxu, session=golden-rich, call=0000000000000000000000000000000000000000) 与链接 https://example.invalid/soxu/golden/fixtures/rich?viewport=800x480 用于窄视口截断回归。\n结尾混排：中文全角标点，English half-width，数字 0123456789，箭头 →、省略号 ……、组合 emoji 👩‍💻🚀。",
+      "body_lines": 3
+    },
+    {
+      "id": 3,
+      "kind": "tool_card",
+      "title": "运行 workspace 检查 · 进行中",
+      "subtitle": "读取 crates/soxu-desktop/tests/fixtures/golden/rich.json\n校验七类行与五种色调覆盖\n等待渲染帧探针回报",
+      "body_lines": 4,
+      "expanded": true,
+      "tone": "running"
+    },
+    {
+      "id": 4,
+      "kind": "tool_card",
+      "title": "写入受保护路径 · 权限拒绝",
+      "subtitle": "目标路径不在 Owned Paths 白名单内，操作已中止。",
+      "body_lines": 1,
+      "tone": "danger"
+    },
+    {
+      "id": 5,
+      "kind": "approval_gate",
+      "title": "等待确认：删除隔离工作树内的构建缓存",
+      "subtitle": "该操作只影响本工作树 target 目录，且可重新构建。\n确认前不会执行任何删除。",
+      "body_lines": 2,
+      "expanded": true,
+      "tone": "needs_input"
+    },
+    {
+      "id": 6,
+      "kind": "ask_question",
+      "title": "选择下一步验收范围",
+      "subtitle": "五视口 × 双主题 × 三语言全矩阵\n只做 1280×720 冒烟\n先补帧探针再截图",
+      "body_lines": 3,
+      "tone": "needs_input"
+    },
+    {
+      "id": 7,
+      "kind": "checkpoint",
+      "title": "检查点 1 · 夹具集与门禁已稳定",
+      "body_lines": 0,
+      "tone": "handoff"
+    },
+    {
+      "id": 8,
+      "kind": "live_steps",
+      "title": "正在核对四栏像素规格",
+      "subtitle": "加载夹具 → 校验不变量 → 采样帧探针 → 截图取证",
+      "body_lines": 3,
+      "expanded": true,
+      "tone": "running"
+    },
+    {
+      "id": 9,
+      "kind": "assistant_message",
+      "title": "助手",
+      "subtitle": "已把本轮上下文移交下一个代理，移交说明与新写入清单同时落盘。",
+      "body_lines": 2,
+      "tone": "handoff"
+    },
+    {
+      "id": 10,
+      "kind": "assistant_message",
+      "title": "助手",
+      "subtitle": "这是一段刻意拉长的折叠态正文，用于验证虚拟列表在长行下的高度估算、overscan 与滚动条占位是否仍与高度约束一致；正文在同一行内不换行渲染时也应保留尾部省略，而不是把列宽撑破或产生横向滚动。",
+      "body_lines": 24
+    }
+  ]
+}
