@@ -68,65 +68,10 @@ $skipFileSet = [System.Collections.Generic.HashSet[string]]::new(
 )
 
 # 历史旧文件基线：Wave A1 之前主线既存的违例计数上限。
-# 增量模式下这些文件允许保持既有数量，但绝不允许新增；Strict 模式忽略本表。
+# 历史旧文件基线：Wave A1 之前主线既存的违例计数上限。
+# Wave F1（#360）已把全仓视觉卫生清零，因此本表恒为空；后续任何新增违例都会
+# 在增量模式下直接判为回归，不再享有历史豁免。
 $LegacyBaseline = [ordered]@{
-  "crates/soxu-desktop/src/composer/changes.rs" = 2
-  "crates/soxu-desktop/src/composer/chips.rs" = 16
-  "crates/soxu-desktop/src/composer/handoff.rs" = 10
-  "crates/soxu-desktop/src/composer/metrics.rs" = 1
-  "crates/soxu-desktop/src/composer/mod.rs" = 16
-  "crates/soxu-desktop/src/composer/permission.rs" = 17
-  "crates/soxu-desktop/src/composer/stats.rs" = 14
-  "crates/soxu-desktop/src/composer/view.rs" = 2
-  "crates/soxu-desktop/src/daemon/endpoint.rs" = 1
-  "crates/soxu-desktop/src/daemon/inspector.rs" = 14
-  "crates/soxu-desktop/src/daemon/requests.rs" = 16
-  "crates/soxu-desktop/src/daemon/worker.rs" = 52
-  "crates/soxu-desktop/src/main.rs" = 4
-  "crates/soxu-desktop/src/modals/commit.rs" = 2
-  "crates/soxu-desktop/src/modals/inspector.rs" = 8
-  "crates/soxu-desktop/src/modals/mod.rs" = 4
-  "crates/soxu-desktop/src/modals/pairing.rs" = 8
-  "crates/soxu-desktop/src/modals/rewind.rs" = 8
-  "crates/soxu-desktop/src/onboarding/mod.rs" = 20
-  "crates/soxu-desktop/src/onboarding/view.rs" = 4
-  "crates/soxu-desktop/src/preview.rs" = 14
-  "crates/soxu-desktop/src/right_panel/diff.rs" = 9
-  "crates/soxu-desktop/src/right_panel/files.rs" = 10
-  "crates/soxu-desktop/src/right_panel/mod.rs" = 105
-  "crates/soxu-desktop/src/right_panel/scripts.rs" = 34
-  "crates/soxu-desktop/src/right_panel/terminal.rs" = 27
-  "crates/soxu-desktop/src/schedules/view.rs" = 2
-  "crates/soxu-desktop/src/search/keymap.rs" = 14
-  "crates/soxu-desktop/src/search/model.rs" = 24
-  "crates/soxu-desktop/src/search/view.rs" = 5
-  "crates/soxu-desktop/src/settings/mod.rs" = 75
-  "crates/soxu-desktop/src/settings/view.rs" = 20
-  "crates/soxu-desktop/src/shell.rs" = 2
-  "crates/soxu-desktop/src/shell/chrome.rs" = 1
-  "crates/soxu-desktop/src/shell/overlays.rs" = 1
-  "crates/soxu-desktop/src/shell/panels.rs" = 3
-  "crates/soxu-desktop/src/timeline/cards.rs" = 11
-  "crates/soxu-desktop/src/timeline/checkpoint.rs" = 3
-  "crates/soxu-desktop/src/timeline/gate.rs" = 4
-  "crates/soxu-desktop/src/timeline/model.rs" = 2
-  "crates/soxu-desktop/src/timeline/text.rs" = 37
-  "crates/soxu-desktop/src/timeline/view.rs" = 1
-  "crates/soxu-desktop/src/ui/keyboard.rs" = 4
-  "crates/soxu-desktop/src/ui/requests.rs" = 46
-  "crates/soxu-desktop/src/ui/session_runtime.rs" = 8
-  "crates/soxu-desktop/src/ui/state.rs" = 68
-  "crates/soxu-desktop/src/ui/tabs.rs" = 6
-  "crates/soxu-desktop/src/ui/text_field.rs" = 4
-  "crates/soxu-desktop/src/ui/tree.rs" = 4
-  "crates/soxu-desktop/src/ui/views.rs" = 14
-  "crates/soxu-desktop/src/ui/widgets.rs" = 23
-  "crates/soxu-desktop/src/ui/window_controls.rs" = 6
-  "crates/soxu-ui/src/components/mod.rs" = 7
-  "crates/soxu-ui/src/frame_probe.rs" = 1
-  "crates/soxu-ui/src/scrollbar.rs" = 4
-  "crates/soxu-ui/src/text_editor.rs" = 8
-  "crates/soxu-ui/src/text_input.rs" = 3
 }
 
 # 结构图标禁用字符（任务书 #353 与 MASTER.md §3.3 明列集合）。

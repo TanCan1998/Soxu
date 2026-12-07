@@ -385,7 +385,7 @@ impl WindowControls {
         } else if enabled {
             palette.text_secondary
         } else {
-            disabled_foreground(palette)
+            palette.disabled_foreground()
         };
         let opacity = if matches!(visual, ButtonVisual::Disabled) {
             0.45
@@ -602,9 +602,4 @@ pub fn drag_slot(id: &'static str, width: f32, plan: WindowChromePlan) -> Statef
             }
         }
     })
-}
-
-/// 禁用态图标前景：`text.ghost` 唯一合法用途（disabled）。
-fn disabled_foreground(palette: &Palette) -> Hsla {
-    palette.text_ghost
 }

@@ -174,6 +174,11 @@ try {
   $newBig = Invoke-Hygiene @("-BaseRef", "HEAD") $gitRepo
   Assert-Exit "新增超 750 行阻塞" $newBig.ExitCode 1
   Assert-Contains "新增超 750 行阻塞" $newBig.Output "[BLOCK]"
+  # Wave F1 收口：历史基线必须保持为空，防止重新引入文件级违例豁免。
+  $scriptText = Get-Content -LiteralPath $scriptPath -Raw -Encoding utf8
+  if ($scriptText -match '\$LegacyBaseline = \[ordered\]@\{\s*"') {
+    $failures.Add("历史基线必须为空：不得重新引入渲染文件级豁免")
+  }
 } finally {
   if (Test-Path -LiteralPath $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
