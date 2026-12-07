@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-07T15:27:48Z",
+  "updated_at": "2026-12-07T15:29:24Z",
   "files": {
     ".agents/skills/gpui-api-truth/SKILL.md": {
       "role": "index",
@@ -119,9 +119,9 @@
     },
     "AGENTS.md": {
       "role": "index",
-      "sha256": "934d6cdd2ab7ca977456d8a36fd8d32cc39f5e4932bbffe81123121978870497",
-      "size": 27261,
-      "normalized_sha256": "934d6cdd2ab7ca977456d8a36fd8d32cc39f5e4932bbffe81123121978870497"
+      "sha256": "ffd714e0aeb83099cd3a78c549e9aebc75225115e34a17b32793451d931f5137",
+      "size": 30524,
+      "normalized_sha256": "ffd714e0aeb83099cd3a78c549e9aebc75225115e34a17b32793451d931f5137"
     },
     "CLAUDE.md": {
       "role": "index",
@@ -131,9 +131,9 @@
     },
     "Cargo.lock": {
       "role": "index",
-      "sha256": "d8401f4e91ee5b2dfc1cb72c0f7cecb3f1a3f5509eee42627c04dd93a1fa4d2b",
-      "size": 212787,
-      "normalized_sha256": "d8401f4e91ee5b2dfc1cb72c0f7cecb3f1a3f5509eee42627c04dd93a1fa4d2b"
+      "sha256": "d23d79276d91c396753cebfc108f73e78bbb0116ced70ec327a2d26bdfb41092",
+      "size": 188151,
+      "normalized_sha256": "d23d79276d91c396753cebfc108f73e78bbb0116ced70ec327a2d26bdfb41092"
     },
     "Cargo.toml": {
       "role": "index",
@@ -149,9 +149,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "48d1ca883cc3e6ce90103cdb4bccebcdc26aaa9ecfacfe5e9ea3432d0b970a43",
-      "size": 203274,
-      "normalized_sha256": "48d1ca883cc3e6ce90103cdb4bccebcdc26aaa9ecfacfe5e9ea3432d0b970a43"
+      "sha256": "26ffe8643fa43c816be5f79b07da9885dbc18d88f601ab56615359137b58d25e",
+      "size": 203219,
+      "normalized_sha256": "26ffe8643fa43c816be5f79b07da9885dbc18d88f601ab56615359137b58d25e"
     },
     "aoci.meta.txt": {
       "role": "index",
