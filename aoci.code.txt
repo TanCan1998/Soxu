@@ -456,3 +456,18 @@ pty-throughput.json[TP6L]: F:release 构建 8 PTY 满载 300s 加 soak 300s 的�
 retention.json[TP6L]: F:release 8 MiB 预算加 15s 维护间隔留存场景的 6 份采样证据，含 payload 峰值 2.24x 预算、freelist 2992 页与 after_seq 探针 | R:code:docs/dev/release-soak-2026-11-30.md,code:scripts/extended-load-soak.ps1 | A:scenarios,guards,daemon.sha256 | S:release 15s 内即达标并提前收口，debug 走满 120s deadline，因此采样密度与窗口不同，峰值 payload 不可直接横比，只有稳态命中预算可比；探针未采集三字段；freelist 非零属容量观测点而非内存问题
 script-8.json[TP6L]: F:release 8 并发受管脚本三轮打满输出预算的逐轮运行中与静息指标及终态证据 | R:code:docs/dev/release-soak-2026-11-30.md,code:scripts/extended-load-soak.ps1 | A:scenarios,guards,daemon.sha256 | S:静息段线程/句柄/树成员必须回落至 18 / 169-173 / 2 才算回收；运行中句柄比 debug 高约 20% 属待核验项，不得写成泄漏或回归；脚本输出不进事件流，事件库不动是预期
 
+===F:/workplace/Paseo/work/Soxu/.agents/skills/gpui-api-truth/===
+SKILL.md[SG8S]: F:提供 gpui-pre 0.3.14 本地实证 API 签名速查与防幻觉红线，规范 Entity 订阅、Subscription/Task 持有、浮层窗口原语与版本陷阱 | R:code:Cargo.toml,code:Cargo.lock,code:crates/soxu-ui/Cargo.toml,code:crates/soxu-ui/src/lib.rs | A:Render,RenderOnce,Entity,Subscription,Task,use_keyed_state | S:向 KeyBinding::new 传 "secondary-" 必 panic（Keystroke::parse 固定 os=None），跨平台绑定只能走 KeyBinding::load；accesskit 版本锁 =0.24.1；cx.reduce_motion 在 App 上不在 Window 上
+
+===F:/workplace/Paseo/work/Soxu/.agents/skills/gpui-component-arch/===
+SKILL.md[SG7S]: F:规定 soxu-ui 零业务依赖分层、模块归属表、State+RenderOnce 拆分、Builder 与 ElementId 约定及零 panic 与中文 Rustdoc 红线 | R:code:crates/soxu-ui/src/lib.rs,code:crates/soxu-ui/src/components/mod.rs,code:crates/soxu-desktop/src/theme/mod.rs | A:Button,TextEditorState,HoverExpandDock,Styled,ParentElement,use_keyed_state | S:受控原子控件禁透传裸 InteractiveElement，否则内部 on_click/track_focus 被外部覆写；render() 内现建 Entity 会丢全部状态与焦点
+
+===F:/workplace/Paseo/work/Soxu/.agents/skills/gpui-component-workflow/===
+SKILL.md[SG7S]: F:定义 GPUI 组件五步交付闭环、gpui-component 迁移映射表、规定环境验证命令与两轮止损故障排查 SOP | R:code:scripts/check-all.ps1,code:scripts/cargo-slot.ps1,code:scripts/sync-design-tokens.mjs,code:design-system/soxu/tokens.json | A:gallery,verify-design-system,detect-check-scope | S:禁 mise run（会重读 mise.toml 覆盖进程内 CARGO_TARGET_DIR）；cargo 必经 scripts/cargo-slot.ps1 --jobs 2 控 CPU；构建目录禁落 D 盘
+
+===F:/workplace/Paseo/work/Soxu/.agents/skills/gpui-interaction-crossplatform/===
+SKILL.md[SG7S]: F:规范焦点链与 AccessKit 语义、复合控件键盘五态、EntityInputHandler 与 UTF-16 中文 IME 候选框定位、跨平台快捷键红线及按压一致性与右键菜单 | R:code:crates/soxu-ui/src/text_input/mod.rs,code:crates/soxu-ui/src/a11y.rs,code:crates/soxu-ui/src/keynav.rs,code:crates/soxu-ui/src/press.rs | A:EntityInputHandler,ElementInputHandler,KeyBinding::load,actions!,focus_visible | S:Role::GenericContainer 在 debug 下触发 debug_assert panic；注册输入句柄须用 ElementInputHandler::new；UTF-16 码元偏移禁当 UTF-8 字节索引
+
+===F:/workplace/Paseo/work/Soxu/.agents/skills/gpui-layout-theming/===
+SKILL.md[SG7S]: F:约束设计令牌单源链路、Taffy 滚动与截断布局坑解法、浮层四要素及高刷局部重绘与帧探针性能红线 | R:code:design-system/soxu/tokens.json,code:scripts/sync-design-tokens.mjs,code:crates/soxu-ui/src/popup/mod.rs,code:crates/soxu-ui/src/frame_probe.rs | A:deferred,anchored,uniform_list,Entity::cached,SOXU_FRAME_LOG,min_h_0 | S:从窗口根到滚动元素的每层 Flex 祖先都要补 .min_h_0()/.min_w_0()，否则 Taffy min-auto 使滚动失效；window.refresh() 会击穿全窗 Entity::cached
+

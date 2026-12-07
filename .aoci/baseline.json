@@ -1,8 +1,38 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-07T14:06:55Z",
+  "updated_at": "2026-12-07T15:24:44Z",
   "files": {
+    ".agents/skills/gpui-api-truth/SKILL.md": {
+      "role": "index",
+      "sha256": "4d6851762e1e9d2b0c7186bfe198f2a55cea0fd3d099285a98b4744544f22d7a",
+      "size": 9291,
+      "normalized_sha256": "4d6851762e1e9d2b0c7186bfe198f2a55cea0fd3d099285a98b4744544f22d7a"
+    },
+    ".agents/skills/gpui-component-arch/SKILL.md": {
+      "role": "index",
+      "sha256": "0d2ed8feb664f374b1867a4aa82ccb8dfd872d099ca983faa44f5c491cd0ee4d",
+      "size": 10706,
+      "normalized_sha256": "0d2ed8feb664f374b1867a4aa82ccb8dfd872d099ca983faa44f5c491cd0ee4d"
+    },
+    ".agents/skills/gpui-component-workflow/SKILL.md": {
+      "role": "index",
+      "sha256": "13c1154d94e42c92f90b5b03bb508275dc1660e0991db1f0fc1c1d450eb8f003",
+      "size": 10010,
+      "normalized_sha256": "13c1154d94e42c92f90b5b03bb508275dc1660e0991db1f0fc1c1d450eb8f003"
+    },
+    ".agents/skills/gpui-interaction-crossplatform/SKILL.md": {
+      "role": "index",
+      "sha256": "7cde8f698ee2c2b890f3c288d3bce4d760c5b993abf5d559b33063f077d5f046",
+      "size": 11785,
+      "normalized_sha256": "7cde8f698ee2c2b890f3c288d3bce4d760c5b993abf5d559b33063f077d5f046"
+    },
+    ".agents/skills/gpui-layout-theming/SKILL.md": {
+      "role": "index",
+      "sha256": "bc501b7d4d08e7befae7f021882c394e32febf54cdf3fdc742d7b7e118617912",
+      "size": 10511,
+      "normalized_sha256": "bc501b7d4d08e7befae7f021882c394e32febf54cdf3fdc742d7b7e118617912"
+    },
     ".agents/skills/paseo-orchestrator/SKILL.md": {
       "role": "index",
       "sha256": "200e1a266353fdd82dbe93281946970c49691060692ed53725488ba7b8fc136b",
@@ -107,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "dcb60a16276147994b6e261b882d09f524ffc7a1b2da32dd8c3012f1e28945fb",
-      "size": 198653,
-      "normalized_sha256": "dcb60a16276147994b6e261b882d09f524ffc7a1b2da32dd8c3012f1e28945fb"
+      "sha256": "0872d9323e8909a4242652d2f607853e1349b4a05447300a9a39a38f88a93a7f",
+      "size": 201726,
+      "normalized_sha256": "0872d9323e8909a4242652d2f607853e1349b4a05447300a9a39a38f88a93a7f"
     },
     "aoci.meta.txt": {
       "role": "index",
