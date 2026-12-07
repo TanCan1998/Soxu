@@ -1,0 +1,203 @@
+//! 右栏共享原子：空态卡、列表提示条、工具栏药丸按钮与过滤槽。
+//!
+//! 所有「没有数据」的形态都从这里出，保证读起来是同一套语言：
+//! 加载骨架不说成空、能力缺失不说成失败、失败必须带修复路径。
+//! 文案统一引用 [`crate::i18n::right_panel_text`]，渲染文件不写裸字面量。
+
+use gpui::{Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
+use soxu_ui::{a11y::A11yExt, text_input::TextField};
+
+use crate::right_panel::PanelHost;
+use crate::right_panel::act;
+use crate::tokens::{radius, spacing, typography};
+use crate::ui::state::WorkbenchAction;
+
+/// 空态/错误态卡片内容。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RightPanelEmpty {
+    /// 主文案。
+    pub title: String,
+    /// 说明文案。
+    pub description: String,
+    /// 是否为错误态（错误态用绯红描边高亮）。
+    pub is_error: bool,
+    /// 可执行修复建议（空态/失败/降级态必须给出）。
+    pub remediation: Option<String>,
+}
+
+/// 携带 alpha 的颜色副本（柔和行底色，不新增令牌）。
+pub(crate) fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
+    Hsla { a: alpha, ..color }
+}
+
+/// 空态/错误态/降级态卡片：`160px` 定高，标题 + 说明 + 可执行修复建议 + 可选重试。
+pub(crate) fn empty_card<V: PanelHost>(
+    empty: &RightPanelEmpty,
+    palette: &crate::theme::gpui_colors::Palette,
+    retry: Option<WorkbenchAction>,
+    cx: &mut Context<V>,
+) -> Div {
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(spacing::SPACE_1_5_PX))
+        .min_h(px(crate::right_panel::EMPTY_STATE_HEIGHT_PX))
+        .w_full()
+        .px(px(spacing::SPACE_4_PX))
+        .py(px(spacing::SPACE_4_PX))
+        .bg(palette.surface_card)
+        .rounded(px(radius::RADIUS_MD_PX));
+    if empty.is_error {
+        card = card.border_1().border_color(palette.semantic_danger);
+    }
+    card = card.child(
+        div()
+            .text_size(px(typography::TEXT_CAPTION_PX))
+            .text_color(palette.text_secondary)
+            .child(empty.title.clone()),
+    );
+    card = card.child(
+        div()
+            .text_size(px(typography::TEXT_MICRO_PX))
+            .text_color(palette.text_tertiary)
+            .child(empty.description.clone()),
+    );
+    if let Some(remediation) = &empty.remediation {
+        card = card.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
+                .child(remediation.clone()),
+        );
+    }
+    if let Some(action) = retry {
+        card = card.child(toolbar_chip(
+            "empty-retry",
+            crate::i18n::right_panel_text::COMMON_RETRY,
+            true,
+            palette,
+            action,
+            cx,
+        ));
+    }
+    card
+}
+
+/// 列表级提示条（未跟踪未纳入比较 / 预算截断）：不抢眼但必须可见。
+pub(crate) fn notice_banner(
+    notice: &RightPanelEmpty,
+    palette: &crate::theme::gpui_colors::Palette,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_HALF_PX))
+        .w_full()
+        .px(px(spacing::SPACE_3_PX))
+        .py(px(spacing::SPACE_1_5_PX))
+        .bg(palette.surface_card)
+        .border_b_1()
+        .border_color(palette.border_hairline)
+        .child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(if notice.is_error {
+                    palette.semantic_danger
+                } else {
+                    palette.text_secondary
+                })
+                .child(notice.title.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
+                .child(notice.description.clone()),
+        )
+}
+
+/// 工具栏药丸按钮（可禁用）：`enabled = false` 时去掉点击并降为弱化文本。
+///
+/// 禁用态是真实状态（例如终端未运行时清屏/复制没有意义），不是「画了不响应」：
+/// 它同时带 `aria_label`，让读屏用户知道这个控件现在不可用。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn toolbar_chip_state<V: PanelHost>(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    emphasis: bool,
+    enabled: bool,
+    palette: &crate::theme::gpui_colors::Palette,
+    action: Option<WorkbenchAction>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let id: SharedString = id.into();
+    let hover_bg = palette.interaction_hover;
+    let pressed_bg = palette.interaction_pressed;
+    let mut chip = div()
+        .id(id)
+        .px(px(spacing::SPACE_1_5_PX))
+        .py(px(spacing::SPACE_HALF_PX))
+        .rounded(px(radius::RADIUS_XS_PX))
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .a11y_button(label.clone())
+        .a11y_disabled(!enabled)
+        .tab_index(0)
+        .tab_stop(enabled)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .child(label);
+    if enabled {
+        chip = chip
+            .hover(move |style| style.bg(hover_bg))
+            .active(move |style| style.bg(pressed_bg))
+            .focus_visible(|style| style.border_color(palette.border_focus_ring))
+            .cursor_pointer();
+        if let Some(action) = action {
+            chip = chip.on_click(act(cx, action));
+        }
+        chip = if emphasis {
+            chip.bg(palette.surface_raised)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .text_color(palette.text_secondary)
+        } else {
+            chip.text_color(palette.text_tertiary)
+        };
+    } else {
+        chip = chip.text_color(palette.text_tertiary);
+    }
+    chip
+}
+
+/// 工具栏药丸按钮：点击触发 `action`，带 hover / pressed 反馈。
+pub(crate) fn toolbar_chip<V: PanelHost>(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    emphasis: bool,
+    palette: &crate::theme::gpui_colors::Palette,
+    action: WorkbenchAction,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    toolbar_chip_state(id, label, emphasis, true, palette, Some(action), cx)
+}
+
+/// 输入始终可聚焦；占位文案只由输入原语绘制。
+pub(crate) fn filter_slot(slot_id: &'static str, field: &Entity<TextField>) -> Stateful<Div> {
+    div()
+        .id(slot_id)
+        .debug_selector(move || slot_id.into())
+        .flex_1()
+        .min_w_0()
+        .child(field.clone())
+}
+
+/// 线性矢量图标（统一 `14px`，禁止 Unicode 占位字形）。
+pub(crate) fn row_icon(icon: soxu_ui::Icon, color: Hsla) -> impl IntoElement {
+    icon.render(ICON_INLINE_PX, color)
+}
+
+/// 行内图标尺寸（`14px` 已在 tokens.json 登记）。
+pub(crate) const ICON_INLINE_PX: f32 = 14.0;

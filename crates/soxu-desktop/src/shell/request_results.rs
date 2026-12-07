@@ -180,6 +180,8 @@ impl WorkbenchShell {
                 PendingRequestKind::WorkspaceDiff
                 | PendingRequestKind::DiffReview
                 | PendingRequestKind::WorkspaceFiles
+                | PendingRequestKind::CheckpointsList
+                | PendingRequestKind::CheckpointsCompare
                 | PendingRequestKind::ScriptsList
                 | PendingRequestKind::ScriptRun
                 | PendingRequestKind::ScriptStop
@@ -382,6 +384,8 @@ impl WorkbenchShell {
                 PendingRequestKind::WorkspaceDiff
                 | PendingRequestKind::DiffReview
                 | PendingRequestKind::WorkspaceFiles
+                | PendingRequestKind::CheckpointsList
+                | PendingRequestKind::CheckpointsCompare
                 | PendingRequestKind::ScriptsList
                 | PendingRequestKind::ScriptRun
                 | PendingRequestKind::ScriptStop

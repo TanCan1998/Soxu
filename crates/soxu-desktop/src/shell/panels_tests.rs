@@ -32,3 +32,4 @@ mod drawer_tests;
 mod focus_tests;
 mod layout_tests;
 mod terminal_tests;
+mod wave_e1_tests;

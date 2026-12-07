@@ -55,6 +55,10 @@ pub enum PendingRequestKind {
     DiffReview,
     /// 工作区文件清单（#308 只读）。
     WorkspaceFiles,
+    /// 会话检查点清单（#359 只读）。
+    CheckpointsList,
+    /// 检查点对比概览（#359 只读）。
+    CheckpointsCompare,
     /// 受管脚本清单（#308 只读）。
     ScriptsList,
     /// 启动脚本（#308）。
@@ -97,6 +101,8 @@ impl PendingRequestKind {
             Self::WorkspaceDiff => "变更清单已刷新",
             Self::DiffReview => "文件补丁已读取",
             Self::WorkspaceFiles => "文件清单已加载",
+            Self::CheckpointsList => crate::i18n::right_panel_text::CHECKPOINTS_LISTED,
+            Self::CheckpointsCompare => crate::i18n::right_panel_text::CHECKPOINTS_COMPARED,
             Self::ScriptsList => "脚本清单已刷新",
             Self::ScriptRun => "脚本启动请求已提交",
             Self::ScriptStop => "脚本停止请求已提交",
@@ -130,6 +136,8 @@ impl PendingRequestKind {
             Self::WorkspaceDiff => "刷新变更清单失败",
             Self::DiffReview => "读取文件补丁失败",
             Self::WorkspaceFiles => "加载文件清单失败",
+            Self::CheckpointsList => crate::i18n::right_panel_text::CHECKPOINTS_LIST_FAILED,
+            Self::CheckpointsCompare => crate::i18n::right_panel_text::CHECKPOINTS_COMPARE_FAILED,
             Self::ScriptsList => "读取脚本清单失败",
             Self::ScriptRun => "启动脚本失败",
             Self::ScriptStop => "停止脚本失败",
@@ -221,6 +229,18 @@ pub enum RequestContext {
     DirectoryListing {
         workspace_id: String,
         prefix: String,
+    },
+    /// 检查点清单：工作区 + 会话（陈旧响应回校验）。
+    CheckpointList {
+        workspace_id: String,
+        session_id: String,
+    },
+    /// 检查点对比：端点 ID 对（陈旧响应回校验）。
+    CheckpointCompare {
+        workspace_id: String,
+        session_id: String,
+        from: String,
+        to: String,
     },
     /// 脚本清单：工作区（陈旧响应回校验）。
     ScriptList { workspace_id: String },

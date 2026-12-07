@@ -209,6 +209,7 @@ pub fn right_panel_action(
                 RightPanelTab::Diff => Some(WorkbenchAction::MoveDiffSelection(delta)),
                 RightPanelTab::Files => Some(WorkbenchAction::MoveFileSelection(delta)),
                 // 脚本列表与 Diff/Files 共用同一套夹紧语义（`ScriptsState::select_step`）。
+                RightPanelTab::Artifact => None,
                 RightPanelTab::Scripts => Some(WorkbenchAction::MoveScriptSelection(delta)),
                 // 终端里 `↑/↓` 属于 PTY，由终端键位先接管。
                 RightPanelTab::Terminal => None,
@@ -228,6 +229,7 @@ pub fn right_panel_action(
             match active {
                 RightPanelTab::Diff => Some(WorkbenchAction::FocusDiffFilter),
                 RightPanelTab::Files => Some(WorkbenchAction::FocusFileFilter),
+                RightPanelTab::Artifact => None,
                 RightPanelTab::Scripts => Some(WorkbenchAction::FocusScriptFilter),
                 RightPanelTab::Terminal => None,
             }
