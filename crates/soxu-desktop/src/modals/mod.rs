@@ -19,6 +19,7 @@ pub mod rewind;
 use gpui::{Div, ParentElement, Styled, div, px};
 
 use crate::focus::{FocusDecision, FocusLayer, FocusStack};
+use crate::i18n::wave_f1_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 
@@ -47,10 +48,10 @@ impl ModalKind {
     /// 模态标题。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Commit => "结构化提交",
-            Self::Pairing => "手机遥控配对",
-            Self::Rewind => "回退到检查点",
-            Self::Inspector => "启动环境透视",
+            Self::Commit => copy::modals::TITLE_COMMIT,
+            Self::Pairing => copy::modals::TITLE_PAIRING,
+            Self::Rewind => copy::modals::TITLE_REWIND,
+            Self::Inspector => copy::modals::TITLE_INSPECTOR,
         }
     }
 

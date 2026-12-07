@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use crate::i18n::wave_f1_text as copy;
 use futures_util::{SinkExt, StreamExt};
 use soxu_protocol::{ClientHello, ClientKind, PROTOCOL_VERSION, ServerHello};
 use tokio::sync::mpsc;
@@ -75,24 +76,24 @@ where
     F: Future<Output = T>,
 {
     let Some(remaining) = deadline.remaining() else {
-        return Err(ConnectFailure::Transient(format!(
-            "握手总预算耗尽（阶段 {stage}）"
-        )));
+        return Err(ConnectFailure::Transient(
+            copy::daemon::handshake_budget_exhausted(stage),
+        ));
     };
     let budget = cap.map_or(remaining, |cap| remaining.min(cap));
     let step_deadline = Instant::now() + budget;
     tokio::pin!(future);
     loop {
         let Some(total_left) = deadline.remaining() else {
-            return Err(ConnectFailure::Transient(format!(
-                "握手总预算耗尽（阶段 {stage}）"
-            )));
+            return Err(ConnectFailure::Transient(
+                copy::daemon::handshake_budget_exhausted(stage),
+            ));
         };
         let step_left = step_deadline.saturating_duration_since(Instant::now());
         if step_left.is_zero() {
-            return Err(ConnectFailure::Transient(format!(
-                "握手阶段 {stage} 超出截止时间"
-            )));
+            return Err(ConnectFailure::Transient(
+                copy::daemon::handshake_stage_timeout(stage),
+            ));
         }
         let step_budget = step_left.min(total_left);
         tokio::select! {
@@ -116,9 +117,7 @@ where
             result = timeout(step_budget, &mut future) => {
                 return match result {
                     Ok(value) => Ok(value),
-                    Err(_) => Err(ConnectFailure::Transient(format!(
-                        "握手阶段 {stage} 超出截止时间"
-                    ))),
+                    Err(_) => Err(ConnectFailure::Transient(copy::daemon::handshake_stage_timeout(stage))),
                 };
             }
         }
@@ -130,12 +129,12 @@ pub(crate) fn classify_ws_error(error: WsError) -> ConnectFailure {
         WsError::Http(response) => {
             let code = response.status().as_u16();
             if code == 401 || code == 403 {
-                ConnectFailure::Pairing(format!("守护进程要求配对（HTTP {code}）"))
+                ConnectFailure::Pairing(copy::daemon::pairing_required(code))
             } else {
-                ConnectFailure::Transient(format!("守护进程握手返回 HTTP {code}"))
+                ConnectFailure::Transient(copy::daemon::handshake_http_error(code))
             }
         }
-        other => ConnectFailure::Transient(format!("无法连接守护进程：{other}")),
+        other => ConnectFailure::Transient(copy::daemon::connect_failed(other)),
     }
 }
 
@@ -148,7 +147,7 @@ pub(crate) fn client_hello_text(client_version: &str) -> Result<String, ConnectF
         after_seq: None,
         device_id: None,
     })
-    .map_err(|error| ConnectFailure::Rejected(format!("握手帧序列化失败：{error}")))
+    .map_err(|error| ConnectFailure::Rejected(copy::daemon::hello_serialize_failed(error)))
 }
 
 pub(crate) async fn read_refresh_snapshot(
@@ -162,7 +161,7 @@ pub(crate) async fn read_refresh_snapshot(
             .map_err(|error| error.to_string())?;
         let hello = client_hello_text(&client_version).map_err(|error| match error {
             ConnectFailure::Rejected(message) => message,
-            _ => "无法构造刷新握手".to_owned(),
+            _ => copy::daemon::REFRESH_HELLO_BUILD_FAILED.to_owned(),
         })?;
         socket
             .send(Message::Text(hello.into()))
@@ -174,10 +173,12 @@ pub(crate) async fn read_refresh_snapshot(
                     ParsedFrame::Hello(hello) if hello.protocol_version == PROTOCOL_VERSION => {
                         return Ok((socket, hello));
                     }
-                    ParsedFrame::Hello(_) => return Err("副连接协议版本与客户端不一致".to_owned()),
+                    ParsedFrame::Hello(_) => {
+                        return Err(copy::daemon::REFRESH_PROTOCOL_MISMATCH.to_owned());
+                    }
                     ParsedFrame::Response(response) if !response.ok => {
                         return Err(response.error.map_or_else(
-                            || "守护进程拒绝副连接握手".to_owned(),
+                            || copy::daemon::REFRESH_HELLO_REJECTED.to_owned(),
                             |error| error.summary_zh,
                         ));
                     }
@@ -187,10 +188,10 @@ pub(crate) async fn read_refresh_snapshot(
                 _ => {}
             }
         }
-        Err("守护进程在副连接握手期间关闭连接".to_owned())
+        Err(copy::daemon::REFRESH_CLOSED.to_owned())
     })
     .await
-    .map_err(|_| "等待副连接刷新握手超时".to_owned())??;
+    .map_err(|_| copy::daemon::REFRESH_TIMEOUT.to_owned())??;
     let _ = timeout(CLOSE_FLUSH_TIMEOUT, socket.send(Message::Close(None))).await;
     Ok(hello)
 }
@@ -235,8 +236,8 @@ pub(crate) async fn open_session(
     {
         Ok(()) => {}
         Err(error) => {
-            return Err(ConnectFailure::Transient(format!(
-                "发送握手帧失败：{error}"
+            return Err(ConnectFailure::Transient(copy::daemon::hello_send_failed(
+                error,
             )));
         }
     }
@@ -255,11 +256,13 @@ pub(crate) async fn open_session(
         {
             Some(Ok(frame)) => frame,
             Some(Err(error)) => {
-                return Err(ConnectFailure::Transient(format!("握手读取失败：{error}")));
+                return Err(ConnectFailure::Transient(
+                    copy::daemon::handshake_read_failed(error),
+                ));
             }
             None => {
                 return Err(ConnectFailure::Transient(
-                    "守护进程在握手阶段关闭连接".to_owned(),
+                    copy::daemon::HANDSHAKE_CLOSED.to_owned(),
                 ));
             }
         };
@@ -267,9 +270,10 @@ pub(crate) async fn open_session(
             Message::Text(raw) => match parse_frame(raw.as_str()) {
                 ParsedFrame::Hello(hello) => break hello,
                 ParsedFrame::Response(response) if !response.ok => {
-                    let message = response
-                        .error
-                        .map_or_else(|| "守护进程拒绝握手".to_owned(), |error| error.summary_zh);
+                    let message = response.error.map_or_else(
+                        || copy::daemon::HANDSHAKE_REJECTED.to_owned(),
+                        |error| error.summary_zh,
+                    );
                     return Err(ConnectFailure::Rejected(message));
                 }
                 // 握手前不应出现的事件帧、迟到响应与未知帧一律忽略（预算仍会递减）。
@@ -277,7 +281,7 @@ pub(crate) async fn open_session(
             },
             Message::Close(_) => {
                 return Err(ConnectFailure::Transient(
-                    "守护进程在握手阶段关闭连接".to_owned(),
+                    copy::daemon::HANDSHAKE_CLOSED.to_owned(),
                 ));
             }
             _ => continue,
@@ -285,9 +289,9 @@ pub(crate) async fn open_session(
     };
 
     if server_hello.protocol_version != PROTOCOL_VERSION {
-        return Err(ConnectFailure::Rejected(format!(
-            "守护进程协议版本 v{} 与客户端 v{PROTOCOL_VERSION} 不一致",
-            server_hello.protocol_version
+        return Err(ConnectFailure::Rejected(copy::daemon::protocol_mismatch(
+            server_hello.protocol_version,
+            PROTOCOL_VERSION,
         )));
     }
 

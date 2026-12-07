@@ -2,6 +2,7 @@
 //!
 //! 只接受 `host:port`（IP 字面量）形式，不解析域名、不写任何全局配置。
 
+use crate::i18n::wave_f1_text as copy;
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -27,8 +28,8 @@ impl fmt::Display for EndpointError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "无法解析守护进程地址 {:?}：应为 host:port（例如 {DEFAULT_DAEMON_ADDR}）",
-            self.raw
+            "{}",
+            copy::daemon::endpoint_parse_failed(self.raw.as_str(), DEFAULT_DAEMON_ADDR)
         )
     }
 }

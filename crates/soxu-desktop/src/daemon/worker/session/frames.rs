@@ -1,5 +1,6 @@
 //! 线缆帧解析、游标推进与投递：把事件推进游标并成批交给 UI。
 
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{DaemonEvent, EventEnvelope, RpcResponse, RpcResultData, ServerHello};
 use tokio::sync::mpsc;
 
@@ -72,7 +73,7 @@ pub(crate) fn is_snapshot_covered_event(event: &DaemonEvent) -> bool {
 pub(crate) fn snapshot_refresh_failure(reason: impl Into<String>) -> RequestOutcome {
     RequestOutcome::Transport(Box::new(transport_error(
         reason,
-        "保持主连接，等待状态稳定后重新刷新",
+        copy::daemon::SNAPSHOT_KEEP_CONNECTION,
     )))
 }
 
@@ -83,8 +84,8 @@ pub(crate) fn is_snapshot_outcome(outcome: &RequestOutcome) -> bool {
 pub(crate) fn discard_unordered_snapshot(outcome: RequestOutcome) -> RequestOutcome {
     if is_snapshot_outcome(&outcome) {
         RequestOutcome::Transport(Box::new(transport_error(
-            "连接正在重同步，本次刷新快照未应用",
-            "等待工作台状态更新后重新刷新",
+            copy::daemon::SNAPSHOT_DROPPED_WHILE_RESYNC,
+            copy::daemon::SNAPSHOT_RETRY_LATER,
         )))
     } else {
         outcome

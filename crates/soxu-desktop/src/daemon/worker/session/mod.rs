@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::i18n::wave_f1_text as copy;
 use futures_util::SinkExt;
 use futures_util::stream::{SplitSink, SplitStream};
 use soxu_protocol::{RpcRequest, RpcResponse, ServerHello};
@@ -139,8 +140,8 @@ impl Session {
                 self.outcomes.push_back((
                     request_id,
                     RequestOutcome::Transport(Box::new(transport_error(
-                        format!("请求序列化失败：{error}"),
-                        "这是客户端本地错误，请把该 request_id 报告给开发者",
+                        copy::daemon::request_serialize_failed(error),
+                        copy::daemon::LOCAL_ERROR_HINT,
                     ))),
                 ));
                 return true;
@@ -158,11 +159,11 @@ impl Session {
                 true
             }
             Ok(Err(error)) => {
-                self.status.last_error = Some(format!("请求发送失败：{error}"));
+                self.status.last_error = Some(copy::daemon::request_send_failed(error));
                 false
             }
             Err(_) => {
-                self.status.last_error = Some("请求发送超时".to_owned());
+                self.status.last_error = Some(copy::daemon::REQUEST_SEND_TIMEOUT.to_owned());
                 false
             }
         }
@@ -170,8 +171,10 @@ impl Session {
 
     pub(crate) fn start_snapshot_refresh(&mut self, request_id: String) {
         if self.refresh_handshake.is_some() || self.refresh_ready.is_some() {
-            self.outcomes
-                .push_back((request_id, snapshot_refresh_failure("已有刷新正在进行")));
+            self.outcomes.push_back((
+                request_id,
+                snapshot_refresh_failure(copy::daemon::SNAPSHOT_REFRESH_BUSY),
+            ));
         } else {
             let handshake = read_refresh_snapshot(
                 self.endpoint.clone(),
@@ -185,11 +188,11 @@ impl Session {
     /// 取得 UI 投递许可后同步摘要覆盖水位，保留主游标及快照未承载的事件。
     pub(crate) fn reconcile_snapshot(&mut self, hello: ServerHello) -> RequestOutcome {
         if hello.daemon_fingerprint != self.daemon_fingerprint {
-            return snapshot_refresh_failure("副连接与主连接不是同一守护进程");
+            return snapshot_refresh_failure(copy::daemon::SNAPSHOT_DAEMON_MISMATCH);
         }
         let baseline = hello.snapshot_seq.unwrap_or(hello.latest_seq);
         if baseline < self.cursor.last_applied().max(self.snapshot_floor_seq) {
-            return snapshot_refresh_failure("主连接已收到更新的事件或快照，本次快照未应用");
+            return snapshot_refresh_failure(copy::daemon::SNAPSHOT_STALE);
         }
         self.snapshot_floor_seq = baseline;
         self.pending.retain(|event| !is_covered_at(event, baseline));

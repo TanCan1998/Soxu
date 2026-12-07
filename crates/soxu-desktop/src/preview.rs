@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use gpui::Global;
 use serde::Deserialize;
 
+use crate::i18n::wave_f1_text as copy;
 use crate::timeline::model::{
     RetentionPolicy, RowTone, TimelineRow, TimelineRowKind, TimelineSnapshot, TurnPins,
     TurnSnapshot,
 };
 
 const FIXTURE_VERSION: u32 = 1;
-const USAGE: &str = "用法：soxu-desktop [--preview-fixture <path>]";
 
 /// 通过 GPUI 全局状态把启动时构建的快照交给现有壳层构造器。
 #[derive(Clone)]
@@ -134,17 +134,17 @@ where
     while let Some(argument) = args.next() {
         if argument == "--preview-fixture" {
             if fixture.is_some() {
-                return Err(format!("--preview-fixture 只能指定一次。{USAGE}"));
+                return Err(copy::preview::duplicate_flag());
             }
             let Some(path) = args.next() else {
-                return Err(format!("--preview-fixture 缺少路径。{USAGE}"));
+                return Err(copy::preview::missing_path());
             };
             if path.is_empty() {
-                return Err(format!("--preview-fixture 路径不能为空。{USAGE}"));
+                return Err(copy::preview::empty_path());
             }
             fixture = Some(PathBuf::from(path));
         } else {
-            return Err(format!("不支持的参数 {:?}。{USAGE}", argument));
+            return Err(copy::preview::unknown_argument(argument));
         }
     }
     Ok(fixture)
@@ -152,27 +152,16 @@ where
 
 /// 从文件读取、反序列化、验证并按默认保留策略构造时间线快照。
 pub fn load_fixture(path: &Path) -> Result<TimelineSnapshot, String> {
-    let bytes = fs::read(path).map_err(|error| {
-        format!(
-            "无法读取夹具文件 '{}': {error}。请确认路径存在且当前用户有读取权限。",
-            path.display()
-        )
-    })?;
-    let fixture: FixtureFile = serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "夹具文件 '{}' 不是有效的版本化 JSON：{error}。请检查字段名称、类型和 JSON 语法。",
-            path.display()
-        )
-    })?;
-    build_snapshot(fixture).map_err(|error| format!("夹具文件 '{}': {error}", path.display()))
+    let bytes =
+        fs::read(path).map_err(|error| copy::preview::read_failed(path.display(), error))?;
+    let fixture: FixtureFile = serde_json::from_slice(&bytes)
+        .map_err(|error| copy::preview::invalid_json(path.display(), error))?;
+    build_snapshot(fixture).map_err(|error| copy::preview::build_failed(path.display(), error))
 }
 
 fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
     if fixture.version != FIXTURE_VERSION {
-        return Err(format!(
-            "不支持夹具版本 {}；当前支持版本 1。",
-            fixture.version
-        ));
+        return Err(copy::preview::unsupported_version(fixture.version));
     }
 
     let mut turn_ids = HashSet::with_capacity(fixture.turns.len());
@@ -180,18 +169,17 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
     let mut turns = Vec::with_capacity(fixture.turns.len());
     for turn in fixture.turns {
         if !turn_ids.insert(turn.id) {
-            return Err(format!("轮次 id {} 重复。", turn.id));
+            return Err(copy::preview::duplicate_turn(turn.id));
         }
         if turn.first_row >= fixture.rows.len() {
-            return Err(format!(
-                "轮次 {} 的 first_row={} 超出 {} 行范围。",
+            return Err(copy::preview::turn_out_of_range(
                 turn.id,
                 turn.first_row,
-                fixture.rows.len()
+                fixture.rows.len(),
             ));
         }
         if previous_first_row.is_some_and(|previous| turn.first_row <= previous) {
-            return Err("turns 必须按 first_row 严格递增排列。".to_owned());
+            return Err(copy::preview::TURNS_NOT_ASCENDING.to_owned());
         }
         previous_first_row = Some(turn.first_row);
         turns.push(
@@ -206,7 +194,7 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
         ("selected_turn", fixture.pins.selected_turn),
     ] {
         if pin.is_some_and(|id| !turn_ids.contains(&id)) {
-            return Err(format!("pins.{label} 指向不存在的轮次。"));
+            return Err(copy::preview::pin_target_missing(label));
         }
     }
 
@@ -216,7 +204,7 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
         .into_iter()
         .map(|row| {
             if !row_ids.insert(row.id) {
-                return Err(format!("行 id {} 重复。", row.id));
+                return Err(copy::preview::duplicate_row(row.id));
             }
             let mut timeline_row =
                 TimelineRow::new(row.id, row.kind.into(), row.title, row.body_lines)

@@ -24,10 +24,8 @@ pub const CANVAS_GUTTER_PX: f32 = 16.0;
 pub const SYNC_CONTENT_MAX_WIDTH_PX: f32 = layout_tokens::COMPOSER_MAX_WIDTH_PX;
 
 /// 编译期守卫：对话流与输入舱上限必须是同一个 760px。
-const _: () = assert!(
-    layout_tokens::COMPOSER_MAX_WIDTH_PX == layout_tokens::TRANSCRIPT_MAX_WIDTH_PX,
-    "输入舱与对话流的最大宽度令牌必须保持同值"
-);
+const _: () =
+    assert!(layout_tokens::COMPOSER_MAX_WIDTH_PX == layout_tokens::TRANSCRIPT_MAX_WIDTH_PX);
 
 /// 面板在给定断点下实际占用的像素宽度：只有 `Docked` 才占位。
 fn docked_width(visibility: PanelVisibility, panel_width: f32) -> f32 {
@@ -125,7 +123,9 @@ mod tests {
         assert_eq!(SYNC_CONTENT_MAX_WIDTH_PX, 760.0);
         assert_eq!(
             layout_tokens::TRANSCRIPT_MAX_WIDTH_PX,
-            layout_tokens::COMPOSER_MAX_WIDTH_PX
+            layout_tokens::COMPOSER_MAX_WIDTH_PX,
+            "{}",
+            crate::i18n::wave_f1_text::composer::WIDTH_TOKEN_GUARD
         );
         assert_eq!(2.0 * CANVAS_GUTTER_PX, 32.0);
     }

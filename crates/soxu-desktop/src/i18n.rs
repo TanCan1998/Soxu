@@ -2574,3 +2574,677 @@ pub mod right_panel_text {
     /// 抽屉态下全宽审阅的禁用原因（同时作为可见提示）。
     pub const REVIEW_FULL_WIDTH_DRAWER_DISABLED: &str = "仅宽屏并排模式支持全宽审阅";
 }
+
+// Wave F1 视觉卫生：渲染层中文文案的集中词典（`raw-cjk` 检查的唯一豁免点）。
+//
+// 本模块只收纳「无需运行期切换语言」的稳定文案、诊断说明与无障碍名称；需要三语切换的
+// 交互文案仍走 `design-system/soxu/i18n/*.json` 生成的 [`crate::i18n::MsgKey`]，不得在此重复。
+
+/// 渲染层文案分组词典。
+pub mod wave_f1_text {
+    use std::fmt::Display;
+
+    /// 输入舱（`composer`）文案。
+    pub mod composer {
+        use super::Display;
+
+        /// 快捷指令芯片：规划。
+        pub const CHIP_PLAN: &str = "规划";
+        /// 快捷指令芯片说明：规划。
+        pub const CHIP_PLAN_DESC: &str = "先产出完整执行方案，暂不改动代码";
+        /// 快捷指令芯片：审阅。
+        pub const CHIP_REVIEW: &str = "审阅";
+        /// 快捷指令芯片说明：审阅。
+        pub const CHIP_REVIEW_DESC: &str = "让代理审阅当前工作树改动并给出结论";
+        /// 快捷指令芯片：全仓门禁。
+        pub const CHIP_GATE: &str = "全仓门禁";
+        /// 快捷指令芯片说明：全仓门禁。
+        pub const CHIP_GATE_DESC: &str = "运行仓库统一门禁检查并汇总结果";
+        /// 快捷指令芯片：压缩上下文。
+        pub const CHIP_COMPACT: &str = "压缩上下文";
+        /// 快捷指令芯片说明：压缩上下文。
+        pub const CHIP_COMPACT_DESC: &str = "压缩冗余对话上下文，释放窗口占用";
+        /// 快捷指令芯片：检查点。
+        pub const CHIP_CHECKPOINT: &str = "检查点";
+        /// 快捷指令芯片说明：检查点。
+        pub const CHIP_CHECKPOINT_DESC: &str = "为当前工作树创建可回滚检查点";
+        /// 快捷指令芯片：移交。
+        pub const CHIP_HANDOFF: &str = "移交";
+        /// 快捷指令芯片说明：移交。
+        pub const CHIP_HANDOFF_DESC: &str = "把上下文移交给另一个代理继续推进";
+
+        /// `+` 菜单：源码片段。
+        pub const MENU_SNIPPET: &str = "源码片段";
+        /// `+` 菜单：目录。
+        pub const MENU_FOLDER: &str = "目录";
+        /// `+` 菜单：最近终端输出。
+        pub const MENU_TERMINAL: &str = "最近终端输出";
+        /// `+` 菜单：图片或本地文件。
+        pub const MENU_IMAGE: &str = "图片或本地文件";
+
+        /// 变更药丸文案：`3 个文件已更改 +47 -4`。
+        pub fn changes_pill(
+            files: impl Display,
+            additions: impl Display,
+            deletions: impl Display,
+        ) -> String {
+            format!("{files} 个文件已更改 +{additions} -{deletions}")
+        }
+
+        /// 变更药丸无障碍文案：`查看 3 个变更文件的 Diff`。
+        pub fn changes_aria(files: impl Display) -> String {
+            format!("查看 {files} 个变更文件的 Diff")
+        }
+
+        /// 内容列与输入舱上限一致性的编译期守卫说明。
+        pub const WIDTH_TOKEN_GUARD: &str = "输入舱与对话流的最大宽度令牌必须保持同值";
+
+        /// 权限按钮无障碍文案：`执行权限：询问确认（Alt+P 循环）`。
+        pub fn permission_aria(label: &str) -> String {
+            format!("执行权限：{label}（Alt+P 循环）")
+        }
+
+        /// 权限按钮悬停说明：中文标签 + 完整语义 + 循环快捷键。
+        pub fn permission_hint(label: &str, description: &str) -> String {
+            format!("{label}：{description}（Alt+P 循环切换）")
+        }
+
+        /// 权限档位：只读规划。
+        pub const PERMISSION_PLAN: &str = "只读规划";
+        /// 权限档位说明：只读规划。
+        pub const PERMISSION_PLAN_DESC: &str = "只读取和制定方案，不执行磁盘写入";
+        /// 权限档位：只读分析。
+        pub const PERMISSION_ANALYZE: &str = "只读分析";
+        /// 权限档位说明：只读分析。
+        pub const PERMISSION_ANALYZE_DESC: &str = "禁止写入任何工作区文件或执行改动命令";
+        /// 权限档位：询问确认。
+        pub const PERMISSION_ASK: &str = "询问确认";
+        /// 权限档位说明：询问确认。
+        pub const PERMISSION_ASK_DESC: &str = "文件写入或命令执行前请求人工确认";
+        /// 权限档位：自动编辑。
+        pub const PERMISSION_EDIT: &str = "自动编辑";
+        /// 权限档位说明：自动编辑。
+        pub const PERMISSION_EDIT_DESC: &str = "工作区内修改自动写入，危险命令仍确认";
+        /// 权限档位：完全授权。
+        pub const PERMISSION_FULL: &str = "完全授权";
+        /// 权限档位说明：完全授权。
+        pub const PERMISSION_FULL_DESC: &str = "当前工作树全权自主运行（受红线保护）";
+        /// 权限档位：自主运行。
+        pub const PERMISSION_AUTO: &str = "自主运行";
+        /// 权限档位说明：自主运行。
+        pub const PERMISSION_AUTO_DESC: &str = "隔离工作树内自动推进，仅高危拦截";
+
+        /// 移交范围开关：摘要轮次。
+        pub const SCOPE_SUMMARY_TURNS: &str = "附带最近 3 轮结论摘要";
+        /// 移交范围开关：未提交 Diff 路径。
+        pub const SCOPE_DIFF_PATHS: &str = "附带当前工作树未提交 Diff 路径";
+        /// 移交范围开关：新建独立 Worktree。
+        pub const SCOPE_SPAWN_WORKTREE: &str = "在新建独立 Worktree 中启动";
+        /// 未指定思考强度时的默认值。
+        pub const THINKING_DEFAULT: &str = "默认";
+        /// 移交范围开关：已开启状态词。
+        pub const TOGGLE_ON: &str = "已开启";
+        /// 移交范围开关：未开启状态词。
+        pub const TOGGLE_OFF: &str = "未开启";
+        /// 思考强度：低。
+        pub const EFFORT_LOW: &str = "低";
+        /// 思考强度：中。
+        pub const EFFORT_MEDIUM: &str = "中";
+        /// 思考强度：高。
+        pub const EFFORT_HIGH: &str = "高";
+        /// 思考强度：极高。
+        pub const EFFORT_XHIGH: &str = "极高";
+        /// 思考强度：最高。
+        pub const EFFORT_MAX: &str = "最高";
+    }
+
+    /// 守护进程连接（`daemon`）文案。
+    pub mod daemon {
+        use super::Display;
+
+        /// 端点解析失败提示（`{addr}` 为原始输入，`{example}` 为合法示例）。
+        pub fn endpoint_parse_failed(addr: impl std::fmt::Debug, example: &str) -> String {
+            format!("无法解析守护进程地址 {addr:?}：应为 host:port（例如 {example}）")
+        }
+
+        /// 未跟踪/忽略路径未纳入比较的提示。
+        pub fn untracked_paths_note(count: impl Display) -> String {
+            format!("{count} 个未跟踪/忽略路径未纳入比较")
+        }
+
+        /// 清单不完整：端点覆盖。
+        pub const INCOMPLETE_ENDPOINT: &str = "端点覆盖不完整";
+        /// 清单不完整：Diff 预算。
+        pub const INCOMPLETE_DIFF_BUDGET: &str = "Diff 预算已触顶";
+        /// 清单不完整：端点覆盖与 Diff 预算同时触顶。
+        pub const INCOMPLETE_BOTH: &str = "端点覆盖与 Diff 预算同时不完整";
+        /// 清单不完整：条目数达客户端上限。
+        pub const INCOMPLETE_ENTRY_BUDGET: &str = "条目数达客户端请求上限";
+        /// 清单不完整：深度达服务端上限。
+        pub const INCOMPLETE_DEPTH_BUDGET: &str = "深度达服务端上限";
+        /// 清单不完整：路径总字节达服务端上限。
+        pub const INCOMPLETE_BYTE_BUDGET: &str = "路径总字节达服务端上限";
+        /// 清单不完整：存在无法表示为目标平台路径的条目。
+        pub const INCOMPLETE_PATH_UNREPRESENTABLE: &str = "存在无法表示为目标平台路径的条目";
+        /// 清单不完整标题。
+        pub const MANIFEST_INCOMPLETE_TITLE: &str = "清单不完整";
+        /// 清单不完整处置建议。
+        pub const MANIFEST_INCOMPLETE_REMEDIATION: &str =
+            "缩小对比范围、清理未跟踪文件或提高预算后重试";
+        /// 文件清单已截断标题。
+        pub const MANIFEST_TRUNCATED_TITLE: &str = "文件清单已截断";
+        /// 文件清单已截断处置建议。
+        pub const MANIFEST_TRUNCATED_REMEDIATION: &str =
+            "展开具体目录按前缀重新加载，或清理未跟踪文件后刷新";
+        /// 补丁缺失摘要。
+        pub const PATCH_MISSING_SUMMARY: &str = "服务端未返回补丁，也未给出跳过原因";
+        /// 补丁缺失处置建议。
+        pub const PATCH_MISSING_REMEDIATION: &str =
+            "重试一次；若持续失败请查看守护进程日志中的 request_id";
+        /// 通用重试建议（多处复用）。
+        pub const RETRY_WITH_REQUEST_ID: &str =
+            "重试一次；若持续失败请查看守护进程日志中的 request_id";
+
+        /// 请求失败：服务端拒绝但未给原因。
+        pub const REJECTED_WITHOUT_REASON: &str = "守护进程拒绝了该请求但未给出原因";
+        /// 请求失败：本次操作未生效。
+        pub const NOT_APPLIED: &str = "本次操作未生效";
+        /// 请求失败：界面不会把未生效请求当作已完成。
+        pub const NOT_APPLIED_DETAIL: &str = "该请求未生效，界面不会把它当作已完成";
+        /// 请求失败：成功响应缺少结果载荷。
+        pub const MISSING_PAYLOAD: &str = "守护进程返回成功但缺少结果载荷";
+        /// 请求失败：未连接。
+        pub const NOT_CONNECTED: &str = "守护进程未连接，请求未发出";
+        /// 请求失败处置：未连接。
+        pub const NOT_CONNECTED_REMEDIATION: &str =
+            "等待状态栏回到「守护进程已连接」后重试，或点击状态栏的重连入口";
+        /// 请求失败：连接中断。
+        pub fn transport_interrupted(reason: impl Display) -> String {
+            format!("与守护进程的连接中断：{reason}")
+        }
+        /// 请求失败处置：连接中断。
+        pub const TRANSPORT_REMEDIATION: &str =
+            "等待自动重连完成后重试；剪贴板内容与草稿不会被清空";
+        /// 请求失败：超时。
+        pub const TIMEOUT_SUMMARY: &str = "守护进程在限定时间内未响应";
+        /// 请求失败处置：超时。
+        pub const TIMEOUT_REMEDIATION: &str = "稍后重试；若持续超时请确认守护进程未被系统挂起";
+        /// 请求失败：连接仍在追平。
+        pub const CATCH_UP_BUSY: &str = "连接正在追平断开期间积压的事件，本次请求未发出";
+        /// 请求失败处置：连接仍在追平。
+        pub const CATCH_UP_BUSY_REMEDIATION: &str =
+            "等状态栏计数稳定后重试；本次操作未生效，不会重复执行";
+        /// 请求未能送达后台（`{message}` 为底层原因）。
+        pub fn busy_unreachable(message: impl Display) -> String {
+            format!("请求未能送达后台：{message}")
+        }
+        /// 请求失败处置：未能送达后台。
+        pub const BUSY_REMEDIATION: &str = "等待连接恢复后重试";
+
+        /// 握手总预算耗尽（`{stage}` 为阶段名）。
+        pub fn handshake_budget_exhausted(stage: &str) -> String {
+            format!("握手总预算耗尽（阶段 {stage}）")
+        }
+        /// 握手阶段超出截止时间（`{stage}` 为阶段名）。
+        pub fn handshake_stage_timeout(stage: &str) -> String {
+            format!("握手阶段 {stage} 超出截止时间")
+        }
+        /// 守护进程要求配对（`{code}` 为 HTTP 状态码）。
+        pub fn pairing_required(code: impl Display) -> String {
+            format!("守护进程要求配对（HTTP {code}）")
+        }
+        /// 守护进程握手返回非 2xx 状态码。
+        pub fn handshake_http_error(code: impl Display) -> String {
+            format!("守护进程握手返回 HTTP {code}")
+        }
+        /// 无法连接守护进程。
+        pub fn connect_failed(error: impl Display) -> String {
+            format!("无法连接守护进程：{error}")
+        }
+        /// 握手帧序列化失败。
+        pub fn hello_serialize_failed(error: impl Display) -> String {
+            format!("握手帧序列化失败：{error}")
+        }
+        /// 发送握手帧失败。
+        pub fn hello_send_failed(error: impl Display) -> String {
+            format!("发送握手帧失败：{error}")
+        }
+        /// 握手读取失败。
+        pub fn handshake_read_failed(error: impl Display) -> String {
+            format!("握手读取失败：{error}")
+        }
+        /// 协议版本不一致（`{daemon}` / `{client}` 为双方版本）。
+        pub fn protocol_mismatch(daemon: impl Display, client: impl Display) -> String {
+            format!("守护进程协议版本 v{daemon} 与客户端 v{client} 不一致")
+        }
+        /// 无法构造刷新握手。
+        pub const REFRESH_HELLO_BUILD_FAILED: &str = "无法构造刷新握手";
+        /// 副连接协议版本与客户端不一致。
+        pub const REFRESH_PROTOCOL_MISMATCH: &str = "副连接协议版本与客户端不一致";
+        /// 守护进程拒绝副连接握手。
+        pub const REFRESH_HELLO_REJECTED: &str = "守护进程拒绝副连接握手";
+        /// 副连接握手期间连接关闭。
+        pub const REFRESH_CLOSED: &str = "守护进程在副连接握手期间关闭连接";
+        /// 副连接刷新握手超时。
+        pub const REFRESH_TIMEOUT: &str = "等待副连接刷新握手超时";
+        /// 握手阶段连接关闭。
+        pub const HANDSHAKE_CLOSED: &str = "守护进程在握手阶段关闭连接";
+        /// 守护进程拒绝握手。
+        pub const HANDSHAKE_REJECTED: &str = "守护进程拒绝握手";
+
+        /// 快照刷新失败：保持主连接。
+        pub const SNAPSHOT_KEEP_CONNECTION: &str = "保持主连接，等待状态稳定后重新刷新";
+        /// 快照刷新失败：重同步期间到达的快照未应用。
+        pub const SNAPSHOT_DROPPED_WHILE_RESYNC: &str = "连接正在重同步，本次刷新快照未应用";
+        /// 快照刷新处置建议。
+        pub const SNAPSHOT_RETRY_LATER: &str = "等待工作台状态更新后重新刷新";
+
+        /// 请求序列化失败。
+        pub fn request_serialize_failed(error: impl Display) -> String {
+            format!("请求序列化失败：{error}")
+        }
+        /// 本地错误提示。
+        pub const LOCAL_ERROR_HINT: &str = "这是客户端本地错误，请把该 request_id 报告给开发者";
+        /// 请求发送失败。
+        pub fn request_send_failed(error: impl Display) -> String {
+            format!("请求发送失败：{error}")
+        }
+        /// 请求发送超时。
+        pub const REQUEST_SEND_TIMEOUT: &str = "请求发送超时";
+        /// 已有刷新正在进行。
+        pub const SNAPSHOT_REFRESH_BUSY: &str = "已有刷新正在进行";
+        /// 副连接与主连接不是同一守护进程。
+        pub const SNAPSHOT_DAEMON_MISMATCH: &str = "副连接与主连接不是同一守护进程";
+        /// 主连接已收到更新内容，本次快照未应用。
+        pub const SNAPSHOT_STALE: &str = "主连接已收到更新的事件或快照，本次快照未应用";
+
+        /// 请求写入失败，连接已重建。
+        pub const WRITE_FAILED_RECONNECTED: &str = "请求写入失败，连接已重建";
+        /// 事件缓冲溢出，已重新握手取快照。
+        pub const BUFFER_OVERFLOW_RESYNC: &str = "事件缓冲溢出或游标缺口，已重新握手取快照";
+        /// 守护进程关闭了连接。
+        pub const DAEMON_CLOSED: &str = "守护进程关闭了连接";
+        /// 连接读取失败。
+        pub fn read_failed(error: impl Display) -> String {
+            format!("连接读取失败：{error}")
+        }
+        /// 追平请求序列化失败。
+        pub fn catch_up_serialize_failed(error: impl Display) -> String {
+            format!("追平请求序列化失败：{error}")
+        }
+        /// 追平请求发送失败。
+        pub fn catch_up_send_failed(error: impl Display) -> String {
+            format!("追平请求发送失败：{error}")
+        }
+        /// 等待追平响应超时。
+        pub const CATCH_UP_TIMEOUT: &str = "等待追平响应超时";
+        /// 守护进程拒绝追平请求。
+        pub const CATCH_UP_REJECTED: &str = "守护进程拒绝追平请求";
+        /// 追平响应缺少事件页。
+        pub const CATCH_UP_NO_PAGE: &str = "追平响应缺少事件页";
+        /// 事件日志已裁剪。
+        pub const CATCH_UP_LOG_TRIMMED: &str = "事件日志已裁剪，需重新取快照";
+        /// 追平期间已应用事件缓冲溢出。
+        pub const CATCH_UP_APPLIED_OVERFLOW: &str = "追平期间已应用事件缓冲溢出";
+        /// 追平页内出现缺口。
+        pub const CATCH_UP_PAGE_GAP: &str = "追平页内出现缺口";
+        /// 追平未推进游标。
+        pub const CATCH_UP_NO_PROGRESS: &str = "追平未推进游标";
+        /// 追平后已应用事件缓冲溢出。
+        pub const CATCH_UP_TRAILING_OVERFLOW: &str = "追平后已应用事件缓冲溢出";
+        /// 追平后仍有缺口。
+        pub const CATCH_UP_TRAILING_GAP: &str = "追平后仍有缺口";
+        /// 已请求重连。
+        pub const RECONNECT_REQUESTED: &str = "已请求重连";
+        /// 追平期间事件积压溢出。
+        pub const CATCH_UP_INBOX_OVERFLOW: &str = "追平期间事件积压溢出";
+        /// 追平期间连接关闭。
+        pub const CATCH_UP_CLOSED: &str = "追平期间连接关闭";
+        /// 追平期间读取失败。
+        pub fn catch_up_read_failed(error: impl Display) -> String {
+            format!("追平期间读取失败：{error}")
+        }
+    }
+
+    /// 模态框与设置面板（`modals`）文案。
+    pub mod modals {
+        /// 设置/透视：Magpie 协同模式。
+        pub const MAGPIE_MANAGED: &str = "Magpie 协同";
+        /// 设置/透视：独立原生模式。
+        pub const STANDALONE_NATIVE: &str = "独立原生模式 · Standalone Native";
+        /// 已脱敏标记。
+        pub const MASKED: &str = "已脱敏";
+        /// 共享构建缓存命中。
+        pub const CACHE_HIT: &str = "共享构建缓存命中";
+        /// 索引根说明。
+        pub const INDEX_ROOT_HINT: &str = "按当前工作树绑定索引根";
+        /// 未启用扩展宿主时的说明。
+        pub const NATIVE_CREDENTIALS: &str = "未启用，使用 CLI 原生凭据";
+        /// 预留扩展点未激活。
+        pub const NOOP_EXTENSION_HOST: &str = "NoopExtensionHost · 预留扩展点未激活";
+
+        /// 模态标题：结构化提交。
+        pub const TITLE_COMMIT: &str = "结构化提交";
+        /// 模态标题：手机遥控配对。
+        pub const TITLE_PAIRING: &str = "手机遥控配对";
+        /// 模态标题：回退到检查点。
+        pub const TITLE_REWIND: &str = "回退到检查点";
+        /// 模态标题：启动环境透视。
+        pub const TITLE_INSPECTOR: &str = "启动环境透视";
+
+        /// 配对：输入为空。
+        pub const PAIRING_EMPTY: &str = "请输入配对码或扫码链接";
+        /// 配对：链接缺少令牌。
+        pub const PAIRING_MALFORMED: &str = "扫码链接缺少有效的一次性令牌";
+        /// 配对：配对码格式无效。
+        pub const PAIRING_INVALID_CODE: &str = "配对码应为 6 位数字";
+        /// 配对状态：在线。
+        pub const PAIRING_ONLINE: &str = "在线";
+        /// 配对状态：离线。
+        pub const PAIRING_OFFLINE: &str = "离线";
+        /// 无可用局域网地址。
+        pub const PAIRING_LAN_UNREACHABLE: &str = "未找到可达的局域网地址，请切换到加密中继通道";
+        /// 传输模式：局域网直连。
+        pub const TRANSPORT_LAN: &str = "局域网直连";
+        /// 传输模式：加密中继通道。
+        pub const TRANSPORT_RELAY: &str = "加密中继通道";
+
+        /// 回退方式：仅分叉对话。
+        pub const REWIND_FORK_ONLY: &str = "仅分叉对话";
+        /// 回退方式：对话与工作树一并回退。
+        pub const REWIND_CONVERSATION_AND_WORKTREE: &str = "对话与工作树一并回退";
+        /// 回退：取消。
+        pub const REWIND_CANCEL: &str = "取消";
+        /// 回退错误：未选择方式。
+        pub const REWIND_NO_CHOICE: &str = "请先选择一种回退方式";
+        /// 回退错误：已取消。
+        pub const REWIND_CANCELLED: &str = "已取消回退，未改动任何文件";
+        /// 回退错误：需要勾选确认。
+        pub const REWIND_NEEDS_CONFIRMATION: &str = "工作树回退需要勾选确认后才能执行";
+        /// 回退错误：存在冲突文件。
+        pub const REWIND_CONFLICTS: &str = "存在冲突文件，已阻止工作树回退";
+        /// 冲突处置指引（`{preview}` 为冲突文件预览）。
+        pub fn rewind_conflict_guidance(preview: impl super::Display) -> String {
+            format!("先运行 `git status` 处理冲突文件（{preview}），安全快照已保留，可随时恢复")
+        }
+    }
+
+    /// 引导页（`onboarding`）文案。
+    pub mod onboarding {
+        /// 生态只读说明。
+        pub const ECOSYSTEM_READ_ONLY: &str =
+            "Soxu 只读读取已有配置与历史，绝不篡改 ~/.claude / ~/.codex / ~/.pi / ~/.config/magpie";
+        /// 共享编译缓存说明。
+        pub const SHARED_CACHE: &str =
+            "已启用共享编译缓存：CARGO_TARGET_DIR 跨 Worktree 共享，免重复编全量 Rust";
+        /// 项目来源：选择本地目录。
+        pub const SOURCE_LOCAL: &str = "选择本地目录";
+        /// 项目来源：克隆 GitHub 仓库。
+        pub const SOURCE_CLONE: &str = "克隆 GitHub 仓库";
+        /// 项目来源：新建并初始化 Git 仓库。
+        pub const SOURCE_INIT: &str = "新建并初始化 Git 仓库";
+        /// 快捷键说明：命令面板。
+        pub const SHORTCUT_PALETTE: &str = "命令面板";
+        /// 快捷键说明：折叠左栏。
+        pub const SHORTCUT_TOGGLE_SIDEBAR: &str = "折叠左栏";
+        /// 快捷键说明：显隐右栏。
+        pub const SHORTCUT_TOGGLE_INSPECTOR: &str = "显隐右栏";
+        /// 快捷键说明：发送。
+        pub const SHORTCUT_SEND: &str = "发送";
+        /// 快捷键说明：清空/关闭。
+        pub const SHORTCUT_ESCAPE: &str = "清空/关闭";
+        /// Magpie 已接管。
+        pub const MAGPIE_MANAGED: &str = "Magpie 已接管：模型网关与 MCP/Skill 路由生效";
+        /// 未安装 Magpie。
+        pub const MAGPIE_STANDALONE: &str = "未安装 Magpie：直接驱动本机原生 CLI";
+        /// 步骤标题：生态自检。
+        pub const STEP_ECOSYSTEM_TITLE: &str = "本机生态零破坏自检";
+        /// 步骤标题：绑定项目。
+        pub const STEP_PROJECT_TITLE: &str = "绑定首个 Git 项目与 Worktree 隔离";
+        /// 步骤标题：手机遥控与快捷键。
+        pub const STEP_PAIRING_TITLE: &str = "手机遥控与快捷键速览";
+        /// 步骤说明：生态自检。
+        pub const STEP_ECOSYSTEM_DESC: &str = "自动展示本机 Magpie 与原生 CLI 探测结果，只读不写";
+        /// 步骤说明：绑定项目。
+        pub const STEP_PROJECT_DESC: &str =
+            "选择本地目录、克隆仓库或初始化新仓库，并行开发走独立 Worktree";
+        /// 步骤说明：手机遥控与快捷键。
+        pub const STEP_PAIRING_DESC: &str = "扫码用手机遥控；五个最常用快捷键先熟悉一遍";
+        /// 下一步按钮。
+        pub const NEXT: &str = "下一步";
+        /// 开始使用按钮。
+        pub const START: &str = "开始使用 Soxu";
+        /// 跳过引导。
+        pub const SKIP: &str = "跳过引导";
+        /// 未探测到原生 CLI。
+        pub const EMPTY_CLI: &str = "未探测到已安装的原生 CLI（可稍后在设置中重新探测）";
+        /// 上一步按钮。
+        pub const BACK: &str = "上一步";
+    }
+
+    /// 预览夹具解析（`preview`）文案。
+    pub mod preview {
+        use super::Display;
+
+        /// 命令行用法。
+        pub const USAGE: &str = "用法：soxu-desktop [--preview-fixture <path>]";
+        /// `--preview-fixture` 重复指定。
+        pub fn duplicate_flag() -> String {
+            format!("--preview-fixture 只能指定一次。{}", USAGE)
+        }
+        /// `--preview-fixture` 缺少路径。
+        pub fn missing_path() -> String {
+            format!("--preview-fixture 缺少路径。{}", USAGE)
+        }
+        /// `--preview-fixture` 路径为空。
+        pub fn empty_path() -> String {
+            format!("--preview-fixture 路径不能为空。{}", USAGE)
+        }
+        /// 不支持的参数。
+        pub fn unknown_argument(argument: impl std::fmt::Debug) -> String {
+            format!("不支持的参数 {argument:?}。{USAGE}")
+        }
+        /// 夹具读取失败。
+        pub fn read_failed(path: impl Display, error: impl Display) -> String {
+            format!("无法读取夹具文件 '{path}': {error}。请确认路径存在且当前用户有读取权限。")
+        }
+        /// 夹具 JSON 无效。
+        pub fn invalid_json(path: impl Display, error: impl Display) -> String {
+            format!(
+                "夹具文件 '{path}' 不是有效的版本化 JSON：{error}。请检查字段名称、类型和 JSON 语法。"
+            )
+        }
+        /// 夹具构建失败。
+        pub fn build_failed(path: impl Display, error: impl Display) -> String {
+            format!("夹具文件 '{path}': {error}")
+        }
+        /// 不支持的夹具版本。
+        pub fn unsupported_version(version: impl Display) -> String {
+            format!("不支持夹具版本 {version}；当前支持版本 1。")
+        }
+        /// 轮次 id 重复。
+        pub fn duplicate_turn(id: impl Display) -> String {
+            format!("轮次 id {id} 重复。")
+        }
+        /// 轮次 first_row 越界。
+        pub fn turn_out_of_range(
+            id: impl Display,
+            first_row: impl Display,
+            rows: impl Display,
+        ) -> String {
+            format!("轮次 {id} 的 first_row={first_row} 超出 {rows} 行范围。")
+        }
+        /// turns 未按 first_row 递增。
+        pub const TURNS_NOT_ASCENDING: &str = "turns 必须按 first_row 严格递增排列。";
+        /// pins 指向不存在的轮次。
+        pub fn pin_target_missing(label: impl Display) -> String {
+            format!("pins.{label} 指向不存在的轮次。")
+        }
+        /// 行 id 重复。
+        pub fn duplicate_row(id: impl Display) -> String {
+            format!("行 id {id} 重复。")
+        }
+    }
+
+    /// 命令面板（`search`）文案。
+    pub mod search {
+        use super::Display;
+
+        /// 键位提示：打开面板。
+        pub const HINT_TOGGLE: &str = "⌘K 打开";
+        /// 键位提示：清空/关闭。
+        pub const HINT_ESCAPE: &str = "Esc 清空/关闭";
+        /// 键位提示：上下选择。
+        pub const HINT_MOVE: &str = "上下键 选择";
+        /// 键位提示：分区跳转。
+        pub const HINT_SECTION: &str = "Tab 分区跳转";
+        /// 键位提示：执行。
+        pub const HINT_CONFIRM: &str = "回车 执行";
+        /// 底部键位提示栏顺序（选择 / 执行 / 分区 / 关闭）。
+        pub const FOOTER_HINTS: [&str; 4] = [HINT_MOVE, HINT_CONFIRM, HINT_SECTION, HINT_ESCAPE];
+        /// 面板触发器占位文案。
+        pub const TRIGGER_PLACEHOLDER: &str = "搜索会话 / 文件 / 命令...";
+
+        /// 分区名：推荐动作。
+        pub const SECTION_SUGGESTED: &str = "推荐动作";
+        /// 分区名：活跃工作区与会话。
+        pub const SECTION_SESSIONS: &str = "活跃工作区与会话";
+        /// 分区名：工作区文件与代码符号。
+        pub const SECTION_FILES: &str = "工作区文件与代码符号";
+        /// 分区名：原生 CLI 历史。
+        pub const SECTION_HISTORY: &str = "原生 CLI 历史";
+        /// 分区名：设置与命令。
+        pub const SECTION_COMMANDS: &str = "设置与命令";
+
+        /// 命令：新建会话。
+        pub const CMD_NEW_SESSION: &str = "新建会话";
+        /// 命令说明：新建会话。
+        pub const CMD_NEW_SESSION_DESC: &str = "在当前工作区开一个干净会话";
+        /// 命令：打开或克隆项目。
+        pub const CMD_OPEN_PROJECT: &str = "打开或克隆项目";
+        /// 命令说明：打开或克隆项目。
+        pub const CMD_OPEN_PROJECT_DESC: &str = "三合一：打开目录 / 克隆 / 初始化";
+        /// 命令：打开设置。
+        pub const CMD_SETTINGS: &str = "打开设置";
+        /// 命令说明：打开设置。
+        pub const CMD_SETTINGS_DESC: &str = "7 分区设置弹窗";
+        /// 命令：切换明暗主题。
+        pub const CMD_TOGGLE_THEME: &str = "切换明暗主题";
+        /// 命令说明：切换明暗主题。
+        pub const CMD_TOGGLE_THEME_DESC: &str = "跟随系统或强制明暗";
+        /// 命令：新建隔离 Worktree。
+        pub const CMD_NEW_WORKTREE: &str = "新建隔离 Worktree";
+        /// 命令说明：新建隔离 Worktree。
+        pub const CMD_NEW_WORKTREE_DESC: &str = "并行开发互不干扰";
+        /// 命令：运行全仓门禁。
+        pub const CMD_CHECK_ALL: &str = "运行全仓门禁";
+        /// 命令关键字。
+        pub const KEYWORDS_SETTINGS: [&str; 3] = ["设置", "命令", "command"];
+
+        /// 建议：审阅当前变更。
+        pub const SUG_REVIEW_DIFF: &str = "审阅当前变更";
+        /// 建议说明：审阅当前变更。
+        pub const SUG_REVIEW_DIFF_DESC: &str = "右栏 Diff 与行号槽";
+        /// 建议：手机扫码配对。
+        pub const SUG_PAIR_MOBILE: &str = "手机扫码配对";
+        /// 建议说明：手机扫码配对。
+        pub const SUG_PAIR_MOBILE_DESC: &str = "局域网直连或加密中继";
+        /// 建议：打开自动化调度中心。
+        pub const SUG_SCHEDULES: &str = "打开自动化调度中心";
+        /// 建议说明：打开自动化调度中心。
+        pub const SUG_SCHEDULES_DESC: &str = "Schedules 与 Heartbeats";
+
+        /// 空态：无匹配结果。
+        pub const EMPTY_NO_MATCH: &str = "没有匹配结果";
+        /// 空态提示：修正关键词或新建会话。
+        pub const EMPTY_HINT: &str = "修正关键词，或按回车新建会话";
+
+        /// 会话计数（`{agent}` 为代理名）。
+        pub fn session_count(agent: impl Display) -> String {
+            format!("{agent} 会话")
+        }
+    }
+
+    /// 时间线（`timeline`）文案。
+    pub mod timeline {
+        /// 回退范围：仅分叉对话。
+        pub const FORK_ONLY: &str = "仅分叉对话（保留当前磁盘代码不变）";
+        /// 回退范围：仅回退工作树代码。
+        pub const FILES_ONLY: &str = "仅回退工作树代码至该快照（保留后续对话记录）";
+        /// 回退范围：代码与对话同步回退。
+        pub const BOTH: &str = "代码与对话同步回退";
+    }
+
+    /// 壳层与通用控件（`ui`）文案。
+    pub mod ui {
+        use super::Display;
+
+        /// 设置搜索不支持 Enter 提交的边界标题。
+        pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = "设置搜索不支持 Enter 提交";
+        /// 设置搜索的键盘说明。
+        pub const SETTINGS_FILTER_HINT: &str =
+            "分区过滤随输入即时生效；上下键切换分区，Tab 遍历控件，Esc 关闭设置";
+
+        /// 轮次标签（`{index}` 为 1 基轮次号）。
+        pub fn turn_label(index: impl Display) -> String {
+            format!("第 {index} 轮")
+        }
+        /// 系统消息作者名。
+        pub const SYSTEM_AUTHOR: &str = "系统";
+        /// 已提交审计行（`{at}` 为提交时间）。
+        pub fn submitted_audit(at: impl Display) -> String {
+            format!("已提交 · {at}")
+        }
+        /// 已回答提问的标题（`{title}` 为原题）。
+        pub fn answered_title(title: &str) -> String {
+            format!("已回答 · {title}")
+        }
+        /// 审批结论：已允许一次。
+        pub const APPROVE_ONCE: &str = "已允许一次";
+        /// 审批结论：已允许本会话。
+        pub const ALLOW_SESSION: &str = "已允许本会话";
+        /// 审批结论：已拒绝并提交指引。
+        pub const REJECT_WITH_GUIDANCE: &str = "已拒绝并提交指引";
+
+        /// 会话状态：运行中。
+        pub const STATUS_RUNNING: &str = "运行中";
+        /// 会话状态：待确认。
+        pub const STATUS_NEEDS_INPUT: &str = "待确认";
+        /// 会话状态：失败。
+        pub const STATUS_FAILED: &str = "失败";
+        /// 会话状态：新完成。
+        pub const STATUS_ATTENTION: &str = "新完成";
+        /// 会话状态：空闲。
+        pub const STATUS_IDLE: &str = "空闲";
+
+        /// 树空态：未连接守护进程。
+        pub const NO_DAEMON: &str = "尚未连接守护进程";
+        /// 树空态：还没有项目。
+        pub const NO_PROJECTS: &str = "还没有项目";
+        /// 快速对话分组。
+        pub const QUICK_CHAT: &str = "快速对话";
+        /// 已归档分组。
+        pub const ARCHIVED: &str = "已归档";
+
+        /// 窗口控制：最小化。
+        pub const WINDOW_MINIMIZE: &str = "最小化";
+        /// 窗口控制：还原。
+        pub const WINDOW_RESTORE: &str = "还原";
+        /// 窗口控制：最大化。
+        pub const WINDOW_MAXIMIZE: &str = "最大化";
+        /// 窗口控制：关闭。
+        pub const WINDOW_CLOSE: &str = "关闭";
+    }
+
+    /// 桌面进程入口（`main`）与启动守卫文案。
+    pub mod shell {
+        /// 启动日志标题。
+        pub const STARTUP: &str = "Soxu 桌面工作台启动";
+        /// 主窗口创建失败。
+        pub const WINDOW_CREATE_FAILED: &str = "Soxu 主窗口创建失败";
+        /// 焦点栈守卫。
+        pub const FOCUS_STACK_GUARD: &str = "焦点栈必须保持 7 层";
+        /// 最窄视口守卫。
+        pub const NARROW_VIEWPORT_GUARD: &str = "不得低于规范支持的最窄 320px 视口";
+    }
+}

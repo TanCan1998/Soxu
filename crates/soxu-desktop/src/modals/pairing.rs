@@ -11,6 +11,7 @@
 //! 移动端认领语义同源；传输模式复用 [`PairingTransportMode`]。
 
 use crate::i18n::wave_e2_text as e2;
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{ClaimPairingRequest, PairingCredentialInput, PairingTransportMode};
 
 /// 6 位一次性配对码长度。
@@ -42,9 +43,9 @@ impl PairingError {
     /// 面向用户的错误文案。
     pub const fn message(self) -> &'static str {
         match self {
-            Self::Empty => "请输入配对码或扫码链接",
-            Self::MalformedOffer => "扫码链接缺少有效的一次性令牌",
-            Self::InvalidCode => "配对码应为 6 位数字",
+            Self::Empty => copy::modals::PAIRING_EMPTY,
+            Self::MalformedOffer => copy::modals::PAIRING_MALFORMED,
+            Self::InvalidCode => copy::modals::PAIRING_INVALID_CODE,
             Self::Busy => e2::PAIRING_CLAIM_PENDING,
         }
     }
@@ -235,7 +236,11 @@ pub struct PairedDevice {
 impl PairedDevice {
     /// 在线状态文案。
     pub const fn status_label(&self) -> &'static str {
-        if self.online { "在线" } else { "离线" }
+        if self.online {
+            copy::modals::PAIRING_ONLINE
+        } else {
+            copy::modals::PAIRING_OFFLINE
+        }
     }
 }
 
@@ -317,14 +322,14 @@ impl PairingModal {
     /// 模式切换提示：局域网不可达时明确引导用户改走中继。
     pub fn mode_hint(&self) -> Option<&'static str> {
         (!self.lan_available && self.mode == PairingTransportMode::LanDirect)
-            .then_some("未找到可达的局域网地址，请切换到加密中继通道")
+            .then_some(copy::modals::PAIRING_LAN_UNREACHABLE)
     }
 
     /// 模式文案。
     pub const fn mode_label(&self) -> &'static str {
         match self.mode {
-            PairingTransportMode::LanDirect => "局域网直连",
-            PairingTransportMode::EncryptedRelay => "加密中继通道",
+            PairingTransportMode::LanDirect => copy::modals::TRANSPORT_LAN,
+            PairingTransportMode::EncryptedRelay => copy::modals::TRANSPORT_RELAY,
         }
     }
 

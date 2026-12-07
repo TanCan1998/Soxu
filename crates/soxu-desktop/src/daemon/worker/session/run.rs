@@ -1,5 +1,6 @@
 //! 会话事件循环：帧/命令/定时器三路选择，缺口追平与有界背压投递。
 
+use crate::i18n::wave_f1_text as copy;
 use futures_util::{SinkExt, StreamExt};
 use soxu_protocol::{RpcCommand, RpcRequest, RpcResponse, RpcResultData};
 use tokio::sync::mpsc;
@@ -57,7 +58,7 @@ impl Session {
                         if !self.dispatch_request(UiRequest { request_id, command: *command }).await {
                             self.close().await;
                             return SessionOutcome::Disconnect(
-                                "请求写入失败，连接已重建".to_owned(),
+                                copy::daemon::WRITE_FAILED_RECONNECTED.to_owned(),
                             );
                         }
                     }
@@ -87,7 +88,7 @@ impl Session {
                             TextEffect::Reconnect => {
                                 self.close().await;
                                 return SessionOutcome::Disconnect(
-                                    "事件缓冲溢出或游标缺口，已重新握手取快照".to_owned(),
+                                    copy::daemon::BUFFER_OVERFLOW_RESYNC.to_owned(),
                                 );
                             }
                             TextEffect::Response(response) => {
@@ -104,10 +105,10 @@ impl Session {
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        return SessionOutcome::Disconnect("守护进程关闭了连接".to_owned());
+                        return SessionOutcome::Disconnect(copy::daemon::DAEMON_CLOSED.to_owned());
                     }
                     Some(Err(error)) => {
-                        return SessionOutcome::Disconnect(format!("连接读取失败：{error}"));
+                        return SessionOutcome::Disconnect(copy::daemon::read_failed(error));
                     }
                     _ => {}
                 },
@@ -152,20 +153,25 @@ impl Session {
                     limit: Some(CATCH_UP_PAGE_LIMIT),
                 },
             };
-            let raw = serde_json::to_string(&request)
-                .map_err(|error| CatchUpError::Reconnect(format!("追平请求序列化失败：{error}")))?;
+            let raw = serde_json::to_string(&request).map_err(|error| {
+                CatchUpError::Reconnect(copy::daemon::catch_up_serialize_failed(error))
+            })?;
             self.sink
                 .send(Message::Text(raw.into()))
                 .await
-                .map_err(|error| CatchUpError::Reconnect(format!("追平请求发送失败：{error}")))?;
+                .map_err(|error| {
+                    CatchUpError::Reconnect(copy::daemon::catch_up_send_failed(error))
+                })?;
 
             let response = timeout(CATCH_UP_TIMEOUT, self.await_response(&request_id, commands))
                 .await
-                .map_err(|_| CatchUpError::Reconnect("等待追平响应超时".to_owned()))??;
+                .map_err(|_| {
+                    CatchUpError::Reconnect(copy::daemon::CATCH_UP_TIMEOUT.to_owned())
+                })??;
 
             if !response.ok {
                 return Err(CatchUpError::Reconnect(response.error.map_or_else(
-                    || "守护进程拒绝追平请求".to_owned(),
+                    || copy::daemon::CATCH_UP_REJECTED.to_owned(),
                     |error| error.summary_zh,
                 )));
             }
@@ -178,13 +184,15 @@ impl Session {
                 ..
             }) = response.result
             else {
-                return Err(CatchUpError::Reconnect("追平响应缺少事件页".to_owned()));
+                return Err(CatchUpError::Reconnect(
+                    copy::daemon::CATCH_UP_NO_PAGE.to_owned(),
+                ));
             };
 
             if clamped_from.is_some() || truncated {
                 // 日志已裁剪：就地追平必然留下空洞，必须重连重取快照。
                 return Err(CatchUpError::Reconnect(
-                    "事件日志已裁剪，需重新取快照".to_owned(),
+                    copy::daemon::CATCH_UP_LOG_TRIMMED.to_owned(),
                 ));
             }
             self.status.latest_seq = Some(latest_seq);
@@ -195,14 +203,16 @@ impl Session {
                     CursorDecision::Apply => {
                         if self.apply_contiguous_event(event) {
                             return Err(CatchUpError::Reconnect(
-                                "追平期间已应用事件缓冲溢出".to_owned(),
+                                copy::daemon::CATCH_UP_APPLIED_OVERFLOW.to_owned(),
                             ));
                         }
                         applied += 1;
                     }
                     CursorDecision::Ignore => {}
                     CursorDecision::Gap => {
-                        return Err(CatchUpError::Reconnect("追平页内出现缺口".to_owned()));
+                        return Err(CatchUpError::Reconnect(
+                            copy::daemon::CATCH_UP_PAGE_GAP.to_owned(),
+                        ));
                     }
                 }
             }
@@ -214,18 +224,22 @@ impl Session {
                 break;
             }
             if applied == 0 {
-                return Err(CatchUpError::Reconnect("追平未推进游标".to_owned()));
+                return Err(CatchUpError::Reconnect(
+                    copy::daemon::CATCH_UP_NO_PROGRESS.to_owned(),
+                ));
             }
         }
 
         if self.pump() {
             return Err(CatchUpError::Reconnect(
-                "追平后已应用事件缓冲溢出".to_owned(),
+                copy::daemon::CATCH_UP_TRAILING_OVERFLOW.to_owned(),
             ));
         }
         self.deliver_all(commands, updates).await?;
         if self.catch_up_needed() {
-            return Err(CatchUpError::Reconnect("追平后仍有缺口".to_owned()));
+            return Err(CatchUpError::Reconnect(
+                copy::daemon::CATCH_UP_TRAILING_GAP.to_owned(),
+            ));
         }
         Ok(())
     }
@@ -242,7 +256,7 @@ impl Session {
                 command = commands.recv() => {
                     return Err(match command {
                         Some(WorkerCommand::ReconnectNow) => {
-                            CatchUpError::Reconnect("已请求重连".to_owned())
+                            CatchUpError::Reconnect(copy::daemon::RECONNECT_REQUESTED.to_owned())
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
                         Some(WorkerCommand::Request { request_id, .. }) => {
@@ -273,18 +287,18 @@ impl Session {
                         ParsedFrame::Event(event) => {
                             if self.inbox.push(event) {
                                 return Err(CatchUpError::Reconnect(
-                                    "追平期间事件积压溢出".to_owned(),
+                                    copy::daemon::CATCH_UP_INBOX_OVERFLOW.to_owned(),
                                 ));
                             }
                         }
                         _ => {}
                     },
                     Some(Ok(Message::Close(_))) | None => {
-                        return Err(CatchUpError::Reconnect("追平期间连接关闭".to_owned()));
+                        return Err(CatchUpError::Reconnect(copy::daemon::CATCH_UP_CLOSED.to_owned()));
                     }
                     Some(Err(error)) => {
-                        return Err(CatchUpError::Reconnect(format!(
-                            "追平期间读取失败：{error}"
+                        return Err(CatchUpError::Reconnect(copy::daemon::catch_up_read_failed(
+                            error,
                         )));
                     }
                     _ => {}
@@ -316,7 +330,7 @@ impl Session {
                 command = commands.recv() => {
                     return Err(match command {
                         Some(WorkerCommand::ReconnectNow) => {
-                            CatchUpError::Reconnect("已请求重连".to_owned())
+                            CatchUpError::Reconnect(copy::daemon::RECONNECT_REQUESTED.to_owned())
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
                         Some(WorkerCommand::Request { request_id, .. }) => {

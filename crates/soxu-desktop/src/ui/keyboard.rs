@@ -28,16 +28,16 @@
 
 use gpui::Keystroke;
 
+use crate::i18n::wave_f1_text as copy;
 use crate::right_panel::RightPanelTab;
 use crate::search::PaletteKey;
 use crate::ui::state::{ToastLevel, WorkbenchAction};
 use soxu_ui::text_input::TextInputEvent;
 
 /// 设置搜索框 `Enter` 的边界文案（当前无提交语义，必须显式说明而不是伪装成功）。
-pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = "设置搜索不支持 Enter 提交";
+pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = copy::ui::SETTINGS_SUBMIT_BOUNDARY_TITLE;
 /// 设置搜索框 `Enter` 的边界说明（给用户可执行的替代路径）。
-pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: &str =
-    "分区过滤随输入即时生效；↑↓ 切换分区，Tab 遍历控件，Esc 关闭设置";
+pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: &str = copy::ui::SETTINGS_FILTER_HINT;
 
 /// 列表导航键族的物理键位 → [`PaletteKey`]（`enter` / `escape` 故意不在其中）。
 ///

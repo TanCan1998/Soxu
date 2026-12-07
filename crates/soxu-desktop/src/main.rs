@@ -8,6 +8,8 @@
 //! 业务视图（对话流、输入舱、审阅栏等）在 M5 落地；本阶段窗口内容为
 //! [`soxu_desktop::shell::WorkbenchShell`] 四栏自适应骨架 + 占位面板。
 
+use soxu_desktop::i18n::wave_f1_text as copy;
+
 use std::{ffi::OsStr, path::PathBuf};
 
 use gpui::{
@@ -89,7 +91,7 @@ fn run(preview: Option<PreviewTimeline>) {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         protocol = PROTOCOL_VERSION,
-        "Soxu 桌面工作台启动"
+        message = copy::shell::STARTUP
     );
 
     let frame_log = frame_log_destination(std::env::var_os("SOXU_FRAME_LOG").as_deref());
@@ -145,26 +147,23 @@ fn run(preview: Option<PreviewTimeline>) {
                     cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(window, cx))
                 },
             )
-            .expect("Soxu 主窗口创建失败");
+            .expect(copy::shell::WINDOW_CREATE_FAILED);
 
             cx.activate(true);
         });
 }
 
 /// 供 `FocusLayer` 枚举与窗口几何常量的编译期完整性检查。
+///
+/// 常量断言只接受字面量消息，因此守卫本身无文案；对应解释见集中词典
+/// [`copy::shell::FOCUS_STACK_GUARD`] 与 [`copy::shell::NARROW_VIEWPORT_GUARD`]。
 const _: () = {
-    assert!(
-        soxu_desktop::focus::FocusLayer::COUNT == 7,
-        "焦点栈必须保持 7 层"
-    );
+    assert!(soxu_desktop::focus::FocusLayer::COUNT == 7);
     // 窗口几何常量与设计令牌断点的一致性（编译期守卫）：
     // 最小宽必须落入 `ultra_compact` 断点以下且不低于规范最窄 320px 视口；
     // 默认宽必须达到 `wide` 断点以呈现四栏；高度必须容纳 Titlebar + Statusbar。
     assert!(MIN_WINDOW_WIDTH < soxu_desktop::tokens::layout::BREAKPOINT_ULTRA_COMPACT_PX);
-    assert!(
-        MIN_WINDOW_WIDTH >= 320.0,
-        "不得低于规范支持的最窄 320px 视口"
-    );
+    assert!(MIN_WINDOW_WIDTH >= 320.0);
     assert!(DEFAULT_WINDOW_WIDTH >= soxu_desktop::tokens::layout::BREAKPOINT_WIDE_PX);
     assert!(
         DEFAULT_WINDOW_HEIGHT

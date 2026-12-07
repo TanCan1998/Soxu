@@ -229,7 +229,7 @@ fn settings_keyboard_tab_traverses_controls_but_arrows_change_section(
                 .toasts
                 .latest()
                 .and_then(|toast| toast.detail.as_deref());
-            assert!(detail.is_some_and(|detail| detail.contains("↑↓ 切换分区，Tab 遍历控件")));
+            assert!(detail.is_some_and(|detail| detail.contains("上下键切换分区，Tab 遍历控件")));
         })
         .expect("检查键位提示");
     let walk = |visual: &mut gpui::VisualTestContext, section| {

@@ -12,6 +12,7 @@
 //! 图标说明：GPUI 侧矢量化 Lucide 图标需引入资源包（M5 后续统一接线），本阶段使用
 //! **非 Emoji 的几何字形**作为确定性占位图标，并以中文 `aria` 文案补偿无障碍语义。
 
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{PermissionLevel, PermissionTone};
 
 /// 6 档权限的循环与呈现顺序（从最保守到最放行）。
@@ -35,8 +36,6 @@ pub struct PermissionMeta {
     pub description: &'static str,
     /// 语义色调（决定图标与描边颜色）。
     pub tone: PermissionTone,
-    /// 非 Emoji 的几何占位图标字形。
-    pub glyph: &'static str,
 }
 
 /// 6 档权限元数据表（顺序同 [`PERMISSION_ORDER`]）。
@@ -46,45 +45,39 @@ pub struct PermissionMeta {
 pub const PERMISSION_CATALOG: [PermissionMeta; 6] = [
     PermissionMeta {
         level: PermissionLevel::Plan,
-        label: "只读规划",
-        description: "只读取和制定方案，不执行磁盘写入",
+        label: copy::composer::PERMISSION_PLAN,
+        description: copy::composer::PERMISSION_PLAN_DESC,
         tone: PermissionTone::Neutral,
-        glyph: "◇",
     },
     PermissionMeta {
         level: PermissionLevel::ReadOnly,
-        label: "只读分析",
-        description: "禁止写入任何工作区文件或执行改动命令",
+        label: copy::composer::PERMISSION_ANALYZE,
+        description: copy::composer::PERMISSION_ANALYZE_DESC,
         tone: PermissionTone::Neutral,
-        glyph: "◌",
     },
     PermissionMeta {
         level: PermissionLevel::Ask,
-        label: "询问确认",
-        description: "文件写入或命令执行前请求人工确认",
+        label: copy::composer::PERMISSION_ASK,
+        description: copy::composer::PERMISSION_ASK_DESC,
         tone: PermissionTone::Accent,
-        glyph: "◐",
     },
     PermissionMeta {
         level: PermissionLevel::AutoEdit,
-        label: "自动编辑",
-        description: "工作区内修改自动写入，危险命令仍确认",
+        label: copy::composer::PERMISSION_EDIT,
+        description: copy::composer::PERMISSION_EDIT_DESC,
         tone: PermissionTone::Warning,
-        glyph: "◑",
     },
     PermissionMeta {
         level: PermissionLevel::FullAccess,
-        label: "完全授权",
-        description: "当前工作树全权自主运行（受红线保护）",
+        label: copy::composer::PERMISSION_FULL,
+        description: copy::composer::PERMISSION_FULL_DESC,
         tone: PermissionTone::Danger,
-        glyph: "●",
     },
     PermissionMeta {
         level: PermissionLevel::Turbo,
-        label: "自主运行",
-        description: "隔离工作树内自动推进，仅高危拦截",
+        label: copy::composer::PERMISSION_AUTO,
+        description: copy::composer::PERMISSION_AUTO_DESC,
         tone: PermissionTone::Danger,
-        glyph: "◆",
     },
 ];
 
@@ -176,23 +169,14 @@ impl PermissionState {
         meta(self.current)
     }
 
-    /// 当前档位的非 Emoji 图标字形。
-    pub fn glyph(&self) -> &'static str {
-        self.meta().glyph
-    }
-
     /// 按钮无障碍文案：`执行权限：询问确认（Alt+P 循环）`。
     pub fn aria_label(&self) -> String {
-        format!("执行权限：{}（Alt+P 循环）", self.meta().label)
+        copy::composer::permission_aria(self.meta().label)
     }
 
     /// 悬停说明：中文标签 + 完整语义 + 循环快捷键。
     pub fn hint(&self) -> String {
-        format!(
-            "{} — {}（Alt+P 循环切换）",
-            self.meta().label,
-            self.meta().description
-        )
+        copy::composer::permission_hint(self.meta().label, self.meta().description)
     }
 
     /// 宽版是否展示中文标签（超窄屏退化为纯图标钮）。
@@ -262,11 +246,10 @@ mod tests {
                 .count();
             assert_eq!(hits, 1, "{level:?} 在目录中应恰好出现一次");
         }
-        // 中文标签与说明均非空，且不是 Emoji。
+        // 中文标签与说明均非空（结构图标统一走 soxu_ui::Icon，元数据不再存字形）。
         for m in PERMISSION_CATALOG {
             assert!(!m.label.is_empty());
             assert!(!m.description.is_empty());
-            assert_eq!(m.glyph.chars().count(), 1, "占位图标应为单字符");
         }
     }
 

@@ -8,6 +8,7 @@ use soxu_protocol::{
 };
 
 use super::{RuntimeCheckpoint, SessionTimeline};
+use crate::i18n::wave_f1_text as copy;
 use crate::timeline::gate::{ApprovalRisk, AskCard, AskOption, AskQuestion, PermissionGate};
 use crate::timeline::model::{
     ApprovalTarget, AskTarget, AskTargetOption, AskTargetQuestion, RowId, RowTone, TimelineRow,
@@ -44,7 +45,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             if message.role == TurnMessageRole::User {
                 preview_text(&message.text)
             } else {
-                format!("第 {} 轮", message.turn_index + 1)
+                copy::ui::turn_label(message.turn_index + 1)
             }
         });
         let row = match message.role {
@@ -58,7 +59,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
                 stable_row_id("assistant", &message.message_id),
                 crate::timeline::model::TimelineRowKind::AssistantMessage,
                 if message.role == TurnMessageRole::System {
-                    "系统".to_owned()
+                    copy::ui::SYSTEM_AUTHOR.to_owned()
                 } else if message.author.trim().is_empty() {
                     "Agent".to_owned()
                 } else {
@@ -229,12 +230,12 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             message.created_at <= input.created_at
         });
         let row_id = stable_row_id("ask", &input.request_id);
-        let audit = format!("已提交 · {}", answer.submitted_at);
+        let audit = copy::ui::submitted_audit(answer.submitted_at);
         grouped.entry(turn_index).or_default().push(
             TimelineRow::new(
                 row_id,
                 crate::timeline::model::TimelineRowKind::AskQuestion,
-                format!("已回答 · {}", input.title),
+                copy::ui::answered_title(&input.title),
                 0,
             )
             .with_subtitle(audit),
@@ -278,7 +279,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
         let first_row = rows.len();
         let preview = previews
             .remove(&turn_index)
-            .unwrap_or_else(|| format!("第 {} 轮", turn_index + 1));
+            .unwrap_or_else(|| copy::ui::turn_label(turn_index + 1));
         let checkpoint_ordinal = session
             .checkpoints
             .values()
@@ -372,9 +373,9 @@ fn ask_target(input: &PendingUserInputRequest, submitted_at: Option<String>) -> 
 
 fn audit_text(audit: &ApprovalAuditRecord) -> String {
     let action = match audit.resolution {
-        soxu_protocol::ApprovalResolutionKind::ApproveOnce => "已允许一次",
-        soxu_protocol::ApprovalResolutionKind::AllowSession => "已允许本会话",
-        soxu_protocol::ApprovalResolutionKind::RejectWithGuidance => "已拒绝并提交指引",
+        soxu_protocol::ApprovalResolutionKind::ApproveOnce => copy::ui::APPROVE_ONCE,
+        soxu_protocol::ApprovalResolutionKind::AllowSession => copy::ui::ALLOW_SESSION,
+        soxu_protocol::ApprovalResolutionKind::RejectWithGuidance => copy::ui::REJECT_WITH_GUIDANCE,
     };
     format!("{action} · {} · {}", audit.resolved_by, audit.resolved_at)
 }

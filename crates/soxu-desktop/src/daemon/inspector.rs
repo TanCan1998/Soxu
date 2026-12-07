@@ -8,6 +8,7 @@
 //! - 缺失事实一律转成显式「不可用」状态：**不补 0、不补空串、不伪造提交/树身份**；
 //! - 能力位未协商（`ErrorCode::Unsupported`）要能被识别为「可执行降级」而不是失败。
 
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{
     ActionableError, CheckpointDiffFileSummary, DiffReviewPayload, DiffReviewSkipReason, ErrorCode,
     GitPathChange, ReadDiffReviewRequest, RpcCommand, WorkspaceDiffBase, WorkspaceDiffRequest,
@@ -116,14 +117,14 @@ pub fn list_notice(result: &WorkspaceDiffResult) -> Option<RightPanelEmpty> {
     let untracked = result.to.untracked_paths;
     let mut parts: Vec<String> = Vec::new();
     if untracked > 0 {
-        parts.push(format!("{untracked} 个未跟踪/忽略路径未纳入比较"));
+        parts.push(copy::daemon::untracked_paths_note(untracked));
     }
     if let Some(reason) = result.incomplete_reason {
         use soxu_protocol::CheckpointDiffIncompleteReason as Incomplete;
         let label = match reason {
-            Incomplete::EndpointCoverage => "端点覆盖不完整",
-            Incomplete::DiffBudget => "Diff 预算已触顶",
-            Incomplete::EndpointCoverageAndDiffBudget => "端点覆盖与 Diff 预算同时不完整",
+            Incomplete::EndpointCoverage => copy::daemon::INCOMPLETE_ENDPOINT,
+            Incomplete::DiffBudget => copy::daemon::INCOMPLETE_DIFF_BUDGET,
+            Incomplete::EndpointCoverageAndDiffBudget => copy::daemon::INCOMPLETE_BOTH,
         };
         parts.push(label.to_owned());
     }
@@ -131,10 +132,10 @@ pub fn list_notice(result: &WorkspaceDiffResult) -> Option<RightPanelEmpty> {
         return None;
     }
     Some(RightPanelEmpty {
-        title: "清单不完整".to_owned(),
+        title: copy::daemon::MANIFEST_INCOMPLETE_TITLE.to_owned(),
         description: parts.join("；"),
         is_error: false,
-        remediation: Some("缩小对比范围、清理未跟踪文件或提高预算后重试".to_owned()),
+        remediation: Some(copy::daemon::MANIFEST_INCOMPLETE_REMEDIATION.to_owned()),
     })
 }
 
@@ -167,8 +168,8 @@ pub fn review_view(payload: &DiffReviewPayload) -> ReviewView {
         },
         (None, None) => ReviewView {
             state: PatchState::Failed {
-                summary: "服务端未返回补丁，也未给出跳过原因".to_owned(),
-                remediation: "重试一次；若持续失败请查看守护进程日志中的 request_id".to_owned(),
+                summary: copy::daemon::PATCH_MISSING_SUMMARY.to_owned(),
+                remediation: copy::daemon::RETRY_WITH_REQUEST_ID.to_owned(),
             },
             parsed: ParsedDiff::default(),
         },
@@ -357,20 +358,20 @@ pub fn files_notice(result: &WorkspaceFileTreeResult) -> Option<RightPanelEmpty>
     for reason in &result.incomplete_reason {
         use soxu_protocol::FileTreeIncomplete as Incomplete;
         let label = match reason {
-            Incomplete::EntryBudget => "条目数达客户端请求上限",
-            Incomplete::DepthBudget => "深度达服务端上限",
-            Incomplete::ByteBudget => "路径总字节达服务端上限",
-            Incomplete::PathNotRepresentable => "存在无法表示为目标平台路径的条目",
+            Incomplete::EntryBudget => copy::daemon::INCOMPLETE_ENTRY_BUDGET,
+            Incomplete::DepthBudget => copy::daemon::INCOMPLETE_DEPTH_BUDGET,
+            Incomplete::ByteBudget => copy::daemon::INCOMPLETE_BYTE_BUDGET,
+            Incomplete::PathNotRepresentable => copy::daemon::INCOMPLETE_PATH_UNREPRESENTABLE,
         };
         if !labels.contains(&label) {
             labels.push(label);
         }
     }
     Some(RightPanelEmpty {
-        title: "文件清单已截断".to_owned(),
+        title: copy::daemon::MANIFEST_TRUNCATED_TITLE.to_owned(),
         description: labels.join("、"),
         is_error: false,
-        remediation: Some("展开具体目录按前缀重新加载，或清理未跟踪文件后刷新".to_owned()),
+        remediation: Some(copy::daemon::MANIFEST_TRUNCATED_REMEDIATION.to_owned()),
     })
 }
 

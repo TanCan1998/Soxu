@@ -11,6 +11,8 @@
 //! 阶段边界（Issue #133）：纯内存状态机，不执行任何 Git 操作；真实回退经
 //! `soxu-protocol` 的 `RewindPlanPreview` / `RewindActionScope` 在 M6 由 daemon 承担。
 
+use crate::i18n::wave_f1_text as copy;
+
 /// 回退三选一的互斥选项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RewindChoice {
@@ -36,9 +38,9 @@ impl RewindChoice {
     /// 选项文案。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ForkConversationOnly => "仅分叉对话",
-            Self::ConversationAndWorktree => "对话与工作树一并回退",
-            Self::Cancel => "取消",
+            Self::ForkConversationOnly => copy::modals::REWIND_FORK_ONLY,
+            Self::ConversationAndWorktree => copy::modals::REWIND_CONVERSATION_AND_WORKTREE,
+            Self::Cancel => copy::modals::REWIND_CANCEL,
         }
     }
 
@@ -82,10 +84,10 @@ impl RewindError {
     /// 面向用户的拒绝文案。
     pub const fn message(self) -> &'static str {
         match self {
-            Self::NoChoiceSelected => "请先选择一种回退方式",
-            Self::Cancelled => "已取消回退，未改动任何文件",
-            Self::NeedsConfirmation => "工作树回退需要勾选确认后才能执行",
-            Self::ConflictsPresent => "存在冲突文件，已阻止工作树回退",
+            Self::NoChoiceSelected => copy::modals::REWIND_NO_CHOICE,
+            Self::Cancelled => copy::modals::REWIND_CANCELLED,
+            Self::NeedsConfirmation => copy::modals::REWIND_NEEDS_CONFIRMATION,
+            Self::ConflictsPresent => copy::modals::REWIND_CONFLICTS,
         }
     }
 }
@@ -181,9 +183,7 @@ impl RewindModal {
             .cloned()
             .collect::<Vec<_>>()
             .join(" ");
-        Some(format!(
-            "先运行 `git status` 处理冲突文件（{preview}），安全快照已保留，可随时恢复"
-        ))
+        Some(copy::modals::rewind_conflict_guidance(preview))
     }
 
     /// 显式确认破坏性回退（勾选确认条）。

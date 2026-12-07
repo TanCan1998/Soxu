@@ -17,9 +17,10 @@ use gpui::{
     AnyView, App, ClickEvent, Context, CursorStyle, Decorations, Div, FocusHandle, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
     Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
-    WindowControlArea, div, hsla, prelude::*, px, white,
+    WindowControlArea, div, prelude::*, px, white,
 };
 
+use crate::i18n::wave_f1_text as copy;
 use crate::layout::chrome;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state;
@@ -120,10 +121,10 @@ impl WindowButton {
     /// 无障碍名称 / tooltip 文案。
     pub const fn label(self, maximized: bool) -> &'static str {
         match self {
-            Self::Minimize => "最小化",
-            Self::Maximize if maximized => "还原",
-            Self::Maximize => "最大化",
-            Self::Close => "关闭",
+            Self::Minimize => copy::ui::WINDOW_MINIMIZE,
+            Self::Maximize if maximized => copy::ui::WINDOW_RESTORE,
+            Self::Maximize => copy::ui::WINDOW_MAXIMIZE,
+            Self::Close => copy::ui::WINDOW_CLOSE,
         }
     }
 
@@ -376,7 +377,7 @@ impl WindowControls {
             ButtonVisual::Pressed if close_danger => Self::close_color(palette.is_dark, true),
             ButtonVisual::Hover => palette.interaction_hover,
             ButtonVisual::Pressed => palette.interaction_pressed,
-            ButtonVisual::Normal | ButtonVisual::Disabled => hsla(0.0, 0.0, 0.0, 0.0),
+            ButtonVisual::Normal | ButtonVisual::Disabled => gpui::transparent_black(),
         };
         // 关闭键在危险底色上用纯白图标（对比度 ≥ 4.5:1）；禁用态退为 ghost + 45% 不透明。
         let foreground = if close_danger {
@@ -384,7 +385,7 @@ impl WindowControls {
         } else if enabled {
             palette.text_secondary
         } else {
-            palette.text_ghost
+            disabled_foreground(palette)
         };
         let opacity = if matches!(visual, ButtonVisual::Disabled) {
             0.45
@@ -601,4 +602,9 @@ pub fn drag_slot(id: &'static str, width: f32, plan: WindowChromePlan) -> Statef
             }
         }
     })
+}
+
+/// 禁用态图标前景：`text.ghost` 唯一合法用途（disabled）。
+fn disabled_foreground(palette: &Palette) -> Hsla {
+    palette.text_ghost
 }

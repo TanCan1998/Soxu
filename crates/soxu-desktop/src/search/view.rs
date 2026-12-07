@@ -11,6 +11,7 @@
 
 use gpui::{Div, ParentElement, Styled, div, px};
 
+use crate::i18n::wave_f1_text as copy;
 use crate::search::keymap::{FOOTER_HINTS, TRIGGER_PLACEHOLDER, open_chord_label};
 use crate::search::model::SearchItem;
 use crate::search::rank::SectionResults;
@@ -103,7 +104,7 @@ fn render_input_area(state: &PaletteState, palette: &Palette) -> Div {
     let color = if has_text {
         palette.text_primary
     } else {
-        palette.text_ghost
+        soxu_ui::text_input::placeholder_color(palette)
     };
 
     div()
@@ -191,11 +192,11 @@ fn render_empty_state(palette: &Palette) -> Div {
         .px(px(spacing::SPACE_6_PX))
         .text_size(px(typography::TEXT_CAPTION_PX))
         .text_color(palette.text_tertiary)
-        .child("没有匹配结果".to_string())
+        .child(copy::search::EMPTY_NO_MATCH.to_string())
         .child(
             div()
-                .text_color(palette.text_ghost)
-                .child("修正关键词，或 ↵ 新建会话".to_string()),
+                .text_color(palette.text_tertiary)
+                .child(copy::search::EMPTY_HINT.to_string()),
         )
 }
 
