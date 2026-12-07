@@ -1,17 +1,23 @@
 //! 分区 1：外观与主题。
 
 use crate::i18n::wave_e2_text as e2;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
+};
 use soxu_protocol::{AccentPresetId, LineHeightMode, TimestampFormatMode};
 use soxu_ui::components::{Button, ButtonVariant};
+use soxu_ui::text_input::{TextField, TextInputEvent};
 
-use super::super::model::{accent_label, line_height_label, timestamp_label};
+use super::super::model::{accent_label, validated_accent_hex};
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, chips_row, field_row, patch_handler, segmented_row, switch_row};
-use crate::tokens::spacing;
+use crate::shell::WorkbenchShell;
+use crate::theme::gpui_colors::Palette;
+use crate::tokens::{spacing, typography};
 use crate::ui::state::{PanelId, WorkbenchAction};
 
-/// 强调色预设顺序（含「自定义」占位，`Custom` 需拾色器，本波只保留已有自定义值）。
+/// 强调色预设顺序，独立于自定义 Hex 输入。
 const ACCENT_ORDER: [AccentPresetId; 6] = [
     AccentPresetId::Emerald,
     AccentPresetId::Ocean,
@@ -96,6 +102,17 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         },
     ));
 
+    rows.push(field_row(
+        e2::ACCENT_CUSTOM,
+        e2::ACCENT_CUSTOM,
+        Some(e2::ACCENT_HEX_HINT),
+        CustomAccentField {
+            saved: preferences.custom_accent_hex.clone(),
+            palette: *ctx.palette,
+            shell: ctx.shell.clone(),
+        },
+    ));
+
     let chrome_density = chrome.clone();
     rows.push(field_row(
         e2::SETTING_DENSITY,
@@ -118,7 +135,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_LINE_HEIGHT,
         e2::SETTING_LINE_HEIGHT,
-        Some(line_height_label(preferences.ui_line_height)),
+        Some(e2::FONT_PREVIEW_ONLY),
         &LINE_HEIGHT_LABELS,
         selected,
         88.0,
@@ -140,7 +157,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_TIMESTAMPS,
         e2::SETTING_TIMESTAMPS,
-        Some(timestamp_label(preferences.timestamp_format)),
+        Some(e2::PERSISTENCE_ONLY),
         &TIMESTAMP_LABELS,
         selected,
         104.0,
@@ -179,16 +196,124 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         move |_, window, cx| chrome_motion.send(WorkbenchAction::ToggleReduceMotion, window, cx),
     ));
 
-    rows.push(note(ctx, e2::PALETTE_PREVIEW_HINT));
     rows
 }
 
-fn note(ctx: &SectionCtx<'_>, text: &'static str) -> AnyElement {
-    div()
-        .flex_none()
-        .px(px(spacing::SPACE_2_PX))
-        .text_size(px(crate::tokens::typography::TEXT_MICRO_PX))
-        .text_color(ctx.palette.text_tertiary)
-        .child(text)
-        .into_any_element()
+#[derive(gpui::IntoElement)]
+struct CustomAccentField {
+    saved: String,
+    palette: Palette,
+    shell: WeakEntity<WorkbenchShell>,
+}
+
+struct AccentInteraction {
+    field: Entity<TextField>,
+    saved: String,
+    _observation: Subscription,
+    _events: Subscription,
+}
+
+impl RenderOnce for CustomAccentField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shell = self.shell.clone();
+        let interaction = window.use_keyed_state("settings-accent-field", cx, |window, cx| {
+            let field = cx.new(|cx| {
+                let mut field = TextField::new(e2::ACCENT_HEX_FORMAT, cx);
+                field.set_value(&self.saved, cx);
+                field
+            });
+            let observation = cx.observe(&field, |_, _, cx| cx.notify());
+            let events =
+                cx.subscribe_in(
+                    &field,
+                    window,
+                    move |_, field, event, window, cx| match event {
+                        TextInputEvent::Submitted => apply_accent(&shell, field, window, cx),
+                        TextInputEvent::Cancelled => {
+                            let _ = shell.update(cx, |shell, cx| {
+                                use crate::ui::views::WorkbenchHost;
+                                shell.dispatch_workbench(
+                                    WorkbenchAction::CloseSettings,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                        TextInputEvent::Changed => {}
+                    },
+                );
+            AccentInteraction {
+                field,
+                saved: self.saved.clone(),
+                _observation: observation,
+                _events: events,
+            }
+        });
+        let state = interaction.read(cx);
+        let field = state.field.clone();
+        if state.saved != self.saved {
+            // 同步复位或外部回填，同时保留输入实体及其焦点。
+            interaction.update(cx, |state, _| state.saved.clone_from(&self.saved));
+            field.update(cx, |field, cx| field.set_value(&self.saved, cx));
+        }
+        let input = field.read(cx);
+        let valid = validated_accent_hex(input.text()).is_some();
+        let composing = input.is_composing();
+        let weak = field.downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(spacing::SPACE_1_PX))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(spacing::SPACE_2_PX))
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-accent-hex".into())
+                            .w(px(spacing::SPACE_8_PX * 3.0))
+                            .child(field),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-accent-apply".into())
+                            .child(
+                                Button::new("settings-accent-apply", e2::ACCENT_HEX_APPLY)
+                                    .variant(ButtonVariant::Secondary)
+                                    .disabled(!valid || composing)
+                                    .on_click(move |window, cx| {
+                                        if let Some(field) = weak.upgrade() {
+                                            apply_accent(&self.shell, &field, window, cx);
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
+            .when(!valid && !composing, |column| {
+                column.child(
+                    div()
+                        .debug_selector(|| "settings-accent-error".into())
+                        .text_size(px(typography::TEXT_MICRO_PX))
+                        .text_color(self.palette.semantic_danger)
+                        .child(e2::ACCENT_HEX_INVALID),
+                )
+            })
+    }
+}
+
+fn apply_accent(
+    shell: &WeakEntity<WorkbenchShell>,
+    field: &Entity<TextField>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let input = field.read(cx);
+    if !input.is_composing()
+        && let Some(hex) = validated_accent_hex(input.text())
+    {
+        patch_handler(shell, SettingsPatch::CustomAccent(hex.to_owned()))(window, cx);
+    }
 }

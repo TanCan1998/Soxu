@@ -4,7 +4,7 @@ use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::WorktreeLocationMode;
 
-use super::super::model::{BASE_BRANCH_PRESETS, worktree_label};
+use super::super::model::BASE_BRANCH_PRESETS;
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, chips_row, patch_handler, segmented_row, switch_row};
 use crate::tokens::typography;
@@ -24,10 +24,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(chips_row(
         e2::SETTING_DEFAULT_BRANCH,
         e2::SETTING_DEFAULT_BRANCH,
-        Some(match preferences.default_branch.as_str() {
-            "" => e2::DEFAULT_BRANCH_UNSET,
-            branch => branch,
-        }),
+        Some(e2::PERSISTENCE_ONLY),
         &labels,
         move |index, window, cx| {
             if let Some(branch) = BASE_BRANCH_PRESETS.get(index).copied() {
@@ -44,7 +41,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_WORKTREE_LOCATION,
         e2::SETTING_WORKTREE_LOCATION,
-        Some(worktree_label(preferences.worktree_location)),
+        Some(e2::PERSISTENCE_ONLY),
         &WORKTREE_LABELS,
         selected,
         96.0,
@@ -62,7 +59,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_SHARED_CARGO,
         e2::SETTING_SHARED_CARGO,
-        e2::SHARED_CARGO_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.shared_cargo_target,
         move |_, window, cx| {
             patch_handler(&shell_cargo, SettingsPatch::ToggleSharedCargoTarget)(window, cx)
@@ -73,7 +70,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_CLOSE_WARNING,
         e2::SETTING_CLOSE_WARNING,
-        e2::CLOSE_WARNING_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.warn_uncommitted_on_close,
         move |_, window, cx| {
             patch_handler(&shell_warn, SettingsPatch::ToggleWarnUncommitted)(window, cx)
@@ -84,7 +81,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_AUTO_CHECKPOINT,
         e2::SETTING_AUTO_CHECKPOINT,
-        e2::AUTO_CHECKPOINT_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.auto_checkpoint,
         move |_, window, cx| {
             patch_handler(&shell_checkpoint, SettingsPatch::ToggleAutoCheckpoint)(window, cx)
@@ -95,7 +92,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_COMMIT_EMOJI,
         e2::SETTING_COMMIT_EMOJI,
-        e2::COMMIT_EMOJI_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.commit_emoji_prefix,
         move |_, window, cx| {
             patch_handler(&shell_emoji, SettingsPatch::ToggleCommitEmojiPrefix)(window, cx)

@@ -17,6 +17,8 @@ use crate::font::FontConfig;
 /// 单个偏好字段的修改意图（由设置面板产生，壳层负责下发与落盘）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsPatch {
+    /// 自定义强调色（形如 `#RRGGBB`）。
+    CustomAccent(String),
     /// 正文行距。
     LineHeight(LineHeightMode),
     /// 时间戳显示风格。
@@ -295,6 +297,12 @@ impl SettingsDialog {
     pub fn apply_patch(&mut self, patch: SettingsPatch) {
         let preferences = &mut self.preferences;
         match patch {
+            SettingsPatch::CustomAccent(hex) => {
+                if let Some(hex) = super::model::validated_accent_hex(&hex) {
+                    preferences.custom_accent_hex = hex.to_owned();
+                    preferences.accent_preset = AccentPresetId::Custom;
+                }
+            }
             SettingsPatch::LineHeight(mode) => preferences.ui_line_height = mode,
             SettingsPatch::TimestampFormat(mode) => preferences.timestamp_format = mode,
             SettingsPatch::UiFontPreset(preset) => preferences.ui_font_preset = preset,
@@ -372,13 +380,9 @@ impl SettingsDialog {
         }
     }
 
-    /// 用守护进程回填对齐全部持久化字段（保留壳层独占的窗口内派生值）。
+    /// 用守护进程回填对齐全部持久化字段。
     pub fn adopt_persisted(&mut self, preferences: &SoxuPreferences) {
-        let sidebar = self.preferences.left_sidebar_width;
-        let inspector = self.preferences.right_inspector_width;
-        self.preferences = preferences.clone();
-        self.preferences.left_sidebar_width = sidebar;
-        self.preferences.right_inspector_width = inspector;
+        self.preferences.clone_from(preferences);
     }
 
     /// 测试专用：直接访问草稿偏好（驱动边界值用例）。

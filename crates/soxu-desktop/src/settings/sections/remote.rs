@@ -1,14 +1,16 @@
 //! 分区 6：移动遥控与配对。
 
 use crate::i18n::wave_e2_text as e2;
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px,
+};
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 
 use super::super::model::REMOTE_IDLE_LOCK_CHOICES_MIN;
 use super::super::state::SettingsPatch;
-use super::{SectionCtx, field_row, patch_handler, segmented_row, switch_row};
+use super::{SectionCtx, field_row, patch_handler, segmented_row, shell_handler, switch_row};
+use crate::shell::WorkbenchShell;
 use crate::tokens::{radius, spacing, typography};
-use crate::ui::state::WorkbenchAction;
 
 const IDLE_LOCK_LABELS: [&str; 3] = [e2::MINUTES_5, e2::MINUTES_15, e2::MINUTES_30];
 
@@ -21,7 +23,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_LAN,
         e2::SETTING_LAN,
-        e2::LAN_SETTING_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.lan_remote_enabled,
         move |_, window, cx| patch_handler(&shell_lan, SettingsPatch::ToggleLanRemote)(window, cx),
     ));
@@ -45,20 +47,18 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         },
     ));
 
-    let chrome = ctx.chrome.clone();
+    let open_pairing = shell_handler(ctx.shell, WorkbenchShell::open_pairing_from_settings);
     rows.push(field_row(
         e2::SETTING_PAIRING,
         e2::SETTING_PAIRING,
         Some(e2::PAIRING_SETTING_HINT),
-        Button::new("settings-remote-pairing-open", e2::OPEN_PAIRING)
-            .variant(ButtonVariant::Secondary)
-            .on_click(move |window, cx| {
-                chrome.send(
-                    WorkbenchAction::OpenModal(crate::modals::ModalKind::Pairing),
-                    window,
-                    cx,
-                )
-            }),
+        div()
+            .debug_selector(|| "settings-remote-pairing-open".into())
+            .child(
+                Button::new("settings-remote-pairing-open", e2::OPEN_PAIRING)
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(open_pairing),
+            ),
     ));
 
     rows.push(render_devices(ctx));

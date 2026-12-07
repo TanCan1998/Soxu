@@ -18,12 +18,12 @@ const PERMISSION_ORDER: [PermissionLevel; 6] = [
     PermissionLevel::Turbo,
 ];
 const PERMISSION_LABELS: [&str; 6] = [
-    e2::PERMISSION_PLAN,
-    e2::PERMISSION_READ,
-    e2::PERMISSION_ASK,
-    e2::PERMISSION_EDIT,
-    e2::PERMISSION_FULL,
-    "Turbo",
+    permission_label(PermissionLevel::Plan),
+    permission_label(PermissionLevel::ReadOnly),
+    permission_label(PermissionLevel::Ask),
+    permission_label(PermissionLevel::AutoEdit),
+    permission_label(PermissionLevel::FullAccess),
+    permission_label(PermissionLevel::Turbo),
 ];
 const TIMEOUT_LABELS: [&str; 4] = [
     e2::SECONDS_30,
@@ -45,7 +45,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_PERMISSION,
         e2::SETTING_PERMISSION,
-        Some(permission_label(preferences.default_perm_mode)),
+        Some(e2::PERSISTENCE_ONLY),
         &PERMISSION_LABELS,
         selected,
         72.0,
@@ -64,7 +64,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_COMMAND_TIMEOUT,
         e2::SETTING_COMMAND_TIMEOUT,
-        Some(e2::COMMAND_TIMEOUT_HINT),
+        Some(e2::PERSISTENCE_ONLY),
         &TIMEOUT_LABELS,
         selected,
         88.0,
@@ -79,7 +79,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_REDACT_HOME,
         e2::SETTING_REDACT_HOME,
-        e2::REDACT_HOME_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.redact_home_path,
         move |_, window, cx| {
             patch_handler(&shell_redact, SettingsPatch::ToggleRedactHome)(window, cx)

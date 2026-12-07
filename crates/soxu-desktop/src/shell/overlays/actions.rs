@@ -292,6 +292,30 @@ impl super::super::WorkbenchShell {
         });
     }
 
+    /// 从设置切换至配对，同时将设置的还焦目标转交给配对窗口。
+    pub(crate) fn open_pairing_from_settings(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::ui::overlay::EscOutcome;
+        use crate::ui::state::Effect;
+
+        if !self.state.settings().is_open() {
+            return;
+        }
+        let EscOutcome::ClosedModal { focus } = self.state.overlay.escape(&self.catalog) else {
+            return;
+        };
+        self.apply_effects(vec![Effect::RestoreFocus(focus)], window, cx);
+        self.state
+            .overlay
+            .open_modal(crate::modals::ModalKind::Pairing, focus);
+        self.sync_fields(cx);
+        self.sync_chrome(cx);
+        cx.notify();
+    }
+
     /// 重新生成配对载荷。
     pub(crate) fn refresh_pairing_offer(&mut self, cx: &mut gpui::Context<Self>) {
         let planned = self.overlay_host.update(cx, |host, cx| {
@@ -385,7 +409,11 @@ impl super::super::WorkbenchShell {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        let reset = patch == crate::settings::SettingsPatch::ResetAll;
         self.state.overlay.settings_mut().apply_patch(patch);
+        if reset {
+            self.reset_settings_layout();
+        }
         self.dispatch_workbench(WorkbenchAction::PersistPreferences, window, cx);
     }
 

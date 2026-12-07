@@ -121,6 +121,7 @@ impl SettingsSection {
                 e2::SETTING_THEME,
                 e2::SETTING_LOCALE,
                 e2::SETTING_ACCENT,
+                e2::ACCENT_CUSTOM,
                 e2::SETTING_DENSITY,
                 e2::SETTING_LINE_HEIGHT,
                 e2::SETTING_TIMESTAMPS,
@@ -309,6 +310,13 @@ pub fn theme_mode_label(mode: soxu_protocol::ThemeMode) -> &'static str {
     }
 }
 
+/// 编辑器接受前后空白与大小写十六进制数字，保留标准的 `#RRGGBB` 形式。
+pub(super) fn validated_accent_hex(input: &str) -> Option<&str> {
+    let value = input.trim();
+    let hex = value.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(value)
+}
+
 /// 强调色预设文案（`accentPreset`）。
 pub fn accent_label(preset: AccentPresetId) -> &'static str {
     match preset {
@@ -356,7 +364,7 @@ pub fn worktree_label(mode: WorktreeLocationMode) -> &'static str {
 }
 
 /// 权限档位文案（`defaultPermission`）。
-pub fn permission_label(level: soxu_protocol::PermissionLevel) -> &'static str {
+pub const fn permission_label(level: soxu_protocol::PermissionLevel) -> &'static str {
     match level {
         soxu_protocol::PermissionLevel::Plan => e2::PERMISSION_PLAN,
         soxu_protocol::PermissionLevel::ReadOnly => e2::PERMISSION_READ,

@@ -51,6 +51,23 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    /// 接收复位草稿，先把壳层管理的动效与面板宽度同步到默认值。
+    pub(super) fn reset_settings_layout(&mut self) {
+        let defaults = self.state.settings().preferences();
+        let (motion, left, right) = (
+            defaults.reduce_motion,
+            defaults.left_sidebar_width,
+            defaults.right_inspector_width,
+        );
+        self.state.reduce_motion = motion;
+        self.state
+            .sidebar
+            .set_width(PanelId::Sidebar, f32::from(left));
+        self.state
+            .inspector
+            .set_width(PanelId::Inspector, f32::from(right));
+    }
+
     pub(super) fn apply_preferences_with_window(
         &mut self,
         window: &mut Window,
@@ -138,20 +155,10 @@ impl WorkbenchShell {
                 f32::from(preferences.right_inspector_width),
             );
         }
-        let draft = self.state.overlay.settings_mut();
-        draft.set_theme_mode(preferences.theme_mode);
-        draft.set_accent_preset(preferences.accent_preset);
-        draft.set_locale_preference(&preferences.locale);
-        draft.set_reduce_motion(preferences.reduce_motion);
-        draft.set_density(preferences.density);
-        draft.set_ui_font_size(preferences.ui_font_size);
-        draft.set_code_font_size(preferences.code_font_size);
-        if draft.preferences().code_follows_ui != preferences.code_follows_ui {
-            draft.toggle_code_follows_ui();
-        }
-        // 其余字段（行距/时间戳/字体/制表符/探测间隔/工作区与安全项）以守护进程
-        // 回填为准整体对齐，避免初始化后草稿仍是默认值。
-        draft.adopt_persisted(&preferences);
+        self.state
+            .overlay
+            .settings_mut()
+            .adopt_persisted(&preferences);
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
     }

@@ -1510,9 +1510,9 @@ pub mod wave_e2_text {
     pub(crate) const ENVIRONMENT_MODE_HINT: &str =
         "Magpie 已安装时走共享网关；缺失时无缝降级为原生目录扫描";
     pub(crate) const DIAGNOSTICS_RESCAN: &str = "重新探测";
-    pub(crate) const PROBE_INTERVAL_HINT: &str = "空闲期探测 CLI 与网关的存活状态";
-    pub(crate) const COMPRESSION_HINT: &str =
-        "协议暂未提供该字段，阈值仍由守护进程按会话长度给出建议（Wave F 补齐）";
+    pub(crate) const PERSISTENCE_ONLY: &str = "仅配置持久化（待运行态接入）";
+    pub(crate) const FONT_PREVIEW_ONLY: &str = "预览即时更新，其余界面待运行态接入";
+    pub(crate) const COMPRESSION_HINT: &str = "当前协议没有压缩建议阈值的设置字段";
     pub(crate) const COMPRESSION_READ_ONLY: &str = "只读：暂无持久化字段";
     pub(crate) const DIAGNOSTICS_RESCAN_HINT: &str = "尚未探测：点击上方「重新探测」";
     pub(crate) const DIAGNOSTICS_CLI_EMPTY: &str = "未探测到任何原生 CLI";
@@ -1521,45 +1521,32 @@ pub mod wave_e2_text {
     pub(crate) const CLI_NOT_INSTALLED: &str = "未安装";
     pub(crate) const THEME_MODE_HINT: &str = "纯黑深色 / 纯净浅色 / 跟随系统";
     pub(crate) const LOCALE_HINT: &str = "可扩展语言注册表；点击切换并随偏好持久化";
-    pub(crate) const ACCENT_CUSTOM_HINT: &str = "当前为自定义色值（拾色器在 Wave F 补齐）";
+    pub(crate) const ACCENT_CUSTOM_HINT: &str = "当前使用自定义强调色";
+    pub(crate) const ACCENT_HEX_HINT: &str = "输入 #RRGGBB 后应用自定义强调色";
+    pub(crate) const ACCENT_HEX_FORMAT: &str = "#RRGGBB";
+    pub(crate) const ACCENT_HEX_INVALID: &str = "请输入 # 开头的 6 位十六进制色值";
+    pub(crate) const ACCENT_HEX_APPLY: &str = "应用色值";
     pub(crate) const ACCENT_PRESET_HINT: &str = "6 款预设与 Web/移动端同源";
     pub(crate) const DENSITY_HINT: &str = "紧凑适合小屏与长列表";
     pub(crate) const PANEL_WIDTH_HINT: &str = "恢复设计令牌默认宽度";
     pub(crate) const RESET: &str = "重置";
     pub(crate) const REDUCE_MOTION_HINT: &str = "关闭主题过渡与位移动效，仅保留即时状态变化";
-    pub(crate) const PALETTE_PREVIEW_HINT: &str = "预览区仅读取当前令牌，不写入任何新色值";
     pub(crate) const FONT_LXGW: &str = "霞鹜文楷";
     pub(crate) const FONT_SYSTEM_SANS: &str = "系统无衬线";
     pub(crate) const TAB_TWO_SPACES: &str = "2 空格";
     pub(crate) const TAB_FOUR_SPACES: &str = "4 空格";
     pub(crate) const UI_FONT_HINT: &str = "字体族改变会立即刷新全局排版配置";
     pub(crate) const UI_FONT_SIZE_HINT: &str = "12~17px，改动同时刷新窗口 rem 基准";
-    pub(crate) const CODE_FOLLOWS_UI: &str = "已跟随：代码区使用界面字体族";
-    pub(crate) const CODE_INDEPENDENT: &str = "独立选择代码字体";
+    pub(crate) const CODE_FOLLOWS_UI: &str = "代码样张使用界面字体族，代码字号仍可单独调节";
+    pub(crate) const CODE_INDEPENDENT: &str = "独立选择代码字体，预览即时更新";
     pub(crate) const FOLLOW: &str = "跟随";
-    pub(crate) fn effective_font(first: impl std::fmt::Display) -> String {
-        format!("当前生效：{}", first)
-    }
-    pub(crate) const CODE_FOLLOW_DISABLED_HINT: &str = "跟随界面字体时置淡禁用";
-    pub(crate) const CODE_FONT_SIZE_HINT: &str = "11~17px；超出区间会被钳制而非静默接受";
-    pub(crate) const LINE_NUMBERS_HINT: &str = "仅影响代码视图，不改变文件内容";
-    pub(crate) const WRAP_HINT: &str = "关闭时出现横向滚动条";
-    pub(crate) const LIGATURES_HINT: &str = "需所选代码字体支持连字特性";
-    pub(crate) fn font_size_range(
-        first: impl std::fmt::Display,
-        second: impl std::fmt::Display,
-        third: impl std::fmt::Display,
-        fourth: impl std::fmt::Display,
-    ) -> String {
-        format!(
-            "字号区间：UI {}~{}px · 代码 {}~{}px",
-            first, second, third, fourth
-        )
-    }
+    pub(crate) const CODE_FOLLOW_DISABLED_HINT: &str = "当前已跟随界面字体";
+    pub(crate) const FONT_PREVIEW_UI: &str = "界面样张  Soxu 工作台 Aa 0123";
+    pub(crate) const FONT_PREVIEW_CODE: &str =
+        "let message = \"你好，Soxu\";\nprintln!(\"{message}\");";
     pub(crate) const MINUTES_5: &str = "5 分钟";
     pub(crate) const MINUTES_15: &str = "15 分钟";
     pub(crate) const MINUTES_30: &str = "30 分钟";
-    pub(crate) const LAN_SETTING_HINT: &str = "关闭后移动端只能经加密中继连接";
     pub(crate) const IDLE_LOCK_HINT: &str = "移动端无操作超过该时长后自动锁定并重新验证";
     pub(crate) const PAIRING_SETTING_HINT: &str =
         "在配对弹窗中生成一次性载荷、查看倒计时并吊销设备";
@@ -1577,8 +1564,6 @@ pub mod wave_e2_text {
     pub(crate) const SECONDS_120: &str = "120 秒";
     pub(crate) const SECONDS_300: &str = "300 秒";
     pub(crate) const TIME_UNLIMITED: &str = "无限制";
-    pub(crate) const COMMAND_TIMEOUT_HINT: &str = "超时后由守护进程终止进程树；「无限制」仍需审批";
-    pub(crate) const REDACT_HOME_HINT: &str = "把用户主目录替换为 ~，避免截图与日志泄露真实用户名";
     pub(crate) const REDLINE_LOCKED: &str = "高危破坏性命令只读锁（不可关闭）";
     pub(crate) const REDLINE_HINT: &str =
         "删除、格式化、重置未合并提交等动作固定走审批票据与 Safety 快照，不提供偏好开关";
@@ -1590,7 +1575,24 @@ pub mod wave_e2_text {
     pub(crate) const SURFACE_CARD: &str = "卡片与面板";
     pub(crate) const SURFACE_RAISED: &str = "浮起表面";
     pub(crate) const SURFACE_FLOATING: &str = "浮层与对话框";
-    pub(crate) const BORDER_STRONG: &str = "强边框";
+    pub(crate) const SURFACE_TERMINAL: &str = "终端与命令输出";
+    pub(crate) const SHORTCUT_GROUP_SEARCH: &str = "全局搜索";
+    pub(crate) const SHORTCUT_GROUP_NAVIGATION: &str = "布局与导航";
+    pub(crate) const SHORTCUT_GROUP_COMPOSER: &str = "输入舱与审阅";
+    pub(crate) const SHORTCUT_SEARCH: &str = "打开全局搜索";
+    pub(crate) const SHORTCUT_RESULT_MOVE: &str = "移动搜索结果选中项";
+    pub(crate) const SHORTCUT_RESULT_GROUP: &str = "跳到相邻搜索分组";
+    pub(crate) const SHORTCUT_TOGGLE_SIDEBAR: &str = "切换左侧栏";
+    pub(crate) const SHORTCUT_TOGGLE_INSPECTOR: &str = "切换右侧检视器";
+    pub(crate) const SHORTCUT_CYCLE_TABS: &str = "切换会话页签";
+    pub(crate) const SHORTCUT_CLOSE_TAB: &str = "关闭当前会话页签";
+    pub(crate) const SHORTCUT_SEND: &str = "发送或按当前模式投递";
+    pub(crate) const SHORTCUT_NEWLINE: &str = "插入换行";
+    pub(crate) const SHORTCUT_QUEUE: &str = "运行中将消息入队";
+    pub(crate) const SHORTCUT_STEER: &str = "运行中纠偏";
+    pub(crate) const SHORTCUT_INTERRUPT: &str = "运行中中断并投递";
+    pub(crate) const SHORTCUT_REVIEW_TAB: &str = "切换检视器页签";
+    pub(crate) const SHORTCUT_REVIEW_FILTER: &str = "聚焦检视器过滤框";
     pub(crate) const SHORTCUT_EXTRA_HINT: &str =
         "全局搜索默认快捷键始终可用；录制的附加键仅本次启动有效";
     pub(crate) const VERSIONS_HINT: &str = "桌面端与守护进程协议版本必须一致，否则握手会失败";
@@ -1602,14 +1604,10 @@ pub mod wave_e2_text {
     }
     pub(crate) const ONBOARDING_REOPEN_HINT: &str = "清除本机完成标记后立即重新展示引导卡片";
     pub(crate) const ONBOARDING_REOPEN: &str = "重新引导";
-    pub(crate) const PALETTE_SELF_CHECK_HINT: &str = "仅供核对当前主题令牌是否被意外覆写";
+    pub(crate) const PALETTE_SELF_CHECK_HINT: &str = "显示纯黑主题七级表面的令牌值";
+    pub(crate) const PALETTE_EXPAND: &str = "展开色彩令牌";
+    pub(crate) const PALETTE_COLLAPSE: &str = "收起色彩令牌";
     pub(crate) const RESET_ALL_HINT: &str = "保留当前界面语言，其余偏好回到设计默认值";
-    pub(crate) const DEFAULT_BRANCH_UNSET: &str = "未设置基准分支";
-    pub(crate) const SHARED_CARGO_HINT: &str = "共享后显著省盘，但并行写同一份缓存会串行化编译";
-    pub(crate) const CLOSE_WARNING_HINT: &str = "窗口关闭前提示尚有未提交变更";
-    pub(crate) const AUTO_CHECKPOINT_HINT: &str =
-        "每回合结束写入可回退检查点（写入仍由守护进程执行）";
-    pub(crate) const COMMIT_EMOJI_HINT: &str = "关闭后提交首行省略 emoji，但类型段保持不变";
     pub(crate) const WORKSPACE_WRITE_HINT: &str =
         "以上开关只改偏好；实际写入仍需经过审批红线与票据校验";
     pub(crate) const SETTINGS_NO_MATCH: &str = "没有匹配的分区";

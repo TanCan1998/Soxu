@@ -4,10 +4,9 @@ use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::{CodeFontPresetId, UiFontPresetId};
 
-use super::super::model::{CODE_FONT_SIZE_RANGE, UI_FONT_SIZE_RANGE};
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, segmented_row, switch_row};
-use crate::tokens::{spacing, typography};
+use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
 
 const UI_FONT_LABELS: [&str; 5] = [
@@ -108,14 +107,13 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         .iter()
         .position(|id| *id == preferences.code_font_preset)
         .unwrap_or_default();
-    let described = e2::effective_font(ctx.dialog.effective_code_family());
     let enabled = ctx.dialog.code_font_picker_enabled();
     let shell_code = shell.clone();
     rows.push(if enabled {
         super::dropdown_row(
             e2::SETTING_CODE_FONT,
             e2::SETTING_CODE_FONT,
-            Some(described.as_str()),
+            Some(e2::FONT_PREVIEW_ONLY),
             &CODE_FONT_LABELS,
             selected,
             move |index, window, cx| {
@@ -130,12 +128,14 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             e2::SETTING_CODE_FONT,
             e2::SETTING_CODE_FONT,
             Some(e2::CODE_FOLLOW_DISABLED_HINT),
-            soxu_ui::components::Button::new(
-                "settings-fonts-code-family-locked",
-                ctx.dialog.effective_code_family().to_owned(),
-            )
-            .variant(soxu_ui::components::ButtonVariant::Secondary)
-            .disabled(true),
+            div().opacity(0.55).child(
+                soxu_ui::components::Button::new(
+                    "settings-fonts-code-family-locked",
+                    ctx.dialog.effective_code_family().to_owned(),
+                )
+                .variant(soxu_ui::components::ButtonVariant::Secondary)
+                .disabled(true),
+            ),
         )
     });
 
@@ -147,7 +147,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_CODE_FONT_SIZE,
         e2::SETTING_CODE_FONT_SIZE,
-        Some(e2::CODE_FONT_SIZE_HINT),
+        Some(e2::FONT_PREVIEW_ONLY),
         &["11", "12", "13", "14", "15", "16", "17"],
         selected,
         38.0,
@@ -163,7 +163,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_TAB_SIZE,
         e2::SETTING_TAB_SIZE,
-        None,
+        Some(e2::PERSISTENCE_ONLY),
         &TAB_LABELS,
         selected,
         80.0,
@@ -177,7 +177,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_LINE_NUMBERS,
         e2::SETTING_LINE_NUMBERS,
-        e2::LINE_NUMBERS_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.show_line_numbers,
         move |_, window, cx| {
             patch_handler(&shell_line, SettingsPatch::ToggleLineNumbers)(window, cx)
@@ -188,7 +188,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_WRAP,
         e2::SETTING_WRAP,
-        e2::WRAP_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.code_word_wrap,
         move |_, window, cx| patch_handler(&shell_wrap, SettingsPatch::ToggleWordWrap)(window, cx),
     ));
@@ -197,23 +197,36 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_LIGATURES,
         e2::SETTING_LIGATURES,
-        e2::LIGATURES_HINT,
+        e2::PERSISTENCE_ONLY,
         preferences.code_ligatures,
         move |_, window, cx| patch_handler(&shell_lig, SettingsPatch::ToggleLigatures)(window, cx),
     ));
 
+    let fonts = crate::preferences::typography(preferences);
     rows.push(
         div()
+            .flex()
+            .flex_col()
             .flex_none()
-            .px(px(spacing::SPACE_2_PX))
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(ctx.palette.text_tertiary)
-            .child(e2::font_size_range(
-                UI_FONT_SIZE_RANGE.0,
-                UI_FONT_SIZE_RANGE.1,
-                CODE_FONT_SIZE_RANGE.0,
-                CODE_FONT_SIZE_RANGE.1,
-            ))
+            .min_w_0()
+            .gap(px(spacing::SPACE_2_PX))
+            .p(px(spacing::SPACE_3_PX))
+            .rounded(px(radius::RADIUS_SM_PX))
+            .bg(ctx.palette.surface_card_muted)
+            .text_color(ctx.palette.text_primary)
+            .child(
+                div()
+                    .font_family(fonts.ui_family.clone())
+                    .text_size(px(fonts.ui_size_px))
+                    .line_height(fonts.ui_line_height_px())
+                    .child(e2::FONT_PREVIEW_UI),
+            )
+            .child(
+                div()
+                    .font_family(fonts.effective_code_family())
+                    .text_size(px(fonts.code_size_px))
+                    .child(e2::FONT_PREVIEW_CODE),
+            )
             .into_any_element(),
     );
     rows
