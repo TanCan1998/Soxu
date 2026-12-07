@@ -172,7 +172,9 @@ impl WorkbenchState {
                 .toggle_right_drawer(FocusReturn::InspectorToggle);
         }
         self.right_panel.activate(RightPanelTab::Diff);
-        self.right_panel.diff.base = crate::right_panel::DiffBase::Checkpoint(checkpoint_id);
+        self.right_panel
+            .diff
+            .select_base(crate::right_panel::DiffBase::Checkpoint(checkpoint_id));
         let mut effects = self.reload_diff();
         self.toasts.push(
             ToastLevel::Info,

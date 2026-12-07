@@ -83,10 +83,13 @@ impl WorkbenchShell {
                 };
                 self.state.right_panel.files.apply(request_id, tree);
             }
-            RequestContext::CheckpointList { .. } => {
-                let Some(scope) = self.state.right_panel.diff.checkpoint_scope.clone() else {
+            RequestContext::CheckpointList {
+                workspace_id,
+                session_id,
+            } => {
+                if self.checkpoint_failure_is_stale(context, Some(request_id)) {
                     return;
-                };
+                }
                 let RpcResultData::CheckpointsListed(listed) = result else {
                     self.apply_inspector_failure(
                         context,
@@ -96,6 +99,21 @@ impl WorkbenchShell {
                     );
                     return;
                 };
+                if &listed.workspace_id != workspace_id
+                    || &listed.session_id != session_id
+                    || listed.checkpoints.iter().any(|item| {
+                        &item.workspace_id != workspace_id || &item.session_id != session_id
+                    })
+                {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                }
+                let scope = (workspace_id.clone(), session_id.clone());
                 let items: Vec<crate::right_panel::CheckpointCandidate> = listed
                     .checkpoints
                     .iter()
@@ -111,13 +129,14 @@ impl WorkbenchShell {
                     .diff
                     .apply_checkpoints(request_id, &scope, items);
             }
-            RequestContext::CheckpointCompare { from, to, .. } => {
-                if !self
-                    .state
-                    .right_panel
-                    .diff
-                    .compare_response_is_current(request_id, from, to)
-                {
+            RequestContext::CheckpointCompare {
+                workspace_id,
+                session_id,
+                from,
+                to,
+            } => {
+                use super::inspector::checkpoints::checkpoint_endpoint;
+                if !self.checkpoint_compare_is_current(context, Some(request_id)) {
                     return;
                 }
                 let RpcResultData::CheckpointsCompared(compared) = result else {
@@ -129,6 +148,19 @@ impl WorkbenchShell {
                     );
                     return;
                 };
+                if &compared.workspace_id != workspace_id
+                    || &compared.session_id != session_id
+                    || compared.from.baseline != checkpoint_endpoint(from)
+                    || compared.to.baseline != checkpoint_endpoint(to)
+                {
+                    self.apply_inspector_failure(
+                        context,
+                        Some(request_id),
+                        &unexpected_result_error(),
+                        cx,
+                    );
+                    return;
+                }
                 let added: u32 = compared
                     .files
                     .iter()
@@ -262,13 +294,11 @@ impl WorkbenchShell {
     }
 
     pub(super) fn ensure_inspector_data(&mut self, cx: &mut Context<Self>) {
+        let has_workspace_session = self.sync_checkpoint_scope();
         if !self.inspector_is_visible() {
             return;
         }
         let has_workspace = self.active_workspace_id().is_some();
-        let has_workspace_session = self
-            .active_workspace_scope()
-            .is_some_and(|(_, session_id)| !session_id.is_empty());
         // 契约（#332）：Checkpoint 基准必须有会话，其余基准只看工作区。
         let diff_ready = if matches!(
             self.state.right_panel.diff.base,

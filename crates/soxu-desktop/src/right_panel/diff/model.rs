@@ -285,7 +285,7 @@ pub struct DiffState {
     pub checkpoint_token: Option<String>,
     /// 检查点对比概览。
     pub compare: CheckpointCompareState,
-    /// 最近一次检查点清单作用域：`(workspace_id, session_id)`。
+    /// 当前检查点作用域：`(workspace_id, session_id)`。
     pub checkpoint_scope: Option<(String, String)>,
     /// 当前所选对比端点对（工具栏展示）。
     pub compare_request: Option<(String, String)>,

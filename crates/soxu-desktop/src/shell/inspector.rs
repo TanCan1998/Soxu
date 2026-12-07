@@ -397,12 +397,8 @@ impl WorkbenchShell {
                     .diff
                     .fail_checkpoints(request_id, scope.as_ref(), state);
             }
-            RequestContext::CheckpointCompare { from, to, .. } => {
-                if !self.state.right_panel.diff.compare_response_is_current(
-                    request_id.unwrap_or_default(),
-                    from,
-                    to,
-                ) {
+            RequestContext::CheckpointCompare { .. } => {
+                if !self.checkpoint_compare_is_current(context, request_id) {
                     cx.notify();
                     return;
                 }

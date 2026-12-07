@@ -97,9 +97,6 @@ impl crate::right_panel::diff::model::DiffState {
     /// 设置基准并清空下拉展开态（壳层随后重新取数）。
     pub fn select_base(&mut self, base: DiffBase) {
         self.base_menu_open = false;
-        if self.base == base {
-            return;
-        }
         self.cancel_annotation();
         self.base = base;
         self.list_token = None;
@@ -107,6 +104,25 @@ impl crate::right_panel::diff::model::DiffState {
         self.parsed = ParsedDiff::default();
         self.patch = PatchState::Idle;
         self.compare = CheckpointCompareState::default();
+        self.compare_request = None;
+    }
+
+    /// 检查点清单、固定对比与检查点基准只在原工作区会话内有效。
+    pub(crate) fn reset_checkpoints(&mut self) {
+        self.checkpoints.clear();
+        self.checkpoint_load = CheckpointListState::Idle;
+        self.checkpoint_token = None;
+        self.checkpoint_scope = None;
+        self.compare = CheckpointCompareState::default();
+        self.compare_request = None;
+        if matches!(self.base, DiffBase::Checkpoint(_)) {
+            self.select_base(DiffBase::Uncommitted);
+            self.load = DiffLoadState::Idle;
+            self.files.clear();
+            self.selected = None;
+            self.notice = None;
+            self.pending_reveal = None;
+        }
     }
 
     /// 写入 `/` 过滤词（纯 UI 状态）。
@@ -197,7 +213,7 @@ impl crate::right_panel::diff::model::DiffState {
 
     /// 权威工作区切换时的失效：清空清单/补丁/选中与全部在途令牌。
     ///
-    /// 保留基准、视图模式与过滤词：它们属于用户偏好，不属于上一个工作区的数据。
+    /// 保留普通基准、视图模式与过滤词，检查点基准随工作区失效。
     pub fn reset_for_workspace(&mut self) {
         self.load = DiffLoadState::Idle;
         self.files.clear();
@@ -208,10 +224,7 @@ impl crate::right_panel::diff::model::DiffState {
         self.review_token = None;
         self.notice = None;
         self.pending_reveal = None;
-        self.checkpoints.clear();
-        self.checkpoint_load = CheckpointListState::Idle;
-        self.checkpoint_token = None;
-        self.compare = CheckpointCompareState::default();
+        self.reset_checkpoints();
         self.annotations.clear();
         self.annotation_target = None;
         self.base_menu_open = false;
@@ -351,6 +364,7 @@ impl crate::right_panel::diff::model::DiffState {
         }
         self.checkpoints = items;
         self.checkpoint_load = CheckpointListState::Ready;
+        self.checkpoint_token = None;
         true
     }
 
@@ -370,6 +384,7 @@ impl crate::right_panel::diff::model::DiffState {
             _ => {}
         }
         self.checkpoint_load = state;
+        self.checkpoint_token = None;
         self.checkpoints.clear();
         true
     }
@@ -386,7 +401,6 @@ impl crate::right_panel::diff::model::DiffState {
     /// 写入检查点对比概览（覆盖不完整也如实展示）。
     pub fn apply_compare(&mut self, files: usize, added: u32, deleted: u32, incomplete: bool) {
         self.compare = CheckpointCompareState {
-            token: self.compare.token.clone(),
             endpoints: self.compare_request.clone(),
             loading: false,
             files,
@@ -394,6 +408,7 @@ impl crate::right_panel::diff::model::DiffState {
             deleted,
             incomplete,
             error: None,
+            token: None,
         };
     }
 

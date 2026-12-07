@@ -41,8 +41,12 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
         .iter()
         .position(|candidate| *candidate == state.diff.base)
         .unwrap_or(0);
-    let labels = state.diff.base_candidate_labels();
+    let mut labels = state.diff.base_candidate_labels();
     let candidates = state.diff.base_candidates();
+    let compare_retry = state.diff.compare.error.is_some() && state.diff.compare_request.is_some();
+    if compare_retry {
+        labels.push(copy::CKPT_COMPARE_RETRY.to_owned());
+    }
     let weak = cx.weak_entity();
     let toggle = {
         let weak = weak.clone();
@@ -53,11 +57,15 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
         }
     };
     let select = move |index: usize, window: &mut gpui::Window, cx: &mut gpui::App| {
-        let Some(base) = candidates.get(index).cloned() else {
-            return;
+        let command = match candidates.get(index) {
+            Some(base) => RightPanelCommand::SelectDiffBase(base.clone()),
+            None if compare_retry && index == candidates.len() => {
+                RightPanelCommand::RetryCheckpointCompare
+            }
+            None => return,
         };
         let _ = weak.update(cx, |this, cx| {
-            this.send_panel_command(RightPanelCommand::SelectDiffBase(base), window, cx);
+            this.send_panel_command(command, window, cx);
         });
     };
     let dropdown = Dropdown::new("diff-base", state.diff.base.label(), labels)
@@ -103,6 +111,7 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                 .child(
                     div()
                         .id("diff-base-group")
+                        .debug_selector(|| "diff-base-group".into())
                         .flex_none()
                         .a11y(gpui::Role::Group, copy::DIFF_BASE_ARIA)
                         .child(dropdown),

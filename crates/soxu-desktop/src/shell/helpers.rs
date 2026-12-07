@@ -112,15 +112,13 @@ pub(super) fn request_session(context: &RequestContext) -> Option<&str> {
 /// 检查点两类请求是否仍属于当前工作区、会话与检查点作用域。
 pub(super) fn checkpoint_request_is_stale(
     context: &RequestContext,
-    current_workspace: Option<&str>,
-    current_session: Option<&str>,
+    active: Option<&(String, String)>,
     scope: Option<&(String, String)>,
 ) -> bool {
-    let Some(scope) = scope else {
+    let Some((workspace, session)) = scope else {
         return true;
     };
-    request_is_stale(context, current_workspace)
-        || request_workspace(context) != Some(scope.0.as_str())
-        || request_session(context) != Some(scope.1.as_str())
-        || current_session != Some(scope.1.as_str())
+    active != scope
+        || request_workspace(context) != Some(workspace.as_str())
+        || request_session(context) != Some(session.as_str())
 }

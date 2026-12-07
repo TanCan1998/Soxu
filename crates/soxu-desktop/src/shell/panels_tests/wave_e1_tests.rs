@@ -1,9 +1,18 @@
 //! Wave E1（#359）渲染冒烟：产物页签、全宽审阅与真 Split 双栏。
 
 use super::*;
+use crate::daemon::RecordedRequest;
 use crate::right_panel::diff::model::DiffViewMode;
 use crate::right_panel::diff::parse::DiffSide;
-use crate::right_panel::{ArtifactEntry, ArtifactReviewState, RightPanelTab};
+use crate::right_panel::{
+    ArtifactEntry, ArtifactReviewState, CheckpointListState, DiffBase, RightPanelCommand,
+    RightPanelTab,
+};
+use soxu_protocol::{
+    CheckpointBaseline, CheckpointCoverageSummary, CheckpointDiffCompareResult,
+    CheckpointDiffFileSummary, CheckpointId, CheckpointRecordSummary, CheckpointState,
+    FixedDiffEndpoint, ListCheckpointsResult, SessionTarget,
+};
 
 /// 产物页签能真实渲染（工具栏 + 只读边界说明），并且不影响其它页签数据。
 #[gpui::test]
@@ -197,7 +206,6 @@ fn assert_annotation_target(
 
 #[gpui::test]
 fn checkpoint_status_line_retries_through_panel_command(cx: &mut TestAppContext) {
-    use crate::right_panel::CheckpointListState;
     let window = mount_split_patch(cx, "@@ -1,1 +1,1 @@\n-old\n+new");
     let mut visual = VisualTestContext::from_window(*window, cx);
     window
@@ -416,4 +424,518 @@ fn annotation_escape_returns_focus_to_diff_panel(cx: &mut TestAppContext) {
             assert!(shell.composer.read(cx).draft_text(cx).is_empty());
         })
         .expect("取消后还焦 Diff");
+}
+
+type ShellWindow = gpui::WindowHandle<WorkbenchShell>;
+
+fn mount_checkpoint_shell(
+    cx: &mut TestAppContext,
+) -> (ShellWindow, impl FnMut() -> Option<RecordedRequest> + use<>) {
+    let window = mount_split_patch(cx, "@@ -1 +1 @@\n-old\n+new");
+    let (connection, next) = DaemonConnection::recording();
+    let mut snapshot = terminal_tests::pty_workspace(true, true, "workspace-a");
+    snapshot.sessions[0].session_id = "session-a".into();
+    let mut second = snapshot.sessions[0].clone();
+    second.session_id = "session-b".into();
+    snapshot.sessions.push(second.clone());
+    second.session_id = "session-c".into();
+    second.target = SessionTarget::Workspace {
+        workspace_id: "workspace-b".into(),
+    };
+    snapshot.sessions.push(second);
+    snapshot
+        .sessions
+        .extend(tests::refresh_fixture("quick-chat").sessions);
+    let mut other = snapshot.workspaces[0].clone();
+    other.workspace_id = "workspace-b".into();
+    snapshot.workspaces.push(other);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(snapshot),
+                    status: DaemonStatus {
+                        state: ConnectionState::Online,
+                        capabilities: Some(DaemonFeatureSet::from_features([
+                            DaemonFeature::WorkspaceDiff,
+                        ])),
+                        ..DaemonStatus::default()
+                    },
+                },
+                window,
+                cx,
+            );
+            shell.connection = Some(connection);
+        })
+        .expect("安装带两个工作区和三个工作区会话的记录型连接");
+    (window, next)
+}
+
+fn activate_checkpoint_session(window: ShellWindow, cx: &mut TestAppContext, session: &str) {
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::ActivateSession(session.into()), window, cx);
+        })
+        .expect("经 Shell 切换活动会话");
+}
+
+fn select_checkpoint(window: ShellWindow, cx: &mut TestAppContext, checkpoint: &str) {
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_right_panel_command(
+                RightPanelCommand::SelectDiffBase(DiffBase::Checkpoint(checkpoint.into())),
+                None,
+                window,
+                cx,
+            );
+        })
+        .expect("经基准选择命令发起检查点对比");
+}
+
+fn take_checkpoint_list(
+    next: &mut impl FnMut() -> Option<RecordedRequest>,
+    workspace: &str,
+    session: &str,
+) -> String {
+    while let Some(request) = next() {
+        if let WorkerRequest::Rpc(command) = request.operation
+            && let RpcCommand::ListCheckpoints(args) = *command
+        {
+            assert_eq!(args.workspace_id, workspace);
+            assert_eq!(args.session_id, session);
+            return request.request_id;
+        }
+    }
+    panic!("Shell 必须为 {workspace}/{session} 派发检查点清单")
+}
+
+fn take_checkpoint_compare(
+    next: &mut impl FnMut() -> Option<RecordedRequest>,
+    workspace: &str,
+    session: &str,
+    from: &str,
+    to: &str,
+) -> String {
+    while let Some(request) = next() {
+        if let WorkerRequest::Rpc(command) = request.operation
+            && let RpcCommand::CompareCheckpoints(args) = *command
+        {
+            assert_eq!(args.workspace_id, workspace);
+            assert_eq!(args.session_id, session);
+            assert_eq!(args.from, checkpoint_baseline(from));
+            assert_eq!(args.to, checkpoint_baseline(to));
+            return request.request_id;
+        }
+    }
+    panic!("Shell 必须派发 {workspace}/{session} 的 {from} 到 {to} 对比")
+}
+
+fn checkpoint_baseline(id: &str) -> CheckpointBaseline {
+    CheckpointBaseline::Checkpoint {
+        checkpoint_id: CheckpointId(id.into()),
+    }
+}
+
+fn checkpoint_coverage() -> CheckpointCoverageSummary {
+    CheckpointCoverageSummary {
+        tracked_paths: 1,
+        untracked_paths: 0,
+        omitted_paths: 0,
+        manifest_digest: None,
+    }
+}
+
+fn listed_checkpoints(workspace: &str, session: &str, ids: &[&str]) -> RpcResultData {
+    RpcResultData::CheckpointsListed(ListCheckpointsResult {
+        workspace_id: workspace.into(),
+        session_id: session.into(),
+        checkpoints: ids
+            .iter()
+            .zip(1..)
+            .map(|(id, turn_index)| CheckpointRecordSummary {
+                workspace_id: workspace.into(),
+                session_id: session.into(),
+                checkpoint_id: CheckpointId((*id).into()),
+                parent_oid: None,
+                worktree_tree_oid: "a".repeat(40),
+                commit_oid: "b".repeat(40),
+                turn_index,
+                changed_files: 1,
+                coverage: checkpoint_coverage(),
+                omissions: Vec::new(),
+                state: CheckpointState::Complete,
+                created_at: Utc::now(),
+            })
+            .collect(),
+    })
+}
+
+fn compared_checkpoints(workspace: &str, session: &str, from: &str, to: &str) -> RpcResultData {
+    let endpoint = |id| FixedDiffEndpoint {
+        baseline: checkpoint_baseline(id),
+        tree_oid: "a".repeat(40),
+        commit_oid: Some("b".repeat(40)),
+        coverage: checkpoint_coverage(),
+        omissions: Vec::new(),
+        state: CheckpointState::Complete,
+    };
+    RpcResultData::CheckpointsCompared(CheckpointDiffCompareResult {
+        workspace_id: workspace.into(),
+        session_id: session.into(),
+        from: endpoint(from),
+        to: endpoint(to),
+        coverage: checkpoint_coverage(),
+        omissions: Vec::new(),
+        incomplete_reason: None,
+        files: vec![CheckpointDiffFileSummary {
+            change: GitPathChange {
+                path: "src/lib.rs".into(),
+                previous_path: None,
+                kind: GitPathChangeKind::Modified,
+            },
+            binary: false,
+            added_lines: Some(3),
+            deleted_lines: Some(2),
+            hunks: Vec::new(),
+        }],
+    })
+}
+
+fn checkpoint_response(
+    window: ShellWindow,
+    cx: &mut TestAppContext,
+    request_id: String,
+    result: Option<RpcResultData>,
+) {
+    let outcome = match result {
+        Some(result) => RequestOutcome::Ok(Box::new(result)),
+        None => RequestOutcome::Transport(Box::new(crate::daemon::transport_error(
+            "检查点连接断开",
+            "请重试",
+        ))),
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Response {
+                    request_id,
+                    outcome,
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("结果经真实请求表回填 Shell");
+}
+
+fn prime_checkpoints(
+    window: ShellWindow,
+    cx: &mut TestAppContext,
+    next: &mut impl FnMut() -> Option<RecordedRequest>,
+) {
+    activate_checkpoint_session(window, cx, "session-a");
+    let list = take_checkpoint_list(next, "workspace-a", "session-a");
+    checkpoint_response(
+        window,
+        cx,
+        list,
+        Some(listed_checkpoints(
+            "workspace-a",
+            "session-a",
+            &["cp-1", "cp-2"],
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(
+                shell.state.right_panel.diff.checkpoint_load,
+                CheckpointListState::Ready
+            );
+            assert_eq!(shell.state.right_panel.diff.checkpoints.len(), 2);
+        })
+        .expect("当前作用域的合法清单可用");
+}
+
+fn assert_checkpoint_scope_switch(cx: &mut TestAppContext, workspace: &str, session: &str) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    prime_checkpoints(window, cx, &mut next);
+    select_checkpoint(window, cx, "cp-1");
+    let old_compare =
+        take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+    select_checkpoint(window, cx, "cp-1");
+    let failed_compare =
+        take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+    window
+        .update(cx, |shell, _, cx| {
+            shell.request_checkpoints(cx);
+            shell.request_checkpoints(cx);
+        })
+        .expect("旧作用域保留两个清单请求用于乱序回填");
+    let failed_list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    let old_list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+
+    activate_checkpoint_session(window, cx, session);
+    // 基准重置和列表补取可能由相邻两帧完成。
+    window
+        .update(cx, |shell, _, cx| shell.ensure_inspector_data(cx))
+        .expect("刷新右栏");
+    let new_list = take_checkpoint_list(&mut next, workspace, session);
+    checkpoint_response(
+        window,
+        cx,
+        old_list,
+        Some(listed_checkpoints("workspace-a", "session-a", &["old"])),
+    );
+    checkpoint_response(
+        window,
+        cx,
+        old_compare,
+        Some(compared_checkpoints(
+            "workspace-a",
+            "session-a",
+            "cp-1",
+            "cp-2",
+        )),
+    );
+    checkpoint_response(window, cx, failed_list, None);
+    checkpoint_response(window, cx, failed_compare, None);
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.base, DiffBase::Uncommitted);
+            assert_eq!(diff.checkpoint_load, CheckpointListState::Loading);
+            assert!(diff.checkpoints.is_empty());
+            assert_eq!(diff.checkpoint_token.as_deref(), Some(new_list.as_str()));
+            assert!(diff.compare_request.is_none());
+            assert!(
+                !diff.compare.loading && diff.compare.error.is_none() && diff.compare.files == 0
+            );
+        })
+        .expect("迟到成功与失败均不影响新会话");
+
+    checkpoint_response(
+        window,
+        cx,
+        new_list,
+        Some(listed_checkpoints(workspace, session, &["cp-3", "cp-4"])),
+    );
+    select_checkpoint(window, cx, "cp-3");
+    let new_compare = take_checkpoint_compare(&mut next, workspace, session, "cp-3", "cp-4");
+    checkpoint_response(
+        window,
+        cx,
+        new_compare,
+        Some(compared_checkpoints(workspace, session, "cp-3", "cp-4")),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.checkpoints[0].id, "cp-3");
+            assert_eq!(
+                (diff.compare.files, diff.compare.added, diff.compare.deleted),
+                (1, 3, 2)
+            );
+        })
+        .expect("新会话可回填清单与对比");
+    activate_checkpoint_session(window, cx, "quick-chat");
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.base, DiffBase::Uncommitted);
+            assert_eq!(diff.checkpoint_load, CheckpointListState::Idle);
+            assert!(diff.checkpoint_scope.is_none() && diff.checkpoint_token.is_none());
+            assert!(diff.checkpoints.is_empty() && diff.compare_request.is_none());
+        })
+        .expect("快速对话未绑定工作区会话，检查点完全失效");
+}
+
+#[gpui::test]
+fn checkpoints_drop_late_same_workspace_session_responses_and_reload(cx: &mut TestAppContext) {
+    assert_checkpoint_scope_switch(cx, "workspace-a", "session-b");
+}
+
+#[gpui::test]
+fn checkpoints_drop_late_cross_workspace_responses_and_reload(cx: &mut TestAppContext) {
+    assert_checkpoint_scope_switch(cx, "workspace-b", "session-c");
+}
+
+#[gpui::test]
+fn checkpoints_reject_wrong_payloads_and_ignore_compares_after_base_changes(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    activate_checkpoint_session(window, cx, "session-a");
+    let wrong_list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    checkpoint_response(
+        window,
+        cx,
+        wrong_list,
+        Some(listed_checkpoints("workspace-a", "session-b", &["wrong"])),
+    );
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(matches!(
+                shell.state.right_panel.diff.checkpoint_load,
+                CheckpointListState::Failed { .. }
+            ));
+            assert!(shell.state.right_panel.diff.checkpoints.is_empty());
+            shell.request_checkpoints(cx);
+        })
+        .expect("拒绝身份不符的清单并允许重拉");
+    let list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    checkpoint_response(
+        window,
+        cx,
+        list,
+        Some(listed_checkpoints(
+            "workspace-a",
+            "session-a",
+            &["cp-1", "cp-2"],
+        )),
+    );
+
+    select_checkpoint(window, cx, "cp-1");
+    let first = take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+    select_checkpoint(window, cx, "cp-2");
+    let second = take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-2", "cp-1");
+    checkpoint_response(
+        window,
+        cx,
+        first,
+        Some(compared_checkpoints(
+            "workspace-a",
+            "session-a",
+            "cp-1",
+            "cp-2",
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert!(diff.compare.loading);
+            assert_eq!(diff.compare.token.as_deref(), Some(second.as_str()));
+            assert_eq!(diff.compare.files, 0);
+        })
+        .expect("旧对比不能结束新对比");
+    checkpoint_response(
+        window,
+        cx,
+        second,
+        Some(compared_checkpoints(
+            "workspace-a",
+            "session-a",
+            "cp-1",
+            "cp-2",
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let compare = &shell.state.right_panel.diff.compare;
+            assert!(!compare.loading && compare.error.is_some());
+            assert_eq!(compare.files, 0);
+        })
+        .expect("返回端点顺序错误不写入摘要");
+
+    select_checkpoint(window, cx, "cp-2");
+    let before_reveal =
+        take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-2", "cp-1");
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::RevealCheckpointDiff {
+                    checkpoint_id: "cp-3".into(),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("真实时间线动作切换基准");
+    checkpoint_response(
+        window,
+        cx,
+        before_reveal,
+        Some(compared_checkpoints(
+            "workspace-a",
+            "session-a",
+            "cp-2",
+            "cp-1",
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.base, DiffBase::Checkpoint("cp-3".into()));
+            assert!(diff.compare_request.is_none());
+            assert!(
+                !diff.compare.loading && diff.compare.error.is_none() && diff.compare.files == 0
+            );
+            assert!(diff.parsed.lines.is_empty() && diff.annotation_target.is_none());
+        })
+        .expect("时间线切基准已作废旧对比和补丁");
+}
+
+#[gpui::test]
+fn checkpoint_compare_sync_send_failures_retry_original_endpoints_from_status_and_menu(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    prime_checkpoints(window, cx, &mut next);
+    let mut visual = VisualTestContext::from_window(*window, cx);
+    for queue_closed in [false, true] {
+        let connection = window
+            .update(cx, |shell, _, _| {
+                let connection = shell.connection.take();
+                if queue_closed {
+                    let (closed, receiver) = DaemonConnection::recording();
+                    drop(receiver);
+                    shell.connection = Some(closed);
+                }
+                connection
+            })
+            .expect("模拟无连接及命令队列关闭");
+        select_checkpoint(window, cx, "cp-1");
+        window
+            .update(cx, |shell, _, cx| {
+                let diff = &shell.state.right_panel.diff;
+                assert!(!diff.compare.loading && diff.compare.error.is_some());
+                assert!(diff.compare.token.is_none());
+                assert_eq!(
+                    diff.compare_request.as_ref(),
+                    Some(&("cp-1".into(), "cp-2".into()))
+                );
+                shell.connection = connection;
+                cx.notify();
+            })
+            .expect("发送失败保留原端点且可重试");
+        visual.run_until_parked();
+        if queue_closed {
+            click(&mut visual, "diff-base-group");
+            visual.simulate_keystrokes("end");
+            visual.run_until_parked();
+            visual.simulate_keystrokes("enter");
+            visual.run_until_parked();
+        } else {
+            click(&mut visual, "checkpoint-retry");
+        }
+        let retried =
+            take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+        checkpoint_response(
+            window,
+            cx,
+            retried,
+            Some(compared_checkpoints(
+                "workspace-a",
+                "session-a",
+                "cp-1",
+                "cp-2",
+            )),
+        );
+        window
+            .update(cx, |shell, _, _| {
+                let compare = &shell.state.right_panel.diff.compare;
+                assert!(!compare.loading && compare.error.is_none());
+                assert_eq!((compare.files, compare.added, compare.deleted), (1, 3, 2));
+            })
+            .expect("重发的对比正常结束");
+    }
 }

@@ -1885,6 +1885,8 @@ pub mod right_panel_text {
     pub const CP_MISSING_SESSION: &str = "检查点对比必须绑定会话";
     /// 检查点失败后的重试。
     pub const CKPT_RETRY: &str = "重试";
+    /// 基准下拉中的检查点对比重试项。
+    pub const CKPT_COMPARE_RETRY: &str = "重试检查点对比";
     /// 当前对比端点对：`#4 -> #1`。
     pub fn ckpt_endpoints(from: &str, to: &str) -> String {
         format!("对比 {from} -> {to}")

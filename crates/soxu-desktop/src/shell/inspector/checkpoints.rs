@@ -3,15 +3,30 @@
 //! 与 Diff 清单分离：检查点必须绑定 `workspace + session`，响应还要再比一次请求 ID
 //! 与端点对，避免迟到的对比结果把新基准覆盖回旧态。
 
+use crate::right_panel::DiffBase;
 use crate::shell::*;
+use soxu_protocol::{CheckpointBaseline, CheckpointDiffCompareRequest, CheckpointId};
 
 impl WorkbenchShell {
+    /// 同步会话归属，即使右栏隐藏也立即作废旧检查点。
+    pub(in crate::shell) fn sync_checkpoint_scope(&mut self) -> bool {
+        let scope = self
+            .active_workspace_scope()
+            .filter(|(workspace, session)| !workspace.is_empty() && !session.is_empty());
+        let diff = &mut self.state.right_panel.diff;
+        if diff.checkpoint_scope != scope {
+            diff.reset_checkpoints();
+            diff.checkpoint_scope = scope;
+        }
+        diff.checkpoint_scope.is_some()
+    }
     /// 检查点清单（`ListCheckpoints`）：Diff 页签需要基准候选时拉一次。
     ///
     /// 能力/工作区/会话三重门控都落到 Diff 状态机的可执行降级态，不伪造空清单。
     pub(in crate::shell) fn request_checkpoints(&mut self, cx: &mut Context<Self>) {
         use crate::i18n::right_panel_text as cp;
         use crate::right_panel::CheckpointListState;
+        self.sync_checkpoint_scope();
         let gate = if !self.daemon.status.supports(DaemonFeature::WorkspaceDiff) {
             Some((
                 cp::CHECKPOINTS_UNAVAILABLE,
@@ -42,14 +57,14 @@ impl WorkbenchShell {
             cx.notify();
             return;
         }
-        let Some((workspace_id, session_id)) = self.active_workspace_scope() else {
+        let Some(scope) = self.state.right_panel.diff.checkpoint_scope.clone() else {
             return;
         };
+        let (workspace_id, session_id) = scope.clone();
         let command = RpcCommand::ListCheckpoints(soxu_protocol::ListCheckpointsRequest {
             workspace_id: workspace_id.clone(),
             session_id: session_id.clone(),
         });
-        let scope = (workspace_id.clone(), session_id.clone());
         let context = RequestContext::CheckpointList {
             workspace_id,
             session_id,
@@ -79,9 +94,8 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         use crate::i18n::right_panel_text as cp;
-        let Some((workspace_id, session_id)) = self
-            .active_workspace_scope()
-            .filter(|(_, session_id)| !session_id.is_empty())
+        self.sync_checkpoint_scope();
+        let Some((workspace_id, session_id)) = self.state.right_panel.diff.checkpoint_scope.clone()
         else {
             let message = if self.active_workspace_id().is_some() {
                 cp::CP_MISSING_SESSION
@@ -92,16 +106,15 @@ impl WorkbenchShell {
             cx.notify();
             return;
         };
+        if !matches!(&self.state.right_panel.diff.base, DiffBase::Checkpoint(id) if id == &from) {
+            return;
+        }
         self.state.right_panel.diff.compare_request = Some((from.clone(), to.clone()));
-        use soxu_protocol::{CheckpointBaseline, CheckpointDiffCompareRequest, CheckpointId};
-        let endpoint = |id: &str| CheckpointBaseline::Checkpoint {
-            checkpoint_id: CheckpointId(id.to_owned()),
-        };
         let command = RpcCommand::CompareCheckpoints(CheckpointDiffCompareRequest {
             workspace_id: workspace_id.clone(),
             session_id: session_id.clone(),
-            from: endpoint(&from),
-            to: endpoint(&to),
+            from: checkpoint_endpoint(&from),
+            to: checkpoint_endpoint(&to),
         });
         let context = RequestContext::CheckpointCompare {
             workspace_id,
@@ -132,12 +145,48 @@ impl WorkbenchShell {
         request_id: Option<&str>,
     ) -> bool {
         let diff = &self.state.right_panel.diff;
-        let session = self.active_workspace_session().map(|(_, session)| session);
         super::helpers::checkpoint_request_is_stale(
             context,
-            self.active_workspace_id().as_deref(),
-            session.as_deref(),
+            self.active_workspace_scope().as_ref(),
             diff.checkpoint_scope.as_ref(),
-        ) || request_id.is_some_and(|id| diff.checkpoint_token.as_deref() != Some(id))
+        ) || !matches!(
+            diff.checkpoint_load,
+            crate::right_panel::CheckpointListState::Loading
+        ) || diff.checkpoint_token.as_deref() != request_id
+    }
+
+    /// 对比失败与成功共用作用域、当前基准和在途请求校验。
+    pub(in crate::shell) fn checkpoint_compare_is_current(
+        &self,
+        context: &RequestContext,
+        request_id: Option<&str>,
+    ) -> bool {
+        let RequestContext::CheckpointCompare { from, to, .. } = context else {
+            return false;
+        };
+        let diff = &self.state.right_panel.diff;
+        !super::helpers::checkpoint_request_is_stale(
+            context,
+            self.active_workspace_scope().as_ref(),
+            diff.checkpoint_scope.as_ref(),
+        ) && matches!(&diff.base, DiffBase::Checkpoint(id) if id == from)
+            && diff.compare.loading
+            && match request_id {
+                Some(id) => diff.compare_response_is_current(id, from, to),
+                None => {
+                    diff.compare.token.is_none()
+                        && diff
+                            .compare
+                            .endpoints
+                            .as_ref()
+                            .is_some_and(|(start, end)| start == from && end == to)
+                }
+            }
+    }
+}
+
+pub(in crate::shell) fn checkpoint_endpoint(id: &str) -> CheckpointBaseline {
+    CheckpointBaseline::Checkpoint {
+        checkpoint_id: CheckpointId(id.to_owned()),
     }
 }
