@@ -68,7 +68,6 @@ $skipFileSet = [System.Collections.Generic.HashSet[string]]::new(
 )
 
 # 历史旧文件基线：Wave A1 之前主线既存的违例计数上限。
-# 历史旧文件基线：Wave A1 之前主线既存的违例计数上限。
 # Wave F1（#360）已把全仓视觉卫生清零，因此本表恒为空；后续任何新增违例都会
 # 在增量模式下直接判为回归，不再享有历史豁免。
 $LegacyBaseline = [ordered]@{

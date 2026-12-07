@@ -701,6 +701,27 @@ mod tests {
         assert_eq!(lookup("fr-FR", MsgKey::AppName), None);
     }
 
+    #[test]
+    fn handwritten_timeline_action_labels_have_no_structural_icons() {
+        // 与 scripts/verify-gui-hygiene.ps1 的 ForbiddenGlyphs 保持一致。
+        const FORBIDDEN_GLYPHS: &str = "\u{25B8}\u{25BE}\u{25CF}\u{25CB}\u{23F3}\u{26A1}\
+            \u{1F6E1}\u{1F50D}\u{270F}\u{276F}\u{1F50C}\u{1F916}\u{22B6}\u{21BA}\u{2715}\
+            \u{25A1}\u{2014}\u{25E7}\u{25E8}\u{229E}\u{25D0}\u{2699}\u{21B3}\u{21B5}\u{2191}\
+            \u{25A0}\u{23F9}\u{22EF}";
+        for label in [
+            timeline_text::APPROVAL_REJECT,
+            timeline_text::APPROVAL_ALLOW_SESSION,
+            timeline_text::APPROVAL_ALLOW_ONCE,
+            timeline_text::CHECKPOINT_VIEW_DIFF,
+            timeline_text::CHECKPOINT_REWIND,
+        ] {
+            assert!(
+                !label.contains(|ch: char| FORBIDDEN_GLYPHS.contains(ch)),
+                "手写时间线文案含禁用结构图标：{label}"
+            );
+        }
+    }
+
     /// 生成的排序表必须与 `binary_search_by` 使用的字节序一致（漂移即查找失效）。
     #[test]
     fn generated_locale_tables_are_byte_sorted() {
@@ -872,7 +893,7 @@ pub mod timeline_text {
     /// 常规「本会话允许」按钮文案。
     pub const APPROVAL_ALLOW_SESSION: &str = "本会话允许同类只读/测试";
     /// 主 CTA「允许一次」按钮文案（带 Enter 提示）。
-    pub const APPROVAL_ALLOW_ONCE: &str = "允许一次 ↵";
+    pub const APPROVAL_ALLOW_ONCE: &str = "允许一次 (Enter)";
 
     /// 拒绝并指导的输入条占位符。
     pub const APPROVAL_GUIDANCE_PLACEHOLDER: &str =
@@ -931,7 +952,7 @@ pub mod timeline_text {
     /// 检查点锚点操作按钮。
     pub const CHECKPOINT_VIEW_DIFF: &str = "查看本轮 Diff";
     /// 检查点回退按钮。
-    pub const CHECKPOINT_REWIND: &str = "回退至此轮 ↺";
+    pub const CHECKPOINT_REWIND: &str = "回退至此轮";
 
     /// 回退三选一确认框标题（绝不静默覆写工作树，03 §4）。
     pub const REWIND_CONFIRM_TITLE: &str = "选择回退方式（不会静默覆写工作树）";

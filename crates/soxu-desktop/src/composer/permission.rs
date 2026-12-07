@@ -7,10 +7,8 @@
 //! - `MASTER.md` §1.2：语义色必须配对图标或文字标签，严禁仅靠颜色区分状态。
 //!
 //! 语义枚举与色调复用 [`soxu_protocol`] 既有契约（6 档，kebab-case 序列化），
-//! 本模块只补中文标签、图标字形与「按 Agent 能力循环」的状态机，不新增协议类型。
-//!
-//! 图标说明：GPUI 侧矢量化 Lucide 图标需引入资源包（M5 后续统一接线），本阶段使用
-//! **非 Emoji 的几何字形**作为确定性占位图标，并以中文 `aria` 文案补偿无障碍语义。
+//! 本模块提供中文标签、历史兼容字形与「按 Agent 能力循环」的状态机。
+//! 桌面视图按语义色调选择 `soxu_ui::Icon` 矢量资产。
 
 use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{PermissionLevel, PermissionTone};
@@ -34,6 +32,8 @@ pub struct PermissionMeta {
     pub label: &'static str,
     /// 中文完整说明（`Alt+P` 循环提示与悬浮说明）。
     pub description: &'static str,
+    /// 仅供历史公开 API 兼容。桌面视图必须使用 `soxu_ui::Icon` 矢量资产，禁止渲染此字段。
+    pub glyph: &'static str,
     /// 语义色调（决定图标与描边颜色）。
     pub tone: PermissionTone,
 }
@@ -47,36 +47,42 @@ pub const PERMISSION_CATALOG: [PermissionMeta; 6] = [
         level: PermissionLevel::Plan,
         label: copy::composer::PERMISSION_PLAN,
         description: copy::composer::PERMISSION_PLAN_DESC,
+        glyph: "◇",
         tone: PermissionTone::Neutral,
     },
     PermissionMeta {
         level: PermissionLevel::ReadOnly,
         label: copy::composer::PERMISSION_ANALYZE,
         description: copy::composer::PERMISSION_ANALYZE_DESC,
+        glyph: "◌",
         tone: PermissionTone::Neutral,
     },
     PermissionMeta {
         level: PermissionLevel::Ask,
         label: copy::composer::PERMISSION_ASK,
         description: copy::composer::PERMISSION_ASK_DESC,
+        glyph: "\u{25D0}", // 历史兼容值，禁止用于界面渲染。
         tone: PermissionTone::Accent,
     },
     PermissionMeta {
         level: PermissionLevel::AutoEdit,
         label: copy::composer::PERMISSION_EDIT,
         description: copy::composer::PERMISSION_EDIT_DESC,
+        glyph: "◑",
         tone: PermissionTone::Warning,
     },
     PermissionMeta {
         level: PermissionLevel::FullAccess,
         label: copy::composer::PERMISSION_FULL,
         description: copy::composer::PERMISSION_FULL_DESC,
+        glyph: "\u{25CF}", // 历史兼容值，禁止用于界面渲染。
         tone: PermissionTone::Danger,
     },
     PermissionMeta {
         level: PermissionLevel::Turbo,
         label: copy::composer::PERMISSION_AUTO,
         description: copy::composer::PERMISSION_AUTO_DESC,
+        glyph: "◆",
         tone: PermissionTone::Danger,
     },
 ];
@@ -169,6 +175,11 @@ impl PermissionState {
         meta(self.current)
     }
 
+    /// 当前档位的历史兼容字形，供公开 API 调用方读取。
+    pub fn glyph(&self) -> &'static str {
+        self.meta().glyph
+    }
+
     /// 按钮无障碍文案：`执行权限：询问确认（Alt+P 循环）`。
     pub fn aria_label(&self) -> String {
         copy::composer::permission_aria(self.meta().label)
@@ -246,7 +257,7 @@ mod tests {
                 .count();
             assert_eq!(hits, 1, "{level:?} 在目录中应恰好出现一次");
         }
-        // 中文标签与说明均非空（结构图标统一走 soxu_ui::Icon，元数据不再存字形）。
+        // 中文标签与说明均非空。
         for m in PERMISSION_CATALOG {
             assert!(!m.label.is_empty());
             assert!(!m.description.is_empty());

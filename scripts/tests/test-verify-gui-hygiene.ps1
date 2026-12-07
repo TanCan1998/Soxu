@@ -14,7 +14,8 @@
     - 基准引用无法解析时必须 fail-loud（退出码 2）；
     - 存量 >750 行渲染文件只告警，本轮新增 >750 行才阻塞，-Strict 下一律阻塞；
     - 超 750 行渲染文件在 -Strict 下标记阻塞；
-    - -EmitBaseline 输出可直接回填的基线片段。
+    - -EmitBaseline 输出可直接回填的基线片段；
+    - 已提交的历史基线必须为空，使用 PowerShell AST 校验。
   夹具只落在系统临时目录，绝不触碰真实仓库源码。
 #>
 $ErrorActionPreference = "Stop"
@@ -58,6 +59,35 @@ function Assert-Exit([string]$name, [int]$actual, [int]$expected) {
   if ($actual -ne $expected) {
     $failures.Add("$name：退出码 $actual != 期望 $expected")
   }
+}
+
+function Test-LegacyBaselineEmpty([string]$ScriptContent) {
+  $tokens = $null
+  $errors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput($ScriptContent, [ref]$tokens, [ref]$errors)
+  if ($errors.Count -ne 0) { return $false }
+
+  $assignments = @($ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+      $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+      $node.Left.VariablePath.UserPath -eq 'LegacyBaseline'
+  }, $true))
+  if ($assignments.Count -ne 1) { return $false }
+
+  $assignment = $assignments[0]
+  if ($assignment.Operator -ne [System.Management.Automation.Language.TokenKind]::Equals -or
+      $assignment.Right -isnot [System.Management.Automation.Language.CommandExpressionAst]) {
+    return $false
+  }
+
+  $hashtableAst = $assignment.Right.Expression
+  if ($hashtableAst -is [System.Management.Automation.Language.ConvertExpressionAst] -and
+      $hashtableAst.Type.TypeName.FullName -eq 'ordered') {
+    $hashtableAst = $hashtableAst.Child
+  }
+  return ($hashtableAst -is [System.Management.Automation.Language.HashtableAst] -and
+    $hashtableAst.KeyValuePairs.Count -eq 0)
 }
 
 try {
@@ -174,10 +204,29 @@ try {
   $newBig = Invoke-Hygiene @("-BaseRef", "HEAD") $gitRepo
   Assert-Exit "新增超 750 行阻塞" $newBig.ExitCode 1
   Assert-Contains "新增超 750 行阻塞" $newBig.Output "[BLOCK]"
+
   # Wave F1 收口：历史基线必须保持为空，防止重新引入文件级违例豁免。
   $scriptText = Get-Content -LiteralPath $scriptPath -Raw -Encoding utf8
-  if ($scriptText -match '\$LegacyBaseline = \[ordered\]@\{\s*"') {
+  if (-not (Test-LegacyBaselineEmpty $scriptText)) {
     $failures.Add("历史基线必须为空：不得重新引入渲染文件级豁免")
+  }
+
+  $commentedNonEmpty = @'
+$LegacyBaseline = [ordered]@{
+  # 前导注释
+  "crates/soxu-desktop/src/foo.rs" = 1
+}
+'@
+  $nonEmptyBaselineCases = @(
+    @{ Name = "含前导注释的非空基线"; Source = $commentedNonEmpty },
+    @{ Name = "含单引号键的非空基线"; Source = '$LegacyBaseline = [ordered]@{ ''crates/soxu-desktop/src/foo.rs'' = 1 }' },
+    @{ Name = "缺少基线赋值"; Source = '# $LegacyBaseline = [ordered]@{}' },
+    @{ Name = "含语法错误的基线脚本"; Source = '$LegacyBaseline = [ordered]@{}; if (' }
+  )
+  foreach ($case in $nonEmptyBaselineCases) {
+    if (Test-LegacyBaselineEmpty $case.Source) {
+      $failures.Add("$($case.Name)：不应通过空基线校验")
+    }
   }
 } finally {
   if (Test-Path -LiteralPath $tempRoot) {
@@ -191,5 +240,5 @@ if ($failures.Count -gt 0) {
   exit 1
 }
 
-Write-Host "[gui-hygiene-test] PASS：正向放行 1 项 + 负向拦截 9 项 + 体量阻塞 1 项 + 基线输出 1 项 + 白名单/透明黑///字面量/基准 fail-loud/存量体量 7 项" -ForegroundColor Green
+Write-Host "[gui-hygiene-test] PASS：正向放行 1 项 + 负向拦截 9 项 + 体量阻塞 1 项 + 基线输出 1 项 + 白名单/透明黑///字面量/基准 fail-loud/存量体量 7 项 + 空基线 AST 正向 1 项和负向 4 项" -ForegroundColor Green
 exit 0
