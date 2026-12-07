@@ -14,6 +14,7 @@ impl WorkbenchShell {
             if self.daemon.snapshot_refresh.as_deref() == Some(resolution.request_id.as_str()) {
                 self.daemon.snapshot_refresh = None;
             }
+            let transport_uncertain = matches!(&resolution.outcome, RequestOutcome::Transport(_));
             match resolution.outcome {
                 RequestOutcome::SnapshotReconciled {
                     snapshot,
@@ -44,6 +45,9 @@ impl WorkbenchShell {
                     cx,
                 ),
                 RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
+                    if transport_uncertain {
+                        self.query_git_operation_status(resolution.context.as_ref(), cx);
+                    }
                     self.on_request_failed(
                         resolution.kind,
                         resolution.context,
@@ -75,6 +79,9 @@ impl WorkbenchShell {
             error.summary_zh.trim(),
             error.remediation_zh.trim()
         );
+        if self.apply_overlay_failure(kind, context.as_ref(), &message, cx) {
+            self.sync_chrome(cx);
+        }
         match (kind, context) {
             (
                 PendingRequestKind::UpdatePreferences,
@@ -91,13 +98,23 @@ impl WorkbenchShell {
             }
             (
                 PendingRequestKind::ListSchedules,
-                Some(RequestContext::Schedules { workspace_id }),
+                Some(RequestContext::Schedules {
+                    workspace_id,
+                    generation,
+                }),
             ) => {
-                self.set_schedule_result(
-                    &workspace_id,
-                    schedules::SchedulePanel::Failed(message),
-                    cx,
-                );
+                self.set_schedule_result(&workspace_id, Some(generation), Err(message), cx);
+            }
+            (
+                PendingRequestKind::ScheduleCreate,
+                Some(RequestContext::ScheduleCreate { workspace_id }),
+            )
+            | (
+                PendingRequestKind::ScheduleAction,
+                Some(RequestContext::ScheduleAction { workspace_id, .. }),
+            ) => {
+                // 写失败保留列表与表单草稿，只把原因显在错误行。
+                self.fail_schedule_write(&workspace_id, message, cx);
             }
             (PendingRequestKind::SubmitTurn, _) => {
                 self.composer
@@ -191,6 +208,8 @@ impl WorkbenchShell {
                 | PendingRequestKind::ScriptInspect,
                 Some(context),
             ) => self.apply_inspector_failure(&context, request_id, error, cx),
+            (PendingRequestKind::ClaimPairing, _) => self.state.pairing.claim_settled(Err(message)),
+            (PendingRequestKind::PairingRevoke, _) => self.settle_pairing_revoke(None, cx),
             _ => {}
         }
     }
@@ -204,6 +223,10 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.apply_overlay_result(kind, context.as_ref(), result, cx) {
+            self.sync_chrome(cx);
+            return;
+        }
         if kind == PendingRequestKind::GetStateSnapshot {
             let error = unexpected_result_error();
             self.push_error_toast(
@@ -252,17 +275,34 @@ impl WorkbenchShell {
             }
             (
                 PendingRequestKind::ListSchedules,
-                Some(RequestContext::Schedules { workspace_id }),
+                Some(RequestContext::Schedules {
+                    workspace_id,
+                    generation,
+                }),
             ) => {
-                let panel = match result {
-                    RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(list))
-                        if list.workspace_id == workspace_id =>
-                    {
-                        schedules::SchedulePanel::Loaded(list.schedules.clone())
-                    }
-                    _ => schedules::SchedulePanel::Failed(unexpected_result_error().summary_zh),
-                };
-                self.set_schedule_result(&workspace_id, panel, cx);
+                let rows =
+                    match result {
+                        RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(
+                            list,
+                        )) if list.workspace_id == workspace_id => Ok(list.schedules.clone()),
+                        _ => Err(unexpected_result_error().summary_zh),
+                    };
+                self.set_schedule_result(&workspace_id, Some(generation), rows, cx);
+                return;
+            }
+            (
+                PendingRequestKind::ScheduleCreate,
+                Some(RequestContext::ScheduleCreate { workspace_id }),
+            )
+            | (
+                PendingRequestKind::ScheduleAction,
+                Some(RequestContext::ScheduleAction { workspace_id, .. }),
+            ) => {
+                let _ = workspace_id;
+                self.reload_schedules(cx);
+                self.settle_schedule_form();
+                let label = kind.success_label().to_owned();
+                self.toasts_push(ToastLevel::Success, label, None, cx);
                 return;
             }
             (
@@ -427,38 +467,21 @@ impl WorkbenchShell {
                 }
                 return;
             }
+            (PendingRequestKind::ClaimPairing, Some(RequestContext::ClaimPairing { .. })) => {
+                self.settle_claim_pairing(result, window, cx);
+                return;
+            }
+            (
+                PendingRequestKind::PairingRevoke,
+                Some(RequestContext::PairingRevoke { device_id }),
+            ) => {
+                self.settle_pairing_revoke(Some(device_id.as_str()), cx);
+                self.dispatch_workbench(WorkbenchAction::RefreshSnapshot, window, cx);
+                return;
+            }
             _ => {}
         }
         let label = kind.success_label().to_owned();
         self.toasts_push(ToastLevel::Success, label, None, cx);
-    }
-
-    pub(super) fn push_error_toast(
-        &mut self,
-        title: &str,
-        summary: String,
-        remediation: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.toasts_push(
-            ToastLevel::Danger,
-            format!("{title}：{summary}"),
-            Some(remediation),
-            cx,
-        );
-    }
-
-    pub(super) fn toasts_push(
-        &mut self,
-        level: ToastLevel,
-        title: String,
-        detail: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.state.toasts.push(level, title, detail, self.now_ms);
-        let palette = theme_state::current(cx).palette();
-        self.overlay_host
-            .update(cx, |host, cx| host.sync(&self.state, palette, cx));
-        cx.notify();
     }
 }

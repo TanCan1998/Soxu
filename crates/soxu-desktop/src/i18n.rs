@@ -1369,6 +1369,627 @@ pub mod composer_text {
     }
 }
 
+/// Wave E2 设置、弹窗与自动化文案。
+pub mod wave_e2_text {
+    pub(crate) const COMMIT_SUMMARY_PLACEHOLDER: &str = "提交简述（4~72 字）";
+    pub(crate) const COMMIT_SCOPE_PLACEHOLDER: &str = "范围，例如 desktop";
+    pub(crate) const SCHEDULE_NAME_PLACEHOLDER: &str = "调度名称";
+    pub(crate) const SCHEDULE_VALUE_PLACEHOLDER: &str = "节奏取值";
+    pub(crate) const SCHEDULE_AGENT_PLACEHOLDER: &str = "目标 agent";
+    pub(crate) const SCHEDULE_PROMPT_PLACEHOLDER: &str = "触发指令";
+    pub(crate) const GIT_WRITE_PROTOCOL_UNAVAILABLE: &str = "当前协议未声明 Git 写入能力。";
+
+    pub(crate) const COMMIT_SCOPE_NONE: &str = "无范围";
+    pub(crate) const SCHEDULE_INTERVAL: &str = "固定周期";
+    pub(crate) const SCHEDULE_HEARTBEAT: &str = "空闲心跳";
+    pub(crate) const SCHEDULE_INTERVAL_SECONDS: &str = "间隔秒数（60 ~ 2592000）";
+    pub(crate) const SCHEDULE_CRON_EXAMPLE: &str = "cron 表达式，例如 0 3 * * *";
+    pub(crate) const SCHEDULE_HEARTBEAT_SECONDS: &str = "心跳间隔秒数（30 ~ 2592000）";
+    pub(crate) const SCHEDULE_CADENCE_REQUIRED: &str = "请填写调度节奏取值";
+    pub(crate) const SCHEDULE_INTEGER_REQUIRED: &str = "间隔必须是整数秒";
+    pub(crate) fn schedule_interval_invalid(error: impl std::fmt::Display) -> String {
+        format!("间隔不在协议允许区间：{error}")
+    }
+    pub(crate) fn schedule_cron_invalid(error: impl std::fmt::Display) -> String {
+        format!("cron 表达式非法：{error}")
+    }
+    pub(crate) fn schedule_name_invalid(error: impl std::fmt::Display) -> String {
+        format!("名称非法：{error}")
+    }
+    pub(crate) fn schedule_total(first: impl std::fmt::Display) -> String {
+        format!("共 {} 条调度定义", first)
+    }
+    pub(crate) const SCHEDULE_CREATE: &str = "新建调度";
+    pub(crate) const SCHEDULE_EMPTY: &str = "当前工作区还没有调度定义";
+    pub(crate) const SCHEDULE_ACTIVE: &str = "运行中";
+    pub(crate) const SCHEDULE_DISABLED: &str = "已停用";
+    pub(crate) const SCHEDULE_EXPIRED: &str = "已过期";
+    pub(crate) fn schedule_timing(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+        third: impl std::fmt::Display,
+    ) -> String {
+        format!("{} · 下次 {}{}", first, second, third)
+    }
+    pub(crate) const SCHEDULE_UNPLANNED: &str = "未排期";
+    pub(crate) fn schedule_last_run(first: impl std::fmt::Display) -> String {
+        format!(" · 上次 {}", first)
+    }
+    pub(crate) const SCHEDULE_DISABLE: &str = "停用";
+    pub(crate) const SCHEDULE_RESUME: &str = "恢复";
+    pub(crate) const SCHEDULE_RUN_NOW: &str = "立即运行";
+    pub(crate) const SCHEDULE_DELETE: &str = "删除";
+    pub(crate) const SCHEDULE_CRON_TIMING: &str = "cron 的下三次运行时间由守护进程在创建后返回";
+    pub(crate) fn schedule_expected_run(at: impl std::fmt::Display) -> String {
+        format!("预计运行：{at}")
+    }
+    pub(crate) const SCHEDULE_SUBMIT: &str = "提交调度";
+    pub(crate) fn schedule_every_seconds(every_seconds: impl std::fmt::Display) -> String {
+        format!("每 {every_seconds} 秒")
+    }
+    pub(crate) fn schedule_heartbeat_seconds(every_seconds: impl std::fmt::Display) -> String {
+        format!("心跳 {every_seconds} 秒")
+    }
+    pub(crate) const SECTION_APPEARANCE: &str = "外观与主题";
+    pub(crate) const SECTION_FONTS: &str = "字体与排版";
+    pub(crate) const SECTION_AGENTS: &str = "代理与路由器";
+    pub(crate) const SECTION_WORKSPACE: &str = "工作区与 Git";
+    pub(crate) const SECTION_SECURITY: &str = "安全与审批红线";
+    pub(crate) const SECTION_REMOTE: &str = "移动遥控与配对";
+    pub(crate) const SECTION_SHORTCUTS: &str = "快捷键与关于";
+    pub(crate) const SETTING_THEME: &str = "主题模式";
+    pub(crate) const SETTING_LOCALE: &str = "界面语言";
+    pub(crate) const SETTING_ACCENT: &str = "主题强调色";
+    pub(crate) const SETTING_DENSITY: &str = "界面密度";
+    pub(crate) const SETTING_LINE_HEIGHT: &str = "正文行距";
+    pub(crate) const SETTING_TIMESTAMPS: &str = "时间戳显示风格";
+    pub(crate) const SETTING_PANEL_WIDTH: &str = "侧栏宽度重置";
+    pub(crate) const SETTING_REDUCE_MOTION: &str = "减弱动效";
+    pub(crate) const SETTING_UI_FONT: &str = "界面字体";
+    pub(crate) const SETTING_UI_FONT_SIZE: &str = "UI 字号";
+    pub(crate) const SETTING_CODE_FOLLOW: &str = "代码字体跟随界面字体";
+    pub(crate) const SETTING_CODE_FONT: &str = "代码字体";
+    pub(crate) const SETTING_CODE_FONT_SIZE: &str = "代码字号";
+    pub(crate) const SETTING_TAB_SIZE: &str = "制表符宽度";
+    pub(crate) const SETTING_LINE_NUMBERS: &str = "显示代码行号";
+    pub(crate) const SETTING_WRAP: &str = "自动换行";
+    pub(crate) const SETTING_LIGATURES: &str = "连字";
+    pub(crate) const SETTING_ENVIRONMENT: &str = "协同与原生直连检测";
+    pub(crate) const SETTING_PROBE_INTERVAL: &str = "后台健康探测间隔";
+    pub(crate) const SETTING_COMPRESSION: &str = "上下文压缩建议阈值";
+    pub(crate) const SETTING_CLI_HEALTH: &str = "原生代理健康清单";
+    pub(crate) const SETTING_DEFAULT_BRANCH: &str = "默认基准分支";
+    pub(crate) const SETTING_WORKTREE_LOCATION: &str = "隔离工作树创建目录规则";
+    pub(crate) const SETTING_SHARED_CARGO: &str = "跨工作树共享 Rust 编译缓存";
+    pub(crate) const SETTING_CLOSE_WARNING: &str = "关闭前未提交提醒";
+    pub(crate) const SETTING_AUTO_CHECKPOINT: &str = "自动保存检查点";
+    pub(crate) const SETTING_COMMIT_EMOJI: &str = "提交表情前缀";
+    pub(crate) const SETTING_PERMISSION: &str = "默认权限档位";
+    pub(crate) const SETTING_COMMAND_TIMEOUT: &str = "命令执行超时限制";
+    pub(crate) const SETTING_REDACT_HOME: &str = "界面主目录脱敏折叠";
+    pub(crate) const SETTING_REDLINE: &str = "高危破坏性命令只读锁";
+    pub(crate) const SETTING_LAN: &str = "局域网直连服务";
+    pub(crate) const SETTING_IDLE_LOCK: &str = "空闲自动锁定超时";
+    pub(crate) const SETTING_PAIRING: &str = "二维码与 6 位动态配对码";
+    pub(crate) const SETTING_DEVICES: &str = "已授权手机在线列表";
+    pub(crate) const SETTING_SHORTCUTS: &str = "分类快捷键对照表";
+    pub(crate) const SETTING_VERSIONS: &str = "版本与协议信息";
+    pub(crate) const SETTING_ONBOARDING: &str = "重开新手三步引导";
+    pub(crate) const SETTING_PALETTE: &str = "7 级色彩令牌自检表";
+    pub(crate) const SETTING_RESET_ALL: &str = "恢复全部默认设置";
+    pub(crate) const THEME_DARK: &str = "纯黑深色";
+    pub(crate) const THEME_LIGHT: &str = "纯净浅色";
+    pub(crate) const THEME_SYSTEM: &str = "跟随系统";
+    pub(crate) const ACCENT_JADE: &str = "翡翠";
+    pub(crate) const ACCENT_OCEAN: &str = "海洋";
+    pub(crate) const ACCENT_VIOLET: &str = "紫罗兰";
+    pub(crate) const ACCENT_AMBER: &str = "琥珀";
+    pub(crate) const ACCENT_ROSE: &str = "玫瑰";
+    pub(crate) const ACCENT_CYAN: &str = "青蓝";
+    pub(crate) const ACCENT_CUSTOM: &str = "自定义";
+    pub(crate) const DENSITY_COMPACT: &str = "紧凑";
+    pub(crate) const DENSITY_COMFORTABLE: &str = "舒适";
+    pub(crate) const DENSITY_STANDARD: &str = "标准";
+    pub(crate) const DENSITY_RELAXED: &str = "宽松";
+    pub(crate) const TIME_RELATIVE: &str = "相对时间";
+    pub(crate) const TIME_ABSOLUTE: &str = "绝对时间";
+    pub(crate) const WORKTREE_SIBLING: &str = "同级目录";
+    pub(crate) const WORKTREE_CENTRAL: &str = "集中管理";
+    pub(crate) const PERMISSION_PLAN: &str = "计划";
+    pub(crate) const PERMISSION_READ: &str = "只读";
+    pub(crate) const PERMISSION_ASK: &str = "询问";
+    pub(crate) const PERMISSION_EDIT: &str = "自动编辑";
+    pub(crate) const PERMISSION_FULL: &str = "完全访问";
+    pub(crate) const SECONDS_15: &str = "15 秒";
+    pub(crate) const SECONDS_30: &str = "30 秒";
+    pub(crate) const SECONDS_60: &str = "60 秒";
+    pub(crate) const ENVIRONMENT_MAGPIE_SHARED: &str = "Magpie 托管（共享路由）";
+    pub(crate) const ENVIRONMENT_STANDALONE: &str = "原生独立直连";
+    pub(crate) const ENVIRONMENT_UNKNOWN: &str = "场景未知";
+    pub(crate) const DIAGNOSTICS_UNPROBED: &str = "尚未探测";
+    pub(crate) const ENVIRONMENT_MODE_HINT: &str =
+        "Magpie 已安装时走共享网关；缺失时无缝降级为原生目录扫描";
+    pub(crate) const DIAGNOSTICS_RESCAN: &str = "重新探测";
+    pub(crate) const PERSISTENCE_ONLY: &str = "仅配置持久化（待运行态接入）";
+    pub(crate) const FONT_PREVIEW_ONLY: &str = "预览即时更新，其余界面待运行态接入";
+    pub(crate) const COMPRESSION_HINT: &str = "当前协议没有压缩建议阈值的设置字段";
+    pub(crate) const COMPRESSION_READ_ONLY: &str = "只读：暂无持久化字段";
+    pub(crate) const DIAGNOSTICS_RESCAN_HINT: &str = "尚未探测：点击上方「重新探测」";
+    pub(crate) const DIAGNOSTICS_CLI_EMPTY: &str = "未探测到任何原生 CLI";
+    pub(crate) const VERSION_UNKNOWN: &str = "版本未知";
+    pub(crate) const CLI_INSTALLED: &str = "已安装";
+    pub(crate) const CLI_NOT_INSTALLED: &str = "未安装";
+    pub(crate) const THEME_MODE_HINT: &str = "纯黑深色 / 纯净浅色 / 跟随系统";
+    pub(crate) const LOCALE_HINT: &str = "可扩展语言注册表；点击切换并随偏好持久化";
+    pub(crate) const ACCENT_CUSTOM_HINT: &str = "当前使用自定义强调色";
+    pub(crate) const ACCENT_HEX_HINT: &str = "输入 #RRGGBB 后应用自定义强调色";
+    pub(crate) const ACCENT_HEX_FORMAT: &str = "#RRGGBB";
+    pub(crate) const ACCENT_HEX_INVALID: &str = "请输入 # 开头的 6 位十六进制色值";
+    pub(crate) const ACCENT_HEX_APPLY: &str = "应用色值";
+    pub(crate) const ACCENT_PRESET_HINT: &str = "6 款预设与 Web/移动端同源";
+    pub(crate) const DENSITY_HINT: &str = "紧凑适合小屏与长列表";
+    pub(crate) const PANEL_WIDTH_HINT: &str = "恢复设计令牌默认宽度";
+    pub(crate) const RESET: &str = "重置";
+    pub(crate) const REDUCE_MOTION_HINT: &str = "关闭主题过渡与位移动效，仅保留即时状态变化";
+    pub(crate) const FONT_LXGW: &str = "霞鹜文楷";
+    pub(crate) const FONT_SYSTEM_SANS: &str = "系统无衬线";
+    pub(crate) const TAB_TWO_SPACES: &str = "2 空格";
+    pub(crate) const TAB_FOUR_SPACES: &str = "4 空格";
+    pub(crate) const UI_FONT_HINT: &str = "字体族改变会立即刷新全局排版配置";
+    pub(crate) const UI_FONT_SIZE_HINT: &str = "12~17px，改动同时刷新窗口 rem 基准";
+    pub(crate) const CODE_FOLLOWS_UI: &str = "代码样张使用界面字体族，代码字号仍可单独调节";
+    pub(crate) const CODE_INDEPENDENT: &str = "独立选择代码字体，预览即时更新";
+    pub(crate) const FOLLOW: &str = "跟随";
+    pub(crate) const CODE_FOLLOW_DISABLED_HINT: &str = "当前已跟随界面字体";
+    pub(crate) const FONT_PREVIEW_UI: &str = "界面样张  Soxu 工作台 Aa 0123";
+    pub(crate) const FONT_PREVIEW_CODE: &str =
+        "let message = \"你好，Soxu\";\nprintln!(\"{message}\");";
+    pub(crate) const MINUTES_5: &str = "5 分钟";
+    pub(crate) const MINUTES_15: &str = "15 分钟";
+    pub(crate) const MINUTES_30: &str = "30 分钟";
+    pub(crate) const IDLE_LOCK_HINT: &str = "移动端无操作超过该时长后自动锁定并重新验证";
+    pub(crate) const PAIRING_SETTING_HINT: &str =
+        "在配对弹窗中生成一次性载荷、查看倒计时并吊销设备";
+    pub(crate) const OPEN_PAIRING: &str = "打开配对弹窗";
+    pub(crate) const DEVICES_EMPTY: &str = "还没有已授权设备";
+    pub(crate) const DEVICE_REVOKED: &str = "已吊销";
+    pub(crate) const ONLINE: &str = "在线";
+    pub(crate) const OFFLINE: &str = "离线";
+    pub(crate) fn authorized_phone_list(
+        online: impl std::fmt::Display,
+        first: impl std::fmt::Display,
+    ) -> String {
+        format!("已授权手机在线列表（{online} / {} 在线）", first)
+    }
+    pub(crate) const SECONDS_120: &str = "120 秒";
+    pub(crate) const SECONDS_300: &str = "300 秒";
+    pub(crate) const TIME_UNLIMITED: &str = "无限制";
+    pub(crate) const REDLINE_LOCKED: &str = "高危破坏性命令只读锁（不可关闭）";
+    pub(crate) const REDLINE_HINT: &str =
+        "删除、格式化、重置未合并提交等动作固定走审批票据与 Safety 快照，不提供偏好开关";
+    pub(crate) const RESET_DEFAULTS: &str = "恢复默认";
+    pub(crate) const SHORTCUT_RECORD_HINT: &str = "请选择未占用的主修饰键 + Shift + 字母";
+    pub(crate) const SURFACE_INSET: &str = "最底层画布内嵌";
+    pub(crate) const SURFACE_CANVAS: &str = "主画布";
+    pub(crate) const SURFACE_SIDEBAR: &str = "侧栏/导航轨";
+    pub(crate) const SURFACE_CARD: &str = "卡片与面板";
+    pub(crate) const SURFACE_RAISED: &str = "浮起表面";
+    pub(crate) const SURFACE_FLOATING: &str = "浮层与对话框";
+    pub(crate) const SURFACE_TERMINAL: &str = "终端与命令输出";
+    pub(crate) const SHORTCUT_GROUP_SEARCH: &str = "全局搜索";
+    pub(crate) const SHORTCUT_GROUP_NAVIGATION: &str = "布局与导航";
+    pub(crate) const SHORTCUT_GROUP_COMPOSER: &str = "输入舱与审阅";
+    pub(crate) const SHORTCUT_SEARCH: &str = "打开全局搜索";
+    pub(crate) const SHORTCUT_RESULT_MOVE: &str = "移动搜索结果选中项";
+    pub(crate) const SHORTCUT_RESULT_GROUP: &str = "跳到相邻搜索分组";
+    pub(crate) const SHORTCUT_TOGGLE_SIDEBAR: &str = "切换左侧栏";
+    pub(crate) const SHORTCUT_TOGGLE_INSPECTOR: &str = "切换右侧检视器";
+    pub(crate) const SHORTCUT_CYCLE_TABS: &str = "切换会话页签";
+    pub(crate) const SHORTCUT_CLOSE_TAB: &str = "关闭当前会话页签";
+    pub(crate) const SHORTCUT_SEND: &str = "发送或按当前模式投递";
+    pub(crate) const SHORTCUT_NEWLINE: &str = "插入换行";
+    pub(crate) const SHORTCUT_QUEUE: &str = "运行中将消息入队";
+    pub(crate) const SHORTCUT_STEER: &str = "运行中纠偏";
+    pub(crate) const SHORTCUT_INTERRUPT: &str = "运行中中断并投递";
+    pub(crate) const SHORTCUT_REVIEW_TAB: &str = "切换检视器页签";
+    pub(crate) const SHORTCUT_REVIEW_FILTER: &str = "聚焦检视器过滤框";
+    pub(crate) const SHORTCUT_EXTRA_HINT: &str =
+        "全局搜索默认快捷键始终可用；录制的附加键仅本次启动有效";
+    pub(crate) const VERSIONS_HINT: &str = "桌面端与守护进程协议版本必须一致，否则握手会失败";
+    pub(crate) fn desktop_version(first: impl std::fmt::Display) -> String {
+        format!("桌面端 {}", first)
+    }
+    pub(crate) fn protocol_version(first: impl std::fmt::Display) -> String {
+        format!("协议 v{}", first)
+    }
+    pub(crate) const ONBOARDING_REOPEN_HINT: &str = "清除本机完成标记后立即重新展示引导卡片";
+    pub(crate) const ONBOARDING_REOPEN: &str = "重新引导";
+    pub(crate) const PALETTE_SELF_CHECK_HINT: &str = "显示纯黑主题七级表面的令牌值";
+    pub(crate) const PALETTE_EXPAND: &str = "展开色彩令牌";
+    pub(crate) const PALETTE_COLLAPSE: &str = "收起色彩令牌";
+    pub(crate) const RESET_ALL_HINT: &str = "保留当前界面语言，其余偏好回到设计默认值";
+    pub(crate) const WORKSPACE_WRITE_HINT: &str =
+        "以上开关只改偏好；实际写入仍需经过审批红线与票据校验";
+    pub(crate) const SETTINGS_NO_MATCH: &str = "没有匹配的分区";
+    pub(crate) const SETTINGS_TITLE: &str = "设置";
+    pub(crate) const SETTINGS_CLOSE: &str = "关闭设置";
+    pub(crate) const DIAGNOSTICS_COPY_EMPTY: &str = "暂无可复制的诊断";
+    pub(crate) const DIAGNOSTICS_COPY_HINT: &str = "请先点击「重新探测」";
+    pub(crate) const DIAGNOSTICS_COPIED: &str = "环境摘要已复制";
+    pub(crate) const COMMIT_GATE_FAILED: &str = "提交门禁未通过";
+    pub(crate) const COMMIT_GATE_HINT: &str = "请补齐简述、勾选文件并确保范围只含 [a-z0-9_/-]";
+    pub(crate) const COMMIT_PLAN_STALE: &str = "提交计划已失效";
+    pub(crate) const GIT_REPREVIEW_HINT: &str = "请重新生成预演后再执行";
+    pub(crate) const REWIND_SELECT_FIRST: &str = "请先选择回退目标";
+    pub(crate) const REWIND_PLAN_UNAVAILABLE: &str = "回退计划不可用";
+    pub(crate) const REWIND_REPREVIEW_HINT: &str = "请重新生成回退计划";
+    pub(crate) fn commit_first_line(first: impl std::fmt::Display) -> String {
+        format!("首行：{}", first)
+    }
+    pub(crate) fn commit_file_count(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("变更文件（{} / {} 已勾选）", first, second)
+    }
+    pub(crate) const COMMIT_FILES_EMPTY: &str =
+        "右栏暂无可见变更：先在右栏 Diff 页签选择基准或刷新清单";
+    pub(crate) const COMMIT_FIRST_LINE_GATE: &str = "首行格式";
+    pub(crate) const COMMIT_SCOPE_GATE: &str = "范围合法";
+    pub(crate) const COMMIT_PATH_GATE: &str = "无个人路径";
+    pub(crate) const COMMIT_SECRET_GATE: &str = "密钥扫描";
+    pub(crate) const COMMIT_FORMAT_HINT: &str = "范围仅允许 [a-z0-9_/-]；首行 4~72 字";
+    pub(crate) const COMMIT_PLAN_IDLE: &str = "尚未生成提交计划：门禁通过后可预演";
+    pub(crate) const COMMIT_PLAN_LOADING: &str = "正在生成提交计划…";
+    pub(crate) fn commit_plan_identity(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+        third: impl std::fmt::Display,
+    ) -> String {
+        format!("计划 {} · 分支 {} · 父提交 {}", first, second, third)
+    }
+    pub(crate) fn plan_blocker(first: impl std::fmt::Display) -> String {
+        format!("阻断：{}", first)
+    }
+    pub(crate) fn commit_plan_requirements(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("提交校验：{} 个钩子 · 签名要求 {}", first, second)
+    }
+    pub(crate) const YES: &str = "是";
+    pub(crate) const NO: &str = "否";
+    pub(crate) fn commit_plan_expiry(first: impl std::fmt::Display) -> String {
+        format!("计划有效期至 {}，过期需重新预演", first)
+    }
+    pub(crate) const COMMIT_PREVIEW_GATE_HINT: &str =
+        "执行前必须先预演：预演会固化本计划的文件集合与提交消息摘要";
+    pub(crate) const COMMIT_SELECTION_HINT: &str = "提交只影响勾选路径，未勾选的暂存变更保持原样";
+    pub(crate) const COMMIT_PREVIEW: &str = "生成预演";
+    pub(crate) const COMMIT_EXECUTE: &str = "立即提交";
+    pub(crate) const DIAGNOSTICS_UNAVAILABLE: &str = "当前守护进程未提供环境诊断能力";
+    pub(crate) const HISTORY_UNAVAILABLE: &str = "当前守护进程未提供原生历史能力";
+    pub(crate) const CAPABILITY_HINT: &str =
+        "请升级守护进程或等待连接恢复后重试；界面不会把未协商能力当作可用";
+    pub(crate) const PAIRING_CLAIMED: &str = "配对已认领";
+    pub(crate) const PAIRING_CLAIM_FAILED: &str = "认领配对失败";
+    pub(crate) const HISTORY_UNGROUPED: &str = "未分组";
+    pub(crate) const HISTORY_TURNS_UNAVAILABLE: &str = "协议未提供轮次数";
+    pub(crate) const DIAGNOSTICS_METRICS: &str = "四项指标";
+    pub(crate) const DIAGNOSTICS_MODE: &str = "环境模式";
+    pub(crate) const DIAGNOSTICS_GATEWAY: &str = "网关探测";
+    pub(crate) const DIAGNOSTICS_MCP: &str = "MCP 路由";
+    pub(crate) const DIAGNOSTICS_SKILLS: &str = "Skill 路由";
+    pub(crate) const CLI_HEALTH_MATRIX: &str = "双列健康矩阵";
+    pub(crate) const ENV_PRESENCE: &str = "启动环境变量透视（仅显示是否设置）";
+    pub(crate) const ENV_PRESENT: &str = "已设置";
+    pub(crate) const ENV_ABSENT: &str = "未设置";
+    pub(crate) const GIT_STATUS_LOADED: &str = "已读取 Git 操作状态";
+    pub(crate) const GIT_STATUS_FAILED: &str = "读取 Git 操作状态失败";
+    pub(crate) const GIT_TARGET_MISMATCH: &str = "守护进程返回的计划目标不匹配。请重新预演。";
+    pub(crate) const COMMIT_STATS_UNKNOWN: &str = "行数未提供";
+    pub(crate) const COMMIT_BODY_PLACEHOLDER: &str = "提交正文（可选）";
+    pub(crate) const REWIND_SCOPE_CHECKPOINT: &str = "从检查点恢复工作树";
+    pub(crate) const REWIND_SCOPE_SAFETY_TREE: &str = "从安全快照恢复工作树";
+    pub(crate) const REWIND_SCOPE_SAFETY_INDEX: &str = "从安全快照恢复暂存区";
+    pub(crate) const REWIND_SAFETY_ID: &str = "输入已有安全快照标识";
+    pub(crate) fn commit_toggle_file(path: &str) -> String {
+        format!("切换提交文件选择：{path}")
+    }
+    pub(crate) const INBOX_APPROVAL_PENDING: &str = "待审批";
+    pub(crate) const INBOX_ANSWER_PENDING: &str = "待回答";
+    pub(crate) const ALL: &str = "全部";
+    pub(crate) const INBOX_APPROVAL: &str = "审批";
+    pub(crate) const INBOX_QUESTION: &str = "提问";
+    pub(crate) fn rewind_checkpoint_label(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("Turn {} · {} 个文件", first, second)
+    }
+    pub(crate) const INBOX_TITLE: &str = "待处理分诊";
+    pub(crate) fn unread_count(first: impl std::fmt::Display) -> String {
+        format!("未读 {}", first)
+    }
+    pub(crate) const INBOX_EMPTY: &str = "当前过滤下没有待处理条目";
+    pub(crate) const READ: &str = "已读";
+    pub(crate) const UNREAD: &str = "未读";
+    pub(crate) fn inbox_project_session(
+        project: impl std::fmt::Display,
+        session_id: impl std::fmt::Display,
+    ) -> String {
+        format!("{project} · 会话 {session_id}")
+    }
+    pub(crate) fn inbox_session(session_id: impl std::fmt::Display) -> String {
+        format!("会话 {session_id}")
+    }
+    pub(crate) const INBOX_JUMP: &str = "跳转会话";
+    pub(crate) const INBOX_MARK_READ: &str = "标为已读";
+    pub(crate) const LAN_ADDRESS_REDACTED: &str = "内网地址已折叠";
+    pub(crate) const ENVIRONMENT_MAGPIE: &str = "Magpie 托管";
+    pub(crate) const PROBE_AVAILABLE: &str = "可用";
+    pub(crate) const PROBE_MISSING: &str = "缺失";
+    pub(crate) const PROBE_UNREADABLE: &str = "不可读";
+    pub(crate) const PROBE_INVALID: &str = "格式非法";
+    pub(crate) const PROBE_UNCHECKED: &str = "未检测";
+    pub(crate) const DIAGNOSTICS_PRIVACY: &str = "只读 · 敏感键已脱敏 · 内网地址已折叠";
+    pub(crate) const DIAGNOSTICS_TITLE: &str = "本机启动环境与路由";
+    pub(crate) const DIAGNOSTICS_COPY: &str = "复制摘要";
+    pub(crate) const DIAGNOSTICS_IDLE: &str = "尚未请求诊断";
+    pub(crate) const DIAGNOSTICS_LOADING: &str = "正在探测本机环境…";
+    pub(crate) fn gateway_reachable_latency(latency: impl std::fmt::Display) -> String {
+        format!("网关可达 {latency}ms")
+    }
+    pub(crate) const GATEWAY_REACHABLE: &str = "网关可达";
+    pub(crate) const GATEWAY_UNREACHABLE: &str = "网关不可达";
+    pub(crate) const GATEWAY_UNCHECKED: &str = "网关未探测";
+    pub(crate) fn mcp_counts(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("MCP 共享 {} / 直连 {}", first, second)
+    }
+    pub(crate) fn skill_counts(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("Skill 路由 {} / 直连 {}", first, second)
+    }
+    pub(crate) fn inspector_mcp_entries(mcp_label: impl std::fmt::Display) -> String {
+        format!("MCP 服务清单：{mcp_label}")
+    }
+    pub(crate) fn inspector_skill_entries(label: impl std::fmt::Display) -> String {
+        format!("Skill 路由表：{label}")
+    }
+    pub(crate) const THINKING_SUPPORT: &str = "思考档";
+    pub(crate) const STEER_SUPPORT: &str = "热纠偏";
+    pub(crate) const HISTORY_SUPPORT: &str = "历史可读";
+    pub(crate) const HISTORY_TITLE: &str = "本机原生历史（只读）";
+    pub(crate) const HISTORY_FETCH: &str = "读取最近 50 条";
+    pub(crate) const CLI_CAPABILITY_MISSING: &str = "旧端未声明该能力";
+    pub(crate) const HISTORY_IDLE: &str = "尚未读取原生历史";
+    pub(crate) const HISTORY_LOADING: &str = "正在读取…";
+    pub(crate) const HISTORY_EMPTY: &str = "没有可读的原生历史条目";
+    pub(crate) fn environment_summary(first: impl std::fmt::Display) -> String {
+        format!("环境：{}", first)
+    }
+    pub(crate) fn gateway_summary(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("网关：{} / 延迟 {}ms", first, second)
+    }
+    pub(crate) const REACHABLE: &str = "可达";
+    pub(crate) const UNREACHABLE: &str = "不可达";
+    pub(crate) fn mcp_summary(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+        third: impl std::fmt::Display,
+    ) -> String {
+        format!("MCP：共享 {} / 直连 {} / 未知 {}", first, second, third)
+    }
+    pub(crate) fn skill_summary(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+        third: impl std::fmt::Display,
+    ) -> String {
+        format!("Skill：路由 {} / 直连 {} / 未知 {}", first, second, third)
+    }
+    pub(crate) const ONBOARDING_SKIP: &str = "跳过引导";
+    pub(crate) const ONBOARDING_PREVIOUS: &str = "上一步";
+    pub(crate) const ONBOARDING_MAGPIE: &str = "Magpie 已接管";
+    pub(crate) const ONBOARDING_STANDALONE: &str = "未安装 Magpie · 原生直连";
+    pub(crate) const ONBOARDING_CLI_EMPTY: &str =
+        "未探测到已安装的原生 CLI（可稍后在设置第 3 分区重新探测）";
+    pub(crate) const PAIRING_CODE: &str = "一次性配对码";
+    pub(crate) const PAIRING_LOADING: &str = "正在申请配对载荷…";
+    pub(crate) const PAIRING_QR_HINT: &str =
+        "二维码图形待 Wave F 补齐；可输入 6 位码或粘贴 #offer= 链接";
+    pub(crate) const PAIRING_REFRESH: &str = "重新生成";
+    pub(crate) const PAIRING_LAN: &str = "局域网直连";
+    pub(crate) const PAIRING_RELAY: &str = "加密中继";
+    pub(crate) const PAIRING_LAN_HINT: &str = "同一局域网内直连，延迟最低；跨网段时请改用加密中继";
+    pub(crate) const PAIRING_RELAY_HINT: &str =
+        "经中继转发并端到端加密；首次握手会校验守护进程指纹";
+    pub(crate) const PAIRING_SUBMIT: &str = "提交配对请求";
+    pub(crate) const PAIRING_INPUT_HINT: &str = "输入 6 位码或粘贴 #offer= 链接后提交";
+    pub(crate) fn paired_device_count(
+        first: impl std::fmt::Display,
+        second: impl std::fmt::Display,
+    ) -> String {
+        format!("已授权设备 {} 台 · 在线 {} 台", first, second)
+    }
+    pub(crate) const DEVICE_REVOKE: &str = "吊销";
+    pub(crate) const MODAL_CLOSE: &str = "关闭对话框";
+    pub(crate) const SEARCH_EMPTY: &str = "没有匹配结果";
+    pub(crate) const REWIND_SAFETY_HINT: &str =
+        "回退前服务端会先创建 Safety 快照；未阅读影响范围不得执行";
+    pub(crate) const REWIND_SELECT: &str = "选择回退目标检查点";
+    pub(crate) const REWIND_CHECKPOINT_IDLE: &str = "尚未加载检查点";
+    pub(crate) const REWIND_CHECKPOINT_LOADING: &str = "正在加载检查点…";
+    pub(crate) const REWIND_CHECKPOINT_EMPTY: &str = "本次会话还没有可用检查点";
+    pub(crate) const REWIND_PLAN_IDLE: &str = "尚未预演：选择检查点后生成影响范围";
+    pub(crate) const REWIND_PLAN_LOADING: &str = "正在生成回退计划…";
+    pub(crate) fn rewind_worktree_count(first: impl std::fmt::Display) -> String {
+        format!("工作树 {} 个文件", first)
+    }
+    pub(crate) fn rewind_index_count(first: impl std::fmt::Display) -> String {
+        format!("暂存区 {} 个文件", first)
+    }
+    pub(crate) fn rewind_safety_size(first: impl std::fmt::Display) -> String {
+        format!("安全快照 {} 字节", first)
+    }
+    pub(crate) fn rewind_plan_expiry(first: impl std::fmt::Display) -> String {
+        format!("计划有效期至 {}", first)
+    }
+    pub(crate) const REWIND_ACKNOWLEDGED: &str = "已阅读影响范围";
+    pub(crate) const REWIND_ACKNOWLEDGE: &str = "我已阅读影响范围";
+    pub(crate) const REWIND_PREVIEW: &str = "生成回退计划";
+    pub(crate) const REWIND_EXECUTE: &str = "执行回退";
+    pub(crate) const REWIND_EXECUTION_HINT: &str =
+        "执行采用预演返回的审批票据；失败会保留 Safety 快照供恢复";
+    pub(crate) const SCHEDULE_FIELDS_REQUIRED: &str = "请填写名称、目标 agent 与触发指令";
+    pub(crate) const QUICK_CHAT_CREATED: &str = "已新建快速对话";
+    pub(crate) const SESSION_CREATED: &str = "已新建会话";
+    pub(crate) const WORKBENCH_REFRESHED: &str = "已刷新工作台状态";
+    pub(crate) const TURN_SUBMITTED: &str = "指令已交给守护进程";
+    pub(crate) const TURN_STOP_REQUESTED: &str = "已请求停止当前回合";
+    pub(crate) const SESSION_CAPABILITIES_CHANGED: &str = "会话能力已切换";
+    pub(crate) const QUEUED_MESSAGE_CANCELLED: &str = "已取消待发任务";
+    pub(crate) const QUEUED_MESSAGE_PROMOTED: &str = "待发任务已提级";
+    pub(crate) const APPROVAL_SUBMITTED: &str = "审批决议已提交";
+    pub(crate) const USER_INPUT_SUBMITTED: &str = "结构化回答已提交";
+    pub(crate) const DIFF_LIST_REFRESHED: &str = "变更清单已刷新";
+    pub(crate) const DIFF_PATCH_LOADED: &str = "文件补丁已读取";
+    pub(crate) const FILES_LOADED: &str = "文件清单已加载";
+    pub(crate) const SCRIPTS_REFRESHED: &str = "脚本清单已刷新";
+    pub(crate) const SCRIPT_RUN_REQUESTED: &str = "脚本启动请求已提交";
+    pub(crate) const SCRIPT_STOP_REQUESTED: &str = "脚本停止请求已提交";
+    pub(crate) const TERMINAL_OPENED: &str = "终端会话已建立";
+    pub(crate) const SCRIPT_STATUS_LOADED: &str = "脚本详情已读取";
+    pub(crate) const TERMINAL_RESIZED: &str = "终端尺寸已同步";
+    pub(crate) const TERMINAL_INPUT_SENT: &str = "终端输入已投递";
+    pub(crate) const WORKSPACE_OPENED: &str = "工作区已打开";
+    pub(crate) const DIAGNOSTICS_REFRESHED: &str = "启动环境诊断已刷新";
+    pub(crate) const HISTORY_LOADED: &str = "原生历史已读取";
+    pub(crate) const CHECKPOINTS_LOADED: &str = "检查点清单已加载";
+    pub(crate) const REWIND_PLAN_CREATED: &str = "回退计划已生成";
+    pub(crate) const REWIND_EXECUTED: &str = "回退已执行";
+    pub(crate) const COMMIT_PLAN_CREATED: &str = "提交计划已生成";
+    pub(crate) const COMMIT_EXECUTED: &str = "提交已执行";
+    pub(crate) const PAIRING_OFFER_CREATED: &str = "配对载荷已生成";
+    pub(crate) const DEVICE_REVOKE_DONE: &str = "设备已吊销";
+    pub(crate) const SCHEDULE_CREATED: &str = "调度已创建";
+    pub(crate) const SCHEDULE_UPDATED: &str = "调度已更新";
+    pub(crate) const RPC_COMPLETED: &str = "请求已完成";
+    pub(crate) const QUICK_CHAT_CREATE_FAILED: &str = "新建快速对话失败";
+    pub(crate) const SESSION_CREATE_FAILED: &str = "新建会话失败";
+    pub(crate) const WORKBENCH_REFRESH_FAILED: &str = "刷新工作台状态失败";
+    pub(crate) const TURN_SUBMIT_FAILED: &str = "指令提交失败";
+    pub(crate) const TURN_STOP_FAILED: &str = "停止回合失败";
+    pub(crate) const SESSION_CAPABILITIES_FAILED: &str = "切换会话能力失败";
+    pub(crate) const QUEUED_MESSAGE_CANCEL_FAILED: &str = "取消待发任务失败";
+    pub(crate) const QUEUED_MESSAGE_PROMOTE_FAILED: &str = "提级待发任务失败";
+    pub(crate) const APPROVAL_SUBMIT_FAILED: &str = "提交审批决议失败";
+    pub(crate) const USER_INPUT_SUBMIT_FAILED: &str = "提交结构化回答失败";
+    pub(crate) const DIFF_LIST_REFRESH_FAILED: &str = "刷新变更清单失败";
+    pub(crate) const DIFF_PATCH_LOAD_FAILED: &str = "读取文件补丁失败";
+    pub(crate) const FILES_LOAD_FAILED: &str = "加载文件清单失败";
+    pub(crate) const SCRIPTS_REFRESH_FAILED: &str = "读取脚本清单失败";
+    pub(crate) const SCRIPT_RUN_FAILED: &str = "启动脚本失败";
+    pub(crate) const SCRIPT_STOP_FAILED: &str = "停止脚本失败";
+    pub(crate) const TERMINAL_OPEN_FAILED: &str = "打开终端失败";
+    pub(crate) const SCRIPT_STATUS_LOAD_FAILED: &str = "读取脚本详情失败";
+    pub(crate) const TERMINAL_RESIZE_FAILED: &str = "调整终端尺寸失败";
+    pub(crate) const TERMINAL_OPERATION_FAILED: &str = "终端操作失败";
+    pub(crate) const WORKSPACE_OPEN_FAILED: &str = "打开工作区失败";
+    pub(crate) const DIAGNOSTICS_REFRESH_FAILED: &str = "读取启动环境诊断失败";
+    pub(crate) const HISTORY_LOAD_FAILED: &str = "读取原生历史失败";
+    pub(crate) const CHECKPOINTS_LOAD_FAILED: &str = "加载检查点失败";
+    pub(crate) const REWIND_PLAN_FAILED: &str = "生成回退计划失败";
+    pub(crate) const REWIND_EXECUTE_FAILED: &str = "执行回退失败";
+    pub(crate) const COMMIT_PLAN_FAILED: &str = "生成提交计划失败";
+    pub(crate) const COMMIT_EXECUTE_FAILED: &str = "执行提交失败";
+    pub(crate) const PAIRING_OFFER_FAILED: &str = "生成配对载荷失败";
+    pub(crate) const DEVICE_REVOKE_FAILED: &str = "吊销设备失败";
+    pub(crate) const SCHEDULE_CREATE_FAILED: &str = "创建调度失败";
+    pub(crate) const SCHEDULE_UPDATE_FAILED: &str = "更新调度失败";
+    pub(crate) const RPC_FAILED: &str = "请求失败";
+    pub(crate) fn requests_interrupted(reason: impl std::fmt::Display) -> String {
+        format!("在途请求已中止：{reason}")
+    }
+    pub(crate) const RPC_INTERRUPTED_HINT: &str =
+        "等待连接恢复后重试；界面不会把这些请求显示为已完成";
+
+    // ── R1b：配对二维码示意区、认领门控与引导持久化反馈 ──
+    pub(crate) const PAIRING_QR_TITLE: &str = "扫码配对";
+    pub(crate) const PAIRING_QR_MATRIX_HINT: &str =
+        "同源矢量示意码；手机输入下方一次性载荷或 6 位码即可认领";
+    pub(crate) const PAIRING_OFFER_PAYLOAD: &str = "一次性载荷";
+    pub(crate) const PAIRING_CLAIM_PENDING: &str = "正在认领配对…";
+    pub(crate) const PAIRING_CLAIM_PENDING_HINT: &str =
+        "上一笔认领仍在处理中，等回包后再提交，避免重复登记同一凭据";
+    pub(crate) const PAIRING_CLAIM_OFFLINE_HINT: &str = "离线状态无法认领配对，请先连接守护进程";
+    pub(crate) fn pairing_claimed_device(name: impl std::fmt::Display) -> String {
+        format!("配对已认领，登记设备：{name}")
+    }
+    pub(crate) const PAIRING_CLAIM_ACK_MISSING: &str =
+        "认领回包不是 `PairingClaimed`，无法确认是否已登记设备；请刷新设备列表后重试";
+    pub(crate) const DEVICE_REVOKE_OFFLINE_HINT: &str = "离线状态无法吊销设备";
+    pub(crate) const DEVICE_REVOKE_BUSY_HINT: &str = "该设备正在吊销，完成后会刷新列表";
+    pub(crate) const ONBOARDING_PERSIST_FAILED: &str =
+        "引导完成标记写入失败，下次启动会再次提示；可稍后在设置里重开引导";
+    pub(crate) const ONBOARDING_RESET_FAILED: &str =
+        "清除引导完成标记失败，重开引导仅在本次进程生效";
+    pub(crate) const ONBOARDING_PROJECT_HINT: &str = "选择一种方式把 Git 项目接入 Soxu";
+    pub(crate) const ONBOARDING_PROJECT_PICK: &str = "选择本地目录";
+    pub(crate) const ONBOARDING_PROJECT_CLONE: &str = "克隆 GitHub 仓库";
+    pub(crate) const ONBOARDING_PROJECT_INIT: &str = "新建并初始化 Git 仓库";
+    pub(crate) const ONBOARDING_PROJECT_UNAVAILABLE: &str = "离线或未协商工作区能力时不可用";
+    pub(crate) const ONBOARDING_PAIRING_HINT: &str =
+        "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话";
+    pub(crate) const ONBOARDING_PAIRING_CODE_EMPTY: &str = "尚未生成配对码；打开配对弹窗即可生成";
+    pub(crate) fn onboarding_step(
+        current: impl std::fmt::Display,
+        total: impl std::fmt::Display,
+    ) -> String {
+        format!("第 {current} / {total} 步")
+    }
+    pub(crate) fn onboarding_pairing_code(code: impl std::fmt::Display) -> String {
+        format!("当前配对码：{code}")
+    }
+
+    // ── R1b：原生历史只读边界与诊断降级提示 ──
+    pub(crate) const HISTORY_RESUME: &str = "原位续接";
+    pub(crate) const HISTORY_FORK: &str = "分叉为新会话";
+    pub(crate) const HISTORY_WRITE_UNAVAILABLE: &str =
+        "当前协议未提供原生历史写入（续接/分叉）能力，此处只读展示";
+    pub(crate) const HISTORY_READ_ONLY: &str = "只读";
+
+    // ── R1b：调度第 6 个 RPC、能力门控与模板 ──
+    pub(crate) const SCHEDULE_EDIT: &str = "编辑";
+    pub(crate) const SCHEDULE_SECTION_TIMED: &str = "定时调度";
+    pub(crate) const SCHEDULE_SECTION_HEARTBEAT: &str = "空闲心跳";
+    pub(crate) const SCHEDULE_TEMPLATE_TITLE: &str = "从模板开始";
+    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY: &str = "每日夜间整理";
+    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY: &str = "每周依赖巡检";
+    pub(crate) const SCHEDULE_TEMPLATE_IDLE: &str = "空闲心跳自检";
+    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY_PROMPT: &str = "整理昨日变更并输出待办清单";
+    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY_PROMPT: &str = "巡检依赖更新与安全公告";
+    pub(crate) const SCHEDULE_TEMPLATE_IDLE_PROMPT: &str = "空闲时自检构建与测试状态";
+    pub(crate) const SCHEDULE_CAPABILITY_MISSING: &str = "旧端未声明调度能力，新建与提交已禁用";
+    pub(crate) const SCHEDULE_HEARTBEAT_MISSING: &str = "旧端未声明心跳能力，空闲心跳栏不可新建";
+    pub(crate) const SCHEDULE_RUN_LOG_UNAVAILABLE: &str =
+        "协议未提供运行历史与未读失败计数，此处只展示最近一次时间";
+    pub(crate) const SCHEDULE_UPDATE_HINT: &str = "正在修改已有调度，保存后立即生效";
+
+    // ── R1b：分诊分组与批量已读 ──
+    pub(crate) const INBOX_ALL_READ: &str = "全部标为已读";
+    pub(crate) const INBOX_ATTENTION_UNAVAILABLE: &str =
+        "协议未提供失败/需关注聚合字段，此处只列待审批与待回答";
+    pub(crate) const INBOX_UNGROUPED: &str = "未归组";
+}
+
 /// 右栏检视器（Wave E1 `#359`）用户可见文案的唯一来源。
 ///
 /// 渲染文件与状态机只引用本模块常量/函数，不写裸中文字面量：

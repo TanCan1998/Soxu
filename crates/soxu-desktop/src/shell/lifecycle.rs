@@ -1,7 +1,7 @@
 //! 壳层构造与守护进程连接启动。
 
 use super::*;
-use crate::i18n::text::shell as copy;
+use crate::i18n::{text::shell as copy, wave_e2_text as e2};
 
 impl WorkbenchShell {
     /// 创建壳层状态。
@@ -27,6 +27,27 @@ impl WorkbenchShell {
         let search_field = cx.new(|cx| TextField::new(copy::SEARCH_PLACEHOLDER, cx));
         let settings_field = cx.new(|cx| TextField::new(copy::SETTINGS_SEARCH_PLACEHOLDER, cx));
         let pairing_field = cx.new(|cx| TextField::new(copy::PAIRING_PLACEHOLDER, cx));
+        // #359 E2：浮层真实输入控件（提交草稿、历史过滤、调度表单）。
+        let commit_summary = cx.new(|cx| TextField::new(e2::COMMIT_SUMMARY_PLACEHOLDER, cx));
+        let commit_scope = cx.new(|cx| TextField::new(e2::COMMIT_SCOPE_PLACEHOLDER, cx));
+        let commit_body = cx.new(|cx| {
+            soxu_ui::text_editor::TextEditorState::new(window, cx)
+                .placeholder(e2::COMMIT_BODY_PLACEHOLDER)
+                .auto_grow(2, 5)
+        });
+        let rewind_safety = cx.new(|cx| TextField::new(e2::REWIND_SAFETY_ID, cx));
+        let schedule_name = cx.new(|cx| TextField::new(e2::SCHEDULE_NAME_PLACEHOLDER, cx));
+        let schedule_value = cx.new(|cx| TextField::new(e2::SCHEDULE_VALUE_PLACEHOLDER, cx));
+        let schedule_agent = cx.new(|cx| TextField::new(e2::SCHEDULE_AGENT_PLACEHOLDER, cx));
+        let schedule_prompt = cx.new(|cx| TextField::new(e2::SCHEDULE_PROMPT_PLACEHOLDER, cx));
+        let isolated = cfg!(test) || cx.try_global::<PreviewTimeline>().is_some();
+        let data_dir = (!isolated).then(offline_data_dir).flatten();
+        let onboarding_store = if isolated {
+            crate::settings::OnboardingStore::in_memory()
+        } else {
+            crate::settings::OnboardingStore::new(data_dir.clone())
+        };
+        let shell_weak = cx.weak_entity();
         let owner = cx.entity_id();
         let composer = cx.new(|cx| ComposerView::new(window, cx).with_cache_slot(owner));
         let timeline = cx.new(TimelineView::new);
@@ -36,15 +57,26 @@ impl WorkbenchShell {
             cx.new(|cx| TitlebarView::new(actions.clone(), focus_handles.clone(), window, cx));
         let sidebar = cx.new(|cx| SidebarView::new(actions.clone(), palette, cx));
         let statusbar = cx.new(|_| StatusbarView::new(actions.clone()));
-        let overlay_host = cx.new(|_| {
+        let overlay_host = cx.new(|cx| {
             OverlayHost::new(
                 actions,
-                [
-                    search_field.clone(),
-                    settings_field.clone(),
-                    pairing_field.clone(),
-                ],
+                shell_weak,
+                overlays::OverlayFields {
+                    search: search_field.clone(),
+                    settings: settings_field.clone(),
+                    pairing: pairing_field.clone(),
+                    commit_summary,
+                    commit_scope,
+                    commit_body,
+                    rewind_safety,
+                    schedule_name,
+                    schedule_value,
+                    schedule_agent,
+                    schedule_prompt,
+                },
+                onboarding_store,
                 palette,
+                cx,
             )
         });
         let geometry = WorkbenchGeometry::for_logical_size(
@@ -102,11 +134,7 @@ impl WorkbenchShell {
             first_message: None,
             pending_preferences: false,
             preference_rollback: None,
-            preferences: crate::preferences::PreferencesStore::new(
-                (!cfg!(test) && cx.try_global::<PreviewTimeline>().is_none())
-                    .then(offline_data_dir)
-                    .flatten(),
-            ),
+            preferences: crate::preferences::PreferencesStore::new(data_dir),
             interrupts: InterruptCoordinator::new(),
             pending_composer_snapshot: None,
             composer_session: None,
@@ -238,7 +266,7 @@ impl WorkbenchShell {
         .detach();
 
         shell.rebuild_rows(None);
-        if !cfg!(test) && cx.try_global::<PreviewTimeline>().is_none() {
+        if !isolated {
             shell.preferences.load();
             let defaults = shell.preferences.current().clone();
             shell.sync_preferences(defaults, window, cx);

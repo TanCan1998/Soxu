@@ -1,0 +1,385 @@
+//! 浮层数据域：诊断、提交、回退、配对、调度与分诊的纯内存状态。
+//!
+//! 设计约束（`pages/06-modals-onboarding-and-automation.md` §5）：
+//! - 渲染线程只读内存状态；所有 RPC 由壳层按 [`Load`] 状态机发起，避免重复请求；
+//! - 失败必须可读（`Load::Failed` 保留中文原因），绝不静默降级成空列表；
+//! - 这里不持有 `Window`/`Context`，可在无 GPU 环境下完整单测。
+
+use crate::i18n::wave_e2_text as e2;
+use std::collections::BTreeSet;
+
+use soxu_protocol::{
+    EnvironmentDiagnostics, NativeHistoryEntry, PairedDeviceSummary, PairingTransportMode,
+};
+
+/// 载入态：区分「尚未请求 / 进行中 / 成功 / 失败」。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) enum Load<T> {
+    /// 尚未请求。
+    #[default]
+    Idle,
+    /// 请求在途。
+    Loading,
+    /// 成功载荷。
+    Ready(T),
+    /// 失败原因（中文，可直接展示）。
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    /// 是否从未请求。
+    pub(in crate::shell) fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    /// 是否请求在途。
+    pub(in crate::shell) fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    /// 失败原因。
+    pub(in crate::shell) fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed(reason) => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 成功载荷。
+    pub(in crate::shell) fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// 左栏/右栏可用的工作区选项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct WorkspaceChoice {
+    /// 工作区标识。
+    pub(in crate::shell) id: String,
+    /// 项目名。
+    pub(in crate::shell) project: String,
+    /// 分支。
+    pub(in crate::shell) branch: String,
+    /// 展示路径（已由快照脱敏）。
+    pub(in crate::shell) path: String,
+}
+
+/// 会话选项（分诊与配对清单用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct SessionChoice {
+    /// 会话标识。
+    pub(in crate::shell) id: String,
+    /// 标题。
+    pub(in crate::shell) title: String,
+    /// 所属工作区。
+    pub(in crate::shell) workspace_id: String,
+}
+
+/// 待处理条目的来源。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::shell) enum InboxKind {
+    /// 工具审批。
+    Approval,
+    /// 结构化提问。
+    Input,
+}
+
+impl InboxKind {
+    /// 分组标题。
+    pub(in crate::shell) const fn label(self) -> &'static str {
+        match self {
+            Self::Approval => e2::INBOX_APPROVAL_PENDING,
+            Self::Input => e2::INBOX_ANSWER_PENDING,
+        }
+    }
+}
+
+/// 待处理条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct InboxItem {
+    /// 稳定键（会话 + 种类 + 序号）。
+    pub(in crate::shell) key: String,
+    /// 所属会话。
+    pub(in crate::shell) session_id: String,
+    /// 来源。
+    pub(in crate::shell) kind: InboxKind,
+    /// 标题（工具类别或提问标题）。
+    pub(in crate::shell) title: String,
+    /// 所属项目名（快照缺失时为 `None`）。
+    pub(in crate::shell) project: Option<String>,
+}
+
+/// 由壳层推送的只读上下文。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) struct OverlayContext {
+    /// 守护进程是否在线。
+    pub(in crate::shell) connected: bool,
+    /// 是否协商了环境诊断能力。
+    pub(in crate::shell) diagnostics: bool,
+    /// 是否协商了原生历史能力。
+    pub(in crate::shell) native_history: bool,
+    /// 工作区清单。
+    pub(in crate::shell) workspaces: Vec<WorkspaceChoice>,
+    /// 会话清单。
+    pub(in crate::shell) sessions: Vec<SessionChoice>,
+    /// 待处理条目。
+    pub(in crate::shell) inbox: Vec<InboxItem>,
+    /// 已授权设备（快照携带）。
+    pub(in crate::shell) devices: Vec<PairedDeviceSummary>,
+    /// Magpie 是否接管（仅诊断给出时才有值）。
+    pub(in crate::shell) magpie_managed: Option<bool>,
+    /// 已安装可用的原生 CLI 标识。
+    pub(in crate::shell) available_clis: Vec<String>,
+    /// 当前选定的配对传输模式。
+    pub(in crate::shell) pairing_transport: PairingTransportMode,
+}
+
+impl OverlayContext {}
+
+/// 分诊过滤。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum InboxFilter {
+    /// 全部。
+    #[default]
+    All,
+    /// 仅审批。
+    Approvals,
+    /// 仅提问。
+    Inputs,
+}
+
+impl InboxFilter {
+    /// 全部取值（胶囊条顺序）。
+    pub(in crate::shell) const ALL: [Self; 3] = [Self::All, Self::Approvals, Self::Inputs];
+
+    /// 标签。
+    pub(in crate::shell) const fn label(self) -> &'static str {
+        match self {
+            Self::All => e2::ALL,
+            Self::Approvals => e2::INBOX_APPROVAL,
+            Self::Inputs => e2::INBOX_QUESTION,
+        }
+    }
+
+    /// 是否命中该来源。
+    pub(in crate::shell) const fn matches(self, kind: InboxKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Approvals => matches!(kind, InboxKind::Approval),
+            Self::Inputs => matches!(kind, InboxKind::Input),
+        }
+    }
+}
+
+/// 分诊面板状态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) struct InboxData {
+    /// 当前过滤。
+    pub(in crate::shell) filter: InboxFilter,
+    /// 当前选中键。
+    pub(in crate::shell) selected: Option<String>,
+    /// 已本地标记为读的键（仅内存，不伪造服务端状态）。
+    pub(in crate::shell) acknowledged: BTreeSet<String>,
+}
+
+impl InboxData {
+    /// 按过滤与分组顺序列出可见条目。
+    pub(in crate::shell) fn visible<'a>(
+        &'a self,
+        context: &'a OverlayContext,
+    ) -> Vec<&'a InboxItem> {
+        context
+            .inbox
+            .iter()
+            .filter(|item| self.filter.matches(item.kind))
+            .collect()
+    }
+
+    /// 切换过滤，并在选中项被过滤掉时把选中收敛到首个可见项。
+    pub(in crate::shell) fn set_filter(&mut self, filter: InboxFilter, context: &OverlayContext) {
+        self.filter = filter;
+        let still_visible = self.selected.as_deref().is_some_and(|key| {
+            context
+                .inbox
+                .iter()
+                .any(|item| item.key == key && filter.matches(item.kind))
+        });
+        if !still_visible {
+            self.selected = self.visible(context).first().map(|item| item.key.clone());
+        }
+    }
+
+    /// 选中/取消选中一行（分诊面板点击）。
+    #[allow(dead_code)] // 当前由分诊面板与回归测试共同覆盖
+    pub(in crate::shell) fn toggle_selected(&mut self, key: &str) {
+        self.selected = (self.selected.as_deref() != Some(key)).then(|| key.to_owned());
+    }
+
+    /// 标记已读（幂等）。
+    pub(in crate::shell) fn acknowledge(&mut self, key: &str) -> bool {
+        self.acknowledged.insert(key.to_owned())
+    }
+
+    /// 全部标为已读（只影响当前可见条目，不伪造服务端状态）。
+    pub(in crate::shell) fn acknowledge_all(&mut self, context: &OverlayContext) -> usize {
+        let keys: Vec<String> = self
+            .visible(context)
+            .into_iter()
+            .map(|item| item.key.clone())
+            .collect();
+        let mut changed = 0;
+        for key in keys {
+            if self.acknowledged.insert(key) {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// 是否已读。
+    pub(in crate::shell) fn is_acknowledged(&self, key: &str) -> bool {
+        self.acknowledged.contains(key)
+    }
+
+    /// 未读数量。
+    pub(in crate::shell) fn unread(&self, context: &OverlayContext) -> usize {
+        context
+            .inbox
+            .iter()
+            .filter(|item| !self.acknowledged.contains(&item.key))
+            .count()
+    }
+}
+
+/// 配对载荷与其倒计时请求状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct PairingData {
+    /// 当前传输模式的载荷。
+    pub(in crate::shell) offer: Load<super::PairingOffer>,
+    /// 已为哪个传输模式申请过载荷。
+    pub(in crate::shell) requested: Option<soxu_protocol::PairingTransportMode>,
+    /// 正在吊销的设备标识（在途门控，避免重复下发）。
+    pub(in crate::shell) revoking: Option<String>,
+}
+
+impl PairingData {
+    /// 传输模式切换后旧载荷立即失效，避免两种模式的码混用。
+    pub(in crate::shell) fn retarget(
+        &mut self,
+        transport: soxu_protocol::PairingTransportMode,
+    ) -> bool {
+        if self.requested == Some(transport) {
+            return false;
+        }
+        self.requested = Some(transport);
+        self.offer = Load::Loading;
+        true
+    }
+
+    /// 载荷回包必须与当前传输模式一致。
+    pub(in crate::shell) fn accept(&mut self, offer: super::PairingOffer) -> bool {
+        if self.requested == Some(offer.offer.transport) {
+            self.offer = Load::Ready(offer);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 登记一笔在途吊销（已有一笔在途时拒绝，避免重复写）。
+    pub(in crate::shell) fn begin_revoke(&mut self, device_id: &str) -> bool {
+        if self.revoking.is_some() {
+            return false;
+        }
+        self.revoking = Some(device_id.to_owned());
+        true
+    }
+
+    /// 吊销结局回填：仅当回来的设备与在途设备一致时才收口。
+    pub(in crate::shell) fn finish_revoke(&mut self, device_id: Option<&str>) -> bool {
+        match (&self.revoking, device_id) {
+            (Some(pending), Some(settled)) => {
+                let hit = pending == settled;
+                if hit {
+                    self.revoking = None;
+                }
+                hit
+            }
+            (Some(_), None) => {
+                self.revoking = None;
+                true
+            }
+            (None, _) => false,
+        }
+    }
+
+    /// 该设备是否正在吊销。
+    pub(in crate::shell) fn is_revoking(&self, device_id: &str) -> bool {
+        self.revoking.as_deref() == Some(device_id)
+    }
+
+    /// 剩余秒数，用于自驱倒计时。
+    pub(in crate::shell) fn seconds_left(&self) -> Option<u64> {
+        self.offer.ready().map(|offer| {
+            (offer.code.expires_at - chrono::Utc::now())
+                .num_seconds()
+                .max(0)
+                .unsigned_abs()
+        })
+    }
+}
+
+/// 启动环境透视器状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct InspectorData {
+    /// 环境诊断。
+    pub(in crate::shell) diagnostics: Load<EnvironmentDiagnostics>,
+    /// 原生历史。
+    pub(in crate::shell) history: Load<Vec<NativeHistoryEntry>>,
+    /// 历史过滤词。
+    pub(in crate::shell) history_query: String,
+    /// 是否展开原生历史分组。
+    pub(in crate::shell) show_history: bool,
+}
+
+impl InspectorData {
+    /// 申请诊断：仅当未请求或在途时返回 `false`（避免重复请求）。
+    pub(in crate::shell) fn begin_diagnostics(&mut self) -> bool {
+        // 失败是稳定终态：只有用户显式重扫才能重新进入在途，避免死循环重发。
+        if !self.diagnostics.is_idle() {
+            return false;
+        }
+        self.diagnostics = Load::Loading;
+        true
+    }
+
+    /// 用户显式刷新历史：先复位终态再请求。
+    pub(in crate::shell) fn force_history(&mut self) {
+        self.history = Load::Idle;
+    }
+
+    /// 强制重扫诊断（用户点击「重新探测」）。
+    pub(in crate::shell) fn rescan_diagnostics(&mut self) {
+        self.diagnostics = Load::Loading;
+    }
+
+    /// 申请历史清单。
+    pub(in crate::shell) fn begin_history(&mut self, query: String) -> bool {
+        self.history_query = query;
+        // 与诊断一致：失败是稳定终态，只有用户显式刷新才重新进入在途。
+        if !self.history.is_idle() {
+            return false;
+        }
+        self.history = Load::Loading;
+        true
+    }
+}
+
+mod git;
+pub(in crate::shell) use git::{CheckpointRow, CommitData, RewindData, RewindScope};
+
+#[cfg(test)]
+mod tests;

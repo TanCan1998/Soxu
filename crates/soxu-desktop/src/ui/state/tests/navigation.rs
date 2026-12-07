@@ -183,22 +183,21 @@ fn command_palette_toggle_theme_syncs_global_preference() {
 }
 
 #[test]
-fn commit_and_rewind_modal_report_unavailable_write_ops() {
+fn commit_and_rewind_modal_open_without_placeholder_warning() {
     let catalog = catalog();
     let context = ctx(0, &catalog);
     for kind in [ModalKind::Commit, ModalKind::Rewind] {
         let mut state = WorkbenchState::new();
         state.dispatch(WorkbenchAction::OpenModal(kind), &context);
         assert_eq!(state.overlay.modals().kind(), Some(kind));
-        let toast = state.toasts.latest().expect("必须给出可执行错误");
-        assert_eq!(toast.level, ToastLevel::Warning);
-        assert!(toast.title.contains("尚未开放写操作"));
         assert!(
-            toast
-                .detail
-                .as_deref()
-                .is_some_and(|d| d.contains("受授权的 Git 写入入口"))
+            state.toasts.latest().is_none(),
+            "E2 已接真实预演与票据，打开模态不得再发占位警告"
         );
+        let reason = crate::modals::commit::git_write_blocker(kind)
+            .expect("协议没有 Git 写入能力位时必须禁用执行控件");
+        assert!(reason.contains("当前协议未声明 Git 写入能力"));
+        assert!(reason.contains("当前仅显示预览和门禁状态"));
     }
 }
 

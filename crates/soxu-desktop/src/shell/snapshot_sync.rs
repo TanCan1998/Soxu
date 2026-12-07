@@ -51,6 +51,23 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    /// 接收复位草稿，先把壳层管理的动效与面板宽度同步到默认值。
+    pub(super) fn reset_settings_layout(&mut self) {
+        let defaults = self.state.settings().preferences();
+        let (motion, left, right) = (
+            defaults.reduce_motion,
+            defaults.left_sidebar_width,
+            defaults.right_inspector_width,
+        );
+        self.state.reduce_motion = motion;
+        self.state
+            .sidebar
+            .set_width(PanelId::Sidebar, f32::from(left));
+        self.state
+            .inspector
+            .set_width(PanelId::Inspector, f32::from(right));
+    }
+
     pub(super) fn apply_preferences_with_window(
         &mut self,
         window: &mut Window,
@@ -59,14 +76,11 @@ impl WorkbenchShell {
         self.pending_preferences = false;
         let previous = self.preferences.current().clone();
         let draft = self.state.settings().preferences();
-        let mut requested = previous.clone();
-        requested.theme_mode = draft.theme_mode;
+        // #359 E2：7 分区草稿是全部偏好字段的真值源；只有壳层独占的窗口内派生值
+        // （语言/动效/面板宽度）以壳层实时状态为准，避免两边抢写。
+        let mut requested = draft.clone();
         requested.locale.clone_from(&self.state.locale);
         requested.reduce_motion = self.state.reduce_motion;
-        requested.density = draft.density;
-        requested.ui_font_size = draft.ui_font_size;
-        requested.accent_preset = draft.accent_preset;
-        requested.code_follows_ui = draft.code_follows_ui;
         requested.left_sidebar_width = self.state.sidebar.width.round() as u16;
         requested.right_inspector_width = self.state.inspector.width.round() as u16;
         if requested == previous {
@@ -141,17 +155,10 @@ impl WorkbenchShell {
                 f32::from(preferences.right_inspector_width),
             );
         }
-        let draft = self.state.overlay.settings_mut();
-        draft.set_theme_mode(preferences.theme_mode);
-        draft.set_accent_preset(preferences.accent_preset);
-        draft.set_locale_preference(&preferences.locale);
-        draft.set_reduce_motion(preferences.reduce_motion);
-        draft.set_density(preferences.density);
-        draft.set_ui_font_size(preferences.ui_font_size);
-        draft.set_code_font_size(preferences.code_font_size);
-        if draft.preferences().code_follows_ui != preferences.code_follows_ui {
-            draft.toggle_code_follows_ui();
-        }
+        self.state
+            .overlay
+            .settings_mut()
+            .adopt_persisted(&preferences);
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
     }
@@ -206,6 +213,30 @@ impl WorkbenchShell {
             );
         });
         let snapshot = self.daemon.projection.snapshot();
+        // 会话 → 项目名：分诊面板必须能按项目分组，而不只是平铺会话。
+        let project_by_session: std::collections::BTreeMap<String, String> = snapshot
+            .map(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .filter_map(|session| {
+                        let workspace_id = match &session.target {
+                            soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                                workspace_id
+                            }
+                            soxu_protocol::SessionTarget::QuickChat { .. } => return None,
+                        };
+                        snapshot
+                            .workspaces
+                            .iter()
+                            .find(|workspace| &workspace.workspace_id == workspace_id)
+                            .map(|workspace| {
+                                (session.session_id.clone(), workspace.project_name.clone())
+                            })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let pending_count = self.daemon.status.counts.pending_approvals
             + snapshot.map_or(0, |snapshot| snapshot.pending_inputs.len());
         let inbox = self.state.inbox_open.then(|| {
@@ -232,15 +263,83 @@ impl WorkbenchShell {
                 palette,
                 self.state.import_history_open,
                 chrome::SidebarInbox {
-                    entries: inbox,
+                    entries: inbox.clone(),
                     pending_count,
                 },
                 cx,
             );
         });
-        self.sync_statusbar(cx);
+        let context = overlays::data::OverlayContext {
+            connected: matches!(self.daemon.status.state, ConnectionState::Online),
+            diagnostics: self
+                .daemon
+                .status
+                .supports(DaemonFeature::EnvironmentDiagnostics),
+            native_history: self
+                .daemon
+                .status
+                .supports(DaemonFeature::NativeHistoryListing),
+            workspaces: snapshot
+                .iter()
+                .flat_map(|snapshot| snapshot.workspaces.iter())
+                .map(|workspace| overlays::data::WorkspaceChoice {
+                    id: workspace.workspace_id.clone(),
+                    project: workspace.project_name.clone(),
+                    branch: workspace.branch.clone(),
+                    path: workspace.display_path.clone(),
+                })
+                .collect(),
+            sessions: snapshot
+                .iter()
+                .flat_map(|snapshot| snapshot.sessions.iter())
+                .map(|session| overlays::data::SessionChoice {
+                    id: session.session_id.clone(),
+                    title: session.title.clone(),
+                    workspace_id: match &session.target {
+                        soxu_protocol::SessionTarget::Workspace { workspace_id } => {
+                            workspace_id.clone()
+                        }
+                        soxu_protocol::SessionTarget::QuickChat { .. } => String::new(),
+                    },
+                })
+                .collect(),
+            inbox: snapshot
+                .into_iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .pending_approvals
+                        .iter()
+                        .map(|approval| overlays::data::InboxItem {
+                            key: format!("approval:{}", approval.approval_id),
+                            session_id: approval.session_id.clone(),
+                            kind: overlays::data::InboxKind::Approval,
+                            title: approval.tool_kind.clone(),
+                            project: project_by_session.get(&approval.session_id).cloned(),
+                        })
+                        .chain(snapshot.pending_inputs.iter().map(|input| {
+                            overlays::data::InboxItem {
+                                key: format!("input:{}", input.request_id),
+                                session_id: input.session_id.clone(),
+                                kind: overlays::data::InboxKind::Input,
+                                title: input.title.clone(),
+                                project: project_by_session.get(&input.session_id).cloned(),
+                            }
+                        }))
+                })
+                .collect(),
+            devices: snapshot
+                .map(|snapshot| snapshot.paired_devices.clone())
+                .unwrap_or_default(),
+            magpie_managed: self.overlay_host.read(cx).magpie_managed(),
+            available_clis: self.overlay_host.read(cx).available_clis(),
+            pairing_transport: self.state.pairing.mode,
+        };
+        self.overlay_host
+            .update(cx, |host, cx| host.sync_context(context, cx));
         self.overlay_host
             .update(cx, |host, cx| host.sync(&self.state, palette, cx));
+        self.sync_overlay_data(cx);
+        self.sync_statusbar(cx);
     }
 
     pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {
