@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-07T15:26:17Z",
+  "updated_at": "2026-12-07T15:27:48Z",
   "files": {
     ".agents/skills/gpui-api-truth/SKILL.md": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "c1f4634eb5caf055806fbc47b18f1659027013cef47c9805420db9dfa1249439",
-      "size": 37966,
-      "normalized_sha256": "c1f4634eb5caf055806fbc47b18f1659027013cef47c9805420db9dfa1249439"
+      "sha256": "8c21b56bf2768098d36b11cfff427830149d7a0b862a0808fca81d09539a9658",
+      "size": 39175,
+      "normalized_sha256": "8c21b56bf2768098d36b11cfff427830149d7a0b862a0808fca81d09539a9658"
     },
     ".github/workflows/release.yml": {
       "role": "index",
@@ -101,9 +101,9 @@
     },
     ".gitignore": {
       "role": "index",
-      "sha256": "64c0f1678a8419cf6dcfeeed8c89cb0c1098e4372a18d2a104a321645a208328",
-      "size": 1385,
-      "normalized_sha256": "64c0f1678a8419cf6dcfeeed8c89cb0c1098e4372a18d2a104a321645a208328"
+      "sha256": "6d05516a86a3b0e54afa8e14b98d002fc66467d12e09986509a449fb35b63af6",
+      "size": 1566,
+      "normalized_sha256": "6d05516a86a3b0e54afa8e14b98d002fc66467d12e09986509a449fb35b63af6"
     },
     ".gitleaks.toml": {
       "role": "index",
@@ -149,9 +149,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "974ffbfc7160f1cd1cb12f80d5ad510c8651316bdb21bd746112a7a80e1dd476",
-      "size": 203279,
-      "normalized_sha256": "974ffbfc7160f1cd1cb12f80d5ad510c8651316bdb21bd746112a7a80e1dd476"
+      "sha256": "48d1ca883cc3e6ce90103cdb4bccebcdc26aaa9ecfacfe5e9ea3432d0b970a43",
+      "size": 203274,
+      "normalized_sha256": "48d1ca883cc3e6ce90103cdb4bccebcdc26aaa9ecfacfe5e9ea3432d0b970a43"
     },
     "aoci.meta.txt": {
       "role": "index",
