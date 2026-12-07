@@ -15,6 +15,8 @@
 //! `fieldRank` 语义；CodeG `src/lib/file-search-match.ts` 的「层级（tier）压倒位置、
 //! 位置压倒长度」评分。二者均为结构对照，未移植其宿主框架代码。
 
+use crate::i18n::wave_f1_text as copy;
+
 /// 分区数量（06 页 §二固定五段）。
 pub const SECTION_COUNT: usize = 5;
 
@@ -71,11 +73,11 @@ impl SearchSection {
     /// 分区中文名（无障碍朗读与设置页引用）。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Suggested => "推荐动作",
-            Self::Sessions => "活跃工作区与会话",
-            Self::Files => "工作区文件与代码符号",
-            Self::History => "原生 CLI 历史",
-            Self::Commands => "设置与命令",
+            Self::Suggested => copy::search::SECTION_SUGGESTED,
+            Self::Sessions => copy::search::SECTION_SESSIONS,
+            Self::Files => copy::search::SECTION_FILES,
+            Self::History => copy::search::SECTION_HISTORY,
+            Self::Commands => copy::search::SECTION_COMMANDS,
         }
     }
 
@@ -275,20 +277,36 @@ impl SearchCatalog {
     pub fn seeded() -> Self {
         let mut catalog = Self::empty();
         for (id, title, subtitle) in [
-            ("cmd.new-session", "新建会话", "在当前工作区开一个干净会话"),
+            (
+                "cmd.new-session",
+                copy::search::CMD_NEW_SESSION,
+                copy::search::CMD_NEW_SESSION_DESC,
+            ),
             (
                 "cmd.open-project",
-                "打开或克隆项目",
-                "三合一：打开目录 / 克隆 / 初始化",
+                copy::search::CMD_OPEN_PROJECT,
+                copy::search::CMD_OPEN_PROJECT_DESC,
             ),
-            ("cmd.settings", "打开设置", "7 分区设置弹窗"),
-            ("cmd.toggle-theme", "切换明暗主题", "跟随系统或强制明暗"),
+            (
+                "cmd.settings",
+                copy::search::CMD_SETTINGS,
+                copy::search::CMD_SETTINGS_DESC,
+            ),
+            (
+                "cmd.toggle-theme",
+                copy::search::CMD_TOGGLE_THEME,
+                copy::search::CMD_TOGGLE_THEME_DESC,
+            ),
             (
                 "cmd.worktree-isolate",
-                "新建隔离 Worktree",
-                "并行开发互不干扰",
+                copy::search::CMD_NEW_WORKTREE,
+                copy::search::CMD_NEW_WORKTREE_DESC,
             ),
-            ("cmd.check-all", "运行全仓门禁", "scripts/check-all.ps1"),
+            (
+                "cmd.check-all",
+                copy::search::CMD_CHECK_ALL,
+                "scripts/check-all.ps1",
+            ),
         ] {
             catalog.push(
                 SearchItem::new(
@@ -300,16 +318,24 @@ impl SearchCatalog {
                     },
                 )
                 .with_subtitle(subtitle)
-                .with_keywords(&["设置", "命令", "command"]),
+                .with_keywords(&copy::search::KEYWORDS_SETTINGS),
             );
         }
         for (id, title, subtitle) in [
-            ("sug.review-diff", "审阅当前变更", "右栏 Diff 与行号槽"),
-            ("sug.pair-mobile", "手机扫码配对", "局域网直连或加密中继"),
+            (
+                "sug.review-diff",
+                copy::search::SUG_REVIEW_DIFF,
+                copy::search::SUG_REVIEW_DIFF_DESC,
+            ),
+            (
+                "sug.pair-mobile",
+                copy::search::SUG_PAIR_MOBILE,
+                copy::search::SUG_PAIR_MOBILE_DESC,
+            ),
             (
                 "sug.schedules",
-                "打开自动化调度中心",
-                "Schedules 与 Heartbeats",
+                copy::search::SUG_SCHEDULES,
+                copy::search::SUG_SCHEDULES_DESC,
             ),
         ] {
             catalog.push(

@@ -10,6 +10,8 @@
 //!
 //! 本模块纯内存、无 I/O、无 GPU 依赖。
 
+use crate::i18n::wave_f1_text as copy;
+
 use std::collections::BTreeSet;
 
 use soxu_protocol::{SessionSummary, TurnLifecycleState, WorkspaceBucket};
@@ -57,11 +59,11 @@ impl TabStatus {
     /// 中文无障碍标签。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Running => "运行中",
-            Self::NeedsInput => "待确认",
-            Self::Failed => "失败",
-            Self::Attention => "新完成",
-            Self::Idle => "空闲",
+            Self::Running => copy::ui::STATUS_RUNNING,
+            Self::NeedsInput => copy::ui::STATUS_NEEDS_INPUT,
+            Self::Failed => copy::ui::STATUS_FAILED,
+            Self::Attention => copy::ui::STATUS_ATTENTION,
+            Self::Idle => copy::ui::STATUS_IDLE,
         }
     }
 }
@@ -98,7 +100,7 @@ impl SessionTab {
     /// 由协议会话摘要构造（标题为空时回落到代理名，绝不渲染空页签）。
     pub fn from_summary(summary: &SessionSummary) -> Self {
         let title = if summary.title.trim().is_empty() {
-            format!("{} 会话", summary.agent_id)
+            copy::search::session_count(&summary.agent_id)
         } else {
             summary.title.clone()
         };

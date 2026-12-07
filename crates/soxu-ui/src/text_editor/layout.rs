@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::theme::tokens::typography;
 
-pub(super) struct Layout {
+pub(crate) struct Layout {
     pub text: SharedString,
     pub width: Pixels,
     pub color: Hsla,

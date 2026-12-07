@@ -10,6 +10,7 @@
 //!
 //! 芯片契约类型复用 [`soxu_protocol::ComposerChip`]；本模块只补构建器、去重集合与过滤。
 
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{ComposerChip, ComposerChipKind};
 
 /// 补全弹层单次最多展示的行数（`pages/02` §4：`最高展示 8 行`）。
@@ -172,38 +173,38 @@ pub struct SlashCommand {
 pub const SLASH_COMMANDS: [SlashCommand; 6] = [
     SlashCommand {
         name: "/plan",
-        label: "规划",
-        description: "先产出完整执行方案，暂不改动代码",
+        label: copy::composer::CHIP_PLAN,
+        description: copy::composer::CHIP_PLAN_DESC,
         kind: SlashKind::Action,
     },
     SlashCommand {
         name: "/review",
-        label: "审阅",
-        description: "让代理审阅当前工作树改动并给出结论",
+        label: copy::composer::CHIP_REVIEW,
+        description: copy::composer::CHIP_REVIEW_DESC,
         kind: SlashKind::Action,
     },
     SlashCommand {
         name: "/check-all",
-        label: "全仓门禁",
-        description: "运行仓库统一门禁检查并汇总结果",
+        label: copy::composer::CHIP_GATE,
+        description: copy::composer::CHIP_GATE_DESC,
         kind: SlashKind::Action,
     },
     SlashCommand {
         name: "/compact",
-        label: "压缩上下文",
-        description: "压缩冗余对话上下文，释放窗口占用",
+        label: copy::composer::CHIP_COMPACT,
+        description: copy::composer::CHIP_COMPACT_DESC,
         kind: SlashKind::Action,
     },
     SlashCommand {
         name: "/checkpoint",
-        label: "检查点",
-        description: "为当前工作树创建可回滚检查点",
+        label: copy::composer::CHIP_CHECKPOINT,
+        description: copy::composer::CHIP_CHECKPOINT_DESC,
         kind: SlashKind::Action,
     },
     SlashCommand {
         name: "/handoff",
-        label: "移交",
-        description: "把上下文移交给另一个代理继续推进",
+        label: copy::composer::CHIP_HANDOFF,
+        description: copy::composer::CHIP_HANDOFF_DESC,
         kind: SlashKind::Skill,
     },
 ];
@@ -269,12 +270,12 @@ pub struct PlusMenuItem {
 pub const PLUS_MENU_ITEMS: [PlusMenuItem; 8] = [
     PlusMenuItem {
         key: "context.snippet",
-        label: "源码片段",
+        label: copy::composer::MENU_SNIPPET,
         section: PlusMenuSection::Context,
     },
     PlusMenuItem {
         key: "context.folder",
-        label: "目录",
+        label: copy::composer::MENU_FOLDER,
         section: PlusMenuSection::Context,
     },
     PlusMenuItem {
@@ -284,12 +285,12 @@ pub const PLUS_MENU_ITEMS: [PlusMenuItem; 8] = [
     },
     PlusMenuItem {
         key: "context.terminal",
-        label: "最近终端输出",
+        label: copy::composer::MENU_TERMINAL,
         section: PlusMenuSection::Context,
     },
     PlusMenuItem {
         key: "context.image",
-        label: "图片或本地文件",
+        label: copy::composer::MENU_IMAGE,
         section: PlusMenuSection::Context,
     },
     PlusMenuItem {

@@ -260,6 +260,14 @@ impl Palette {
         self
     }
 
+    /// 禁用态（disabled）前景色。
+    ///
+    /// `text.ghost` 的合法用途只有 placeholder、disabled 与纯装饰；本方法把该语义集中到
+    /// 一处，渲染层不再直接引用 ghost 字段。
+    pub fn disabled_foreground(self) -> Hsla {
+        self.text_ghost
+    }
+
     /// 两套色板的逐通道插值（主题短过渡用，`pages/07` §7.1 的 `blend` 语义）。
     ///
     /// `t` 已由调用方按 `ease_out_expo` 归一化到 `0..=1`；减弱动效时调用方直接传 `1.0`

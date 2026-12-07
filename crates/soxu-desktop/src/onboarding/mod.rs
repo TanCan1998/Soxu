@@ -19,6 +19,7 @@
 
 pub mod view;
 
+use crate::i18n::wave_f1_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing};
 
@@ -41,27 +42,28 @@ pub const CARD_RADIUS_PX: f32 = radius::RADIUS_LG_PX;
 pub const PROGRESS_SEGMENTS: usize = STEP_COUNT;
 
 /// 只读承诺横幅文案（§一步骤 1 字面值）。
-pub const PROMISE_BANNER: &str =
-    "Soxu 只读读取已有配置与历史，绝不篡改 ~/.claude / ~/.codex / ~/.pi / ~/.config/magpie";
+pub const PROMISE_BANNER: &str = copy::onboarding::ECOSYSTEM_READ_ONLY;
 
 /// Step 2 的共享编译缓存提示（§一步骤 2 字面值）。
-pub const SHARED_TARGET_HINT: &str =
-    "已启用共享编译缓存：CARGO_TARGET_DIR 跨 Worktree 共享，免重复编全量 Rust";
+pub const SHARED_TARGET_HINT: &str = copy::onboarding::SHARED_CACHE;
 
 /// Step 2 三选一按钮（§一步骤 2）。
-pub const PROJECT_CHOICES: [&str; 3] =
-    ["选择本地目录", "克隆 GitHub 仓库", "新建并初始化 Git 仓库"];
+pub const PROJECT_CHOICES: [&str; 3] = [
+    copy::onboarding::SOURCE_LOCAL,
+    copy::onboarding::SOURCE_CLONE,
+    copy::onboarding::SOURCE_INIT,
+];
 
 /// Step 3 配对二维码地址前缀（§一步骤 3 与 §3.1）。
 pub const PAIRING_URL_PREFIX: &str = "http://<ip>:7698/#offer=";
 
 /// Step 3 五张快捷键卡（§一步骤 3：5 个最常用快捷键）。
 pub const SHORTCUT_CARDS: [(&str, &str); 5] = [
-    ("⌘K", "命令面板"),
-    ("⌘B", "折叠左栏"),
-    ("⌘J", "显隐右栏"),
-    ("⌘⏎", "发送"),
-    ("Esc", "清空/关闭"),
+    ("⌘K", copy::onboarding::SHORTCUT_PALETTE),
+    ("⌘B", copy::onboarding::SHORTCUT_TOGGLE_SIDEBAR),
+    ("⌘J", copy::onboarding::SHORTCUT_TOGGLE_INSPECTOR),
+    ("⌘⏎", copy::onboarding::SHORTCUT_SEND),
+    ("Esc", copy::onboarding::SHORTCUT_ESCAPE),
 ];
 
 /// 原生 CLI 清单（§一步骤 1 的「7 大原生 CLI」，顺序与 drivers 目录一致）。
@@ -82,8 +84,8 @@ impl MagpieStatus {
     /// 状态卡文案。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Managed => "Magpie 已接管：模型网关与 MCP/Skill 路由生效",
-            Self::StandaloneNative => "未安装 Magpie：直接驱动本机原生 CLI",
+            Self::Managed => copy::onboarding::MAGPIE_MANAGED,
+            Self::StandaloneNative => copy::onboarding::MAGPIE_STANDALONE,
         }
     }
 
@@ -157,26 +159,26 @@ impl OnboardingStep {
     /// 步骤标题。
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Ecosystem => "本机生态零破坏自检",
-            Self::Project => "绑定首个 Git 项目与 Worktree 隔离",
-            Self::Pairing => "手机遥控与快捷键速览",
+            Self::Ecosystem => copy::onboarding::STEP_ECOSYSTEM_TITLE,
+            Self::Project => copy::onboarding::STEP_PROJECT_TITLE,
+            Self::Pairing => copy::onboarding::STEP_PAIRING_TITLE,
         }
     }
 
     /// 步骤导读。
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::Ecosystem => "自动展示本机 Magpie 与原生 CLI 探测结果，只读不写",
-            Self::Project => "选择本地目录、克隆仓库或初始化新仓库，并行开发走独立 Worktree",
-            Self::Pairing => "扫码用手机遥控；五个最常用快捷键先熟悉一遍",
+            Self::Ecosystem => copy::onboarding::STEP_ECOSYSTEM_DESC,
+            Self::Project => copy::onboarding::STEP_PROJECT_DESC,
+            Self::Pairing => copy::onboarding::STEP_PAIRING_DESC,
         }
     }
 
     /// 主按钮文案（打开时聚焦它）。
     pub const fn primary_action(self) -> &'static str {
         match self {
-            Self::Ecosystem | Self::Project => "下一步",
-            Self::Pairing => "开始使用 Soxu",
+            Self::Ecosystem | Self::Project => copy::onboarding::NEXT,
+            Self::Pairing => copy::onboarding::START,
         }
     }
 

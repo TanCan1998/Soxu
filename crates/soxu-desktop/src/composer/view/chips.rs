@@ -128,7 +128,7 @@ impl ComposerView {
             let focus = self.focus_for(format!("handoff-scope:{toggle:?}"), cx);
             let button = button_base(
                 ElementId::Name(SharedString::from(format!("handoff-scope-{toggle:?}"))),
-                format!("{} {}", row.mark, row.label),
+                format!("{} · {}", row.label, row.mark),
                 true,
                 palette,
             )

@@ -53,7 +53,7 @@ pub fn init(destination: Option<Destination>) {
                 Destination::File(path) => match std::fs::File::create_new(path) {
                     Ok(file) => Box::new(std::io::BufWriter::new(file)),
                     Err(error) => {
-                        eprintln!("soxu-frame-log: 无法创建采样文件：{error}");
+                        eprintln!("{}{error}", crate::labels::FRAME_LOG_CREATE_FAILED);
                         return;
                     }
                 },

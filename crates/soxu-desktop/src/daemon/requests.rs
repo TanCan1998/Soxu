@@ -12,6 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{ActionableError, ErrorCode, RpcResponse, RpcResultData};
 
 /// 桌面 UI 请求 ID 前缀（与追平内部请求 `desktop-catchup-*` 明确区分）。
@@ -66,9 +67,9 @@ impl RequestOutcome {
         let error = response.error.unwrap_or_else(|| {
             ActionableError::new(
                 ErrorCode::InternalError,
-                "守护进程拒绝了该请求但未给出原因",
-                "本次操作未生效",
-                "重试一次；若持续失败请查看守护进程日志中的 request_id",
+                copy::daemon::REJECTED_WITHOUT_REASON,
+                copy::daemon::NOT_APPLIED,
+                copy::daemon::RETRY_WITH_REQUEST_ID,
             )
         });
         Self::Failed(Box::new(error))
@@ -96,39 +97,39 @@ pub fn transport_error(
     ActionableError::new(
         ErrorCode::InternalError,
         summary,
-        "该请求未生效，界面不会把它当作已完成",
+        copy::daemon::NOT_APPLIED_DETAIL,
         remediation,
     )
 }
 
 fn missing_result_error() -> ActionableError {
     transport_error(
-        "守护进程返回成功但缺少结果载荷",
-        "重试一次；若持续失败请查看守护进程日志中的 request_id",
+        copy::daemon::MISSING_PAYLOAD,
+        copy::daemon::RETRY_WITH_REQUEST_ID,
     )
 }
 
 /// 未连接时拒绝请求的可执行错误。
 pub fn not_connected_error() -> ActionableError {
     transport_error(
-        "守护进程未连接，请求未发出",
-        "等待状态栏回到「守护进程已连接」后重试，或点击状态栏的重连入口",
+        copy::daemon::NOT_CONNECTED,
+        copy::daemon::NOT_CONNECTED_REMEDIATION,
     )
 }
 
 /// 断线导致在途请求失败的可执行错误。
 pub fn disconnected_error(reason: &str) -> ActionableError {
     transport_error(
-        format!("与守护进程的连接中断：{reason}"),
-        "等待自动重连完成后重试；剪贴板内容与草稿不会被清空",
+        copy::daemon::transport_interrupted(reason),
+        copy::daemon::TRANSPORT_REMEDIATION,
     )
 }
 
 /// 请求超时的可执行错误。
 pub fn timeout_error() -> ActionableError {
     transport_error(
-        "守护进程在限定时间内未响应",
-        "稍后重试；若持续超时请确认守护进程未被系统挂起",
+        copy::daemon::TIMEOUT_SUMMARY,
+        copy::daemon::TIMEOUT_REMEDIATION,
     )
 }
 
@@ -138,8 +139,8 @@ pub fn timeout_error() -> ActionableError {
 /// 因此以明确错误结案，**不因为一次新建/查询请求而整条重连**。
 pub fn busy_error() -> ActionableError {
     transport_error(
-        "连接正在追平断开期间积压的事件，本次请求未发出",
-        "等状态栏计数稳定后重试；本次操作未生效，不会重复执行",
+        copy::daemon::CATCH_UP_BUSY,
+        copy::daemon::CATCH_UP_BUSY_REMEDIATION,
     )
 }
 
@@ -160,8 +161,8 @@ impl RequestError {
     /// 面向用户的可执行错误。
     pub fn actionable(&self) -> ActionableError {
         transport_error(
-            format!("请求未能送达后台：{}", self.message),
-            "等待连接恢复后重试",
+            copy::daemon::busy_unreachable(&self.message),
+            copy::daemon::BUSY_REMEDIATION,
         )
     }
 }

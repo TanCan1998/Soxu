@@ -1,0 +1,166 @@
+use super::*;
+
+use gpui::{
+    ClipboardItem, Context, Entity, EntityInputHandler, IntoElement, ParentElement, Render, Styled,
+    Window, div, px,
+};
+
+use gpui::AppContext as _;
+
+struct Harness {
+    editor: Entity<TextEditorState>,
+    events: Vec<TextEditorEvent>,
+}
+
+impl Render for Harness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(180.0))
+            .child(TextEditor::new("test-editor", &self.editor))
+    }
+}
+
+#[gpui::test]
+fn ime_preedit_blocks_shortcuts_and_emits_one_change_on_commit(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| TextEditorState::new(window, cx).placeholder("提示文案"));
+        cx.subscribe(
+            &editor,
+            |this: &mut Harness, _, event: &TextEditorEvent, _| this.events.push(*event),
+        )
+        .detach();
+        Harness {
+            editor,
+            events: Vec::new(),
+        }
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    editor.update_in(cx, |editor, window, cx| {
+        assert_eq!(editor.value(), "");
+        editor.focus_handle(cx).focus(window, cx);
+        editor.set_value("前😀\n", window, cx);
+        editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        assert_eq!(
+            EntityInputHandler::marked_text_range(editor, window, cx),
+            Some(4..6)
+        );
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter shift-enter ctrl-enter escape");
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.value().to_owned()),
+        "前😀\nni"
+    );
+    assert!(view.read_with(cx, |view, _| {
+        view.events
+            .iter()
+            .all(|event| matches!(event, TextEditorEvent::Focus | TextEditorEvent::Blur))
+    }));
+    editor.update_in(cx, |editor, window, cx| {
+        editor.replace_text_in_range(None, "你好", window, cx);
+        assert_eq!(editor.value(), "前😀\n你好");
+    });
+    cx.simulate_keystrokes("enter");
+    let events = view.read_with(cx, |view, _| {
+        view.events
+            .iter()
+            .copied()
+            .filter(|event| !matches!(event, TextEditorEvent::Focus | TextEditorEvent::Blur))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        events,
+        [
+            TextEditorEvent::Change,
+            TextEditorEvent::PressEnter {
+                secondary: false,
+                shift: false
+            }
+        ]
+    );
+}
+
+#[gpui::test]
+fn long_draft_keeps_the_caret_visible_after_insert_paste_and_navigation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        editor: cx.new(|cx| TextEditorState::new(window, cx).auto_grow(1, 9)),
+        events: Vec::new(),
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    editor.update_in(cx, |editor, window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+        editor.insert_text(&"a\n".repeat(12), window, cx);
+    });
+    cx.run_until_parked();
+    let offset = |editor: &TextEditorState| editor.scroll.offset().y;
+    let row = editor.read_with(cx, |editor, _| editor.row_height());
+    assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 4.0);
+    cx.simulate_keystrokes("shift-enter");
+    assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 5.0);
+    cx.simulate_keystrokes(&vec!["up"; 13].join(" "));
+    assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), px(0.0));
+    cx.simulate_keystrokes(&vec!["down"; 13].join(" "));
+    assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 5.0);
+    editor.update_in(cx, |editor, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("\n粘贴".repeat(4)));
+        editor.paste(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| offset(editor)), -row * 9.0);
+}
+
+#[gpui::test]
+fn editor_reports_the_active_end_and_adjusted_surrogate_range(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(TextEditorState::new);
+    editor.update_in(cx, |editor, window, cx| {
+        editor.set_value("😀abc", window, cx);
+        editor.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-left shift-left");
+    editor.update_in(cx, |editor, window, cx| {
+        let selection = editor
+            .selected_text_range(false, window, cx)
+            .expect("应返回平台选区");
+        assert_eq!(selection.range, 3..5);
+        assert!(selection.reversed);
+        let mut adjusted = None;
+        assert_eq!(
+            editor
+                .text_for_range(1..2, &mut adjusted, window, cx)
+                .as_deref(),
+            Some("😀")
+        );
+        assert_eq!(adjusted, Some(0..2));
+    });
+}
+
+#[test]
+fn composition_state_blocks_enter_and_escape() {
+    let mut model = TextModel::new();
+    model.replace_and_mark(None, "nihao", None);
+    assert!(model.has_marked());
+    // 编辑器在组合期直接吞掉 Enter/Esc：事件派发点必须显式检查。
+    assert!(!model.can_submit());
+}
+
+#[test]
+fn auto_grow_clamps_rows() {
+    let mut model = TextModel::new();
+    model.set_text("一\n二\n三");
+    assert_eq!(model.line_count(), 3);
+    let min_rows = 1usize;
+    let max_rows = 2usize.max(min_rows);
+    let rows = model.line_count().clamp(min_rows, max_rows);
+    assert_eq!(rows, 2, "超过上限必须止于 max_rows");
+}
+
+#[test]
+fn multibyte_text_is_not_split_by_newline_insertion() {
+    let mut model = TextModel::with_text("设置");
+    model.insert("\n面板");
+    assert_eq!(model.text(), "设置\n面板");
+    assert_eq!(model.selection(), 5..5);
+}

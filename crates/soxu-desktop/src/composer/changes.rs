@@ -8,6 +8,7 @@
 //! 动作槽（[`ActionSink`]），由持有焦点栈的视图消费并切换
 //! [`crate::focus::FocusLayer::ReviewDiff`]。不触碰文件系统、Git 或子进程。
 
+use crate::i18n::wave_f1_text as copy;
 use std::sync::Mutex;
 
 use crate::focus::FocusLayer;
@@ -40,15 +41,12 @@ impl ChangeSummary {
 
     /// 药丸文案：`3 个文件已更改 +47 -4`。
     pub fn pill_label(&self) -> String {
-        format!(
-            "{} 个文件已更改 +{} -{}",
-            self.files, self.additions, self.deletions
-        )
+        copy::composer::changes_pill(self.files, self.additions, self.deletions)
     }
 
     /// 无障碍文案：`查看 3 个变更文件的 Diff`。
     pub fn aria_label(&self) -> String {
-        format!("查看 {} 个变更文件的 Diff", self.files)
+        copy::composer::changes_aria(self.files)
     }
 }
 

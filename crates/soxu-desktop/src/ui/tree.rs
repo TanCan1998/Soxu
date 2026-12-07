@@ -17,6 +17,7 @@ use soxu_protocol::{
     WorkspaceBucket, WorkspaceSummary,
 };
 
+use crate::i18n::wave_f1_text as copy;
 use crate::ui::tabs::TabStatus;
 
 /// 左栏行状态（与页签状态同源）。
@@ -78,8 +79,8 @@ impl EmptyReason {
     /// 空态主文案（可操作提示由视图补齐）。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::NoDaemon => "尚未连接守护进程",
-            Self::NoProjects => "还没有项目",
+            Self::NoDaemon => copy::ui::NO_DAEMON,
+            Self::NoProjects => copy::ui::NO_PROJECTS,
         }
     }
 }
@@ -173,7 +174,7 @@ impl SidebarTree {
         let quick_expanded = expanded.contains("quick-chat");
         rows.push(SidebarRow {
             kind: SidebarRowKind::QuickChatGroup,
-            label: "快速对话".to_owned(),
+            label: copy::ui::QUICK_CHAT.to_owned(),
             subtitle: None,
             status: TreeStatus::Idle,
             depth: 0,
@@ -319,7 +320,7 @@ impl SidebarTree {
         let archived_expanded = expanded.contains("archived");
         rows.push(SidebarRow {
             kind: SidebarRowKind::ArchivedGroup,
-            label: "已归档".to_owned(),
+            label: copy::ui::ARCHIVED.to_owned(),
             subtitle: None,
             status: TreeStatus::Idle,
             depth: 0,

@@ -8,6 +8,8 @@
 //! - **主目录脱敏折叠**：偏好 `redact_home_path` 打开时把用户主目录段折叠为 `~`；
 //! - 无 Magpie 时按中性降级文案展示，不制造红色故障告警（§1 降级态不焦虑）。
 
+use crate::i18n::wave_f1_text as copy;
+
 /// 敏感变量值的统一掩码（§5.2 强制脱敏规则）。
 pub const MASK: &str = "••••••••";
 
@@ -31,8 +33,8 @@ impl RouteMode {
     /// 顶部横幅文案。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::MagpieManaged => "Magpie 协同",
-            Self::StandaloneNative => "独立原生模式 · Standalone Native",
+            Self::MagpieManaged => copy::modals::MAGPIE_MANAGED,
+            Self::StandaloneNative => copy::modals::STANDALONE_NATIVE,
         }
     }
 
@@ -145,11 +147,11 @@ impl LaunchEnvInspector {
                     raw
                 };
                 let badge = if masked {
-                    Some("已脱敏")
+                    Some(copy::modals::MASKED)
                 } else if key == "CARGO_TARGET_DIR" && !value.is_empty() {
-                    Some("共享构建缓存命中")
+                    Some(copy::modals::CACHE_HIT)
                 } else if key == "SOXU_MCP_DIRECT" && !value.is_empty() {
-                    Some("按当前工作树绑定索引根")
+                    Some(copy::modals::INDEX_ROOT_HINT)
                 } else {
                     None
                 };
@@ -185,14 +187,14 @@ impl LaunchEnvInspector {
     pub fn gateway_display(&self) -> String {
         match self.row("MAGPIE_GATEWAY") {
             Some(row) => row.value.clone(),
-            None if self.mode.is_standalone() => "未启用，使用 CLI 原生凭据".to_string(),
+            None if self.mode.is_standalone() => copy::modals::NATIVE_CREDENTIALS.to_string(),
             None => "-".to_string(),
         }
     }
 
     /// 空扩展槽位提示（§5.2 `NoopExtensionHost`）。
     pub fn empty_slot_note(&self) -> &'static str {
-        "NoopExtensionHost · 预留扩展点未激活"
+        copy::modals::NOOP_EXTENSION_HOST
     }
 
     /// 追加/覆写一行（M6 由环境钩子上报时使用）。
@@ -207,7 +209,7 @@ impl LaunchEnvInspector {
         } else {
             raw
         };
-        let badge = masked.then_some("已脱敏");
+        let badge = masked.then_some(copy::modals::MASKED);
         let row = EnvRow {
             key: key.clone(),
             value,
@@ -296,11 +298,11 @@ mod tests {
         );
         assert_eq!(
             inspector.row("CARGO_TARGET_DIR").and_then(|row| row.badge),
-            Some("共享构建缓存命中")
+            Some(copy::modals::CACHE_HIT)
         );
         assert_eq!(
             inspector.row("SOXU_MCP_DIRECT").and_then(|row| row.badge),
-            Some("按当前工作树绑定索引根")
+            Some(copy::modals::INDEX_ROOT_HINT)
         );
         assert_eq!(
             inspector.row("HOME_PROJECT").map(|row| row.value.as_str()),
@@ -335,7 +337,7 @@ mod tests {
         assert_eq!(inspector.gateway_display(), "未启用，使用 CLI 原生凭据");
         assert_eq!(
             inspector.empty_slot_note(),
-            "NoopExtensionHost · 预留扩展点未激活"
+            copy::modals::NOOP_EXTENSION_HOST
         );
 
         // 协同态且缺行时回落占位符。

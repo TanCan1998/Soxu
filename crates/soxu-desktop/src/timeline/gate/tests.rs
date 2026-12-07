@@ -75,7 +75,13 @@ fn redline_disables_session_allow_and_defaults_to_reject() {
     assert_eq!(gate.border_token(false), light::SEMANTIC_DANGER_BORDER);
     assert_eq!(gate.banner(), Some(text::REDLINE_BANNER));
     assert!(ApprovalRisk::Routine.banner().is_none());
-    assert_eq!(ApprovalAction::AllowOnce.label(), "允许一次 ↵");
+    let allow_once_label = ApprovalAction::AllowOnce.label();
+    assert_eq!(
+        allow_once_label,
+        crate::i18n::timeline_text::APPROVAL_ALLOW_ONCE
+    );
+    assert_eq!(allow_once_label, "允许一次 (Enter)");
+    assert!(!allow_once_label.contains('\u{21B5}'));
     assert!(ApprovalAction::AllowOnce.is_primary());
     assert!(!ApprovalAction::AllowSession.is_primary());
 }

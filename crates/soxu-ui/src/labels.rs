@@ -6,6 +6,9 @@
 
 use gpui::{App, Global, SharedString};
 
+/// 帧采样线程无法创建输出文件时的诊断前缀（其后直接拼接底层错误）。
+pub(crate) const FRAME_LOG_CREATE_FAILED: &str = "soxu-frame-log: 无法创建采样文件：";
+
 /// 组件库内部使用的全部界面文案。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiLabels {

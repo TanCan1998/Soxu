@@ -10,6 +10,7 @@
 //! 契约类型全部复用 [`soxu_protocol`]（`HandoffSelection` / `HandoffScopeOptions` /
 //! `ComposerChip`），本模块只补状态切换、标签文案与呈现行。
 
+use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{
     ComposerChip, ComposerChipKind, HandoffScopeOptions, HandoffSelection, ThinkingEffort,
 };
@@ -36,9 +37,9 @@ impl HandoffScopeToggle {
     /// 开关的中文标签（不含勾选符号与动态计数）。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::SummaryTurns => "附带最近 3 轮结论摘要",
-            Self::UncommittedDiffPaths => "附带当前工作树未提交 Diff 路径",
-            Self::SpawnWorktree => "在新建独立 Worktree 中启动",
+            Self::SummaryTurns => copy::composer::SCOPE_SUMMARY_TURNS,
+            Self::UncommittedDiffPaths => copy::composer::SCOPE_DIFF_PATHS,
+            Self::SpawnWorktree => copy::composer::SCOPE_SPAWN_WORKTREE,
         }
     }
 }
@@ -50,7 +51,7 @@ pub struct HandoffToggleRow {
     pub toggle: HandoffScopeToggle,
     /// 是否处于开启态。
     pub enabled: bool,
-    /// 勾选字形：开启 `✓`，关闭 `○`（非 Emoji）。
+    /// 开关状态词（开启 / 未开启），不使用 Unicode 结构字形。
     pub mark: &'static str,
     /// 中文标签。
     pub label: &'static str,
@@ -125,7 +126,7 @@ impl HandoffState {
         let thinking = selection
             .target_thinking
             .map(thinking_label)
-            .unwrap_or("默认");
+            .unwrap_or(copy::composer::THINKING_DEFAULT);
         Some(format!("{} {}", selection.target_model, thinking))
     }
 
@@ -163,9 +164,9 @@ impl HandoffState {
                 toggle,
                 enabled: self.is_enabled(toggle),
                 mark: if self.is_enabled(toggle) {
-                    "✓"
+                    copy::composer::TOGGLE_ON
                 } else {
-                    "○"
+                    copy::composer::TOGGLE_OFF
                 },
                 label: toggle.label(),
                 suffix: self.suffix(toggle),
@@ -208,11 +209,11 @@ impl Default for HandoffState {
 /// 思考强度的中文单字标签（`低 / 中 / 高 / 极高 / 最高`）。
 pub fn thinking_label(effort: ThinkingEffort) -> &'static str {
     match effort {
-        ThinkingEffort::Low => "低",
-        ThinkingEffort::Medium => "中",
-        ThinkingEffort::High => "高",
-        ThinkingEffort::Xhigh => "极高",
-        ThinkingEffort::Max => "最高",
+        ThinkingEffort::Low => copy::composer::EFFORT_LOW,
+        ThinkingEffort::Medium => copy::composer::EFFORT_MEDIUM,
+        ThinkingEffort::High => copy::composer::EFFORT_HIGH,
+        ThinkingEffort::Xhigh => copy::composer::EFFORT_XHIGH,
+        ThinkingEffort::Max => copy::composer::EFFORT_MAX,
     }
 }
 
@@ -292,15 +293,15 @@ mod tests {
         let rows = state.toggle_rows();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].toggle, HandoffScopeToggle::SummaryTurns);
-        assert_eq!(rows[0].mark, "✓");
-        assert_eq!(rows[1].mark, "✓");
+        assert_eq!(rows[0].mark, copy::composer::TOGGLE_ON);
+        assert_eq!(rows[1].mark, copy::composer::TOGGLE_ON);
         // 未启用交付的 Worktree 开关显示空心圈。
-        assert_eq!(rows[2].mark, "○");
+        assert_eq!(rows[2].mark, copy::composer::TOGGLE_OFF);
         assert_eq!(rows[1].label, "附带当前工作树未提交 Diff 路径");
         assert_eq!(rows[1].suffix, "(3 files)");
 
         state.toggle(HandoffScopeToggle::SpawnWorktree);
-        assert_eq!(state.toggle_rows()[2].mark, "✓");
+        assert_eq!(state.toggle_rows()[2].mark, copy::composer::TOGGLE_ON);
 
         // 单文件时后缀用单数。
         state.set_diff_file_count(1);

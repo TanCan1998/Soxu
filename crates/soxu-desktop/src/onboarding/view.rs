@@ -6,6 +6,7 @@
 
 use gpui::{Div, ParentElement, Styled, div, px};
 
+use crate::i18n::wave_f1_text as copy;
 use crate::onboarding::{
     CARD_PADDING_PX, CARD_RADIUS_PX, CARD_WIDTH_PX, EcosystemSnapshot, OnboardingState,
     OnboardingStep, PAIRING_URL_PREFIX, PROJECT_CHOICES, PROMISE_BANNER, SHARED_TARGET_HINT,
@@ -99,7 +100,7 @@ fn render_header(state: &OnboardingState, palette: &Palette) -> Div {
                 .py(px(spacing::SPACE_HALF_PX))
                 .rounded(px(radius::RADIUS_XS_PX))
                 .text_color(palette.text_secondary)
-                .child("跳过引导".to_string()),
+                .child(copy::onboarding::SKIP.to_string()),
         )
 }
 
@@ -138,8 +139,8 @@ fn render_ecosystem(ecosystem: &EcosystemSnapshot, palette: &Palette) -> Div {
         column = column.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_ghost)
-                .child("未探测到已安装的原生 CLI（可稍后在设置中重新探测）".to_string()),
+                .text_color(palette.text_tertiary)
+                .child(copy::onboarding::EMPTY_CLI.to_string()),
         );
     } else {
         let mut row = div()
@@ -254,7 +255,7 @@ fn render_footer(step: OnboardingStep, palette: &Palette) -> Div {
                 .rounded(px(radius::RADIUS_SM_PX))
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.text_secondary)
-                .child("上一步".to_string()),
+                .child(copy::onboarding::BACK.to_string()),
         );
     } else {
         footer = footer.child(div());

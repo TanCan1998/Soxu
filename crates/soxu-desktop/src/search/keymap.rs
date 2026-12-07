@@ -13,6 +13,7 @@
 //! `⇥ / ⇧⇥` 按分区跳转，落到相邻非空分区的首行（对照 t3code
 //! `commandPaletteItems.ts` 的 `nextPaletteIndex` 取模回绕）。
 
+use crate::i18n::wave_f1_text as copy;
 use crate::search::model::SearchCatalog;
 use crate::search::{KeyOutcome, PaletteState};
 
@@ -50,17 +51,17 @@ impl PaletteKey {
     /// 该按键在底部提示栏的文案（`Enter` 之外的按键均有提示）。
     pub const fn hint(self) -> Option<&'static str> {
         match self {
-            Self::Toggle => Some("⌘K 打开"),
-            Self::Escape => Some("Esc 清空/关闭"),
-            Self::Up | Self::Down => Some("↑↓ 选择"),
-            Self::NextSection | Self::PrevSection => Some("⇥ 分区跳转"),
-            Self::Confirm => Some("↵ 执行"),
+            Self::Toggle => Some(copy::search::HINT_TOGGLE),
+            Self::Escape => Some(copy::search::HINT_ESCAPE),
+            Self::Up | Self::Down => Some(copy::search::HINT_MOVE),
+            Self::NextSection | Self::PrevSection => Some(copy::search::HINT_SECTION),
+            Self::Confirm => Some(copy::search::HINT_CONFIRM),
         }
     }
 }
 
 /// 底部键位提示栏（06 页 §二第 3 段，`36px`，四组提示）。
-pub const FOOTER_HINTS: [&str; 4] = ["↑↓ 选择", "↵ 执行", "⇥ 分区跳转", "Esc 清空/关闭"];
+pub const FOOTER_HINTS: [&str; 4] = copy::search::FOOTER_HINTS;
 
 /// 打开面板的快捷键文案（macOS 用 `⌘K`，其余平台 `Ctrl+K`）。
 pub const fn open_chord_label(mac_like: bool) -> &'static str {
@@ -68,7 +69,7 @@ pub const fn open_chord_label(mac_like: bool) -> &'static str {
 }
 
 /// 标题栏触发条占位文案（`pages/01` §1 中央搜索条）。
-pub const TRIGGER_PLACEHOLDER: &str = "搜索会话 / 文件 / 命令...";
+pub const TRIGGER_PLACEHOLDER: &str = copy::search::TRIGGER_PLACEHOLDER;
 
 /// 打开面板一次所需的上下文（时间戳与纯内存目录）。
 #[derive(Clone, Copy, Debug)]
