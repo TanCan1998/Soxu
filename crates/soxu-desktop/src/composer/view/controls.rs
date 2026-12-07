@@ -80,8 +80,12 @@ impl ComposerView {
         let permission_color = tone_color(snap.permission.meta().tone, palette);
         let permission_focus = self.focus_for("composer-permission", cx);
         let permission_enabled = !snap.switch_pending;
+        // 超窄区间契约：`content_width < BREAKPOINT_ULTRA_COMPACT_PX` 时退化为纯图标钮，
+        // 由 `PermissionState::show_label` 统一定夺，渲染层不得硬锁中文标签。
+        let show_permission_label = snap.permission.show_label(&snap.geometry);
         let permission_button = div()
             .id(ElementId::Name(SharedString::from("composer-permission")))
+            .role(gpui::Role::Button)
             .flex()
             .flex_row()
             .items_center()
@@ -96,7 +100,8 @@ impl ComposerView {
             })
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(permission_color)
-            // 常驻权限钮绝不参与收缩、绝不换行：防止窄视口下文字被挤进相邻按钮。
+            // 常驻权限钮不参与收缩、不换行：宽屏展示中文标签，超窄区间按契约只留图标，
+            // 因此任何视口下文字都不会被挤进相邻按钮。
             .flex_none()
             .whitespace_nowrap()
             .debug_selector(|| "composer-permission".into())
@@ -106,7 +111,15 @@ impl ComposerView {
                 permission_icon(snap.permission.meta().tone)
                     .render(spec::CONTROL_ICON_PX, permission_color),
             )
-            .child(SharedString::from(snap.permission.meta().label.to_owned()))
+            .when(show_permission_label, |control| {
+                control.child(
+                    div()
+                        .debug_selector(|| "composer-permission-label".into())
+                        .text_size(px(typography::TEXT_CAPTION_PX))
+                        .whitespace_nowrap()
+                        .child(SharedString::from(snap.permission.meta().label.to_owned())),
+                )
+            })
             .when(permission_enabled, |control| {
                 control
                     .hover(|style| style.bg(palette.interaction_hover))
@@ -158,9 +171,6 @@ impl ComposerView {
         .child(Icon::AtSign.render(spec::CONTROL_ICON_PX, handoff_color))
         .child(
             div()
-                .id(ElementId::Name(SharedString::from(
-                    "composer-handoff-label",
-                )))
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .whitespace_nowrap()
                 .debug_selector(|| "composer-handoff-label".into())
