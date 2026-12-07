@@ -8,7 +8,7 @@ use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*,
 use soxu_protocol::{ActiveTurnBehavior, QueuedMessageItem};
 use soxu_ui::Icon;
 
-use super::controls::button_base;
+use super::controls::button_shell;
 use super::keys::activate_control;
 use super::{ComposerEvent, ComposerView};
 use crate::composer::spec;
@@ -101,7 +101,7 @@ impl ComposerView {
             let focus = self.focus_for(focus_key, cx);
             let session_owned = session_id.to_owned();
             let queue_owned = queue_id.clone();
-            let element = button_base(
+            let element = button_shell(
                 ElementId::Name(SharedString::from(format!(
                     "queue-{:?}:{queue_id}",
                     action.kind

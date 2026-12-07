@@ -4,7 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use chrono::Utc;
-use gpui::{EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, Window, WindowHandle};
+use gpui::{
+    EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext, Window,
+    WindowHandle, px,
+};
 use soxu_protocol::{
     AgentCapabilityDescriptor, ComposerChipKind, ModelDescriptor, PermissionLevel,
     PermissionOptionMeta, PermissionTone, QueuedMessageItem, SessionSummary, SessionTarget,
@@ -19,36 +22,62 @@ use crate::i18n::composer_text as copy;
 
 /// 建立带一个空闲会话且已连接的真实输入舱窗口。
 fn open_composer(cx: &mut TestAppContext) -> WindowHandle<ComposerView> {
+    init_test_app(cx);
+    let handle = cx.add_window(ComposerView::new);
+    handle
+        .update(cx, seed_active_session)
+        .expect("测试窗口应可更新");
+    handle
+}
+
+/// 建立指定视口尺寸的真实输入舱窗口（实窗几何回归专用）。
+fn open_composer_at(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+) -> WindowHandle<ComposerView> {
+    init_test_app(cx);
+    let handle = cx.open_window(gpui::size(px(width), px(height)), ComposerView::new);
+    handle
+        .update(cx, seed_active_session)
+        .expect("测试窗口应可更新");
+    handle
+}
+
+/// 注入全局主题、绑定与按键环境。
+fn init_test_app(cx: &mut TestAppContext) {
     cx.update(|cx| {
         soxu_ui::init(cx);
         init_autocomplete_keys(cx);
     });
-    let handle = cx.add_window(ComposerView::new);
-    handle
-        .update(cx, |view, window, cx| {
-            let summary = SessionSummary {
-                session_id: "s1".to_owned(),
-                target: SessionTarget::QuickChat {
-                    chat_id: "chat-1".to_owned(),
-                },
-                title: "测试会话".to_owned(),
-                agent_id: "codex".to_owned(),
-                model_id: "gpt-6.2-sol".to_owned(),
-                thinking: None,
-                permission: PermissionLevel::default(),
-                lifecycle: TurnLifecycleState::Idle,
-                bucket: WorkspaceBucket::Done,
-                archived: false,
-                native_session_id: None,
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-            };
-            view.update_session(&summary, cx);
-            view.set_active_session(Some("s1"), window, cx);
-            view.set_connected(true, cx);
-        })
-        .expect("测试窗口应可更新");
-    handle
+}
+
+/// 注入一个空闲会话并把输入舱置为已连接。
+fn seed_active_session(
+    view: &mut ComposerView,
+    window: &mut Window,
+    cx: &mut gpui::Context<ComposerView>,
+) {
+    let summary = SessionSummary {
+        session_id: "s1".to_owned(),
+        target: SessionTarget::QuickChat {
+            chat_id: "chat-1".to_owned(),
+        },
+        title: "测试会话".to_owned(),
+        agent_id: "codex".to_owned(),
+        model_id: "gpt-6.2-sol".to_owned(),
+        thinking: None,
+        permission: PermissionLevel::default(),
+        lifecycle: TurnLifecycleState::Idle,
+        bucket: WorkspaceBucket::Done,
+        archived: false,
+        native_session_id: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    view.update_session(&summary, cx);
+    view.set_active_session(Some("s1"), window, cx);
+    view.set_connected(true, cx);
 }
 
 fn agent(id: &str, installed: bool, live_steer: bool) -> AgentCapabilityDescriptor {
@@ -843,4 +872,88 @@ fn hash_hint_does_not_swallow_enter_submit(cx: &mut TestAppContext) {
         matches!(events.borrow().as_slice(), [ComposerEvent::Submit { .. }]),
         "# 说明块存在时 Enter 必须落到提交流程，而不是被吞掉"
     );
+}
+
+/// 把窗口推进到几何稳定的一帧：文本块与控件需要完成宽度测量。
+fn settle_frames(visual: &mut VisualTestContext) {
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+}
+
+/// 左控制行三钮的真实几何：两两不交叠、完整落在控制行内，且各自宽度符合形态（P1-A 叠撞回归）。
+fn assert_left_control_row_is_disjoint(cx: &mut TestAppContext, width: f32, height: f32) {
+    let handle = open_composer_at(cx, width, height);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+
+    let row = visual
+        .debug_bounds("composer-control-row")
+        .expect("控制行必须渲染");
+    let plus = visual
+        .debug_bounds("composer-plus")
+        .expect("`+` 附件钮必须渲染");
+    let permission = visual
+        .debug_bounds("composer-permission")
+        .expect("常驻权限钮必须渲染");
+    let handoff = visual
+        .debug_bounds("composer-handoff")
+        .expect("移交钮必须渲染");
+    let handoff_label = visual
+        .debug_bounds("composer-handoff-label")
+        .expect("移交钮必须渲染可见文字");
+
+    for (name, bounds) in [
+        ("composer-plus", plus),
+        ("composer-permission", permission),
+        ("composer-handoff", handoff),
+    ] {
+        assert!(
+            bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
+            "{name} 必须有真实几何：{bounds:?}"
+        );
+        assert!(
+            bounds.left() >= row.left()
+                && bounds.right() <= row.right()
+                && bounds.top() >= row.top()
+                && bounds.bottom() <= row.bottom(),
+            "{name} 必须完整落在控制行内：{bounds:?} vs {row:?}"
+        );
+    }
+
+    assert!(!plus.intersects(&permission), "`+` 与权限钮不得交叠");
+    assert!(!permission.intersects(&handoff), "权限钮与移交钮不得交叠");
+    assert!(!plus.intersects(&handoff), "`+` 与移交钮不得交叠");
+
+    // `+` 是纯图标钮：宽度锁定为一个控制高度，绝不会被 ARIA 文案撑开。
+    let control_height = crate::composer::spec::CONTROL_HEIGHT_PX;
+    assert!(
+        (plus.size.width - px(control_height)).abs() < px(0.5),
+        "`+` 必须是 `CONTROL_HEIGHT_PX` 见方的纯图标钮，实际 {plus:?}"
+    );
+    // 移交钮包含图标 + 「@移交」文字，必须自适应撑宽（旧实现固定 28px 才会叠撞）。
+    assert!(
+        handoff.size.width > px(control_height) + px(8.0),
+        "移交钮宽度必须容纳图标与文字，实际 {handoff:?}"
+    );
+    assert!(
+        handoff_label.size.width > px(0.0)
+            && handoff_label.left() >= handoff.left()
+            && handoff_label.right() <= handoff.right(),
+        "移交文字必须是实际排版且落在按钮内部：{handoff_label:?} vs {handoff:?}"
+    );
+}
+
+/// `1280×720` 桌面视口下左控制行不得出现任何叠撞。
+#[gpui::test]
+fn left_control_row_buttons_never_overlap_at_desktop_viewport(cx: &mut TestAppContext) {
+    assert_left_control_row_is_disjoint(cx, 1280.0, 720.0);
+}
+
+/// `800×480` 最小视口下左控制行不得出现任何叠撞（窄视口挤压回归）。
+#[gpui::test]
+fn left_control_row_buttons_never_overlap_at_minimum_viewport(cx: &mut TestAppContext) {
+    assert_left_control_row_is_disjoint(cx, 800.0, 480.0);
 }

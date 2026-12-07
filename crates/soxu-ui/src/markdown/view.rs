@@ -490,4 +490,67 @@ mod tests {
             "选区必须跨越到第二段末尾，实际：{copied:?}"
         );
     }
+
+    /// 仅切换主题（窗口尺寸不变）必须重建 `TextLayout`，否则深色近白字会残留在浅色背景上。
+    #[gpui::test]
+    fn theme_switch_reshapes_markdown_text_with_light_palette(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, ParentElement as _, Render, Window, div, px};
+
+        use super::super::selection::shape_probe;
+        use crate::theme::state::{ThemeMode, ThemeState};
+
+        cx.update(|cx| cx.set_global(ThemeState::pure_black()));
+
+        struct Host;
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(480.0))
+                    .child(MarkdownView::from_markdown("md-theme", "深色转浅色正文\n"))
+            }
+        }
+
+        let (host, visual) = cx.add_window_view(|_, _| Host);
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+
+        let dark = Palette::dark();
+        let light = Palette::light();
+        assert_ne!(
+            dark.text_primary, light.text_primary,
+            "两套色板前景色必须不同"
+        );
+        let shaped_dark = shape_probe::last_shaped().expect("深色主题必须完成一次整形");
+        assert_eq!(
+            shaped_dark.1,
+            Some(dark.text_primary),
+            "深色主题正文必须使用深色色板前景"
+        );
+
+        shape_probe::reset();
+
+        // 关键：只切主题、不改窗口尺寸。旧实现此处不会重排，白字会一直残留。
+        visual.update(|_, cx| theme_state::set_preference(ThemeMode::Light, cx));
+        visual.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+
+        assert!(
+            shape_probe::shaped_count() > 0,
+            "主题切换后必须重新整形可选中文本布局"
+        );
+        let shaped_light = shape_probe::last_shaped().expect("浅色主题必须完成整形");
+        assert_eq!(
+            shaped_light.1,
+            Some(light.text_primary),
+            "浅色主题正文必须改用浅色色板前景"
+        );
+    }
 }

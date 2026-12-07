@@ -100,9 +100,11 @@ impl RenderOnce for SelectableText {
             let text = text.clone();
             state.update(cx, |state, _| {
                 let width = state.width();
-                let stale = state
-                    .layout_ref()
-                    .is_none_or(|layout| !layout.matches(text.as_ref(), width));
+                // 样式敏感判定：主题切换只改变颜色，文本与宽度都不变，
+                // 若只看文本与宽度就会继续复用深色主题的旧字形（白底白字）。
+                let stale = state.layout_ref().is_none_or(|layout| {
+                    !layout.matches_styled(text.as_ref(), &runs, font_size, width, row)
+                });
                 if stale && width > px(0.0) {
                     let layout =
                         TextLayout::new(text.clone(), &runs, font_size, width, row, window_ref);
