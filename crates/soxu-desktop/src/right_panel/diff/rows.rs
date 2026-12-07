@@ -3,11 +3,8 @@
 //! 全部行等高（[`DIFF_ROW_HEIGHT_PX`]），因为补丁区跑在 `uniform_list` 里：
 //! 等高是虚拟化正确性的前提，行内批注以徽标形式出现，输入条固定在列表上方。
 
-use gpui::{AnyElement, Context, Div, Entity, SharedString, div, prelude::*, px};
-use soxu_ui::{
-    Icon, a11y::A11yExt, components::CodeRole, components::CodeSpan, components::CodeView,
-    text_input::TextField,
-};
+use gpui::{AnyElement, App, Context, Div, Entity, SharedString, div, prelude::*, px};
+use soxu_ui::{Icon, a11y::A11yExt, text_input::TextField, theme::typography as font};
 
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::PanelHost;
@@ -27,35 +24,50 @@ use crate::tokens::{radius, spacing, typography};
 /// 行内批注徽标尺寸。
 const ANNOTATION_ICON_PX: f32 = 10.0;
 
-/// 行底色与前景色（变更行使用语义色 10% 透明铺底）。
-fn row_style(line: &DiffLine, palette: &Palette) -> (gpui::Hsla, CodeRole, gpui::Hsla) {
+/// 行底色与行号槽颜色（变更行使用语义色 10% 透明铺底）。
+fn row_style(line: &DiffLine, palette: &Palette) -> (gpui::Hsla, gpui::Hsla) {
     match line.kind {
         DiffLineKind::Addition => (
             widgets::with_alpha(palette.semantic_success, 0.10),
-            CodeRole::Plain,
             palette.semantic_success,
         ),
         DiffLineKind::Removal => (
             widgets::with_alpha(palette.semantic_danger, 0.10),
-            CodeRole::Plain,
             palette.semantic_danger,
         ),
-        DiffLineKind::Hunk => (
-            palette.surface_card,
-            CodeRole::Comment,
-            palette.text_tertiary,
-        ),
-        DiffLineKind::Context => (
-            palette.surface_canvas,
-            CodeRole::Plain,
-            palette.text_tertiary,
-        ),
+        DiffLineKind::Hunk => (palette.surface_card, palette.text_tertiary),
+        DiffLineKind::Context => (palette.surface_canvas, palette.text_tertiary),
     }
 }
 
+/// 正文采用高对比文本色，增删由行底色及正负标记区分。
+fn code_line(line: &DiffLine, palette: &Palette, cx: &App) -> gpui::Stateful<Div> {
+    let typography = font::current(cx);
+    let text_color = match line.kind {
+        DiffLineKind::Hunk => palette.text_secondary,
+        DiffLineKind::Addition | DiffLineKind::Removal | DiffLineKind::Context => {
+            palette.text_primary
+        }
+    };
+    div()
+        .id("diff-code-line")
+        .a11y(gpui::Role::Label, line.text.clone())
+        .flex_1()
+        .min_w_0()
+        .h(px(DIFF_ROW_HEIGHT_PX))
+        .font_family(typography.effective_code_family())
+        .text_size(px(typography.code_size_px))
+        .text_color(text_color)
+        .line_height(px(DIFF_ROW_HEIGHT_PX))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .child(line.text.clone())
+}
+
 /// 行号槽、增删标记和代码文本。
-fn line_cell(line_index: usize, line: &DiffLine, side: Option<DiffSide>, palette: &Palette) -> Div {
-    let (_, role, gutter_color) = row_style(line, palette);
+fn line_cell(line: &DiffLine, side: Option<DiffSide>, palette: &Palette, cx: &App) -> Div {
+    let (_, gutter_color) = row_style(line, palette);
     let numbers = match side {
         None => vec![line.old_gutter(), line.new_gutter()],
         Some(side) => vec![format_gutter(line.line_on(side))],
@@ -87,10 +99,7 @@ fn line_cell(line_index: usize, line: &DiffLine, side: Option<DiffSide>, palette
                 .text_color(gutter_color)
                 .child(line.kind.marker()),
         )
-        .child(div().flex_1().min_w_0().child(CodeView::new(
-            ("diff-code-line", line_index),
-            vec![vec![CodeSpan::new(line.text.clone(), role)]],
-        )))
+        .child(code_line(line, palette, cx))
 }
 
 fn annotation_badge(key: AnnotationKey, palette: &Palette, click: RowClick) -> impl IntoElement {
@@ -136,7 +145,7 @@ impl RowActions {
         line: &DiffLine,
         palette: &Palette,
     ) -> gpui::Stateful<Div> {
-        let (row_bg, _, _) = row_style(line, palette);
+        let (row_bg, _) = row_style(line, palette);
         let row = row.bg(if self.targeted {
             palette.interaction_selected
         } else {
@@ -160,6 +169,7 @@ pub(crate) fn patch_row(
     palette: &Palette,
     actions: RowActions,
     split_header: bool,
+    cx: &App,
 ) -> AnyElement {
     let id = if split_header {
         "diff-split-row"
@@ -174,13 +184,12 @@ pub(crate) fn patch_row(
         .w_full()
         .h(px(DIFF_ROW_HEIGHT_PX))
         .min_w_0()
-        .child(line_cell(row_index, line, None, palette));
+        .child(line_cell(line, None, palette, cx));
     actions.render(row, line, palette).into_any_element()
 }
 
 /// 双栏中的一格及其独立行级动作。
 pub(crate) struct SplitCell<'a> {
-    pub index: usize,
     pub line: &'a DiffLine,
     pub actions: RowActions,
 }
@@ -190,6 +199,7 @@ pub(crate) fn split_row(
     row_index: usize,
     cells: [Option<SplitCell<'_>>; 2],
     palette: &Palette,
+    cx: &App,
 ) -> AnyElement {
     div()
         .id(("diff-split-row", row_index))
@@ -216,7 +226,7 @@ pub(crate) fn split_row(
                 });
             match cell {
                 Some(cell) => {
-                    let half = half.child(line_cell(cell.index, cell.line, Some(side), palette));
+                    let half = half.child(line_cell(cell.line, Some(side), palette, cx));
                     cell.actions.render(half, cell.line, palette)
                 }
                 None => half.bg(palette.surface_sidebar),
@@ -428,4 +438,42 @@ pub(crate) fn split_narrow_hint(palette: &Palette) -> Div {
         .text_size(px(typography::TEXT_MICRO_PX))
         .text_color(palette.text_secondary)
         .child(copy::DIFF_SPLIT_NARROW)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn code_line_uses_current_typography_with_fixed_single_line_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let palette = Palette::light();
+            let line = DiffLine {
+                kind: DiffLineKind::Addition,
+                old_line: None,
+                new_line: Some(1),
+                text: "很长的代码正文 ".repeat(64),
+            };
+            let mut typography = font::TypographyConfig::default().with_code_size_px(17.0);
+            typography.code_family = "Fira Code".into();
+            typography.ui_family = "Inter".into();
+            for (follows_ui, expected_family) in [(false, "Fira Code"), (true, "Inter")] {
+                typography.code_follows_ui = follows_ui;
+                font::set(typography.clone(), cx);
+                let mut element = code_line(&line, &palette, cx);
+                let style = element.style();
+                assert_eq!(style.text.font_family.as_deref(), Some(expected_family));
+                assert_eq!(style.text.font_size, Some(px(17.0).into()));
+                assert_eq!(style.text.line_height, Some(px(18.0).into()));
+                assert_eq!(style.text.color, Some(palette.text_primary));
+                assert_eq!(style.text.white_space, Some(gpui::WhiteSpace::Nowrap));
+                assert!(matches!(
+                    style.text.text_overflow,
+                    Some(gpui::TextOverflow::Truncate(_))
+                ));
+            }
+        });
+    }
 }

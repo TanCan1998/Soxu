@@ -299,12 +299,28 @@ fn review_full_width_is_disabled_in_narrow_drawer(cx: &mut TestAppContext) {
 /// 区段头通栏，左右侧保留独立的点击位置。
 #[gpui::test]
 fn split_mode_renders_rows(cx: &mut TestAppContext) {
-    let window = mount_split_patch(cx, "@@ -1,1 +1,1 @@\n-old\n+new");
+    let long_line = "会被省略的代码 ".repeat(64);
+    let window = mount_split_patch(
+        cx,
+        &format!("@@ -1,2 +1,2 @@\n-{long_line}\n+{long_line}\n keep"),
+    );
+    cx.update(|cx| {
+        use soxu_ui::theme::typography::{self, TypographyConfig};
+        typography::set(TypographyConfig::default().with_code_size_px(17.0), cx);
+    });
     let mut visual = VisualTestContext::from_window(*window, cx);
     visual.run_until_parked();
     let header = visual.debug_bounds("diff-split-row:0").expect("区段头");
     let pair = visual.debug_bounds("diff-split-row:1").expect("成对行");
+    let left = visual.debug_bounds("diff-split-half:1:0").expect("旧侧");
+    let right = visual.debug_bounds("diff-split-half:1:1").expect("新侧");
+    let context = visual.debug_bounds("diff-split-row:2").expect("上下文行");
     assert_eq!(header.size.width, pair.size.width);
+    for row in [header, pair, left, right, context] {
+        assert_eq!(row.size.height, px(18.0));
+    }
+    assert_eq!(left.origin.y, right.origin.y);
+    assert_eq!(context.origin.y - pair.origin.y, px(18.0));
     assert!(visual.debug_bounds("diff-split-half:0:0").is_none());
     assert!(visual.debug_bounds("diff-split-half:0:1").is_none());
 }

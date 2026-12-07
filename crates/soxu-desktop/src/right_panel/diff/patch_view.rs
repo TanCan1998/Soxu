@@ -89,31 +89,28 @@ pub(super) fn patch_list<V: PanelHost>(
     let list = uniform_list(
         "diff-patch-list",
         count,
-        move |range, _, _| -> Vec<AnyElement> {
+        move |range, _, cx| -> Vec<AnyElement> {
             let cell = |index: Option<usize>, side| {
                 let index = index?;
                 let line = lines.get(index)?;
                 let actions = annotations.actions(index, line, Some(side), &weak);
-                Some(SplitCell {
-                    index,
-                    line,
-                    actions,
-                })
+                Some(SplitCell { line, actions })
             };
             range
                 .filter_map(
                     |index| match split.as_ref().and_then(|rows| rows.get(index)) {
                         Some(SplitRow::Span(line)) => lines.get(*line).map(|line| {
-                            patch_row(index, line, &palette, RowActions::default(), true)
+                            patch_row(index, line, &palette, RowActions::default(), true, cx)
                         }),
                         Some(SplitRow::Pair { left, right }) => Some(split_row(
                             index,
                             [cell(*left, DiffSide::Old), cell(*right, DiffSide::New)],
                             &palette,
+                            cx,
                         )),
                         None => lines.get(index).map(|line| {
                             let actions = annotations.actions(index, line, None, &weak);
-                            patch_row(index, line, &palette, actions, false)
+                            patch_row(index, line, &palette, actions, false, cx)
                         }),
                     },
                 )
