@@ -33,12 +33,12 @@
 | `b-main-zh-CN-light.png` | 53976 | `9FA7488DC5BAE5AD9038FFFC8C40BFABABE38DE09816B38942182AAC446F0FBB` | 关闭设置后 zh-CN 与 light 的主窗口，核对顶栏、时间线、右栏、状态栏文案 |
 | `b-main-zh-TW-dark.png` | 55605 | `6C1E6D195836D445F7A323E4A05946A1B84E4A7D5D8D00C58B33610385E194F5` | 关闭设置后 zh-TW 与 dark 的主窗口，核对顶栏、时间线、右栏、状态栏文案 |
 | `b-main-zh-TW-light.png` | 54218 | `1B9A48A30D6DFFBD54566ADD5D5714738FC29A38C8CF7ECA2CC09D4A1E969B5F` | 关闭设置后 zh-TW 与 light 的主窗口，核对顶栏、时间线、右栏、状态栏文案 |
-| `b-settings-en-US-dark.png` | 53441 | `B8011F6B9CDCF35B4E1FF38BA81C2C47BE32D68E3FE866E95A6F68A75082A7A0` | 设置页切到 en-US 与 dark，核对分区按钮与分段标签 |
-| `b-settings-en-US-light.png` | 51272 | `8CB1DDD773C21FA23FDA7F100E382E479E5C26DDADC16F98E83E04B20EDBF7EB` | 设置页切到 en-US 与 light，核对分区按钮与分段标签 |
-| `b-settings-zh-CN-dark.png` | 51281 | `4C21E5BBE6BF7DA337B6D3B170C71D7E69D088C978C9FD8FD369D4F5F873CC61` | 设置页切到 zh-CN 与 dark，核对分区按钮与分段标签 |
-| `b-settings-zh-CN-light.png` | 51375 | `186E33A7DC3D3A239CA5481A958CB85AC15842678B2493DF0E41B4ACC003869E` | 设置页切到 zh-CN 与 light，核对分区按钮与分段标签 |
-| `b-settings-zh-TW-dark.png` | 53847 | `39A2D5B84AC69C044263D6895DADA27DDA114DB0E83861FE5F2882FD6D8FD140` | 设置页切到 zh-TW 与 dark，核对分区按钮与分段标签 |
-| `b-settings-zh-TW-light.png` | 51657 | `F095191E9911F553A3EFD68EA86481646E92F240F56CC24462551BC541D99DC3` | 设置页切到 zh-TW 与 light，核对分区按钮与分段标签 |
+| `b-settings-en-US-dark.png` | 53441 | `B8011F6B9CDCF35B4E1FF38BA81C2C47BE32D68E3FE866E95A6F68A75082A7A0` | 设置页切到 en-US 与 dark，核对分区按钮与分段标签（分区与分段控件文字仍为简体中文，本轮只核对布局不重叠与可访问角色） |
+| `b-settings-en-US-light.png` | 51272 | `8CB1DDD773C21FA23FDA7F100E382E479E5C26DDADC16F98E83E04B20EDBF7EB` | 设置页切到 en-US 与 light，核对分区按钮与分段标签（分区与分段控件文字仍为简体中文，本轮只核对布局不重叠与可访问角色） |
+| `b-settings-zh-CN-dark.png` | 51281 | `4C21E5BBE6BF7DA337B6D3B170C71D7E69D088C978C9FD8FD369D4F5F873CC61` | 设置页切到 zh-CN 与 dark，核对分区按钮与分段标签（分区与分段控件文字仍为简体中文，本轮只核对布局不重叠与可访问角色） |
+| `b-settings-zh-CN-light.png` | 51375 | `186E33A7DC3D3A239CA5481A958CB85AC15842678B2493DF0E41B4ACC003869E` | 设置页切到 zh-CN 与 light，核对分区按钮与分段标签（分区与分段控件文字仍为简体中文，本轮只核对布局不重叠与可访问角色） |
+| `b-settings-zh-TW-dark.png` | 53847 | `39A2D5B84AC69C044263D6895DADA27DDA114DB0E83861FE5F2882FD6D8FD140` | 设置页切到 zh-TW 与 dark，核对分区按钮与分段标签（分区与分段控件文字仍为简体中文，本轮只核对布局不重叠与可访问角色） |
+| `b-settings-zh-TW-light.png` | 51657 | `F095191E9911F553A3EFD68EA86481646E92F240F56CC24462551BC541D99DC3` | 设置页切到 zh-TW 与 light，核对分区按钮与分段标签（分区与分段控件文字仍为简体中文，本轮只核对布局不重叠与可访问角色） |
 
 ### 矩阵 C：Popup / Modal 与关键交互（31 张）
 
@@ -51,10 +51,10 @@
 | `c-drawer-left-800x600.png` | 20413 | `AD9730FC1AD4F51961D6B4C1396CF3833A2DF7750045B75671609C8E27E5CD47` | 800×600 下 Ctrl+B 打开左侧抽屉，核对遮罩与列表 |
 | `c-modal-inbox.png` | 40388 | `50491EC5E78655D9146CEE54B112CE7694ECA3BB2877C6680A3773CE22534345` | 点击左栏收件箱，核对分诊抽屉分组与空态 |
 | `c-modal-pairing.png` | 55898 | `B2198B41B73ADA36AF7CA53D75A30C37936808498CB4E225462851B3CEF955CB` | 设置移动遥控分区点击「打开配对弹窗」，核对二维码位、6 位码与设备列表 |
-| `c-modal-schedules.png` | 55110 | `EB49662FFA51FBDC4214B4D1FADFFD7F56494E9F570202A41C3AB2DEEA3DE73A` | 工具坞「定时任务」UIA invoke 后，核对自动化调度中心与能力降级提示 |
-| `c-onboarding-step1.png` | 45479 | `E0611C28A950DC13B0B6B5A8B4F441FE5B06962EB4EF67843760855145C06F8C` | 首次启动的引导第 1 步，核对遮罩、品牌与主次按钮 |
-| `c-palette-closed.png` | 42366 | `FFE0309C016F6A29B014C0F97FCA9B029BF362A94FBF59342C8F885AA2C337B5` | Esc 关闭命令面板并还焦，核对标题栏搜索触发器获得焦点 |
-| `c-palette-filter.png` | 46923 | `24B980CDF451F91217F8BA9317380D99BA2855C4B9B69EA866E6CCA7CE700D12` | 命令面板输入 set 过滤，核对结果收窄 |
+| `c-modal-schedules.png` | 55110 | `EB49662FFA51FBDC4214B4D1FADFFD7F56494E9F570202A41C3AB2DEEA3DE73A` | UIA invoke「定时任务」后画面无变化、自动化调度中心未打开（与 `c-tool-dock` 同画面，见观察项 3） |
+| `c-onboarding-step1.png` | 45479 | `E0611C28A950DC13B0B6B5A8B4F441FE5B06962EB4EF67843760855145C06F8C` | 首次启动的引导第 1 步，核对遮罩、品牌与主次按钮。「引导可见时 `Ctrl+,`／`Ctrl+K` 被阻断」由 `p1-reverify.ps1` 第 12–19 行在 `8174b97` 基线执行并归档（`legacy-8174b97/p1-guard-ctrl-comma.png` 与同字节 UIA 快照，无「关闭设置」节点；`settingsCount -ne 0` 即 `throw`），本轮仅复采首屏静态帧，不重复断言拦截 |
+| `c-palette-closed.png` | 55092 | `E60733850563AB6B324557DCAF93C96875469B43843079AF38C6EBCC947EEBB8` | 输入 `set` 后首次 `Esc` 只清空过滤词（面板输入框仍在，UIA 节点 22），第二次 `Esc` 才关闭：关闭态 UIA 面板输入框 0 个、节点 22→7，焦点落在「Soxu」窗口与「系统菜单栏」，未落回标题栏搜索触发器 |
+| `c-palette-filter.png` | 46923 | `24B980CDF451F91217F8BA9317380D99BA2855C4B9B69EA866E6CCA7CE700D12` | 命令面板输入 `set` 后匹配数归零（面板显示「没有匹配结果」，未命中任何命令） |
 | `c-palette-open.png` | 42366 | `FFE0309C016F6A29B014C0F97FCA9B029BF362A94FBF59342C8F885AA2C337B5` | Ctrl+K 打开命令面板，核对搜索框、分区与键位栏 |
 | `c-permission-1.png` | 54797 | `BA2B779430E58953907F31F3FE7784B9F871F833B39A856BE9C3DD75A5F23438` | Alt+P 循环第 1 档权限，当前=执行权限：询问确认（Alt+P 循环） |
 | `c-permission-2.png` | 54797 | `BA2B779430E58953907F31F3FE7784B9F871F833B39A856BE9C3DD75A5F23438` | Alt+P 循环第 2 档权限，当前=执行权限：询问确认（Alt+P 循环） |
@@ -76,6 +76,18 @@
 | `c-settings-workspace.png` | 43021 | `6511911B3DBB8DBC1C0A3EAE24E9FB160AA6430C8F6951A8E269215446317094` | 设置中心切到「工作区与 Git」分区 |
 | `c-tool-dock.png` | 55110 | `EB49662FFA51FBDC4214B4D1FADFFD7F56494E9F570202A41C3AB2DEEA3DE73A` | 悬停标题栏工具坞，核对展开态图标与可访问名称 |
 
+### 重复字节帧与确定性复现说明
+
+除矩阵 F 的冷启动一致性（同场景两次独立冷启动，字节相同属预期正确证据）外，本轮 64 张截图还有 3 组字节完全相同，逐一说明，避免把同一帧当作独立交互证据：
+
+| 同字节组 | SHA-256（前 8 位） | 成员 | 说明 |
+| --- | --- | --- | --- |
+| 权限档位循环 | `BA2B7794…` | `a-rich-dark-1280x720`、`c-permission-1` 至 `c-permission-6`（7 张） | 7 张字节相同。`c-permission-*` 的 sidecar 记为 `pid=13084 @ 20:23:34–20:24:00`，`a-rich-dark-1280x720` 记为 `pid=14052 @ 20:12:31`：不同进程、相隔 11 分钟却逐字节相同。本轮无法区分「同夹具确定性渲染」与「复用既有帧」，因此这 6 张 **不构成独立视觉证据**；权限档位不变的判定以 `logs/perm1.png`、`logs/perm4.png` 与 UIA 标签「执行权限：询问确认（Alt+P 循环）」为准（见观察项 4）。 |
+| 右栏默认页签 | `570581B3…` | `c-daemon-connected`、`c-rightpanel-diff` | 右栏默认页签即「变更对比」，切到同一页签无视觉增量，状态栏在线态判定以同一帧的 UIA `守护进程已连接 · v0.1.0` 为准。 |
+| 定时任务无响应 | `EB49662F…` | `c-modal-schedules`、`c-tool-dock` | 工具坞「定时任务」UIA invoke 后画面未变（见矩阵 C 该行与观察项 3）。 |
+
+`c-palette-closed` 与 `c-palette-open` 此前曾字节相同（同帧复用，关闭态未被真实采集）；本轮已按 R1 意见在 Session 4 用既有 `359e0c3` 二进制补采真实关闭态，两张图现已分离（`FFE0309C…` 对 `E6073385…`）。
+
 ### 回归复验：Toast 右边界（3 张）
 
 | 截图 | 字节 | SHA-256 | 交互与核对 |
@@ -92,4 +104,3 @@
 | `f-package-empty-cold2-1120x720.png` | 43711 | `B69EA0E0214F6BCFC5C8C79C190747DD33C536DDBDEE4B8C0A8BA101B35844DC` | 共享预览包 启动空态.cmd 第 2 次独立冷启动，PID=5952 |
 | `f-package-fixture-cold1-1120x720.png` | 52852 | `39A781ECA05EC5AB075C66E1D0AE26ABDBFEBCBC89EACF65C9D8874FB41F2840` | 共享预览包 启动预览.cmd 第 1 次独立冷启动，PID=41828 |
 | `f-package-fixture-cold2-1120x720.png` | 52852 | `39A781ECA05EC5AB075C66E1D0AE26ABDBFEBCBC89EACF65C9D8874FB41F2840` | 共享预览包 启动预览.cmd 第 2 次独立冷启动，PID=31644 |
-
