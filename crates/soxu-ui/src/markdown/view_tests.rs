@@ -1,0 +1,163 @@
+//! `MarkdownView` 块级渲染测试：从 `view.rs` 拆出，保持渲染文件单文件 < 500 行。
+
+use super::*;
+
+#[test]
+fn flatten_tracks_utf8_byte_ranges_for_links() {
+    let palette = Palette::dark();
+    let blocks = super::super::parser::parse("见 [main.rs:12](main.rs:12) 与 😀");
+    let Block::Paragraph(content) = &blocks[0] else {
+        panic!("必须是段落");
+    };
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    let mut links = Vec::new();
+    flatten(
+        content,
+        &palette,
+        RunStyle::body(&palette),
+        &mut text,
+        &mut runs,
+        &mut links,
+    );
+    assert_eq!(links.len(), 1);
+    let (range, target) = &links[0];
+    assert_eq!(target, "main.rs:12");
+    assert_eq!(text.get(range.clone()), Some("main.rs:12"));
+    assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+}
+
+#[test]
+fn markdown_plain_text_drops_inline_markup() {
+    let blocks = super::super::parser::parse("# 标题\n\n正文**加粗**。\n");
+    assert_eq!(markdown_plain_text(&blocks), "标题\n\n正文加粗。");
+}
+
+#[gpui::test]
+fn dragging_across_blocks_copies_the_combined_document_text(cx: &mut gpui::TestAppContext) {
+    use gpui::{
+        Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Window, div,
+        point, px,
+    };
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Host {
+        selected: Rc<RefCell<String>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let sink = self.selected.clone();
+            div().size_full().w(px(480.0)).child(
+                MarkdownView::from_markdown("md-drag", "第一段落文本\n\n第二段落文本\n")
+                    .on_selection_change(move |text, _, _| {
+                        *sink.borrow_mut() = text.to_string();
+                    }),
+            )
+        }
+    }
+
+    let selected = Rc::new(RefCell::new(String::new()));
+    let sink = selected.clone();
+    let (_host, cx) = cx.add_window_view(move |_, _| Host { selected: sink });
+    cx.run_until_parked();
+    // 文本块需要先完成一次宽度测量，布局高度才非零、命中测试才生效。
+    for _ in 0..2 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    let first = cx.debug_bounds("markdown-block-0").expect("第一段必须渲染");
+    let second = cx.debug_bounds("markdown-block-1").expect("第二段必须渲染");
+    assert!(
+        first.size.height > px(4.0),
+        "文本块必须完成布局才有命中区域"
+    );
+    let start = point(first.left() + px(30.0), first.center().y);
+    let end = point(second.left() + px(70.0), second.center().y);
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let copied = selected.borrow().clone();
+    assert!(
+        copied.contains('\n'),
+        "跨块选区必须保留块间换行，实际：{copied:?}"
+    );
+    assert!(
+        copied.starts_with("文本"),
+        "选区必须从第一段内部开始，实际：{copied:?}"
+    );
+    assert!(
+        copied.ends_with("第二段落文本"),
+        "选区必须跨越到第二段末尾，实际：{copied:?}"
+    );
+}
+
+/// 仅切换主题（窗口尺寸不变）必须重建 `TextLayout`，否则深色近白字会残留在浅色背景上。
+#[gpui::test]
+fn theme_switch_reshapes_markdown_text_with_light_palette(cx: &mut gpui::TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window, div, px};
+
+    // 观测点：元素渲染路径在缓存失效时记录首段前景色（不经过 `TextLayout::new`）。
+    use super::super::text_view::layout_probe;
+    use crate::theme::state::{ThemeMode, ThemeState};
+
+    layout_probe::reset();
+    cx.update(|cx| cx.set_global(ThemeState::pure_black()));
+
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(480.0))
+                .child(MarkdownView::from_markdown("md-theme", "深色转浅色正文\n"))
+        }
+    }
+
+    let (host, visual) = cx.add_window_view(|_, _| Host);
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+
+    let dark = Palette::dark();
+    let light = Palette::light();
+    assert_ne!(
+        dark.text_primary, light.text_primary,
+        "两套色板前景色必须不同"
+    );
+    assert!(
+        layout_probe::shaped_count() > 0,
+        "深色主题首次渲染必须完成一次真实整形"
+    );
+    let shaped_dark = layout_probe::last_color().expect("深色主题必须完成一次整形");
+    assert_eq!(
+        shaped_dark, dark.text_primary,
+        "深色主题正文必须使用深色色板前景"
+    );
+
+    layout_probe::reset();
+
+    // 关键：只切主题、不改窗口尺寸。旧实现此处不会重排，白字会一直残留。
+    visual.update(|_, cx| theme_state::set_preference(ThemeMode::Light, cx));
+    visual.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+
+    assert!(
+        layout_probe::shaped_count() > 0,
+        "主题切换后必须重新整形可选中文本布局"
+    );
+    let shaped_light = layout_probe::last_color().expect("浅色主题必须完成整形");
+    assert_eq!(
+        shaped_light, light.text_primary,
+        "浅色主题正文必须改用浅色色板前景"
+    );
+}

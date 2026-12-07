@@ -108,6 +108,8 @@ impl RenderOnce for SelectableText {
                 if stale && width > px(0.0) {
                     let layout =
                         TextLayout::new(text.clone(), &runs, font_size, width, row, window_ref);
+                    #[cfg(test)]
+                    layout_probe::record(layout.first_run_color());
                     state.set_layout(Rc::new(layout));
                 }
             });
@@ -260,5 +262,46 @@ impl RenderOnce for SelectableText {
                 .absolute()
                 .inset_0(),
             )
+    }
+}
+
+/// 实窗回归测试专用的整形观测点：只在 `cfg(test)` 下编译，生产与 `test-support`
+/// 库构建均为零开销。
+///
+/// 观测点落在元素渲染路径（[`SelectableText`] 的 `render`）而非 [`TextLayout::new`]
+/// 生产构造函数上：核心排版逻辑保持零测试污染，长期维护不会把测试探针当成布局职责。
+#[cfg(test)]
+pub(crate) mod layout_probe {
+    use std::cell::Cell;
+
+    use gpui::Hsla;
+
+    thread_local! {
+        /// 最近一次重新整形后的首段前景色。
+        static LAST_COLOR: Cell<Option<Hsla>> = const { Cell::new(None) };
+        /// 自上次 [`reset`] 以来重新整形的次数。
+        static SHAPED_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// 清空记录（每次断言前调用）。
+    pub(crate) fn reset() {
+        LAST_COLOR.with(|slot| slot.set(None));
+        SHAPED_COUNT.with(|count| count.set(0));
+    }
+
+    /// 最近一次重新整形后的首段前景色。
+    pub(crate) fn last_color() -> Option<Hsla> {
+        LAST_COLOR.with(Cell::get)
+    }
+
+    /// 自上次 [`reset`] 以来发生的重新整形次数。
+    pub(crate) fn shaped_count() -> usize {
+        SHAPED_COUNT.with(Cell::get)
+    }
+
+    /// 记录一次真实重新整形（仅由渲染路径在缓存失效时调用）。
+    pub(super) fn record(color: Option<Hsla>) {
+        LAST_COLOR.with(|slot| slot.set(color));
+        SHAPED_COUNT.with(|count| count.set(count.get() + 1));
     }
 }
