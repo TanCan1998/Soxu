@@ -131,6 +131,7 @@ impl Render for OverlayHost {
                 ToastHost {
                     messages: &self.toasts,
                     actions: &self.actions,
+                    viewport_width: viewport.width.as_f32(),
                 }
                 .render(),
             )
