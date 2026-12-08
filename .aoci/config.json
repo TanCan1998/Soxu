@@ -210,6 +210,8 @@
   "automation": {
     "mode": "auto"
   },
+  "code_cognition_batch_entries": 15,
+  "maintain_transport_budget_bytes": 24576,
   "ai": {
     "enabled": false,
     "provider": "openai-compatible",
