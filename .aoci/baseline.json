@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-08T14:32:44Z",
+  "updated_at": "2026-12-08T14:35:48Z",
   "files": {
     ".agents/skills/gpui-api-truth/SKILL.md": {
       "role": "index",
@@ -149,9 +149,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "cb39ba4dca61a5de6ae42e6d99b28755db7efa39e826f9142548181be8475adb",
-      "size": 422923,
-      "normalized_sha256": "cb39ba4dca61a5de6ae42e6d99b28755db7efa39e826f9142548181be8475adb"
+      "sha256": "969e02869402653a600733147b20acb89a14c49ec64fce45ec87693d30df04e5",
+      "size": 431216,
+      "normalized_sha256": "969e02869402653a600733147b20acb89a14c49ec64fce45ec87693d30df04e5"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -4353,11 +4353,65 @@
       "size": 32511,
       "normalized_sha256": "29504a8ebe254c4603b4e11a3c70067ea0e733d25cdeff58740fc2034c50b119"
     },
+    "docs/dev/desktop-preview-qa-matrix-2026-12-07.md": {
+      "role": "index",
+      "sha256": "0bc368d72020eec03fbf9aa256097dc01d81ed4a226e87ee6d6722fe7c502d81",
+      "size": 15317,
+      "normalized_sha256": "0bc368d72020eec03fbf9aa256097dc01d81ed4a226e87ee6d6722fe7c502d81"
+    },
+    "docs/dev/desktop-preview-qa-r4-2026-12-05.md": {
+      "role": "index",
+      "sha256": "dfe409416df3072332b9155f0f44a0e7fde56d35a7b6eb1c3861a08f4ece0285",
+      "size": 12992,
+      "normalized_sha256": "dfe409416df3072332b9155f0f44a0e7fde56d35a7b6eb1c3861a08f4ece0285"
+    },
+    "docs/dev/desktop-preview-qa-r5-2026-12-07.md": {
+      "role": "index",
+      "sha256": "79f023ac65c943ec75d439bee42a0cd5ce87cdfe7aa46925ec76178ef2f47fa1",
+      "size": 19692,
+      "normalized_sha256": "79f023ac65c943ec75d439bee42a0cd5ce87cdfe7aa46925ec76178ef2f47fa1"
+    },
+    "docs/dev/desktop-preview-r4-release-2026-12-05.md": {
+      "role": "index",
+      "sha256": "3c95ba46776b9af6e4f3395f483167b0d63738f5e62dd515f6b60b900a08b2f9",
+      "size": 3859,
+      "normalized_sha256": "3c95ba46776b9af6e4f3395f483167b0d63738f5e62dd515f6b60b900a08b2f9"
+    },
+    "docs/dev/desktop-preview-r5-release-2026-12-07.md": {
+      "role": "index",
+      "sha256": "a78efb8d3bd762c3937e950ee7786ca3535491fe09b7439f29408cc25ad22999",
+      "size": 4818,
+      "normalized_sha256": "a78efb8d3bd762c3937e950ee7786ca3535491fe09b7439f29408cc25ad22999"
+    },
     "docs/dev/desktop-preview.md": {
       "role": "index",
       "sha256": "c43342574ebecb6e95170aaa2b176c1cae14d3e4d9ac9bd5acc77047bd64965c",
       "size": 9688,
       "normalized_sha256": "c43342574ebecb6e95170aaa2b176c1cae14d3e4d9ac9bd5acc77047bd64965c"
+    },
+    "docs/dev/desktop-ui-shell-2026-12-01.md": {
+      "role": "index",
+      "sha256": "72fbde4312973c3d46f791b18a0bbae5b134260d33fef10195f90219a28a7327",
+      "size": 11551,
+      "normalized_sha256": "72fbde4312973c3d46f791b18a0bbae5b134260d33fef10195f90219a28a7327"
+    },
+    "docs/dev/desktop-window-chrome-design-2026-12-01.md": {
+      "role": "index",
+      "sha256": "2fb12cecc8e6a4bdae09502bd0cf0182c7d456daf05d8c7b0e76b9a68871a74c",
+      "size": 16035,
+      "normalized_sha256": "2fb12cecc8e6a4bdae09502bd0cf0182c7d456daf05d8c7b0e76b9a68871a74c"
+    },
+    "docs/dev/desktop-window-chrome-impl-2026-12-01.md": {
+      "role": "index",
+      "sha256": "5b3be638452002edc05c79163eca40a08aa45667aebb439ca26af0fc7d28ebbc",
+      "size": 21596,
+      "normalized_sha256": "5b3be638452002edc05c79163eca40a08aa45667aebb439ca26af0fc7d28ebbc"
+    },
+    "docs/dev/desktop-workspace-registry-2026-12-02.md": {
+      "role": "index",
+      "sha256": "2dd2726d7c706022ba5d89dffdaacf0de3d0408298311286779f028e53eb6ec2",
+      "size": 23549,
+      "normalized_sha256": "2dd2726d7c706022ba5d89dffdaacf0de3d0408298311286779f028e53eb6ec2"
     },
     "docs/dev/evidence/memory-soak-2026-11-30/pty-throughput.json": {
       "role": "index",
@@ -4431,6 +4485,18 @@
       "size": 4676,
       "normalized_sha256": "acfec585ebee583e11e808867b235a5268b15feb5d664acad2fd2f2d46b780d2"
     },
+    "docs/dev/gui-implementation-plan-2026-12-06.md": {
+      "role": "index",
+      "sha256": "a8ba27e91bdd03d2f3173b056b9c86f492519c4b7364860a96ae8d080374b596",
+      "size": 18914,
+      "normalized_sha256": "a8ba27e91bdd03d2f3173b056b9c86f492519c4b7364860a96ae8d080374b596"
+    },
+    "docs/dev/gui-redesign-2026-12-04.md": {
+      "role": "index",
+      "sha256": "84de689de63b3023841b7cfa5305bbe55e8f5ffb76cc1da6b337dc0b541b1ff0",
+      "size": 28395,
+      "normalized_sha256": "84de689de63b3023841b7cfa5305bbe55e8f5ffb76cc1da6b337dc0b541b1ff0"
+    },
     "docs/dev/memory-safety-plan-2026-11-29.md": {
       "role": "index",
       "sha256": "597ee01f6bbadba34aab3df42eb733e274aa5bad61c13099f8294ffe15419227",
@@ -4466,6 +4532,12 @@
       "sha256": "013f027775e02bd4897f6195556e27a88932625b17b60e342a2a03863a9fc739",
       "size": 62348,
       "normalized_sha256": "013f027775e02bd4897f6195556e27a88932625b17b60e342a2a03863a9fc739"
+    },
+    "docs/dev/pty-output-pump-2026-12-02.md": {
+      "role": "index",
+      "sha256": "994a99cc46f031c408b8b416df6b592d6f86830ef8a486b314ca1a124cbad764",
+      "size": 13582,
+      "normalized_sha256": "994a99cc46f031c408b8b416df6b592d6f86830ef8a486b314ca1a124cbad764"
     },
     "docs/dev/real-preview.md": {
       "role": "index",
@@ -4505,15 +4577,15 @@
     },
     "docs/ops/DECISIONS.md": {
       "role": "index",
-      "sha256": "072f4588cde77a97c18b57e77916b74c4c57c46b8c3377f43c0f864afbd6e5cb",
-      "size": 21956,
-      "normalized_sha256": "072f4588cde77a97c18b57e77916b74c4c57c46b8c3377f43c0f864afbd6e5cb"
+      "sha256": "56b3bdfdddcc2a90a4fed9a04e54330f0f85ca92e6053c62d845fb31894a9fd6",
+      "size": 28138,
+      "normalized_sha256": "56b3bdfdddcc2a90a4fed9a04e54330f0f85ca92e6053c62d845fb31894a9fd6"
     },
     "docs/ops/LESSONS.md": {
       "role": "index",
-      "sha256": "c78c59d13e66fba3b190f2f69740b117f58e8858f1aec8bdec83449331cf7bc1",
-      "size": 72865,
-      "normalized_sha256": "c78c59d13e66fba3b190f2f69740b117f58e8858f1aec8bdec83449331cf7bc1"
+      "sha256": "1023ed9eb710bcaec1c41f00be054d01e57b981b9357cbaf56c37bac6ec8c9f8",
+      "size": 98755,
+      "normalized_sha256": "1023ed9eb710bcaec1c41f00be054d01e57b981b9357cbaf56c37bac6ec8c9f8"
     },
     "docs/ops/PROGRESS-ARCHIVE.md": {
       "role": "index",
@@ -4523,9 +4595,9 @@
     },
     "docs/ops/PROGRESS.md": {
       "role": "index",
-      "sha256": "830771ed3b7ad47716f8b7d1f9d76de06fba8ef142e09e9c4109cc7143a0d4e9",
-      "size": 35261,
-      "normalized_sha256": "830771ed3b7ad47716f8b7d1f9d76de06fba8ef142e09e9c4109cc7143a0d4e9"
+      "sha256": "f52c408ba25ab678fa49244a4f28f1c67f439673cf86db8815f7afed1e032342",
+      "size": 57307,
+      "normalized_sha256": "f52c408ba25ab678fa49244a4f28f1c67f439673cf86db8815f7afed1e032342"
     },
     "docs/ops/RELEASE_NOTES-v0.1.0.md": {
       "role": "index",
