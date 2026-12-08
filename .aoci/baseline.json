@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-08T14:38:50Z",
+  "updated_at": "2026-12-08T14:39:44Z",
   "files": {
     ".agents/skills/gpui-api-truth/SKILL.md": {
       "role": "index",
@@ -149,9 +149,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "89044bbdabebdc3ffa12fbb9abc0aad73ae80dd3017adb5cc08464ef6f92b04a",
+      "sha256": "a83763c803dca20d756c8d26def5e1d39c7ad4d729d5e699827c396df5e75664",
       "size": 437724,
-      "normalized_sha256": "89044bbdabebdc3ffa12fbb9abc0aad73ae80dd3017adb5cc08464ef6f92b04a"
+      "normalized_sha256": "a83763c803dca20d756c8d26def5e1d39c7ad4d729d5e699827c396df5e75664"
     },
     "aoci.meta.txt": {
       "role": "index",
