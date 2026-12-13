@@ -1,5 +1,7 @@
 # Soxu（索序）
 
+[![CI](https://github.com/TanCan1998/Soxu/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TanCan1998/Soxu/actions/workflows/ci.yml)
+
 **原生高性能多 Agent 协同桌面工作台与移动远程控制中心** —— 基于 **Rust + GPUI** 构建，零侵入复用本机已装 AI 编码 CLI，深度协同 **Magpie** 模型与技能/MCP 路由。
 
 ---
