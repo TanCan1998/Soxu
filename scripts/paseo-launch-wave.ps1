@@ -175,14 +175,9 @@ if ($runExit -ne 0) {
 }
 
 $agentId = $null
-foreach ($line in @($runText -split "`n")) {
-  $trimmed = $line.Trim()
-  if (-not $trimmed.StartsWith("{")) { continue }
-  try {
-    $parsed = $trimmed | ConvertFrom-Json -ErrorAction Stop
-    if ($parsed.agentId) { $agentId = [string]$parsed.agentId; break }
-  } catch { }
-}
+# paseo run --json 输出可能为多行格式化 JSON；按字段提取，不依赖单行紧凑格式。
+$agentIdMatch = [regex]::Match($runText, '"agentId"\s*:\s*"([^"]+)"')
+if ($agentIdMatch.Success) { $agentId = $agentIdMatch.Groups[1].Value }
 if ([string]::IsNullOrWhiteSpace($agentId)) {
   Throw-Guard "无法从 paseo run 输出解析 agentId：$runText"
 }

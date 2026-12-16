@@ -93,17 +93,20 @@ $runClaudeText = Get-Content -Raw -Encoding utf8 -LiteralPath $runClaudeScript
 Assert-Result (
   $runClaudeText.Contains('[string]$Model = "auto/deepseek-v4.1-flash-1214[1m]"') -and
   $runClaudeText.Contains('[string]$Thinking = "high"') -and
+  $runClaudeText.Contains('[string]$Mode = "bypassPermissions"') -and
+  $runClaudeText.Contains('"--mode", $Mode') -and
   $runClaudeText.Contains('"--provider", "claude"') -and
   -not $runClaudeText.Contains('"--provider", "pi"')
-) 'Claude 派发脚本锁定 claude provider / DeepSeek V4.1 Flash routing group / high'
+) 'Claude 派发脚本锁定 claude provider / DeepSeek V4.1 Flash routing group / high / 免询问模式'
 
 $launchWaveScript = Join-Path $PSScriptRoot 'paseo-launch-wave.ps1'
 $launchWaveText = Get-Content -Raw -Encoding utf8 -LiteralPath $launchWaveScript
 Assert-Result (
   $launchWaveText.Contains('[string]$Model = "auto/deepseek-v4.1-flash-1214[1m]"') -and
   $launchWaveText.Contains('[string]$Thinking = "high"') -and
-  $launchWaveText.Contains('paseo-run-claude.ps1')
-) '波次派发默认切换到 Claude / DeepSeek V4.1 Flash / high'
+  $launchWaveText.Contains('paseo-run-claude.ps1') -and
+  $launchWaveText.Contains('"agentId"\s*:\s*"([^"]+)"')
+) '波次派发默认切换到 Claude / DeepSeek V4.1 Flash / high 并能解析多行 run JSON'
 
 $dryRunRaw = & pwsh -NoProfile -File $launchWaveScript -WorkspaceId fixture -WorkspacePath $reference -TaskFile $prompt -DryRun 2>&1
 $dryRunExit = $LASTEXITCODE
