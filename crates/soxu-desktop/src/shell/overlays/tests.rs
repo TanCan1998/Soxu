@@ -117,6 +117,69 @@ fn first_run_blocks_workbench_until_dismissed_and_replaces_settings(cx: &mut Tes
 }
 
 #[gpui::test]
+fn onboarding_shows_one_step_counter_and_platform_shortcut_labels(cx: &mut TestAppContext) {
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Windows,
+        target: gpui::PlatformTarget::Native,
+    });
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_reduce_motion(true);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let _first_run = FirstRunFixture::enable();
+    let handle = cx.open_window(
+        gpui::size(px(1280.), px(720.)),
+        super::super::WorkbenchShell::new,
+    );
+    let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+    draw_modal(visual);
+    assert!(
+        visual
+            .debug_bounds("onboarding-step-counter:1 / 3")
+            .is_some(),
+        "首步只显示一组本地化步骤计数"
+    );
+    for _ in 0..2 {
+        visual.simulate_keystrokes("enter");
+        draw_modal(visual);
+    }
+    assert!(
+        visual
+            .debug_bounds("onboarding-step-counter:3 / 3")
+            .is_some(),
+        "末步计数应随步骤推进"
+    );
+    #[cfg(target_os = "macos")]
+    let expected: [&'static str; 5] = [
+        "onboarding-chord:⌘K",
+        "onboarding-chord:⌘B",
+        "onboarding-chord:⌘J",
+        "onboarding-chord:⌘⏎",
+        "onboarding-chord:Esc",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let expected: [&'static str; 5] = [
+        "onboarding-chord:Ctrl+K",
+        "onboarding-chord:Ctrl+B",
+        "onboarding-chord:Ctrl+J",
+        "onboarding-chord:Ctrl+Enter",
+        "onboarding-chord:Esc",
+    ];
+    for selector in expected {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "快捷键符号应服从平台: {selector}"
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        visual.debug_bounds("onboarding-chord:⌘K").is_none(),
+        "非 macOS 不得显示 ⌘ 符号"
+    );
+}
+
+#[gpui::test]
 fn permission_chips_wrap_fit_and_preserve_selection(cx: &mut TestAppContext) {
     cx.update(|app| {
         soxu_ui::init(app);

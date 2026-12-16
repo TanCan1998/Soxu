@@ -132,6 +132,8 @@ pub(super) struct OverlayHost {
     settings: Entity<TextField>,
     pairing_field: Entity<TextField>,
     layers: Vec<Layer>,
+    leaving: Vec<Layer>,
+    exit_task: Option<gpui::Task<()>>,
     toasts: Vec<ToastMessage>,
     palette: Palette,
     context: OverlayContext,
@@ -215,6 +217,8 @@ impl OverlayHost {
             pairing_field: fields.pairing.clone(),
             fields,
             layers: Vec::new(),
+            leaving: Vec::new(),
+            exit_task: None,
             toasts: Vec::new(),
             palette,
             context: OverlayContext::default(),
@@ -418,15 +422,40 @@ impl OverlayHost {
             layers.push(Layer::InboxTriage);
         }
         let toasts_changed = !self.toasts.iter().eq(state.toasts.iter());
-        if self.layers != layers || toasts_changed || self.palette != palette {
+        if self.layers != layers
+            || toasts_changed
+            || self.palette != palette
+            || (cx.reduce_motion() && self.is_leaving())
+        {
+            if !layers.is_empty() || cx.reduce_motion() || state.reduce_motion {
+                // 重新打开或切层时取消旧的卸载回调，不能清掉新层。
+                self.exit_task = None;
+                self.leaving.clear();
+            } else if !self.layers.is_empty() {
+                self.leaving = std::mem::take(&mut self.layers);
+                self.leaving
+                    .retain(|layer| !matches!(layer, Layer::Onboarding));
+                if !self.leaving.is_empty() {
+                    self.exit_task = Some(cx.spawn(async move |host, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(
+                                crate::tokens::motion::EXIT_DURATION_MS,
+                            ))
+                            .await;
+                        let _ = host.update(cx, |host, cx| {
+                            host.leaving.clear();
+                            cx.notify();
+                            let _ = host.shell.update(cx, |_, cx| cx.notify());
+                        });
+                    }));
+                }
+            }
             self.layers = layers;
             if toasts_changed {
                 self.toasts = state.toasts.iter().cloned().collect();
             }
             self.palette = palette;
-            if !self.layers.is_empty() || !self.toasts.is_empty() {
-                cx.notify();
-            }
+            cx.notify();
         }
         self.tick_pairing_countdown(cx);
     }
@@ -451,8 +480,12 @@ impl OverlayHost {
         self.palette
     }
 
+    pub(super) fn is_leaving(&self) -> bool {
+        !self.leaving.is_empty()
+    }
+
     pub(super) fn is_visible(&self) -> bool {
-        !self.layers.is_empty() || !self.toasts.is_empty()
+        self.is_leaving() || !self.layers.is_empty() || !self.toasts.is_empty()
     }
 
     fn open_modal(&self) -> Option<ModalKind> {

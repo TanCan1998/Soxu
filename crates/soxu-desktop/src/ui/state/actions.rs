@@ -123,6 +123,8 @@ pub enum Effect {
     SyncTheme(ThemeMode),
     /// 同步全局语言。
     SyncLocale(String),
+    /// 在当前工作台窗口打开只读调度清单，不创建或触发任务。
+    OpenSchedules,
     /// 执行命令面板动作。
     SearchAction(SearchAction),
     /// 弹出工作区目录选择器（需要 `Window`，由壳层执行）。

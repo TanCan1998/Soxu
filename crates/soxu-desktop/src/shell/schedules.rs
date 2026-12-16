@@ -69,6 +69,13 @@ impl WorkbenchShell {
             return;
         }
         self.schedule_return_focus = window.focused(cx);
+        if self.daemon.status.state != crate::daemon::ConnectionState::Online {
+            let mut panel = SchedulePanel::new(String::new());
+            panel.set_failed(crate::i18n::text::OFFLINE_HINT.to_owned());
+            self.schedule_panel = Some(panel);
+            cx.notify();
+            return;
+        }
         let Some(workspace_id) = self.state.active_workspace().map(str::to_owned) else {
             let mut panel = SchedulePanel::new(String::new());
             panel.set_failed(copy::SELECT_WORKSPACE.to_owned());
@@ -148,9 +155,8 @@ impl WorkbenchShell {
 
     pub(super) fn close_schedules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.schedule_panel = None;
-        if let Some(focus) = self.schedule_return_focus.take() {
-            focus.focus(window, cx);
-        }
+        let previous = self.schedule_return_focus.take();
+        soxu_ui::popup::restore_focus(previous.as_ref(), window, cx);
         cx.notify();
     }
 

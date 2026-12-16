@@ -114,6 +114,9 @@ impl super::super::WorkbenchShell {
         );
         Some(
             Dialog::new("schedule-list-dialog")
+                // #384 G1-A：此前缺省 open=false，Dialog 直接渲染成 0×0，
+                // 工具坞与命令面板的入口点了也「没有面板」。
+                .open(true)
                 .on_dismiss(dismiss.clone())
                 .child(
                     div()

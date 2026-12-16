@@ -253,7 +253,10 @@ impl RenderOnce for Sheet {
                 state.open = self.open;
                 if self.open {
                     state.previously_focused = window.focused(cx);
-                    crate::popup::focus_after_layout(focus.clone(), window);
+                    let owner = focus_state.downgrade();
+                    crate::popup::focus_after_layout_if(focus.clone(), window, move |cx| {
+                        owner.upgrade().is_some_and(|owner| owner.read(cx).open)
+                    });
                 } else if let Some(previous) = state.previously_focused.take()
                     && (focus.contains_focused(window, cx) || window.focused(cx).is_none())
                 {
@@ -322,7 +325,9 @@ impl RenderOnce for Sheet {
                     .debug_selector(|| "sheet-inert".into()),
             );
         }
-        if let Some(dismiss) = dismiss {
+        if !phase.is_leaving()
+            && let Some(dismiss) = dismiss
+        {
             scrim = scrim.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 dismiss(window, cx);
             });

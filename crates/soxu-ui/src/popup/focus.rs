@@ -7,9 +7,18 @@ use gpui::{App, FocusHandle, Window};
 /// 首帧布局尚未提交时 `FocusHandle::is_rendered` 为假，直接取焦会被丢弃；因此固定
 /// 等待两帧，并在真正取焦前复核「已渲染且尚未持有焦点」，避免抢走浮层内部输入框的焦点。
 pub fn focus_after_layout(focus: FocusHandle, window: &mut Window) {
+    focus_after_layout_if(focus, window, |_| true);
+}
+
+/// 退场中仍可能渲染目标；两帧后必须同时确认其所属层仍打开。
+pub(crate) fn focus_after_layout_if(
+    focus: FocusHandle,
+    window: &mut Window,
+    active: impl FnOnce(&App) -> bool + 'static,
+) {
     window.on_next_frame(move |window, _| {
         window.on_next_frame(move |window, cx| {
-            if focus.is_rendered(window) && !focus.contains_focused(window, cx) {
+            if active(cx) && focus.is_rendered(window) && !focus.contains_focused(window, cx) {
                 focus.focus(window, cx);
             }
         });

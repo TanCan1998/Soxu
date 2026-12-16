@@ -39,6 +39,25 @@ pub(super) fn offline_data_dir() -> Option<std::path::PathBuf> {
     base.map(|base| base.join("Soxu"))
 }
 
+/// 静态夹具不继承普通应用数据目录。旧预览包没有显式变量，只有约定的精确临时根。
+pub(super) fn preview_preferences_dir(
+    explicit: Option<std::path::PathBuf>,
+    local: Option<std::path::PathBuf>,
+    temp: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let root = match explicit {
+        Some(path) => path,
+        None => {
+            local.filter(|dir| cfg!(windows) && *dir == temp.join("soxu-preview-r5/appdata"))?
+        }
+    };
+    (root.is_absolute()
+        && !root
+            .components()
+            .any(|c| c == std::path::Component::ParentDir))
+    .then(|| root.join("Soxu"))
+}
+
 pub(super) fn unexpected_result_error() -> soxu_protocol::ActionableError {
     crate::daemon::transport_error(copy::UNEXPECTED_RPC_RESULT, copy::UNEXPECTED_RPC_HINT)
 }

@@ -149,10 +149,13 @@ pub(super) fn render(
                 .justify_between()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_tertiary)
-                .child(e2::onboarding_step(
-                    panel.state.step_counter(),
-                    crate::onboarding::STEP_COUNT,
-                ))
+                .child(
+                    div()
+                        .debug_selector(|| {
+                            format!("onboarding-step-counter:{}", panel.state.step_counter())
+                        })
+                        .child(panel.state.step_counter()),
+                )
                 .child(
                     Button::new("onboarding-skip", e2::ONBOARDING_SKIP)
                         .variant(ButtonVariant::Ghost)
@@ -408,6 +411,12 @@ fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
         .child(note_line(e2::ONBOARDING_PAIRING_HINT, palette));
     let mut row = div().flex().flex_row().gap(px(spacing::SPACE_1_PX));
     for (chord, label) in SHORTCUT_CARDS {
+        let chord_label = if cfg!(target_os = "macos") {
+            chord.to_owned()
+        } else {
+            chord.replace('⌘', "Ctrl+").replace('⏎', "Enter")
+        };
+        let chord_selector = format!("onboarding-chord:{chord_label}");
         row = row.child(
             div()
                 .flex()
@@ -420,9 +429,10 @@ fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
                 .bg(palette.surface_card_muted)
                 .child(
                     div()
+                        .debug_selector(move || chord_selector)
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.text_primary)
-                        .child(chord),
+                        .child(chord_label),
                 )
                 .child(
                     div()

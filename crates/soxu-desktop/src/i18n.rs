@@ -1970,12 +1970,6 @@ pub mod wave_e2_text {
     pub(crate) const ONBOARDING_PAIRING_HINT: &str =
         "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话";
     pub(crate) const ONBOARDING_PAIRING_CODE_EMPTY: &str = "尚未生成配对码；打开配对弹窗即可生成";
-    pub(crate) fn onboarding_step(
-        current: impl std::fmt::Display,
-        total: impl std::fmt::Display,
-    ) -> String {
-        format!("第 {current} / {total} 步")
-    }
     pub(crate) fn onboarding_pairing_code(code: impl std::fmt::Display) -> String {
         format!("当前配对码：{code}")
     }
@@ -3159,8 +3153,15 @@ pub mod wave_f1_text {
         pub const CMD_NEW_WORKTREE_DESC: &str = "并行开发互不干扰";
         /// 命令：运行全仓门禁。
         pub const CMD_CHECK_ALL: &str = "运行全仓门禁";
-        /// 命令关键字。
-        pub const KEYWORDS_SETTINGS: [&str; 3] = ["设置", "命令", "command"];
+
+        /// 命令面板检索别名。
+        pub const ALIASES_SETTINGS: &[&str] = &["settings", "preferences", "设置", "設定", "命令"];
+        /// 命令面板检索别名。
+        pub const ALIASES_THEME: &[&str] = &["theme", "appearance", "主题", "主題"];
+        /// 命令面板检索别名。
+        pub const ALIASES_PAIR: &[&str] = &["pair", "pairing", "配对", "配對"];
+        /// 命令面板检索别名。
+        pub const ALIASES_SCHEDULE: &[&str] = &["schedule", "automation", "调度", "排程"];
 
         /// 建议：审阅当前变更。
         pub const SUG_REVIEW_DIFF: &str = "审阅当前变更";
