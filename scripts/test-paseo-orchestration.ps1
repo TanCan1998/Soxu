@@ -87,5 +87,36 @@ foreach ($mode in @('truncated','missing','wrong-agent','error')) {
   & pwsh -NoProfile -File $dispatchScript -AgentId $agent -PromptFile $prompt -ControlScript $controlStub -VerifyOnly -Attempts 1 2>$null | Out-Null
   Assert-Result ($LASTEXITCODE -ne 0) "拒绝 $mode 送达证据"
 }
+
+$runClaudeScript = Join-Path $PSScriptRoot 'paseo-run-claude.ps1'
+$runClaudeText = Get-Content -Raw -Encoding utf8 -LiteralPath $runClaudeScript
+Assert-Result (
+  $runClaudeText.Contains('[string]$Model = "auto/deepseek-v4.1-flash-1214[1m]"') -and
+  $runClaudeText.Contains('[string]$Thinking = "high"') -and
+  $runClaudeText.Contains('"--provider", "claude"') -and
+  -not $runClaudeText.Contains('"--provider", "pi"')
+) 'Claude 派发脚本锁定 claude provider / DeepSeek V4.1 Flash routing group / high'
+
+$launchWaveScript = Join-Path $PSScriptRoot 'paseo-launch-wave.ps1'
+$launchWaveText = Get-Content -Raw -Encoding utf8 -LiteralPath $launchWaveScript
+Assert-Result (
+  $launchWaveText.Contains('[string]$Model = "auto/deepseek-v4.1-flash-1214[1m]"') -and
+  $launchWaveText.Contains('[string]$Thinking = "high"') -and
+  $launchWaveText.Contains('paseo-run-claude.ps1')
+) '波次派发默认切换到 Claude / DeepSeek V4.1 Flash / high'
+
+$dryRunRaw = & pwsh -NoProfile -File $launchWaveScript -WorkspaceId fixture -WorkspacePath $reference -TaskFile $prompt -DryRun 2>&1
+$dryRunExit = $LASTEXITCODE
+$dryRunText = ($dryRunRaw | ForEach-Object { [string]$_ }) -join "`n"
+Assert-Result (
+  $dryRunExit -eq 0 -and
+  $dryRunText -match '"provider":\s*"claude"' -and
+  $dryRunText -match 'auto/deepseek-v4\.1-flash-1214\[1m\]' -and
+  $dryRunText -match '"thinking":\s*"high"'
+) '波次派发 DryRun 输出 Claude / DeepSeek V4.1 Flash / high 计划'
+
+& pwsh -NoProfile -File $launchWaveScript -WorkspaceId fixture -WorkspacePath $reference -TaskFile $prompt -DryRun -Thinking low 2>$null | Out-Null
+Assert-Result ($LASTEXITCODE -ne 0) '波次派发拒绝非 high 思考等级'
+
 Write-Host "$passed 项回归通过；临时夹具保留于 $fixture"
 exit 0

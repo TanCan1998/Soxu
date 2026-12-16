@@ -241,7 +241,7 @@
 
 ## 4. 并发与构建策略
 
-- **派发与并发**：仅 `pi` agent + 经 `pi --list-models` 核实的 `magpie/group/coding-high`（编码/审核 `high`、监督巡检 `medium`），禁止新派发 `codex`/`claude`/`antigravity`；同波最多两路 Rust 编译（第三路待其一合入后放行），`CARGO_BUILD_JOBS=4`，并行前确认可用内存 ≥ 6.4 GB。
+- **主导者与派发**：主会话主导者只负责接收用户命令、监督、角色分工与子代理派发/裁决，不直接编写业务代码或运行构建。所有子代理统一经 `scripts/paseo-run-claude.ps1` / `scripts/paseo-launch-wave.ps1` 以 `claude` agent + `auto/deepseek-v4.1-flash-1214[1m]`（`DeepSeek V4.1 Flash · routing group`）+ `thinking=high` 派发，禁止新派发或续派 `codex`/`pi`/`antigravity`；同波最多两路 Rust 编译（第三路待其一合入后放行），`CARGO_BUILD_JOBS=4`，并行前确认可用内存 ≥ 6.4 GB。
 - **构建缓存**：`CARGO_TARGET_DIR` 固定指向 **F 盘各自工作树内 `target/`**（已登记 `.gitignore`），**禁止写入 D 盘（`D:/soxu-build` 已停用并清零）**；并随时用 `scripts/clean-targets.ps1` 清理闲置/已完成工作树的构建缓存（`L-001`）。
 - **工作树纪律**：独立 Worktree + 分支 + Owned Paths；`workspace create` 必须显式传 `--path` 并以 `git worktree list` 核对唯一性；共享接线点只允许单行挂载；合入后 `workspace archive`、删本地分支、关闭 Issue（`L-025`）。
 - **前端产物**：`build` 与 `build:preview` 是两条产物线（`dist/` 与 `dist-preview/`），改完前端必须重建被伺服的那一条；`build:preview` 会重写受版本控制的 `design-system/soxu/preview.html`，跑完必须 `git restore`（`L-024`/`L-029`）。

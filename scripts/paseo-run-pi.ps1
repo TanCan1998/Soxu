@@ -1,4 +1,6 @@
-﻿param(
+﻿# 历史兼容脚本：旧版 Pi 派发包装。按 AGENTS.md 第三章第 4 条，新派发统一改用
+# scripts/paseo-run-claude.ps1（--provider claude + auto/deepseek-v4.1-flash-1214[1m] + high）。
+param(
   [Parameter(Mandatory)][string]$WorkspaceId,
   [Parameter(Mandatory)][string]$WorkspacePath,
   [Parameter(Mandatory)][string]$Prompt,

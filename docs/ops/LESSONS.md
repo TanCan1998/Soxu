@@ -35,14 +35,14 @@
 | `L-037` | 修复轮提交粒度 | 一条阻断 = 一个可回退提交，禁止把多条阻断压进单个巨提交：否则下轮只能整块重验、无法分条归因（`#322` R1 的 `a044f03` 一次改 22 文件，直接导致 R2 冒出 3 条新缺陷却无法定位来源） | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-038` | 拒绝语义可达性 | 新增「拒绝」分支时必须同时写一条**「允许路径可达」**用例：`#322` 的 `ForgetWorkspace` 先拒绝活动会话，而全仓会话只归档不删除 → 任何建过会话的工作区永久删不掉，两轮审核才发现 | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-039` | GPUI 跨平台键绑定与 Action-IME 护栏 | ① `gpui-pre-0.3.14` `KeyBinding::new` 以 `os = None` 解析键位串，传入 `"secondary-..."` 会运行期 panic：必走 `KeyBinding::load(..., cx)` 或 `#[cfg(target_os = "macos")]` + `keystroke.secondary(cx)`，禁写 `platform \|\| control`；② GPUI 先派发 `Action` 再走 `on_key_down`，`ConfirmEntry` 等 Action 须显式查 `marked_text_range().is_some()` 保护 IME | `L2 · Seen 1× (2026-12-04, #338)` | `.agents/skills/gpui-interaction-crossplatform/SKILL.md` / 本文 |
-| `L-040` | Paseo 快照缓存与 `coding-high` 档位 | ① 修复 Node/Pi 工具链后若 Paseo 毫秒级复现旧 PID 报错，须经用户授权执行 `paseo restart`（不杀终端）清空 `provider-snapshot-manager` 缓存；② `magpie/group/coding-high` 仅支持 `thinking=high`（禁传 `medium`），巡检简报通过任务书行数约束控上下文 | `L2 · Seen 1× (2026-12-04, #338)` | `scripts/paseo-run-pi.ps1` / 本文 |
+| `L-040` | Paseo 快照缓存与派发档位 | ① 修复 Node/CLI 工具链后若 Paseo 毫秒级复现旧 PID 报错，须经用户授权执行 `paseo restart`（不杀终端）清空 `provider-snapshot-manager` 缓存；② 主导者派发统一 `--provider claude` + `auto/deepseek-v4.1-flash-1214[1m]`（DeepSeek V4.1 Flash · routing group）+ `thinking=high`（禁传其他档位），经 `provider models claude --json` 核实；旧 `coding-high` 也仅支持 `high` | `L2 · Seen 2× (2026-12-04 #338, 2026-12-17)` | `scripts/paseo-run-claude.ps1` / 本文 |
 | `L-041` | GPUI `Entity::cached` 掩码边界与焦点环刷新 | ① `view.rs:544-585` 缓存键包含 `content_mask` 与 `bounds`，外层 `overflow_hidden` 宽度动效帧必 miss（仅保证内层恒宽不折行跳变），局部重绘 `0` 重绘断言须测静止与兄弟活动期；② `window.rs:6117-6126` 首次键盘切入触发焦点环全窗刷新，计数基线前须先稳定输入模态 | `L2 · Seen 1× (2026-12-05, #342)` | `shell.rs` / 本文 |
 | `L-042` | 副握手双轨水位线与跨广播历史保护 | 无游标 RPC 与广播存在跨通道乱序：改走只读副握手 `ServerHello { snapshot_seq }` 并**分离主 `EventCursor` 与快照水位 `snapshot_floor_seq`**（穷举事件无通配符，不吞 PTY/队列/流式/打断/审批载荷；同连接 `SnapshotSynced` 走对账，有界 64 条待结算缓存跨 `H` 不早清）；异步断线测试禁猜单条顺序 | `L2 · Seen 1× (2026-12-05, #342)` | `daemon/worker.rs` / `ui/session_runtime.rs` / 本文 |
 | `L-043` | GPUI 焦点单一事实源与节点卸载还焦 | ① 过滤框快捷键（`/`）与 `Escape` 路由禁止用异步/局部布尔标记 `filter_focus` 替代真实 `FocusHandle::is_focused(window)`，否则鼠标或 `Tab` 进出后会吞字清空或让导航脱节；② 终端/子输入节点因断线、失能、工作区移除或非鼠标切页卸载时，即便外层容器仍可见，也必须在同步阶段检测实际焦点句柄并集中还焦至可见控件 | `L2 · Seen 1× (2026-12-05, #345)` | `shell.rs` / `ui/keyboard.rs` / 本文 |
 | `L-044` | Pi 缓存门禁隔离、锁进程回收与 `clean-targets` 保护 | ① 工作树运行 `pi` 生成 `.pi/agent/.agentrouter-*` 已精准入 `.gitignore`，严禁随手删运行期缓存；② Anode 进程锁 `target/debug/*.exe` 时核验 `ExecutablePath` 后仅回收该孤立 PID；③ `scripts/clean-targets.ps1` 已修为 `Test-IdleSeconds 30`（30 秒非 30 分钟）并默认保护 `preview-evidence` 不整目录误删，附 `scripts/tests/test-clean-targets.ps1` 回归 | `L2 · Seen 1× (2026-12-05, #345/#351)` | `.gitignore` / `scripts/clean-targets.ps1` / 本文 |
 | `L-045` | GPUI 抽屉/动效退场与预览包一致性 | ① `<900px`/`<1120px` 双断点抽屉必须把 `tab_group()` 换成显式双向 Tab 环绕（`soxu_ui::keynav::step_within`），且在退场动画帧阻断内部键入/聚焦、仅放行反向重开与卸载后延迟还焦，并用虚拟时钟补常规动效单测；② Anode 坐标点击需以实时客户区矩形换算并配合硬件扫描码测试 ConPTY；③ 预览包 r4 重新打包后必须用脚本核验包内 sidecar/matrix 与主源码 commit 及 SHA 同源，删除已失效历史条目防过时引用 | `L2 · Seen 1× (2026-12-05, #309)` | `shell.rs` / `desktop-preview-qa-r4` / 本文 |
 | `L-046` | Paseo `send` 长文本投递 | 严禁把含空格/`#` 的正文作为命令行位置参数传给 `paseo send`（PowerShell/批处理包装会在首个单词处截断，任务书变形为一行标题）；一律写入 UTF-8 文件走 `scripts/paseo-dispatch.ps1`（`--prompt-file` + SHA-256 核验），投递后回核代理日志里的 `user_message.text` 与文件全文一致 | `L2 · Seen 1× (2026-12-06, #353-FOLLOWUP)` | `scripts/paseo-dispatch.ps1` / 本文 |
-| `L-048` | Anode 座席与 Paseo 结构化输出 | Windows Store MSIX `pwsh.exe` 在 Anode Session 4 内执行报 `Access Denied`（exit 1）：`cargo build` 与 PowerShell 门禁一律在**宿主机**运行，只有原生 `.exe`/`.cmd`/Python 取证脚本在 Session 4 内运行；调用 `paseo-run-pi.ps1`/`paseo-dispatch.ps1`/`paseo-ctl.ps1` 与 `gh` 等需解析 JSON/`agentId` 的命令统一前置 `rtk bypass`，避免浓缩输出截断关键结构化字段 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/paseo-run-pi.ps1` / 本文 |
+| `L-048` | Anode 座席与 Paseo 结构化输出 | Windows Store MSIX `pwsh.exe` 在 Anode Session 4 内执行报 `Access Denied`（exit 1）：`cargo build` 与 PowerShell 门禁一律在**宿主机**运行，只有原生 `.exe`/`.cmd`/Python 取证脚本在 Session 4 内运行；调用 `paseo-run-claude.ps1`/`paseo-dispatch.ps1`/`paseo-ctl.ps1` 与 `gh` 等需解析 JSON/`agentId` 的命令统一前置 `rtk bypass`，避免浓缩输出截断关键结构化字段 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/paseo-run-claude.ps1` / 本文 |
 | `L-049` | 实机矩阵截图验收 | `verify-evidence.ps1` 只校验文件存在、sidecar 完整性与清单 SHA-256，**不替代**交互内容断言（命令面板含过滤词时首次 `Esc` 只清词、二次 `Esc` 才关闭，单次 `Esc` 会拍出与打开态逐字节相同的 PNG）；交稿前须对全量截图做 SHA-256 分组查重与 UIA 目标节点归零核验，零视觉增量/同字节帧须单独列明原因，严禁把未生效交互写成已核对 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/verify-evidence.ps1` / 本文 |
 
 ---
@@ -280,11 +280,11 @@
 - **预防动作**：① 跨平台主修饰键绑定一律走 `KeyBinding::load(..., cx)`（推荐）或 `#[cfg(target_os = "macos")]`，事件判定用 `keystroke.secondary(cx)` 或平台显式分支；② 凡可能在输入焦点激活的 `Action` 处理器（如 `ConfirmEntry` / `DismissMenu`）必须首先检查编辑器的 `marked_text_range().is_some()`，组合态下让位给系统 IME。
 - **验证方式**：`crates/soxu-ui` 平台键位与 `ConfirmEntry` IME 组合护栏单测全绿（`PR #341` `55b43a5`）。
 
-### `L-040` Paseo 快照缓存清理与 `magpie/group/coding-high` 档位约束
+### `L-040` Paseo 快照缓存清理与主导者派发档位约束
 
-- **场景与根因**（`Seen 1× (2026-12-04, #338)`）：① 修复本机 Node/Pi 工具链后 Paseo 仍在毫秒级复用旧 `pid` 失败信息，根因是 `provider-snapshot-manager` 在内存中缓存了上次失败快照，且 `paseo reload` 不清内存状态；② 路由组 `magpie/group/coding-high` 仅允许 `thinkingOptionIds: ["high"]`，传入 `medium` 会被网关直接拒绝。
-- **预防动作**：① 工具链修复后若 Paseo 毫秒级复现旧报错，经用户明确授权后执行 `paseo restart`（不加 `--kill-terminals`）清空内存快照；② 所有角色启动均通过 `scripts/paseo-run-pi.ps1` 固定 `-Model "magpie/group/coding-high" -Thinking "high"`，监督角色通过任务书行数与 `notify-master.ps1` 触发条件压缩主控上下文。
-- **验证方式**：`paseo restart` 后角色 A/B/C 首包恢复正常执行，Wave 1 全波稳定闭环。
+- **场景与根因**（`Seen 1× (2026-12-04, #338)`；`2026-12-17` 切换派发体制补充）：① 修复本机 Node/CLI 工具链后 Paseo 仍在毫秒级复用旧 `pid` 失败信息，根因是 `provider-snapshot-manager` 在内存中缓存了上次失败快照，且 `paseo reload` 不清内存状态；② 路由组 `magpie/group/coding-high` 仅允许 `thinkingOptionIds: ["high"]`，传入 `medium` 会被网关直接拒绝。
+- **预防动作**：① 工具链修复后若 Paseo 毫秒级复现旧报错，经用户明确授权后执行 `paseo restart`（不加 `--kill-terminals`）清空内存快照；② 2026-12-17 起主导者派发统一走 `scripts/paseo-run-claude.ps1`，固定 `--provider claude`、`-Model "auto/deepseek-v4.1-flash-1214[1m]"`（显示名 `DeepSeek V4.1 Flash · routing group`）、`-Thinking "high"`；波次派发用 `scripts/paseo-launch-wave.ps1` 默认值并拒绝非 `high` 档位；模型/档位变更前必须先跑 `pwsh -NoProfile -File scripts/paseo-ctl.ps1 provider models claude --json` 核实。
+- **验证方式**：`paseo restart` 后角色首包恢复正常执行，派发与巡检闭环稳定。
 
 ### `L-041` GPUI `Entity::cached` 掩码边界与首帧焦点环全窗刷新
 
