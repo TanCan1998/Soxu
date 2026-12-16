@@ -147,3 +147,14 @@
   2. **`soxu-ui` 完备底座（Wave A2 · `#354`）**：拆解 `components/mod.rs`、补齐 45+ Lucide SVG 与 7 大 CLI 官方品牌矢量 + Soxu 徽标、支持动态强调色与 `TypographyConfig` / `UiLabels`、按 `padu` 契约升级 `popup/` 并落地 9 项自动化验收测试、补全 `Collapsible`/弹簧动效/`ProgressRing`/`MarkdownView` + `SelectableText`（`pulldown-cmark = 0.13.6`）；
   3. **分域还原与只读协议对齐（Wave B–F · `#355`–`#360`）**：按 `shell`（Wave B）→ `timeline` ∥ `composer`（Wave C/D）→ 只读诊断/历史协议扩展（Wave E0）→ `right_panel` / 7 分区 `settings` / 全套弹窗向导调度收件箱（Wave E）→ 黄金夹具与五视口×双主题×三语言 Anode 验收及 `r5` 交付（Wave F）逐波落地，单文件渲染软上限 500 行并彻底淘汰旧 `ui/widgets.rs` / `ui/text_field.rs`。
 - **边界**：不越权打开 `ExecuteRewind` / `ExecuteStructuredCommit` 等 M3 写入口授权（Wave E 仅在能力位未开放时清晰禁用并给中文指引）；构建与派发继续严格遵守 `magpie/group/coding-high` 与 F 盘 worktree 内 `target/` 纪律。
+
+## ADR-017：主导者只监督与 Claude/DeepSeek V4.1 Flash 统一派发体制（2026-12-17）
+
+- **状态**：已采纳（2026-12-17，用户指令）
+- **背景**：项目进入多 Agent 并行推进阶段，需要把主会话从清上下文、直接编码/构建中解脱出来，统一为「主导者只接收命令并监督，所有推进由 Paseo 子代理完成」的调度模式；同时统一派发驱动与模型，避免不同会话凭记忆换型导致行为漂移。
+- **决策**：
+  1. **主导者职责边界**：主会话（主导者）只负责接收用户命令、监督进度、目标拆解、决定角色与分工、创建/回收 Worktree、派发任务书、核验全文送达、巡检、阻塞裁决、审查/合入协调与台账收口；不直接编写业务代码、不直接运行构建/测试或修改业务源码（用户明确要求维护治理提示词与派发脚本时除外）。
+  2. **角色分工**：由主导者按任务决定，默认角色池为实施工程师、独立审核员、监督清理巡检官、文档与 AOCI 收口官；子代理禁止再派发下一层 Paseo 代理。
+  3. **唯一派发配置**：所有 Paseo 子代理统一 `--provider claude` + `--model auto/deepseek-v4.1-flash-1214[1m]`（显示名 `DeepSeek V4.1 Flash · routing group`）+ `--thinking high`；经 `paseo-ctl.ps1 provider models claude --json` 核实，禁止新派发或续派 `codex`/`pi`/`antigravity`，不得静默换型或降档。
+  4. **脚本与防呆**：新增 `scripts/paseo-run-claude.ps1`（沿用 mise 环境注入）；`scripts/paseo-launch-wave.ps1` 默认切入 Claude/DeepSeek V4.1 Flash/high 并拒绝非 `high` 档位；旧 `scripts/paseo-run-pi.ps1` 仅作历史兼容保留。`AGENTS.md`、`CLAUDE.md`、`.agents/skills/paseo-orchestrator/SKILL.md`、`PROGRESS.md` 与 `LESSONS.md` 同步更新。
+- **影响**：主检出目录保持纯主导者控制面；所有代码/文档交付继续经独立 Worktree、PR 与 `scripts/check-all.ps1` 收口。历史 Pi 派发记录保留于归档文档与 Git 历史，不再作为新派发依据。

@@ -4,15 +4,15 @@
   Soxu 波次派发一键包装器（#353 E2）：启动 → 等回执 → 投递完整任务书 → 全文核验。
 
 .DESCRIPTION
-  在调用 `scripts/paseo-run-pi.ps1` 前强制三项防呆：
+  在调用 `scripts/paseo-run-claude.ps1` 前强制三项防呆：
     1. `git worktree list` 唯一性：同一工作树路径或同一分支不得被重复登记；
     2. 禁 D 盘构建目录：环境变量 / mise.toml 的 CARGO_TARGET_DIR 不得落在 D 盘；
-    3. `magpie/group/coding-high` 只支持 `thinking=high`（L-040），禁传 medium 等档位。
+    3. `auto/deepseek-v4.1-flash-1214[1m]` 统一只允许 `thinking=high`（主导者派发规范），禁传其他档位。
   随后：
-    - 用简短 kickoff 首条消息启动 Pi 代理（--provider pi）；
+    - 用简短 kickoff 首条消息启动 Claude 代理（--provider claude）；
     - 轮询 `paseo logs --json` 直到出现首个非 kickoff 新条目（开工回执）；
     - 调用 `scripts/paseo-dispatch.ps1` 投递 UTF-8 任务书并核验全文 SHA-256 与消息 ID；
-    - 输出机读 JSON 汇总，供主控记录代理 ID / 消息 ID / 正文摘要。
+    - 输出机读 JSON 汇总，供主导者记录代理 ID / 消息 ID / 正文摘要。
 
 .PARAMETER ConfirmStart
   启动前在交互终端要求输入 `yes`；非交互（CI/管道）环境下直接失败，避免误派发。
@@ -30,8 +30,8 @@ param(
   [Parameter(Mandatory)][string]$WorkspaceId,
   [Parameter(Mandatory)][string]$WorkspacePath,
   [Parameter(Mandatory)][string]$TaskFile,
-  [string]$Model = "magpie/group/coding-high",
-  [ValidateSet("off", "minimal", "low", "medium", "high")][string]$Thinking = "high",
+  [string]$Model = "auto/deepseek-v4.1-flash-1214[1m]",
+  [ValidateSet("off", "minimal", "low", "medium", "high", "max")][string]$Thinking = "high",
   [string]$Title = "",
   [string]$KickoffPrompt = "Wave 派发前置自检：请立即确认当前工作目录、分支与 mise 规定工具链版本，回复「已收到完整任务书并完成环境/参考自检，等待开工指令」后保持等待；在收到完整任务书前不得修改任何文件或创建 PR。",
   [switch]$ConfirmStart,
@@ -39,7 +39,7 @@ param(
   [int]$ReceiptTimeoutSeconds = 300,
   [int]$PollSeconds = 10,
   [string]$ControlScript = (Join-Path $PSScriptRoot "paseo-ctl.ps1"),
-  [string]$RunScript = (Join-Path $PSScriptRoot "paseo-run-pi.ps1"),
+  [string]$RunScript = (Join-Path $PSScriptRoot "paseo-run-claude.ps1"),
   [string]$DispatchScript = (Join-Path $PSScriptRoot "paseo-dispatch.ps1")
 )
 
@@ -71,9 +71,10 @@ foreach ($required in @($RunScript, $DispatchScript)) {
   if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { Throw-Guard "缺少依赖脚本：$required" }
 }
 
-# ---- 1. L-040：coding-high 只支持 high ----
-if (($Model -eq "magpie/group/coding-high") -and ($Thinking -ne "high")) {
-  Throw-Guard "L-040：magpie/group/coding-high 仅支持 thinking=high，禁止传入 thinking=$Thinking"
+# ---- 1. 主导者派发规范：DeepSeek V4.1 Flash routing group 仅允许 high ----
+$defaultModel = "auto/deepseek-v4.1-flash-1214[1m]"
+if (($Model -eq $defaultModel) -and ($Thinking -ne "high")) {
+  Throw-Guard "主导者派发规范：$defaultModel 仅允许 thinking=high，禁止传入 thinking=$Thinking"
 }
 
 # ---- 2. 禁 D 盘构建目录 ----
@@ -138,6 +139,7 @@ $plan = [ordered]@{
   workspaceId = $WorkspaceId
   workspacePath = $resolvedWorkspace
   branch = $currentBranch
+  provider = "claude"
   model = $Model
   thinking = $Thinking
   targetDir = $targetDir
@@ -163,13 +165,13 @@ if ($ConfirmStart) {
 }
 
 # ---- 5. 启动 kickoff ----
-Write-Host "[paseo-launch-wave] 启动 Pi 代理：$Model / thinking=$Thinking" -ForegroundColor Cyan
+Write-Host "[paseo-launch-wave] 启动 Claude 代理：$Model / thinking=$Thinking" -ForegroundColor Cyan
 $runOutput = & pwsh -NoProfile -File $RunScript -WorkspaceId $WorkspaceId -WorkspacePath $resolvedWorkspace `
   -Prompt $KickoffPrompt -Model $Model -Thinking $Thinking -Title $Title -TargetDir $targetDir 2>&1
 $runExit = $LASTEXITCODE
 $runText = ($runOutput | ForEach-Object { [string]$_ }) -join "`n"
 if ($runExit -ne 0) {
-  Throw-Guard "paseo-run-pi 启动失败（exit $runExit）：$runText"
+  Throw-Guard "paseo-run-claude 启动失败（exit $runExit）：$runText"
 }
 
 $agentId = $null
@@ -269,6 +271,7 @@ if (-not $dispatchResult -or $dispatchResult.exactMatch -ne $true) {
   agentId = $agentId
   workspacePath = $resolvedWorkspace
   branch = $currentBranch
+  provider = "claude"
   model = $Model
   thinking = $Thinking
   targetDir = $targetDir

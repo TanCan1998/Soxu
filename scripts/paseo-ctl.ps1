@@ -1,4 +1,4 @@
-﻿# Soxu 跨桌面端（AGY / Codex）统一 Paseo CLI 包装器
+﻿# Soxu 跨宿主（Paseo 主导者 / AGY / Codex）统一 Paseo CLI 包装器
 # 注意：不要添加 [CmdletBinding()] 或 param(...)，以便原样透传 --json / --isolation / --help 等原生参数。
 
 $ErrorActionPreference = "Stop"
