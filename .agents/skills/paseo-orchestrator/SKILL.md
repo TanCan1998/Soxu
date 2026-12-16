@@ -19,7 +19,7 @@ description: 用于 Soxu 主导者（Leader/Supervisor）监督进度并派发 P
 pwsh -NoProfile -File scripts/paseo-ctl.ps1 <Paseo 参数...>
 ```
 
-参考入口盘点用 `scripts/paseo-reference-context.ps1`，Claude 专用带环境启动用 `scripts/paseo-run-claude.ps1`（默认 `--provider claude`、`--model auto/deepseek-v4.1-flash-1214[1m]`、`--thinking high`），波次一键派发用 `scripts/paseo-launch-wave.ps1`，文件投递及全文核验用 `scripts/paseo-dispatch.ps1`；盘点与核验脚本不创建代理、不改全局配置，也不初始化或重建索引。旧的 `scripts/paseo-run-pi.ps1` 仅作历史兼容保留，禁止新派发使用。
+参考入口盘点用 `scripts/paseo-reference-context.ps1`，Claude 专用带环境启动用 `scripts/paseo-run-claude.ps1`（默认 `--provider claude`、`--model auto/deepseek-v4.1-flash-1214[1m]`、`--thinking high`、`--mode bypassPermissions`），波次一键派发用 `scripts/paseo-launch-wave.ps1`，文件投递及全文核验用 `scripts/paseo-dispatch.ps1`；盘点与核验脚本不创建代理、不改全局配置，也不初始化或重建索引。旧的 `scripts/paseo-run-pi.ps1` 仅作历史兼容保留，禁止新派发使用。
 
 ### 0. 主导者职责与默认角色分工
 
@@ -129,7 +129,7 @@ pwsh -NoProfile -File scripts/paseo-reference-context.ps1 `
 
 **挂载 GPUI 组件工程 Skill（涉及 `crates/soxu-ui` 或 `crates/soxu-desktop` 时必选）。** 任务书须明确要求编码与审查子代理按任务类型读取对应仓库内 Skill（严禁照搬未在本地 `gpui-pre-0.3.14` 源码查证的 API）：`gpui-api-truth`（Trait/Entity 签名防幻觉）、`gpui-component-arch`（分层与 Builder）、`gpui-layout-theming`（Tokens/Taffy/浮层/局部重绘）、`gpui-interaction-crossplatform`（焦点/IME/跨平台快捷键）与 `gpui-component-workflow`（五步闭环与增量门禁）。
 
-**启动（仅限 `claude` agent + 绑定 `mise` 环境）。** 从主导者仓库根执行。固定使用已核实的值：`--provider claude`、`--model auto/deepseek-v4.1-flash-1214[1m]`（显示名 `DeepSeek V4.1 Flash · routing group`）、`--thinking high`（该模型可选 `low/medium/high/max`，本项目统一锁定 `high`；所有工作树 `CARGO_TARGET_DIR` 固定落于 F 盘各自工作树内 `target/`，不用 D 盘，并随时用 `scripts/clean-targets.ps1` 清理闲置构建）。首条可见消息用短单行写明 Issue、参考项目名称、AOCI 和 CodeGraph、规定 `mise` 环境，并说明随后还有完整任务书。当前 `run --help` 只提供位置参数 `<prompt>`，禁止经 `run` 的位置参数传递多行任务书。统一通过 `scripts/paseo-run-claude.ps1` 启动，自动注入工作区 `mise env --json` 工具链前置 `PATH`、`MISE_DISABLE_TOOLS=java,maven`、`PYTHONUTF8=1` 与锁定变量：
+**启动（仅限 `claude` agent + 绑定 `mise` 环境）。** 从主导者仓库根执行。固定使用已核实的值：`--provider claude`、`--model auto/deepseek-v4.1-flash-1214[1m]`（显示名 `DeepSeek V4.1 Flash · routing group`）、`--thinking high`（该模型可选 `low/medium/high/max`，本项目统一锁定 `high`）、`--mode bypassPermissions`（否则 Claude 子代理会在 PowerShell 工具调用处停在待批权限而不自行推进；只在隔离 Worktree 内使用）；所有工作树 `CARGO_TARGET_DIR` 固定落于 F 盘各自工作树内 `target/`，不用 D 盘，并随时用 `scripts/clean-targets.ps1` 清理闲置构建。首条可见消息用短单行写明 Issue、参考项目名称、AOCI 和 CodeGraph、规定 `mise` 环境，并说明随后还有完整任务书。当前 `run --help` 只提供位置参数 `<prompt>`，禁止经 `run` 的位置参数传递多行任务书。统一通过 `scripts/paseo-run-claude.ps1` 启动，自动注入工作区 `mise env --json` 工具链前置 `PATH`、`MISE_DISABLE_TOOLS=java,maven`、`PYTHONUTF8=1` 与锁定变量：
 
 ```powershell
 pwsh -NoProfile -File scripts/paseo-run-claude.ps1 `

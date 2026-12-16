@@ -4,6 +4,7 @@ param(
   [Parameter(Mandatory)][string]$Prompt,
   [string]$Model = "auto/deepseek-v4.1-flash-1214[1m]",
   [string]$Thinking = "high",
+  [string]$Mode = "bypassPermissions",
   [string]$Title,
   [string]$TargetDir,
   [string[]]$ExtraEnv = @(),
@@ -153,7 +154,8 @@ $runArgs = @(
   "--workspace", $WorkspaceId,
   "--provider", "claude",
   "--model", $Model,
-  "--thinking", $Thinking
+  "--thinking", $Thinking,
+  "--mode", $Mode
 )
 
 if (-not [string]::IsNullOrWhiteSpace($Title)) {
