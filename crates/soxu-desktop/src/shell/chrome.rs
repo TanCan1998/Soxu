@@ -38,6 +38,21 @@ impl ChromeActions {
             .update(cx, |shell, cx| shell.dispatch_workbench(action, window, cx));
     }
 
+    pub(crate) fn confirm_search_item(
+        &self,
+        id: String,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        let shell = self.0.clone();
+        move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                let palette = shell.state.overlay.palette_mut();
+                if palette.is_open() && palette.select(&id) {
+                    shell.dispatch_workbench(WorkbenchAction::SearchConfirm, window, cx);
+                }
+            });
+        }
+    }
+
     pub(crate) fn control(
         &self,
         action: WorkbenchAction,
@@ -64,6 +79,7 @@ pub(super) struct TitlebarLabels {
     sidebar: SharedString,
     idle: SharedString,
     search: SharedString,
+    compact_search: SharedString,
     search_icon: SharedString,
     tools: SharedString,
     theme: SharedString,
@@ -78,6 +94,7 @@ impl TitlebarLabels {
             sidebar: i18n.msg(MsgKey::ShellTitlebarToggleLeft),
             idle: i18n.msg(MsgKey::HeaderIdleWorkbench),
             search: i18n.msg(MsgKey::HeaderSearchPlaceholder),
+            compact_search: i18n.msg(MsgKey::CommonSearch),
             search_icon: i18n.msg(MsgKey::ShellTitlebarCommandPalette),
             tools: i18n.msg(MsgKey::HeaderMoreTools),
             theme: i18n.msg(MsgKey::ShellTitlebarTheme),
@@ -213,13 +230,20 @@ impl Render for TitlebarView {
             .on_click(self.actions.control(WorkbenchAction::OpenSearch))
             .into_any_element()
         } else {
-            soxu_ui::components::Button::new("tb-search-trigger", state.labels.search.clone())
-                .variant(soxu_ui::components::ButtonVariant::Secondary)
-                .focus(self.focus.search_trigger.clone())
-                .leading(Icon::Search)
-                .kbd(search::open_chord_label(mac_like))
-                .on_click(self.actions.control(WorkbenchAction::OpenSearch))
-                .into_any_element()
+            soxu_ui::components::Button::new(
+                "tb-search-trigger",
+                if titlebar.show_workspace_capsule {
+                    state.labels.search.clone()
+                } else {
+                    state.labels.compact_search.clone()
+                },
+            )
+            .variant(soxu_ui::components::ButtonVariant::Secondary)
+            .focus(self.focus.search_trigger.clone())
+            .leading(Icon::Search)
+            .kbd(search::open_chord_label(mac_like))
+            .on_click(self.actions.control(WorkbenchAction::OpenSearch))
+            .into_any_element()
         };
         let dock = tools::dock(&self.actions, &state.labels, palette, titlebar.dock_compact);
         let theme = soxu_ui::components::IconButton::new(

@@ -144,6 +144,20 @@ impl WorkbenchShell {
         }
     }
 
+    pub(super) fn restore_overlay_trigger(
+        &mut self,
+        target: crate::ui::overlay::FocusReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self
+            .overlay_trigger
+            .take()
+            .filter(|focus| focus.is_rendered(window))
+            .or_else(|| self.handle_for(target));
+        soxu_ui::popup::restore_focus(handle.as_ref(), window, cx);
+    }
+
     /// 焦点目标 → 真实句柄。
     pub(super) fn handle_for(
         &self,

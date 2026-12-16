@@ -10,8 +10,11 @@ impl Render for WorkbenchShell {
         soxu_ui::a11y::sync(window);
         soxu_ui::frame_probe::frame_started();
         self.flush_runtime_bindings(window, cx);
-        if let Some(handle) = self.pending_focus.take().and_then(|t| self.handle_for(t)) {
-            handle.focus(window, cx);
+        if let Some(target) = self.pending_focus.take() {
+            self.restore_overlay_trigger(target, window, cx);
+        }
+        if std::mem::take(&mut self.pending_open_schedules) {
+            self.open_schedules(window, cx);
         }
         if let Some(target) = self.pending_panel_focus.take() {
             let handle = self.panel_focus_handle(target, cx);
@@ -160,21 +163,33 @@ impl Render for WorkbenchShell {
             .composer
             .clone()
             .cached(composer_bounds.style().clone());
-        if tabs_empty && !preview_mode {
-            canvas = canvas.child(views::render_empty_canvas(
-                &palette, &self.i18n, composer, cx,
+        let snapshot = self.timeline.read(cx).snapshot();
+        let no_rows = snapshot.rows().is_empty()
+            && snapshot.turns().is_empty()
+            && snapshot.live_steps().is_none();
+        let known_empty = self.state.tabs.active_tab().is_some_and(|tab| {
+            tab.status == TabStatus::Idle
+                && self
+                    .composer_session
+                    .as_deref()
+                    .is_some_and(|id| self.runtime.has_session(id))
+        });
+        if !tabs_empty {
+            canvas = canvas.child(views::render_tab_strip(
+                &self.state.tabs,
+                &palette,
+                &self.i18n,
+                (geometry.logical_width - left_width - right_width).max(0.0),
+                window,
+                cx,
             ));
+        }
+        if (tabs_empty && (!preview_mode || no_rows)) || (known_empty && no_rows) {
+            canvas = canvas.child(
+                views::render_empty_canvas(&palette, &self.i18n, composer, cx)
+                    .debug_selector(|| "centered-empty-canvas".into()),
+            );
         } else {
-            if !tabs_empty {
-                canvas = canvas.child(views::render_tab_strip(
-                    &self.state.tabs,
-                    &palette,
-                    &self.i18n,
-                    (geometry.logical_width - left_width - right_width).max(0.0),
-                    window,
-                    cx,
-                ));
-            }
             if let Some(rail) = self.subagent_rail(&palette, cx) {
                 canvas = canvas.child(rail);
             }
@@ -307,35 +322,48 @@ impl Render for WorkbenchShell {
 
         if self.overlay_host.read(cx).is_visible() {
             let mut overlay_bounds = div().absolute().inset_0();
+            // 整层延迟绘制（#384 G1-A）：分隔条与工具坞菜单同样是 deferred，
+            // 优先级分别为 1 与 popover；浮层不提升优先级就会被画在遮罩之上，
+            // 既露在模态外面，也会在命中序里抢走分隔条的拖拽。
             root = root.child(
-                self.overlay_host
-                    .clone()
-                    .cached(overlay_bounds.style().clone()),
+                gpui::deferred(
+                    self.overlay_host
+                        .clone()
+                        .cached(overlay_bounds.style().clone()),
+                )
+                .with_priority(crate::tokens::z_index::MODAL as usize),
             );
         }
 
-        root.children(self.schedules_dialog(cx))
-            .children(soxu_ui::frame_probe::marker())
-            .id("workbench-root")
-            .role(gpui::Role::Main)
-            .aria_label(copy::WORKBENCH_LABEL)
-            .track_focus(&self.root_focus)
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                let toggle = key.key == "b"
-                    && key.modifiers.secondary(cx)
-                    && key.modifiers.number_of_modifiers() == 1;
-                if this.restore_left_drawer_focus && !toggle {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
-                if this.restore_left_drawer_focus {
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                this.on_key_down(event, window, cx);
-            }))
+        // 调度看板由壳层独立持有（不在浮层宿主的层集合里），同样必须排在分隔条之上。
+        root.children(self.schedules_dialog(cx).map(|dialog| {
+            gpui::deferred(dialog).with_priority(crate::tokens::z_index::PALETTE as usize)
+        }))
+        .children(soxu_ui::frame_probe::marker())
+        .id("workbench-root")
+        .role(gpui::Role::Main)
+        .aria_label(copy::WORKBENCH_LABEL)
+        .track_focus(&self.root_focus)
+        .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            let key = &event.keystroke;
+            let toggle = key.key == "b"
+                && key.modifiers.secondary(cx)
+                && key.modifiers.number_of_modifiers() == 1;
+            if (this.schedule_panel.is_none() && this.overlay_host.read(cx).is_leaving())
+                || (this.restore_left_drawer_focus && !toggle)
+            {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
+            if this.restore_left_drawer_focus
+                || (this.schedule_panel.is_none() && this.overlay_host.read(cx).is_leaving())
+            {
+                cx.stop_propagation();
+            }
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            this.on_key_down(event, window, cx);
+        }))
     }
 }

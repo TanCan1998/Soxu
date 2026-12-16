@@ -149,10 +149,7 @@ pub(super) fn render(
                 .justify_between()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_tertiary)
-                .child(e2::onboarding_step(
-                    panel.state.step_counter(),
-                    crate::onboarding::STEP_COUNT,
-                ))
+                .child(panel.state.step_counter())
                 .child(
                     Button::new("onboarding-skip", e2::ONBOARDING_SKIP)
                         .variant(ButtonVariant::Ghost)
@@ -422,7 +419,11 @@ fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
                     div()
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.text_primary)
-                        .child(chord),
+                        .child(if cfg!(target_os = "macos") {
+                            chord.to_owned()
+                        } else {
+                            chord.replace('⌘', "Ctrl+").replace('⏎', "Enter")
+                        }),
                 )
                 .child(
                     div()

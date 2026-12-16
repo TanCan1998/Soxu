@@ -119,12 +119,14 @@ impl Render for StatusbarView {
                     1,
                 )])))
                 .text_color(palette.text_secondary)
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(copy::status_counts(state.counts)),
-                )
+                .when(!online, |row| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(copy::status_counts(state.counts)),
+                    )
+                })
                 .when_some(state.latest_seq, |bar, seq| {
                     bar.child(div().flex_none().child(copy::event_sequence(seq)))
                 })

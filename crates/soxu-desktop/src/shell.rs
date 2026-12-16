@@ -177,6 +177,8 @@ pub struct WorkbenchShell {
     theme_transition: Option<ThemeTransition>,
     schedule_panel: Option<schedules::SchedulePanel>,
     schedule_return_focus: Option<FocusHandle>,
+    pending_open_schedules: bool,
+    overlay_trigger: Option<FocusHandle>,
     theme_frame_pending: bool,
     /// 当前毫秒时钟（由定时器推进）。
     now_ms: u64,

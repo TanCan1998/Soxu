@@ -44,7 +44,13 @@ fn shell_focus_slice_defaults_to_global() {
 fn composer_typing_preserves_cached_chrome(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         soxu_ui::init(cx);
-        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+        cx.set_global(PreviewTimeline(
+            crate::preview::load_fixture(std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/session-preview.json"
+            )))
+            .expect("非空时间线夹具"),
+        ));
     });
     let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
     cx.run_until_parked();

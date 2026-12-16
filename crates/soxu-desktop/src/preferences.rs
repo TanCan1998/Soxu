@@ -146,13 +146,16 @@ impl PreferencesStore {
 
     /// 离线写入应用数据目录；未配置目录时明确返回 `false`。
     pub fn persist(&self) -> bool {
-        let Some(path) = &self.path else {
-            return false;
-        };
-        self.persist_to(path).is_ok()
+        self.try_persist().is_ok()
     }
 
-    fn persist_to(&self, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    /// 只返回文件系统错误类别，不把可能含个人目录的路径带入提示或日志。
+    pub(crate) fn try_persist(&self) -> Result<(), std::io::ErrorKind> {
+        let path = self.path.as_ref().ok_or(std::io::ErrorKind::NotConnected)?;
+        self.persist_to(path).map_err(|error| error.kind())
+    }
+
+    fn persist_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -175,7 +178,7 @@ impl PreferencesStore {
         drop(file);
         if let Err(error) = written.and_then(|()| std::fs::rename(&staged, path)) {
             let _ = std::fs::remove_file(&staged);
-            return Err(error.into());
+            return Err(error);
         }
         Ok(())
     }

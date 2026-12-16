@@ -318,7 +318,14 @@ impl SearchCatalog {
                     },
                 )
                 .with_subtitle(subtitle)
-                .with_keywords(&copy::search::KEYWORDS_SETTINGS),
+                .with_keywords(match id {
+                    "cmd.settings" => copy::search::ALIASES_SETTINGS,
+                    "cmd.toggle-theme" => copy::search::ALIASES_THEME,
+                    "cmd.new-session" => &["new session"],
+                    "cmd.open-project" => &["open project"],
+                    "cmd.worktree-isolate" => &["worktree"],
+                    _ => &["check-all"],
+                }),
             );
         }
         for (id, title, subtitle) in [
@@ -347,7 +354,12 @@ impl SearchCatalog {
                         command: id.to_string(),
                     },
                 )
-                .with_subtitle(subtitle),
+                .with_subtitle(subtitle)
+                .with_keywords(match id {
+                    "sug.pair-mobile" => copy::search::ALIASES_PAIR,
+                    "sug.schedules" => copy::search::ALIASES_SCHEDULE,
+                    _ => &["review", "diff"],
+                }),
             );
         }
         catalog
@@ -395,6 +407,30 @@ mod tests {
         assert_eq!(item.subtitle(), Some("Search / 面板"));
         assert_eq!(item.section(), SearchSection::Files);
         assert_eq!(item.id(), "f1");
+    }
+
+    #[test]
+    fn bilingual_aliases_resolve_only_the_intended_command() {
+        let catalog = SearchCatalog::seeded();
+        for (query, expected) in [
+            ("set", "cmd.settings"),
+            ("settings", "cmd.settings"),
+            ("设置", "cmd.settings"),
+            ("theme", "cmd.toggle-theme"),
+            ("主题", "cmd.toggle-theme"),
+            ("pair", "sug.pair-mobile"),
+            ("配对", "sug.pair-mobile"),
+            ("schedule", "sug.schedules"),
+            ("调度", "sug.schedules"),
+        ] {
+            let matches: Vec<_> = catalog
+                .items()
+                .iter()
+                .filter(|item| crate::search::score_item(query, item).is_some())
+                .map(SearchItem::id)
+                .collect();
+            assert_eq!(matches, [expected], "{query}");
+        }
     }
 
     /// 占位目录只覆盖推荐动作与命令两区，且全部是零 I/O 静态项。

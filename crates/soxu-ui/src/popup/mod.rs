@@ -15,6 +15,7 @@ mod menu;
 mod popover;
 
 pub use self::context_menu::ContextMenu;
+pub(crate) use self::focus::focus_after_layout_if;
 pub use self::focus::{focus_after_layout, restore_focus};
 pub use self::menu::{Menu, MenuItem, MenuItemKind, MenuState};
 pub use self::popover::{

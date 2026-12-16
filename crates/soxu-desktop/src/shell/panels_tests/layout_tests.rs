@@ -2,7 +2,14 @@ use super::*;
 
 #[gpui::test]
 fn right_filter_accepts_chinese_and_does_not_repaint_siblings(cx: &mut TestAppContext) {
-    init(cx, TimelineSnapshot::default());
+    init(
+        cx,
+        crate::preview::load_fixture(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/session-preview.json"
+        )))
+        .expect("非空时间线夹具"),
+    );
     let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
     let (siblings, right) = window

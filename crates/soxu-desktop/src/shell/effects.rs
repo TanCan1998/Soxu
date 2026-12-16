@@ -98,25 +98,6 @@ impl WorkbenchShell {
                     context,
                 } => self.send_request_with_context(kind, command, Some(context), cx),
                 Effect::RestoreFocus(target) => {
-                    let handle = match target {
-                        crate::ui::overlay::FocusReturn::SearchTrigger => {
-                            self.focus_handles.search_trigger.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::SettingsButton => {
-                            self.focus_handles.settings.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::SidebarToggle => {
-                            self.focus_handles.sidebar.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::InspectorToggle => {
-                            self.focus_handles.inspector.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::WorkspaceRow => {
-                            self.focus_handles.sidebar.clone()
-                        }
-                    };
-                    // 无窗口路径（输入框事件）里把还焦登记下来，在下一帧 render 中执行。
-                    let _ = handle;
                     self.pending_focus = Some(target);
                 }
                 Effect::RestoreLeftDrawerFocus => {
@@ -166,20 +147,9 @@ impl WorkbenchShell {
                 | Effect::ApplyPreferencesWithFontSize(_) => {
                     self.apply_preferences(cx);
                 }
+                Effect::OpenSchedules => self.pending_open_schedules = true,
                 Effect::SearchAction(action) => {
-                    let action = WorkbenchAction::RunSearchAction(action);
-                    let nested = {
-                        let ctx = views::action_context(
-                            self.now_ms,
-                            &self.catalog,
-                            self.daemon.status.state == ConnectionState::Online,
-                            self.daemon.projection.snapshot().map(Arc::as_ref),
-                            self.current_plan(),
-                            self.daemon.status.capabilities.as_ref(),
-                        );
-                        self.bus.dispatch(&mut self.state, action, &ctx)
-                    };
-                    self.apply_effects_without_window(nested, cx);
+                    self.dispatch_action(WorkbenchAction::RunSearchAction(action), cx);
                 }
             }
         }
@@ -201,24 +171,7 @@ impl WorkbenchShell {
                     context,
                 } => self.send_request_with_context(kind, command, Some(context), cx),
                 Effect::RestoreFocus(target) => {
-                    let handle = match target {
-                        crate::ui::overlay::FocusReturn::SearchTrigger => {
-                            self.focus_handles.search_trigger.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::SettingsButton => {
-                            self.focus_handles.settings.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::SidebarToggle => {
-                            self.focus_handles.sidebar.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::InspectorToggle => {
-                            self.focus_handles.inspector.clone()
-                        }
-                        crate::ui::overlay::FocusReturn::WorkspaceRow => {
-                            self.focus_handles.sidebar.clone()
-                        }
-                    };
-                    handle.focus(window, cx);
+                    self.restore_overlay_trigger(target, window, cx);
                 }
                 Effect::RestoreLeftDrawerFocus => self.restore_left_drawer_focus = true,
                 Effect::Focus(target) => {
@@ -228,6 +181,7 @@ impl WorkbenchShell {
                     let handle = self.panel_focus_handle(target, cx);
                     handle.focus(window, cx);
                 }
+                Effect::OpenSchedules => self.open_schedules(window, cx),
                 Effect::PickWorkspaceDirectory => self.prompt_workspace_directory(window, cx),
                 Effect::LoadDiff => self.request_diff_list(cx),
                 Effect::LoadDiffReview => self.request_diff_review(cx),

@@ -260,25 +260,17 @@ impl WorkbenchState {
                 Vec::new()
             }
             SearchAction::RunCommand { command } => match command.as_str() {
+                "sug.schedules" => vec![Effect::OpenSchedules],
+                "sug.pair-mobile" => {
+                    self.overlay
+                        .open_modal(ModalKind::Pairing, FocusReturn::SearchTrigger);
+                    Vec::new()
+                }
                 "cmd.settings" => {
                     self.overlay.open_settings(FocusReturn::SearchTrigger);
                     Vec::new()
                 }
-                "cmd.toggle-theme" => {
-                    let next = match self.theme {
-                        ThemeMode::Dark => ThemeMode::Light,
-                        ThemeMode::Light => ThemeMode::System,
-                        ThemeMode::System => ThemeMode::Dark,
-                    };
-                    self.theme = next;
-                    self.toasts.push(
-                        ToastLevel::Info,
-                        copy::theme_changed(theme_label(next)),
-                        None,
-                        ctx.now_ms,
-                    );
-                    vec![Effect::SyncTheme(next)]
-                }
+                "cmd.toggle-theme" => self.dispatch_preferences(WorkbenchAction::CycleTheme, ctx),
                 other => {
                     self.toasts.push(
                         ToastLevel::Warning,

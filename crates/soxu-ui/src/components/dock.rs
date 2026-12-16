@@ -131,8 +131,8 @@ impl RenderOnce for HoverExpandDock {
                     cx.stop_propagation();
                 }
             })
-            .child(trigger)
             .children(self.children.into_iter().filter(|_| expanded))
+            .child(trigger)
     }
 }
 

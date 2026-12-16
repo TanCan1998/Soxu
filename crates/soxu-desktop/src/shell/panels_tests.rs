@@ -31,5 +31,7 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 mod drawer_tests;
 mod focus_tests;
 mod layout_tests;
+mod overlay_order_tests;
+mod schedule_entry_tests;
 mod terminal_tests;
 mod wave_e1_tests;

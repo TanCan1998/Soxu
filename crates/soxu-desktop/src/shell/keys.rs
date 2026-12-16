@@ -112,6 +112,13 @@ impl WorkbenchShell {
             return;
         }
         let action = workbench_shortcut(keystroke, cx);
+        if matches!(
+            action,
+            Some(WorkbenchAction::OpenSearch | WorkbenchAction::OpenSettings)
+        ) && !self.state.any_overlay_open()
+        {
+            self.overlay_trigger = window.focused(cx).filter(|focus| focus != &self.root_focus);
+        }
         if matches!(action, Some(WorkbenchAction::Escape))
             && self.composer.read(cx).is_composing(window, cx)
         {

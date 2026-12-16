@@ -17,6 +17,7 @@ pub struct Dialog {
     body: Option<AnyElement>,
     initial_focus: Option<FocusHandle>,
     open: bool,
+    top_inset: Option<gpui::Pixels>,
     dismiss: Option<ClickHandler>,
 }
 
@@ -28,6 +29,7 @@ impl Dialog {
             body: None,
             initial_focus: None,
             open: false,
+            top_inset: None,
             dismiss: None,
         }
     }
@@ -35,6 +37,12 @@ impl Dialog {
     /// 根据宿主状态显示或隐藏对话框。
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    /// 从视口顶部定位自带内边距的内容（如命令面板）；缺省仍居中。
+    pub fn top_inset(mut self, inset: gpui::Pixels) -> Self {
+        self.top_inset = Some(inset);
         self
     }
 
@@ -78,7 +86,10 @@ impl RenderOnce for Dialog {
                 if self.open {
                     state.previously_focused = window.focused(cx);
                     let initial = self.initial_focus.unwrap_or_else(|| focus.clone());
-                    crate::popup::focus_after_layout(initial, window);
+                    let owner = root.downgrade();
+                    crate::popup::focus_after_layout_if(initial, window, move |cx| {
+                        owner.upgrade().is_some_and(|owner| owner.read(cx).open)
+                    });
                 } else if let Some(previous) = state.previously_focused.take()
                     && (focus.contains_focused(window, cx) || window.focused(cx).is_none())
                 {
@@ -113,8 +124,10 @@ impl RenderOnce for Dialog {
             .absolute()
             .inset_0()
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
+            .when(self.top_inset.is_none(), |scrim| scrim.justify_center())
+            .when_some(self.top_inset, |scrim, inset| scrim.pt(inset))
             .bg(palette.surface_scrim)
             .opacity(phase.opacity())
             .occlude()
@@ -128,12 +141,14 @@ impl RenderOnce for Dialog {
             .track_focus(&focus)
             .tab_group()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(dismiss) = &dismiss {
+                if !leaving && let Some(dismiss) = &dismiss {
                     dismiss(window, cx);
                 }
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "tab" {
+                if leaving {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
                     keynav::step_within(&focus, !event.keystroke.modifiers.shift, window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape"
@@ -150,7 +165,9 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "soxu-dialog-panel".into())
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .p(px(tokens::spacing::SPACE_4_PX))
+                    .when(self.top_inset.is_none(), |card| {
+                        card.p(px(tokens::spacing::SPACE_4_PX))
+                    })
                     .rounded(px(tokens::radius::RADIUS_LG_PX))
                     .bg(palette.surface_floating)
                     .border_1()

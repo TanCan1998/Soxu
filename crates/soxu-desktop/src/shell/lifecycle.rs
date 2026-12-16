@@ -41,7 +41,19 @@ impl WorkbenchShell {
         let schedule_agent = cx.new(|cx| TextField::new(e2::SCHEDULE_AGENT_PLACEHOLDER, cx));
         let schedule_prompt = cx.new(|cx| TextField::new(e2::SCHEDULE_PROMPT_PLACEHOLDER, cx));
         let isolated = cfg!(test) || cx.try_global::<PreviewTimeline>().is_some();
-        let data_dir = (!isolated).then(offline_data_dir).flatten();
+        let explicit = std::env::var_os("SOXU_PREVIEW_APPDATA").map(std::path::PathBuf::from);
+        let data_dir = if cfg!(test) {
+            None
+        } else if isolated || explicit.is_some() {
+            helpers::preview_preferences_dir(
+                explicit,
+                std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
+                &std::env::temp_dir(),
+            )
+        } else {
+            offline_data_dir()
+        };
+        let read_preferences = data_dir.is_some();
         let onboarding_store = if isolated {
             crate::settings::OnboardingStore::in_memory()
         } else {
@@ -145,6 +157,8 @@ impl WorkbenchShell {
             theme_transition: None,
             schedule_panel: None,
             schedule_return_focus: None,
+            pending_open_schedules: false,
+            overlay_trigger: None,
             theme_frame_pending: false,
             now_ms: 0,
             last_viewport: (geometry.logical_width, geometry.logical_height),
@@ -266,7 +280,7 @@ impl WorkbenchShell {
         .detach();
 
         shell.rebuild_rows(None);
-        if !isolated {
+        if read_preferences {
             shell.preferences.load();
             let defaults = shell.preferences.current().clone();
             shell.sync_preferences(defaults, window, cx);

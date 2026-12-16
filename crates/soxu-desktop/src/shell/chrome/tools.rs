@@ -1,8 +1,6 @@
 //! 标题栏工具坞：菜单浮层挂在窗口层，避免影响控制簇命中区域。
 
-use gpui::{
-    InteractiveElement as _, IntoElement, ParentElement, Styled, anchored, deferred, div, point, px,
-};
+use gpui::{InteractiveElement as _, IntoElement, ParentElement, Styled, deferred, div, px};
 use soxu_ui::components::{Button, ButtonVariant, HoverExpandDock};
 use soxu_ui::{Icon, Palette, sp};
 
@@ -10,7 +8,7 @@ use super::{ChromeActions, TitlebarLabels};
 use crate::layout::chrome;
 use crate::modals::ModalKind;
 use crate::settings::SettingsSection;
-use crate::tokens::{radius, sizing, spacing, z_index};
+use crate::tokens::{radius, spacing, z_index};
 use crate::ui::state::WorkbenchAction;
 
 pub(super) fn dock(
@@ -31,8 +29,9 @@ pub(super) fn dock(
     let panel = div()
         .id("topbar-tools-menu")
         .flex()
-        .flex_col()
-        .min_w(px(chrome::SEARCH_WIDTH_REGULAR_PX))
+        .flex_row()
+        .occlude()
+        .flex_none()
         .p(sp(spacing::SPACE_1_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .border_1()
@@ -48,13 +47,13 @@ pub(super) fn dock(
                 );
             }),
         )
-        .child(
+        .child(div().debug_selector(|| "dock-schedule-entry".into()).child(
             entry("tb-scheduler", schedules, Icon::Clock).on_click(move |window, cx| {
                 let _ = schedule_actions
                     .0
                     .update(cx, |shell, cx| shell.open_schedules(window, cx));
             }),
-        )
+        ))
         .child(
             entry("tb-pair", pair, Icon::QrCode)
                 .on_click(actions.control(WorkbenchAction::OpenModal(ModalKind::Pairing))),
@@ -74,15 +73,19 @@ pub(super) fn dock(
             entry("tb-theme-compact", labels.theme.clone(), Icon::Monitor)
                 .on_click(actions.control(WorkbenchAction::CycleTheme))
         }));
-    div().flex_none().w(px(chrome::TITLEBAR_BUTTON_PX)).child(
-        HoverExpandDock::new("tb-tools", Icon::LayoutGrid, labels.tools.clone()).child(
+    // 延迟绘制整个工具坞，菜单和触发键共享命中区；否则点菜单会先触发坞的点外关闭。
+    div()
+        .debug_selector(|| "titlebar-tools".into())
+        .relative()
+        .flex_none()
+        .size(px(chrome::TITLEBAR_BUTTON_PX))
+        .child(
             deferred(
-                anchored()
-                    .offset(point(px(0.0), px(sizing::TITLEBAR_HEIGHT_PX)))
-                    .snap_to_window()
-                    .child(panel),
+                div().absolute().right_0().top_0().child(
+                    HoverExpandDock::new("tb-tools", Icon::LayoutGrid, labels.tools.clone())
+                        .child(panel),
+                ),
             )
-            .with_priority(z_index::FLOATING as usize),
-        ),
-    )
+            .with_priority(z_index::POPOVER as usize),
+        )
 }
