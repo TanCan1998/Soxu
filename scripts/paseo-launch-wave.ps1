@@ -250,13 +250,12 @@ if ($dispatchExit -ne 0) {
   Throw-Guard "任务书投递或全文核验失败（exit $dispatchExit）：$dispatchText"
 }
 $dispatchResult = $null
-foreach ($line in @($dispatchText -split "`n")) {
-  $trimmed = $line.Trim()
-  if (-not $trimmed.StartsWith("{")) { continue }
+$jsonStart = $dispatchText.IndexOf('{')
+$jsonEnd = $dispatchText.LastIndexOf('}')
+if ($jsonStart -ge 0 -and $jsonEnd -gt $jsonStart) {
   try {
-    $dispatchResult = $trimmed | ConvertFrom-Json -ErrorAction Stop
-    break
-  } catch { }
+    $dispatchResult = $dispatchText.Substring($jsonStart, $jsonEnd - $jsonStart + 1) | ConvertFrom-Json -ErrorAction Stop
+  } catch { $dispatchResult = $null }
 }
 if (-not $dispatchResult -or $dispatchResult.exactMatch -ne $true) {
   Throw-Guard "投递结果缺少 exactMatch=true：$dispatchText"
