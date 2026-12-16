@@ -105,8 +105,9 @@ Assert-Result (
   $launchWaveText.Contains('[string]$Model = "auto/deepseek-v4.1-flash-1214[1m]"') -and
   $launchWaveText.Contains('[string]$Thinking = "high"') -and
   $launchWaveText.Contains('paseo-run-claude.ps1') -and
-  $launchWaveText.Contains('"agentId"\s*:\s*"([^"]+)"')
-) '波次派发默认切换到 Claude / DeepSeek V4.1 Flash / high 并能解析多行 run JSON'
+  $launchWaveText.Contains('"agentId"\s*:\s*"([^"]+)"') -and
+  $launchWaveText.Contains('$dispatchText.Substring($jsonStart, $jsonEnd - $jsonStart + 1)')
+) '波次派发默认切换到 Claude / DeepSeek V4.1 Flash / high 并能解析多行 run/投递 JSON'
 
 $dryRunRaw = & pwsh -NoProfile -File $launchWaveScript -WorkspaceId fixture -WorkspacePath $reference -TaskFile $prompt -DryRun 2>&1
 $dryRunExit = $LASTEXITCODE
