@@ -251,6 +251,7 @@ impl Render for TitlebarView {
             palette,
             titlebar.dock_compact,
             &titlebar,
+            inset,
         );
         let theme = soxu_ui::components::IconButton::new(
             "tb-theme",

@@ -15,12 +15,19 @@ use crate::settings::SettingsSection;
 use crate::tokens::{radius, sizing, spacing, z_index};
 use crate::ui::state::WorkbenchAction;
 
+/// 触发键在窗口坐标系中的右缘：标题栏布局按 `width - inset` 计算，锚点必须补回
+/// macOS 红绿灯左内边距，否则浮层触发键会与实际标题栏按钮错位。
+fn dock_anchor_right_edge(titlebar: &TitlebarLayout, inset: f32) -> f32 {
+    inset + titlebar.right_cluster_left() + chrome::TITLEBAR_BUTTON_PX
+}
+
 pub(super) fn dock(
     actions: &ChromeActions,
     labels: &TitlebarLabels,
     palette: &Palette,
     compact: bool,
     titlebar: &TitlebarLayout,
+    inset: f32,
 ) -> impl IntoElement {
     let [route, schedules, pair, history, commit] = labels.entries.clone();
     let route_actions = actions.clone();
@@ -91,7 +98,7 @@ pub(super) fn dock(
                 .on_click(actions.control(WorkbenchAction::CycleTheme))
         }));
     // 延迟绘制并锚定在触发键右缘：宽屏向左横展、窄屏向下展开，控制簇始终不被覆盖。
-    let right_edge = titlebar.right_cluster_left() + chrome::TITLEBAR_BUTTON_PX;
+    let right_edge = dock_anchor_right_edge(titlebar, inset);
     let top = (sizing::TITLEBAR_HEIGHT_PX - sizing::STATUSBAR_HEIGHT_PX) / 2.0;
     let dock =
         HoverExpandDock::new("tb-tools", Icon::LayoutGrid, labels.tools.clone()).child(panel);
@@ -111,4 +118,38 @@ pub(super) fn dock(
             )
             .with_priority(z_index::POPOVER as usize),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// macOS 红绿灯左内边距必须计入锚点，且不同 `inset` 下右缘仍与窗口控制簇预留区一致。
+    #[test]
+    fn dock_anchor_includes_macos_traffic_light_inset() {
+        for (window_width, inset) in [
+            (800.0_f32, 0.0_f32),
+            (800.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
+            (1280.0, 0.0),
+            (1280.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
+        ] {
+            let titlebar = TitlebarLayout::for_width((window_width - inset).max(0.0));
+            let expected = window_width
+                - (chrome::TOOL_DOCK_WIDTH_PX
+                    + chrome::DOCK_TO_CONTROLS_GAP_PX
+                    + chrome::WINDOW_CONTROL_SEPARATOR_PX
+                    + chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX)
+                + chrome::TITLEBAR_BUTTON_PX;
+            let actual = dock_anchor_right_edge(&titlebar, inset);
+            assert!(
+                (actual - expected).abs() <= 0.01,
+                "width={window_width} inset={inset}: {actual} vs {expected}"
+            );
+            let placeholder_left = inset + titlebar.right_cluster_left();
+            assert!(
+                (actual - placeholder_left - chrome::TITLEBAR_BUTTON_PX).abs() <= 0.01,
+                "width={window_width} inset={inset}: 锚点须与标题栏占位按钮右缘一致"
+            );
+        }
+    }
 }
