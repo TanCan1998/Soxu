@@ -30,6 +30,7 @@ pub struct HoverExpandDock {
     label: SharedString,
     children: Vec<gpui::AnyElement>,
     locked: bool,
+    panel_below: bool,
 }
 
 impl HoverExpandDock {
@@ -41,7 +42,14 @@ impl HoverExpandDock {
             label: label.into(),
             children: Vec::new(),
             locked: false,
+            panel_below: false,
         }
+    }
+
+    /// 子面板排在触发键下方（窄视口下拉胶囊）；缺省排在触发键左侧同一行。
+    pub fn panel_below(mut self) -> Self {
+        self.panel_below = true;
+        self
     }
 
     /// 子浮层打开期间保留展开状态。
@@ -63,7 +71,8 @@ impl RenderOnce for HoverExpandDock {
         let dock = window.use_keyed_state(self.id.clone(), cx, |_, cx| DockState {
             pinned: false,
             hovered: false,
-            focus: cx.focus_handle(),
+            // 显式 `track_focus` 不会自动登记标签停靠，必须把 `tab_stop` 写在焦点句柄本身。
+            focus: cx.focus_handle().tab_stop(true).tab_index(0),
             task: None,
         });
         let current = dock.read(cx);
@@ -74,6 +83,7 @@ impl RenderOnce for HoverExpandDock {
         let dismiss = dock.downgrade();
         let escape = dock.downgrade();
         let locked = self.locked;
+        let trigger_focused = focus.is_focused(window);
         let trigger = div()
             .id("dock-trigger")
             .flex()
@@ -84,6 +94,13 @@ impl RenderOnce for HoverExpandDock {
             .border_color(gpui::transparent_black())
             .key_stop(palette.border_focus_ring)
             .track_focus(&focus)
+            .debug_selector(move || {
+                if trigger_focused {
+                    "dock-trigger-focused".into()
+                } else {
+                    String::new()
+                }
+            })
             .cursor_pointer()
             .a11y_button(self.label)
             .aria_expanded(expanded)
@@ -94,12 +111,19 @@ impl RenderOnce for HoverExpandDock {
                 });
             })
             .child(self.icon.render(16.0, palette.text_secondary));
-        div()
+        let children: Vec<_> = self.children.into_iter().filter(|_| expanded).collect();
+        let root = div()
             .id(self.id)
             .flex()
-            .items_center()
-            .gap(sp(4.0))
-            .h(px(tokens::sizing::STATUSBAR_HEIGHT_PX))
+            .flex_row()
+            .items_start()
+            .gap(sp(4.0));
+        let root = if self.panel_below {
+            root.flex_col().items_end()
+        } else {
+            root
+        };
+        let root = root
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
             .border_color(if expanded {
@@ -130,9 +154,12 @@ impl RenderOnce for HoverExpandDock {
                     close(&escape, true, window, cx);
                     cx.stop_propagation();
                 }
-            })
-            .children(self.children.into_iter().filter(|_| expanded))
-            .child(trigger)
+            });
+        if self.panel_below {
+            root.child(trigger).children(children)
+        } else {
+            root.children(children).child(trigger)
+        }
     }
 }
 

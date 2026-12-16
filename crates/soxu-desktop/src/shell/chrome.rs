@@ -245,7 +245,13 @@ impl Render for TitlebarView {
             .on_click(self.actions.control(WorkbenchAction::OpenSearch))
             .into_any_element()
         };
-        let dock = tools::dock(&self.actions, &state.labels, palette, titlebar.dock_compact);
+        let dock = tools::dock(
+            &self.actions,
+            &state.labels,
+            palette,
+            titlebar.dock_compact,
+            &titlebar,
+        );
         let theme = soxu_ui::components::IconButton::new(
             "tb-theme",
             match state.theme {
@@ -275,6 +281,7 @@ impl Render for TitlebarView {
             ))
             .child(
                 div()
+                    .debug_selector(|| "titlebar-search-slot".into())
                     .w(px(titlebar.search_width))
                     .flex_none()
                     .flex()

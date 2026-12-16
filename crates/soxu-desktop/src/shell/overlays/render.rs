@@ -223,18 +223,23 @@ fn render_palette(
                     .gap(px(spacing::SPACE_2_PX))
                     .overflow_hidden()
                     .when(selected, |row| row.bg(palette.interaction_selected))
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("palette:{}", item.id())),
-                            item.title().to_owned(),
-                        )
-                        .variant(if selected {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .on_click(actions.confirm_search_item(item.id().to_owned())),
-                    )
+                    .child({
+                        let item_id = item.id().to_owned();
+                        div()
+                            .debug_selector(move || format!("palette-action:{item_id}"))
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!("palette:{}", item.id())),
+                                    item.title().to_owned(),
+                                )
+                                .variant(if selected {
+                                    ButtonVariant::Secondary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .on_click(actions.confirm_search_item(item.id().to_owned())),
+                            )
+                    })
                     .children(item.subtitle().map(|text| {
                         div()
                             .min_w_0()

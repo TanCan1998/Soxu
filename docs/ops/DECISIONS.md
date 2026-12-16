@@ -158,3 +158,14 @@
   3. **唯一派发配置**：所有 Paseo 子代理统一 `--provider claude` + `--model auto/deepseek-v4.1-flash-1214[1m]`（显示名 `DeepSeek V4.1 Flash · routing group`）+ `--thinking high`；经 `paseo-ctl.ps1 provider models claude --json` 核实，禁止新派发或续派 `codex`/`pi`/`antigravity`，不得静默换型或降档。
   4. **脚本与防呆**：新增 `scripts/paseo-run-claude.ps1`（沿用 mise 环境注入）；`scripts/paseo-launch-wave.ps1` 默认切入 Claude/DeepSeek V4.1 Flash/high 并拒绝非 `high` 档位；旧 `scripts/paseo-run-pi.ps1` 仅作历史兼容保留。`AGENTS.md`、`CLAUDE.md`、`.agents/skills/paseo-orchestrator/SKILL.md`、`PROGRESS.md` 与 `LESSONS.md` 同步更新。
 - **影响**：主检出目录保持纯主导者控制面；所有代码/文档交付继续经独立 Worktree、PR 与 `scripts/check-all.ps1` 收口。历史 Pi 派发记录保留于归档文档与 Git 历史，不再作为新派发依据。
+
+## ADR-018：G1→G2→G3 推进序列与受控设置边界（2026-12-17）
+
+- **状态**：已采纳（2026-12-09 主控裁决，2026-12-17 记录于 G1-A `#384` 续作）
+- **背景**：`#384`（G1-A）与 `#385`（G1-B）只属于路线 A 的 G1；父项 `#305` 与实机验收 `#309` 保持 `OPEN`，单个子单 PR 只关闭自身，不得代替父项或硬件验收结论。
+- **决策**：
+  1. **推进顺序固定为 G1 → G2 → G3**：G1-A（`#384`）先行、G1-B（`#385`）随后；两个 G1 子单均合入且对合并结果完成实机回归后才进入 G2；G3 等待 G2。
+  2. **受控设置边界**：依赖 Daemon 写授权或 M3 写能力的设置项保持可见但受控只读，必须说明真实原因与本机能力/授权状态，不开放写入、不以占位成功绕过；设置真接线归 G2，不在 G1 越权。
+  3. **调度中心只读边界**：工具坞与命令面板只打开既有只读调度清单面板，不构成创建、触发或执行调度的授权；离线、无工作区或未协商 `schedules` 能力时显示对应降级原因，只走既有只读列表查询。
+  4. **AOCI 边界**：`aoci*.txt` 与 `.aoci/**` 由主导者另行派发治理单统一维护，业务分支不随单改动。
+- **影响**：G1-A 的 PR 正文只写 `Closes #384`；`#305`、`#309` 由主导者待 G1-B 与实机回归后另行核验，不能在本单被误关。

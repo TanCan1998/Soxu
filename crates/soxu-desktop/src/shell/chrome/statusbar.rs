@@ -122,6 +122,7 @@ impl Render for StatusbarView {
                 .when(!online, |row| {
                     row.child(
                         div()
+                            .debug_selector(|| "statusbar-counts".into())
                             .min_w_0()
                             .truncate()
                             .child(copy::status_counts(state.counts)),
