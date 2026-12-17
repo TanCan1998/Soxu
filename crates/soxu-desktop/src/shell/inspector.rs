@@ -66,10 +66,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
-                crate::right_panel::DiffLoadState::Unavailable {
-                    summary: copy::DIFF_UNAVAILABLE.to_owned(),
-                    remediation: copy::DIFF_UNAVAILABLE_LEGACY_HINT.to_owned(),
-                },
+                crate::right_panel::DiffLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::DIFF_UNAVAILABLE,
+                        copy::DIFF_UNAVAILABLE_LEGACY_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -78,10 +80,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
-                crate::right_panel::DiffLoadState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::DIFF_WORKSPACE_REQUIRED.to_owned(),
-                },
+                crate::right_panel::DiffLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::DIFF_WORKSPACE_REQUIRED,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -91,10 +95,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
-                crate::right_panel::DiffLoadState::Unavailable {
-                    summary: copy::CHECKPOINT_SESSION_REQUIRED.to_owned(),
-                    remediation: copy::DIFF_CHECKPOINT_HINT.to_owned(),
-                },
+                crate::right_panel::DiffLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::CHECKPOINT_SESSION_REQUIRED,
+                        copy::DIFF_CHECKPOINT_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -133,10 +139,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
-                crate::right_panel::PatchState::Unavailable {
-                    summary: copy::DIFF_UNAVAILABLE.to_owned(),
-                    remediation: copy::DIFF_UNAVAILABLE_HINT.to_owned(),
-                },
+                crate::right_panel::PatchState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::DIFF_UNAVAILABLE,
+                        copy::DIFF_UNAVAILABLE_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -145,10 +153,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
-                crate::right_panel::PatchState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::SELECT_WORKSPACE.to_owned(),
-                },
+                crate::right_panel::PatchState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::SELECT_WORKSPACE,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -157,10 +167,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
-                crate::right_panel::PatchState::Unavailable {
-                    summary: copy::CHECKPOINT_SESSION_REQUIRED.to_owned(),
-                    remediation: copy::PATCH_CHECKPOINT_HINT.to_owned(),
-                },
+                crate::right_panel::PatchState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::CHECKPOINT_SESSION_REQUIRED,
+                        copy::PATCH_CHECKPOINT_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -199,10 +211,12 @@ impl WorkbenchShell {
             self.state.right_panel.files.begin(&prefix, token.clone());
             self.state.right_panel.files.settle(
                 &token,
-                crate::right_panel::ListingState::Unavailable {
-                    summary: copy::FILE_TREE_UNAVAILABLE.to_owned(),
-                    remediation: copy::FILE_TREE_UNAVAILABLE_HINT.to_owned(),
-                },
+                crate::right_panel::ListingState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::FILE_TREE_UNAVAILABLE,
+                        copy::FILE_TREE_UNAVAILABLE_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -210,10 +224,12 @@ impl WorkbenchShell {
         let Some(workspace_id) = self.active_workspace_id() else {
             self.state.right_panel.files.settle(
                 "",
-                crate::right_panel::ListingState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::FILE_TREE_WORKSPACE_REQUIRED.to_owned(),
-                },
+                crate::right_panel::ListingState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::FILE_TREE_WORKSPACE_REQUIRED,
+                    ),
+                ),
             );
             cx.notify();
             return;

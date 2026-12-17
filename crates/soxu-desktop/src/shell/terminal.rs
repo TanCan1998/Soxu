@@ -76,10 +76,12 @@ impl WorkbenchShell {
         else {
             self.state.right_panel.terminal.fail(
                 &session_id,
-                crate::right_panel::PtyState::Failed {
-                    summary: copy::INVALID_PTY_SIZE.to_owned(),
-                    remediation: copy::PTY_RETRY_HINT.to_owned(),
-                },
+                crate::right_panel::PtyState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::INVALID_PTY_SIZE,
+                        copy::PTY_RETRY_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;

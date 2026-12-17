@@ -55,11 +55,17 @@ pub enum PtyState {
         /// 需要的权限。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
 }
 
 impl PtyState {
-    /// 语言切换后就地重渲染原因/摘要/修复建议。
-    pub fn relocalize(&mut self) {}
+    /// 语言切换后重渲染带显式来源的 UI 文案。
+    pub fn relocalize(&mut self) {
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
+    }
 
     /// 是否可写入。
     pub fn accepts_input(&self) -> bool {
@@ -70,7 +76,11 @@ impl PtyState {
     pub fn needs_reconnect(&self) -> bool {
         matches!(
             self,
-            Self::Idle | Self::Exited { .. } | Self::Closed { .. } | Self::Failed { .. }
+            Self::Idle
+                | Self::Exited { .. }
+                | Self::Closed { .. }
+                | Self::Failed { .. }
+                | Self::Localized(_)
         )
     }
 
@@ -82,7 +92,7 @@ impl PtyState {
             Self::Running => copy::TERM_STATUS_RUNNING,
             Self::Exited { .. } => copy::TERM_STATUS_EXITED,
             Self::Closed { .. } => copy::TERM_STATUS_CLOSED,
-            Self::Failed { .. } => copy::TERM_STATUS_FAILED,
+            Self::Failed { .. } | Self::Localized(_) => copy::TERM_STATUS_FAILED,
             Self::Unavailable { .. } => copy::TERM_STATUS_CAPABILITY,
             Self::Denied { .. } => copy::TERM_STATUS_DENIED,
         }
@@ -103,6 +113,7 @@ impl PtyState {
                 summary,
                 remediation,
             } => Some((summary.as_str(), Some(remediation.as_str()))),
+            Self::Localized(text) => Some((text.summary.as_str(), Some(text.remediation.as_str()))),
             Self::Closed { reason } => {
                 Some((reason.as_str(), Some(copy::TERM_HINT_RECONNECT.text())))
             }

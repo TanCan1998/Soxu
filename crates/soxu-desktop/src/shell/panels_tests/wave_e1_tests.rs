@@ -228,7 +228,9 @@ fn checkpoint_status_line_retries_through_panel_command(cx: &mut TestAppContext)
             assert!(
                 matches!(
                     shell.state.right_panel.diff.checkpoint_load,
-                    CheckpointListState::Unavailable { .. } | CheckpointListState::Loading
+                    CheckpointListState::Unavailable { .. }
+                        | CheckpointListState::Localized(_)
+                        | CheckpointListState::Loading
                 ),
                 "重试经由面板命令真实重发了清单请求"
             );

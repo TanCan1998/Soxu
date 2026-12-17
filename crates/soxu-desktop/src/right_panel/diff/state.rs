@@ -454,6 +454,12 @@ impl crate::right_panel::diff::model::DiffState {
                 is_error: false,
                 remediation: Some(remediation.clone()),
             }),
+            DiffLoadState::Localized(text) => Some(RightPanelEmpty {
+                title: copy::DIFF_UNAVAILABLE_TITLE.to_owned(),
+                description: text.summary.clone(),
+                is_error: false,
+                remediation: Some(text.remediation.clone()),
+            }),
             DiffLoadState::Ready => {
                 if self.files.is_empty() {
                     Some(RightPanelEmpty {

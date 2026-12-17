@@ -428,6 +428,12 @@ impl ScriptsState {
                 is_error: true,
                 remediation: Some(remediation.clone()),
             }),
+            ScriptsLoadState::Localized(text) => Some(RightPanelEmpty {
+                title: copy::SCRIPT_EMPTY_UNAVAILABLE_TITLE.to_owned(),
+                description: text.summary.clone(),
+                is_error: false,
+                remediation: Some(text.remediation.clone()),
+            }),
             ScriptsLoadState::Ready => {
                 if self.entries.is_empty() {
                     Some(RightPanelEmpty {

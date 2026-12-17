@@ -258,6 +258,47 @@ impl LocalizedSource {
     }
 }
 
+/// 可在切换语言时原地重渲染的 UI 生成错误摘要 + 修复建议。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalizedErrorText {
+    /// 当前语言摘要。
+    pub summary: String,
+    /// 当前语言修复建议。
+    pub remediation: String,
+    /// 摘要结构化来源。
+    pub summary_source: LocalizedSource,
+    /// 修复建议结构化来源。
+    pub remediation_source: LocalizedSource,
+}
+
+impl LocalizedErrorText {
+    /// 由结构化摘要/修复建议构造并生成当前语言渲染值。
+    pub fn new(summary_source: LocalizedSource, remediation_source: LocalizedSource) -> Self {
+        let summary = summary_source.render();
+        let remediation = remediation_source.render();
+        Self {
+            summary,
+            remediation,
+            summary_source,
+            remediation_source,
+        }
+    }
+
+    /// 由 UI 词典键构造。
+    pub fn from_strs(summary: LocalizedStr, remediation: LocalizedStr) -> Self {
+        Self::new(
+            LocalizedSource::from_localized(summary),
+            LocalizedSource::from_localized(remediation),
+        )
+    }
+
+    /// 按当前语言就地重渲染。
+    pub fn relocalize(&mut self) {
+        self.summary = self.summary_source.render();
+        self.remediation = self.remediation_source.render();
+    }
+}
+
 const MAX_LOCALIZED_SOURCE_DEPTH: usize = 8;
 
 /// 历史兼容入口：不再对任意文本做反向词典/模板猜测。

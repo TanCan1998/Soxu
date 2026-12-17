@@ -255,7 +255,8 @@ pub(crate) fn scripts_body<V: PanelHost>(
             ScriptsLoadState::Idle
             | ScriptsLoadState::Failed { .. }
             | ScriptsLoadState::Unavailable { .. }
-            | ScriptsLoadState::Denied { .. } => Some(WorkbenchAction::RetryScripts),
+            | ScriptsLoadState::Denied { .. }
+            | ScriptsLoadState::Localized(_) => Some(WorkbenchAction::RetryScripts),
             ScriptsLoadState::Loading | ScriptsLoadState::Ready => None,
         };
         return body

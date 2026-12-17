@@ -52,12 +52,16 @@ pub enum ListingState {
         /// 可执行修复建议。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
 }
 
 impl ListingState {
-    /// 语言切换后就地重渲染摘要与修复建议。
+    /// 语言切换后就地重渲染带显式来源的 UI 文案。
     pub fn relocalize(&mut self) {
-        // 外部错误原文保持逐字不变；UI 结构化来源另行渲染。
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
     }
 
     /// 失败（含降级）的错误体。
@@ -71,6 +75,7 @@ impl ListingState {
                 summary,
                 remediation,
             } => Some((summary.as_str(), remediation.as_str())),
+            Self::Localized(text) => Some((text.summary.as_str(), text.remediation.as_str())),
             Self::Loading | Self::Ready => None,
         }
     }
@@ -325,7 +330,9 @@ impl FileTree {
         match self.listings.get(prefix) {
             Some(listing) => match &listing.state {
                 ListingState::Loading | ListingState::Ready => false,
-                ListingState::Failed { .. } | ListingState::Unavailable { .. } => true,
+                ListingState::Failed { .. }
+                | ListingState::Unavailable { .. }
+                | ListingState::Localized(_) => true,
             },
             None => self.may_still_grow(prefix),
         }

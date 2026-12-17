@@ -314,6 +314,7 @@ impl WorkbenchShell {
                     || (matches!(
                         self.state.right_panel.diff.load,
                         crate::right_panel::DiffLoadState::Unavailable { .. }
+                            | crate::right_panel::DiffLoadState::Localized(_)
                     ) && diff_ready) =>
             {
                 self.state.right_panel.diff.begin_list(None);
@@ -333,6 +334,7 @@ impl WorkbenchShell {
                         matches!(
                             root.state,
                             crate::right_panel::ListingState::Unavailable { .. }
+                                | crate::right_panel::ListingState::Localized(_)
                         )
                     }) && has_workspace) =>
             {
@@ -344,6 +346,7 @@ impl WorkbenchShell {
                     || (matches!(
                         self.state.right_panel.scripts.load,
                         crate::right_panel::ScriptsLoadState::Unavailable { .. }
+                            | crate::right_panel::ScriptsLoadState::Localized(_)
                     ) && has_workspace) =>
             {
                 self.state.right_panel.scripts.begin_list(None);
@@ -380,10 +383,12 @@ impl WorkbenchShell {
         if !self.daemon.status.supports(DaemonFeature::ManagedScripts) {
             self.state.right_panel.scripts.fail_list(
                 None,
-                crate::right_panel::ScriptsLoadState::Unavailable {
-                    summary: copy::SCRIPTS_UNAVAILABLE.to_owned(),
-                    remediation: copy::SCRIPTS_UNAVAILABLE_HINT.to_owned(),
-                },
+                crate::right_panel::ScriptsLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::SCRIPTS_UNAVAILABLE,
+                        copy::SCRIPTS_UNAVAILABLE_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -391,10 +396,12 @@ impl WorkbenchShell {
         let Some(workspace_id) = self.active_workspace_id() else {
             self.state.right_panel.scripts.fail_list(
                 None,
-                crate::right_panel::ScriptsLoadState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::SCRIPTS_WORKSPACE_REQUIRED.to_owned(),
-                },
+                crate::right_panel::ScriptsLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::SCRIPTS_WORKSPACE_REQUIRED,
+                    ),
+                ),
             );
             cx.notify();
             return;

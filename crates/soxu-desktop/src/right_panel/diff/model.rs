@@ -97,12 +97,16 @@ pub enum DiffLoadState {
         /// 可执行修复建议。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
 }
 
 impl DiffLoadState {
-    /// 语言切换后就地重渲染摘要与修复建议。
+    /// 语言切换后重渲染带显式来源的 UI 文案；外部文本逐字保留。
     pub fn relocalize(&mut self) {
-        // 外部错误原文保持逐字不变；UI 结构化来源另行渲染。
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
     }
 
     /// 失败（含降级）的错误体。
@@ -116,6 +120,7 @@ impl DiffLoadState {
                 summary,
                 remediation,
             } => Some((summary.as_str(), remediation.as_str())),
+            Self::Localized(text) => Some((text.summary.as_str(), text.remediation.as_str())),
             Self::Idle | Self::Loading | Self::Ready => None,
         }
     }
@@ -224,12 +229,16 @@ pub enum CheckpointListState {
         /// 可执行修复建议。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
 }
 
 impl CheckpointListState {
-    /// 语言切换后就地重渲染摘要与修复建议。
+    /// 语言切换后就地重渲染带显式来源的 UI 文案。
     pub fn relocalize(&mut self) {
-        // 外部错误原文保持逐字不变；UI 结构化来源另行渲染。
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
     }
 }
 

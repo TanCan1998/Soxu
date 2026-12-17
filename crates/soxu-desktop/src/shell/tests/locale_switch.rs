@@ -1042,3 +1042,50 @@ fn stale_external_actionable_error_is_preserved_verbatim_at_ui_boundary(
         })
         .expect("外部错误在 UI 边界逐字保留");
 }
+
+#[gpui::test]
+fn right_panel_ui_unavailable_translates_across_locales(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::text::shell::{DIFF_UNAVAILABLE, DIFF_UNAVAILABLE_LEGACY_HINT};
+
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    window
+        .update(cx, |shell, _window, cx| {
+            // 无能力/无工作区走桌面端本地降级态：结构化 UI 来源应随语言重渲染。
+            shell.request_diff_list(cx);
+            shell.publish_right_panel(cx);
+            let (summary, remediation) = shell
+                .right_panel
+                .read(cx)
+                .snapshot()
+                .diff
+                .load
+                .error()
+                .expect("本地降级态");
+            let (summary, remediation) = (summary.to_owned(), remediation.to_owned());
+            assert_eq!(summary, expected("zh-CN", DIFF_UNAVAILABLE));
+            assert_eq!(remediation, expected("zh-CN", DIFF_UNAVAILABLE_LEGACY_HINT));
+        })
+        .expect("准备本地降级态");
+    for locale in ["en-US", "zh-TW"] {
+        window
+            .update(cx, |shell, window, cx| {
+                switch_locale(shell, window, cx, locale);
+                let (summary, remediation) = shell
+                    .right_panel
+                    .read(cx)
+                    .snapshot()
+                    .diff
+                    .load
+                    .error()
+                    .expect("降级态保留");
+                let (summary, remediation) = (summary.to_owned(), remediation.to_owned());
+                assert_eq!(summary, expected(locale, DIFF_UNAVAILABLE));
+                assert_eq!(remediation, expected(locale, DIFF_UNAVAILABLE_LEGACY_HINT));
+            })
+            .expect("切换本地降级态语言");
+    }
+}

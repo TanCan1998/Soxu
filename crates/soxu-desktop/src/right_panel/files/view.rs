@@ -147,7 +147,10 @@ pub(crate) fn files_body<V: PanelHost>(
     };
 
     if let Some((summary, remediation)) = root.state.error() {
-        let unavailable = matches!(root.state, ListingState::Unavailable { .. });
+        let unavailable = matches!(
+            root.state,
+            ListingState::Unavailable { .. } | ListingState::Localized(_)
+        );
         let empty = RightPanelEmpty {
             title: if unavailable {
                 copy::FILES_UNAVAILABLE_TITLE.to_owned()

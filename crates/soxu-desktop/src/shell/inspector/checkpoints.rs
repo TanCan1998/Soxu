@@ -49,10 +49,10 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_checkpoints(
                 None,
                 None,
-                CheckpointListState::Unavailable {
-                    summary: summary.to_owned(),
-                    remediation: remediation.to_owned(),
-                },
+                CheckpointListState::Localized(crate::i18n::LocalizedErrorText::from_strs(
+                    summary,
+                    remediation,
+                )),
             );
             cx.notify();
             return;

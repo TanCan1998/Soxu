@@ -366,6 +366,7 @@ pub(crate) fn checkpoint_status_line<V: PanelHost>(
         }
         CheckpointListState::Failed { summary, .. }
         | CheckpointListState::Unavailable { summary, .. } => (summary.clone(), true),
+        CheckpointListState::Localized(text) => (text.summary.clone(), true),
     };
     let endpoints = diff
         .compare_request
@@ -373,7 +374,9 @@ pub(crate) fn checkpoint_status_line<V: PanelHost>(
         .map(|(from, to)| copy::ckpt_endpoints(from, to));
     let retry = if matches!(
         diff.checkpoint_load,
-        CheckpointListState::Failed { .. } | CheckpointListState::Unavailable { .. }
+        CheckpointListState::Failed { .. }
+            | CheckpointListState::Unavailable { .. }
+            | CheckpointListState::Localized(_)
     ) {
         Some(RightPanelCommand::RetryCheckpoints)
     } else if diff.compare.error.is_some() && diff.compare_request.is_some() {
