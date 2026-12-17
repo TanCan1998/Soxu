@@ -351,6 +351,56 @@ pub(crate) fn menu_row(
         .child(SharedString::from(label.to_owned()))
 }
 
+/// 带禁用原因的多行菜单行：标签与原因分行且允许自动换行，保证原因完整可读。
+///
+/// 固定单行高度会把长原因在右缘截断；此处行高随内容增长，标签与原因各自独占
+/// 一行并在 `320px` 浮层内换行，`aria_label` 保留完整「标签（原因）」文本。
+pub(crate) fn menu_row_with_reason(
+    id: String,
+    label: &str,
+    reason: &str,
+    key: &'static str,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    let full = format!("{label}（{reason}）");
+    let label_selector = format!("plus-label:{key}");
+    let reason_selector = format!("plus-reason:{key}");
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(spacing::SPACE_HALF_PX))
+        .w_full()
+        .min_w_0()
+        .min_h(px(spec::MENU_ROW_HEIGHT_PX))
+        .py(px(spacing::SPACE_1_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .bg(crate::composer::hsla_transparent())
+        .text_size(px(typography::TEXT_CAPTION_PX))
+        .text_color(palette.action_disabled_fg)
+        .aria_label(full)
+        .child(
+            div()
+                .min_w_0()
+                .w_full()
+                .whitespace_normal()
+                .debug_selector(move || label_selector.clone())
+                .child(SharedString::from(label.to_owned())),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .w_full()
+                .whitespace_normal()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_secondary)
+                .debug_selector(move || reason_selector.clone())
+                .child(SharedString::from(reason.to_owned())),
+        )
+}
+
 /// 代理品牌标记：7 大原生 CLI 用官方矢量，未知代理回落 `bot` 图标。
 pub(crate) fn agent_mark(agent_id: &str, palette: &Palette) -> AnyElement {
     match picker::brand_for(agent_id) {

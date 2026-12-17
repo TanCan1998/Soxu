@@ -1674,3 +1674,62 @@ fn plus_menu_stays_keyboard_operable_at_800x480(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// 320px `+` 菜单：禁用项原因与标签分行并允许换行，完整展示不被单行右缘截断；
+/// 行高随内容自增、仍落在浮层内，点击禁用项保持无副作用。
+#[gpui::test]
+fn plus_menu_disabled_reasons_wrap_fully_inside_320px_surface(cx: &mut TestAppContext) {
+    let (_handle, composer, visual) = open_composer_host(cx, 800.0, 480.0);
+    show_menu(&composer, visual, ComposerMenu::Plus);
+    let surface = visual
+        .debug_bounds("composer-menu-surface")
+        .expect("`+` 菜单必须渲染");
+    assert!(
+        (surface.size.width - px(crate::composer::spec::POPOVER_WIDTH_PX)).abs() <= px(1.0),
+        "`+` 菜单宽度必须保持 320px：{surface:?}"
+    );
+
+    for key in ["context.terminal", "context.image"] {
+        let item_selector: &'static str = Box::leak(format!("plus-item:{key}").into_boxed_str());
+        let label_selector: &'static str = Box::leak(format!("plus-label:{key}").into_boxed_str());
+        let reason_selector: &'static str =
+            Box::leak(format!("plus-reason:{key}").into_boxed_str());
+        let item = visual
+            .debug_bounds(item_selector)
+            .unwrap_or_else(|| panic!("禁用项 {key} 必须保持可见"));
+        let label = visual
+            .debug_bounds(label_selector)
+            .unwrap_or_else(|| panic!("禁用项 {key} 标签必须渲染"));
+        let reason = visual
+            .debug_bounds(reason_selector)
+            .unwrap_or_else(|| panic!("禁用项 {key} 原因必须渲染"));
+        assert!(
+            label.bottom() <= reason.top() + px(0.5),
+            "{key} 原因必须独占行并与标签分行：label={label:?} reason={reason:?}"
+        );
+        assert!(
+            reason.left() >= surface.left() && reason.right() <= surface.right(),
+            "{key} 原因不得横向越出 320px 浮层：{reason:?} vs {surface:?}"
+        );
+        assert!(
+            reason.size.height > px(crate::tokens::typography::TEXT_MICRO_PX),
+            "{key} 原因必须保留完整行高而非被单行截断：{reason:?}"
+        );
+        assert!(
+            item.size.height > px(crate::composer::spec::MENU_ROW_HEIGHT_PX),
+            "{key} 禁用行应随两行内容自增高：{item:?}"
+        );
+        assert!(
+            item.left() >= surface.left() && item.right() <= surface.right(),
+            "{key} 禁用行必须落在浮层宽度内：{item:?} vs {surface:?}"
+        );
+    }
+
+    // 禁用项仍不可操作：点击不弹选择器、菜单保持打开。
+    click_selector(visual, "plus-item:context.terminal");
+    assert!(!cx.did_prompt_for_paths(), "禁用项不得伪装打开选择器");
+    composer.update_in(visual, |view, _window, cx| {
+        assert_eq!(view.menu, ComposerMenu::Plus);
+        assert_eq!(view.draft_text(cx), "");
+    });
+}

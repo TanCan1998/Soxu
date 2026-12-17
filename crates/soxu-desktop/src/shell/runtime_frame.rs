@@ -26,6 +26,25 @@ impl WorkbenchShell {
     }
 
     pub(super) fn flush_runtime_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_runtime_bindings_inner(window, cx, true);
+    }
+
+    /// 渲染路径的绑定同步：绘制阶段只同步输入舱等绑定，不向时间线提交快照。
+    ///
+    /// GPUI 在 `Window::draw` 期间收到 `cx.notify()` 只会把实体登记进 `dirty_views`，
+    /// 既不置脏窗口也不唤醒平台帧源；若在 `render` 中调用 `TimelineView::apply_snapshot`，
+    /// 时间线会被缓存命中而停在旧帧，直到外部输入产生下一帧。快照统一由
+    /// [`Self::flush_timeline_if_due`] 在绘制阶段之外提交。
+    pub(super) fn flush_render_bindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_runtime_bindings_inner(window, cx, false);
+    }
+
+    fn flush_runtime_bindings_inner(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply_timeline: bool,
+    ) {
         let viewport = window.viewport_size();
         self.last_viewport = (viewport.width.as_f32(), viewport.height.as_f32());
         let plan = self.current_plan();
@@ -85,29 +104,44 @@ impl WorkbenchShell {
             // 终端只在终端页签内位于可用作用域时打开，不随输入舱切换后台建窗。
         }
 
-        let due = self.force_timeline_flush
-            || self.now_ms.saturating_sub(self.last_timeline_flush_ms) >= 120;
-        if self.timeline_dirty && due {
-            let preview_mode = cx.try_global::<PreviewTimeline>().is_some();
-            match active.as_deref() {
-                Some(session_id) if self.runtime.has_session(session_id) => {
-                    let snapshot = self.runtime.timeline_snapshot(session_id);
-                    self.timeline.update(cx, |timeline, cx| {
-                        timeline.apply_snapshot(snapshot, cx);
-                    });
-                }
-                None if !preview_mode => {
-                    self.timeline.update(cx, |timeline, cx| {
-                        timeline.apply_snapshot(TimelineSnapshot::default(), cx);
-                    });
-                }
-                _ => {}
-            }
-            self.timeline_dirty = false;
-            self.last_timeline_flush_ms = self.now_ms;
-            self.force_timeline_flush = false;
+        if apply_timeline {
+            self.flush_timeline_if_due(cx);
         }
         self.sync_timeline_focus_guard(window, cx);
+    }
+
+    /// 在绘制阶段之外把待提交的时间线快照写入视图（`120ms` 合批上限）。
+    ///
+    /// 仅在 `timeline_dirty` 且已到 120ms 节拍（或首屏/会话切换强制）时提交；提交触发的
+    /// `cx.notify()` 发生在 `render` 之外，窗口会置脏并调度下一帧，远端消解无需任何
+    /// 指针/键盘/尺寸输入即可收敛为审计行。
+    pub(super) fn flush_timeline_if_due(&mut self, cx: &mut Context<Self>) -> bool {
+        let due = self.force_timeline_flush
+            || self.now_ms.saturating_sub(self.last_timeline_flush_ms) >= 120;
+        if !self.timeline_dirty || !due {
+            return false;
+        }
+        let preview_mode = cx.try_global::<PreviewTimeline>().is_some();
+        let tab_active = self.state.tabs.active_id().map(str::to_owned);
+        let active = tab_active.map(|id| self.chat_sessions.get(&id).cloned().unwrap_or(id));
+        match active.as_deref() {
+            Some(session_id) if self.runtime.has_session(session_id) => {
+                let snapshot = self.runtime.timeline_snapshot(session_id);
+                self.timeline.update(cx, |timeline, cx| {
+                    timeline.apply_snapshot(snapshot, cx);
+                });
+            }
+            None if !preview_mode => {
+                self.timeline.update(cx, |timeline, cx| {
+                    timeline.apply_snapshot(TimelineSnapshot::default(), cx);
+                });
+            }
+            _ => {}
+        }
+        self.timeline_dirty = false;
+        self.last_timeline_flush_ms = self.now_ms;
+        self.force_timeline_flush = false;
+        true
     }
 
     /// 将壳层权威焦点上下文同步给时间线，供高危审批卡默认取焦守卫使用。
@@ -159,12 +193,8 @@ impl WorkbenchShell {
                 .update(cx, |host, cx| host.sync(&self.state, palette, cx));
             cx.notify();
         }
-        if self.timeline_dirty
-            && (self.force_timeline_flush
-                || self.now_ms.saturating_sub(self.last_timeline_flush_ms) >= 120)
-        {
-            cx.notify();
-        }
+        // 节拍推进后提交待写快照：tick 运行在渲染阶段之外，通知才能调度新帧。
+        self.flush_timeline_if_due(cx);
     }
 
     pub(super) fn restore_overlay_trigger(
