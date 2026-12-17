@@ -178,6 +178,8 @@ pub struct TimelineView {
     rail_focus: CardFocusScope,
     /// 审批卡临时交互态（按 `approval_id`，协议事件到达后以审计行为准）。
     approval_ui: BTreeMap<String, ApprovalUiState>,
+    /// 高危审批卡是否已安排过默认焦点（每个 `approval_id` 只取焦一次）。
+    approval_focus_attempted: BTreeSet<String>,
     /// 结构化提问的当前题与选择态（按 `request_id`）。
     ask_ui: BTreeMap<String, AskUiState>,
     /// 卡片内真实单行输入（指导意见 / 自定义补充）。
@@ -192,6 +194,23 @@ pub struct TimelineView {
     quote: QuotePopoverState,
     /// `LiveSteps` 是否展开（默认折叠单行）。
     live_steps_expanded: bool,
+}
+
+impl TimelineView {
+    /// 审批/提问卡消解坍缩进度（`200ms` 缓动）。
+    ///
+    /// 起始时刻只在首次观测到已消解状态时写入一次；后续帧只读该起点，直到
+    /// 进度到 `1.0` 后不再请求动画帧，保证远端消解与静置状态都不会持续重绘。
+    pub(super) fn collapse_progress_for(&mut self, key: &str, reduce_motion: bool) -> f32 {
+        if reduce_motion {
+            return 1.0;
+        }
+        let started = *self
+            .collapse_started
+            .entry(key.to_owned())
+            .or_insert_with(Instant::now);
+        crate::timeline::gate::collapse_progress(started.elapsed().as_millis() as u64)
+    }
 }
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
@@ -231,6 +250,7 @@ impl TimelineView {
             active_turn: None,
             rail_focus: CardFocusScope::composer_level(0),
             approval_ui: BTreeMap::new(),
+            approval_focus_attempted: BTreeSet::new(),
             ask_ui: BTreeMap::new(),
             text_fields: BTreeMap::new(),
             card_focuses: BTreeMap::new(),

@@ -34,6 +34,18 @@ pub fn stop_label() -> SharedString {
     msg(MsgKey::ComposerStop)
 }
 
+/// `+` 菜单无能力项的明确原因说明。
+pub fn plus_unavailable_reason(reason: crate::composer::PlusUnavailableReason) -> SharedString {
+    match reason {
+        crate::composer::PlusUnavailableReason::TerminalSnapshot => {
+            msg(MsgKey::ComposerPlusTerminalUnavailable)
+        }
+        crate::composer::PlusUnavailableReason::ImageUpload => {
+            msg(MsgKey::ComposerPlusImageUnavailable)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

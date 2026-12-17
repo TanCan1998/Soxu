@@ -1,9 +1,10 @@
 //! `Terminal` 页签渲染：工具栏、等宽黑底输出区与门控空态。
 
-use gpui::{Context, Div, Hsla, div, prelude::*, px};
+use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px};
 use soxu_ui::{a11y::A11yExt, measure::PrepaintMeasure, scrollbar::ScrollArea};
 
 use crate::i18n::right_panel_text as copy;
+use crate::i18n::{LOCALE_DEFAULT, MsgKey, lookup};
 use crate::right_panel::terminal::state::PtySessionView;
 use crate::right_panel::terminal::vt::{self, TermColor};
 use crate::right_panel::{PanelHost, RightPanelEmpty, RightPanelState, ScrollSet, widgets};
@@ -13,6 +14,11 @@ use crate::ui::state::WorkbenchAction;
 
 /// 终端行最小高度（`13px` 代码字号的单行盒）。
 const TERM_LINE_MIN_HEIGHT_PX: f32 = 16.0;
+
+/// 终端文案走三语真相源强类型键（缺失时回落 key 本身，保证界面不空白）。
+fn terminal_msg(key: MsgKey) -> SharedString {
+    SharedString::from(lookup(LOCALE_DEFAULT, key).unwrap_or(key.as_str()))
+}
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。
 pub(crate) fn terminal_toolbar<V: PanelHost>(
@@ -142,7 +148,7 @@ pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
     TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
 }
 
-/// Terminal 页签内容区：等宽黑底 + 追加输出（单窗格）。
+/// Terminal 页签内容区：等宽主题令牌表面 + 追加输出（单窗格）。
 pub(crate) fn terminal_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
@@ -167,20 +173,15 @@ pub(crate) fn terminal_body<V: PanelHost>(
             .child(widgets::empty_card(&empty, palette, None, cx));
     };
 
-    // 终端表面与文字：等宽黑底，不跟随浅色主题（终端可读性优先）。
-    let surface = gpui::Rgba {
-        r: 11.0 / 255.0,
-        g: 11.0 / 255.0,
-        b: 13.0 / 255.0,
-        a: 1.0,
-    };
+    // 终端表面跟随当前主题令牌（`surface_terminal` 在深浅主题各自由令牌定义），
+    // 禁止硬编码深色背景。
     let mut body = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .w_full()
-        .bg(surface)
+        .bg(palette.surface_terminal)
         .px(px(spacing::SPACE_2_PX))
         .py(px(spacing::SPACE_1_5_PX))
         .font_family(crate::font::FontConfig::default().effective_code_family());
@@ -188,9 +189,10 @@ pub(crate) fn terminal_body<V: PanelHost>(
     if view.is_running() {
         body = body.child(
             div()
+                .debug_selector(|| "terminal-focus-hint".into())
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_secondary)
-                .child(copy::TERM_HINT_KEYS),
+                .child(terminal_msg(MsgKey::ShellTerminalFocusHint)),
         );
     }
     if let Some(notice) = &view.notice {
@@ -230,7 +232,10 @@ pub(crate) fn terminal_body<V: PanelHost>(
     let mut output = div()
         .id("terminal-output-scroll")
         .debug_selector(|| "terminal-output-scroll".into())
-        .a11y(gpui::Role::Log, copy::TERM_OUTPUT_ARIA)
+        .a11y(
+            gpui::Role::Log,
+            terminal_msg(MsgKey::ShellTerminalOutputAria),
+        )
         .track_focus(&focus)
         .tab_index(0)
         .tab_stop(view.is_running())

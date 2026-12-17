@@ -307,13 +307,28 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .expect("Ctrl+L 清空本地缓冲并保持连接");
     assert!(request().is_none(), "本地清屏不发送 PTY 输入");
 
+    // Esc 在终端持焦且无上层弹窗/IME 时只交给 PTY 一次，不触发全局 Escape/StopTurn，
+    // 也不改变终端焦点。
     visual.simulate_keystrokes("escape");
-    window
-        .update(cx, |shell, window, _| {
-            assert!(shell.diff_focus.is_focused(window))
-        })
-        .expect("Esc 返回检视器");
-    assert!(request().is_none(), "Esc 不发送 PTY 输入");
+    let written = request().expect("Esc 必须发送给 PTY");
+    assert!(matches!(written.operation, WorkerRequest::Rpc(command)
+        if matches!(command.as_ref(), RpcCommand::WritePty(args)
+            if args.pty_id == pty_id && args.data.as_str() == "\x1b")));
+    assert!(
+        request().is_none(),
+        "Esc 只能向 PTY 发送一次，且不得触发全局停止"
+    );
+    assert!(
+        visual.update(|window, _| terminal_focus.is_focused(window)),
+        "Esc 交给 PTY 后终端保持焦点"
+    );
+    visual.simulate_keystrokes("shift-tab");
+    visual.run_until_parked();
+    assert!(
+        !visual.update(|window, _| terminal_focus.is_focused(window)),
+        "Shift+Tab 必须可退出终端焦点"
+    );
+    assert!(request().is_none(), "退出终端焦点按键不得写入 PTY");
     for _ in 0..32 {
         visual.simulate_keystrokes("tab");
         assert!(request().is_none(), "进入终端前 Tab 只导航焦点");
@@ -329,4 +344,96 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
     let written = request().expect("进入终端后 Tab 应发送补全");
     assert!(matches!(written.operation, WorkerRequest::Rpc(command)
         if matches!(command.as_ref(), RpcCommand::WritePty(args) if args.pty_id == pty_id && args.data.as_str() == "\t")));
+}
+
+/// 模态优先于终端：设置弹窗打开时 Esc 关闭弹窗而不是写入 PTY。
+#[gpui::test]
+fn terminal_escape_yields_to_modal_priority(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (connection, mut request) = DaemonConnection::recording();
+    window
+        .update(cx, |shell, _, _| shell.connection = Some(connection))
+        .expect("隔离记录连接");
+    visual.run_until_parked();
+    click(visual, "right-tab:4");
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(pty_workspace(true, false, "workspace-modal")),
+                    status: online_pty(),
+                },
+                window,
+                cx,
+            );
+            shell.dispatch_workbench(
+                WorkbenchAction::RevealWorkspace {
+                    project_id: "project-fixture".into(),
+                    workspace_id: "workspace-modal".into(),
+                },
+                window,
+                cx,
+            );
+            shell.apply_daemon_update(DaemonUpdate::Status(online_pty()), window, cx);
+        })
+        .expect("准备可用终端工作区");
+    visual.run_until_parked();
+    let opening = request().expect("终端打开请求");
+    let pty_id = PtySessionId::try_from("pty-modal-fixture".to_owned()).expect("合法 PTY ID");
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Response {
+                    request_id: opening.request_id,
+                    outcome: RequestOutcome::Ok(Box::new(RpcResultData::ControlledPty(
+                        PtyCommandResult::Opened(OpenPtyResponse {
+                            session: PtySessionSnapshot {
+                                pty_id: pty_id.clone(),
+                                workspace_id: "workspace-modal".into(),
+                                state: PtySessionState::Running,
+                                size: PtySize::new(80, 24).expect("合法尺寸"),
+                                exit: None,
+                                created_at: Utc::now(),
+                                updated_at: Utc::now(),
+                            },
+                        }),
+                    ))),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("终端运行中");
+    visual.run_until_parked();
+    click(visual, "terminal-output-scroll");
+    while let Some(outgoing) = request() {
+        assert!(
+            matches!(outgoing.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::ResizePty(_))),
+            "打开与聚焦终端只允许尺寸同步请求"
+        );
+    }
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+        })
+        .expect("打开设置模态");
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("soxu-dialog-panel").is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(request().is_none(), "上层模态打开时 Esc 不得写入终端 PTY");
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                !shell.state.settings().is_open(),
+                "Esc 必须优先关闭上层设置弹窗"
+            );
+        })
+        .expect("设置弹窗状态可读");
 }

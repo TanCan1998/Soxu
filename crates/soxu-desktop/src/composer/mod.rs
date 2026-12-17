@@ -41,11 +41,15 @@ pub use autocomplete::{Autocomplete, AutocompleteKind};
 pub use changes::{ActionSink, ChangeSummary, ComposerAction};
 pub use chips::AUTOCOMPLETE_MAX_ROWS;
 pub use chips::{
-    ChipSet, PlusMenuSection, SlashCommand, SlashKind, code_chip, filter_slash_commands,
+    ChipSet, PlusMenuAction, PlusMenuSection, PlusUnavailableReason, SlashCommand, SlashKind,
+    code_chip, filter_slash_commands,
 };
 pub use draft::{DRAFT_DEBOUNCE, DRAFT_DEBOUNCE_MS, DraftDebounce};
 pub use handoff::{HandoffScopeToggle, HandoffState};
-pub use keys::{ComposerKey, KeyOutcome, KeyStroke, SubmitIntent, resolve as resolve_key};
+pub use keys::{
+    ComposerKey, KeyOutcome, KeyStroke, SubmitIntent, resolve as resolve_key,
+    resolve_with_behavior as resolve_key_with_behavior,
+};
 pub use metrics::{CANVAS_GUTTER_PX, ComposerGeometry, SYNC_CONTENT_MAX_WIDTH_PX};
 pub use permission::{
     CycleDirection, PERMISSION_CATALOG, PermissionMeta, PermissionSelection, PermissionState,

@@ -255,6 +255,30 @@ pub enum PlusMenuSection {
     Shortcut,
 }
 
+/// `+` 菜单无能力项的原因（渲染层据此展示明确说明，绝不用空回调伪装启用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlusUnavailableReason {
+    /// 终端输出快照尚未接入输入舱。
+    TerminalSnapshot,
+    /// 协议未提供图片/本地文件上传通道。
+    ImageUpload,
+}
+
+/// `+` 菜单项的唯一动作绑定（项与动作同源，不按字符串键二次分派）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlusMenuAction {
+    /// 真实原生文件选择器 → 源码文件芯片。
+    PickFiles,
+    /// 真实原生目录选择器 → 目录芯片。
+    PickFolder,
+    /// 引用当前工作树 Git Diff（无变更时给出明确提示）。
+    AddDiff,
+    /// 把内置斜杠命令插入草稿。
+    InsertSlash(&'static str),
+    /// 无能力项：保持可见但禁用，并说明原因。
+    Unavailable(PlusUnavailableReason),
+}
+
 /// `+` 菜单项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlusMenuItem {
@@ -264,6 +288,23 @@ pub struct PlusMenuItem {
     pub label: &'static str,
     /// 所属分区。
     pub section: PlusMenuSection,
+    /// 同源绑定的动作或禁用原因。
+    pub action: PlusMenuAction,
+}
+
+impl PlusMenuItem {
+    /// 该项是否具备真实可执行能力。
+    pub const fn is_enabled(&self) -> bool {
+        !matches!(self.action, PlusMenuAction::Unavailable(_))
+    }
+
+    /// 无能力项的禁用原因；可执行项返回 `None`。
+    pub const fn unavailable_reason(&self) -> Option<PlusUnavailableReason> {
+        match self.action {
+            PlusMenuAction::Unavailable(reason) => Some(reason),
+            _ => None,
+        }
+    }
 }
 
 /// `+` 菜单项清单（§3.6：5 项上下文引用 + 3 项快捷指令）。
@@ -272,41 +313,49 @@ pub const PLUS_MENU_ITEMS: [PlusMenuItem; 8] = [
         key: "context.snippet",
         label: copy::composer::MENU_SNIPPET,
         section: PlusMenuSection::Context,
+        action: PlusMenuAction::PickFiles,
     },
     PlusMenuItem {
         key: "context.folder",
         label: copy::composer::MENU_FOLDER,
         section: PlusMenuSection::Context,
+        action: PlusMenuAction::PickFolder,
     },
     PlusMenuItem {
         key: "context.diff",
         label: "Git Diff",
         section: PlusMenuSection::Context,
+        action: PlusMenuAction::AddDiff,
     },
     PlusMenuItem {
         key: "context.terminal",
         label: copy::composer::MENU_TERMINAL,
         section: PlusMenuSection::Context,
+        action: PlusMenuAction::Unavailable(PlusUnavailableReason::TerminalSnapshot),
     },
     PlusMenuItem {
         key: "context.image",
         label: copy::composer::MENU_IMAGE,
         section: PlusMenuSection::Context,
+        action: PlusMenuAction::Unavailable(PlusUnavailableReason::ImageUpload),
     },
     PlusMenuItem {
         key: "shortcut.plan",
         label: "/plan",
         section: PlusMenuSection::Shortcut,
+        action: PlusMenuAction::InsertSlash("/plan"),
     },
     PlusMenuItem {
         key: "shortcut.review",
         label: "/review",
         section: PlusMenuSection::Shortcut,
+        action: PlusMenuAction::InsertSlash("/review"),
     },
     PlusMenuItem {
         key: "shortcut.check-all",
         label: "/check-all",
         section: PlusMenuSection::Shortcut,
+        action: PlusMenuAction::InsertSlash("/check-all"),
     },
 ];
 
@@ -448,5 +497,49 @@ mod tests {
             .collect();
         assert_eq!(shortcuts, vec!["/plan", "/review", "/check-all"]);
         assert_eq!(PLUS_MENU_ITEMS.len(), 8);
+    }
+
+    /// 每项菜单都与动作单一来源绑定：文件/目录/Git Diff 与斜杠命令可执行，
+    /// 未接入终端输出与图片上传的项保持可见、禁用并带明确原因。
+    #[test]
+    fn plus_menu_binds_every_item_to_one_action_source() {
+        let action = |key: &str| {
+            PLUS_MENU_ITEMS
+                .iter()
+                .find(|item| item.key == key)
+                .map(|item| item.action)
+                .unwrap_or_else(|| panic!("缺少菜单项 {key}"))
+        };
+        assert_eq!(action("context.snippet"), PlusMenuAction::PickFiles);
+        assert_eq!(action("context.folder"), PlusMenuAction::PickFolder);
+        assert_eq!(action("context.diff"), PlusMenuAction::AddDiff);
+        assert_eq!(
+            action("context.terminal"),
+            PlusMenuAction::Unavailable(PlusUnavailableReason::TerminalSnapshot)
+        );
+        assert_eq!(
+            action("context.image"),
+            PlusMenuAction::Unavailable(PlusUnavailableReason::ImageUpload)
+        );
+        assert_eq!(
+            action("shortcut.plan"),
+            PlusMenuAction::InsertSlash("/plan")
+        );
+        assert_eq!(
+            action("shortcut.review"),
+            PlusMenuAction::InsertSlash("/review")
+        );
+        assert_eq!(
+            action("shortcut.check-all"),
+            PlusMenuAction::InsertSlash("/check-all")
+        );
+        for item in &PLUS_MENU_ITEMS {
+            assert_eq!(
+                item.is_enabled(),
+                item.unavailable_reason().is_none(),
+                "{} 的启用态必须与原因单一来源一致",
+                item.key
+            );
+        }
     }
 }

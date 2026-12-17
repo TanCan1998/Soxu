@@ -454,4 +454,27 @@ impl ComposerView {
         self.stats_more = !self.stats_more;
         cx.notify();
     }
+
+    /// 把内置斜杠命令插入草稿末尾（`+` 菜单快捷指令的真实落点）。
+    pub(crate) fn insert_slash_command(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.editor().read(cx).value().to_string();
+        let next = if current.is_empty() {
+            format!("{command} ")
+        } else if current.ends_with(char::is_whitespace) {
+            format!("{current}{command} ")
+        } else {
+            format!("{current} {command} ")
+        };
+        self.editor().update(cx, |editor, cx| {
+            editor.set_value(next.clone(), window, cx);
+        });
+        self.on_text_changed(next, window, cx);
+        self.menu = ComposerMenu::None;
+        cx.notify();
+    }
 }

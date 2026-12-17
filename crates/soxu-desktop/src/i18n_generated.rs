@@ -77,6 +77,8 @@ pub enum MsgKey {
     ComposerPlaceholderWork,
     ComposerAddMore,
     ComposerHandoff,
+    ComposerPlusTerminalUnavailable,
+    ComposerPlusImageUnavailable,
     ComposerHandoffChoose,
     ComposerHandoffModelLabel,
     ComposerHandoffThinkingLabel,
@@ -287,6 +289,8 @@ pub enum MsgKey {
     ShellInspectorFiles,
     ShellInspectorScripts,
     ShellInspectorTerminal,
+    ShellTerminalFocusHint,
+    ShellTerminalOutputAria,
     ShellInspectorArtifact,
     ShellInspectorReview,
     ShellInspectorSplit,
@@ -333,7 +337,7 @@ pub enum MsgKey {
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 320] = [
+    pub const ALL: [MsgKey; 324] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -402,6 +406,8 @@ impl MsgKey {
         MsgKey::ComposerPlaceholderWork,
         MsgKey::ComposerAddMore,
         MsgKey::ComposerHandoff,
+        MsgKey::ComposerPlusTerminalUnavailable,
+        MsgKey::ComposerPlusImageUnavailable,
         MsgKey::ComposerHandoffChoose,
         MsgKey::ComposerHandoffModelLabel,
         MsgKey::ComposerHandoffThinkingLabel,
@@ -612,6 +618,8 @@ impl MsgKey {
         MsgKey::ShellInspectorFiles,
         MsgKey::ShellInspectorScripts,
         MsgKey::ShellInspectorTerminal,
+        MsgKey::ShellTerminalFocusHint,
+        MsgKey::ShellTerminalOutputAria,
         MsgKey::ShellInspectorArtifact,
         MsgKey::ShellInspectorReview,
         MsgKey::ShellInspectorSplit,
@@ -727,6 +735,8 @@ impl MsgKey {
             MsgKey::ComposerPlaceholderWork => "composer.placeholderWork",
             MsgKey::ComposerAddMore => "composer.addMore",
             MsgKey::ComposerHandoff => "composer.handoff",
+            MsgKey::ComposerPlusTerminalUnavailable => "composer.plus.terminalUnavailable",
+            MsgKey::ComposerPlusImageUnavailable => "composer.plus.imageUnavailable",
             MsgKey::ComposerHandoffChoose => "composer.handoffChoose",
             MsgKey::ComposerHandoffModelLabel => "composer.handoffModelLabel",
             MsgKey::ComposerHandoffThinkingLabel => "composer.handoffThinkingLabel",
@@ -937,6 +947,8 @@ impl MsgKey {
             MsgKey::ShellInspectorFiles => "shell.inspector.files",
             MsgKey::ShellInspectorScripts => "shell.inspector.scripts",
             MsgKey::ShellInspectorTerminal => "shell.inspector.terminal",
+            MsgKey::ShellTerminalFocusHint => "shell.terminal.focusHint",
+            MsgKey::ShellTerminalOutputAria => "shell.terminal.outputAria",
             MsgKey::ShellInspectorArtifact => "shell.inspector.artifact",
             MsgKey::ShellInspectorReview => "shell.inspector.review",
             MsgKey::ShellInspectorSplit => "shell.inspector.split",
@@ -993,7 +1005,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 320] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 324] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -1189,6 +1201,14 @@ pub const SORTED_KEYS: [(&str, MsgKey); 320] = [
         MsgKey::ComposerPlaceholderQuick,
     ),
     ("composer.placeholderWork", MsgKey::ComposerPlaceholderWork),
+    (
+        "composer.plus.imageUnavailable",
+        MsgKey::ComposerPlusImageUnavailable,
+    ),
+    (
+        "composer.plus.terminalUnavailable",
+        MsgKey::ComposerPlusTerminalUnavailable,
+    ),
     ("composer.promoteSteer", MsgKey::ComposerPromoteSteer),
     (
         "composer.promoteSteerDesc",
@@ -1423,6 +1443,8 @@ pub const SORTED_KEYS: [(&str, MsgKey); 320] = [
     ("shell.tabs.empty_title", MsgKey::ShellTabsEmptyTitle),
     ("shell.tabs.new_quick", MsgKey::ShellTabsNewQuick),
     ("shell.tabs.new_workspace", MsgKey::ShellTabsNewWorkspace),
+    ("shell.terminal.focusHint", MsgKey::ShellTerminalFocusHint),
+    ("shell.terminal.outputAria", MsgKey::ShellTerminalOutputAria),
     ("shell.timeline.approval", MsgKey::ShellTimelineApproval),
     ("shell.timeline.artifact", MsgKey::ShellTimelineArtifact),
     ("shell.timeline.assistant", MsgKey::ShellTimelineAssistant),
@@ -1509,7 +1531,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 320] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 320] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 324] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -1626,6 +1648,14 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 320] = [
     (
         "composer.placeholderWork",
         "输入指令、按需要选择运行中纠偏模式或移交代理...",
+    ),
+    (
+        "composer.plus.imageUnavailable",
+        "协议未提供图片或本地文件上传通道",
+    ),
+    (
+        "composer.plus.terminalUnavailable",
+        "尚未接入终端输出快照，请先复制终端内容再粘贴到输入框",
     ),
     ("composer.promoteSteer", "提级为热纠偏"),
     (
@@ -1822,6 +1852,14 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 320] = [
     ("shell.tabs.empty_title", "所有会话标签均已关闭"),
     ("shell.tabs.new_quick", "新建无项目对话"),
     ("shell.tabs.new_workspace", "打开项目工作树"),
+    (
+        "shell.terminal.focusHint",
+        "Tab 补全 · Esc 发送给终端 · Shift+Tab 退出终端焦点",
+    ),
+    (
+        "shell.terminal.outputAria",
+        "受控终端输出。Tab 补全，Esc 发送给终端，Shift+Tab 退出终端焦点",
+    ),
     ("shell.timeline.approval", "待审批命令"),
     ("shell.timeline.artifact", "产物"),
     ("shell.timeline.assistant", "助手"),
@@ -1905,7 +1943,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 320] = [
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 320] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 324] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -2022,6 +2060,14 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 320] = [
     (
         "composer.placeholderWork",
         "輸入指令、依需要選擇執行中糾偏模式或移交代理...",
+    ),
+    (
+        "composer.plus.imageUnavailable",
+        "協定未提供圖片或本地檔案上傳通道",
+    ),
+    (
+        "composer.plus.terminalUnavailable",
+        "尚未接入終端輸出快照，請先複製終端內容再貼到輸入框",
     ),
     ("composer.promoteSteer", "提級為熱糾偏"),
     (
@@ -2224,6 +2270,14 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 320] = [
     ("shell.tabs.empty_title", "所有工作階段分頁均已關閉"),
     ("shell.tabs.new_quick", "新建無專案對話"),
     ("shell.tabs.new_workspace", "開啟專案工作樹"),
+    (
+        "shell.terminal.focusHint",
+        "Tab 補全 · Esc 傳送給終端 · Shift+Tab 退出終端焦點",
+    ),
+    (
+        "shell.terminal.outputAria",
+        "受控終端輸出。Tab 補全，Esc 傳送給終端，Shift+Tab 退出終端焦點",
+    ),
     ("shell.timeline.approval", "待審批命令"),
     ("shell.timeline.artifact", "產物"),
     ("shell.timeline.assistant", "助手"),
@@ -2307,7 +2361,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 320] = [
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 320] = [
+pub const EN_US_MESSAGES: [(&str, &str); 324] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -2442,6 +2496,14 @@ pub const EN_US_MESSAGES: [(&str, &str); 320] = [
     (
         "composer.placeholderWork",
         "Send prompt, steer active turns, or @handoff to another agent...",
+    ),
+    (
+        "composer.plus.imageUnavailable",
+        "The protocol does not provide an image or local file upload channel",
+    ),
+    (
+        "composer.plus.terminalUnavailable",
+        "Terminal output snapshots are not wired yet; copy the terminal output and paste it into the composer",
     ),
     ("composer.promoteSteer", "Promote to live steer"),
     (
@@ -2653,6 +2715,14 @@ pub const EN_US_MESSAGES: [(&str, &str); 320] = [
     ("shell.tabs.empty_title", "All session tabs closed"),
     ("shell.tabs.new_quick", "New quick chat"),
     ("shell.tabs.new_workspace", "Open worktree"),
+    (
+        "shell.terminal.focusHint",
+        "Tab completes · Esc goes to terminal · Shift+Tab leaves terminal focus",
+    ),
+    (
+        "shell.terminal.outputAria",
+        "Controlled terminal output. Tab completes, Esc goes to terminal, Shift+Tab leaves terminal focus",
+    ),
     ("shell.timeline.approval", "Command awaiting approval"),
     ("shell.timeline.artifact", "Artifact"),
     ("shell.timeline.assistant", "Assistant"),

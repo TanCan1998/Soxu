@@ -30,63 +30,15 @@ impl ComposerView {
         let readout = FooterReadout::from_stats(&snap.stats, snap.geometry.content_width < 420.0);
         let ring_color = stats::ring::ring_color(ring, palette);
 
-        let left: gpui::AnyElement = if snap.geometry.content_width < 640.0 {
-            let mut group = div()
-                .id(ElementId::Name(SharedString::from("composer-modes-footer")))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(spacing::SPACE_HALF_PX))
-                .child(
-                    div()
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_tertiary)
-                        .child(SharedString::from(copy::FOOTER_MODE_ARIA)),
-                );
-            for (behavior, icon, color) in [
-                (
-                    ActiveTurnBehavior::Steer,
-                    Icon::Zap,
-                    palette.semantic_running,
-                ),
-                (
-                    ActiveTurnBehavior::Queue,
-                    Icon::ListPlus,
-                    palette.text_secondary,
-                ),
-                (
-                    ActiveTurnBehavior::Interrupt,
-                    Icon::OctagonX,
-                    palette.semantic_danger,
-                ),
-            ] {
-                let selected = snap.behavior == behavior;
-                group = group.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(spec::MODE_ITEM_WIDTH_PX))
-                        .h(px(spec::MODE_ITEM_HEIGHT_PX))
-                        .rounded(px(radius::RADIUS_XS_PX))
-                        .bg(if selected {
-                            crate::composer::with_alpha(color, 0.18)
-                        } else {
-                            crate::composer::hsla_transparent()
-                        })
-                        .child(icon.render(spec::INLINE_ICON_PX, color)),
-                );
-            }
-            group.into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(spacing::SPACE_1_PX))
-                .child(Icon::Keyboard.render(spec::INLINE_ICON_PX, palette.text_tertiary))
-                .child(SharedString::from(copy::FOOTER_HINT))
-                .into_any_element()
-        };
+        // 宽窄布局共用同一入口：投递方式只有主操控行右侧的可操作分组，
+        // 脚条不再渲染重复（且不可操作）的模式图标组。
+        let left: gpui::AnyElement = div()
+            .flex()
+            .items_center()
+            .gap(px(spacing::SPACE_1_PX))
+            .child(Icon::Keyboard.render(spec::INLINE_ICON_PX, palette.text_tertiary))
+            .child(SharedString::from(copy::FOOTER_HINT))
+            .into_any_element();
 
         let stats_focus = self.focus_for("composer-stats", cx);
         let stats_control = div()

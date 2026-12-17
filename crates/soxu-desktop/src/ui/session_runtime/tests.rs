@@ -359,3 +359,86 @@ fn resolved_approval_keeps_audit_row_and_checkpoint_uses_real_id() {
     assert!(target.audit.is_some());
     assert!(runtime.pending_approval("a1").is_none());
 }
+
+#[test]
+fn remote_resolved_approval_and_ask_keep_audit_rows_without_local_action() {
+    let mut runtime = SessionRuntime::new();
+    runtime.apply_snapshot(&StateSnapshot {
+        sessions: vec![session("s1")],
+        pending_approvals: vec![ApprovalItemSnapshot {
+            approval_id: "remote-a".to_owned(),
+            session_id: "s1".to_owned(),
+            target: SessionTarget::QuickChat {
+                chat_id: "q1".to_owned(),
+            },
+            branch_label: "main".to_owned(),
+            agent_id: "codex".to_owned(),
+            tool_kind: "shell".to_owned(),
+            command_or_target: "rm -rf tmp/".to_owned(),
+            risk_note: "高危命令".to_owned(),
+            high_risk: true,
+            allow_session_permitted: false,
+            diff_preview: Vec::new(),
+            audit: None,
+            created_at: Utc::now(),
+        }],
+        pending_inputs: vec![PendingUserInputRequest {
+            request_id: "remote-q".to_owned(),
+            session_id: "s1".to_owned(),
+            title: "确认方案".to_owned(),
+            questions: Vec::new(),
+            created_at: Utc::now(),
+        }],
+        ..StateSnapshot::default()
+    });
+
+    // 远端设备（非本地点击）直接消解审批与提问。
+    runtime.apply_event(&DaemonEvent::ApprovalResolved {
+        approval_id: "remote-a".to_owned(),
+        session_id: "s1".to_owned(),
+        audit: ApprovalAuditRecord {
+            resolution: soxu_protocol::ApprovalResolutionKind::RejectWithGuidance,
+            resolved_by: "remote-iphone".to_owned(),
+            guidance_note: Some("改用临时目录".to_owned()),
+            resolved_at: Utc::now(),
+        },
+    });
+    runtime.apply_event(&DaemonEvent::UserInputSubmitted(
+        soxu_protocol::PendingUserInputAnswer {
+            request_id: "remote-q".to_owned(),
+            answers: Vec::new(),
+            submitted_at: Utc::now(),
+        },
+    ));
+
+    let snapshot = runtime.timeline_snapshot("s1");
+    let approval = snapshot
+        .rows()
+        .iter()
+        .find_map(|row| match snapshot.target(row.id) {
+            Some(TimelineRowTarget::Approval(target)) if target.approval_id == "remote-a" => {
+                Some(target)
+            }
+            _ => None,
+        })
+        .expect("远端消解的审批必须保留审计行");
+    assert!(
+        approval
+            .audit
+            .as_deref()
+            .is_some_and(|audit| audit.contains("remote-iphone")),
+        "审计行必须带远端消解来源"
+    );
+    assert!(runtime.pending_approval("remote-a").is_none());
+
+    let ask = snapshot
+        .rows()
+        .iter()
+        .find_map(|row| match snapshot.target(row.id) {
+            Some(TimelineRowTarget::Ask(target)) if target.request_id == "remote-q" => Some(target),
+            _ => None,
+        })
+        .expect("远端提交的提问必须收敛为审计行");
+    assert!(ask.submitted_at.is_some());
+    assert!(runtime.pending_input("remote-q").is_none());
+}

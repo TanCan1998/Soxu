@@ -3,12 +3,14 @@
 //! 该状态**不持有任何 I/O 句柄**，全部字段来自协议快照或用户交互；渲染层只读它，
 //! 写命令一律经 [`crate::composer::ComposerEvent`] 交给壳层。
 
-use soxu_protocol::{PermissionLevel, SessionTelemetryStats, TurnLifecycleState};
+use soxu_protocol::{
+    ActiveTurnBehavior, PermissionLevel, SessionTelemetryStats, TurnLifecycleState,
+};
 
 use crate::composer::changes::{ActionSink, ChangeSummary, ComposerAction};
 use crate::composer::chips::ChipSet;
 use crate::composer::handoff::{HandoffScopeToggle, HandoffState};
-use crate::composer::keys::{KeyOutcome, KeyStroke, resolve};
+use crate::composer::keys::{KeyOutcome, KeyStroke, resolve_with_behavior};
 use crate::composer::metrics::ComposerGeometry;
 use crate::composer::permission::{CycleDirection, PermissionState};
 use crate::composer::stats::{TelemetryView, UsageRing, telemetry_view};
@@ -29,6 +31,8 @@ pub struct ComposerState {
     pub changes: ChangeSummary,
     /// 当前回合生命周期。
     pub phase: TurnLifecycleState,
+    /// 当前选中的活跃回合投递模式（裸 `Enter` 运行中遵从该模式）。
+    pub behavior: ActiveTurnBehavior,
     draft: String,
 }
 
@@ -42,6 +46,7 @@ impl ComposerState {
             stats: SessionTelemetryStats::default(),
             changes: ChangeSummary::default(),
             phase: TurnLifecycleState::Idle,
+            behavior: ActiveTurnBehavior::Queue,
             draft: String::new(),
         }
     }
@@ -61,9 +66,9 @@ impl ComposerState {
         self.draft.trim().is_empty()
     }
 
-    /// 裁决一次按键（委托 [`crate::composer::keys::resolve`]，纯逻辑可测）。
+    /// 裁决一次按键（委托 [`crate::composer::keys::resolve_with_behavior`]，纯逻辑可测）。
     pub fn handle_key(&self, stroke: &KeyStroke) -> KeyOutcome {
-        resolve(stroke, self.phase, self.is_draft_empty())
+        resolve_with_behavior(stroke, self.phase, self.is_draft_empty(), self.behavior)
     }
 
     /// 点击变更摘要浮药丸：非空变更时记录聚焦 Diff 动作。

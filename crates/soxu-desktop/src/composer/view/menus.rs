@@ -33,24 +33,20 @@ impl ComposerView {
     fn plus_menu(&mut self, palette: &Palette, cx: &mut gpui::Context<Self>) -> Div {
         let mut panel = menu_shell(copy::PLUS_MENU_TITLE, palette);
         for (index, item) in chips::PLUS_MENU_ITEMS.iter().enumerate() {
-            let enabled = matches!(
-                item.key,
-                "context.file" | "context.directory" | "context.diff"
-            );
+            let action = item.action;
+            let enabled = item.is_enabled();
             let focus = self.focus_for(format!("plus-menu:{}", item.key), cx);
-            let label = if enabled {
-                item.label.to_owned()
-            } else {
-                format!("{}（{}）", item.label, copy::PLUS_PROTOCOL_MISSING)
+            let label = match item.unavailable_reason() {
+                Some(reason) => format!(
+                    "{}（{}）",
+                    item.label,
+                    crate::composer::text::plus_unavailable_reason(reason)
+                ),
+                None => item.label.to_owned(),
             };
-            let row = menu_row(
-                format!("plus-{}", item.key),
-                &label,
-                enabled,
-                false,
-                palette,
-            );
             let key = item.key;
+            let row = menu_row(format!("plus-{}", key), &label, enabled, false, palette)
+                .debug_selector(move || format!("plus-item:{key}"));
             panel = panel.child(activate_control(
                 row,
                 enabled,
@@ -58,18 +54,18 @@ impl ComposerView {
                 &focus,
                 palette,
                 cx,
-                move |this, window, cx| match key {
-                    "context.file" => this.prompt_paths(false, window, cx),
-                    "context.directory" => this.prompt_paths(true, window, cx),
-                    "context.diff" => {
+                move |this, window, cx| match action {
+                    chips::PlusMenuAction::PickFiles => this.prompt_paths(false, window, cx),
+                    chips::PlusMenuAction::PickFolder => this.prompt_paths(true, window, cx),
+                    chips::PlusMenuAction::AddDiff => {
                         this.add_diff_chip(cx);
                         this.menu = ComposerMenu::None;
-                    }
-                    _ => {
-                        this.inline_status =
-                            Some((false, format!("{}{key}", copy::STATUS_PLUS_UNAVAILABLE)));
                         cx.notify();
                     }
+                    chips::PlusMenuAction::InsertSlash(command) => {
+                        this.insert_slash_command(command, window, cx);
+                    }
+                    chips::PlusMenuAction::Unavailable(_) => {}
                 },
             ));
         }
