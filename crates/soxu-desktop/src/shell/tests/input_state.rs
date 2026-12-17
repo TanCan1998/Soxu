@@ -79,9 +79,14 @@ fn locale_switch_preserves_single_line_selection_ime_undo_and_focus(cx: &mut Tes
                 settings.read(cx).focus_handle(cx).is_focused(window),
                 "设置搜索框焦点必须保持"
             );
+            let undo = if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            };
             settings.update(cx, |field, cx| {
                 let event = KeyDownEvent {
-                    keystroke: Keystroke::parse("ctrl-z").expect("ctrl-z 可解析"),
+                    keystroke: Keystroke::parse(undo).expect("撤销快捷键可解析"),
                     is_held: false,
                     prefer_character_input: false,
                 };
