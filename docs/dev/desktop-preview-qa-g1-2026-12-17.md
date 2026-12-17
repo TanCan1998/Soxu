@@ -148,3 +148,73 @@
 - 工作树仅新增本文件（及忽略目录 `target/preview-evidence/g1-qa-20261217/**`）；未修改业务源码、测试、脚本、`docs/ops` 或 AOCI 托管资产。
 - 证据已同步复制到主检出 `F:\workplace\Paseo\work\Soxu\target\preview-evidence\g1-qa-20261217\`（忽略目录）。
 - 交付分支：`test/392-g1-anode-qa`，PR base `main`，`Closes #392`、`Part of #305`；不关闭 `#305`/`#309`。
+
+---
+
+# #397 修复后 Anode 快速实机复验（#398，f084994）
+
+> 范围：`#398`（验收 #396 的 P2-1/P2-2 修复；`#396` 已由 `#397` 修复并关闭，本单只做修复后实机复验与收口）。
+> 目标提交：`f0849949819f3b170ddc2bd4fb599aa2326bdf00`（含 #397）。工作树 `test-398-396-reverify`，分支 `test/398-396-anode-reverify`。
+> 证据根：`target/preview-evidence/g1-qa-20261217-addendum/`（`shots/`、`logs/`、`manifest.md`；已同步复制主检出同目录；`before-c490-*` 为既有 c490ff7 报告证据只读对照副本）。
+
+## 9. 环境、基线构建与隔离取证
+
+| 项 | 结果 |
+| --- | --- |
+| 工具链（`mise-doctor.ps1` 实测） | rustc/cargo 1.99.1、rustfmt 1.10.0-stable、clippy 0.1.99、Node v26.13.1、pnpm 12.21.0、Python 3.13.17；`CARGO_TARGET_DIR` 固定本工作树 `target`（F 盘） |
+| 构建命令 | 进程内注入 `mise env --json` 后经 `scripts/cargo-slot.ps1 -Command "cargo build --release --locked --jobs 2 -p soxu-desktop -p soxu-daemon"`；冷构建 9m03s（exit 0），未用 `mise run` |
+| `soxu-desktop.exe` | 24,696,832 字节；SHA-256 `F9FEFAD2A47742C6C0DE10B828A9BC03C87B5EAEAB3289FE85C240805EABA6D0` |
+| `soxu-daemon.exe` | 14,159,360 字节；SHA-256 `24BB03B514BFC3940C80EB8DB9F665DEDAA8DA1814A645DD27B4BECDA7E8F770` |
+| Anode 座席 | 后台 session 2，`viewerVisible=false`、`viewOnly=true`、`1280×720@100%`；全程未 `anode show`、未抢前台；通过 MCP `seat_lease` 持租约，`seat_run`/`seat_click`/`seat_key`/`seat_scroll`/`seat_move` 操作，`anode exec` 在座席内执行 `PrintWindow(PW_RENDERFULLCONTENT)` 截图与 `resize.ps1` |
+| 隔离 | 全部 `soxu-desktop.exe`/`soxu-daemon.exe` 使用 `%TEMP%\soxu-398-qa\` 下独立 `LOCALAPPDATA`/`APPDATA`/`HOME`、`SOXU_PREVIEW_APPDATA` 或 `--data-dir`（每场景全新数据目录）；未触碰用户真实配置目录 |
+| 审批夹具 | 本地 SQLite 种子脚本写入 1 个 QuickChat 会话 `qa-chat-1`；P2-1 无输入场景写入 2 条高危待审批（`qa-high-1` Remove-Item、`qa-high-2` git push --force）；回归交互场景沿用 3 条（另含常规 `qa-routine-1`，`allow_session_permitted=true`） |
+| 证据自检 | `pwsh -NoProfile -File scripts/verify-evidence.ps1 -EvidenceDir target/preview-evidence/g1-qa-20261217-addendum -Manifest target/preview-evidence/g1-qa-20261217-addendum/manifest.md -FailOnMissingSidecar -RequireInteractionChain` 退出 0（33 张 PNG 全部有 sidecar，含交互起点） |
+
+**P2-1 无输入验证明细**：连接全新隔离守护，桌面端 1280×720 跳过引导后显示待审批卡；此后**不再发送任何鼠标/键盘/窗口尺寸输入**（未移动指针、未点击、未按键、未改窗口），仅由宿主向 `http://127.0.0.1:18699/api/rpc` 发送外部设备 `resolved_by=iphone-qa-remote` 的 `resolve_approval`，并在精确时间点用座席内 `PrintWindow` 抓帧；时序记录见 `logs/p2-1-timeline.log`，RPC 响应见 `logs/rpc-remote-reject.json`、`logs/rpc-remote-approve.json`。为在 1280×720 首屏内无滚动即可看到审计行，P2-1 使用 2 条高危待审批夹具（旧 c490ff7 为 3 条；3 卡夹具在同一新构建上另行完成交互回归，初始帧哈希与旧基线逐字节一致 `DA3C2203…`）。
+
+## 10. P2-1 远端消解无输入自动重绘（闭环）
+
+| 事件 | RPC 响应时刻 | 抓图开始（相对 RPC） | 抓图完成 | 截图 SHA-256 | 画面实测 |
+| --- | --- | --- | --- | --- | --- |
+| 基线 t0（待审批 2） | — | — | 16:08:03.037 | `reverify-remote-reject-t0.png` `6A116A92C650288555FADFBCFB656DEA09D69A9AD712AF0C5CEBFE17BF60C219` | 2 张高危审批卡；收件箱徽标 2、底栏 `待审批 2`；无审计行 |
+| 远端 `reject_with_guidance`（`qa-high-2`） | 16:08:03.133 | +2.023s（16:08:05.156） | +3.274s | `reverify-remote-reject-t2s.png` `4FC257FEE69C73B0CBDE7B02C95F2118D2C3FECC3D533578B5E68C12CDC766BE` | 无输入静置已自动出现审计行「需要人工授权 · shell · 已拒绝并提交指引 · iphone-qa-remote · 2026-12-17 08:08:03.092809500 UTC」；待审批 2→1，收件箱徽标 1 |
+| 同上 t5s | 同上 | +5.006s（16:08:08.139） | +6.337s | `reverify-remote-reject-t5s.png` `4FC257FE…`（与 t2s 相同） | 审计行保持；帧稳定 |
+| 同上 settled-15s | 同上 | +15.013s（16:08:18.146） | +16.047s | `reverify-remote-reject-settled-15s.png` `4FC257FE…` | 与 t2s/t5s 同哈希 |
+| 同上 settled-18s | 同上 | +18.573s（16:08:21.706） | +19.612s | `reverify-remote-reject-settled-18s.png` `4FC257FE…` | 静置无持续变化 |
+| 远端 `approve_once`（`qa-high-1`） | 16:08:22.757 | +2.010s（16:08:24.767） | +3.045s | `reverify-remote-approve-t2s.png` `B0EB7E352D485771D9190005921A6F6C64D9B652A71AA33198A9CA56B9620EF6` | 自动出现两条审计行：「已允许一次 · iphone-qa-remote · 2026-12-17 08:08:22.755228200 UTC」与上面拒绝指引行；待审批 1→0，收件箱徽标归零 |
+| 同上 t5s / settled-15s / settled-18s | 同上 | +5.001s / +15.007s / +18.565s | +6.018s / +16.049s / +19.577s | `reverify-remote-approve-t5s.png`、`reverify-remote-approve-settled-15s.png`、`reverify-remote-approve-settled-18s.png` 均 `B0EB7E35…` | 收敛后各静置帧逐字节一致，无持续空转重绘 |
+
+- 守护侧佐证：`logs/p2-1-events-after-remote-resolutions.json` 记录 `seq=3 approval_resolved qa-high-2 reject_with_guidance iphone-qa-remote`、`seq=6 approval_resolved qa-high-1 approve_once iphone-qa-remote`；`logs/p2-1-snapshot-after-remote-resolutions.json` `pending_approvals=[]`；`logs/uia-reverify-approvals-after-remote.json` 中审批按钮节点已消失（43 节点、`truncated=false`）。
+- 修复前后对照（`before-c490-*` vs 本轮 `reverify-*`）：
+  - 旧 `c490ff7`：`obs-c490-approval-remote-stale-12s-1280x720-dark.png`（`8A113E20…`，12s 仍为旧审批卡，仅计数先变）与 `obs-c490-approval-remote-stale-before-pointer-1280x720-dark.png`（`55F197DA…`）静置不重绘；指针移动后才出现审计行 `post-c490-approval-remote-audit-after-pointer-1280x720-dark.png`（`48EDB94C…`）。
+  - 新 `f084994`：`reverify-remote-reject-t2s.png`（`4FC257FE…`）在 RPC 后约 2.0s、全程零输入下已渲染审计行，且 2/5/15/18s 四帧完全同哈希；`reverify-remote-approve-t2s.png`（`B0EB7E35…`）同样在 2.0s 自动呈现两条审计行并收敛。
+- 既有审批交互回归（独立 3 卡夹具，`f084994` 新构建）：
+  - 初始帧 `reverify-approvals-initial-3card-1280x720-dark.png` SHA-256 `DA3C2203F1193B8ECDB544A0ECF1464B99060B65F2F76FBF13E24C8A454F7DC6`，与旧 c490ff7 初始帧逐字节相同；`logs/uia-reverify-approvals-initial-3card.json` 显示第三张高危卡「拒绝并指导修改」`focused=true`，同卡「本会话允许同类只读/测试」`enabled=false`，常规卡对应按钮 `enabled=true`。
+  - 默认焦点按 `Enter`：`reverify-approval-high-risk-enter-guidance.png` `B6D1ECE9AA8E509A4A4C5CE3CC002713DB60C35446E0603FA0ED25CC0DBBC170`（与旧 c490ff7 Enter 后截图同哈希）；`logs/uia-reverify-approval-after-enter.json` 焦点仍在「拒绝并指导修改」；快照仍 3 条待审批、事件 0 条（未批准、未产生审计）。
+  - 本地鼠标路径：点击常规卡「允许一次 (Enter)」（中心 `642,257`）后 `reverify-approval-local-allow-audit.png` `489A4C37357609F35E0AF8F000CA8F1596E2D7E6AA648AC06EC016EBF35CB9BE` 显示审计行「已允许一次 · soxu-desktop」；快照剩余 2 条待审批；`logs/p2-1-regression-events-after-local-allow.json` 记录 `seq=3 approval_resolved qa-routine-1 resolved_by=soxu-desktop approve_once`。
+- 结论：**P2-1 闭环**（无输入自动重绘、2–5s 内可见、收敛后稳定、计数同步，既有高危焦点/Enter/鼠标允许路径不回归）。
+
+## 11. P2-2 320px `+` 菜单禁用原因完整显示（闭环）
+
+| 场景 | 证据（SHA-256） | 实测 |
+| --- | --- | --- |
+| 800×480 深色 `+` 菜单 | `reverify-plus-menu-800x480-dark.png` `18DCBE960D5670645027C2FDF19C4A8C798B540563140DB8FCAF460D486AEED0` | 浮层表面 `#262626` 内区 x=241..558（宽 318 + 左右 1px 描边 = **320px**）、y=57..246；顶边 57 > 标题栏 48；「最近终端输出」标签独占一行（y=197..208），原因「尚未接入终端输出快照，请先复制终端内容再粘贴到输入框」完整显示在 y=217..228 x=257..543，距右内缘 15px，无省略号/裁切；不遮挡标题栏与窗口控制簇 |
+| 800×480 深色滚动到末项 | `reverify-plus-menu-scrolled-800x480-dark.png` `3E68324DAC24ED21AACDC0E841F906849E11F31E336263FF65F5A9F93A39A9A1` | 浮层内滚动后可见「图片或本地文件」及其原因「协议未提供图片或本地文件上传通道」完整显示（x=256..433，距右内缘 125px），以及 `/plan`、`/review`、`/check-all` 全部快捷指令 |
+| 滚动后点击 `/check-all` | `reverify-plus-checkall-inserted-800x480-dark.png` `49B6D51700110A79CA3633AE1A9D9FCA58EEE3B994D778C06BC3972FB43DD7FA` | 菜单关闭并向输入框插入 `/check-all `，随后真实弹出 `/` 补全「技能与命令 · /check-all 运行仓库统一门禁检查并汇总结果」 |
+| 键盘 Tab/Enter/Esc | `reverify-plus-menu-tab-800x480-dark.png` `7C269DC56CAA6F6589839C27801CF357119677CFF4504B1CEADF94B098970948`；`reverify-plus-menu-tab-enter-800x480-dark.png` `7631957A6FCD207E559F2F810923985452F3CDA25070AD4F3D4F7D74AC2D2FBD`；`reverify-plus-menu-esc-closed-800x480-dark.png` `F9BA91A0F0C77E9E16780372491789FA02E2C7D36B89E2BD4FA0D46533F8DC38` | 点击 `+` 后 Tab×3 菜单保持打开；再 Enter 菜单关闭，无文件选择器、无文本插入（与旧 c490ff7 观察一致）；Esc 单次关闭菜单并保留 `+` 焦点环 |
+| 点外关闭 | `reverify-plus-menu-outside-closed-800x480-dark.png` `7631957A…`（与关闭态同哈希） | 打开菜单后点击外部时间线区域 `700,250`，菜单关闭；`logs/uia-reverify-plus-menu-800x480-dark.json`（菜单打开态 22 节点）确认 `+` 按钮 `focused=true` |
+| 800×480 浅色 `+` 菜单 | `reverify-plus-menu-800x480-light.png` `BB16C3CF451097165D88D7DB543431B034C2B9950C68AB449F17DAF34CA923CC`；`reverify-plus-menu-scrolled-800x480-light.png` `240DEDCECC6112B2DCB0DA91DFE2A373063180DC13BBC7C32FBFE3F9AFE3A8FC`；主画面 `reverify-main-800x480-light.png` `2E5DEEB8B4DEDBD8FD04A3AE810DB12DCA38140A64AC106E25DE2CF361A9B6DF` | 浅色浮层白色表面 + 可见描边/圆角，无叠字；终端原因与图片原因均完整显示并可读 |
+| 1280×720 深色 `+` 菜单 | `reverify-plus-menu-1280x720-dark.png` `77827D48BF41747AC50399A2347D505BF4D4009562CBE5E9EBA3CF0077020875`；主画面 `reverify-main-1280x720-dark.png` `72B1A87D047266FA0948323A25F2091368C450A9FC3AB754F7B839E1DA07611F` | 浮层内区 x=481..798（318 + 2px 描边 = **320px**）、y=154..493，顶边 154 远低于标题栏 48，未触碰窗口控制簇；8 项全部可见，终端原因行 x=497..783（距右内缘 15px）、图片原因行 x=496..673（距右内缘 125px），标签/原因分行完整无截断；表面/描边/布局与既有 1280×720 一致 |
+| 修复前后对照 | 旧 `before-c490-plus-menu-800x480-dark.png` `8D741857…` / `before-c490-plus-menu-800x480-light.png` `DF0E8932…` / `before-c490-plus-menu-scrolled-800x480-dark.png` `10119941…`；新 `reverify-plus-menu-800x480-dark.png` `18DCBE96…` / `reverify-plus-menu-800x480-light.png` `BB16C3CF…` / `reverify-plus-menu-scrolled-800x480-dark.png` `3E68324D…` | 旧版将 `最近终端输出（尚未接入…` 挤在单行右缘截断为「请先复制终端内…」；新版标签与原因分行且允许换行，完整文本落在 320px 浮层内 |
+
+- 像素测量原始输出：`logs/p2-2-pixel-measurements.txt`；放大局部图 `logs/zoom-plus-menu-800x480-dark.png`。
+- 已知边界沿用：`deferred` 浮层内菜单项仍未出现在 UIA 可访问树（800×480 菜单打开时 22 节点、1280×720 时 44 节点，均仅见 `+` 按钮/底栏节点；即既有 P2-3 无障碍观察，不在 #396 范围内，本轮未扩大修复）。鼠标/键盘/滚动路径均实测可用。
+- 结论：**P2-2 闭环**（禁用原因完整可读且不越出 320px 浮层，背景/描边/安全定位/滚动/点击/键盘/点外关闭不回归，1280×720 无异常）。
+
+## 12. 结论、未验证边界与清理
+
+- 结论：`#396` 两项（P2-1 远端消解静置不重绘、P2-2 320px `+` 菜单禁用原因截断）在 `f084994` 新构建下均实机闭环，未发现新 P0/P1；既有审批焦点/键盘/鼠标允许与浮层开关不回归。
+- 未验证边界（不冒称通过）：物理键盘原生中文 IME 候选窗与真实 composition 事件、读屏软件实际播报、物理 90Hz+ 真屏帧率/持续高刷（Anode 座席为软件渲染且无物理高刷屏）、真实手机多设备配对网络链路（本轮远端设备身份为回环 `POST /api/rpc` 的 `resolved_by=iphone-qa-remote`，非实体手机）、macOS/Linux 真机、本轮未重测原生文件夹/文件选择器对话框（沿用既有 c490ff7 证据，不在本次快速复验范围）。
+- 清理：已终止本轮启动的全部 `soxu-desktop.exe`、`soxu-daemon.exe` 与随行终端进程；`127.0.0.1:18699` 与 `7698` 无监听；Anode 座席已恢复 `1280×720@100%`、`viewerVisible=false`、`viewOnly=true`，租约已释放；未修改业务源码/测试/脚本/`docs/ops`/AOCI，仅追加本 QA 报告与忽略证据目录。
+- 证据同步：已复制到主检出 `F:\workplace\Paseo\work\Soxu\target\preview-evidence\g1-qa-20261217-addendum\`（忽略目录）；清单与逐文件 SHA 见 `manifest.md`。
+- 门禁记录：`scripts/check-all.ps1`（Auto，仅 docs 1 文件变更，rust/mobileWeb/paseo 跳过）在 `[1/7]` 退出 1，唯一命中为既有主干历史提交 `Refine GitHub language statistics` 不符合 Git Emoji 规范（与 #396 验收第 4 条「既有主干 Emoji 历史问题按既有口径记录」一致，非本次引入）；`verify-evidence.ps1`（含 `-Manifest`）退出 0；本次提交信息自身遵循 Git Emoji 规范。
