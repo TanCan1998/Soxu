@@ -5,8 +5,8 @@
 //! 左右内边距；拖拽左栏或右栏时两者按完全相同的像素宽度实时同步伸缩。
 //!
 //! 实现纪律（Issue #130 第 1 条）：
-//! - 断点与栏宽令牌只从 [`crate::layout::LayoutPlan`] 与 [`crate::tokens::layout`] 读取，
-//!   本模块**不重算、不新造**任何断点阈值或宽度常量；
+//! - 窗口断点与栏宽只从 [`crate::layout::LayoutPlan`] 与 [`crate::tokens::layout`] 读取；
+//!   操控行的文字密度只取决于已经扣除栏宽的输入舱内容宽度；
 //! - 中栏实际宽度 = 窗口宽度 − 并排（`Docked`）侧栏占位；抽屉/隐藏面板不占像素；
 //! - 对话流与输入舱**共用同一个函数取值**，因此两者宽度恒等（含拖拽联动）。
 
@@ -64,6 +64,10 @@ pub fn synchronized_content_width(
     available.min(SYNC_CONTENT_MAX_WIDTH_PX)
 }
 
+// 组件局部标签预算，以实际输入舱外框宽度为准，不与全窗断点耦合。
+const PERMISSION_LABEL_MIN_WIDTH_PX: f32 = 500.0;
+const HANDOFF_LABEL_MIN_WIDTH_PX: f32 = 600.0;
+
 /// 输入舱落图几何快照（渲染层只读，不在 `render` 中重算断点）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComposerGeometry {
@@ -71,7 +75,7 @@ pub struct ComposerGeometry {
     pub content_width: f32,
     /// 单侧页边距（px）。
     pub gutter: f32,
-    /// 是否展示权限按钮的中文标签（超窄区间退化为纯图标）。
+    /// 是否展示权限按钮的文字（收拢后仍保留按钮与辅助名称）。
     pub show_permission_label: bool,
 }
 
@@ -88,8 +92,7 @@ impl ComposerGeometry {
         Self {
             content_width,
             gutter: CANVAS_GUTTER_PX,
-            // 超窄断点以下主操控行会折行：按 02 页 §3.2 退化为 32×32 纯图标钮。
-            show_permission_label: content_width >= layout_tokens::BREAKPOINT_ULTRA_COMPACT_PX,
+            show_permission_label: content_width >= PERMISSION_LABEL_MIN_WIDTH_PX,
         }
     }
 
@@ -104,6 +107,11 @@ impl ComposerGeometry {
             layout_tokens::SIDEBAR_DEFAULT_PX,
             layout_tokens::INSPECTOR_DEFAULT_PX,
         )
+    }
+
+    /// 移交文字先于权限文字收拢；按钮、图标和辅助名称不隐藏。
+    pub(crate) fn show_handoff_label(self) -> bool {
+        self.content_width >= HANDOFF_LABEL_MIN_WIDTH_PX
     }
 
     /// 内容宽度是否为 0（极小窗口，渲染时不出负值也不会撑破布局）。
@@ -198,15 +206,20 @@ mod tests {
         }
     }
 
-    /// 纯图标退化阈值：内容宽度跨过 400px 断点时切换「图标 + 中文标签」。
     #[test]
-    fn permission_label_degrades_below_ultra_compact() {
-        let ultra = LayoutPlan::for_breakpoint(Breakpoint::UltraCompact);
-        // 320 窗口 → 288px 内容宽度 < 400px：纯图标。
-        assert!(!ComposerGeometry::for_default_panels(320.0, &ultra).show_permission_label);
-
-        let wide = LayoutPlan::for_breakpoint(Breakpoint::Wide);
-        // 1280 − 260 − 380 − 32 = 608 ≥ 400：图标 + 标签。
-        assert!(ComposerGeometry::for_default_panels(1280.0, &wide).show_permission_label);
+    fn labels_follow_composer_width_not_window_width() {
+        let docked = LayoutPlan::for_breakpoint(Breakpoint::Wide);
+        // 同一窗口宽度、不同栏宽：精确覆盖两条文字收拢边界。
+        for (width, permission, handoff) in [
+            (499.0, false, false),
+            (500.0, true, false),
+            (599.0, true, false),
+            (600.0, true, true),
+        ] {
+            let geometry = ComposerGeometry::new(1280.0, &docked, 260.0, 988.0 - width);
+            assert_eq!(geometry.content_width, width);
+            assert_eq!(geometry.show_permission_label, permission);
+            assert_eq!(geometry.show_handoff_label(), handoff);
+        }
     }
 }
