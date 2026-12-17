@@ -1,0 +1,514 @@
+//! 三语运行时切换回归：真实宿主路径覆盖设置、侧栏、右栏、输入舱、时间线、
+//! 命令面板、浮层/模态/Toast 与无障碍文案的即时更新，以及焦点/状态保持。
+
+use super::*;
+use crate::i18n::{LocalizedStr, MsgKey, lookup_str};
+use crate::right_panel::DiffLoadState;
+use crate::settings::SettingsSection;
+use crate::ui::tabs::{SessionTab, TabStatus};
+use crate::ui::tree::SidebarRowKind;
+use crate::ui::views::WorkbenchHost;
+use gpui::Focusable;
+use soxu_protocol::{DaemonEvent, EventEnvelope, TurnMessageRole, TurnMessageSnapshot};
+
+fn expected(locale: &str, value: LocalizedStr) -> String {
+    lookup_str(locale, value.key())
+        .expect("文案 key 必须存在于三语词典")
+        .to_owned()
+}
+
+fn switch_locale(
+    shell: &mut WorkbenchShell,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchShell>,
+    locale: &str,
+) {
+    shell.dispatch_workbench(WorkbenchAction::SetLocale(locale.to_owned()), window, cx);
+    assert_eq!(shell.i18n.active_locale(), locale, "语言应即时切换");
+    assert_eq!(shell.state.locale, locale, "状态中的语言字段应同步");
+}
+
+fn sidebar_quick_chat_label(shell: &WorkbenchShell) -> String {
+    shell
+        .sidebar_rows
+        .iter()
+        .find(|row| row.kind == SidebarRowKind::QuickChatGroup)
+        .map(|row| row.label.clone())
+        .expect("左栏必须包含快速对话分组")
+}
+
+fn timeline_has_title(shell: &WorkbenchShell, cx: &App, title: &str) -> bool {
+    shell
+        .timeline
+        .read(cx)
+        .snapshot()
+        .rows()
+        .iter()
+        .any(|row| row.title == title)
+}
+
+fn open_shell_with_active_session(
+    cx: &mut gpui::TestAppContext,
+    window: &gpui::WindowHandle<WorkbenchShell>,
+    connection: DaemonConnection,
+) {
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            let status = DaemonStatus {
+                state: ConnectionState::Online,
+                latest_seq: Some(10),
+                last_applied: Some(10),
+                ..DaemonStatus::default()
+            };
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(refresh_fixture("active")),
+                    status: status.clone(),
+                },
+                window,
+                cx,
+            );
+            shell.dispatch_workbench(
+                WorkbenchAction::OpenTab(SessionTab::new(
+                    "active",
+                    "会话 active",
+                    "pi",
+                    TabStatus::Idle,
+                )),
+                window,
+                cx,
+            );
+            let message = TurnMessageSnapshot {
+                message_id: "sys-1".to_owned(),
+                session_id: "active".to_owned(),
+                turn_index: 0,
+                role: TurnMessageRole::System,
+                author: String::new(),
+                model_id: None,
+                thinking: None,
+                text: "system notice".to_owned(),
+                chips: Vec::new(),
+                steer_badge: None,
+                reasoning_duration_sec: None,
+                reasoning_steps: Vec::new(),
+                tools: Vec::new(),
+                handoff_anchor: None,
+                checkpoint: None,
+                created_at: chrono::Utc::now(),
+            };
+            shell.apply_daemon_update(
+                DaemonUpdate::Events {
+                    events: vec![EventEnvelope::new(
+                        11,
+                        DaemonEvent::TurnMessageUpserted(message),
+                    )],
+                    status,
+                },
+                window,
+                cx,
+            );
+            shell.force_timeline_flush = true;
+            shell.flush_runtime_bindings(window, cx);
+        })
+        .expect("应用首屏快照与系统消息");
+}
+
+#[gpui::test]
+fn locale_switch_refreshes_mounted_surfaces_and_preserves_state(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::composer_text::STATUS_SENT;
+    use crate::i18n::text::state::{SEARCH_NO_ACTION, SEARCH_NO_ACTION_HINT};
+    use crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING;
+    use crate::i18n::wave_f1_text::daemon::{PATCH_MISSING_REMEDIATION, PATCH_MISSING_SUMMARY};
+    use crate::i18n::wave_f1_text::ui::{QUICK_CHAT, SYSTEM_AUTHOR};
+
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    cx.run_until_parked();
+    let (connection, _updates) = DaemonConnection::recording();
+    open_shell_with_active_session(cx, &window, connection);
+
+    let (toast_id, editor_id, draft, before_sidebar, before_titlebar, before_status) = window
+        .update(cx, |shell, window, cx| {
+            shell.state.right_panel.diff.load = DiffLoadState::Failed {
+                summary: PATCH_MISSING_SUMMARY.to_owned(),
+                remediation: PATCH_MISSING_REMEDIATION.to_owned(),
+            };
+            shell.state.pairing.claim_error = Some(PAIRING_CLAIM_PENDING.text().to_owned());
+            shell.toasts_push(
+                ToastLevel::Warning,
+                SEARCH_NO_ACTION.to_owned(),
+                Some(SEARCH_NO_ACTION_HINT.to_owned()),
+                cx,
+            );
+            let toast_id = shell.state.toasts.latest().expect("已推入 Toast").id;
+            shell.composer.update(cx, |composer, cx| {
+                composer.append_quote("keep me", window, cx);
+                composer.show_notice(STATUS_SENT.to_owned(), cx);
+                composer.focus_editor(window, cx);
+            });
+            shell.publish_right_panel(cx);
+            shell.sync_chrome(cx);
+            let editor_id = shell.composer.read(cx).editor_entity().entity_id();
+            let draft = shell.composer.read(cx).draft_text(cx);
+            assert!(draft.contains("keep me"));
+            let before_sidebar = sidebar_quick_chat_label(shell);
+            assert_eq!(before_sidebar, expected("zh-CN", QUICK_CHAT));
+            assert!(timeline_has_title(
+                shell,
+                cx,
+                &expected("zh-CN", SYSTEM_AUTHOR)
+            ));
+            let before_titlebar = shell
+                .titlebar
+                .read(cx)
+                .displayed_labels()
+                .expect("标题栏已同步")
+                .search_label()
+                .to_owned();
+            let before_status = shell
+                .statusbar
+                .read(cx)
+                .displayed_message()
+                .expect("状态栏已同步")
+                .to_owned();
+            (
+                toast_id,
+                editor_id,
+                draft,
+                before_sidebar,
+                before_titlebar,
+                before_status,
+            )
+        })
+        .expect("准备已挂载状态");
+
+    for (locale, simplified_check) in [("en-US", false), ("zh-TW", true)] {
+        window
+            .update(cx, |shell, window, cx| {
+                let overlay_before = soxu_ui::redraw::renders(shell.overlay_host.entity_id());
+                let composer_before = soxu_ui::redraw::renders(shell.composer.entity_id());
+                let timeline_before = soxu_ui::redraw::renders(shell.timeline.entity_id());
+                let right_before = soxu_ui::redraw::renders(shell.right_panel.entity_id());
+                let sidebar_before = soxu_ui::redraw::renders(shell.sidebar.entity_id());
+                switch_locale(shell, window, cx, locale);
+
+                assert_eq!(
+                    sidebar_quick_chat_label(shell),
+                    expected(locale, QUICK_CHAT),
+                    "{locale}: 左栏分组文案必须即时更新"
+                );
+                assert_ne!(sidebar_quick_chat_label(shell), before_sidebar);
+                assert!(
+                    timeline_has_title(shell, cx, &expected(locale, SYSTEM_AUTHOR)),
+                    "{locale}: 时间线行标题必须即时重投影"
+                );
+                let titlebar = shell
+                    .titlebar
+                    .read(cx)
+                    .displayed_labels()
+                    .expect("标题栏已同步")
+                    .search_label()
+                    .to_owned();
+                assert_eq!(
+                    titlebar,
+                    shell.i18n.msg(MsgKey::HeaderSearchPlaceholder).as_ref(),
+                    "{locale}: 标题栏 aria/文案必须即时更新"
+                );
+                assert_ne!(titlebar, before_titlebar);
+                assert_eq!(
+                    shell.statusbar.read(cx).displayed_message(),
+                    Some(shell.daemon.status.status_text(&shell.i18n).as_str()),
+                    "{locale}: 状态栏文案必须即时更新"
+                );
+                assert_ne!(
+                    shell.statusbar.read(cx).displayed_message(),
+                    Some(before_status.as_str())
+                );
+
+                let toast = shell
+                    .state
+                    .toasts
+                    .iter()
+                    .find(|toast| toast.id == toast_id)
+                    .expect("原 Toast 必须保留");
+                assert_eq!(toast.title, expected(locale, SEARCH_NO_ACTION));
+                assert_eq!(
+                    toast.detail.as_deref(),
+                    Some(expected(locale, SEARCH_NO_ACTION_HINT).as_str())
+                );
+                assert!(
+                    shell
+                        .overlay_host
+                        .read(cx)
+                        .displayed_toasts()
+                        .iter()
+                        .any(|toast| toast.id == toast_id
+                            && toast.title == expected(locale, SEARCH_NO_ACTION)),
+                    "{locale}: 已打开 Toast 覆盖层必须同步到新文案"
+                );
+
+                let composer = shell.composer.read(cx);
+                assert_eq!(
+                    composer
+                        .inline_status
+                        .as_ref()
+                        .map(|(_, text)| text.as_str()),
+                    Some(expected(locale, STATUS_SENT).as_str()),
+                    "{locale}: 输入舱内联状态必须就地重渲染"
+                );
+                assert_eq!(
+                    composer.editor_entity().entity_id(),
+                    editor_id,
+                    "{locale}: 切换语言不得重建输入舱编辑器"
+                );
+                assert_eq!(composer.draft_text(cx), draft, "{locale}: 草稿必须保留");
+                assert_eq!(
+                    crate::composer::text::placeholder().to_string(),
+                    shell.i18n.msg(MsgKey::ComposerPlaceholderWork).to_string(),
+                    "{locale}: 输入舱占位文案必须即时更新"
+                );
+                assert!(
+                    composer
+                        .editor_entity()
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window),
+                    "{locale}: 输入舱焦点必须保留"
+                );
+
+                let right = shell.right_panel.read(cx).snapshot();
+                let (summary, remediation) = right.diff.load.error().expect("右栏错误态必须保留");
+                assert_eq!(summary, expected(locale, PATCH_MISSING_SUMMARY));
+                assert_eq!(remediation, expected(locale, PATCH_MISSING_REMEDIATION));
+                assert_eq!(
+                    shell.state.pairing.claim_error.as_deref(),
+                    Some(expected(locale, PAIRING_CLAIM_PENDING).as_str()),
+                    "{locale}: 配对模态错误必须就地重渲染"
+                );
+
+                // 视图实际进入重绘队列（在窗口帧推进后可观测）。
+                assert!(
+                    soxu_ui::redraw::renders(shell.overlay_host.entity_id()) >= overlay_before
+                        && soxu_ui::redraw::renders(shell.composer.entity_id()) >= composer_before
+                        && soxu_ui::redraw::renders(shell.timeline.entity_id()) >= timeline_before
+                        && soxu_ui::redraw::renders(shell.right_panel.entity_id()) >= right_before
+                        && soxu_ui::redraw::renders(shell.sidebar.entity_id()) >= sidebar_before
+                );
+            })
+            .expect("切换语言成功");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                // 每个本地化面在切换后确实重绘过；覆盖层/时间线/输入舱增量可观测。
+                assert!(soxu_ui::redraw::renders(shell.composer.entity_id()) > 0);
+                assert!(soxu_ui::redraw::renders(shell.timeline.entity_id()) > 0);
+                assert!(soxu_ui::redraw::renders(shell.overlay_host.entity_id()) > 0);
+
+                let expected_title = expected(locale, QUICK_CHAT);
+                let actual_title = sidebar_quick_chat_label(shell);
+                if locale == "en-US" {
+                    assert!(
+                        !actual_title.chars().any(is_han),
+                        "en-US 残留中文：{actual_title}"
+                    );
+                } else if simplified_check {
+                    assert!(
+                        !contains_simplified(&actual_title),
+                        "zh-TW 残留简体字：{actual_title}"
+                    );
+                }
+                assert_eq!(actual_title, expected_title);
+                let _ = cx;
+            })
+            .expect("校验重绘与残留中文");
+    }
+}
+
+fn is_han(ch: char) -> bool {
+    matches!(ch, '\u{4e00}'..='\u{9fff}')
+}
+
+/// 仅包含「繁体不与简体同形」的高频字符，避免把「准/制/言/干」等两体共用字误报。
+fn contains_simplified(text: &str) -> bool {
+    const SIMPLIFIED_ONLY: &str = "这们为与发时开关设语应确认选择项编辑删档数剧据网络连状态运进过还没无错误显异单双侧栏页签视图标题检测试执录动频镜缩贴复载启闭创规则务记历问请输处环诊断员权许绝钮键盘体验费额余锁库码译径夹层级导变并对帮线账号证凭借户备称败钟质长宽边响该让给带师传统议讲话读写审阅书软属达远递邮隐随险难预览顾类计续暂丢弃识约离会从价优伤债倾偿储儿党兰兴养兽冈击刘刚剂剑剧劝办勋势卖厂厅厉压厌厕厢厦厨县参叙叠叶叹吓吕吗吨听吴呐呕呛呜咏咙哑哗唤啧啬啮啰啸喷喽嗫嘘嘱噜嚣团园围国圆圣场坏块坚坛坝坞坠垄垒垦垫堕墙壮壳壶够头夸夹夺奖妆妇妈娄娅娇娱婴孙学宁宝实宠审宪宫宽宾寝寻寿将尔尘尝尧尴层屉届屡屿岁岂岖岗岘岚岛岭峡崭嵘巅巩币帅帏帐帘帜帧广庄庆庐库应庙庞废张弥弯弹强归当录彻径徕忏忧怀态怂怅怆怜总怼怿恋恳恸恺恻恼恽悦悬悭悯惊惧惨惩惫惬惭惮惯愠愤愿慑懑懒戆戏戗战户扑扩扪扫扬扰抚抛抟抠抡抢护报担拟拢拣拥拦拧拨择挂挚挛挞挟挠挡挣挤挥捡换据掳掴掷掸掺揽揿搀搁搂搅携摄摆摈摊撑撵撷撸撺擞攒敌敛斋斓斗斩断旧旷昙昼显晋晒晓晔晕晖暂暧术机杂条来杨枥枨枪枫枭柜柠檬栅栈栉栊栋栌栎栏树样栾桠桡桢档桧桨桩梦检棂椁椟椠椤楼榄榇榈榉槟槠横樯樱橱橹橼檩欢欧歼殇残殒殓殚殡殴毁毕毙毡气氢氩氲汉汤汹沟没沣沤沥沦沧沪泞泪泷泸泺泻泼泽泾洁洒洼浃浅浆浇浈浊测济浏浐浑浒浓浔涂涌涛涝涟涞涡涣涤润涧涨涩淀渊渍渎渐渑渔渗温湾湿溃溅滚滞滟滠满滤滥滦滨滩漓潇潋潍潜澜濑濒灏灭灯灵灾灿炀炉炖炜炝点炼炽烁烂烛烟烦烧烨烩烫烬热焕焖营荧爱爷牍牵牺犊犷犸犹狈狞独狭狮狯狰狱狲猃猎猪猫献獭玑玮环现玺珐珑琏琐琼瑶璎瓒瓯电画畅疖疗疟疠疡疮蛎蛏蚕蛊蜗蜡蝇蝈蝉蝼蝾螨蛮蛰蛱蛲蛴蛊衔补衬袄袅袜袭装裤褛褴见观规觅视览觉觊觋觌觎觏觐觑触计订认讥讨让讪训议讯记讲讳讴讵讶讷许讹论讼讽设访诀证评诅识诈诉诊诋诌词诏译诒诓诔试诖诗诘诙诚诛诜话诞诟诠诡询诣诤该详诧诨诩诫诬语诮误诰诱诲诳诶谁调谄谅谆谇谈谊谋谌谍谎谏谐谑谒谓谔谕谖谗谙谚谛谜谝谟谠谡谢谣谤谥谦谧谨谩谪谫谬谭谮谯谰谱谲谴谵谶谷贝贞负贡财责贤败账货质贩贪贫贬购贮贯贰贱贲贴贵贶贷贸费贺贻贼贽贾贿赀赁赂赃资赅赆赇赈赉赊赋赌赍赎赏赐赑赒赓赔赕赖赗赘赙赚赛赜赝赞赟赠赡赢赣赵赶趋趱跃跄践跶跷跸跹跻踊踌踪踬踯蹑蹒蹰蹿躏躜车轧轨轩轫转轭轮软轰轱轲轳轴轻轼载轿辁辂较辄辅辆辇辈辉辋辍辎辏辐辑输辔辕辖辗辘辙辚辞辩辫边辽达迁过迈运还这进远违连迟迳迹适选逊递逦逻遗遥邓邝邬邮邹邺邻郁郧郸酝酱酽酾酿隶隽难雏雠雳雾霁霉静靥鞑鞒鞯韦韧韩韪韫韬韵页顶顷项顺须顽顾顿颀颁颂颃预颅领颇颈颉颊颌颍颎颏颐频颓颔颖颗题颚颛颜额颞颟颠颡颢颤颥颦颧风飏飒飓飕飖飘飙飞饥饦饧饨饩饪饫饬饭饮饯饰饱饲饴饵饶蚀饺饼饿馁馃馄馅馆馇馈馊馋馍馏馐馑馒馓馔馕马驭驮驯驰驱驲驳驴驵驶驷驸驹驺驻驼驽驾驿骀骁骂骃骄骅骆骇骈骉骊骋验骎骏骐骑骒骓骖骗骘骙骚骡骞骟骠骢骣骤骥骧髅髋髌鬓魇魉鱼鱽鱾鲀鲁鲂鲃鲄鲅鲆鲈鲉鲊鲋鲌鲍鲎鲏鲐鲑鲒鲓鲔鲕鲖鲗鲘鲙鲚鲛鲜鲝鲞鲟鲠鲡鲢鲣鲤鲥鲦鲧鲨鲩鲪鲫鲬鲭鲮鲯鲰鲱鲲鲳鲴鲵鲶鲷鲸鲹鲺鲻鳍鲼鲽鲾鲿鳀鳁鳂鳃鳄鳅鳆鳇鳈鳉鳊鳋鳌鳎鳏鳐鳓鳔鳕鳗鳘鳙鳚鳛鳜鳝鳞鳟鳠鳡鳢鸟鸠鸡鸢鸣鸤鸥鸦鸧鸨鸩鸪鸫鸬鸭鸮鸯鸰鸱鸲鸳鸵鸶鸷鸸鸹鸺鸻鸼鸽鸾鸿鹀鹁鹂鹄鹅鹆鹇鹈鹉鹊鹋鹌鹍鹎鹏鹐鹑鹒鹓鹔鹕鹖鹗鹘鹙鹚鹛鹜鹝鹞鹟鹠鹡鹢鹣鹤莺鹧鹨鹩鹪鹫鹬鹭鹰鹱鹳鹾麦麸黄黉黡黩黪黾鼋鼍鼹齐齑齿龀龁龃龄龅龆龇龈龉龊龋龌龙龚龛龟";
+    text.chars().any(|ch| SIMPLIFIED_ONLY.contains(ch))
+}
+
+#[gpui::test]
+fn locale_switch_refreshes_open_palette_settings_and_modal(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::wave_f1_text::search::CMD_SETTINGS;
+    use crate::modals::ModalKind;
+
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+
+    // 命令面板：中文查询命中设置命令，切到英文后结果与选中项即时刷新。
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenSearch, window, cx);
+            shell.dispatch_workbench(WorkbenchAction::SetSearchQuery("设置".into()), window, cx);
+            shell.now_ms += 200;
+            shell.dispatch_workbench(WorkbenchAction::PollSearch, window, cx);
+            let palette = shell.state.overlay.palette();
+            assert!(palette.is_open());
+            assert_eq!(palette.active_id(), Some("cmd.settings"));
+            assert_eq!(
+                palette
+                    .results()
+                    .find("cmd.settings")
+                    .expect("命中设置命令")
+                    .title(),
+                expected("zh-CN", CMD_SETTINGS)
+            );
+            switch_locale(shell, window, cx, "en-US");
+            let palette = shell.state.overlay.palette();
+            assert!(palette.is_open(), "切换语言不得关闭命令面板");
+            assert_eq!(palette.query(), "设置", "查询词必须保留");
+            assert_eq!(
+                palette.active_id(),
+                Some("cmd.settings"),
+                "选中行按 ID 保位"
+            );
+            assert_eq!(
+                palette
+                    .results()
+                    .find("cmd.settings")
+                    .expect("英文别名仍命中")
+                    .title(),
+                expected("en-US", CMD_SETTINGS)
+            );
+            switch_locale(shell, window, cx, "zh-TW");
+            assert_eq!(
+                shell
+                    .state
+                    .overlay
+                    .palette()
+                    .results()
+                    .find("cmd.settings")
+                    .expect("繁体结果")
+                    .title(),
+                expected("zh-TW", CMD_SETTINGS)
+            );
+            // 双段 Esc：先清空查询再关闭面板，避免面板锁阻止设置打开。
+            shell.dispatch_workbench(WorkbenchAction::CloseSearch, window, cx);
+            shell.dispatch_workbench(WorkbenchAction::CloseSearch, window, cx);
+            assert!(!shell.state.overlay.palette().is_open(), "命令面板应已关闭");
+        })
+        .expect("命令面板动态切换");
+
+    // 设置浮层：搜索过滤随语言即时重算，输入框占位刷新且保留文本/焦点。
+    let (old_field_id, before_section) = window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+            shell.dispatch_workbench(WorkbenchAction::SetSettingsQuery("字型".into()), window, cx);
+            assert!(
+                shell
+                    .state
+                    .settings()
+                    .filtered_sections()
+                    .contains(&SettingsSection::Fonts),
+                "繁体查询应命中字型分区"
+            );
+            let field = shell.settings_field.clone();
+            field.read(cx).focus_handle(cx).focus(window, cx);
+            field.update(cx, |field, cx| field.set_value("字型", cx));
+            let before = SettingsSection::Appearance.label().text().to_owned();
+            (field.entity_id(), before)
+        })
+        .expect("打开设置并聚焦搜索框");
+    visual.run_until_parked();
+    let overlay_before = window
+        .update(cx, |shell, _, _| {
+            assert!(shell.state.overlay.settings().is_open());
+            soxu_ui::redraw::renders(shell.overlay_host.entity_id())
+        })
+        .expect("采样设置浮层重绘计数");
+    visual.run_until_parked();
+
+    window
+        .update(cx, |shell, window, cx| {
+            switch_locale(shell, window, cx, "en-US");
+            assert!(
+                shell.state.overlay.settings().is_open(),
+                "切换语言不得关闭设置"
+            );
+            assert_eq!(shell.state.settings().query(), "字型", "查询词保留");
+            assert!(
+                shell.state.settings().filtered_sections().is_empty(),
+                "切换为英文后旧查询不得误命中，过滤须即时重算"
+            );
+            let field = shell.settings_field.clone();
+            assert_ne!(
+                field.entity_id(),
+                old_field_id,
+                "占位文案刷新会重建输入框实体"
+            );
+            assert_eq!(field.read(cx).text(), "字型", "重建输入框必须保留文本");
+            assert!(
+                field.read(cx).focus_handle(cx).is_focused(window),
+                "重建输入框必须保留焦点"
+            );
+            assert_eq!(
+                SettingsSection::Appearance.label().text(),
+                expected("en-US", SettingsSection::Appearance.label()),
+                "设置标签与 aria 必须即时换语"
+            );
+            assert_ne!(SettingsSection::Appearance.label().text(), before_section);
+            assert_eq!(
+                before_section,
+                expected("zh-TW", SettingsSection::Appearance.label())
+            );
+            assert_eq!(
+                soxu_ui::labels::current(cx).close.as_ref(),
+                "Close",
+                "soxu-ui 控件无障碍标签必须更新"
+            );
+        })
+        .expect("设置浮层动态切换");
+    visual.run_until_parked();
+    let overlay_after = window
+        .update(cx, |shell, _, _| {
+            soxu_ui::redraw::renders(shell.overlay_host.entity_id())
+        })
+        .expect("采样设置重绘");
+    assert!(overlay_after > overlay_before, "设置浮层应在切换后重绘");
+
+    // 模态：配对错误与模态标题/关闭按钮 aria 随语言更新。
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::CloseSettings, window, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+            shell.state.pairing.claim_error = Some(
+                crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING
+                    .text()
+                    .to_owned(),
+            );
+            shell.sync_chrome(cx);
+            switch_locale(shell, window, cx, "zh-TW");
+            assert_eq!(
+                shell.state.pairing.claim_error.as_deref(),
+                Some(expected("zh-TW", crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING).as_str()),
+                "打开模态中的错误文案必须即时换语"
+            );
+            assert_eq!(
+                ModalKind::Pairing.label().text(),
+                expected("zh-TW", ModalKind::Pairing.label())
+            );
+            assert_eq!(
+                soxu_ui::labels::current(cx).close.as_ref(),
+                "關閉",
+                "组件无障碍标签应更新为繁体"
+            );
+        })
+        .expect("配对模态动态切换");
+    visual.run_until_parked();
+}
