@@ -27,7 +27,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use soxu_protocol::RpcCommand;
 
 use super::endpoint::DaemonEndpoint;
-use super::requests::{disconnected_outcome, not_connected_outcome};
+use super::requests::{disconnected_outcome, disconnected_outcome_source, not_connected_outcome};
 use super::retry::{RetryLadder, RetryPolicy};
 use super::runtime::DaemonUpdate;
 use super::status::{ConnectionState, DaemonStatus};
@@ -45,7 +45,7 @@ use deliver::{
     send_status_reliable,
 };
 use handshake::{ConnectFailure, open_session};
-use session::SessionOutcome;
+use session::{DisconnectReason, SessionOutcome};
 
 /// 握手（连接 + ClientHello + ServerHello）**总**超时（绝对截止时间，不按帧重置）。
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,9 +143,17 @@ async fn connect_loop(
                 status = session.take_status();
                 // 会话结束：先交付已排队但未投递的结局，再把剩余在途请求收口为断线失败。
                 let reason = match &outcome {
-                    SessionOutcome::Shutdown => copy::daemon::REASON_APP_SHUTDOWN.to_owned(),
-                    SessionOutcome::Reconnect => copy::daemon::REASON_USER_RECONNECT.to_owned(),
+                    SessionOutcome::Shutdown => {
+                        DisconnectReason::ui_const(copy::daemon::REASON_APP_SHUTDOWN)
+                    }
+                    SessionOutcome::Reconnect => {
+                        DisconnectReason::ui_const(copy::daemon::REASON_USER_RECONNECT)
+                    }
                     SessionOutcome::Disconnect(reason) => reason.clone(),
+                };
+                let disconnected = match reason.source.clone() {
+                    Some(source) => disconnected_outcome_source(source),
+                    None => disconnected_outcome(&reason.text),
                 };
                 let flushed = session.take_outcomes();
                 let mut reconnect_requested = false;
@@ -158,9 +166,7 @@ async fn connect_loop(
                     }
                 }
                 let pending = session.take_inflight();
-                match deliver_failures(updates, commands, pending, disconnected_outcome(&reason))
-                    .await
-                {
+                match deliver_failures(updates, commands, pending, disconnected).await {
                     FailureDelivery::Delivered { reconnect } => {
                         reconnect_requested |= reconnect;
                     }
@@ -181,7 +187,7 @@ async fn connect_loop(
                         status.last_error = None;
                     }
                     SessionOutcome::Disconnect(reason) => {
-                        status.last_error = Some(reason);
+                        status.last_error = Some(reason.text);
                     }
                 }
             }

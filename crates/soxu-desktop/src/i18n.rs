@@ -5053,6 +5053,13 @@ pub mod wave_f1_text {
             crate::i18n::LocalizedSource::new("legacy.daemon.f.transport_interrupted")
                 .with_raw("reason", reason)
         }
+        /// 连接中断原因本身也是 UI 结构化文案时，模板与原因一起按当前语言重渲染。
+        pub fn transport_interrupted_ui_source(
+            reason: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.transport_interrupted")
+                .with_ui("reason", reason)
+        }
         /// 请求失败处置：连接中断。
         pub const TRANSPORT_REMEDIATION: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.daemon.transport_remediation");
@@ -5247,24 +5254,31 @@ pub mod wave_f1_text {
             crate::i18n::LocalizedStr::new("legacy.daemon.daemon_closed");
         /// 连接读取失败。
         pub fn read_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.read_failed",
-                &[("error", error.to_string())],
-            )
+            read_failed_source(error.to_string()).render()
+        }
+        pub fn read_failed_source(error: impl Into<String>) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.read_failed")
+                .with_raw("error", error)
         }
         /// 追平请求序列化失败。
         pub fn catch_up_serialize_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.catch_up_serialize_failed",
-                &[("error", error.to_string())],
-            )
+            catch_up_serialize_failed_source(error.to_string()).render()
+        }
+        pub fn catch_up_serialize_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.catch_up_serialize_failed")
+                .with_raw("error", error)
         }
         /// 追平请求发送失败。
         pub fn catch_up_send_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.catch_up_send_failed",
-                &[("error", error.to_string())],
-            )
+            catch_up_send_failed_source(error.to_string()).render()
+        }
+        pub fn catch_up_send_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.catch_up_send_failed")
+                .with_raw("error", error)
         }
         /// 等待追平响应超时。
         pub const CATCH_UP_TIMEOUT: crate::i18n::LocalizedStr =
@@ -5304,10 +5318,13 @@ pub mod wave_f1_text {
             crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_closed");
         /// 追平期间读取失败。
         pub fn catch_up_read_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.catch_up_read_failed",
-                &[("error", error.to_string())],
-            )
+            catch_up_read_failed_source(error.to_string()).render()
+        }
+        pub fn catch_up_read_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.catch_up_read_failed")
+                .with_raw("error", error)
         }
     }
 

@@ -24,15 +24,44 @@ use crate::daemon::runtime::UiRequest;
 use crate::daemon::status::DaemonStatus;
 use frames::{discard_unordered_snapshot, is_covered_at};
 
+/// 会话断开原因：保留显式 UI 结构化来源，外部/协议原始原因保持 Raw。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DisconnectReason {
+    /// 当前语言渲染文本（用于诊断 `last_error` 与 Raw 回退）。
+    pub(crate) text: String,
+    /// UI 结构化来源；外部原始原因为 `None`。
+    pub(crate) source: Option<crate::i18n::LocalizedSource>,
+}
+
+impl DisconnectReason {
+    pub(crate) fn ui(source: crate::i18n::LocalizedSource) -> Self {
+        Self {
+            text: source.render(),
+            source: Some(source),
+        }
+    }
+
+    pub(crate) fn ui_const(value: crate::i18n::LocalizedStr) -> Self {
+        Self::ui(crate::i18n::LocalizedSource::from_localized(value))
+    }
+
+    pub(crate) fn external(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            source: None,
+        }
+    }
+}
+
 pub(crate) enum SessionOutcome {
     Shutdown,
     Reconnect,
-    Disconnect(String),
+    Disconnect(DisconnectReason),
 }
 
 pub(crate) enum CatchUpError {
     Shutdown,
-    Reconnect(String),
+    Reconnect(DisconnectReason),
 }
 
 /// 单个文本帧对会话的影响。

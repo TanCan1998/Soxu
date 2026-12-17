@@ -243,6 +243,14 @@ pub fn disconnected_outcome(reason: &str) -> RequestOutcome {
     )
 }
 
+/// 断线原因本身为 UI 结构化文案时，模板与原因一起按当前语言重渲染。
+pub fn disconnected_outcome_source(reason: crate::i18n::LocalizedSource) -> RequestOutcome {
+    transport_outcome(
+        copy::daemon::transport_interrupted_ui_source(reason),
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::TRANSPORT_REMEDIATION),
+    )
+}
+
 /// 请求超时的 UI 结构化 outcome。
 pub fn timeout_outcome() -> RequestOutcome {
     ui_constant_outcome(
@@ -496,5 +504,61 @@ mod tests {
             assert!(!error.remediation_zh.is_empty());
             assert!(!error.impact_scope_zh.is_empty());
         }
+    }
+
+    #[test]
+    fn disconnected_outcome_relocalizes_ui_reason_and_preserves_external() {
+        use crate::i18n::{LocalizedSource, lookup_str, set_runtime_locale};
+
+        set_runtime_locale("zh-CN");
+        let outcome = disconnected_outcome_source(LocalizedSource::from_localized(
+            copy::daemon::SNAPSHOT_STALE,
+        ));
+        let RequestOutcome::TransportLocalized(info) = outcome else {
+            panic!("UI 断线原因必须保持结构化传输失败");
+        };
+        set_runtime_locale("en-US");
+        let error = info.current_error();
+        let expected_en = copy::daemon::transport_interrupted_ui_source(LocalizedSource::new(
+            "legacy.daemon.snapshot_stale",
+        ))
+        .render();
+        assert_eq!(error.summary_zh, expected_en);
+        assert!(
+            error.summary_zh.contains(
+                lookup_str("en-US", "legacy.daemon.snapshot_stale").expect("英文断线原因")
+            )
+        );
+        assert!(
+            !error
+                .summary_zh
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+            "en-US 断线原因不得残留中文：{}",
+            error.summary_zh
+        );
+        set_runtime_locale("zh-TW");
+        let error = info.current_error();
+        assert!(
+            error.summary_zh.contains(
+                lookup_str("zh-TW", "legacy.daemon.snapshot_stale").expect("繁体断线原因")
+            )
+        );
+        assert!(!error.summary_zh.contains("主连接已收到更新"));
+        set_runtime_locale("en-US");
+        let external = disconnected_outcome("外部关闭原因");
+        let RequestOutcome::TransportLocalized(info) = external else {
+            panic!("外部断线原因仍走带模板的结构化传输失败");
+        };
+        let error = info.current_error();
+        assert_eq!(
+            error.summary_zh,
+            copy::daemon::transport_interrupted_source("外部关闭原因").render()
+        );
+        assert!(
+            error.summary_zh.contains("外部关闭原因"),
+            "外部断线原因必须逐字保留"
+        );
+        set_runtime_locale("zh-CN");
     }
 }

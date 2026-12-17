@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 use super::frames::{
     ParsedFrame, discard_unordered_snapshot, parse_frame, snapshot_refresh_failure,
 };
-use super::{CatchUpError, Session, SessionOutcome, TextEffect};
+use super::{CatchUpError, DisconnectReason, Session, SessionOutcome, TextEffect};
 use crate::daemon::cursor::CursorDecision;
 use crate::daemon::requests::{RequestOutcome, busy_outcome};
 use crate::daemon::runtime::{DaemonUpdate, UiRequest};
@@ -57,9 +57,9 @@ impl Session {
                     Some(WorkerCommand::Request { request_id, operation: WorkerRequest::Rpc(command) }) => {
                         if !self.dispatch_request(UiRequest { request_id, command: *command }).await {
                             self.close().await;
-                            return SessionOutcome::Disconnect(
-                                copy::daemon::WRITE_FAILED_RECONNECTED.to_owned(),
-                            );
+                            return SessionOutcome::Disconnect(DisconnectReason::ui_const(
+                                copy::daemon::WRITE_FAILED_RECONNECTED,
+                            ));
                         }
                     }
                 },
@@ -87,9 +87,9 @@ impl Session {
                             TextEffect::Continue => {}
                             TextEffect::Reconnect => {
                                 self.close().await;
-                                return SessionOutcome::Disconnect(
-                                    copy::daemon::BUFFER_OVERFLOW_RESYNC.to_owned(),
-                                );
+                                return SessionOutcome::Disconnect(DisconnectReason::ui_const(
+                                    copy::daemon::BUFFER_OVERFLOW_RESYNC,
+                                ));
                             }
                             TextEffect::Response(response) => {
                                 let response = *response;
@@ -105,10 +105,14 @@ impl Session {
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        return SessionOutcome::Disconnect(copy::daemon::DAEMON_CLOSED.to_owned());
+                        return SessionOutcome::Disconnect(DisconnectReason::ui_const(
+                            copy::daemon::DAEMON_CLOSED,
+                        ));
                     }
                     Some(Err(error)) => {
-                        return SessionOutcome::Disconnect(copy::daemon::read_failed(error));
+                        return SessionOutcome::Disconnect(DisconnectReason::ui(
+                            copy::daemon::read_failed_source(error.to_string()),
+                        ));
                     }
                     _ => {}
                 },
@@ -154,25 +158,31 @@ impl Session {
                 },
             };
             let raw = serde_json::to_string(&request).map_err(|error| {
-                CatchUpError::Reconnect(copy::daemon::catch_up_serialize_failed(error))
+                CatchUpError::Reconnect(DisconnectReason::ui(
+                    copy::daemon::catch_up_serialize_failed_source(error.to_string()),
+                ))
             })?;
             self.sink
                 .send(Message::Text(raw.into()))
                 .await
                 .map_err(|error| {
-                    CatchUpError::Reconnect(copy::daemon::catch_up_send_failed(error))
+                    CatchUpError::Reconnect(DisconnectReason::ui(
+                        copy::daemon::catch_up_send_failed_source(error.to_string()),
+                    ))
                 })?;
 
             let response = timeout(CATCH_UP_TIMEOUT, self.await_response(&request_id, commands))
                 .await
                 .map_err(|_| {
-                    CatchUpError::Reconnect(copy::daemon::CATCH_UP_TIMEOUT.to_owned())
+                    CatchUpError::Reconnect(DisconnectReason::ui_const(
+                        copy::daemon::CATCH_UP_TIMEOUT,
+                    ))
                 })??;
 
             if !response.ok {
                 return Err(CatchUpError::Reconnect(response.error.map_or_else(
-                    || copy::daemon::CATCH_UP_REJECTED.to_owned(),
-                    |error| error.summary_zh,
+                    || DisconnectReason::ui_const(copy::daemon::CATCH_UP_REJECTED),
+                    |error| DisconnectReason::external(error.summary_zh),
                 )));
             }
 
@@ -184,16 +194,16 @@ impl Session {
                 ..
             }) = response.result
             else {
-                return Err(CatchUpError::Reconnect(
-                    copy::daemon::CATCH_UP_NO_PAGE.to_owned(),
-                ));
+                return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                    copy::daemon::CATCH_UP_NO_PAGE,
+                )));
             };
 
             if clamped_from.is_some() || truncated {
                 // 日志已裁剪：就地追平必然留下空洞，必须重连重取快照。
-                return Err(CatchUpError::Reconnect(
-                    copy::daemon::CATCH_UP_LOG_TRIMMED.to_owned(),
-                ));
+                return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                    copy::daemon::CATCH_UP_LOG_TRIMMED,
+                )));
             }
             self.status.latest_seq = Some(latest_seq);
 
@@ -202,17 +212,17 @@ impl Session {
                 match self.cursor.classify(event.seq) {
                     CursorDecision::Apply => {
                         if self.apply_contiguous_event(event) {
-                            return Err(CatchUpError::Reconnect(
-                                copy::daemon::CATCH_UP_APPLIED_OVERFLOW.to_owned(),
-                            ));
+                            return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                                copy::daemon::CATCH_UP_APPLIED_OVERFLOW,
+                            )));
                         }
                         applied += 1;
                     }
                     CursorDecision::Ignore => {}
                     CursorDecision::Gap => {
-                        return Err(CatchUpError::Reconnect(
-                            copy::daemon::CATCH_UP_PAGE_GAP.to_owned(),
-                        ));
+                        return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                            copy::daemon::CATCH_UP_PAGE_GAP,
+                        )));
                     }
                 }
             }
@@ -224,22 +234,22 @@ impl Session {
                 break;
             }
             if applied == 0 {
-                return Err(CatchUpError::Reconnect(
-                    copy::daemon::CATCH_UP_NO_PROGRESS.to_owned(),
-                ));
+                return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                    copy::daemon::CATCH_UP_NO_PROGRESS,
+                )));
             }
         }
 
         if self.pump() {
-            return Err(CatchUpError::Reconnect(
-                copy::daemon::CATCH_UP_TRAILING_OVERFLOW.to_owned(),
-            ));
+            return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                copy::daemon::CATCH_UP_TRAILING_OVERFLOW,
+            )));
         }
         self.deliver_all(commands, updates).await?;
         if self.catch_up_needed() {
-            return Err(CatchUpError::Reconnect(
-                copy::daemon::CATCH_UP_TRAILING_GAP.to_owned(),
-            ));
+            return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                copy::daemon::CATCH_UP_TRAILING_GAP,
+            )));
         }
         Ok(())
     }
@@ -256,7 +266,9 @@ impl Session {
                 command = commands.recv() => {
                     return Err(match command {
                         Some(WorkerCommand::ReconnectNow) => {
-                            CatchUpError::Reconnect(copy::daemon::RECONNECT_REQUESTED.to_owned())
+                            CatchUpError::Reconnect(DisconnectReason::ui_const(
+                                copy::daemon::RECONNECT_REQUESTED,
+                            ))
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
                         Some(WorkerCommand::Request { request_id, .. }) => {
@@ -286,19 +298,21 @@ impl Session {
                         }
                         ParsedFrame::Event(event) => {
                             if self.inbox.push(event) {
-                                return Err(CatchUpError::Reconnect(
-                                    copy::daemon::CATCH_UP_INBOX_OVERFLOW.to_owned(),
-                                ));
+                                return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                                    copy::daemon::CATCH_UP_INBOX_OVERFLOW,
+                                )));
                             }
                         }
                         _ => {}
                     },
                     Some(Ok(Message::Close(_))) | None => {
-                        return Err(CatchUpError::Reconnect(copy::daemon::CATCH_UP_CLOSED.to_owned()));
+                        return Err(CatchUpError::Reconnect(DisconnectReason::ui_const(
+                            copy::daemon::CATCH_UP_CLOSED,
+                        )));
                     }
                     Some(Err(error)) => {
-                        return Err(CatchUpError::Reconnect(copy::daemon::catch_up_read_failed(
-                            error,
+                        return Err(CatchUpError::Reconnect(DisconnectReason::ui(
+                            copy::daemon::catch_up_read_failed_source(error.to_string()),
                         )));
                     }
                     _ => {}
@@ -330,7 +344,9 @@ impl Session {
                 command = commands.recv() => {
                     return Err(match command {
                         Some(WorkerCommand::ReconnectNow) => {
-                            CatchUpError::Reconnect(copy::daemon::RECONNECT_REQUESTED.to_owned())
+                            CatchUpError::Reconnect(DisconnectReason::ui_const(
+                                copy::daemon::RECONNECT_REQUESTED,
+                            ))
                         }
                         Some(WorkerCommand::Shutdown) | None => CatchUpError::Shutdown,
                         Some(WorkerCommand::Request { request_id, .. }) => {
