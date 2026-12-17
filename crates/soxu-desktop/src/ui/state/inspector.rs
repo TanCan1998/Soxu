@@ -135,19 +135,25 @@ impl WorkbenchState {
                     StartDecision::Start { script_id } => vec![Effect::RunScript { script_id }],
                     StartDecision::NeedsConfirm => Vec::new(),
                     StartDecision::AlreadyRunning => {
-                        self.toasts.push(
+                        self.toasts.push_ui(
                             ToastLevel::Info,
-                            copy::SCRIPT_ALREADY_RUNNING.to_owned(),
-                            Some(copy::SCRIPT_ALREADY_RUNNING_HINT.to_owned()),
+                            crate::i18n::LocalizedSource::from_localized(
+                                copy::SCRIPT_ALREADY_RUNNING,
+                            ),
+                            Some(crate::i18n::LocalizedSource::from_localized(
+                                copy::SCRIPT_ALREADY_RUNNING_HINT,
+                            )),
                             ctx.now_ms,
                         );
                         Vec::new()
                     }
                     StartDecision::Missing => {
-                        self.toasts.push(
+                        self.toasts.push_ui(
                             ToastLevel::Warning,
-                            copy::SCRIPT_MISSING.to_owned(),
-                            Some(copy::SCRIPT_MISSING_HINT.to_owned()),
+                            crate::i18n::LocalizedSource::from_localized(copy::SCRIPT_MISSING),
+                            Some(crate::i18n::LocalizedSource::from_localized(
+                                copy::SCRIPT_MISSING_HINT,
+                            )),
                             ctx.now_ms,
                         );
                         Vec::new()
@@ -159,10 +165,14 @@ impl WorkbenchState {
                     match self.right_panel.scripts.request_force_stop(index) {
                         crate::right_panel::StopDecision::NeedsConfirm => Vec::new(),
                         _ => {
-                            self.toasts.push(
+                            self.toasts.push_ui(
                                 ToastLevel::Warning,
-                                copy::NO_SCRIPT_FORCE_STOP.to_owned(),
-                                Some(copy::NO_SCRIPT_RUNNING.to_owned()),
+                                crate::i18n::LocalizedSource::from_localized(
+                                    copy::NO_SCRIPT_FORCE_STOP,
+                                ),
+                                Some(crate::i18n::LocalizedSource::from_localized(
+                                    copy::NO_SCRIPT_RUNNING,
+                                )),
                                 ctx.now_ms,
                             );
                             Vec::new()
@@ -177,10 +187,12 @@ impl WorkbenchState {
                             }]
                         }
                         _ => {
-                            self.toasts.push(
+                            self.toasts.push_ui(
                                 ToastLevel::Warning,
-                                copy::NO_SCRIPT_STOP.to_owned(),
-                                Some(copy::SCRIPT_WAIT_FOR_START.to_owned()),
+                                crate::i18n::LocalizedSource::from_localized(copy::NO_SCRIPT_STOP),
+                                Some(crate::i18n::LocalizedSource::from_localized(
+                                    copy::SCRIPT_WAIT_FOR_START,
+                                )),
                                 ctx.now_ms,
                             );
                             Vec::new()

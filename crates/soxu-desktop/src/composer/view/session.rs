@@ -140,8 +140,7 @@ impl ComposerView {
             }
         }
         self.note_draft_changed(window, cx);
-        self.inline_status = Some((true, support::status_sent()));
-        cx.notify();
+        self.set_inline_status_source(true, support::status_sent_source(), cx);
     }
 
     /// 首条消息确认后清理已发送的空态草稿内容及标签，保留后续编辑。
@@ -170,22 +169,49 @@ impl ComposerView {
         cx.notify();
     }
 
-    /// 发送失败：草稿原样保留，只更新内联状态。
+    /// 发送失败（原始外部文本）：草稿原样保留，只更新内联状态。
     pub fn submit_failed(&mut self, message: impl AsRef<str>, cx: &mut Context<Self>) {
-        self.inline_status = Some((false, message.as_ref().to_owned()));
+        self.set_inline_status_raw(false, message.as_ref());
         cx.notify();
     }
 
-    /// 壳层级提示同步到输入舱可见区域，避免只写 Toast 队列却不可见。
+    /// 发送失败（结构化 UI 文案）。
+    pub fn submit_failed_source(
+        &mut self,
+        source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_inline_status_source(false, source, cx);
+    }
+
+    /// 壳层级提示同步到输入舱可见区域（原始文本）。
     pub fn show_notice(&mut self, message: impl AsRef<str>, cx: &mut Context<Self>) {
-        self.inline_status = Some((false, message.as_ref().to_owned()));
+        self.set_inline_status_raw(false, message.as_ref());
         cx.notify();
     }
 
-    /// 两阶段打断等待期间的进度提示。
+    /// 壳层级提示（结构化 UI 文案）。
+    pub fn show_notice_source(
+        &mut self,
+        source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_inline_status_source(false, source, cx);
+    }
+
+    /// 两阶段打断等待期间的进度提示（原始文本）。
     pub fn show_pending(&mut self, message: impl AsRef<str>, cx: &mut Context<Self>) {
-        self.inline_status = Some((true, message.as_ref().to_owned()));
+        self.set_inline_status_raw(true, message.as_ref());
         cx.notify();
+    }
+
+    /// 两阶段打断等待期间的进度提示（结构化 UI 文案）。
+    pub fn show_pending_source(
+        &mut self,
+        source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_inline_status_source(true, source, cx);
     }
 
     /// 权限切换成功/失败。失败时只有仍停在请求档位才回滚，避免覆盖后续操作。
@@ -207,15 +233,12 @@ impl ComposerView {
                 previous,
             );
         }
-        self.inline_status = Some((
-            succeeded,
-            if succeeded {
-                support::permission_changed(requested)
-            } else {
-                support::permission_rolled_back(previous)
-            },
-        ));
-        cx.notify();
+        let source = if succeeded {
+            support::permission_changed_source(requested)
+        } else {
+            support::permission_rolled_back_source(previous)
+        };
+        self.set_inline_status_source(succeeded, source, cx);
     }
 
     /// 队列取消失败：按原始位置恢复服务端权威条目。

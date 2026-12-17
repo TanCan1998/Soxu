@@ -109,18 +109,15 @@ pub fn reconcile(
     )
 }
 
-/// 把协商结果中的原始原因按当前界面语言渲染，再拼成一句提示。
+/// 把协商结果中的原始原因按原始文本拼接，并用 UI 模板（分隔符随语言切换）渲染。
 fn compose_lost_controls(reasons: &[String]) -> Option<String> {
     if reasons.is_empty() {
         return None;
     }
     let separator = crate::i18n::tr("legacy.composer.lost_controls_separator");
-    let joined = reasons
-        .iter()
-        .map(|reason| crate::i18n::relocalize_text(reason))
-        .collect::<Vec<_>>()
-        .join(separator);
-    Some(copy::lost_controls(&joined))
+    let joined = reasons.join(separator);
+    let source = copy::lost_controls_source(joined);
+    Some(source.render())
 }
 
 /// 把协商出的失效控制项压成一句非阻塞提示；无降级时返回 `None`。
@@ -137,7 +134,7 @@ pub fn lost_controls_text(notices: &[LostControlNotice]) -> Option<String> {
 pub struct LostControlsHint {
     message: String,
     until: Instant,
-    /// 协商原始原因（保留为结构化来源，语言切换后可重新渲染）。
+    /// 协商原始原因（原始文本，逐字保留；模板分隔符随语言切换）。
     reasons: Option<Vec<String>>,
 }
 
@@ -170,14 +167,12 @@ impl LostControlsHint {
         now < self.until
     }
 
-    /// 语言切换后就地重渲染提示正文。
+    /// 语言切换后仅重渲染 UI 模板与分隔符；原始原因文本逐字保留。
     pub fn relocalize(&mut self) {
-        if let Some(reasons) = &self.reasons {
-            if let Some(message) = compose_lost_controls(reasons) {
-                self.message = message;
-            }
-        } else {
-            crate::i18n::relocalize_owned(&mut self.message);
+        if let Some(reasons) = &self.reasons
+            && let Some(message) = compose_lost_controls(reasons)
+        {
+            self.message = message;
         }
     }
 
@@ -288,21 +283,27 @@ mod tests {
         hint.relocalize();
         assert!(
             hint.message()
-                .contains("Agy switched the model to group/gpt-6.2-sol")
+                .starts_with("Auto-calibrated to the new target's capabilities:")
         );
         assert!(
-            !hint
-                .message()
-                .chars()
-                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
-            "en-US 提示不得残留中文：{}",
+            hint.message()
+                .contains("已将模型切换为 Agy 支持的 group/gpt-6.2-sol"),
+            "原始外部原因必须逐字保留：{}",
+            hint.message()
+        );
+        assert!(
+            hint.message().contains("; "),
+            "UI 分隔符必须切换为英文：{}",
             hint.message()
         );
         crate::i18n::set_runtime_locale("zh-TW");
         hint.relocalize();
+        assert!(hint.message().starts_with("已依新目標能力自動校準："));
         assert!(
             hint.message()
-                .contains("已將模型切換為 Agy 支援的 group/gpt-6.2-sol")
+                .contains("已将模型切换为 Agy 支持的 group/gpt-6.2-sol"),
+            "原始外部原因不得被反向词典改写：{}",
+            hint.message()
         );
         crate::i18n::set_runtime_locale("zh-CN");
     }

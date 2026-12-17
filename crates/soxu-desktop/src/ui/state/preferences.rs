@@ -22,10 +22,12 @@ impl WorkbenchState {
                     .set_theme_mode(theme_mode_to_protocol(next));
                 // 必须给出可辨识反馈：同域主题（System→Dark）画面可能几乎不变，
                 // 只靠色板无法向用户/验收证明按钮已生效。
-                self.toasts.push(
+                self.toasts.push_ui(
                     ToastLevel::Info,
-                    copy::theme_changed(theme_label(next)),
-                    Some(copy::THEME_CHANGED_HINT.to_owned()),
+                    copy::theme_changed_source(theme_label(next)),
+                    Some(crate::i18n::LocalizedSource::from_localized(
+                        copy::THEME_CHANGED_HINT,
+                    )),
                     ctx.now_ms,
                 );
                 vec![Effect::SyncTheme(next)]

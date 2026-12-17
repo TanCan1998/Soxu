@@ -170,7 +170,11 @@ impl TimelineView {
                     .border_1()
                     .border_color(palette.border_strong)
                     .bg(palette.surface_canvas)
-                    .child(guidance_field.clone()),
+                    .child(crate::ui::input_refresh::PlaceholderInput::new(
+                        &guidance_field,
+                        text::APPROVAL_GUIDANCE_PLACEHOLDER,
+                        palette,
+                    )),
             );
         }
 

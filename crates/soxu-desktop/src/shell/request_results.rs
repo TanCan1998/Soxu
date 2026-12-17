@@ -3,16 +3,19 @@
 use super::*;
 use crate::i18n::text::shell as copy;
 
-/// 将桌面生成的错误字段归一化到当前 UI 语言（worker 可能在切换前已产出文本）。
-fn localized_actionable_error(
+/// 保留协议错误的全部字段（含 `diagnostic_detail`），不对任何字段做词典反向匹配。
+pub(crate) fn localized_actionable_error(
     error: &soxu_protocol::ActionableError,
 ) -> soxu_protocol::ActionableError {
-    soxu_protocol::ActionableError::new(
-        error.code,
-        crate::i18n::relocalize_text(&error.summary_zh),
-        crate::i18n::relocalize_text(&error.impact_scope_zh),
-        crate::i18n::relocalize_text(&error.remediation_zh),
-    )
+    error.clone()
+}
+
+fn unexpected_result_summary_source() -> crate::i18n::LocalizedSource {
+    crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result")
+}
+
+fn unexpected_result_remediation_source() -> crate::i18n::LocalizedSource {
+    crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_hint")
 }
 
 impl WorkbenchShell {
@@ -41,9 +44,11 @@ impl WorkbenchShell {
                         cx,
                     );
                     self.sync_chrome(cx);
-                    self.toasts_push(
+                    self.toasts_push_ui(
                         ToastLevel::Success,
-                        resolution.kind.success_label().to_owned(),
+                        crate::i18n::LocalizedSource::from_localized(
+                            resolution.kind.success_label(),
+                        ),
                         None,
                         cx,
                     );
@@ -68,12 +73,13 @@ impl WorkbenchShell {
                         &error,
                         cx,
                     );
-                    let (title, summary, remediation) = (
-                        resolution.kind.failure_title().to_owned(),
-                        error.summary_zh.clone(),
-                        error.remediation_zh.clone(),
+                    // 外部/协议错误字段逐字保留；仅 UI 标题与分隔符随语言切换。
+                    self.push_error_toast_external(
+                        resolution.kind.failure_title(),
+                        &error.summary_zh,
+                        &error.remediation_zh,
+                        cx,
                     );
-                    self.push_error_toast(&title, summary, remediation, cx);
                 }
             }
         }
@@ -87,10 +93,41 @@ impl WorkbenchShell {
         error: &soxu_protocol::ActionableError,
         cx: &mut Context<Self>,
     ) {
-        let localized_error = localized_actionable_error(error);
-        let error = &localized_error;
-        let message = copy::error_detail(error.summary_zh.trim(), error.remediation_zh.trim());
-        if self.apply_overlay_failure(kind, context.as_ref(), &message, cx) {
+        // 外部/协议错误字段一律以 Raw 实参进入 UI 组合模板，不做词典匹配/翻译。
+        let message_source = copy::error_detail_args(
+            crate::i18n::LocalizedArg::Raw(error.summary_zh.trim().to_owned()),
+            crate::i18n::LocalizedArg::Raw(error.remediation_zh.trim().to_owned()),
+        );
+        self.on_request_failed_text(kind, context, request_id, error, message_source, cx);
+    }
+
+    /// 桌面端 UI 生成的错误来源：摘要与修复建议均为结构化 UI 文案。
+    pub(super) fn on_request_failed_ui(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<RequestContext>,
+        request_id: Option<&str>,
+        error: &soxu_protocol::ActionableError,
+        message_source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_request_failed_text(kind, context, request_id, error, message_source, cx);
+    }
+
+    fn on_request_failed_text(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<RequestContext>,
+        request_id: Option<&str>,
+        error: &soxu_protocol::ActionableError,
+        message_source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        let error = localized_actionable_error(error);
+        let error = &error;
+        let message = message_source.render();
+        if self.apply_overlay_failure_source(kind, context.as_ref(), &message, &message_source, cx)
+        {
             self.sync_chrome(cx);
         }
         match (kind, context) {
@@ -105,7 +142,7 @@ impl WorkbenchShell {
                 cx.notify();
             }
             (_, Some(RequestContext::QuickChatFirstMessage)) => {
-                self.fail_first_message(&message, cx)
+                self.fail_first_message_source(&message_source, cx)
             }
             (
                 PendingRequestKind::ListSchedules,
@@ -114,7 +151,12 @@ impl WorkbenchShell {
                     generation,
                 }),
             ) => {
-                self.set_schedule_result(&workspace_id, Some(generation), Err(message), cx);
+                self.set_schedule_failure_source(
+                    &workspace_id,
+                    Some(generation),
+                    message_source,
+                    cx,
+                );
             }
             (
                 PendingRequestKind::ScheduleCreate,
@@ -125,11 +167,12 @@ impl WorkbenchShell {
                 Some(RequestContext::ScheduleAction { workspace_id, .. }),
             ) => {
                 // 写失败保留列表与表单草稿，只把原因显在错误行。
-                self.fail_schedule_write(&workspace_id, message, cx);
+                self.fail_schedule_write_source(&workspace_id, message_source, cx);
             }
             (PendingRequestKind::SubmitTurn, _) => {
-                self.composer
-                    .update(cx, |composer, cx| composer.submit_failed(&message, cx));
+                self.composer.update(cx, |composer, cx| {
+                    composer.submit_failed_source(message_source, cx)
+                });
             }
             (
                 PendingRequestKind::Archive
@@ -142,8 +185,9 @@ impl WorkbenchShell {
             }
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 self.interrupts.stop_failed(&request.session_id);
+                let source = copy::interrupt_prepare_failed_source(message_source);
                 self.composer.update(cx, |composer, cx| {
-                    composer.submit_failed(copy::interrupt_prepare_failed(message), cx);
+                    composer.submit_failed_source(source, cx);
                 });
             }
             (
@@ -172,20 +216,20 @@ impl WorkbenchShell {
                 } else {
                     copy::QUEUE_CANCEL
                 };
-                let notice = copy::queue_action_failed(action, message);
+                let notice = copy::queue_action_failed_source(action, message_source);
                 self.composer.update(cx, |composer, cx| {
                     composer.restore_queue_item(&session_id, index, item, cx);
-                    composer.show_notice(&notice, cx);
+                    composer.show_notice_source(notice, cx);
                 });
             }
             (
                 PendingRequestKind::PromoteQueuedTurn,
                 Some(RequestContext::PromoteQueued { session_id, queue }),
             ) => {
-                let notice = copy::queue_promotion_failed(message);
+                let notice = copy::queue_promotion_failed_source(message_source);
                 self.composer.update(cx, |composer, cx| {
                     composer.restore_queue(&session_id, queue, cx);
-                    composer.show_notice(&notice, cx);
+                    composer.show_notice_source(notice, cx);
                 });
             }
             (
@@ -193,7 +237,7 @@ impl WorkbenchShell {
                 Some(RequestContext::ResolveApproval { approval_id, .. }),
             ) => {
                 self.timeline.update(cx, |timeline, cx| {
-                    timeline.approval_settled(&approval_id, Some(message), cx);
+                    timeline.approval_settled_source(&approval_id, Some(message_source), cx);
                 });
             }
             (
@@ -201,7 +245,7 @@ impl WorkbenchShell {
                 Some(RequestContext::SubmitUserInput { request_id }),
             ) => {
                 self.timeline.update(cx, |timeline, cx| {
-                    timeline.ask_settled(&request_id, Some(message), cx);
+                    timeline.ask_settled_source(&request_id, Some(message_source), cx);
                 });
             }
             (
@@ -219,7 +263,11 @@ impl WorkbenchShell {
                 | PendingRequestKind::ScriptInspect,
                 Some(context),
             ) => self.apply_inspector_failure(&context, request_id, error, cx),
-            (PendingRequestKind::ClaimPairing, _) => self.state.pairing.claim_settled(Err(message)),
+            (PendingRequestKind::ClaimPairing, _) => {
+                self.state
+                    .pairing
+                    .claim_settled_with_source(Err(message), Some(message_source));
+            }
             (PendingRequestKind::PairingRevoke, _) => self.settle_pairing_revoke(None, cx),
             _ => {}
         }
@@ -239,11 +287,10 @@ impl WorkbenchShell {
             return;
         }
         if kind == PendingRequestKind::GetStateSnapshot {
-            let error = unexpected_result_error();
-            self.push_error_toast(
+            self.push_error_toast_ui(
                 kind.failure_title(),
-                error.summary_zh,
-                error.remediation_zh,
+                unexpected_result_summary_source(),
+                unexpected_result_remediation_source(),
                 cx,
             );
             return;
@@ -272,12 +319,11 @@ impl WorkbenchShell {
                     if let RpcResultData::PreferencesUpdated(preferences) = result {
                         self.sync_preferences(preferences.clone(), window, cx);
                     } else {
-                        let error = unexpected_result_error();
                         self.sync_preferences(*previous, window, cx);
-                        self.push_error_toast(
+                        self.push_error_toast_ui(
                             kind.failure_title(),
-                            error.summary_zh,
-                            error.remediation_zh,
+                            unexpected_result_summary_source(),
+                            unexpected_result_remediation_source(),
                             cx,
                         );
                     }
@@ -291,14 +337,24 @@ impl WorkbenchShell {
                     generation,
                 }),
             ) => {
-                let rows =
-                    match result {
-                        RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(
-                            list,
-                        )) if list.workspace_id == workspace_id => Ok(list.schedules.clone()),
-                        _ => Err(unexpected_result_error().summary_zh),
-                    };
-                self.set_schedule_result(&workspace_id, Some(generation), rows, cx);
+                match result {
+                    RpcResultData::Schedule(soxu_protocol::ScheduleCommandResult::Listed(list))
+                        if list.workspace_id == workspace_id =>
+                    {
+                        self.set_schedule_result(
+                            &workspace_id,
+                            Some(generation),
+                            Ok(list.schedules.clone()),
+                            cx,
+                        );
+                    }
+                    _ => self.set_schedule_failure_source(
+                        &workspace_id,
+                        Some(generation),
+                        unexpected_result_summary_source(),
+                        cx,
+                    ),
+                }
                 return;
             }
             (
@@ -312,8 +368,12 @@ impl WorkbenchShell {
                 let _ = workspace_id;
                 self.reload_schedules(cx);
                 self.settle_schedule_form();
-                let label = kind.success_label().to_owned();
-                self.toasts_push(ToastLevel::Success, label, None, cx);
+                self.toasts_push_ui(
+                    ToastLevel::Success,
+                    crate::i18n::LocalizedSource::from_localized(kind.success_label()),
+                    None,
+                    cx,
+                );
                 return;
             }
             (
@@ -330,10 +390,10 @@ impl WorkbenchShell {
                         composer.submit_succeeded(&session_id, &text, &chips, window, cx);
                     });
                 } else {
-                    self.push_error_toast(
+                    self.push_error_toast_ui(
                         kind.failure_title(),
-                        copy::TURN_ACK_MISSING.to_owned(),
-                        copy::TURN_ACK_HINT.to_owned(),
+                        crate::i18n::LocalizedSource::from_localized(copy::TURN_ACK_MISSING),
+                        crate::i18n::LocalizedSource::from_localized(copy::TURN_ACK_HINT),
                         cx,
                     );
                     return;
@@ -357,11 +417,10 @@ impl WorkbenchShell {
                 | PendingRequestKind::DetachSubagent,
                 _,
             ) => {
-                let error = unexpected_result_error();
-                self.push_error_toast(
+                self.push_error_toast_ui(
                     kind.failure_title(),
-                    error.summary_zh,
-                    error.remediation_zh,
+                    unexpected_result_summary_source(),
+                    unexpected_result_remediation_source(),
                     cx,
                 );
                 return;
@@ -369,10 +428,10 @@ impl WorkbenchShell {
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 if !matches!(result, RpcResultData::Ack) {
                     self.interrupts.stop_failed(&request.session_id);
-                    self.push_error_toast(
+                    self.push_error_toast_ui(
                         kind.failure_title(),
-                        copy::STOP_ACK_MISSING.to_owned(),
-                        copy::STOP_ACK_HINT.to_owned(),
+                        crate::i18n::LocalizedSource::from_localized(copy::STOP_ACK_MISSING),
+                        crate::i18n::LocalizedSource::from_localized(copy::STOP_ACK_HINT),
                         cx,
                     );
                     return;
@@ -381,7 +440,10 @@ impl WorkbenchShell {
                     self.send_interrupt_submit(next, cx);
                 } else {
                     self.composer.update(cx, |composer, cx| {
-                        composer.show_pending(copy::INTERRUPT_WAIT_IDLE, cx);
+                        composer.show_pending_source(
+                            crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_WAIT_IDLE),
+                            cx,
+                        );
                     });
                 }
                 return;
@@ -428,7 +490,12 @@ impl WorkbenchShell {
             (PendingRequestKind::SubmitUserInput, Some(RequestContext::SubmitUserInput { .. }))
                 if matches!(result, RpcResultData::Ack) =>
             {
-                self.toasts_push(ToastLevel::Info, copy::USER_INPUT_ACK.to_owned(), None, cx);
+                self.toasts_push_ui(
+                    ToastLevel::Info,
+                    crate::i18n::LocalizedSource::from_localized(copy::USER_INPUT_ACK),
+                    None,
+                    cx,
+                );
                 return;
             }
             (
@@ -469,10 +536,10 @@ impl WorkbenchShell {
                         workspace.branch.clone(),
                         workspace.display_path.clone(),
                     );
-                    self.toasts_push(
+                    self.toasts_push_ui(
                         ToastLevel::Success,
-                        copy::workspace_opened(project),
-                        Some(copy::workspace_opened_detail(display, branch, path)),
+                        copy::workspace_opened_source(project),
+                        Some(copy::workspace_opened_detail_source(display, branch, path)),
                         cx,
                     );
                 }
@@ -492,7 +559,11 @@ impl WorkbenchShell {
             }
             _ => {}
         }
-        let label = kind.success_label().to_owned();
-        self.toasts_push(ToastLevel::Success, label, None, cx);
+        self.toasts_push_ui(
+            ToastLevel::Success,
+            crate::i18n::LocalizedSource::from_localized(kind.success_label()),
+            None,
+            cx,
+        );
     }
 }

@@ -9,6 +9,7 @@ use soxu_ui::{a11y::A11yExt, text_input::TextField};
 
 use crate::right_panel::PanelHost;
 use crate::right_panel::act;
+use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
@@ -28,11 +29,7 @@ pub struct RightPanelEmpty {
 impl RightPanelEmpty {
     /// 语言切换后就地重渲染标题、说明与修复建议。
     pub fn relocalize(&mut self) {
-        crate::i18n::relocalize_owned(&mut self.title);
-        crate::i18n::relocalize_owned(&mut self.description);
-        if let Some(remediation) = &mut self.remediation {
-            crate::i18n::relocalize_owned(remediation);
-        }
+        // 外部错误原文保持逐字不变。
     }
 }
 
@@ -195,14 +192,23 @@ pub(crate) fn toolbar_chip<V: PanelHost>(
     toolbar_chip_state(id, label, emphasis, true, palette, Some(action), cx)
 }
 
-/// 输入始终可聚焦；占位文案只由输入原语绘制。
-pub(crate) fn filter_slot(slot_id: &'static str, field: &Entity<TextField>) -> Stateful<Div> {
+/// 输入始终可聚焦；占位文案由桌面层按当前语言动态叠加。
+pub(crate) fn filter_slot(
+    slot_id: &'static str,
+    field: &Entity<TextField>,
+    placeholder: crate::i18n::LocalizedStr,
+    palette: &Palette,
+) -> Stateful<Div> {
     div()
         .id(slot_id)
         .debug_selector(move || slot_id.into())
         .flex_1()
         .min_w_0()
-        .child(field.clone())
+        .child(crate::ui::input_refresh::PlaceholderInput::new(
+            field,
+            placeholder,
+            palette,
+        ))
 }
 
 /// 线性矢量图标（统一 `14px`，禁止 Unicode 占位字形）。

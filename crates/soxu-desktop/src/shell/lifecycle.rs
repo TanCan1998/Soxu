@@ -1,7 +1,6 @@
 //! 壳层构造与守护进程连接启动。
 
 use super::*;
-use crate::i18n::{text::shell as copy, wave_e2_text as e2};
 
 impl WorkbenchShell {
     /// 创建壳层状态。
@@ -24,21 +23,21 @@ impl WorkbenchShell {
             sidebar: cx.focus_handle(),
             inspector: cx.focus_handle(),
         };
-        let search_field = cx.new(|cx| TextField::new(copy::SEARCH_PLACEHOLDER, cx));
-        let settings_field = cx.new(|cx| TextField::new(copy::SETTINGS_SEARCH_PLACEHOLDER, cx));
-        let pairing_field = cx.new(|cx| TextField::new(copy::PAIRING_PLACEHOLDER, cx));
+        let search_field = cx.new(|cx| TextField::new("", cx));
+        let settings_field = cx.new(|cx| TextField::new("", cx));
+        let pairing_field = cx.new(|cx| TextField::new("", cx));
         // #359 E2：浮层真实输入控件（提交草稿、历史过滤、调度表单）。
-        let commit_summary = cx.new(|cx| TextField::new(e2::COMMIT_SUMMARY_PLACEHOLDER, cx));
-        let commit_scope = cx.new(|cx| TextField::new(e2::COMMIT_SCOPE_PLACEHOLDER, cx));
+        let commit_summary = cx.new(|cx| TextField::new("", cx));
+        let commit_scope = cx.new(|cx| TextField::new("", cx));
         let commit_body = cx.new(|cx| {
             // 占位文案由提交模态按当前语言叠加渲染，避免重建编辑器状态。
             soxu_ui::text_editor::TextEditorState::new(window, cx).auto_grow(2, 5)
         });
-        let rewind_safety = cx.new(|cx| TextField::new(e2::REWIND_SAFETY_ID, cx));
-        let schedule_name = cx.new(|cx| TextField::new(e2::SCHEDULE_NAME_PLACEHOLDER, cx));
-        let schedule_value = cx.new(|cx| TextField::new(e2::SCHEDULE_VALUE_PLACEHOLDER, cx));
-        let schedule_agent = cx.new(|cx| TextField::new(e2::SCHEDULE_AGENT_PLACEHOLDER, cx));
-        let schedule_prompt = cx.new(|cx| TextField::new(e2::SCHEDULE_PROMPT_PLACEHOLDER, cx));
+        let rewind_safety = cx.new(|cx| TextField::new("", cx));
+        let schedule_name = cx.new(|cx| TextField::new("", cx));
+        let schedule_value = cx.new(|cx| TextField::new("", cx));
+        let schedule_agent = cx.new(|cx| TextField::new("", cx));
+        let schedule_prompt = cx.new(|cx| TextField::new("", cx));
         let isolated = cfg!(test) || cx.try_global::<PreviewTimeline>().is_some();
         let explicit = std::env::var_os("SOXU_PREVIEW_APPDATA").map(std::path::PathBuf::from);
         let data_dir = if cfg!(test) {
@@ -101,10 +100,9 @@ impl WorkbenchShell {
         };
         let sidebar_slide = SidebarSlide::new(sidebar_width, palette, window, cx);
         let diff_focus = cx.focus_handle().tab_stop(true);
-        let diff_filter_field = cx.new(|cx| FilterField::new(copy::DIFF_FILTER_PLACEHOLDER, cx));
-        let file_filter_field = cx.new(|cx| FilterField::new(copy::FILE_FILTER_PLACEHOLDER, cx));
-        let scripts_filter_field =
-            cx.new(|cx| FilterField::new(copy::SCRIPT_FILTER_PLACEHOLDER, cx));
+        let diff_filter_field = cx.new(|cx| FilterField::new("", cx));
+        let file_filter_field = cx.new(|cx| FilterField::new("", cx));
+        let scripts_filter_field = cx.new(|cx| FilterField::new("", cx));
         let shell_handle = cx.weak_entity();
         let right_panel = cx.new(|cx| {
             RightPanelView::new(

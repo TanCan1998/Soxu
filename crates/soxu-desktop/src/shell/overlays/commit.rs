@@ -27,24 +27,27 @@ pub(super) fn render(
         .min_h_0()
         .max_h(viewport.height * 0.7);
     column = column.child(render_types(data, palette, hooks));
-    column = column.child(
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(spacing::SPACE_2_PX))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(fields.commit_summary.clone()),
-            )
-            .child(
-                div()
-                    .w(gpui::relative(0.35))
-                    .flex_shrink_0()
-                    .child(fields.commit_scope.clone()),
-            ),
-    );
+    column =
+        column.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(spacing::SPACE_2_PX))
+                .child(div().flex_1().min_w_0().child(
+                    crate::ui::input_refresh::PlaceholderInput::new(
+                        &fields.commit_summary,
+                        e2::COMMIT_SUMMARY_PLACEHOLDER,
+                        palette,
+                    ),
+                ))
+                .child(div().w(gpui::relative(0.35)).flex_shrink_0().child(
+                    crate::ui::input_refresh::PlaceholderInput::new(
+                        &fields.commit_scope,
+                        e2::COMMIT_SCOPE_PLACEHOLDER,
+                        palette,
+                    ),
+                )),
+        );
     column = column.child(render_scopes(data, hooks));
     let body_placeholder = data
         .draft
@@ -239,7 +242,7 @@ fn render_preview(data: &CommitData, palette: &Palette) -> Div {
     match &data.preview {
         Load::Idle => note_line(e2::COMMIT_PLAN_IDLE, palette),
         Load::Loading => note_line(e2::COMMIT_PLAN_LOADING, palette),
-        Load::Failed(reason) => div()
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => div()
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.semantic_danger)
             .child(reason.clone()),

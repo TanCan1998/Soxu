@@ -57,10 +57,12 @@ impl WorkbenchState {
                     effects
                 }
                 None => {
-                    self.toasts.push(
+                    self.toasts.push_ui(
                         ToastLevel::Warning,
-                        copy::SEARCH_NO_ACTION,
-                        Some(copy::SEARCH_NO_ACTION_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(copy::SEARCH_NO_ACTION),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::SEARCH_NO_ACTION_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     Vec::new()
@@ -151,10 +153,14 @@ impl WorkbenchState {
     /// 提交配对：本地校验通过后真正发起 `ClaimPairing`（不得静默，也不得发错的命令）。
     pub(super) fn pairing_submit(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
         if self.pairing.claim_pending {
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Warning,
-                crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING,
-                Some(crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(
+                    crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING,
+                ),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    crate::i18n::wave_e2_text::PAIRING_CLAIM_PENDING_HINT,
+                )),
                 ctx.now_ms,
             );
             return Vec::new();
@@ -163,12 +169,18 @@ impl WorkbenchState {
         match self.pairing.claim_request() {
             Ok(request) => {
                 if !ctx.connected {
-                    self.pairing
-                        .claim_settled(Err(copy::PAIRING_OFFLINE_HINT.to_owned()));
-                    self.toasts.push(
+                    self.pairing.claim_settled_with_source(
+                        Err(copy::PAIRING_OFFLINE_HINT.to_owned()),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::PAIRING_OFFLINE_HINT,
+                        )),
+                    );
+                    self.toasts.push_ui(
                         ToastLevel::Danger,
-                        copy::PAIRING_OFFLINE,
-                        Some(copy::PAIRING_OFFLINE_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(copy::PAIRING_OFFLINE),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::PAIRING_OFFLINE_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     return Vec::new();
@@ -181,10 +193,10 @@ impl WorkbenchState {
                         crate::ui::requests::ClaimCredentialKind::SixDigitCode
                     }
                 };
-                self.toasts.push(
+                self.toasts.push_ui(
                     ToastLevel::Info,
-                    copy::PAIRING_REQUEST_SENT,
-                    Some(copy::pairing_wait(transport)),
+                    crate::i18n::LocalizedSource::from_localized(copy::PAIRING_REQUEST_SENT),
+                    Some(copy::pairing_wait_source(transport)),
                     ctx.now_ms,
                 );
                 vec![Effect::DaemonWithContext {
@@ -197,11 +209,11 @@ impl WorkbenchState {
                 }]
             }
             Err(error) => {
-                let message = error.message().to_string();
-                self.toasts.push(
+                let message = error.message();
+                self.toasts.push_ui(
                     ToastLevel::Danger,
-                    copy::PAIRING_INVALID,
-                    Some(message),
+                    crate::i18n::LocalizedSource::from_localized(copy::PAIRING_INVALID),
+                    Some(crate::i18n::LocalizedSource::from_localized(message)),
                     ctx.now_ms,
                 );
                 Vec::new()
@@ -209,11 +221,13 @@ impl WorkbenchState {
         }
     }
 
-    pub(super) fn warn_locked(&mut self, what: impl AsRef<str>, now_ms: u64) {
-        self.toasts.push(
+    pub(super) fn warn_locked(&mut self, what: crate::i18n::LocalizedStr, now_ms: u64) {
+        self.toasts.push_ui(
             ToastLevel::Warning,
-            copy::modal_unavailable(what.as_ref()),
-            Some(copy::MODAL_UNAVAILABLE_HINT.to_owned()),
+            copy::modal_unavailable_source(what),
+            Some(crate::i18n::LocalizedSource::from_localized(
+                copy::MODAL_UNAVAILABLE_HINT,
+            )),
             now_ms,
         );
     }
@@ -242,19 +256,21 @@ impl WorkbenchState {
             SearchAction::OpenSession { session_id } => self.activate_session(&session_id, ctx),
             SearchAction::OpenFile { path } => {
                 self.inspector.visible = true;
-                self.toasts.push(
+                self.toasts.push_ui(
                     ToastLevel::Info,
-                    copy::file_revealed(path),
-                    Some(copy::FILE_REVEALED_HINT.to_owned()),
+                    copy::file_revealed_source(path),
+                    Some(crate::i18n::LocalizedSource::from_localized(
+                        copy::FILE_REVEALED_HINT,
+                    )),
                     ctx.now_ms,
                 );
                 Vec::new()
             }
             SearchAction::InsertSymbol { name, path } => {
-                self.toasts.push(
+                self.toasts.push_ui(
                     ToastLevel::Warning,
-                    copy::symbol_missing(name),
-                    Some(copy::symbol_missing_hint(path)),
+                    copy::symbol_missing_source(name),
+                    Some(copy::symbol_missing_hint_source(path)),
                     ctx.now_ms,
                 );
                 Vec::new()
@@ -272,10 +288,12 @@ impl WorkbenchState {
                 }
                 "cmd.toggle-theme" => self.dispatch_preferences(WorkbenchAction::CycleTheme, ctx),
                 other => {
-                    self.toasts.push(
+                    self.toasts.push_ui(
                         ToastLevel::Warning,
-                        copy::command_unavailable(other),
-                        Some(copy::COMMAND_UNAVAILABLE_HINT.to_owned()),
+                        copy::command_unavailable_source(other),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::COMMAND_UNAVAILABLE_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     Vec::new()

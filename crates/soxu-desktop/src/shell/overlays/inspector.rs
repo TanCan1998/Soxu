@@ -131,7 +131,7 @@ fn render_diagnostics(
     match &data.diagnostics {
         Load::Idle => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::DIAGNOSTICS_LOADING, palette)),
-        Load::Failed(reason) => block.child(
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.semantic_danger)
@@ -347,7 +347,7 @@ fn render_history(
     match &data.history {
         Load::Idle => block.child(note_line(e2::HISTORY_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::HISTORY_LOADING, palette)),
-        Load::Failed(reason) => block.child(
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.semantic_danger)

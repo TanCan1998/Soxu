@@ -89,7 +89,9 @@ impl OverlayHost {
                     || self.rewind.session_id.as_ref() != Some(&listed.session_id)
                 {
                     self.rewind.checkpoints =
-                        Load::Failed(crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH.to_owned());
+                        Load::localized(crate::i18n::LocalizedSource::from_localized(
+                            crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH,
+                        ));
                     cx.notify();
                     return true;
                 }
@@ -117,13 +119,16 @@ impl OverlayHost {
                 {
                     Load::Ready(plan.clone())
                 } else {
-                    Load::Failed(crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH.to_owned())
+                    Load::localized(crate::i18n::LocalizedSource::from_localized(
+                        crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH,
+                    ))
                 };
             }
             (PendingRequestKind::RewindExecute, RpcResultData::RewindExecuted(record)) => {
                 self.rewind.invalidate();
                 self.rewind.error =
                     (!record.summary.trim().is_empty()).then(|| record.summary.clone());
+                self.rewind.error_source = None;
                 self.rewind.checkpoints = Load::Idle;
             }
             (PendingRequestKind::CommitPreview, RpcResultData::StructuredCommitPreviewed(plan)) => {
@@ -140,7 +145,9 @@ impl OverlayHost {
                 {
                     Load::Ready(plan.clone())
                 } else {
-                    Load::Failed(crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH.to_owned())
+                    Load::localized(crate::i18n::LocalizedSource::from_localized(
+                        crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH,
+                    ))
                 };
             }
             (
@@ -150,6 +157,7 @@ impl OverlayHost {
                 self.commit.preview = Load::Idle;
                 self.commit.error =
                     (!record.summary.trim().is_empty()).then(|| record.summary.clone());
+                self.commit.error_source = None;
             }
             (PendingRequestKind::GitOperationStatus, RpcResultData::GitOperationStatus(record)) => {
                 if let Some(RequestContext::GitOperationStatus(query)) = context
@@ -161,6 +169,7 @@ impl OverlayHost {
                     && self.commit.workspace_id.as_ref() == Some(&query.workspace_id)
                 {
                     self.commit.error = Some(record.summary.clone());
+                    self.commit.error_source = None;
                 }
             }
             (
@@ -181,12 +190,26 @@ impl OverlayHost {
         true
     }
 
-    /// 回填失败原因；返回 `true` 表示该失败已被浮层消费。
+    #[allow(dead_code)]
+    /// 回填失败原因（原始外部文本）；返回 `true` 表示该失败已被浮层消费。
     pub(in crate::shell) fn apply_failure(
         &mut self,
         kind: PendingRequestKind,
         context: Option<&RequestContext>,
         message: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_failure_with_source(kind, context, message, None, cx)
+    }
+
+    /// 回填带显式来源的失败原因：外部/原始文本 `source=None` 逐字保留，
+    /// UI 模板/组合错误使用 `Some(source)` 在语言切换时重渲染。
+    pub(in crate::shell) fn apply_failure_with_source(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<&RequestContext>,
+        message: &str,
+        source: Option<&crate::i18n::LocalizedSource>,
         cx: &mut Context<Self>,
     ) -> bool {
         if matches!(
@@ -200,28 +223,48 @@ impl OverlayHost {
         }
         match kind {
             PendingRequestKind::EnvironmentDiagnostics => {
-                self.inspector.diagnostics = Load::Failed(message.to_owned());
+                self.inspector.diagnostics = match source {
+                    Some(source) => Load::localized(source.clone()),
+                    None => Load::Failed(message.to_owned()),
+                };
             }
             PendingRequestKind::NativeHistory => {
-                self.inspector.history = Load::Failed(message.to_owned());
+                self.inspector.history = match source {
+                    Some(source) => Load::localized(source.clone()),
+                    None => Load::Failed(message.to_owned()),
+                };
             }
             PendingRequestKind::RewindCheckpoints => {
-                self.rewind.checkpoints = Load::Failed(message.to_owned());
+                self.rewind.checkpoints = match source {
+                    Some(source) => Load::localized(source.clone()),
+                    None => Load::Failed(message.to_owned()),
+                };
             }
             PendingRequestKind::RewindPreview => {
-                self.rewind.preview = Load::Failed(message.to_owned());
+                self.rewind.preview = match source {
+                    Some(source) => Load::localized(source.clone()),
+                    None => Load::Failed(message.to_owned()),
+                };
             }
             PendingRequestKind::RewindExecute => {
                 self.rewind.error = Some(message.to_owned());
+                self.rewind.error_source = source.cloned();
             }
             PendingRequestKind::CommitPreview => {
-                self.commit.preview = Load::Failed(message.to_owned());
+                self.commit.preview = match source {
+                    Some(source) => Load::localized(source.clone()),
+                    None => Load::Failed(message.to_owned()),
+                };
             }
             PendingRequestKind::CommitExecute => {
                 self.commit.error = Some(message.to_owned());
+                self.commit.error_source = source.cloned();
             }
             PendingRequestKind::PairingOffer => {
-                self.pairing.offer = Load::Failed(message.to_owned());
+                self.pairing.offer = match source {
+                    Some(source) => Load::localized(source.clone()),
+                    None => Load::Failed(message.to_owned()),
+                };
                 self.pairing.requested = None;
             }
             _ => return false,

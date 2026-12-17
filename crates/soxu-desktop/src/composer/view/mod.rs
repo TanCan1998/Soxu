@@ -204,6 +204,8 @@ pub struct ComposerView {
     pub(crate) connected: bool,
     pub(crate) switch_pending: BTreeSet<String>,
     pub(crate) inline_status: Option<(bool, String)>,
+    /// 内联状态的显式结构化来源；`None` 表示原始/外部文本。
+    pub(crate) inline_status_source: Option<crate::i18n::LocalizedSource>,
     pub(crate) control_focuses: BTreeMap<String, FocusHandle>,
     cache_slot: Option<CacheSlot>,
     panel_geometry: Option<ComposerGeometry>,
@@ -251,6 +253,7 @@ impl ComposerView {
             connected: false,
             switch_pending: BTreeSet::new(),
             inline_status: None,
+            inline_status_source: None,
             control_focuses: BTreeMap::new(),
             cache_slot: None,
             panel_geometry: None,
@@ -270,10 +273,37 @@ impl ComposerView {
         self
     }
 
+    /// 写入带结构化来源的内联状态（切换语言时按当前语言重渲染）。
+    pub(crate) fn set_inline_status_source(
+        &mut self,
+        ok: bool,
+        source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        let text = source.render();
+        self.inline_status = Some((ok, text));
+        self.inline_status_source = Some(source);
+        cx.notify();
+    }
+
+    /// 写入原始内联状态（外部/用户文本，不随语言切换重渲染）。
+    pub(crate) fn set_inline_status_raw(&mut self, ok: bool, message: impl Into<String>) {
+        self.inline_status = Some((ok, message.into()));
+        self.inline_status_source = None;
+    }
+
+    /// 清空内联状态及来源。
+    pub(crate) fn clear_inline_status(&mut self) {
+        self.inline_status = None;
+        self.inline_status_source = None;
+    }
+
     /// 语言切换后就地重渲染输入舱已存储的提示文案（不重建编辑器/草稿/焦点）。
     pub(crate) fn relocalize(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, message)) = &mut self.inline_status {
-            crate::i18n::relocalize_owned(message);
+        if let Some(source) = &self.inline_status_source
+            && let Some((_, message)) = &mut self.inline_status
+        {
+            *message = source.render();
         }
         if let Some(hint) = &mut self.lost_controls {
             hint.relocalize();
@@ -383,7 +413,7 @@ impl ComposerView {
             self.sessionless_draft = next.clone();
         }
         self.autocomplete = autocomplete_model::compute(&next, &self.agents);
-        self.inline_status = None;
+        self.clear_inline_status();
         self.note_draft_changed(window, cx);
         cx.notify();
     }
@@ -429,7 +459,7 @@ impl ComposerView {
             self.sessionless_draft = value.clone();
         }
         self.autocomplete = autocomplete_model::compute(&value, &self.agents);
-        self.inline_status = None;
+        self.clear_inline_status();
         self.note_draft_changed(window, cx);
         cx.notify();
     }

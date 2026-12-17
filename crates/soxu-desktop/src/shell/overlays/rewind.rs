@@ -38,7 +38,11 @@ pub(super) fn render(
     column = if data.scope == RewindScope::Checkpoint {
         column.child(render_list(data, palette, hooks))
     } else {
-        column.child(safety_field.clone())
+        column.child(crate::ui::input_refresh::PlaceholderInput::new(
+            safety_field,
+            e2::REWIND_SAFETY_ID,
+            palette,
+        ))
     };
     column = column.child(render_preview(data, palette, hooks));
     column.child(render_footer(data, palette, hooks))
@@ -85,7 +89,7 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
     match &data.checkpoints {
         Load::Idle => block.child(note_line(e2::REWIND_CHECKPOINT_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::REWIND_CHECKPOINT_LOADING, palette)),
-        Load::Failed(reason) => block.child(
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.semantic_danger)
@@ -141,7 +145,7 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
     match &data.preview {
         Load::Idle => note_line(e2::REWIND_PLAN_IDLE, palette),
         Load::Loading => note_line(e2::REWIND_PLAN_LOADING, palette),
-        Load::Failed(reason) => div()
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => div()
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.semantic_danger)
             .child(reason.clone()),

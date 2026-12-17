@@ -23,15 +23,28 @@ pub(in crate::shell) enum Load<T> {
     Loading,
     /// 成功载荷。
     Ready(T),
-    /// 失败原因（中文，可直接展示）。
+    /// 失败原因（外部/原始文本，可直接展示；切换语言保持原样）。
     Failed(String),
+    /// UI 生成的结构化失败原因（按当前语言重渲染）。
+    Localized {
+        /// 当前语言渲染结果。
+        text: String,
+        /// 显式结构化来源。
+        source: crate::i18n::LocalizedSource,
+    },
 }
 
 impl<T> Load<T> {
-    /// 语言切换后就地重渲染失败原因（成功载荷与状态不受影响）。
+    /// 由结构化 UI 来源构造失败态。
+    pub(in crate::shell) fn localized(source: crate::i18n::LocalizedSource) -> Self {
+        let text = source.render();
+        Self::Localized { text, source }
+    }
+
+    /// 语言切换后仅重渲染带显式 UI 来源的失败原因；外部文本逐字保留。
     pub(in crate::shell) fn relocalize(&mut self) {
-        if let Self::Failed(reason) = self {
-            crate::i18n::relocalize_owned(reason);
+        if let Self::Localized { text, source } = self {
+            *text = source.render();
         }
     }
 
@@ -49,6 +62,7 @@ impl<T> Load<T> {
     pub(in crate::shell) fn error(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason.as_str()),
+            Self::Localized { text, .. } => Some(text.as_str()),
             _ => None,
         }
     }

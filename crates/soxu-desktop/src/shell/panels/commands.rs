@@ -70,9 +70,9 @@ impl WorkbenchShell {
                     self.composer.update(cx, |composer, cx| {
                         composer.append_quote(&formatted, window, cx);
                     });
-                    self.toasts_push(
+                    self.toasts_push_ui_raw_detail(
                         ToastLevel::Info,
-                        copy::ANN_CONFIRMED.to_owned(),
+                        crate::i18n::LocalizedSource::from_localized(copy::ANN_CONFIRMED),
                         Some(anchor),
                         cx,
                     );

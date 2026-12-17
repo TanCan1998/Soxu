@@ -274,7 +274,11 @@ impl TimelineView {
                 .border_1()
                 .border_color(palette.border_strong)
                 .bg(palette.surface_canvas)
-                .child(custom_field),
+                .child(crate::ui::input_refresh::PlaceholderInput::new(
+                    &custom_field,
+                    text::ASK_OTHER_PLACEHOLDER,
+                    palette,
+                )),
         );
 
         let mut nav = div()

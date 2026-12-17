@@ -29,6 +29,7 @@ impl LateEvents {
 
 mod chrome;
 mod connection;
+mod input_state;
 mod locale_switch;
 mod panels;
 mod remote_repaint;

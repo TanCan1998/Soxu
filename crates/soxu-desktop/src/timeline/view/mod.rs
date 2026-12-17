@@ -84,6 +84,8 @@ pub(super) struct ApprovalUiState {
     pub(super) pending: bool,
     pub(super) pending_action: Option<ApprovalResolutionKind>,
     pub(super) error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub(super) error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -92,6 +94,8 @@ pub(super) struct AskUiState {
     pub(super) selections: BTreeMap<String, BTreeSet<String>>,
     pub(super) pending: bool,
     pub(super) error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub(super) error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 /// 首帧布局前的保守高度估算。
@@ -316,6 +320,7 @@ impl TimelineView {
         state.pending = false;
         state.pending_action = None;
         state.error = error;
+        state.error_source = None;
         if state.error.is_none() {
             self.collapse_started
                 .entry(approval_id.to_owned())
@@ -329,6 +334,46 @@ impl TimelineView {
         let state = self.ask_ui.entry(request_id.to_owned()).or_default();
         state.pending = false;
         state.error = error;
+        state.error_source = None;
+        if state.error.is_none() {
+            self.collapse_started
+                .entry(request_id.to_owned())
+                .or_insert_with(Instant::now);
+        }
+        cx.notify();
+    }
+
+    /// 审批请求失败（结构化 UI 来源）。
+    pub fn approval_settled_source(
+        &mut self,
+        approval_id: &str,
+        source: Option<crate::i18n::LocalizedSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.approval_ui.entry(approval_id.to_owned()).or_default();
+        state.pending = false;
+        state.pending_action = None;
+        state.error = source.as_ref().map(crate::i18n::LocalizedSource::render);
+        state.error_source = source;
+        if state.error.is_none() {
+            self.collapse_started
+                .entry(approval_id.to_owned())
+                .or_insert_with(Instant::now);
+        }
+        cx.notify();
+    }
+
+    /// 结构化提问请求失败（结构化 UI 来源）。
+    pub fn ask_settled_source(
+        &mut self,
+        request_id: &str,
+        source: Option<crate::i18n::LocalizedSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.ask_ui.entry(request_id.to_owned()).or_default();
+        state.pending = false;
+        state.error = source.as_ref().map(crate::i18n::LocalizedSource::render);
+        state.error_source = source;
         if state.error.is_none() {
             self.collapse_started
                 .entry(request_id.to_owned())
@@ -349,42 +394,39 @@ impl TimelineView {
     pub(super) fn text_field_for(
         &mut self,
         key: &str,
-        placeholder: impl Into<gpui::SharedString>,
+        _placeholder: impl Into<gpui::SharedString>,
         cx: &mut Context<Self>,
     ) -> Entity<TextField> {
-        let placeholder = placeholder.into();
         if let Some(field) = self.text_fields.get(key) {
             return field.clone();
         }
-        let field = cx.new(|cx| TextField::new(placeholder, cx));
+        // 占位文案由渲染层按当前语言叠加，避免语言切换时重建实体丢失编辑态。
+        let field = cx.new(|cx| TextField::new("", cx));
         self.text_fields.insert(key.to_owned(), field.clone());
         field
     }
 
+    #[cfg(test)]
+    pub(crate) fn text_field_for_test(
+        &mut self,
+        key: &str,
+        placeholder: impl Into<gpui::SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextField> {
+        self.text_field_for(key, placeholder, cx)
+    }
+
     /// 语言切换后就地重渲染卡片内已存储的错误文案与卡片输入占位（保留输入文本/焦点）。
-    pub fn relocalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn relocalize(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         for state in self.approval_ui.values_mut() {
-            if let Some(error) = &mut state.error {
-                crate::i18n::relocalize_owned(error);
+            if let (Some(source), Some(error)) = (&state.error_source, &mut state.error) {
+                *error = source.render();
             }
         }
         for state in self.ask_ui.values_mut() {
-            if let Some(error) = &mut state.error {
-                crate::i18n::relocalize_owned(error);
+            if let (Some(source), Some(error)) = (&state.error_source, &mut state.error) {
+                *error = source.render();
             }
-        }
-        let keys: Vec<String> = self.text_fields.keys().cloned().collect();
-        for key in keys {
-            let Some(old) = self.text_fields.get(&key).cloned() else {
-                continue;
-            };
-            let placeholder = if key.starts_with("approval-guidance:") {
-                crate::timeline::text::APPROVAL_GUIDANCE_PLACEHOLDER.text()
-            } else {
-                crate::timeline::text::ASK_OTHER_PLACEHOLDER.text()
-            };
-            let next = crate::ui::input_refresh::refresh_text_field(&old, placeholder, window, cx);
-            self.text_fields.insert(key, next);
         }
         cx.notify();
     }

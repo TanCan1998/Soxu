@@ -59,27 +59,7 @@ pub enum PtyState {
 
 impl PtyState {
     /// 语言切换后就地重渲染原因/摘要/修复建议。
-    pub fn relocalize(&mut self) {
-        match self {
-            Self::Closed { reason } => crate::i18n::relocalize_owned(reason),
-            Self::Failed {
-                summary,
-                remediation,
-            }
-            | Self::Unavailable {
-                summary,
-                remediation,
-            }
-            | Self::Denied {
-                summary,
-                remediation,
-            } => {
-                crate::i18n::relocalize_owned(summary);
-                crate::i18n::relocalize_owned(remediation);
-            }
-            Self::Idle | Self::Opening | Self::Running | Self::Exited { .. } => {}
-        }
-    }
+    pub fn relocalize(&mut self) {}
 
     /// 是否可写入。
     pub fn accepts_input(&self) -> bool {
@@ -196,12 +176,6 @@ impl TerminalState {
     pub fn relocalize(&mut self) {
         for view in self.sessions.values_mut() {
             view.state.relocalize();
-            if let Some(notice) = &mut view.notice {
-                crate::i18n::relocalize_owned(notice);
-            }
-            if let Some(notice) = &mut view.resize_notice {
-                crate::i18n::relocalize_owned(notice);
-            }
         }
     }
 

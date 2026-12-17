@@ -171,12 +171,13 @@ impl WorkbenchShell {
         self.now_ms = self.now_ms.saturating_add(120);
         self.expire_first_message(cx);
         for request in self.interrupts.expire(self.now_ms) {
-            let message = copy::interrupt_idle_timeout(request.session_id);
-            self.composer
-                .update(cx, |composer, cx| composer.submit_failed(&message, cx));
-            self.toasts_push(
+            let message = copy::interrupt_idle_timeout_source(request.session_id);
+            self.composer.update(cx, |composer, cx| {
+                composer.submit_failed_source(message.clone(), cx)
+            });
+            self.toasts_push_ui(
                 ToastLevel::Danger,
-                copy::INTERRUPT_FAILED.to_owned(),
+                crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_FAILED),
                 Some(message),
                 cx,
             );

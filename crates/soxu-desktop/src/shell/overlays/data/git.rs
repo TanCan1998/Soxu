@@ -19,6 +19,8 @@ pub(in crate::shell) struct CommitData {
     pub draft: CommitDraft,
     pub preview: Load<CommitPlanPreview>,
     pub error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedSource>,
     pub revision: u64,
 }
 
@@ -145,6 +147,8 @@ pub(in crate::shell) struct RewindData {
     pub scope: RewindScope,
     pub preview: Load<RewindPlanPreview>,
     pub error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedSource>,
     pub revision: u64,
     pub target_generation: u64,
     safety_id: String,

@@ -303,7 +303,11 @@ pub(crate) fn annotation_bar<V: PanelHost>(
                         .debug_selector(|| "annotation-input".into())
                         .flex_1()
                         .min_w_0()
-                        .child(field.clone()),
+                        .child(crate::ui::input_refresh::PlaceholderInput::new(
+                            field,
+                            copy::ANN_PLACEHOLDER,
+                            palette,
+                        )),
                 )
                 .child(action(
                     copy::ANN_CONFIRM,

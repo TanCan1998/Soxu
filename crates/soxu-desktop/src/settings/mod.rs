@@ -25,3 +25,8 @@ pub(crate) use view::{SettingsHooks, render_interactive};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn last_accent_field_for_test() -> Option<gpui::Entity<soxu_ui::text_input::TextField>> {
+    sections::appearance::last_accent_field_for_test()
+}

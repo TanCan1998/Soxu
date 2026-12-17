@@ -201,7 +201,11 @@ impl ComposerView {
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.queue.remove(index);
         }
-        self.inline_status = Some((true, copy::STATUS_WITHDRAW_REQUESTED.to_owned()));
+        self.set_inline_status_source(
+            true,
+            crate::i18n::LocalizedSource::from_localized(copy::STATUS_WITHDRAW_REQUESTED),
+            cx,
+        );
         cx.emit(ComposerEvent::CancelQueued {
             session_id: session_id.to_owned(),
             queue_id: queue_id.to_owned(),

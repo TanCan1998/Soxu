@@ -49,24 +49,7 @@ pub enum ScriptsLoadState {
 impl ScriptsLoadState {
     /// 语言切换后就地重渲染摘要与修复建议。
     pub fn relocalize(&mut self) {
-        match self {
-            Self::Failed {
-                summary,
-                remediation,
-            }
-            | Self::Unavailable {
-                summary,
-                remediation,
-            }
-            | Self::Denied {
-                summary,
-                remediation,
-            } => {
-                crate::i18n::relocalize_owned(summary);
-                crate::i18n::relocalize_owned(remediation);
-            }
-            Self::Idle | Self::Loading | Self::Ready => {}
-        }
+        // 外部错误原文保持逐字不变；UI 结构化来源另行渲染。
     }
 
     /// 是否为可直接渲染列表的状态。
@@ -335,16 +318,5 @@ impl ScriptsState {
     /// 语言切换后就地重渲染清单/条目/详情中已存储的文案。
     pub fn relocalize(&mut self) {
         self.load.relocalize();
-        for entry in &mut self.entries {
-            if let Some(error) = &mut entry.last_error {
-                crate::i18n::relocalize_owned(error);
-            }
-        }
-        if let Some(detail) = &mut self.detail
-            && let Some((summary, remediation)) = &mut detail.error
-        {
-            crate::i18n::relocalize_owned(summary);
-            crate::i18n::relocalize_owned(remediation);
-        }
     }
 }

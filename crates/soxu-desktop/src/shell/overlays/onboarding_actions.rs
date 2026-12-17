@@ -103,9 +103,16 @@ impl super::super::WorkbenchShell {
 
     /// 完成标记写入失败的可见反馈（弹窗内已同步展示，这里再做一次全局提示）。
     fn report_onboarding_persist(&mut self, error: Option<String>, cx: &mut gpui::Context<Self>) {
-        let Some(message) = error else {
+        if error.is_none() {
             return;
-        };
-        self.toasts_push(ToastLevel::Danger, message, None, cx);
+        }
+        self.toasts_push_ui(
+            ToastLevel::Danger,
+            crate::i18n::LocalizedSource::from_localized(
+                crate::i18n::wave_e2_text::ONBOARDING_PERSIST_FAILED,
+            ),
+            None,
+            cx,
+        );
     }
 }

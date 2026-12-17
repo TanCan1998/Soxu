@@ -22,10 +22,12 @@ impl WorkbenchShell {
             .map(|workspace| workspace.workspace_id.clone())
             .collect();
         if self.state.reconcile_workspaces(&known) {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Info,
-                copy::SELECTED_WORKSPACE_REMOVED.to_owned(),
-                Some(copy::SELECTED_WORKSPACE_REMOVED_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::SELECTED_WORKSPACE_REMOVED),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::SELECTED_WORKSPACE_REMOVED_HINT,
+                )),
                 cx,
             );
         }
@@ -112,10 +114,10 @@ impl WorkbenchShell {
             );
         } else if let Err(kind) = self.preferences.try_persist() {
             // 离线落盘失败必须可见：否则用户以为已保存，重启后静默回退。
-            self.push_error_toast(
+            self.push_error_toast_ui(
                 crate::i18n::text::PREF_SAVE_FAILED,
-                copy::pref_persist_failed_detail(format!("{kind:?}")),
-                copy::PREF_PERSIST_FAILED_HINT.to_owned(),
+                copy::pref_persist_failed_detail_source(format!("{kind:?}")),
+                crate::i18n::LocalizedSource::from_localized(copy::PREF_PERSIST_FAILED_HINT),
                 cx,
             );
         }
@@ -174,17 +176,13 @@ impl WorkbenchShell {
         if let Some(connection) = &self.connection {
             connection.set_locale(self.i18n.active_locale());
         }
-        self.refresh_input_placeholders(window, cx);
         self.state.toasts.relocalize_all();
-        if let Some(error) = &mut self.daemon.status.last_error {
-            crate::i18n::relocalize_owned(error);
-        }
         self.state.pairing.relocalize();
         self.state.right_panel.relocalize();
         if let Some(panel) = &mut self.schedule_panel
-            && let Some(error) = &mut panel.error
+            && let (Some(source), Some(error)) = (&panel.error_source, &mut panel.error)
         {
-            crate::i18n::relocalize_owned(error);
+            *error = source.render();
         }
         let snapshot = self.daemon.projection.snapshot().map(Arc::clone);
         self.rebuild_catalog(snapshot.as_deref());
@@ -207,41 +205,6 @@ impl WorkbenchShell {
         self.publish_right_panel(cx);
         self.sync_fields(cx);
         cx.notify();
-    }
-
-    /// 重建可随语言切换更新的单行输入实体（保留值/焦点），并让浮层/右栏/时间线共享新句柄。
-    fn refresh_input_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = crate::ui::input_refresh::refresh_text_field(
-            &self.search_field,
-            copy::SEARCH_PLACEHOLDER.text(),
-            window,
-            cx,
-        );
-        let settings = crate::ui::input_refresh::refresh_text_field(
-            &self.settings_field,
-            copy::SETTINGS_SEARCH_PLACEHOLDER.text(),
-            window,
-            cx,
-        );
-        let pairing = crate::ui::input_refresh::refresh_text_field(
-            &self.pairing_field,
-            copy::PAIRING_PLACEHOLDER.text(),
-            window,
-            cx,
-        );
-        self.search_field = search.clone();
-        self.settings_field = settings.clone();
-        self.pairing_field = pairing.clone();
-        let filters = self
-            .right_panel
-            .update(cx, |panel, cx| panel.refresh_inputs(window, cx));
-        self.diff_filter_field = filters[0].clone();
-        self.file_filter_field = filters[1].clone();
-        self.scripts_filter_field = filters[2].clone();
-        self.overlay_host.update(cx, |host, cx| {
-            host.refresh_inputs(search, settings, pairing, window, cx);
-        });
-        self.rebind_input_subscriptions(window, cx);
     }
 
     /// 重建搜索、设置、配对与右栏过滤输入框事件订阅。
@@ -315,13 +278,15 @@ impl WorkbenchShell {
             .update(cx, |composer, cx| composer.set_connected(connected, cx));
         if !connected {
             for request in self.interrupts.drain() {
-                let message = copy::INTERRUPT_DISCONNECTED.to_owned();
-                self.composer
-                    .update(cx, |composer, cx| composer.submit_failed(&message, cx));
-                self.toasts_push(
+                let message =
+                    crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_DISCONNECTED);
+                self.composer.update(cx, |composer, cx| {
+                    composer.submit_failed_source(message.clone(), cx)
+                });
+                self.toasts_push_ui(
                     ToastLevel::Warning,
-                    copy::interrupt_cancelled(request.session_id),
-                    Some(message.clone()),
+                    copy::interrupt_cancelled_source(request.session_id),
+                    Some(message),
                     cx,
                 );
             }

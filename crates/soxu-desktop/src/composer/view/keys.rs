@@ -140,8 +140,7 @@ impl ComposerView {
             return;
         };
         if session.lifecycle == soxu_protocol::TurnLifecycleState::Preparing {
-            self.inline_status = Some((false, support::status_preparing()));
-            cx.notify();
+            self.set_inline_status_source(false, support::status_preparing_source(), cx);
             return;
         }
         if !Self::can_send_connected(self.connected, cx) {
@@ -157,7 +156,11 @@ impl ComposerView {
         let handoff = session.state.handoff.selection().cloned();
         let handoff_scope = handoff.as_ref().map(|_| session.state.handoff.scope());
         let lifecycle = session.lifecycle;
-        self.inline_status = Some((true, copy::STATUS_WAITING_ACK.to_owned()));
+        self.set_inline_status_source(
+            true,
+            crate::i18n::LocalizedSource::from_localized(copy::STATUS_WAITING_ACK),
+            cx,
+        );
         cx.emit(ComposerEvent::Submit {
             session_id,
             text,
@@ -255,9 +258,12 @@ impl ComposerView {
             let Some(selection) =
                 support::default_handoff_selection(&value, &self.agents, &self.models)
             else {
-                self.inline_status = Some((false, copy::status_handoff_no_model(&value)));
                 self.autocomplete = None;
-                cx.notify();
+                self.set_inline_status_source(
+                    false,
+                    copy::status_handoff_no_model_source(&value),
+                    cx,
+                );
                 return true;
             };
             self.set_handoff(

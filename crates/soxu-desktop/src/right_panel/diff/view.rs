@@ -131,7 +131,12 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                     WorkbenchAction::ToggleDiffViewMode,
                     cx,
                 ))
-                .child(widgets::filter_slot("diff-filter", field))
+                .child(widgets::filter_slot(
+                    "diff-filter",
+                    field,
+                    crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
+                    palette,
+                ))
                 .child(widgets::toolbar_chip(
                     "diff-refresh",
                     copy::COMMON_REFRESH,

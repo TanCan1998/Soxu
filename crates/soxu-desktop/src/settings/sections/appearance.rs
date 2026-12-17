@@ -218,13 +218,11 @@ struct AccentInteraction {
 impl RenderOnce for CustomAccentField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shell = self.shell.clone();
-        let field_key = gpui::SharedString::from(format!(
-            "settings-accent-field:{}",
-            crate::i18n::runtime_locale()
-        ));
+        // 键与语言无关：切换语言复用同一输入实体，保留未提交草稿与焦点。
+        let field_key = gpui::SharedString::from("settings-accent-field");
         let interaction = window.use_keyed_state(field_key, cx, |window, cx| {
             let field = cx.new(|cx| {
-                let mut field = TextField::new(e2::ACCENT_HEX_FORMAT.text(), cx);
+                let mut field = TextField::new("", cx);
                 field.set_value(&self.saved, cx);
                 field
             });
@@ -257,6 +255,10 @@ impl RenderOnce for CustomAccentField {
         });
         let state = interaction.read(cx);
         let field = state.field.clone();
+        #[cfg(test)]
+        LAST_ACCENT_FIELD.with(|slot| {
+            *slot.borrow_mut() = Some(field.downgrade());
+        });
         if state.saved != self.saved {
             // 同步复位或外部回填，同时保留输入实体及其焦点。
             interaction.update(cx, |state, _| state.saved.clone_from(&self.saved));
@@ -281,7 +283,11 @@ impl RenderOnce for CustomAccentField {
                         div()
                             .debug_selector(|| "settings-accent-hex".into())
                             .w(px(spacing::SPACE_8_PX * 3.0))
-                            .child(field),
+                            .child(crate::ui::input_refresh::PlaceholderInput::new(
+                                &field,
+                                e2::ACCENT_HEX_FORMAT,
+                                &self.palette,
+                            )),
                     )
                     .child(
                         div()
@@ -308,6 +314,17 @@ impl RenderOnce for CustomAccentField {
                 )
             })
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST_ACCENT_FIELD: std::cell::RefCell<Option<gpui::WeakEntity<TextField>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn last_accent_field_for_test() -> Option<gpui::Entity<TextField>> {
+    LAST_ACCENT_FIELD.with(|slot| slot.borrow().as_ref().and_then(gpui::WeakEntity::upgrade))
 }
 
 fn apply_accent(

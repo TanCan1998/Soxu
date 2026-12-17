@@ -102,20 +102,7 @@ pub enum DiffLoadState {
 impl DiffLoadState {
     /// 语言切换后就地重渲染摘要与修复建议。
     pub fn relocalize(&mut self) {
-        match self {
-            Self::Failed {
-                summary,
-                remediation,
-            }
-            | Self::Unavailable {
-                summary,
-                remediation,
-            } => {
-                crate::i18n::relocalize_owned(summary);
-                crate::i18n::relocalize_owned(remediation);
-            }
-            Self::Idle | Self::Loading | Self::Ready => {}
-        }
+        // 外部错误原文保持逐字不变；UI 结构化来源另行渲染。
     }
 
     /// 失败（含降级）的错误体。
@@ -242,20 +229,7 @@ pub enum CheckpointListState {
 impl CheckpointListState {
     /// 语言切换后就地重渲染摘要与修复建议。
     pub fn relocalize(&mut self) {
-        match self {
-            Self::Failed {
-                summary,
-                remediation,
-            }
-            | Self::Unavailable {
-                summary,
-                remediation,
-            } => {
-                crate::i18n::relocalize_owned(summary);
-                crate::i18n::relocalize_owned(remediation);
-            }
-            Self::Idle | Self::Loading | Self::Ready => {}
-        }
+        // 外部错误原文保持逐字不变；UI 结构化来源另行渲染。
     }
 }
 
@@ -342,9 +316,6 @@ impl DiffState {
         self.checkpoint_load.relocalize();
         if let Some(notice) = &mut self.notice {
             notice.relocalize();
-        }
-        if let Some(error) = &mut self.compare.error {
-            crate::i18n::relocalize_owned(error);
         }
     }
 }

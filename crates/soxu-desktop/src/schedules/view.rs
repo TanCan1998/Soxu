@@ -332,16 +332,32 @@ fn render_form(
     }
     form = form
         .child(kinds)
-        .child(fields.name.clone())
-        .child(fields.value.clone())
+        .child(crate::ui::input_refresh::PlaceholderInput::new(
+            fields.name,
+            e2::SCHEDULE_NAME_PLACEHOLDER,
+            palette,
+        ))
+        .child(crate::ui::input_refresh::PlaceholderInput::new(
+            fields.value,
+            e2::SCHEDULE_VALUE_PLACEHOLDER,
+            palette,
+        ))
         .child(
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_tertiary)
                 .child(kind.hint()),
         )
-        .child(fields.agent.clone())
-        .child(fields.prompt.clone());
+        .child(crate::ui::input_refresh::PlaceholderInput::new(
+            fields.agent,
+            e2::SCHEDULE_AGENT_PLACEHOLDER,
+            palette,
+        ))
+        .child(crate::ui::input_refresh::PlaceholderInput::new(
+            fields.prompt,
+            e2::SCHEDULE_PROMPT_PLACEHOLDER,
+            palette,
+        ));
     if preview.is_empty() {
         form = form.child(
             div()

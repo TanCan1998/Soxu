@@ -312,7 +312,11 @@ fn render_palette(
                             }
                             cx.stop_propagation();
                         })
-                        .child(field.clone())
+                        .child(crate::ui::input_refresh::PlaceholderInput::new(
+                            field,
+                            crate::i18n::text::shell::SEARCH_PLACEHOLDER,
+                            palette,
+                        ))
                 }),
         )
         .child(results)

@@ -123,20 +123,22 @@ impl WorkbenchShell {
                         composer.quick_chat_submit_succeeded(&first.text, &first.chips, window, cx);
                     });
                 }
-                self.toasts_push(
+                self.toasts_push_ui(
                     ToastLevel::Success,
-                    kind.success_label().to_owned(),
+                    crate::i18n::LocalizedSource::from_localized(kind.success_label()),
                     None,
                     cx,
                 );
             }
             _ => {
-                let error = unexpected_result_error();
-                self.fail_first_message(&error.summary_zh, cx);
-                self.push_error_toast(
+                let _ = unexpected_result_error();
+                let source =
+                    crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result");
+                self.fail_first_message_source(&source, cx);
+                self.push_error_toast_ui(
                     kind.failure_title(),
-                    error.summary_zh,
-                    error.remediation_zh,
+                    source,
+                    crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_hint"),
                     cx,
                 );
             }
@@ -167,6 +169,7 @@ impl WorkbenchShell {
         );
     }
 
+    #[allow(dead_code)]
     pub(super) fn fail_first_message(&mut self, message: &str, cx: &mut Context<Self>) {
         if let Some(first) = self.first_message.take() {
             if let Stage::Sending { session_id } = &first.stage
@@ -176,6 +179,24 @@ impl WorkbenchShell {
             }
             self.composer
                 .update(cx, |composer, cx| composer.submit_failed(message, cx));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn fail_first_message_source(
+        &mut self,
+        source: &crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(first) = self.first_message.take() {
+            if let Stage::Sending { session_id } = &first.stage
+                && self.state.tabs.active_id() == Some(session_id.as_str())
+            {
+                self.state.tabs.close(session_id);
+            }
+            self.composer.update(cx, |composer, cx| {
+                composer.submit_failed_source(source.clone(), cx)
+            });
             cx.notify();
         }
     }
@@ -213,12 +234,13 @@ impl WorkbenchShell {
                 cx,
             );
         }
-        let message = copy::first_message_expired();
-        self.fail_first_message(&message, cx);
-        self.push_error_toast(
+        let expired_source =
+            crate::i18n::LocalizedSource::new("legacy.shell.f.first_message_expired");
+        self.fail_first_message_source(&expired_source, cx);
+        self.push_error_toast_ui(
             PendingRequestKind::SubmitTurn.failure_title(),
-            message.clone(),
-            copy::FIRST_MESSAGE_EXPIRED_HINT.to_owned(),
+            expired_source,
+            crate::i18n::LocalizedSource::from_localized(copy::FIRST_MESSAGE_EXPIRED_HINT),
             cx,
         );
     }

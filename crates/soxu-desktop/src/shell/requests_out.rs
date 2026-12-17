@@ -10,10 +10,10 @@ impl WorkbenchShell {
         }
         let kind = PendingRequestKind::GetStateSnapshot;
         let Some(connection) = &self.connection else {
-            self.push_error_toast(
+            self.push_error_toast_ui(
                 kind.failure_title(),
-                copy::DAEMON_THREAD_MISSING.to_owned(),
-                copy::RECONNECT_HINT.to_owned(),
+                crate::i18n::LocalizedSource::from_localized(copy::DAEMON_THREAD_MISSING),
+                crate::i18n::LocalizedSource::from_localized(copy::RECONNECT_HINT),
                 cx,
             );
             return;
@@ -25,13 +25,13 @@ impl WorkbenchShell {
                 self.sync_statusbar(cx);
             }
             Err(error) => {
-                let error = error.actionable();
-                self.push_error_toast(
-                    kind.failure_title(),
-                    error.summary_zh,
-                    error.remediation_zh,
-                    cx,
-                );
+                let summary = error.summary_source();
+                let remediation = error.remediation_source();
+                let actionable = error.actionable();
+                let message_source =
+                    copy::error_detail_source(summary.clone(), remediation.clone());
+                self.on_request_failed_ui(kind, None, None, &actionable, message_source, cx);
+                self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
             }
         }
     }
@@ -44,17 +44,13 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         let Some(connection) = &self.connection else {
-            let error = crate::daemon::transport_error(
-                copy::DAEMON_THREAD_MISSING,
-                copy::DAEMON_THREAD_HINT,
-            );
-            self.on_request_failed(kind, context, None, &error, cx);
-            self.push_error_toast(
-                kind.failure_title(),
-                error.summary_zh,
-                error.remediation_zh,
-                cx,
-            );
+            let summary = crate::i18n::LocalizedSource::from_localized(copy::DAEMON_THREAD_MISSING);
+            let remediation =
+                crate::i18n::LocalizedSource::from_localized(copy::DAEMON_THREAD_HINT);
+            let error = crate::daemon::transport_error(summary.render(), remediation.render());
+            let message_source = copy::error_detail_source(summary.clone(), remediation.clone());
+            self.on_request_failed_ui(kind, context, None, &error, message_source, cx);
+            self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
             return;
         };
         match connection.request(command) {
@@ -63,14 +59,13 @@ impl WorkbenchShell {
                 self.sync_statusbar(cx);
             }
             Err(error) => {
+                let summary = error.summary_source();
+                let remediation = error.remediation_source();
                 let actionable = error.actionable();
-                let (summary, remediation) = (
-                    actionable.summary_zh.clone(),
-                    actionable.remediation_zh.clone(),
-                );
-                self.on_request_failed(kind, context, None, &actionable, cx);
-                let title = kind.failure_title().to_owned();
-                self.push_error_toast(&title, summary, remediation, cx);
+                let message_source =
+                    copy::error_detail_source(summary.clone(), remediation.clone());
+                self.on_request_failed_ui(kind, context, None, &actionable, message_source, cx);
+                self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
             }
         }
     }
@@ -79,20 +74,24 @@ impl WorkbenchShell {
         let session_id = request.session_id.clone();
         let deadline = self.now_ms.saturating_add(INTERRUPT_IDLE_TIMEOUT_MS);
         if !self.interrupts.begin(request.clone(), deadline) {
-            let message = copy::INTERRUPT_DUPLICATE_HINT.to_owned();
+            let message =
+                crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_DUPLICATE_HINT);
             self.composer.update(cx, |composer, cx| {
-                composer.show_pending(&message, cx);
+                composer.show_pending_source(message.clone(), cx);
             });
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                copy::INTERRUPT_DUPLICATE.to_owned(),
+                crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_DUPLICATE),
                 Some(message),
                 cx,
             );
             return;
         }
         self.composer.update(cx, |composer, cx| {
-            composer.show_pending(copy::INTERRUPT_STOPPING, cx);
+            composer.show_pending_source(
+                crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_STOPPING),
+                cx,
+            );
         });
         self.send_request_with_context(
             PendingRequestKind::StopTurn,
@@ -108,7 +107,10 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         self.composer.update(cx, |composer, cx| {
-            composer.show_pending(copy::INTERRUPT_SENDING, cx);
+            composer.show_pending_source(
+                crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_SENDING),
+                cx,
+            );
         });
         // 已确认空闲时发送 `Queue`：正常情况下立即开启新回合；若其它客户端
         // 恰好抢先开启回合，服务端会安全排队而不是再次拒绝 Interrupt。

@@ -182,11 +182,26 @@ impl RequestError {
         }
     }
 
+    /// 面向用户的错误摘要结构化来源（消息类别为 UI 词典项）。
+    pub fn summary_source(&self) -> crate::i18n::LocalizedSource {
+        let message = match self.kind {
+            RequestErrorKind::ChannelFull => copy::daemon::COMMAND_CHANNEL_FULL,
+            RequestErrorKind::ThreadClosed => copy::daemon::NOT_CONNECTED,
+        };
+        crate::i18n::LocalizedSource::new("legacy.daemon.f.busy_unreachable")
+            .with_ui_str("message", message)
+    }
+
+    /// 面向用户的修复建议结构化来源。
+    pub fn remediation_source(&self) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::BUSY_REMEDIATION)
+    }
+
     /// 面向用户的可执行错误（按当前界面语言渲染）。
     pub fn actionable(&self) -> ActionableError {
         transport_error(
-            copy::daemon::busy_unreachable(self.message()),
-            copy::daemon::BUSY_REMEDIATION,
+            self.summary_source().render(),
+            self.remediation_source().render(),
         )
     }
 }

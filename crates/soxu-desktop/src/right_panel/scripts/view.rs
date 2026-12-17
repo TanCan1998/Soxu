@@ -32,7 +32,12 @@ pub(crate) fn scripts_toolbar<V: PanelHost>(
         .border_b_1()
         .border_color(palette.border_hairline)
         .text_size(px(typography::TEXT_MICRO_PX))
-        .child(widgets::filter_slot("scripts-filter", filter))
+        .child(widgets::filter_slot(
+            "scripts-filter",
+            filter,
+            crate::i18n::text::shell::SCRIPT_FILTER_PLACEHOLDER,
+            palette,
+        ))
         .when(!manifest.is_empty(), |bar| {
             bar.child(
                 div()

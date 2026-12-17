@@ -17,10 +17,12 @@ impl WorkbenchState {
                     | WorkbenchAction::RetryTerminal
             )
         {
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Warning,
-                copy::OFFLINE,
-                Some(copy::CONNECT_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::OFFLINE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::CONNECT_HINT,
+                )),
                 ctx.now_ms,
             );
             return Vec::new();

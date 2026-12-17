@@ -76,7 +76,7 @@ fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
         Load::Idle | Load::Loading => {
             column = column.child(note_line(e2::PAIRING_LOADING, palette));
         }
-        Load::Failed(reason) => {
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => {
             column = column.child(
                 div()
                     .text_size(px(typography::TEXT_CAPTION_PX))
@@ -224,7 +224,11 @@ fn render_actions(
         },
         palette,
     ));
-    column = column.child(field.clone());
+    column = column.child(crate::ui::input_refresh::PlaceholderInput::new(
+        field,
+        crate::i18n::text::shell::PAIRING_PLACEHOLDER,
+        palette,
+    ));
     if let Some(message) = state.and_then(PairingModal::claim_message) {
         column = column.child(
             div()
@@ -397,18 +401,21 @@ impl super::super::WorkbenchShell {
         if let RpcResultData::PairingClaimed(response) = result {
             let device_id = response.device_id.clone();
             self.state.pairing.claim_settled(Ok(device_id.clone()));
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Success,
-                e2::pairing_claimed_device(&device_id),
+                e2::pairing_claimed_device_source(device_id.clone()),
                 None,
                 cx,
             );
             // 设备清单只由快照刷新收敛，不在本地伪造在线状态。
             self.dispatch_workbench(WorkbenchAction::RefreshSnapshot, window, cx);
         } else {
-            self.state
-                .pairing
-                .claim_settled(Err(e2::PAIRING_CLAIM_ACK_MISSING.to_owned()));
+            self.state.pairing.claim_settled_with_source(
+                Err(e2::PAIRING_CLAIM_ACK_MISSING.to_owned()),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::PAIRING_CLAIM_ACK_MISSING,
+                )),
+            );
         }
     }
 

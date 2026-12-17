@@ -31,6 +31,8 @@ pub(in crate::shell) struct OnboardingPanel {
     evaluated: bool,
     /// 最近一次完成标记写入失败原因（用户可见，不静默）。
     persist_error: Option<String>,
+    /// 失败原因的显式 UI 结构化来源。
+    persist_error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl Default for OnboardingPanel {
@@ -41,6 +43,7 @@ impl Default for OnboardingPanel {
             store: OnboardingStore::new(None),
             evaluated: false,
             persist_error: None,
+            persist_error_source: None,
         }
     }
 }
@@ -113,14 +116,16 @@ impl OnboardingPanel {
 
     /// 语言切换后就地重渲染已存储的失败原因。
     pub(super) fn relocalize(&mut self) {
-        if let Some(error) = &mut self.persist_error {
-            crate::i18n::relocalize_owned(error);
+        if let (Some(source), Some(error)) = (&self.persist_error_source, &mut self.persist_error) {
+            *error = source.render();
         }
     }
 
     fn persist_completion(&mut self) -> Option<String> {
         let persisted = self.store.mark_completed();
         self.persist_error = (!persisted).then(|| e2::ONBOARDING_PERSIST_FAILED.to_owned());
+        self.persist_error_source = (!persisted)
+            .then(|| crate::i18n::LocalizedSource::from_localized(e2::ONBOARDING_PERSIST_FAILED));
         self.persist_error.clone()
     }
 }

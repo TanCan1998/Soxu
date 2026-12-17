@@ -269,18 +269,22 @@ impl WorkbenchShell {
                     // 用户取消：不产生请求、不打扰。
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
-                        this.push_error_toast(
+                        this.push_error_toast_ui(
                             PendingRequestKind::OpenWorkspace.failure_title(),
-                            copy::workspace_picker_failed(error),
-                            copy::WORKSPACE_PICKER_HINT.to_owned(),
+                            copy::workspace_picker_failed_source(error),
+                            crate::i18n::LocalizedSource::from_localized(
+                                copy::WORKSPACE_PICKER_HINT,
+                            ),
                             cx,
                         );
                     }
                     Err(error) => {
-                        this.push_error_toast(
+                        this.push_error_toast_ui(
                             PendingRequestKind::OpenWorkspace.failure_title(),
-                            copy::workspace_picker_lost(error),
-                            copy::WORKSPACE_PICKER_RETRY.to_owned(),
+                            copy::workspace_picker_lost_source(error),
+                            crate::i18n::LocalizedSource::from_localized(
+                                copy::WORKSPACE_PICKER_RETRY,
+                            ),
                             cx,
                         );
                     }
@@ -419,10 +423,10 @@ impl WorkbenchShell {
                     .right_panel
                     .scripts
                     .mark_failed(script_id, error.summary_zh.clone());
-                self.push_error_toast(
+                self.push_error_toast_external(
                     copy::SCRIPT_ACTION_FAILED,
-                    error.summary_zh.clone(),
-                    error.remediation_zh.clone(),
+                    &error.summary_zh,
+                    &error.remediation_zh,
                     cx,
                 );
             }
@@ -439,10 +443,10 @@ impl WorkbenchShell {
                     .right_panel
                     .terminal
                     .fail_resize(session_id, request_id);
-                self.toasts_push(
+                self.toasts_push_ui(
                     ToastLevel::Info,
-                    copy::PTY_RESIZE_FAILED.to_owned(),
-                    Some(copy::pty_resize_retry(&error.summary_zh)),
+                    crate::i18n::LocalizedSource::from_localized(copy::PTY_RESIZE_FAILED),
+                    Some(copy::pty_resize_retry_source(error.summary_zh.clone())),
                     cx,
                 );
             }

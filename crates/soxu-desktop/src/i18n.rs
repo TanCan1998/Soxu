@@ -162,274 +162,119 @@ pub fn tf(key: &'static str, args: &[(&str, String)]) -> String {
     rendered
 }
 
-/// 已捕获的本地化模板与实参，可在语言切换后重新渲染（Toast/状态提示用）。
+/// 本地化模板实参的显式来源。
+///
+/// 只有明确标记为 [`LocalizedArg::Ui`] 的 UI 生成结构才按当前语言重渲染；
+/// 外部协议/用户文本一律使用 [`LocalizedArg::Raw`]，切换语言时逐字保留，绝不参与
+/// 词典匹配或二次翻译。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalizedArg {
+    /// 外部/协议/用户原始文本（不翻译、不匹配词典）。
+    Raw(String),
+    /// UI 生成的嵌套结构化文案（渲染时按当前语言递归解析）。
+    Ui(Box<LocalizedSource>),
+}
+
+impl LocalizedArg {
+    /// 按当前界面语言渲染实参（Raw 原样返回，Ui 递归解析）。
+    pub fn text(&self) -> String {
+        self.render(0)
+    }
+
+    fn render(&self, depth: usize) -> String {
+        match self {
+            Self::Raw(value) => value.clone(),
+            Self::Ui(source) => source.render_depth(depth.saturating_add(1)),
+        }
+    }
+}
+
+/// UI 生成的结构化本地化文案：词典键 + 显式来源标记的实参。
+///
+/// 渲染总是发生在展示/刷新阶段，因此语言切换后按当前 locale 重新求值；
+/// 外部实参保持逐字不变，UI 标签与模板分隔符随语言切换。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalizedSource {
     /// 词典键。
     pub key: &'static str,
     /// 占位符实参（空键表示按顺序的 `{}` 实参）。
-    pub args: Vec<(String, String)>,
+    pub args: Vec<(String, LocalizedArg)>,
 }
 
 impl LocalizedSource {
+    /// 无实参的词典键。
+    pub fn new(key: &'static str) -> Self {
+        Self {
+            key,
+            args: Vec::new(),
+        }
+    }
+
+    /// 绑定动态键常量。
+    pub fn from_localized(value: LocalizedStr) -> Self {
+        Self::new(value.key())
+    }
+
+    /// 追加外部/原始文本实参（不参与翻译）。
+    pub fn with_raw(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.args
+            .push((name.to_owned(), LocalizedArg::Raw(value.into())));
+        self
+    }
+
+    /// 追加显式来源实参（Raw 或 Ui）。
+    pub fn with_arg(mut self, name: &str, value: LocalizedArg) -> Self {
+        self.args.push((name.to_owned(), value));
+        self
+    }
+
+    /// 追加 UI 生成的结构化实参（按当前语言递归渲染）。
+    pub fn with_ui(mut self, name: &str, source: LocalizedSource) -> Self {
+        self.args
+            .push((name.to_owned(), LocalizedArg::Ui(Box::new(source))));
+        self
+    }
+
+    /// 追加 UI 词典键实参（按当前语言解析）。
+    pub fn with_ui_str(self, name: &str, value: LocalizedStr) -> Self {
+        self.with_ui(name, Self::from_localized(value))
+    }
+
     /// 按当前界面语言重新渲染。
     pub fn render(&self) -> String {
+        self.render_depth(0)
+    }
+
+    fn render_depth(&self, depth: usize) -> String {
+        if depth > MAX_LOCALIZED_SOURCE_DEPTH {
+            return self.key.to_owned();
+        }
         let pairs: Vec<(&str, String)> = self
             .args
             .iter()
-            .map(|(key, value)| (key.as_str(), value.clone()))
+            .map(|(key, value)| (key.as_str(), value.render(depth)))
             .collect();
         tf(self.key, &pairs)
     }
 }
 
-fn match_template(template: &str, value: &str) -> Option<Vec<String>> {
-    // 拆分为 literal segments 与 placeholder tokens。
-    let mut segments = Vec::new();
-    let mut tokens = Vec::new();
-    let mut rest = template;
-    loop {
-        match rest.find('{') {
-            Some(open) => {
-                segments.push(&rest[..open]);
-                let after = &rest[open + 1..];
-                let close = after.find('}')?;
-                tokens.push(&after[..close]);
-                rest = &after[close + 1..];
-            }
-            None => {
-                segments.push(rest);
-                break;
-            }
-        }
-    }
-    if tokens.is_empty() {
-        return None;
-    }
-    fn walk(
-        segments: &[&str],
-        tokens: &[&str],
-        value: &str,
-        seg_index: usize,
-        pos: usize,
-        out: &mut Vec<String>,
-    ) -> bool {
-        let segment = segments[seg_index];
-        let Some(tail) = value.get(pos..) else {
-            return false;
-        };
-        if !tail.starts_with(segment) {
-            return false;
-        }
-        let start = pos + segment.len();
-        if seg_index == tokens.len() {
-            return start == value.len();
-        }
-        let next_segment = segments[seg_index + 1];
-        for end in start..=value.len() {
-            if !value.is_char_boundary(end) {
-                continue;
-            }
-            if value[end..].starts_with(next_segment) {
-                out.push(value[start..end].to_owned());
-                if walk(segments, tokens, value, seg_index + 1, end, out) {
-                    return true;
-                }
-                out.pop();
-            }
-        }
-        false
-    }
-    let mut captures = Vec::with_capacity(tokens.len());
-    if !walk(&segments, &tokens, value, 0, 0, &mut captures) {
-        return None;
-    }
-    Some(captures)
-}
+const MAX_LOCALIZED_SOURCE_DEPTH: usize = 8;
 
-/// 把 `soxu-core` 能力矩阵中的中文档位/思考标签映射到桌面词典 key（不改协议/核心）。
-fn core_profile_label_key(value: &str) -> Option<&'static str> {
-    match value {
-        "规划确认" | "只读规划" | "仅规划分析" => {
-            Some("legacy.composer_f1.permission_plan")
-        }
-        "只读分析" => Some("legacy.composer_f1.permission_analyze"),
-        "询问执行" | "询问确认" | "每次询问" => {
-            Some("legacy.composer_f1.permission_ask")
-        }
-        "自动编辑" | "自动写入" | "自动接受编辑" => Some("legacy.e2.permission_edit"),
-        "完全授权" | "跳过常规确认" | "工作树全权" => {
-            Some("legacy.composer_f1.permission_full")
-        }
-        "自主运行" => Some("legacy.composer_f1.permission_auto"),
-        "低" => Some("legacy.composer.thinking_low"),
-        "中" => Some("legacy.composer.thinking_medium"),
-        "高" => Some("legacy.composer.thinking_high"),
-        "极高" => Some("legacy.composer.thinking_xhigh"),
-        "最高" => Some("legacy.composer.thinking_max"),
-        _ => None,
-    }
-}
-
-fn exact_localized_key(value: &str) -> Option<&'static str> {
-    if let Some(key) = core_profile_label_key(value) {
-        return Some(key);
-    }
-    let active = runtime_locale();
-    let mut locales: Vec<&str> = Vec::with_capacity(generated::LOCALES.len());
-    locales.push(active.as_str());
-    for locale in generated::LOCALES {
-        if locale != active.as_str() {
-            locales.push(locale);
-        }
-    }
-    for locale in locales {
-        if let Some(table) = generated::messages(locale) {
-            for (key, template) in table {
-                if *template == value {
-                    return Some(key);
-                }
-            }
-        }
-    }
+/// 历史兼容入口：不再对任意文本做反向词典/模板猜测。
+///
+/// 外部/协议文本与用户数据不得经过值匹配翻译；UI 生成的组合文案必须用
+/// [`LocalizedSource`] 与显式来源标记重新渲染。
+pub fn capture_localized(_value: &str) -> Option<LocalizedSource> {
     None
 }
 
-const MAX_RELOCALIZE_DEPTH: usize = 4;
-
-fn locate_localized(value: &str) -> Option<LocalizedSource> {
-    locate_localized_depth(value, 0)
-}
-
-fn localize_capture(value: &str, depth: usize) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    if let Some(key) = exact_localized_key(value) {
-        return tr(key).to_owned();
-    }
-    if depth < MAX_RELOCALIZE_DEPTH
-        && let Some(source) = locate_localized_depth(value, depth + 1)
-    {
-        return source.render();
-    }
+/// 历史兼容入口：不再对任意文本做反向词典/模板猜测，原样返回。
+pub fn relocalize_text(value: &str) -> String {
     value.to_owned()
 }
 
-fn locate_localized_depth(value: &str, depth: usize) -> Option<LocalizedSource> {
-    let active = runtime_locale();
-    let mut locales: Vec<&str> = Vec::with_capacity(generated::LOCALES.len());
-    locales.push(active.as_str());
-    for locale in generated::LOCALES {
-        if locale != active.as_str() {
-            locales.push(locale);
-        }
-    }
-    // 1. 精确命中三语词典原值。
-    for locale in &locales {
-        if let Some(table) = generated::messages(locale) {
-            for (key, template) in table {
-                if *template == value {
-                    return Some(LocalizedSource {
-                        key,
-                        args: Vec::new(),
-                    });
-                }
-            }
-        }
-    }
-    // 2. 模板命中：优先字面量更长的模板，降低泛化模板误命中。
-    // 仅允许具备足够字面上下文的模板参与反向匹配；单字符字面量模板（如 `{seconds}s`）
-    // 会把 `AlreadyExists` 之类外部值误识别，除显式结构化拼接模板外一律排除。
-    let is_structural_template = |key: &str| {
-        matches!(
-            key,
-            "legacy.shell.f.error_detail" | "legacy.shell.f.error_toast_title"
-        )
-    };
-    fn template_literal_char_count(template: &str) -> usize {
-        let mut count = 0usize;
-        let mut in_token = false;
-        for ch in template.chars() {
-            match ch {
-                '{' => in_token = true,
-                '}' => in_token = false,
-                _ if !in_token => count += 1,
-                _ => {}
-            }
-        }
-        count
-    }
-    let mut templates: Vec<(&'static str, &'static str)> = Vec::new();
-    for locale in &locales {
-        if let Some(table) = generated::messages(locale) {
-            for (key, template) in table {
-                if !template.contains('{') {
-                    continue;
-                }
-                let literal_len = template_literal_char_count(template);
-                if literal_len < 2 && !is_structural_template(key) {
-                    continue;
-                }
-                templates.push((key, template));
-            }
-        }
-    }
-    templates.sort_by(|left, right| {
-        template_literal_char_count(right.1).cmp(&template_literal_char_count(left.1))
-    });
-    for (key, template) in templates {
-        let Some(captures) = match_template(template, value) else {
-            continue;
-        };
-        let mut args = Vec::new();
-        let mut tokens = Vec::new();
-        let mut rest = template;
-        while let Some(open) = rest.find('{') {
-            let after = &rest[open + 1..];
-            let Some(close) = after.find('}') else {
-                break;
-            };
-            tokens.push(&after[..close]);
-            rest = &after[close + 1..];
-        }
-        for (token, capture) in tokens.into_iter().zip(captures) {
-            let name = token.split(':').next().unwrap_or("");
-            // 实参本身若命中词典原值或嵌套模板（如权限档位名、错误摘要+修复建议），
-            // 一并按当前语言重渲染；递归深度受 `MAX_RELOCALIZE_DEPTH` 限制。
-            let capture = localize_capture(&capture, depth);
-            args.push((name.to_owned(), capture));
-        }
-        let source = LocalizedSource { key, args };
-        let rendered = source.render();
-        if rendered != key && !rendered.is_empty() {
-            return Some(source);
-        }
-    }
-    None
-}
-
-/// 尝试把一段当前/历史语言文本捕获为键 + 实参，供跨语言切换重渲染。
-pub fn capture_localized(value: &str) -> Option<LocalizedSource> {
-    locate_localized(value)
-}
-
-/// 就地重新本地化一段文本；无法匹配词典时原样返回。
-pub fn relocalize_text(value: &str) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    locate_localized(value)
-        .map(|source| source.render())
-        .unwrap_or_else(|| value.to_owned())
-}
-
-/// 若文本命中词典则按当前语言重渲染，否则返回原字符串。
-pub fn relocalize_owned(value: &mut String) {
-    if let Some(source) = locate_localized(value) {
-        *value = source.render();
-    }
-}
+/// 历史兼容入口：不再就地反向匹配文本。
+pub fn relocalize_owned(_value: &mut String) {}
 
 /// 动态本地化字符串值：`pub const NAME: LocalizedStr = LocalizedStr::new("key");`
 /// 每次解析都读取当前界面语言，因此切换语言后无需重建常量。
@@ -645,6 +490,7 @@ pub mod text {
 
     /// 工作台提示与错误文案。
     pub(crate) mod shell {
+        #![allow(dead_code)]
         pub(crate) const INBOX_LABEL: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("shell.sidebar.inbox");
         pub(crate) const SCHEDULES_UNAVAILABLE: crate::i18n::LocalizedStr =
@@ -971,10 +817,131 @@ pub mod text {
             crate::i18n::LocalizedStr::new("legacy.shell.pty_input_unavailable");
         pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.shell.pty_input_unavailable_hint");
+
+        // ---- 显式结构化来源构造器（UI 模板 + Raw/Ui 实参） ----
+        pub(crate) fn error_detail_source(
+            summary: crate::i18n::LocalizedSource,
+            remediation: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_detail")
+                .with_ui("summary", summary)
+                .with_ui("remediation", remediation)
+        }
+        pub(crate) fn error_detail_args(
+            summary: crate::i18n::LocalizedArg,
+            remediation: crate::i18n::LocalizedArg,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_detail")
+                .with_arg("summary", summary)
+                .with_arg("remediation", remediation)
+        }
+        pub(crate) fn error_detail_raw(
+            summary: impl Into<String>,
+            remediation: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_detail")
+                .with_raw("summary", summary)
+                .with_raw("remediation", remediation)
+        }
+        pub(crate) fn error_toast_title_source(
+            title: crate::i18n::LocalizedSource,
+            summary: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_toast_title")
+                .with_ui("title", title)
+                .with_ui("summary", summary)
+        }
+        pub(crate) fn pref_persist_failed_detail_source(
+            kind: impl std::fmt::Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.pref_persist_failed_detail")
+                .with_raw("kind", kind.to_string())
+        }
+        pub(crate) fn workspace_picker_failed_source(
+            error: impl std::fmt::Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_picker_failed")
+                .with_raw("error", error.to_string())
+        }
+        pub(crate) fn workspace_picker_lost_source(
+            error: impl std::fmt::Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_picker_lost")
+                .with_raw("error", error.to_string())
+        }
+        pub(crate) fn session_error_detail_source(
+            session_id: impl Into<String>,
+            remediation: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.session_error_detail")
+                .with_raw("session_id", session_id)
+                .with_raw("", remediation)
+        }
+        pub(crate) fn pty_resize_retry_source(
+            summary: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.pty_resize_retry")
+                .with_raw("", summary)
+        }
+        pub(crate) fn interrupt_prepare_failed_source(
+            message: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.interrupt_prepare_failed")
+                .with_ui("message", message)
+        }
+        pub(crate) fn queue_action_failed_source(
+            action: crate::i18n::LocalizedStr,
+            message: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.queue_action_failed")
+                .with_ui_str("action", action)
+                .with_ui("message", message)
+        }
+        pub(crate) fn queue_promotion_failed_source(
+            message: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.queue_promotion_failed")
+                .with_ui("message", message)
+        }
+        pub(crate) fn workspace_opened_source(
+            project: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_opened")
+                .with_raw("project", project)
+        }
+        pub(crate) fn workspace_opened_detail_source(
+            display: impl Into<String>,
+            branch: impl Into<String>,
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_opened_detail")
+                .with_raw("display", display)
+                .with_raw("branch", branch)
+                .with_raw("path", path)
+        }
+        pub(crate) fn checkpoint_rewind_source(
+            checkpoint_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.checkpoint_rewind")
+                .with_raw("checkpoint_id", checkpoint_id)
+        }
+        pub(crate) fn interrupt_cancelled_source(
+            session_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.interrupt_cancelled")
+                .with_raw("", session_id)
+        }
+        pub(crate) fn interrupt_idle_timeout_source(
+            session_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.interrupt_idle_timeout")
+                .with_raw("", session_id)
+        }
     }
 
     /// 工作台动作和状态反馈。
     pub(crate) mod state {
+        #![allow(dead_code)]
         pub(crate) const OFFLINE: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.state.offline");
         pub(crate) const CONNECT_HINT: crate::i18n::LocalizedStr =
@@ -1137,6 +1104,66 @@ pub mod text {
             crate::i18n::LocalizedStr::new("legacy.state.workspace_registry_disabled");
         pub(crate) const WORKSPACE_REGISTRY_HINT: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.state.workspace_registry_hint");
+
+        pub(crate) fn file_has_no_changes_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.file_has_no_changes")
+                .with_raw("path", path)
+        }
+        pub(crate) fn file_open_failed_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.file_open_failed")
+                .with_raw("path", path)
+        }
+        pub(crate) fn pairing_wait_source(
+            transport: impl std::fmt::Debug,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.pairing_wait")
+                .with_raw("transport", format!("{transport:?}"))
+        }
+        pub(crate) fn modal_unavailable_source(
+            what: crate::i18n::LocalizedStr,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.modal_unavailable")
+                .with_ui_str("what", what)
+        }
+        pub(crate) fn file_revealed_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.file_revealed").with_raw("path", path)
+        }
+        pub(crate) fn symbol_missing_source(
+            name: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.symbol_missing")
+                .with_raw("name", name)
+        }
+        pub(crate) fn symbol_missing_hint_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.symbol_missing_hint")
+                .with_raw("path", path)
+        }
+        pub(crate) fn theme_changed_source(
+            theme_label: crate::i18n::LocalizedStr,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.theme_changed")
+                .with_ui_str("", theme_label)
+        }
+        pub(crate) fn command_unavailable_source(
+            other: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.command_unavailable")
+                .with_raw("other", other)
+        }
+        pub(crate) fn session_unopened_source(
+            session_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.session_unopened")
+                .with_raw("session_id", session_id)
+        }
     }
 }
 
@@ -1566,35 +1593,27 @@ mod tests {
     }
 
     #[test]
-    fn relocalize_wraps_pref_persist_failed_detail_without_losing_kind() {
+    fn structured_sources_render_ui_templates_with_explicit_raw_args() {
         set_runtime_locale("zh-CN");
-        let detail = tf(
-            "legacy.shell.f.pref_persist_failed_detail",
-            &[("kind", "AlreadyExists".to_owned())],
-        );
-        assert_eq!(detail, "偏好未保存到本机 (AlreadyExists)");
-        let standalone = tf(
-            "legacy.shell.f.error_detail",
-            &[
-                ("summary", tf("legacy.shell.unexpected_rpc_result", &[])),
-                ("remediation", tf("legacy.shell.unexpected_rpc_hint", &[])),
-            ],
-        );
-        assert_eq!(relocalize_text(&detail), detail);
-        assert!(
-            relocalize_text(&standalone)
-                .chars()
-                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}'))
-        );
+        let detail = LocalizedSource::new("legacy.shell.f.pref_persist_failed_detail")
+            .with_raw("kind", "AlreadyExists");
+        assert_eq!(detail.render(), "偏好未保存到本机 (AlreadyExists)");
+        let standalone = LocalizedSource::new("legacy.shell.f.error_detail")
+            .with_raw("summary", "外部摘要：保留")
+            .with_raw("remediation", "保留；原始");
+        assert_eq!(standalone.render(), "外部摘要：保留；保留；原始");
+        assert_eq!(relocalize_text("外部：原样；保留"), "外部：原样；保留");
         set_runtime_locale("en-US");
         assert_eq!(
-            relocalize_text(&detail),
+            detail.render(),
             "Preferences were not saved locally (AlreadyExists)"
         );
         assert_eq!(
-            relocalize_text(&standalone),
-            "The daemon returned a result that does not match the request; Retry once; if it keeps failing, check request_id in the daemon log"
+            standalone.render(),
+            "外部摘要：保留; 保留；原始",
+            "只翻译 UI 模板分隔符，外部实参逐字保留"
         );
+        assert_eq!(relocalize_text("外部：原样；保留"), "外部：原样；保留");
         set_runtime_locale("zh-CN");
     }
 
@@ -1642,45 +1661,37 @@ mod tests {
         }
     }
 
-    /// 反向本地化：词典原值与带占位符模板（含嵌套实参本地化）可跨语言重渲染。
+    /// 显式结构化来源：UI 模板与嵌套 UI 实参按当前语言重渲染，原始实参逐字保留。
     #[test]
-    fn relocalize_helpers_reverse_dictionary_and_templates() {
+    fn structured_localized_sources_render_across_locales() {
         set_runtime_locale("zh-CN");
-        let direct = tr("legacy.ui_f1.system_author");
-        let templated = tf(
-            "legacy.e2.f.schedule_every_seconds",
-            &[("every_seconds", "15".to_owned())],
-        );
-        assert_eq!(direct, "系统");
-        assert_eq!(templated, "每 15 秒");
-        set_runtime_locale("en-US");
-        assert_eq!(relocalize_text(direct), "System");
-        assert_eq!(relocalize_text(&templated), "Every 15 seconds");
-        assert_ne!(relocalize_text(direct), direct);
-        set_runtime_locale("zh-TW");
-        assert_eq!(relocalize_text(direct), "系統");
-        assert_eq!(relocalize_text(&templated), "每 15 秒");
-        set_runtime_locale("zh-CN");
-
-        // 嵌套模板：错误 Toast 标题 = 标题 + 错误详情（摘要 + 修复建议）
-        let summary = tf("legacy.shell.unexpected_rpc_result", &[]);
-        let remediation = tf("legacy.shell.unexpected_rpc_hint", &[]);
-        let detail = tf(
-            "legacy.shell.f.error_detail",
-            &[
-                ("summary", summary.clone()),
-                ("remediation", remediation.clone()),
-            ],
-        );
-        let title = tf(
-            "legacy.shell.f.error_toast_title",
-            &[
-                ("title", tr("legacy.text.pref_save_failed").to_owned()),
-                ("summary", detail.clone()),
-            ],
+        let direct = LocalizedStr::new("legacy.ui_f1.system_author");
+        let templated = LocalizedSource::new("legacy.e2.f.schedule_every_seconds")
+            .with_raw("every_seconds", "15");
+        assert_eq!(direct.text(), "系统");
+        assert_eq!(templated.render(), "每 15 秒");
+        let nested = LocalizedSource::new("legacy.shell.f.error_toast_title")
+            .with_ui_str("title", crate::i18n::text::PREF_SAVE_FAILED)
+            .with_ui(
+                "summary",
+                LocalizedSource::new("legacy.shell.f.error_detail")
+                    .with_ui(
+                        "summary",
+                        LocalizedSource::new("legacy.shell.unexpected_rpc_result"),
+                    )
+                    .with_ui(
+                        "remediation",
+                        LocalizedSource::new("legacy.shell.unexpected_rpc_hint"),
+                    ),
+            );
+        assert_eq!(
+            nested.render(),
+            "保存偏好失败：守护进程返回了与请求不匹配的结果；重试一次；若持续失败请查看守护进程日志中的 request_id"
         );
         set_runtime_locale("en-US");
-        let rendered = relocalize_text(&title);
+        assert_eq!(direct.text(), "System");
+        assert_eq!(templated.render(), "Every 15 seconds");
+        let rendered = nested.render();
         assert!(rendered.contains("Failed to save preferences"));
         assert!(rendered.contains("The daemon returned a result"));
         assert!(rendered.contains("; "));
@@ -1690,6 +1701,9 @@ mod tests {
                 .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
             "en-US 组合标题不得残留中文：{rendered}"
         );
+        set_runtime_locale("zh-TW");
+        assert_eq!(direct.text(), "系統");
+        assert_eq!(templated.render(), "每 15 秒");
         set_runtime_locale("zh-CN");
     }
 }
@@ -2282,6 +2296,7 @@ pub mod timeline_text {
 /// 独占维护），按本文件既有「集中词典」约定先集中在此：渲染文件只引用常量，
 /// 不写裸字符串；待真相源解冻后整体迁入并删除本模块。
 pub mod composer_text {
+    #![allow(dead_code)]
     // ---- 待发队列（MultiQueueBar） ----
     /// 队列条标题前缀。
     pub const QUEUE_TITLE: crate::i18n::LocalizedStr =
@@ -2557,6 +2572,52 @@ pub mod composer_text {
             "legacy.composer.status_handoff_no_model",
             &[("model", model.to_owned())],
         )
+    }
+
+    /// 文件选择器打开失败的结构化来源（错误原样保留）。
+    pub fn status_path_prompt_failed_source(
+        error: impl std::fmt::Display,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_path_prompt_failed")
+            .with_raw("error", error.to_string())
+    }
+    /// 文件选择结果丢失的结构化来源（错误原样保留）。
+    pub fn status_path_result_lost_source(
+        error: impl std::fmt::Display,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_path_result_lost")
+            .with_raw("error", error.to_string())
+    }
+    /// 权限切换成功的结构化来源（档位标签按当前语言渲染）。
+    pub fn status_permission_changed_source(
+        level: crate::i18n::LocalizedStr,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_permission_changed")
+            .with_ui_str("level", level)
+    }
+    /// 权限切换失败回滚的结构化来源（档位标签按当前语言渲染）。
+    pub fn status_permission_rolled_back_source(
+        level: crate::i18n::LocalizedStr,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_permission_rolled_back")
+            .with_ui_str("level", level)
+    }
+    /// 移交目标缺少可用模型的结构化来源（模型标识原样保留）。
+    pub fn status_handoff_no_model_source(
+        model: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_handoff_no_model")
+            .with_raw("model", model)
+    }
+    /// 已加入上下文标签数量的结构化来源。
+    pub fn chips_added_source(count: usize) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.f.chips_added")
+            .with_raw("count", count.to_string())
+    }
+    /// `lost-controls` 回退提示的结构化来源（原始原因逐字保留）。
+    pub fn lost_controls_source(notice: impl Into<String>) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.f.lost_controls")
+            .with_raw("notice", notice)
     }
 
     /// 无工作区绑定时的会话标签。
@@ -3689,6 +3750,12 @@ pub mod wave_e2_text {
             "legacy.e2.f.pairing_claimed_device",
             &[("name", name.to_string())],
         )
+    }
+    pub(crate) fn pairing_claimed_device_source(
+        name: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.pairing_claimed_device")
+            .with_raw("name", name)
     }
     pub(crate) const PAIRING_CLAIM_ACK_MISSING: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.pairing_claim_ack_missing");
