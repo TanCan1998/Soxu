@@ -6,7 +6,7 @@
 use gpui::{Div, SharedString, Styled, div, prelude::*, px};
 
 use super::keys::activate_control;
-use super::overlays::{agent_mark, menu_row, menu_shell, section_empty};
+use super::overlays::{agent_mark, menu_row, menu_row_with_reason, menu_shell, section_empty};
 use super::render::ViewSnapshot;
 use super::support;
 use super::{ComposerEvent, ComposerMenu, ComposerView};
@@ -35,18 +35,22 @@ impl ComposerView {
         for (index, item) in chips::PLUS_MENU_ITEMS.iter().enumerate() {
             let action = item.action;
             let enabled = item.is_enabled();
-            let focus = self.focus_for(format!("plus-menu:{}", item.key), cx);
-            let label = match item.unavailable_reason() {
-                Some(reason) => format!(
-                    "{}（{}）",
-                    item.label,
-                    crate::composer::text::plus_unavailable_reason(reason)
-                ),
-                None => item.label.to_owned(),
-            };
             let key = item.key;
-            let row = menu_row(format!("plus-{}", key), &label, enabled, false, palette)
-                .debug_selector(move || format!("plus-item:{key}"));
+            let focus = self.focus_for(format!("plus-menu:{key}"), cx);
+            let row = match item.unavailable_reason() {
+                Some(reason) => {
+                    let reason_text = crate::composer::text::plus_unavailable_reason(reason);
+                    menu_row_with_reason(
+                        format!("plus-{key}"),
+                        item.label,
+                        reason_text.as_ref(),
+                        key,
+                        palette,
+                    )
+                }
+                None => menu_row(format!("plus-{key}"), item.label, enabled, false, palette),
+            }
+            .debug_selector(move || format!("plus-item:{key}"));
             panel = panel.child(activate_control(
                 row,
                 enabled,

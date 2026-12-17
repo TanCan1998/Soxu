@@ -30,6 +30,7 @@ impl LateEvents {
 mod chrome;
 mod connection;
 mod panels;
+mod remote_repaint;
 mod replay;
 mod timeline_replay;
 

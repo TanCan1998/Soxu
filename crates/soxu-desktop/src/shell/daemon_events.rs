@@ -133,6 +133,8 @@ impl WorkbenchShell {
         self.advance_first_message(cx);
         self.sync_chrome(cx);
         self.publish_right_panel(cx);
+        // 事件处理不在绘制阶段内：到期时立即提交时间线快照并调度重绘。
+        self.flush_timeline_if_due(cx);
         cx.notify();
     }
 

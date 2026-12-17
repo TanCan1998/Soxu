@@ -9,7 +9,7 @@ impl Render for WorkbenchShell {
         soxu_ui::redraw::drawing(cx.entity_id());
         soxu_ui::a11y::sync(window);
         soxu_ui::frame_probe::frame_started();
-        self.flush_runtime_bindings(window, cx);
+        self.flush_render_bindings(window, cx);
         if let Some(target) = self.pending_focus.take() {
             self.restore_overlay_trigger(target, window, cx);
         }
