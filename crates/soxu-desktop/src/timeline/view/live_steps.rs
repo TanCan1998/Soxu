@@ -11,7 +11,7 @@ use crate::timeline::model::TimelineRow;
 use crate::timeline::text;
 
 use super::TimelineView;
-use super::widgets::activate;
+use super::widgets::{activate, tab_focus};
 
 impl TimelineView {
     /// `LiveSteps` 行：折叠态 `30px` 脉冲条，展开态逐条列出步骤。
@@ -24,14 +24,13 @@ impl TimelineView {
         let expanded = self.live_steps_expanded;
         let row_id = row.id;
         let focus = self.focus_for(&format!("live-steps:{row_id}"), cx);
+        let tracked_focus = tab_focus(&focus, 0, true);
         let focus_ring = palette.border_focus_ring;
         let toggle = div()
             .id(("live-steps-head", row_id as usize))
             .a11y_button(row.title.clone())
             .aria_expanded(expanded)
-            .track_focus(&focus)
-            .tab_index(0)
-            .tab_stop(true)
+            .track_focus(&tracked_focus)
             .focus_visible(move |style| style.border_color(focus_ring))
             .cursor_pointer()
             .flex()

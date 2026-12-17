@@ -16,7 +16,7 @@ use crate::timeline::{rail, window};
 
 use super::quote_popover::{QUOTE_POPOVER_HEIGHT_PX, QUOTE_POPOVER_WIDTH_PX};
 use super::scroll::TimelineScroll;
-use super::widgets::{activate, tick_color};
+use super::widgets::{activate, tab_focus, tick_color};
 use super::{TimelineView, VIEWPORT_HEIGHT_EPSILON_PX, fallback_viewport_height, hover};
 
 impl TimelineView {
@@ -258,12 +258,11 @@ impl TimelineView {
                 rail::tick_style(index, self.active_turn, self.hovered_turn, flags);
             let color = tick_color(palette, tone);
             let focus = self.focus_for(&format!("rail-tick:{index}"), cx);
+            let tracked_focus = tab_focus(&focus, 1000 + index as isize, true);
             let focus_ring = palette.border_focus_ring;
             let tick = div()
                 .id(("timeline-rail-tick", index))
-                .track_focus(&focus)
-                .tab_index(1000 + index as isize)
-                .tab_stop(true)
+                .track_focus(&tracked_focus)
                 .focus_visible(move |style| style.bg(focus_ring))
                 .cursor_pointer()
                 .role(gpui::Role::Button)

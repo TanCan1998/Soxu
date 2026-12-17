@@ -107,6 +107,27 @@ impl WorkbenchShell {
             self.last_timeline_flush_ms = self.now_ms;
             self.force_timeline_flush = false;
         }
+        self.sync_timeline_focus_guard(window, cx);
+    }
+
+    /// 将壳层权威焦点上下文同步给时间线，供高危审批卡默认取焦守卫使用。
+    fn sync_timeline_focus_guard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let guard = crate::timeline::TimelineFocusGuard {
+            overlay_blocking: self.state.overlay.modal_open()
+                || self.state.overlay.palette().is_open()
+                || self.state.overlay.settings().is_open()
+                || self.state.inbox_open
+                || self.overlay_host.read(cx).onboarding_visible()
+                || self.schedule_panel.is_some(),
+            terminal_focused: self
+                .right_panel
+                .read(cx)
+                .terminal_focus()
+                .is_focused(window),
+            ime_composing: self.composer.read(cx).is_composing(window, cx),
+        };
+        self.timeline
+            .update(cx, |timeline, cx| timeline.sync_focus_guard(guard, cx));
     }
 
     /// 推进时钟：Toast 自动消退与命令面板防抖。

@@ -19,6 +19,7 @@ mod approval_card;
 mod artifact_card;
 mod ask_card;
 mod checkpoint_row;
+mod focus_guard;
 mod hover;
 mod list_sync;
 mod live_steps;
@@ -139,6 +140,8 @@ pub(super) fn layout_for(
     (metrics, turn_tops)
 }
 
+pub use focus_guard::TimelineFocusGuard;
+
 /// 主对话画布时间线视图。
 ///
 /// 由 `shell` 以 `cx.new` 创建并挂载；M5-B 共享 `shell.rs` 时只需换挂载点，不需要
@@ -178,8 +181,12 @@ pub struct TimelineView {
     rail_focus: CardFocusScope,
     /// 审批卡临时交互态（按 `approval_id`，协议事件到达后以审计行为准）。
     approval_ui: BTreeMap<String, ApprovalUiState>,
-    /// 高危审批卡是否已安排过默认焦点（每个 `approval_id` 只取焦一次）。
+    /// 壳层同步的权威焦点上下文（默认允许，独立测试/预览无壳层时等价于普通场景）。
+    focus_guard: TimelineFocusGuard,
+    /// 高危审批卡是否已真正完成默认聚焦（仅在 `is_focused` 成立后写入）。
     approval_focus_attempted: BTreeSet<String>,
+    /// 正在等待布局后取焦的高危审批卡（防止同卡重复调度帧回调）。
+    approval_focus_pending: BTreeSet<String>,
     /// 结构化提问的当前题与选择态（按 `request_id`）。
     ask_ui: BTreeMap<String, AskUiState>,
     /// 卡片内真实单行输入（指导意见 / 自定义补充）。
@@ -250,7 +257,9 @@ impl TimelineView {
             active_turn: None,
             rail_focus: CardFocusScope::composer_level(0),
             approval_ui: BTreeMap::new(),
+            focus_guard: TimelineFocusGuard::default(),
             approval_focus_attempted: BTreeSet::new(),
+            approval_focus_pending: BTreeSet::new(),
             ask_ui: BTreeMap::new(),
             text_fields: BTreeMap::new(),
             card_focuses: BTreeMap::new(),

@@ -77,6 +77,7 @@ impl TimelineView {
             self.hovered_turn = None;
             self.approval_ui.clear();
             self.approval_focus_attempted.clear();
+            self.approval_focus_pending.clear();
             self.ask_ui.clear();
             self.text_fields.clear();
             self.card_focuses.clear();
@@ -91,6 +92,8 @@ impl TimelineView {
             self.approval_ui
                 .retain(|approval_id, _| live_approvals.contains(approval_id));
             self.approval_focus_attempted
+                .retain(|approval_id| live_approvals.contains(approval_id));
+            self.approval_focus_pending
                 .retain(|approval_id| live_approvals.contains(approval_id));
             self.ask_ui
                 .retain(|request_id, _| live_asks.contains(request_id));

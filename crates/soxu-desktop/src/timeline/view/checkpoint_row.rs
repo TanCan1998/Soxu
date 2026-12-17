@@ -11,7 +11,7 @@ use crate::timeline::model::{RowId, TimelineRow};
 use crate::timeline::text;
 
 use super::TimelineView;
-use super::widgets::activate;
+use super::widgets::{activate, tab_focus};
 
 impl TimelineView {
     /// 检查点锚点：两侧细横线贯穿，中间嵌 `26px` 胶囊。
@@ -47,12 +47,11 @@ impl TimelineView {
                 let id = checkpoint_id.to_owned();
                 let row_id = row.id;
                 let title = row.title.clone();
+                let tracked_focus = tab_focus(&focus, 0, true);
                 let pill = checkpoint_pill(row_id, &title, palette)
                     .id(("timeline-checkpoint", row_id as usize))
                     .a11y_button(title)
-                    .track_focus(&focus)
-                    .tab_index(0)
-                    .tab_stop(true)
+                    .track_focus(&tracked_focus)
                     .focus_visible(move |style| style.border_color(focus_ring))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.interaction_hover))

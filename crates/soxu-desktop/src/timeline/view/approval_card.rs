@@ -8,11 +8,12 @@ use soxu_ui::assets::Icon;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::tokens::{radius, spacing};
 use crate::timeline::gate::{self, ApprovalRisk};
-use crate::timeline::model::{ApprovalTarget, TimelineRow, TimelineRowTarget};
+use crate::timeline::model::{ApprovalTarget, TimelineRow};
 use crate::timeline::text;
 
 use super::TimelineView;
-use super::widgets::{activate, card_button};
+use super::focus_guard::schedule_high_risk_focus;
+use super::widgets::{activate, card_button, tab_focus};
 impl TimelineView {
     /// 审批卡：常规琥珀 / 高危绯红，**四边等宽 `1px` 细描边**（禁止左侧加宽色带）。
     #[allow(clippy::too_many_arguments)]
@@ -52,13 +53,12 @@ impl TimelineView {
         let row_id = row.id;
         let head_key = format!("approval-head:{approval_id}");
         let head_focus = self.focus_for(&head_key, cx);
+        let head_tracked = tab_focus(&head_focus, 0, true);
         let header = div()
             .id(("approval-head", row_id as usize))
             .a11y_button(row.title.clone())
             .aria_expanded(expanded)
-            .track_focus(&head_focus)
-            .tab_index(0)
-            .tab_stop(true)
+            .track_focus(&head_tracked)
             .focus_visible(|style| style.border_1().border_color(palette.border_focus_ring))
             .flex()
             .items_center()
@@ -204,44 +204,21 @@ impl TimelineView {
         .debug_selector(move || format!("approval-reject:{reject_selector}"));
         let reject_id = approval_id.clone();
         // 高危红线：默认键盘焦点落在「拒绝并指导修改」，避免 Enter 意外批准。
+        // 仅在壳层权威上下文允许（无弹窗/面板/终端/IME 占用）时调度；被阻塞时不消耗重试机会。
         if target.high_risk
             && expanded
             && !pending
+            && self.focus_guard.allows_auto_focus()
             && !self.approval_focus_attempted.contains(&approval_id)
+            && !self.approval_focus_pending.contains(&approval_id)
         {
-            self.approval_focus_attempted.insert(approval_id.clone());
-            let focus = reject_focus.clone();
-            let id = approval_id.clone();
-            let weak = cx.weak_entity();
-            window.on_next_frame(move |window, _cx| {
-                let weak = weak.clone();
-                let focus = focus.clone();
-                let id = id.clone();
-                window.on_next_frame(move |window, cx| {
-                    let still_pending = weak
-                        .update(cx, |this, _| {
-                            let unresolved = this.snapshot.rows().iter().any(|row| {
-                                matches!(
-                                    this.snapshot.target(row.id),
-                                    Some(TimelineRowTarget::Approval(target))
-                                        if target.approval_id == id
-                                            && target.high_risk
-                                            && target.audit.is_none()
-                                )
-                            });
-                            let not_pending =
-                                !this.approval_ui.get(&id).is_some_and(|state| state.pending);
-                            unresolved && not_pending
-                        })
-                        .unwrap_or(false);
-                    if still_pending
-                        && focus.is_rendered(window)
-                        && !focus.contains_focused(window, cx)
-                    {
-                        focus.focus(window, cx);
-                    }
-                });
-            });
+            self.approval_focus_pending.insert(approval_id.clone());
+            schedule_high_risk_focus(
+                cx.weak_entity(),
+                reject_focus.clone(),
+                approval_id.clone(),
+                window,
+            );
         }
         actions = actions.child(if pending {
             reject
