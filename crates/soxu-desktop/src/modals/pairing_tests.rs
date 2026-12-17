@@ -121,7 +121,7 @@ fn hints_relay_when_lan_unavailable() {
     let mut modal = PairingModal::new();
     modal.lan_available = false;
     assert_eq!(
-        modal.mode_hint(),
+        modal.mode_hint().map(|hint| hint.text()),
         Some("未找到可达的局域网地址，请切换到加密中继通道")
     );
     modal.set_mode(PairingTransportMode::EncryptedRelay);
@@ -188,13 +188,13 @@ fn claim_gates_and_settles() {
         modal.claim_request().expect_err("在途必须拒绝"),
         PairingError::Busy
     );
-    assert_eq!(modal.claim_message(), Some("正在认领配对…"));
+    assert_eq!(modal.claim_message(), Some("正在认领配对…".to_owned()));
 
     // 失败：保留输入，允许用户直接重试。
     modal.claim_settled(Err("守护进程拒绝认领".to_owned()));
     assert!(!modal.claim_pending);
     assert_eq!(modal.input, "123456");
-    assert_eq!(modal.claim_message(), Some("守护进程拒绝认领"));
+    assert_eq!(modal.claim_message(), Some("守护进程拒绝认领".to_owned()));
 
     // 成功：登记设备并清空输入，避免同一凭据复用。
     assert!(modal.claim_request().is_ok());

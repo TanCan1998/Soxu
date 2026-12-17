@@ -1,5 +1,6 @@
 //! 新建调度表单：节奏解析、名称校验与本地可推导的运行预览。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use chrono::{DateTime, Utc};
 use soxu_protocol::{CronExpression, ScheduleCadence, ScheduleName};
@@ -21,16 +22,16 @@ impl CadenceKind {
     pub const ALL: [Self; 3] = [Self::Interval, Self::Cron, Self::Heartbeat];
 
     /// 标签。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Interval => e2::SCHEDULE_INTERVAL,
-            Self::Cron => "cron",
+            Self::Cron => LocalizedStr::new("cron"),
             Self::Heartbeat => e2::SCHEDULE_HEARTBEAT,
         }
     }
 
     /// 取值提示。
-    pub const fn hint(self) -> &'static str {
+    pub const fn hint(self) -> LocalizedStr {
         match self {
             Self::Interval => e2::SCHEDULE_INTERVAL_SECONDS,
             Self::Cron => e2::SCHEDULE_CRON_EXAMPLE,

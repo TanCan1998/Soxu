@@ -19,6 +19,7 @@ pub use ring::progress_ring;
 
 use soxu_protocol::{ContextUsageBand, SessionTelemetryStats};
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
 /// 圆环基准半径（px，`16×16` 视框内的描边半径）。
@@ -117,7 +118,7 @@ pub enum TelemetryGroup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TelemetryRow {
     /// 中文标签。
-    pub label: &'static str,
+    pub label: LocalizedStr,
     /// 已格式化的数值。
     pub value: String,
     /// 分组。
@@ -165,7 +166,7 @@ impl TelemetryView {
 }
 
 /// 空态文案（无遥测时不渲染假数据）。
-pub const EMPTY_TELEMETRY_LABEL: &str = copy::STATS_EMPTY;
+pub const EMPTY_TELEMETRY_LABEL: LocalizedStr = copy::STATS_EMPTY;
 
 /// 是否整份遥测均为零值（空态判定）。
 pub fn is_empty_stats(stats: &SessionTelemetryStats) -> bool {

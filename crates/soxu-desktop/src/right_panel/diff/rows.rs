@@ -242,11 +242,12 @@ pub(crate) fn annotation_bar<V: PanelHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> gpui::Stateful<Div> {
-    let action = |label: &'static str,
+    let action = |label: crate::i18n::LocalizedStr,
                   id: &'static str,
                   command: RightPanelCommand,
                   emphasis: bool,
                   cx: &mut Context<V>| {
+        let label = label.text();
         let mut chip = div()
             .id(id)
             .debug_selector(move || id.to_owned())

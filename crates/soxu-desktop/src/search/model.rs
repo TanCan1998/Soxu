@@ -15,6 +15,7 @@
 //! `fieldRank` 语义；CodeG `src/lib/file-search-match.ts` 的「层级（tier）压倒位置、
 //! 位置压倒长度」评分。二者均为结构对照，未移植其宿主框架代码。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 
 /// 分区数量（06 页 §二固定五段）。
@@ -71,7 +72,7 @@ impl SearchSection {
     }
 
     /// 分区中文名（无障碍朗读与设置页引用）。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Suggested => copy::search::SECTION_SUGGESTED,
             Self::Sessions => copy::search::SECTION_SESSIONS,
@@ -305,7 +306,7 @@ impl SearchCatalog {
             (
                 "cmd.check-all",
                 copy::search::CMD_CHECK_ALL,
-                "scripts/check-all.ps1",
+                crate::i18n::LocalizedStr::new("scripts/check-all.ps1"),
             ),
         ] {
             catalog.push(

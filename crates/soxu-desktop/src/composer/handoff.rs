@@ -10,6 +10,7 @@
 //! 契约类型全部复用 [`soxu_protocol`]（`HandoffSelection` / `HandoffScopeOptions` /
 //! `ComposerChip`），本模块只补状态切换、标签文案与呈现行。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{
     ComposerChip, ComposerChipKind, HandoffScopeOptions, HandoffSelection, ThinkingEffort,
@@ -35,7 +36,7 @@ impl HandoffScopeToggle {
     ];
 
     /// 开关的中文标签（不含勾选符号与动态计数）。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::SummaryTurns => copy::composer::SCOPE_SUMMARY_TURNS,
             Self::UncommittedDiffPaths => copy::composer::SCOPE_DIFF_PATHS,
@@ -52,9 +53,9 @@ pub struct HandoffToggleRow {
     /// 是否处于开启态。
     pub enabled: bool,
     /// 开关状态词（开启 / 未开启），不使用 Unicode 结构字形。
-    pub mark: &'static str,
+    pub mark: LocalizedStr,
     /// 中文标签。
-    pub label: &'static str,
+    pub label: LocalizedStr,
     /// 动态后缀（如 `(3 files)`），无则为空串。
     pub suffix: String,
 }
@@ -207,7 +208,7 @@ impl Default for HandoffState {
 }
 
 /// 思考强度的中文单字标签（`低 / 中 / 高 / 极高 / 最高`）。
-pub fn thinking_label(effort: ThinkingEffort) -> &'static str {
+pub fn thinking_label(effort: ThinkingEffort) -> LocalizedStr {
     match effort {
         ThinkingEffort::Low => copy::composer::EFFORT_LOW,
         ThinkingEffort::Medium => copy::composer::EFFORT_MEDIUM,
@@ -335,7 +336,7 @@ mod tests {
             ThinkingEffort::Max,
         ]
         .into_iter()
-        .map(thinking_label)
+        .map(|effort| thinking_label(effort).text())
         .collect();
         assert_eq!(labels, vec!["低", "中", "高", "极高", "最高"]);
     }

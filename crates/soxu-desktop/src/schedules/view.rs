@@ -1,5 +1,6 @@
 //! 调度看板渲染：定时/心跳双栏 + 定义列表 + 节奏表单 + 诚实运行摘要。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, IntoElement, ParentElement, SharedString, Styled, div, px};
@@ -39,7 +40,7 @@ impl BoardTemplate {
     pub(crate) const ALL: [Self; 3] = [Self::Nightly, Self::Weekly, Self::Idle];
 
     /// 模板按钮文案。
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> LocalizedStr {
         match self {
             Self::Nightly => e2::SCHEDULE_TEMPLATE_NIGHTLY,
             Self::Weekly => e2::SCHEDULE_TEMPLATE_WEEKLY,
@@ -48,7 +49,7 @@ impl BoardTemplate {
     }
 
     /// 预填内容：名称、节奏类型、取值、触发指令。
-    pub(crate) fn prefill(self) -> (&'static str, CadenceKind, &'static str, &'static str) {
+    pub(crate) fn prefill(self) -> (LocalizedStr, CadenceKind, &'static str, LocalizedStr) {
         match self {
             Self::Nightly => (
                 e2::SCHEDULE_TEMPLATE_NIGHTLY,
@@ -235,7 +236,8 @@ pub(crate) fn render(
     column.into_any_element()
 }
 
-fn warn_line(text: &str, palette: &Palette) -> AnyElement {
+fn warn_line(text: impl AsRef<str>, palette: &Palette) -> AnyElement {
+    let text = text.as_ref();
     div()
         .text_size(px(typography::TEXT_MICRO_PX))
         .text_color(palette.semantic_danger)
@@ -243,7 +245,8 @@ fn warn_line(text: &str, palette: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn section_header(text: &str, palette: &Palette) -> AnyElement {
+fn section_header(text: impl AsRef<str>, palette: &Palette) -> AnyElement {
+    let text = text.as_ref();
     div()
         .py(px(spacing::SPACE_HALF_PX))
         .text_size(px(typography::TEXT_MICRO_PX))

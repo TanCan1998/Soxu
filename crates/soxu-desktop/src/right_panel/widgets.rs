@@ -25,6 +25,17 @@ pub struct RightPanelEmpty {
     pub remediation: Option<String>,
 }
 
+impl RightPanelEmpty {
+    /// 语言切换后就地重渲染标题、说明与修复建议。
+    pub fn relocalize(&mut self) {
+        crate::i18n::relocalize_owned(&mut self.title);
+        crate::i18n::relocalize_owned(&mut self.description);
+        if let Some(remediation) = &mut self.remediation {
+            crate::i18n::relocalize_owned(remediation);
+        }
+    }
+}
+
 /// 携带 alpha 的颜色副本（柔和行底色，不新增令牌）。
 pub(crate) fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
     Hsla { a: alpha, ..color }

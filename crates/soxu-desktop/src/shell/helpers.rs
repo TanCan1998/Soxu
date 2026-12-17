@@ -67,7 +67,7 @@ pub(super) fn validate_approval_decision(
     high_risk: bool,
     allow_session_permitted: bool,
     guidance_note: Option<&str>,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<String>, crate::i18n::LocalizedStr> {
     if action == ApprovalResolutionKind::AllowSession && (high_risk || !allow_session_permitted) {
         return Err(copy::APPROVAL_SESSION_BLOCKED);
     }

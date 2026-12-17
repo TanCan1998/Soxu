@@ -1,6 +1,7 @@
 //! 主题标签、时间与焦点还原。
 
 use super::*;
+use crate::i18n::LocalizedStr;
 use crate::i18n::text::state as copy;
 
 /// 壳层主题模式 → 协议偏好枚举（唯一映射点）。
@@ -19,7 +20,7 @@ pub(super) fn now_dt(ctx: &ActionContext<'_>) -> chrono::DateTime<chrono::Utc> {
 }
 
 /// 主题模式中文标签（与 i18n `settings.theme.*` 同义）。
-pub fn theme_label(mode: ThemeMode) -> &'static str {
+pub fn theme_label(mode: ThemeMode) -> LocalizedStr {
     match mode {
         ThemeMode::Dark => copy::THEME_DARK,
         ThemeMode::Light => copy::THEME_LIGHT,

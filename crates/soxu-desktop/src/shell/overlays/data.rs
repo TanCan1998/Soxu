@@ -5,6 +5,7 @@
 //! - 失败必须可读（`Load::Failed` 保留中文原因），绝不静默降级成空列表；
 //! - 这里不持有 `Window`/`Context`，可在无 GPU 环境下完整单测。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use std::collections::BTreeSet;
 
@@ -27,6 +28,13 @@ pub(in crate::shell) enum Load<T> {
 }
 
 impl<T> Load<T> {
+    /// 语言切换后就地重渲染失败原因（成功载荷与状态不受影响）。
+    pub(in crate::shell) fn relocalize(&mut self) {
+        if let Self::Failed(reason) = self {
+            crate::i18n::relocalize_owned(reason);
+        }
+    }
+
     /// 是否从未请求。
     pub(in crate::shell) fn is_idle(&self) -> bool {
         matches!(self, Self::Idle)
@@ -89,7 +97,7 @@ pub(in crate::shell) enum InboxKind {
 
 impl InboxKind {
     /// 分组标题。
-    pub(in crate::shell) const fn label(self) -> &'static str {
+    pub(in crate::shell) const fn label(self) -> LocalizedStr {
         match self {
             Self::Approval => e2::INBOX_APPROVAL_PENDING,
             Self::Input => e2::INBOX_ANSWER_PENDING,
@@ -156,7 +164,7 @@ impl InboxFilter {
     pub(in crate::shell) const ALL: [Self; 3] = [Self::All, Self::Approvals, Self::Inputs];
 
     /// 标签。
-    pub(in crate::shell) const fn label(self) -> &'static str {
+    pub(in crate::shell) const fn label(self) -> LocalizedStr {
         match self {
             Self::All => e2::ALL,
             Self::Approvals => e2::INBOX_APPROVAL,

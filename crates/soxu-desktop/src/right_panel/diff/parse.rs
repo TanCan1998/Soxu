@@ -12,6 +12,7 @@
 //! 与文件头剔除、尾随空上下文行回收）与 `apps/desktop/src/review_diff.rs`
 //! （`old_line`/`new_line` 双侧行号模型），按本仓设计令牌与纯内存边界重写。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::tokens::sizing;
 
@@ -312,6 +313,24 @@ pub enum PatchState {
 }
 
 impl PatchState {
+    /// 语言切换后就地重渲染摘要与修复建议。
+    pub fn relocalize(&mut self) {
+        match self {
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            } => {
+                crate::i18n::relocalize_owned(summary);
+                crate::i18n::relocalize_owned(remediation);
+            }
+            Self::Idle | Self::Loading | Self::Ready | Self::Skipped(_) => {}
+        }
+    }
+
     /// 是否正在读取（渲染骨架用）。
     pub fn is_loading(&self) -> bool {
         matches!(self, Self::Loading)
@@ -339,7 +358,7 @@ impl PatchState {
 /// 二者严格等价于协议的 `truncated = true`，其余两类是内容本身不存在/无意义。
 pub fn skip_reason_copy(
     reason: soxu_protocol::DiffReviewSkipReason,
-) -> (&'static str, &'static str) {
+) -> (LocalizedStr, LocalizedStr) {
     use soxu_protocol::DiffReviewSkipReason as Reason;
     match reason {
         Reason::ReviewBudget => (copy::SKIP_BUDGET_TITLE, copy::SKIP_BUDGET_DESC),

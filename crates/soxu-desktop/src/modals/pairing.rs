@@ -10,6 +10,7 @@
 //! 凭据枚举直接复用 `soxu-protocol` 的 [`PairingCredentialInput`]，保证客户端与
 //! 移动端认领语义同源；传输模式复用 [`PairingTransportMode`]。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{ClaimPairingRequest, PairingCredentialInput, PairingTransportMode};
@@ -41,7 +42,7 @@ pub enum PairingError {
 
 impl PairingError {
     /// 面向用户的错误文案。
-    pub const fn message(self) -> &'static str {
+    pub const fn message(self) -> LocalizedStr {
         match self {
             Self::Empty => copy::modals::PAIRING_EMPTY,
             Self::MalformedOffer => copy::modals::PAIRING_MALFORMED,
@@ -235,7 +236,7 @@ pub struct PairedDevice {
 
 impl PairedDevice {
     /// 在线状态文案。
-    pub const fn status_label(&self) -> &'static str {
+    pub const fn status_label(&self) -> LocalizedStr {
         if self.online {
             copy::modals::PAIRING_ONLINE
         } else {
@@ -320,13 +321,13 @@ impl PairingModal {
     }
 
     /// 模式切换提示：局域网不可达时明确引导用户改走中继。
-    pub fn mode_hint(&self) -> Option<&'static str> {
+    pub fn mode_hint(&self) -> Option<LocalizedStr> {
         (!self.lan_available && self.mode == PairingTransportMode::LanDirect)
             .then_some(copy::modals::PAIRING_LAN_UNREACHABLE)
     }
 
     /// 模式文案。
-    pub const fn mode_label(&self) -> &'static str {
+    pub const fn mode_label(&self) -> LocalizedStr {
         match self.mode {
             PairingTransportMode::LanDirect => copy::modals::TRANSPORT_LAN,
             PairingTransportMode::EncryptedRelay => copy::modals::TRANSPORT_RELAY,
@@ -393,14 +394,23 @@ impl PairingModal {
         }
     }
 
-    /// 报错文案优先取协议/传输层原因，其次取输入校验原因；在途时给出稳定提示。
-    pub fn claim_message(&self) -> Option<&str> {
-        if self.claim_pending {
-            return Some(e2::PAIRING_CLAIM_PENDING);
+    /// 语言切换后就地重渲染已存储的认领失败原因。
+    pub fn relocalize(&mut self) {
+        if let Some(error) = &mut self.claim_error {
+            crate::i18n::relocalize_owned(error);
         }
-        self.claim_error
-            .as_deref()
-            .or_else(|| self.error.map(PairingError::message))
+    }
+
+    /// 报错文案优先取协议/传输层原因，其次取输入校验原因；在途时给出稳定提示。
+    pub fn claim_message(&self) -> Option<String> {
+        if self.claim_pending {
+            return Some(e2::PAIRING_CLAIM_PENDING.text().to_owned());
+        }
+        if let Some(error) = &self.claim_error {
+            return Some(error.clone());
+        }
+        self.error
+            .map(|error| PairingError::message(error).text().to_owned())
     }
 
     /// 刷新配对码（空码或非 6 位数字视为失效，返回 `false`）。

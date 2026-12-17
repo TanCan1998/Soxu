@@ -10,6 +10,7 @@ use soxu_ui::sp;
 use soxu_ui::{text_editor::TextEditorState, text_input::TextField};
 
 use super::chrome::ChromeActions;
+use crate::i18n::wave_e2_text as e2;
 use crate::modals::{ModalKind, PairingModal};
 use crate::search::PaletteState;
 use crate::settings::{self, SettingsDialog};
@@ -373,6 +374,88 @@ impl OverlayHost {
         )
     }
 
+    /// 语言切换后重建浮层输入实体（保留文本/焦点），并更新壳层共享句柄。
+    pub(in crate::shell) fn refresh_inputs(
+        &mut self,
+        search: Entity<TextField>,
+        settings: Entity<TextField>,
+        pairing: Entity<TextField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search = search.clone();
+        self.settings = settings.clone();
+        self.pairing_field = pairing.clone();
+        self.fields.search = search;
+        self.fields.settings = settings;
+        self.fields.pairing = pairing;
+        self.fields.commit_summary = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.commit_summary,
+            e2::COMMIT_SUMMARY_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.fields.commit_scope = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.commit_scope,
+            e2::COMMIT_SCOPE_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.fields.rewind_safety = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.rewind_safety,
+            e2::REWIND_SAFETY_ID.text(),
+            window,
+            cx,
+        );
+        self.fields.schedule_name = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.schedule_name,
+            e2::SCHEDULE_NAME_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.fields.schedule_value = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.schedule_value,
+            e2::SCHEDULE_VALUE_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.fields.schedule_agent = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.schedule_agent,
+            e2::SCHEDULE_AGENT_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.fields.schedule_prompt = crate::ui::input_refresh::refresh_text_field(
+            &self.fields.schedule_prompt,
+            e2::SCHEDULE_PROMPT_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.rebind_input_observers(cx);
+        cx.notify();
+    }
+
+    fn rebind_input_observers(&mut self, cx: &mut Context<Self>) {
+        let observers = vec![
+            cx.observe(&self.fields.commit_summary, |host, _, cx| {
+                host.sync_commit_fields(cx)
+            }),
+            cx.observe(&self.fields.commit_scope, |host, _, cx| {
+                host.sync_commit_fields(cx)
+            }),
+            cx.observe(&self.fields.commit_body, |host, _, cx| {
+                host.sync_commit_fields(cx)
+            }),
+            cx.observe(&self.fields.rewind_safety, |host, _, cx| {
+                let safety_id = host.fields.rewind_safety.read(cx).text().trim();
+                if host.rewind.set_safety_id(safety_id) {
+                    cx.notify();
+                }
+            }),
+        ];
+        self._input_observers = observers;
+    }
+
     fn hooks(&self) -> Hooks {
         Hooks {
             chrome: self.actions.clone(),
@@ -461,6 +544,29 @@ impl OverlayHost {
     }
 
     /// 推送由快照派生的只读上下文（工作区/会话/待处理/设备/能力）。
+    /// 语言切换后就地重渲染浮层已存储的错误与提示文案（保留层、表单与焦点）。
+    pub(in crate::shell) fn relocalize(&mut self, cx: &mut Context<Self>) {
+        if let Some(error) = &mut self.commit.error {
+            crate::i18n::relocalize_owned(error);
+        }
+        self.commit.preview.relocalize();
+        if let Some(error) = &mut self.rewind.error {
+            crate::i18n::relocalize_owned(error);
+        }
+        self.rewind.checkpoints.relocalize();
+        self.rewind.preview.relocalize();
+        self.inspector.diagnostics.relocalize();
+        self.inspector.history.relocalize();
+        self.pairing.offer.relocalize();
+        self.onboarding.relocalize();
+        for layer in &mut self.layers {
+            if let Layer::Modal(_, Some(pairing)) = layer {
+                pairing.relocalize();
+            }
+        }
+        cx.notify();
+    }
+
     pub(in crate::shell) fn sync_context(
         &mut self,
         context: OverlayContext,
@@ -473,6 +579,11 @@ impl OverlayHost {
         if !self.layers.is_empty() {
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_toasts(&self) -> &[ToastMessage] {
+        &self.toasts
     }
 
     #[cfg(test)]

@@ -357,7 +357,7 @@ fn composition_commit_then_enter_submits_on_composer_event_path(cx: &mut TestApp
             view.on_input_press_enter(false, false, window, cx);
             assert_eq!(
                 inline_status(view).as_deref(),
-                Some(copy::STATUS_WAITING_ACK)
+                Some(copy::STATUS_WAITING_ACK.text())
             );
             assert_eq!(view.draft_text(cx), "提交");
         })
@@ -524,7 +524,7 @@ fn queue_withdraw_emits_cancel_and_reports_status(cx: &mut TestAppContext) {
             assert_eq!(view.queue_texts("s1"), vec!["任务 q1".to_owned()]);
             assert_eq!(
                 inline_status(view).as_deref(),
-                Some(copy::STATUS_WITHDRAW_REQUESTED)
+                Some(copy::STATUS_WITHDRAW_REQUESTED.text())
             );
         })
         .expect("测试窗口应可更新");

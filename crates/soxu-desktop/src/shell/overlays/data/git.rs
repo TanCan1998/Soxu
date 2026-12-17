@@ -8,6 +8,7 @@ use soxu_protocol::{
 };
 
 use super::Load;
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use crate::modals::commit::{CommitDraft, CommitFile};
 
@@ -125,7 +126,7 @@ impl RewindScope {
     pub(in crate::shell) const ALL: [Self; 3] =
         [Self::Checkpoint, Self::SafetyWorktree, Self::SafetyIndex];
 
-    pub(in crate::shell) const fn label(self) -> &'static str {
+    pub(in crate::shell) const fn label(self) -> LocalizedStr {
         match self {
             Self::Checkpoint => e2::REWIND_SCOPE_CHECKPOINT,
             Self::SafetyWorktree => e2::REWIND_SCOPE_SAFETY_TREE,

@@ -220,7 +220,7 @@ fn dock_click_shows_offline_board_and_releases_keyboard(cx: &mut TestAppContext)
                     .schedule_panel
                     .as_ref()
                     .and_then(|p| p.error.as_deref()),
-                Some(crate::i18n::text::OFFLINE_HINT)
+                Some(crate::i18n::text::OFFLINE_HINT.text())
             );
         })
         .expect("离线降级");
@@ -281,8 +281,8 @@ fn palette_enter_opens_schedules_once_and_escape_restores_trigger(cx: &mut TestA
                 assert_eq!(
                     panel.error.as_deref(),
                     match scenario {
-                        0 => Some(crate::i18n::text::OFFLINE_HINT),
-                        1 => Some(crate::i18n::text::shell::SCHEDULES_UNAVAILABLE),
+                        0 => Some(crate::i18n::text::OFFLINE_HINT.text()),
+                        1 => Some(crate::i18n::text::shell::SCHEDULES_UNAVAILABLE.text()),
                         _ => None,
                     }
                 );

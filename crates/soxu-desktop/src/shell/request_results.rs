@@ -132,7 +132,7 @@ impl WorkbenchShell {
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 self.interrupts.stop_failed(&request.session_id);
                 self.composer.update(cx, |composer, cx| {
-                    composer.submit_failed(&copy::interrupt_prepare_failed(message), cx);
+                    composer.submit_failed(copy::interrupt_prepare_failed(message), cx);
                 });
             }
             (

@@ -17,6 +17,7 @@ use soxu_protocol::{
     WorkspaceBucket, WorkspaceSummary,
 };
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use crate::ui::tabs::TabStatus;
 
@@ -77,7 +78,7 @@ pub enum EmptyReason {
 
 impl EmptyReason {
     /// 空态主文案（可操作提示由视图补齐）。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::NoDaemon => copy::ui::NO_DAEMON,
             Self::NoProjects => copy::ui::NO_PROJECTS,

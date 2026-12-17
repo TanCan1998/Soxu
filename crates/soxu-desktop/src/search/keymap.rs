@@ -13,6 +13,7 @@
 //! `⇥ / ⇧⇥` 按分区跳转，落到相邻非空分区的首行（对照 t3code
 //! `commandPaletteItems.ts` 的 `nextPaletteIndex` 取模回绕）。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use crate::search::model::SearchCatalog;
 use crate::search::{KeyOutcome, PaletteState};
@@ -49,7 +50,7 @@ impl PaletteKey {
     ];
 
     /// 该按键在底部提示栏的文案（`Enter` 之外的按键均有提示）。
-    pub const fn hint(self) -> Option<&'static str> {
+    pub const fn hint(self) -> Option<LocalizedStr> {
         match self {
             Self::Toggle => Some(copy::search::HINT_TOGGLE),
             Self::Escape => Some(copy::search::HINT_ESCAPE),
@@ -61,7 +62,7 @@ impl PaletteKey {
 }
 
 /// 底部键位提示栏（06 页 §二第 3 段，`36px`，四组提示）。
-pub const FOOTER_HINTS: [&str; 4] = copy::search::FOOTER_HINTS;
+pub const FOOTER_HINTS: [LocalizedStr; 4] = copy::search::FOOTER_HINTS;
 
 /// 打开面板的快捷键文案（macOS 用 `⌘K`，其余平台 `Ctrl+K`）。
 pub const fn open_chord_label(mac_like: bool) -> &'static str {
@@ -69,7 +70,7 @@ pub const fn open_chord_label(mac_like: bool) -> &'static str {
 }
 
 /// 标题栏触发条占位文案（`pages/01` §1 中央搜索条）。
-pub const TRIGGER_PLACEHOLDER: &str = copy::search::TRIGGER_PLACEHOLDER;
+pub const TRIGGER_PLACEHOLDER: LocalizedStr = copy::search::TRIGGER_PLACEHOLDER;
 
 /// 打开面板一次所需的上下文（时间戳与纯内存目录）。
 #[derive(Clone, Copy, Debug)]

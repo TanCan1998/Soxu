@@ -2,6 +2,7 @@
 
 use soxu_protocol::{CheckpointState, GitPathChange};
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::diff::annotations::{Annotation, AnnotationTarget};
 use crate::right_panel::diff::{DiffListToken, DiffReviewToken, ParsedDiff, PatchState};
@@ -47,7 +48,7 @@ pub enum DiffViewMode {
 
 impl DiffViewMode {
     /// 视图文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Unified => copy::DIFF_MODE_UNIFIED,
             Self::Split => copy::DIFF_MODE_SPLIT,
@@ -99,6 +100,24 @@ pub enum DiffLoadState {
 }
 
 impl DiffLoadState {
+    /// 语言切换后就地重渲染摘要与修复建议。
+    pub fn relocalize(&mut self) {
+        match self {
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            } => {
+                crate::i18n::relocalize_owned(summary);
+                crate::i18n::relocalize_owned(remediation);
+            }
+            Self::Idle | Self::Loading | Self::Ready => {}
+        }
+    }
+
     /// 失败（含降级）的错误体。
     pub fn error(&self) -> Option<(&str, &str)> {
         match self {
@@ -220,6 +239,26 @@ pub enum CheckpointListState {
     },
 }
 
+impl CheckpointListState {
+    /// 语言切换后就地重渲染摘要与修复建议。
+    pub fn relocalize(&mut self) {
+        match self {
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            } => {
+                crate::i18n::relocalize_owned(summary);
+                crate::i18n::relocalize_owned(remediation);
+            }
+            Self::Idle | Self::Loading | Self::Ready => {}
+        }
+    }
+}
+
 /// 检查点对比概览（`RpcCommand::CompareCheckpoints` 的展示投影）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckpointCompareState {
@@ -293,6 +332,21 @@ pub struct DiffState {
     pub annotations: Vec<Annotation>,
     /// 内联批注输入条的目标行（`None` 表示输入条收起）。
     pub annotation_target: Option<AnnotationTarget>,
+}
+
+impl DiffState {
+    /// 语言切换后就地重渲染列表/补丁/检查点/提示中已存储的文案。
+    pub fn relocalize(&mut self) {
+        self.load.relocalize();
+        self.patch.relocalize();
+        self.checkpoint_load.relocalize();
+        if let Some(notice) = &mut self.notice {
+            notice.relocalize();
+        }
+        if let Some(error) = &mut self.compare.error {
+            crate::i18n::relocalize_owned(error);
+        }
+    }
 }
 
 impl Default for DiffState {

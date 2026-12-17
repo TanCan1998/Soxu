@@ -10,6 +10,7 @@
 //! 本模块提供中文标签、历史兼容字形与「按 Agent 能力循环」的状态机。
 //! 桌面视图按语义色调选择 `soxu_ui::Icon` 矢量资产。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{PermissionLevel, PermissionTone};
 
@@ -29,9 +30,9 @@ pub struct PermissionMeta {
     /// 协议枚举。
     pub level: PermissionLevel,
     /// 中文短标签（宽版按钮文案与浮层标题）。
-    pub label: &'static str,
+    pub label: LocalizedStr,
     /// 中文完整说明（`Alt+P` 循环提示与悬浮说明）。
-    pub description: &'static str,
+    pub description: LocalizedStr,
     /// 仅供历史公开 API 兼容。桌面视图必须使用 `soxu_ui::Icon` 矢量资产，禁止渲染此字段。
     pub glyph: &'static str,
     /// 语义色调（决定图标与描边颜色）。
@@ -182,12 +183,15 @@ impl PermissionState {
 
     /// 按钮无障碍文案：`执行权限：询问确认（Alt+P 循环）`。
     pub fn aria_label(&self) -> String {
-        copy::composer::permission_aria(self.meta().label)
+        copy::composer::permission_aria(self.meta().label.as_ref())
     }
 
     /// 悬停说明：中文标签 + 完整语义 + 循环快捷键。
     pub fn hint(&self) -> String {
-        copy::composer::permission_hint(self.meta().label, self.meta().description)
+        copy::composer::permission_hint(
+            self.meta().label.as_ref(),
+            self.meta().description.as_ref(),
+        )
     }
 
     /// 宽版是否展示中文标签（超窄屏退化为纯图标钮）。

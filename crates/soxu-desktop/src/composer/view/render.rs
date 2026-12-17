@@ -184,6 +184,7 @@ impl Render for ComposerView {
             column = column.child(self.hint_bar(message, color, &palette));
         }
 
+        let composer_placeholder = snap.draft_empty.then(crate::composer::text::placeholder);
         let mut frame = div()
             .relative()
             .flex()
@@ -207,12 +208,27 @@ impl Render for ComposerView {
         frame = frame
             .child(
                 div()
+                    .relative()
                     .min_h(px(spec::EDITOR_MIN_HEIGHT_PX))
                     .max_h(px(spec::EDITOR_MAX_HEIGHT_PX))
                     .px(px(spacing::SPACE_3_PX))
                     .py(px(spacing::SPACE_2_PX))
                     .text_size(px(typography::TEXT_BODY_PX))
                     .text_color(palette.text_primary)
+                    .when_some(composer_placeholder, |container, placeholder| {
+                        container.child(
+                            div()
+                                .absolute()
+                                .top(px(spacing::SPACE_2_PX))
+                                .left(px(spacing::SPACE_3_PX))
+                                .right(px(spacing::SPACE_3_PX))
+                                .font_family(crate::theme::tokens::typography::FONT_SANS)
+                                .text_size(px(typography::TEXT_BODY_PX))
+                                .line_height(px(typography::TEXT_BODY_PX * 1.5))
+                                .text_color(palette.text_tertiary)
+                                .child(placeholder),
+                        )
+                    })
                     .child(TextEditor::new("composer-editor", self.editor())),
             )
             .child(self.control_row(&snap, &palette, cx))

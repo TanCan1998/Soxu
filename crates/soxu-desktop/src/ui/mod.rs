@@ -22,6 +22,7 @@
 
 pub mod commands;
 pub mod easing;
+pub(crate) mod input_refresh;
 pub mod interrupt;
 pub mod keyboard;
 pub mod overlay;

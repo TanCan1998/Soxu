@@ -171,20 +171,20 @@ impl ComposerView {
     }
 
     /// 发送失败：草稿原样保留，只更新内联状态。
-    pub fn submit_failed(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.inline_status = Some((false, message.to_owned()));
+    pub fn submit_failed(&mut self, message: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.inline_status = Some((false, message.as_ref().to_owned()));
         cx.notify();
     }
 
     /// 壳层级提示同步到输入舱可见区域，避免只写 Toast 队列却不可见。
-    pub fn show_notice(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.inline_status = Some((false, message.to_owned()));
+    pub fn show_notice(&mut self, message: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.inline_status = Some((false, message.as_ref().to_owned()));
         cx.notify();
     }
 
     /// 两阶段打断等待期间的进度提示。
-    pub fn show_pending(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.inline_status = Some((true, message.to_owned()));
+    pub fn show_pending(&mut self, message: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.inline_status = Some((true, message.as_ref().to_owned()));
         cx.notify();
     }
 
@@ -400,8 +400,7 @@ impl ComposerView {
             previous,
             behavior,
         );
-        let hint = picker::lost_controls_text(&outcome.lost_controls)
-            .map(|message| LostControlsHint::new(message, Instant::now()));
+        let hint = LostControlsHint::from_notices(&outcome.lost_controls, Instant::now());
         if let Some(session) = self.sessions.get_mut(&session_id) {
             session.agent_id = outcome.agent_id.clone();
             session.model_id = outcome.model.clone();

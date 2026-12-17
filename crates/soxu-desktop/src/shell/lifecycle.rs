@@ -31,9 +31,8 @@ impl WorkbenchShell {
         let commit_summary = cx.new(|cx| TextField::new(e2::COMMIT_SUMMARY_PLACEHOLDER, cx));
         let commit_scope = cx.new(|cx| TextField::new(e2::COMMIT_SCOPE_PLACEHOLDER, cx));
         let commit_body = cx.new(|cx| {
-            soxu_ui::text_editor::TextEditorState::new(window, cx)
-                .placeholder(e2::COMMIT_BODY_PLACEHOLDER)
-                .auto_grow(2, 5)
+            // 占位文案由提交模态按当前语言叠加渲染，避免重建编辑器状态。
+            soxu_ui::text_editor::TextEditorState::new(window, cx).auto_grow(2, 5)
         });
         let rewind_safety = cx.new(|cx| TextField::new(e2::REWIND_SAFETY_ID, cx));
         let schedule_name = cx.new(|cx| TextField::new(e2::SCHEDULE_NAME_PLACEHOLDER, cx));
@@ -138,6 +137,7 @@ impl WorkbenchShell {
             settings_field,
             pairing_field,
             _subscriptions: Vec::new(),
+            input_subscriptions: Vec::new(),
             sidebar_rows: Vec::new(),
             catalog: SearchCatalog::seeded(),
             daemon,
@@ -179,34 +179,6 @@ impl WorkbenchShell {
             overlay_host,
         };
 
-        // 输入框 → reducer：所有输入都走同一条动作通道。
-        // 事件到动作的映射集中在 [`crate::ui::keyboard`]（唯一映射点，可无窗口单测）。
-        let search_sub = cx.subscribe(
-            &shell.search_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::search_field_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        // 设置搜索框：`Changed` 只更新过滤词；`Cancelled` 必须进入 Esc 动作链，
-        // 否则输入框吞掉 Esc 之后覆盖层永远收不到关闭信号（返工缺陷 6）。
-        let settings_sub = cx.subscribe(
-            &shell.settings_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::settings_field_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        let pairing_sub = cx.subscribe(
-            &shell.pairing_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::pairing_field_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
         let composer_sub = cx.subscribe_in(
             &shell.composer,
             window,
@@ -221,50 +193,13 @@ impl WorkbenchShell {
                 this.on_timeline_event(event, window, cx);
             },
         );
-        use crate::right_panel::FilterFocus;
-        let filters = [
-            (FilterFocus::Diff, &shell.diff_filter_field),
-            (FilterFocus::Files, &shell.file_filter_field),
-            (FilterFocus::Scripts, &shell.scripts_filter_field),
-        ]
-        .map(|(target, field)| {
-            cx.subscribe_in(
-                field,
-                window,
-                move |this, entity, event: &TextInputEvent, window, cx| {
-                    if this.state.right_panel.filter_target() != Some(target) {
-                        return;
-                    }
-                    let text = entity.read(cx).text().to_owned();
-                    match event {
-                        TextInputEvent::Changed => {
-                            this.set_inspector_filter(target, text, window, cx)
-                        }
-                        TextInputEvent::Cancelled if !text.is_empty() => {
-                            this.set_inspector_filter(target, String::new(), window, cx)
-                        }
-                        TextInputEvent::Cancelled | TextInputEvent::Submitted => {
-                            this.state.right_panel.filter_focus = None;
-                            this.diff_focus.focus(window, cx);
-                        }
-                    }
-                },
-            )
-        });
         let cancel_drag = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.panel_drag.take().is_some() {
                 cx.notify();
             }
         });
-        shell._subscriptions = vec![
-            cancel_drag,
-            search_sub,
-            settings_sub,
-            pairing_sub,
-            composer_sub,
-            timeline_sub,
-        ];
-        shell._subscriptions.extend(filters);
+        shell._subscriptions = vec![cancel_drag, composer_sub, timeline_sub];
+        shell.rebind_input_subscriptions(window, cx);
 
         // 时钟：Toast 自动消退 + 命令面板 90ms 防抖推进。
         cx.spawn(async move |this, cx| {

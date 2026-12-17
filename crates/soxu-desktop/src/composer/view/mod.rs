@@ -56,8 +56,8 @@ use super::picker::LostControlsHint;
 use super::state::ComposerState;
 use super::{
     Autocomplete, ChipSet, ComposerGeometry, PermissionState, autocomplete as autocomplete_model,
-    text,
 };
+use crate::i18n::LocalizedStr;
 
 /// 输入舱补全键位上下文（父级作用域必须包住编辑器 `Input`）。
 const AUTOCOMPLETE_CONTEXT: &str = "ComposerAutocomplete > Input";
@@ -139,7 +139,7 @@ pub enum ComposerEvent {
     /// 明确不可用或需要用户处理的内联提示。
     Notice { message: String },
     /// 断线时无法发送的操作，连接提示仍由连接状态派生。
-    OfflineNotice { message: &'static str },
+    OfflineNotice { message: LocalizedStr },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,11 +218,9 @@ impl EventEmitter<ComposerEvent> for ComposerView {}
 impl ComposerView {
     /// 创建多行输入与事件订阅。
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = text::placeholder();
         let editor = cx.new(|cx| {
-            TextEditorState::new(window, cx)
-                .auto_grow(1, 9)
-                .placeholder(placeholder)
+            // 占位文案由渲染层按当前语言叠加，语言切换无需重建编辑器状态。
+            TextEditorState::new(window, cx).auto_grow(1, 9)
         });
         cx.subscribe_in(
             &editor,
@@ -270,6 +268,17 @@ impl ComposerView {
             height: Rc::new(Cell::new(gpui::px(super::spec::EDITOR_MAX_HEIGHT_PX / 2.0))),
         });
         self
+    }
+
+    /// 语言切换后就地重渲染输入舱已存储的提示文案（不重建编辑器/草稿/焦点）。
+    pub(crate) fn relocalize(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, message)) = &mut self.inline_status {
+            crate::i18n::relocalize_owned(message);
+        }
+        if let Some(hint) = &mut self.lost_controls {
+            hint.relocalize();
+        }
+        cx.notify();
     }
 
     pub(crate) fn cached_height(&self) -> gpui::Pixels {

@@ -91,7 +91,7 @@ fn run(preview: Option<PreviewTimeline>) {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         protocol = PROTOCOL_VERSION,
-        message = copy::shell::STARTUP
+        message = copy::shell::STARTUP.text()
     );
 
     let frame_log = frame_log_destination(std::env::var_os("SOXU_FRAME_LOG").as_deref());
@@ -121,6 +121,7 @@ fn run(preview: Option<PreviewTimeline>) {
                     cx,
                 ),
             };
+            let window_create_failed = copy::shell::WINDOW_CREATE_FAILED.text();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -147,7 +148,7 @@ fn run(preview: Option<PreviewTimeline>) {
                     cx.new(|cx: &mut Context<WorkbenchShell>| WorkbenchShell::new(window, cx))
                 },
             )
-            .expect(copy::shell::WINDOW_CREATE_FAILED);
+            .expect(window_create_failed);
 
             cx.activate(true);
         });

@@ -89,6 +89,11 @@ pub(super) struct TitlebarLabels {
 }
 
 impl TitlebarLabels {
+    #[cfg(test)]
+    pub(in crate::shell) fn search_label(&self) -> &str {
+        self.search.as_ref()
+    }
+
     pub(super) fn new(i18n: &I18n) -> Self {
         Self {
             sidebar: i18n.msg(MsgKey::ShellTitlebarToggleLeft),
@@ -141,6 +146,11 @@ impl TitlebarView {
     #[cfg(test)]
     pub(super) fn displayed_palette(&self) -> Option<Palette> {
         self.state.as_ref().map(|state| state.palette)
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_labels(&self) -> Option<&TitlebarLabels> {
+        self.state.as_ref().map(|state| &state.labels)
     }
 
     pub(super) fn sync(&mut self, state: TitlebarState, cx: &mut Context<Self>) {

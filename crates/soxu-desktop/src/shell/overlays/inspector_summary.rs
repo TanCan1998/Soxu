@@ -41,7 +41,7 @@ pub(super) fn summary(data: &InspectorData) -> String {
             } else {
                 e2::CLI_NOT_INSTALLED
             },
-            cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN)
+            cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN.text())
         ));
     }
     mask_private_ipv4(&lines.join("\n"))

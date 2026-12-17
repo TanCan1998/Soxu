@@ -2,6 +2,7 @@
 
 use super::*;
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::text::state as copy;
 
 /// 面板标识。
@@ -101,7 +102,7 @@ impl Density {
     }
 
     /// 中文标签。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Compact => copy::DENSITY_COMPACT,
             Self::Comfortable => copy::DENSITY_COMFORTABLE,

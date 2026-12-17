@@ -1,5 +1,6 @@
 //! 分区 3：代理与路由器（真实诊断 + 探测间隔 + CLI 健康清单）。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, ProbeStatus};
@@ -10,7 +11,7 @@ use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, segmented_row, shell_handler};
 use crate::tokens::{radius, spacing, typography};
 
-const PROBE_LABELS: [&str; 3] = [e2::SECONDS_15, e2::SECONDS_30, e2::SECONDS_60];
+const PROBE_LABELS: [LocalizedStr; 3] = [e2::SECONDS_15, e2::SECONDS_30, e2::SECONDS_60];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let mut rows = Vec::new();

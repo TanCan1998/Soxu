@@ -149,7 +149,7 @@ impl ComposerView {
             } else {
                 palette.text_tertiary
             })
-            .aria_label(copy::handoff_scope_aria(row.label, row.enabled));
+            .aria_label(copy::handoff_scope_aria(row.label.text(), row.enabled));
             scope_row = scope_row.child(activate_control(
                 button,
                 true,

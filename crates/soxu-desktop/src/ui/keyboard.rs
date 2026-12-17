@@ -35,9 +35,11 @@ use crate::ui::state::{ToastLevel, WorkbenchAction};
 use soxu_ui::text_input::TextInputEvent;
 
 /// 设置搜索框 `Enter` 的边界文案（当前无提交语义，必须显式说明而不是伪装成功）。
-pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = copy::ui::SETTINGS_SUBMIT_BOUNDARY_TITLE;
+pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: crate::i18n::LocalizedStr =
+    copy::ui::SETTINGS_SUBMIT_BOUNDARY_TITLE;
 /// 设置搜索框 `Enter` 的边界说明（给用户可执行的替代路径）。
-pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: &str = copy::ui::SETTINGS_FILTER_HINT;
+pub const SETTINGS_SUBMIT_BOUNDARY_DETAIL: crate::i18n::LocalizedStr =
+    copy::ui::SETTINGS_FILTER_HINT;
 
 /// 列表导航键族的物理键位 → [`PaletteKey`]（`enter` / `escape` 故意不在其中）。
 ///

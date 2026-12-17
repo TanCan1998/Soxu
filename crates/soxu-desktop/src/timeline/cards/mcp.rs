@@ -2,6 +2,7 @@
 
 use soxu_protocol::McpRouteBadge;
 
+use crate::i18n::LocalizedStr;
 use crate::timeline::model::{RowId, TimelineRow, TimelineRowKind, ToolKind};
 use crate::timeline::text;
 
@@ -18,7 +19,7 @@ pub enum McpRoute {
 
 impl McpRoute {
     /// 路由来源标签。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::MagpieShared => text::MCP_ROUTE_SHARED,
             Self::DirectWorkspace => text::MCP_ROUTE_DIRECT,
@@ -73,7 +74,7 @@ impl McpCard {
         text::mcp_summary(
             &self.server,
             &self.tool,
-            self.route.label(),
+            self.route.label().text(),
             self.duration_ms,
         )
     }

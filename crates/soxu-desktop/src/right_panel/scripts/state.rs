@@ -370,7 +370,7 @@ impl ScriptsState {
                 Some((
                     copy::script_confirm_start(entry.name()),
                     copy::script_confirm_start_detail(
-                        entry.risk_label(),
+                        entry.risk_label().text(),
                         &entry.workdir_label(),
                         &entry.command_label(),
                     ),

@@ -9,6 +9,7 @@ use soxu_protocol::{
 
 use crate::composer::changes::ChangeSummary;
 use crate::composer::permission::PermissionState;
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
 /// 会话目标 → 所属工作区摘要（快速对话返回 `None`）。
@@ -118,11 +119,11 @@ pub(crate) fn rollback_permission_if_unchanged(
 }
 
 /// 权限档位中文标签。
-pub(crate) fn permission_label(level: PermissionLevel) -> &'static str {
+pub(crate) fn permission_label(level: PermissionLevel) -> LocalizedStr {
     crate::composer::PERMISSION_CATALOG
         .iter()
         .find(|meta| meta.level == level)
-        .map_or("unknown", |meta| meta.label)
+        .map_or(LocalizedStr::new("unknown"), |meta| meta.label)
 }
 
 /// 快速对话（无工作区）会话的显示标签。
@@ -151,17 +152,17 @@ pub(crate) fn status_no_session_permission() -> String {
 }
 
 /// 离线下发送被阻断的提示。
-pub(crate) fn status_offline_send() -> &'static str {
+pub(crate) fn status_offline_send() -> LocalizedStr {
     copy::STATUS_OFFLINE_SEND
 }
 
 /// 离线下停止被阻断的提示。
-pub(crate) fn status_offline_stop() -> &'static str {
+pub(crate) fn status_offline_stop() -> LocalizedStr {
     copy::STATUS_OFFLINE_STOP
 }
 
 /// 离线下权限切换被阻断的提示。
-pub(crate) fn status_offline_permission() -> &'static str {
+pub(crate) fn status_offline_permission() -> LocalizedStr {
     copy::STATUS_OFFLINE_PERMISSION
 }
 

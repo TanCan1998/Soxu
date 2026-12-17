@@ -111,6 +111,13 @@ impl OnboardingPanel {
         self.persist_completion()
     }
 
+    /// 语言切换后就地重渲染已存储的失败原因。
+    pub(super) fn relocalize(&mut self) {
+        if let Some(error) = &mut self.persist_error {
+            crate::i18n::relocalize_owned(error);
+        }
+    }
+
     fn persist_completion(&mut self) -> Option<String> {
         let persisted = self.store.mark_completed();
         self.persist_error = (!persisted).then(|| e2::ONBOARDING_PERSIST_FAILED.to_owned());
@@ -227,7 +234,7 @@ pub(super) fn render(
 
 #[derive(gpui::IntoElement)]
 struct PrimaryButton {
-    label: &'static str,
+    label: crate::i18n::LocalizedStr,
     hooks: Hooks,
 }
 

@@ -159,8 +159,151 @@ impl WorkbenchShell {
             .overlay
             .settings_mut()
             .adopt_persisted(&preferences);
+        let previous_locale = self.i18n.active_locale().to_owned();
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
+        if self.i18n.active_locale() != previous_locale {
+            self.on_locale_changed(window, cx);
+        }
+    }
+
+    /// 语言切换后的全局就地刷新：重渲染已存储文案、重建派生目录并通知全部已挂载视图。
+    ///
+    /// 不重建 `WorkbenchState`、输入控件实体或焦点栈；打开的浮层/模态保持原层。
+    pub(super) fn on_locale_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_input_placeholders(window, cx);
+        self.state.toasts.relocalize_all();
+        if let Some(error) = &mut self.daemon.status.last_error {
+            crate::i18n::relocalize_owned(error);
+        }
+        self.state.pairing.relocalize();
+        self.state.right_panel.relocalize();
+        if let Some(panel) = &mut self.schedule_panel
+            && let Some(error) = &mut panel.error
+        {
+            crate::i18n::relocalize_owned(error);
+        }
+        let snapshot = self.daemon.projection.snapshot().map(Arc::clone);
+        self.rebuild_catalog(snapshot.as_deref());
+        self.rebuild_rows(None);
+        self.state
+            .overlay
+            .palette_mut()
+            .refresh_catalog(&self.catalog);
+        self.composer
+            .update(cx, |composer, cx| composer.relocalize(cx));
+        self.timeline
+            .update(cx, |timeline, cx| timeline.relocalize(window, cx));
+        self.overlay_host.update(cx, |host, cx| host.relocalize(cx));
+        self.right_panel.update(cx, |_, cx| cx.notify());
+        // 时间线行标题/副标题在投影时本地化：重新投影当前会话并立即提交。
+        self.timeline_dirty = true;
+        self.force_timeline_flush = true;
+        self.flush_timeline_if_due(cx);
+        self.sync_chrome(cx);
+        self.publish_right_panel(cx);
+        self.sync_fields(cx);
+        cx.notify();
+    }
+
+    /// 重建可随语言切换更新的单行输入实体（保留值/焦点），并让浮层/右栏/时间线共享新句柄。
+    fn refresh_input_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = crate::ui::input_refresh::refresh_text_field(
+            &self.search_field,
+            copy::SEARCH_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        let settings = crate::ui::input_refresh::refresh_text_field(
+            &self.settings_field,
+            copy::SETTINGS_SEARCH_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        let pairing = crate::ui::input_refresh::refresh_text_field(
+            &self.pairing_field,
+            copy::PAIRING_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.search_field = search.clone();
+        self.settings_field = settings.clone();
+        self.pairing_field = pairing.clone();
+        let filters = self
+            .right_panel
+            .update(cx, |panel, cx| panel.refresh_inputs(window, cx));
+        self.diff_filter_field = filters[0].clone();
+        self.file_filter_field = filters[1].clone();
+        self.scripts_filter_field = filters[2].clone();
+        self.overlay_host.update(cx, |host, cx| {
+            host.refresh_inputs(search, settings, pairing, window, cx);
+        });
+        self.rebind_input_subscriptions(window, cx);
+    }
+
+    /// 重建搜索、设置、配对与右栏过滤输入框事件订阅。
+    pub(super) fn rebind_input_subscriptions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search_sub = cx.subscribe(
+            &self.search_field,
+            |this, entity, event: &TextInputEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::search_field_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        let settings_sub = cx.subscribe(
+            &self.settings_field,
+            |this, entity, event: &TextInputEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::settings_field_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        let pairing_sub = cx.subscribe(
+            &self.pairing_field,
+            |this, entity, event: &TextInputEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::pairing_field_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        use crate::right_panel::FilterFocus;
+        let filters = [
+            (FilterFocus::Diff, &self.diff_filter_field),
+            (FilterFocus::Files, &self.file_filter_field),
+            (FilterFocus::Scripts, &self.scripts_filter_field),
+        ]
+        .map(|(target, field)| {
+            cx.subscribe_in(
+                field,
+                window,
+                move |this, entity, event: &TextInputEvent, window, cx| {
+                    if this.state.right_panel.filter_target() != Some(target) {
+                        return;
+                    }
+                    let text = entity.read(cx).text().to_owned();
+                    match event {
+                        TextInputEvent::Changed => {
+                            this.set_inspector_filter(target, text, window, cx)
+                        }
+                        TextInputEvent::Cancelled if !text.is_empty() => {
+                            this.set_inspector_filter(target, String::new(), window, cx)
+                        }
+                        TextInputEvent::Cancelled | TextInputEvent::Submitted => {
+                            this.state.right_panel.filter_focus = None;
+                            this.diff_focus.focus(window, cx);
+                        }
+                    }
+                },
+            )
+        });
+        let mut subscriptions = vec![search_sub, settings_sub, pairing_sub];
+        subscriptions.extend(filters);
+        self.input_subscriptions = subscriptions;
     }
 
     pub(super) fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {

@@ -35,8 +35,8 @@ impl AnnotationKey {
     /// 带侧别的批注位置。
     pub fn anchor(&self) -> String {
         let side = match self.side {
-            DiffSide::Old => copy::DIFF_SPLIT_OLD,
-            DiffSide::New => copy::DIFF_SPLIT_NEW,
+            DiffSide::Old => copy::DIFF_SPLIT_OLD.text(),
+            DiffSide::New => copy::DIFF_SPLIT_NEW.text(),
         };
         copy::ann_attached(&self.path, self.line, side)
     }

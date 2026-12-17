@@ -18,6 +18,8 @@ use crate::tokens::{sizing, spacing, typography};
 
 impl Render for OverlayHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        soxu_ui::redraw::drawing(cx.entity_id());
         let viewport = window.viewport_size();
         let hooks = self.hooks();
         let palette = self.palette;

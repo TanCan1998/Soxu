@@ -1,5 +1,6 @@
 //! 分区 5：安全与审批红线。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::PermissionLevel;
@@ -17,7 +18,7 @@ const PERMISSION_ORDER: [PermissionLevel; 6] = [
     PermissionLevel::FullAccess,
     PermissionLevel::Turbo,
 ];
-const PERMISSION_LABELS: [&str; 6] = [
+const PERMISSION_LABELS: [LocalizedStr; 6] = [
     permission_label(PermissionLevel::Plan),
     permission_label(PermissionLevel::ReadOnly),
     permission_label(PermissionLevel::Ask),
@@ -25,7 +26,7 @@ const PERMISSION_LABELS: [&str; 6] = [
     permission_label(PermissionLevel::FullAccess),
     permission_label(PermissionLevel::Turbo),
 ];
-const TIMEOUT_LABELS: [&str; 4] = [
+const TIMEOUT_LABELS: [LocalizedStr; 4] = [
     e2::SECONDS_30,
     e2::SECONDS_120,
     e2::SECONDS_300,
@@ -37,7 +38,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let shell = ctx.shell.clone();
     let mut rows = Vec::new();
 
-    let permission_chips: Vec<(&'static str, bool)> = PERMISSION_LABELS
+    let permission_chips: Vec<(LocalizedStr, bool)> = PERMISSION_LABELS
         .iter()
         .enumerate()
         .map(|(index, label)| {

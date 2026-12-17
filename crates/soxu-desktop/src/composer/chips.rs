@@ -10,6 +10,7 @@
 //!
 //! 芯片契约类型复用 [`soxu_protocol::ComposerChip`]；本模块只补构建器、去重集合与过滤。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{ComposerChip, ComposerChipKind};
 
@@ -162,9 +163,9 @@ pub struct SlashCommand {
     /// 命令名（含前导 `/`，如 `/plan`）。
     pub name: &'static str,
     /// 中文短标签。
-    pub label: &'static str,
+    pub label: LocalizedStr,
     /// 中文说明。
-    pub description: &'static str,
+    pub description: LocalizedStr,
     /// 类别。
     pub kind: SlashKind,
 }
@@ -285,7 +286,7 @@ pub struct PlusMenuItem {
     /// 稳定键（供点击回调与测试断言）。
     pub key: &'static str,
     /// 中文标签。
-    pub label: &'static str,
+    pub label: LocalizedStr,
     /// 所属分区。
     pub section: PlusMenuSection,
     /// 同源绑定的动作或禁用原因。
@@ -323,7 +324,7 @@ pub const PLUS_MENU_ITEMS: [PlusMenuItem; 8] = [
     },
     PlusMenuItem {
         key: "context.diff",
-        label: "Git Diff",
+        label: LocalizedStr::new("Git Diff"),
         section: PlusMenuSection::Context,
         action: PlusMenuAction::AddDiff,
     },
@@ -341,19 +342,19 @@ pub const PLUS_MENU_ITEMS: [PlusMenuItem; 8] = [
     },
     PlusMenuItem {
         key: "shortcut.plan",
-        label: "/plan",
+        label: LocalizedStr::new("/plan"),
         section: PlusMenuSection::Shortcut,
         action: PlusMenuAction::InsertSlash("/plan"),
     },
     PlusMenuItem {
         key: "shortcut.review",
-        label: "/review",
+        label: LocalizedStr::new("/review"),
         section: PlusMenuSection::Shortcut,
         action: PlusMenuAction::InsertSlash("/review"),
     },
     PlusMenuItem {
         key: "shortcut.check-all",
-        label: "/check-all",
+        label: LocalizedStr::new("/check-all"),
         section: PlusMenuSection::Shortcut,
         action: PlusMenuAction::InsertSlash("/check-all"),
     },
@@ -479,7 +480,7 @@ mod tests {
     #[test]
     fn plus_menu_covers_spec_items() {
         let context: Vec<&str> = plus_menu_items(PlusMenuSection::Context)
-            .map(|item| item.label)
+            .map(|item| item.label.text())
             .collect();
         assert_eq!(
             context,
@@ -493,7 +494,7 @@ mod tests {
         );
 
         let shortcuts: Vec<&str> = plus_menu_items(PlusMenuSection::Shortcut)
-            .map(|item| item.label)
+            .map(|item| item.label.text())
             .collect();
         assert_eq!(shortcuts, vec!["/plan", "/review", "/check-all"]);
         assert_eq!(PLUS_MENU_ITEMS.len(), 8);

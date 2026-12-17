@@ -63,7 +63,7 @@ impl ApprovalRisk {
     }
 
     /// 风险横幅文案（`None` 表示常规审批无横幅）。
-    pub fn banner(self) -> Option<&'static str> {
+    pub fn banner(self) -> Option<crate::i18n::LocalizedStr> {
         self.is_redline().then_some(text::REDLINE_BANNER)
     }
 }
@@ -88,7 +88,7 @@ impl ApprovalAction {
     ];
 
     /// 按钮文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> crate::i18n::LocalizedStr {
         match self {
             Self::RejectWithGuidance => text::APPROVAL_REJECT,
             Self::AllowSession => text::APPROVAL_ALLOW_SESSION,
@@ -102,7 +102,7 @@ impl ApprovalAction {
     }
 
     /// 审计记录的通用动作描述。
-    pub const fn audit_label(self) -> &'static str {
+    pub const fn audit_label(self) -> crate::i18n::LocalizedStr {
         match self {
             Self::AllowOnce => text::APPROVAL_AUDIT_ALLOW_ONCE,
             Self::AllowSession => text::APPROVAL_AUDIT_ALLOW_SESSION,
@@ -122,10 +122,10 @@ pub enum ApprovalSource {
 
 impl ApprovalSource {
     /// 审计记录里的设备描述。
-    pub fn device_label(&self) -> &str {
+    pub fn device_label(&self) -> String {
         match self {
-            Self::Local => text::DEVICE_LOCAL,
-            Self::Remote(device) => device,
+            Self::Local => text::DEVICE_LOCAL.text().to_owned(),
+            Self::Remote(device) => device.clone(),
         }
     }
 }
@@ -279,7 +279,7 @@ impl PermissionGate {
     }
 
     /// 风险横幅。
-    pub fn banner(&self) -> Option<&'static str> {
+    pub fn banner(&self) -> Option<crate::i18n::LocalizedStr> {
         self.risk.banner()
     }
 
@@ -333,9 +333,10 @@ impl PermissionGate {
     /// 决议后的单行审计记录（卡片收拢为一行，03 §3 第 3 条）。
     pub fn audit_line(&self, clock: &str) -> Option<String> {
         let resolution = self.resolved.as_ref()?;
+        let device = resolution.source.device_label();
         Some(text::approval_audit(
-            resolution.action.audit_label(),
-            resolution.source.device_label(),
+            resolution.action.audit_label().text(),
+            device.as_str(),
             clock,
         ))
     }

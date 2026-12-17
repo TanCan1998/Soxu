@@ -393,13 +393,13 @@ impl ComposerView {
 fn icon_button(
     id: &'static str,
     icon: Icon,
-    aria: &'static str,
+    aria: impl AsRef<str>,
     color: Hsla,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
     button_shell(
         ElementId::Name(SharedString::from(id)),
-        SharedString::from(aria),
+        SharedString::from(aria.as_ref()),
         true,
         palette,
     )

@@ -12,6 +12,7 @@ use soxu_protocol::{
     FileTreeEntryKind, FileTreeIncomplete, WorkspaceFileEntry, WorkspaceFileTreeResult,
 };
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::files::index::normalize_link_path;
 use crate::right_panel::widgets::RightPanelEmpty;
@@ -54,6 +55,24 @@ pub enum ListingState {
 }
 
 impl ListingState {
+    /// 语言切换后就地重渲染摘要与修复建议。
+    pub fn relocalize(&mut self) {
+        match self {
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            } => {
+                crate::i18n::relocalize_owned(summary);
+                crate::i18n::relocalize_owned(remediation);
+            }
+            Self::Loading | Self::Ready => {}
+        }
+    }
+
     /// 失败（含降级）的错误体。
     pub fn error(&self) -> Option<(&str, &str)> {
         match self {
@@ -151,7 +170,7 @@ impl FileRow {
     }
 
     /// 不可打开的原因；可打开时返回 `None`。
-    pub fn blocked_reason(&self) -> Option<&'static str> {
+    pub fn blocked_reason(&self) -> Option<LocalizedStr> {
         match self.kind {
             FileRowKind::File => None,
             FileRowKind::Symlink => Some(copy::FILE_BLOCKED_SYMLINK),
@@ -177,6 +196,13 @@ pub struct FileTree {
 }
 
 impl FileTree {
+    /// 语言切换后就地重渲染全部目录清单已存储的文案。
+    pub fn relocalize(&mut self) {
+        for listing in self.listings.values_mut() {
+            listing.state.relocalize();
+        }
+    }
+
     /// 空树。
     pub fn new() -> Self {
         Self::default()
@@ -462,10 +488,10 @@ impl FileTree {
         for listing in self.listings.values() {
             for reason in &listing.incomplete {
                 let label = match reason {
-                    FileTreeIncomplete::EntryBudget => copy::FILE_INCOMPLETE_ENTRY,
-                    FileTreeIncomplete::DepthBudget => copy::FILE_INCOMPLETE_DEPTH,
-                    FileTreeIncomplete::ByteBudget => copy::FILE_INCOMPLETE_BYTES,
-                    FileTreeIncomplete::PathNotRepresentable => copy::FILE_INCOMPLETE_PATH,
+                    FileTreeIncomplete::EntryBudget => copy::FILE_INCOMPLETE_ENTRY.text(),
+                    FileTreeIncomplete::DepthBudget => copy::FILE_INCOMPLETE_DEPTH.text(),
+                    FileTreeIncomplete::ByteBudget => copy::FILE_INCOMPLETE_BYTES.text(),
+                    FileTreeIncomplete::PathNotRepresentable => copy::FILE_INCOMPLETE_PATH.text(),
                 };
                 if !reasons.contains(&label) {
                     reasons.push(label);

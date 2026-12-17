@@ -121,7 +121,7 @@ fn script_detail_panel<V: PanelHost>(
         (copy::SCRIPT_FIELD_COMMAND.to_owned(), entry.command_label()),
         (
             copy::SCRIPT_FIELD_RISK.to_owned(),
-            copy::risk_level(entry.risk_label()),
+            copy::risk_level(entry.risk_label().text()),
         ),
         (copy::SCRIPT_FIELD_WORKDIR.to_owned(), entry.workdir_label()),
         (
@@ -332,7 +332,7 @@ pub(crate) fn scripts_body<V: PanelHost>(
                             } else {
                                 palette.text_tertiary
                             })
-                            .child(copy::risk_badge(entry.risk_label())),
+                            .child(copy::risk_badge(entry.risk_label().text())),
                     )
                     .child(
                         div()

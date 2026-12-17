@@ -349,15 +349,44 @@ impl TimelineView {
     pub(super) fn text_field_for(
         &mut self,
         key: &str,
-        placeholder: &'static str,
+        placeholder: impl Into<gpui::SharedString>,
         cx: &mut Context<Self>,
     ) -> Entity<TextField> {
+        let placeholder = placeholder.into();
         if let Some(field) = self.text_fields.get(key) {
             return field.clone();
         }
         let field = cx.new(|cx| TextField::new(placeholder, cx));
         self.text_fields.insert(key.to_owned(), field.clone());
         field
+    }
+
+    /// 语言切换后就地重渲染卡片内已存储的错误文案与卡片输入占位（保留输入文本/焦点）。
+    pub fn relocalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for state in self.approval_ui.values_mut() {
+            if let Some(error) = &mut state.error {
+                crate::i18n::relocalize_owned(error);
+            }
+        }
+        for state in self.ask_ui.values_mut() {
+            if let Some(error) = &mut state.error {
+                crate::i18n::relocalize_owned(error);
+            }
+        }
+        let keys: Vec<String> = self.text_fields.keys().cloned().collect();
+        for key in keys {
+            let Some(old) = self.text_fields.get(&key).cloned() else {
+                continue;
+            };
+            let placeholder = if key.starts_with("approval-guidance:") {
+                crate::timeline::text::APPROVAL_GUIDANCE_PLACEHOLDER.text()
+            } else {
+                crate::timeline::text::ASK_OTHER_PLACEHOLDER.text()
+            };
+            let next = crate::ui::input_refresh::refresh_text_field(&old, placeholder, window, cx);
+            self.text_fields.insert(key, next);
+        }
+        cx.notify();
     }
 
     /// 取（必要时创建）某行的折叠动效状态。

@@ -8,6 +8,7 @@
 //! - **主目录脱敏折叠**：偏好 `redact_home_path` 打开时把用户主目录段折叠为 `~`；
 //! - 无 Magpie 时按中性降级文案展示，不制造红色故障告警（§1 降级态不焦虑）。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 
 /// 敏感变量值的统一掩码（§5.2 强制脱敏规则）。
@@ -31,7 +32,7 @@ pub enum RouteMode {
 
 impl RouteMode {
     /// 顶部横幅文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::MagpieManaged => copy::modals::MAGPIE_MANAGED,
             Self::StandaloneNative => copy::modals::STANDALONE_NATIVE,
@@ -54,7 +55,7 @@ pub struct EnvRow {
     /// 值是否被掩码。
     pub masked: bool,
     /// 右侧微标签（如 `共享构建缓存命中`）。
-    pub badge: Option<&'static str>,
+    pub badge: Option<LocalizedStr>,
 }
 
 impl EnvRow {
@@ -193,7 +194,7 @@ impl LaunchEnvInspector {
     }
 
     /// 空扩展槽位提示（§5.2 `NoopExtensionHost`）。
-    pub fn empty_slot_note(&self) -> &'static str {
+    pub fn empty_slot_note(&self) -> LocalizedStr {
         copy::modals::NOOP_EXTENSION_HOST
     }
 

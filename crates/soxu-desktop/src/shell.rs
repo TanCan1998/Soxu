@@ -140,6 +140,8 @@ pub struct WorkbenchShell {
     pairing_field: Entity<TextField>,
     /// 输入框事件订阅（保持存活）。
     _subscriptions: Vec<Subscription>,
+    /// 可随占位文案刷新而重建的输入框订阅。
+    input_subscriptions: Vec<Subscription>,
     /// 左栏行缓存（快照变化时重建）。
     sidebar_rows: Vec<SidebarRow>,
     /// 命令面板纯内存目录。

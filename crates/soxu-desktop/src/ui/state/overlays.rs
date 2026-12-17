@@ -209,10 +209,10 @@ impl WorkbenchState {
         }
     }
 
-    pub(super) fn warn_locked(&mut self, what: &str, now_ms: u64) {
+    pub(super) fn warn_locked(&mut self, what: impl AsRef<str>, now_ms: u64) {
         self.toasts.push(
             ToastLevel::Warning,
-            copy::modal_unavailable(what),
+            copy::modal_unavailable(what.as_ref()),
             Some(copy::MODAL_UNAVAILABLE_HINT.to_owned()),
             now_ms,
         );

@@ -1,6 +1,7 @@
 //! 提示队列与停留策略。
 
 use super::*;
+use crate::i18n::LocalizedStr;
 use crate::i18n::text::state as copy;
 
 /// Toast 语义级别。
@@ -18,7 +19,7 @@ pub enum ToastLevel {
 
 impl ToastLevel {
     /// 中文标签（无障碍朗读与图标语义）。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Success => copy::TOAST_SUCCESS,
             Self::Warning => copy::TOAST_WARNING,
@@ -126,6 +127,16 @@ impl ToastQueue {
     /// 被折叠掉的历史条数。
     pub fn folded(&self) -> u64 {
         self.folded
+    }
+
+    /// 语言切换后就地重渲染全部 Toast 文案（保留队列与到期时刻）。
+    pub fn relocalize_all(&mut self) {
+        for toast in &mut self.items {
+            crate::i18n::relocalize_owned(&mut toast.title);
+            if let Some(detail) = &mut toast.detail {
+                crate::i18n::relocalize_owned(detail);
+            }
+        }
     }
 
     /// 最近一条（测试与状态栏诊断用）。

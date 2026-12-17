@@ -1,5 +1,6 @@
 //! 分区 1：外观与主题。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled,
@@ -27,13 +28,13 @@ const ACCENT_ORDER: [AccentPresetId; 6] = [
     AccentPresetId::Cyan,
 ];
 
-const THEME_LABELS: [&str; 3] = [e2::THEME_DARK, e2::THEME_LIGHT, e2::THEME_SYSTEM];
-const LINE_HEIGHT_LABELS: [&str; 3] = [
+const THEME_LABELS: [LocalizedStr; 3] = [e2::THEME_DARK, e2::THEME_LIGHT, e2::THEME_SYSTEM];
+const LINE_HEIGHT_LABELS: [LocalizedStr; 3] = [
     e2::DENSITY_COMPACT,
     e2::DENSITY_STANDARD,
     e2::DENSITY_RELAXED,
 ];
-const TIMESTAMP_LABELS: [&str; 2] = [e2::TIME_RELATIVE, e2::TIME_ABSOLUTE];
+const TIMESTAMP_LABELS: [LocalizedStr; 2] = [e2::TIME_RELATIVE, e2::TIME_ABSOLUTE];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let preferences = ctx.dialog.preferences();
@@ -81,7 +82,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             }),
     ));
 
-    let accent_labels: Vec<(&'static str, bool)> = ACCENT_ORDER
+    let accent_labels: Vec<(LocalizedStr, bool)> = ACCENT_ORDER
         .iter()
         .map(|preset| (accent_label(*preset), preferences.accent_preset == *preset))
         .collect();
@@ -217,9 +218,13 @@ struct AccentInteraction {
 impl RenderOnce for CustomAccentField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shell = self.shell.clone();
-        let interaction = window.use_keyed_state("settings-accent-field", cx, |window, cx| {
+        let field_key = gpui::SharedString::from(format!(
+            "settings-accent-field:{}",
+            crate::i18n::runtime_locale()
+        ));
+        let interaction = window.use_keyed_state(field_key, cx, |window, cx| {
             let field = cx.new(|cx| {
-                let mut field = TextField::new(e2::ACCENT_HEX_FORMAT, cx);
+                let mut field = TextField::new(e2::ACCENT_HEX_FORMAT.text(), cx);
                 field.set_value(&self.saved, cx);
                 field
             });

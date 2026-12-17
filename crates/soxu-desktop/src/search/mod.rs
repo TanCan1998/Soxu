@@ -352,6 +352,17 @@ impl PaletteState {
         self.results = results;
     }
 
+    /// 语言切换后刷新目录派生结果：失效缓存；面板打开时按当前查询立即重算并保留选中。
+    pub fn refresh_catalog(&mut self, catalog: &SearchCatalog) {
+        self.search.invalidate();
+        if !self.open {
+            return;
+        }
+        let query = self.query.clone();
+        let results = self.search.results_now(&query, catalog);
+        self.apply_results(results);
+    }
+
     /// 用一份既有目录直接渲染（壳层与测试的便捷入口）。
     pub fn preview(catalog: &SearchCatalog, palette: &Palette) -> gpui::Div {
         let mut state = Self::new();

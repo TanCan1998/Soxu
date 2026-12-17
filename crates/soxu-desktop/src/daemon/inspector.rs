@@ -358,10 +358,12 @@ pub fn files_notice(result: &WorkspaceFileTreeResult) -> Option<RightPanelEmpty>
     for reason in &result.incomplete_reason {
         use soxu_protocol::FileTreeIncomplete as Incomplete;
         let label = match reason {
-            Incomplete::EntryBudget => copy::daemon::INCOMPLETE_ENTRY_BUDGET,
-            Incomplete::DepthBudget => copy::daemon::INCOMPLETE_DEPTH_BUDGET,
-            Incomplete::ByteBudget => copy::daemon::INCOMPLETE_BYTE_BUDGET,
-            Incomplete::PathNotRepresentable => copy::daemon::INCOMPLETE_PATH_UNREPRESENTABLE,
+            Incomplete::EntryBudget => copy::daemon::INCOMPLETE_ENTRY_BUDGET.text(),
+            Incomplete::DepthBudget => copy::daemon::INCOMPLETE_DEPTH_BUDGET.text(),
+            Incomplete::ByteBudget => copy::daemon::INCOMPLETE_BYTE_BUDGET.text(),
+            Incomplete::PathNotRepresentable => {
+                copy::daemon::INCOMPLETE_PATH_UNREPRESENTABLE.text()
+            }
         };
         if !labels.contains(&label) {
             labels.push(label);

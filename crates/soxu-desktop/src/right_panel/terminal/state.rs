@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use soxu_protocol::{PtyCloseReason, PtyEvent, PtyExitStatus, PtyOutputChunk, PtySessionSnapshot};
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::terminal::buffer::{AppendOutcome, TerminalBuffer};
 
@@ -57,6 +58,29 @@ pub enum PtyState {
 }
 
 impl PtyState {
+    /// 语言切换后就地重渲染原因/摘要/修复建议。
+    pub fn relocalize(&mut self) {
+        match self {
+            Self::Closed { reason } => crate::i18n::relocalize_owned(reason),
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            }
+            | Self::Denied {
+                summary,
+                remediation,
+            } => {
+                crate::i18n::relocalize_owned(summary);
+                crate::i18n::relocalize_owned(remediation);
+            }
+            Self::Idle | Self::Opening | Self::Running | Self::Exited { .. } => {}
+        }
+    }
+
     /// 是否可写入。
     pub fn accepts_input(&self) -> bool {
         matches!(self, Self::Running)
@@ -71,7 +95,7 @@ impl PtyState {
     }
 
     /// 状态中文标签。
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> LocalizedStr {
         match self {
             Self::Idle => copy::TERM_STATUS_IDLE,
             Self::Opening => copy::TERM_STATUS_OPENING,
@@ -99,8 +123,13 @@ impl PtyState {
                 summary,
                 remediation,
             } => Some((summary.as_str(), Some(remediation.as_str()))),
-            Self::Closed { reason } => Some((reason.as_str(), Some(copy::TERM_HINT_RECONNECT))),
-            Self::Exited { .. } => Some((copy::TERM_EXITED_SUMMARY, Some(copy::TERM_EXITED_HINT))),
+            Self::Closed { reason } => {
+                Some((reason.as_str(), Some(copy::TERM_HINT_RECONNECT.text())))
+            }
+            Self::Exited { .. } => Some((
+                copy::TERM_EXITED_SUMMARY.text(),
+                Some(copy::TERM_EXITED_HINT.text()),
+            )),
             Self::Idle | Self::Opening | Self::Running => None,
         }
     }
@@ -152,7 +181,7 @@ impl PtySessionView {
     }
 
     /// 「重连」前的说明：不声称能回放服务端历史。
-    pub const RECONNECT_NOTICE: &'static str = copy::TERM_REOPENED_NOTICE;
+    pub const RECONNECT_NOTICE: crate::i18n::LocalizedStr = copy::TERM_REOPENED_NOTICE;
 }
 
 /// 终端页签：按会话隔离的多个单窗格视图。
@@ -163,6 +192,19 @@ pub struct TerminalState {
 }
 
 impl TerminalState {
+    /// 语言切换后就地重渲染全部会话已存储的文案。
+    pub fn relocalize(&mut self) {
+        for view in self.sessions.values_mut() {
+            view.state.relocalize();
+            if let Some(notice) = &mut view.notice {
+                crate::i18n::relocalize_owned(notice);
+            }
+            if let Some(notice) = &mut view.resize_notice {
+                crate::i18n::relocalize_owned(notice);
+            }
+        }
+    }
+
     /// 切换到某个会话的终端视图（不存在则创建）。
     pub fn activate(&mut self, session_id: &str) -> bool {
         let created = !self.sessions.contains_key(session_id);
@@ -441,7 +483,7 @@ fn exit_state(exit: Option<PtyExitStatus>) -> PtyState {
 }
 
 /// 关闭原因文案。
-pub fn close_reason_label(reason: PtyCloseReason) -> &'static str {
+pub fn close_reason_label(reason: PtyCloseReason) -> LocalizedStr {
     match reason {
         PtyCloseReason::ClientRequest => copy::TERM_CLOSE_CLIENT,
         PtyCloseReason::IdleTimeout => copy::TERM_CLOSE_IDLE,

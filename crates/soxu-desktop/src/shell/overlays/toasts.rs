@@ -70,14 +70,14 @@ impl ToastHost<'_> {
 impl super::super::WorkbenchShell {
     pub(in crate::shell) fn push_error_toast(
         &mut self,
-        title: &str,
+        title: impl AsRef<str>,
         summary: String,
         remediation: String,
         cx: &mut Context<Self>,
     ) {
         self.toasts_push(
             ToastLevel::Danger,
-            format!("{title}：{summary}"),
+            format!("{}：{summary}", title.as_ref()),
             Some(remediation),
             cx,
         );

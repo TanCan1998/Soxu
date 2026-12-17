@@ -230,10 +230,10 @@ impl WorkbenchShell {
         }
         let (name_field, value_field, agent_field, prompt_field) =
             self.overlay_host.read(cx).schedule_fields();
-        name_field.update(cx, |field, cx| field.set_value(name, cx));
+        name_field.update(cx, |field, cx| field.set_value(name.text(), cx));
         value_field.update(cx, |field, cx| field.set_value(value, cx));
         agent_field.update(cx, |field, cx| field.set_value("", cx));
-        prompt_field.update(cx, |field, cx| field.set_value(prompt, cx));
+        prompt_field.update(cx, |field, cx| field.set_value(prompt.text(), cx));
         cx.notify();
     }
 

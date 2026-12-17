@@ -23,6 +23,7 @@
 //! - [`artifact`]：时间线产物的只读预览页签；
 //! - [`widgets`]：空态卡、提示条与工具栏药丸按钮等共享原子。
 
+use crate::i18n::LocalizedStr;
 pub mod artifact;
 pub mod diff;
 pub mod files;
@@ -216,7 +217,7 @@ impl RightPanelTab {
     ];
 
     /// 页签文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         use crate::i18n::right_panel_text as copy;
         match self {
             Self::Diff => copy::TAB_DIFF,

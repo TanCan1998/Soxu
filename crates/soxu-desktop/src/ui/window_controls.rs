@@ -20,6 +20,7 @@ use gpui::{
     WindowControlArea, div, prelude::*, px, white,
 };
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use crate::layout::chrome;
 use crate::theme::gpui_colors::Palette;
@@ -119,7 +120,7 @@ impl WindowButton {
     }
 
     /// 无障碍名称 / tooltip 文案。
-    pub const fn label(self, maximized: bool) -> &'static str {
+    pub const fn label(self, maximized: bool) -> LocalizedStr {
         match self {
             Self::Minimize => copy::ui::WINDOW_MINIMIZE,
             Self::Maximize if maximized => copy::ui::WINDOW_RESTORE,

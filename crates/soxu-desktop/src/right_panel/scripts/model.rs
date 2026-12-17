@@ -10,6 +10,7 @@ use soxu_protocol::{
     ManagedScriptEntry, ScriptRiskLevel, ScriptRunSnapshot, ScriptRunState, ScriptWorkdirPolicy,
 };
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 
 /// 脚本清单加载态。
@@ -46,6 +47,28 @@ pub enum ScriptsLoadState {
 }
 
 impl ScriptsLoadState {
+    /// 语言切换后就地重渲染摘要与修复建议。
+    pub fn relocalize(&mut self) {
+        match self {
+            Self::Failed {
+                summary,
+                remediation,
+            }
+            | Self::Unavailable {
+                summary,
+                remediation,
+            }
+            | Self::Denied {
+                summary,
+                remediation,
+            } => {
+                crate::i18n::relocalize_owned(summary);
+                crate::i18n::relocalize_owned(remediation);
+            }
+            Self::Idle | Self::Loading | Self::Ready => {}
+        }
+    }
+
     /// 是否为可直接渲染列表的状态。
     pub fn is_ready(&self) -> bool {
         matches!(self, Self::Ready)
@@ -148,7 +171,7 @@ impl ScriptRunView {
     }
 
     /// 状态文案。
-    pub fn state_label(&self) -> &'static str {
+    pub fn state_label(&self) -> LocalizedStr {
         match self.state {
             ScriptRunState::Queued => copy::SCRIPT_QUEUED,
             ScriptRunState::Running => copy::SCRIPT_RUNNING,
@@ -183,7 +206,7 @@ impl ScriptEntryView {
     }
 
     /// 风险文案。
-    pub fn risk_label(&self) -> &'static str {
+    pub fn risk_label(&self) -> LocalizedStr {
         match self.script.risk {
             ScriptRiskLevel::Low => copy::RISK_LOW,
             ScriptRiskLevel::Medium => copy::RISK_MEDIUM,
@@ -306,4 +329,22 @@ pub struct ScriptsState {
     pub action_tokens: std::collections::BTreeMap<String, String>,
     /// 当前打开的详情面板（只读）。
     pub detail: Option<ScriptDetail>,
+}
+
+impl ScriptsState {
+    /// 语言切换后就地重渲染清单/条目/详情中已存储的文案。
+    pub fn relocalize(&mut self) {
+        self.load.relocalize();
+        for entry in &mut self.entries {
+            if let Some(error) = &mut entry.last_error {
+                crate::i18n::relocalize_owned(error);
+            }
+        }
+        if let Some(detail) = &mut self.detail
+            && let Some((summary, remediation)) = &mut detail.error
+        {
+            crate::i18n::relocalize_owned(summary);
+            crate::i18n::relocalize_owned(remediation);
+        }
+    }
 }

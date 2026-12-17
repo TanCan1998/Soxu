@@ -1,5 +1,6 @@
 //! 分区 2：字体与排版。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::{CodeFontPresetId, UiFontPresetId};
@@ -9,19 +10,19 @@ use super::{SectionCtx, field_row, patch_handler, segmented_row, switch_row};
 use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
 
-const UI_FONT_LABELS: [&str; 5] = [
-    "Inter + Noto",
-    "IBM Plex + Noto",
-    "Jakarta + Noto",
+const UI_FONT_LABELS: [LocalizedStr; 5] = [
+    LocalizedStr::new("Inter + Noto"),
+    LocalizedStr::new("IBM Plex + Noto"),
+    LocalizedStr::new("Jakarta + Noto"),
     e2::FONT_LXGW,
     e2::FONT_SYSTEM_SANS,
 ];
-const CODE_FONT_LABELS: [&str; 5] = [
-    "JetBrains Mono",
-    "Fira Code",
-    "Maple Mono",
-    "IBM Plex Mono",
-    "Cascadia Code",
+const CODE_FONT_LABELS: [LocalizedStr; 5] = [
+    LocalizedStr::new("JetBrains Mono"),
+    LocalizedStr::new("Fira Code"),
+    LocalizedStr::new("Maple Mono"),
+    LocalizedStr::new("IBM Plex Mono"),
+    LocalizedStr::new("Cascadia Code"),
 ];
 const UI_FONT_IDS: [UiFontPresetId; 5] = [
     UiFontPresetId::InterNoto,
@@ -39,7 +40,7 @@ const CODE_FONT_IDS: [CodeFontPresetId; 5] = [
 ];
 const UI_SIZES: [u8; 6] = [12, 13, 14, 15, 16, 17];
 const CODE_SIZES: [u8; 7] = [11, 12, 13, 14, 15, 16, 17];
-const TAB_LABELS: [&str; 2] = [e2::TAB_TWO_SPACES, e2::TAB_FOUR_SPACES];
+const TAB_LABELS: [LocalizedStr; 2] = [e2::TAB_TWO_SPACES, e2::TAB_FOUR_SPACES];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let preferences = ctx.dialog.preferences();

@@ -198,6 +198,12 @@ impl DebouncedSearch {
         Some(self.compute(&pending.query, catalog))
     }
 
+    /// 清空查询缓存与待重算查询（检索目录本地化后必须失效旧结果）。
+    pub fn invalidate(&mut self) {
+        self.cache.clear();
+        self.pending = None;
+    }
+
     /// 立即求值（`↵` 执行、打开面板、或放弃防抖时使用），结果照常进缓存。
     pub fn results_now(&mut self, query: &str, catalog: &SearchCatalog) -> SearchResultSet {
         self.pending = None;

@@ -265,6 +265,31 @@ impl RightPanelView {
         &self.terminal_focus
     }
 
+    /// 语言切换后重建过滤与批注输入实体（保留文本/焦点），返回新的过滤输入句柄。
+    pub(super) fn refresh_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Entity<TextField>; 3] {
+        let placeholders = [
+            crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER.text(),
+            crate::i18n::text::shell::FILE_FILTER_PLACEHOLDER.text(),
+            crate::i18n::text::shell::SCRIPT_FILTER_PLACEHOLDER.text(),
+        ];
+        for (slot, placeholder) in self.filters.iter_mut().zip(placeholders) {
+            *slot = crate::ui::input_refresh::refresh_text_field(slot, placeholder, window, cx);
+        }
+        self.annotation_field = crate::ui::input_refresh::refresh_text_field(
+            &self.annotation_field,
+            copy::ANN_PLACEHOLDER.text(),
+            window,
+            cx,
+        );
+        self.annotation_subscription = None;
+        cx.notify();
+        self.filters.clone()
+    }
+
     pub(super) fn sync_state(
         &mut self,
         state: &RightPanelState,
