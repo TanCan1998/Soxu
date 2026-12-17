@@ -9,6 +9,7 @@ use soxu_ui::{a11y::A11yExt, text_input::TextField};
 
 use crate::right_panel::PanelHost;
 use crate::right_panel::act;
+use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
@@ -23,6 +24,67 @@ pub struct RightPanelEmpty {
     pub is_error: bool,
     /// 可执行修复建议（空态/失败/降级态必须给出）。
     pub remediation: Option<String>,
+}
+
+/// UI 生成的右栏提示（标题/分段说明/处置建议）显式结构化来源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalizedNoticeText {
+    /// 标题来源。
+    pub(crate) title: crate::i18n::LocalizedSource,
+    /// 说明分段来源（按当前语言分隔符拼接）。
+    pub(crate) description_parts: Vec<crate::i18n::LocalizedSource>,
+    /// 说明分段分隔符词典键。
+    pub(crate) description_separator: &'static str,
+    /// 处置建议来源。
+    pub(crate) remediation: Option<crate::i18n::LocalizedSource>,
+}
+
+impl LocalizedNoticeText {
+    pub(crate) fn new(
+        title: crate::i18n::LocalizedSource,
+        description_parts: Vec<crate::i18n::LocalizedSource>,
+        description_separator: &'static str,
+        remediation: Option<crate::i18n::LocalizedSource>,
+    ) -> Self {
+        Self {
+            title,
+            description_parts,
+            description_separator,
+            remediation,
+        }
+    }
+
+    fn description(&self) -> String {
+        let separator = crate::i18n::tr(self.description_separator);
+        self.description_parts
+            .iter()
+            .map(crate::i18n::LocalizedSource::render)
+            .collect::<Vec<_>>()
+            .join(separator)
+    }
+
+    /// 按当前语言渲染为右栏提示。
+    pub(crate) fn render_empty(&self) -> RightPanelEmpty {
+        RightPanelEmpty {
+            title: self.title.render(),
+            description: self.description(),
+            is_error: false,
+            remediation: self
+                .remediation
+                .as_ref()
+                .map(crate::i18n::LocalizedSource::render),
+        }
+    }
+
+    /// 语言切换时就地刷新已存储的提示文案。
+    pub(crate) fn relocalize_into(&self, target: &mut RightPanelEmpty) {
+        target.title = self.title.render();
+        target.description = self.description();
+        target.remediation = self
+            .remediation
+            .as_ref()
+            .map(crate::i18n::LocalizedSource::render);
+    }
 }
 
 /// 携带 alpha 的颜色副本（柔和行底色，不新增令牌）。
@@ -184,14 +246,23 @@ pub(crate) fn toolbar_chip<V: PanelHost>(
     toolbar_chip_state(id, label, emphasis, true, palette, Some(action), cx)
 }
 
-/// 输入始终可聚焦；占位文案只由输入原语绘制。
-pub(crate) fn filter_slot(slot_id: &'static str, field: &Entity<TextField>) -> Stateful<Div> {
+/// 输入始终可聚焦；占位文案由桌面层按当前语言动态叠加。
+pub(crate) fn filter_slot(
+    slot_id: &'static str,
+    field: &Entity<TextField>,
+    placeholder: crate::i18n::LocalizedStr,
+    palette: &Palette,
+) -> Stateful<Div> {
     div()
         .id(slot_id)
         .debug_selector(move || slot_id.into())
         .flex_1()
         .min_w_0()
-        .child(field.clone())
+        .child(crate::ui::input_refresh::PlaceholderInput::new(
+            field,
+            placeholder,
+            palette,
+        ))
 }
 
 /// 线性矢量图标（统一 `14px`，禁止 Unicode 占位字形）。

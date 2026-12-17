@@ -170,7 +170,11 @@ impl TimelineView {
                     .border_1()
                     .border_color(palette.border_strong)
                     .bg(palette.surface_canvas)
-                    .child(guidance_field.clone()),
+                    .child(crate::ui::input_refresh::PlaceholderInput::new(
+                        &guidance_field,
+                        text::APPROVAL_GUIDANCE_PLACEHOLDER,
+                        palette,
+                    )),
             );
         }
 
@@ -234,6 +238,7 @@ impl TimelineView {
                 let state = this.approval_ui.entry(reject_id.clone()).or_default();
                 state.guidance_open = !state.guidance_open;
                 state.error = None;
+                state.error_source = None;
                 cx.notify();
             })
         });
@@ -269,6 +274,7 @@ impl TimelineView {
                 state.pending = true;
                 state.pending_action = Some(soxu_protocol::ApprovalResolutionKind::AllowSession);
                 state.error = None;
+                state.error_source = None;
                 cx.emit(super::TimelineEvent::ResolveApproval {
                     approval_id: id.clone(),
                     action: soxu_protocol::ApprovalResolutionKind::AllowSession,
@@ -314,6 +320,7 @@ impl TimelineView {
                 state.pending = true;
                 state.pending_action = Some(soxu_protocol::ApprovalResolutionKind::ApproveOnce);
                 state.error = None;
+                state.error_source = None;
                 cx.emit(super::TimelineEvent::ResolveApproval {
                     approval_id: once_id.clone(),
                     action: soxu_protocol::ApprovalResolutionKind::ApproveOnce,
@@ -355,7 +362,11 @@ impl TimelineView {
                     let note = field.read(cx).text().trim().to_owned();
                     if note.is_empty() {
                         let state = this.approval_ui.entry(id.clone()).or_default();
-                        state.error = Some(text::APPROVAL_GUIDANCE_REQUIRED.to_owned());
+                        let source = crate::i18n::LocalizedSource::from_localized(
+                            text::APPROVAL_GUIDANCE_REQUIRED,
+                        );
+                        state.error = Some(source.render());
+                        state.error_source = Some(source);
                         cx.notify();
                         return;
                     }
@@ -364,6 +375,7 @@ impl TimelineView {
                     state.pending_action =
                         Some(soxu_protocol::ApprovalResolutionKind::RejectWithGuidance);
                     state.error = None;
+                    state.error_source = None;
                     cx.emit(super::TimelineEvent::ResolveApproval {
                         approval_id: id.clone(),
                         action: soxu_protocol::ApprovalResolutionKind::RejectWithGuidance,

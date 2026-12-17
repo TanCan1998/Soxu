@@ -134,10 +134,12 @@ impl WorkbenchShell {
                 Effect::InspectScript { run_id } => self.request_inspect_script(run_id, cx),
                 Effect::ReconnectDaemon => {
                     self.retry_daemon_connection();
-                    self.toasts_push(
+                    self.toasts_push_ui(
                         ToastLevel::Info,
-                        copy::RECONNECT_REQUESTED.to_owned(),
-                        Some(copy::RECONNECT_PENDING_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(copy::RECONNECT_REQUESTED),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::RECONNECT_PENDING_HINT,
+                        )),
                         cx,
                     );
                 }
@@ -202,10 +204,12 @@ impl WorkbenchShell {
                 Effect::InspectScript { run_id } => self.request_inspect_script(run_id, cx),
                 Effect::ReconnectDaemon => {
                     self.retry_daemon_connection();
-                    self.toasts_push(
+                    self.toasts_push_ui(
                         ToastLevel::Info,
-                        copy::RECONNECT_REQUESTED.to_owned(),
-                        Some(copy::RECONNECT_PENDING_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(copy::RECONNECT_REQUESTED),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::RECONNECT_PENDING_HINT,
+                        )),
                         cx,
                     );
                 }

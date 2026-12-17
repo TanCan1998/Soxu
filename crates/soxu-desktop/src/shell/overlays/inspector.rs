@@ -1,5 +1,6 @@
 //! 启动环境透视器：真实诊断 + 原生历史 + 脱敏折叠（`pages/04` §5.2）。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
@@ -33,7 +34,7 @@ pub(super) fn mask_private_ipv4(text: &str) -> String {
                     .parse::<u8>()
                     .is_ok_and(|value| (16..=31).contains(&value)));
         if private && octets.iter().all(|octet| octet.parse::<u8>().is_ok()) {
-            out.push_str(e2::LAN_ADDRESS_REDACTED);
+            out.push_str(e2::LAN_ADDRESS_REDACTED.text());
         } else {
             out.push_str(candidate);
         }
@@ -44,7 +45,7 @@ pub(super) fn mask_private_ipv4(text: &str) -> String {
 }
 
 /// 诊断可用性说明。
-pub(super) fn mode_label(mode: EnvironmentMode) -> &'static str {
+pub(super) fn mode_label(mode: EnvironmentMode) -> LocalizedStr {
     match mode {
         EnvironmentMode::MagpieManaged => e2::ENVIRONMENT_MAGPIE,
         EnvironmentMode::StandaloneNative => e2::ENVIRONMENT_STANDALONE,
@@ -52,7 +53,7 @@ pub(super) fn mode_label(mode: EnvironmentMode) -> &'static str {
     }
 }
 
-fn probe_label(status: ProbeStatus) -> (&'static str, BadgeTone) {
+fn probe_label(status: ProbeStatus) -> (LocalizedStr, BadgeTone) {
     match status {
         ProbeStatus::Available => (e2::PROBE_AVAILABLE, BadgeTone::Success),
         ProbeStatus::Missing => (e2::PROBE_MISSING, BadgeTone::Warning),
@@ -130,7 +131,7 @@ fn render_diagnostics(
     match &data.diagnostics {
         Load::Idle => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::DIAGNOSTICS_LOADING, palette)),
-        Load::Failed(reason) => block.child(
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.semantic_danger)
@@ -250,7 +251,7 @@ fn render_cli_health(clis: &[NativeCliDiagnostics], palette: &Palette) -> Div {
             .gap(px(spacing::SPACE_2_PX))
             .children(pair.iter().map(|cli| {
                 let (status, tone) = probe_label(cli.executable_status);
-                let version = cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN);
+                let version = cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN.text());
                 div()
                     .flex()
                     .flex_1()
@@ -346,7 +347,7 @@ fn render_history(
     match &data.history {
         Load::Idle => block.child(note_line(e2::HISTORY_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::HISTORY_LOADING, palette)),
-        Load::Failed(reason) => block.child(
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.semantic_danger)
@@ -372,7 +373,7 @@ fn render_history(
                         entry
                             .project_label
                             .as_deref()
-                            .unwrap_or(e2::HISTORY_UNGROUPED),
+                            .unwrap_or(e2::HISTORY_UNGROUPED.text()),
                     )
                     .or_default()
                     .push(entry);

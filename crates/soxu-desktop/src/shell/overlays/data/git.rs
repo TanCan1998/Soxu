@@ -8,6 +8,7 @@ use soxu_protocol::{
 };
 
 use super::Load;
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use crate::modals::commit::{CommitDraft, CommitFile};
 
@@ -18,6 +19,8 @@ pub(in crate::shell) struct CommitData {
     pub draft: CommitDraft,
     pub preview: Load<CommitPlanPreview>,
     pub error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedSource>,
     pub revision: u64,
 }
 
@@ -64,6 +67,7 @@ impl CommitData {
         self.revision = self.revision.wrapping_add(1);
         self.preview = Load::Idle;
         self.error = None;
+        self.error_source = None;
     }
 
     pub(in crate::shell) fn toggle(&mut self, path: &str) -> bool {
@@ -125,7 +129,7 @@ impl RewindScope {
     pub(in crate::shell) const ALL: [Self; 3] =
         [Self::Checkpoint, Self::SafetyWorktree, Self::SafetyIndex];
 
-    pub(in crate::shell) const fn label(self) -> &'static str {
+    pub(in crate::shell) const fn label(self) -> LocalizedStr {
         match self {
             Self::Checkpoint => e2::REWIND_SCOPE_CHECKPOINT,
             Self::SafetyWorktree => e2::REWIND_SCOPE_SAFETY_TREE,
@@ -144,6 +148,8 @@ pub(in crate::shell) struct RewindData {
     pub scope: RewindScope,
     pub preview: Load<RewindPlanPreview>,
     pub error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedSource>,
     pub revision: u64,
     pub target_generation: u64,
     safety_id: String,
@@ -225,6 +231,7 @@ impl RewindData {
         self.preview = Load::Idle;
         self.acknowledged = None;
         self.error = None;
+        self.error_source = None;
     }
 
     pub(in crate::shell) fn begin_preview(&mut self) {

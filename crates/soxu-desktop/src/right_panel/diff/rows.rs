@@ -242,11 +242,12 @@ pub(crate) fn annotation_bar<V: PanelHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> gpui::Stateful<Div> {
-    let action = |label: &'static str,
+    let action = |label: crate::i18n::LocalizedStr,
                   id: &'static str,
                   command: RightPanelCommand,
                   emphasis: bool,
                   cx: &mut Context<V>| {
+        let label = label.text();
         let mut chip = div()
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -302,7 +303,11 @@ pub(crate) fn annotation_bar<V: PanelHost>(
                         .debug_selector(|| "annotation-input".into())
                         .flex_1()
                         .min_w_0()
-                        .child(field.clone()),
+                        .child(crate::ui::input_refresh::PlaceholderInput::new(
+                            field,
+                            copy::ANN_PLACEHOLDER,
+                            palette,
+                        )),
                 )
                 .child(action(
                     copy::ANN_CONFIRM,
@@ -361,6 +366,7 @@ pub(crate) fn checkpoint_status_line<V: PanelHost>(
         }
         CheckpointListState::Failed { summary, .. }
         | CheckpointListState::Unavailable { summary, .. } => (summary.clone(), true),
+        CheckpointListState::Localized(text) => (text.summary.clone(), true),
     };
     let endpoints = diff
         .compare_request
@@ -368,7 +374,9 @@ pub(crate) fn checkpoint_status_line<V: PanelHost>(
         .map(|(from, to)| copy::ckpt_endpoints(from, to));
     let retry = if matches!(
         diff.checkpoint_load,
-        CheckpointListState::Failed { .. } | CheckpointListState::Unavailable { .. }
+        CheckpointListState::Failed { .. }
+            | CheckpointListState::Unavailable { .. }
+            | CheckpointListState::Localized(_)
     ) {
         Some(RightPanelCommand::RetryCheckpoints)
     } else if diff.compare.error.is_some() && diff.compare_request.is_some() {

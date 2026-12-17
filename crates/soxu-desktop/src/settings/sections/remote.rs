@@ -1,5 +1,6 @@
 //! 分区 6：移动遥控与配对。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px,
@@ -12,7 +13,7 @@ use super::{SectionCtx, field_row, patch_handler, segmented_row, shell_handler, 
 use crate::shell::WorkbenchShell;
 use crate::tokens::{radius, spacing, typography};
 
-const IDLE_LOCK_LABELS: [&str; 3] = [e2::MINUTES_5, e2::MINUTES_15, e2::MINUTES_30];
+const IDLE_LOCK_LABELS: [LocalizedStr; 3] = [e2::MINUTES_5, e2::MINUTES_15, e2::MINUTES_30];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let preferences = ctx.dialog.preferences();

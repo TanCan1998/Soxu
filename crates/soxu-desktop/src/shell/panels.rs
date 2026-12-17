@@ -233,7 +233,7 @@ impl RightPanelView {
             focus,
             terminal_focus: cx.focus_handle(),
             filters,
-            annotation_field: cx.new(|cx| TextField::new(copy::ANN_PLACEHOLDER, cx)),
+            annotation_field: cx.new(|cx| TextField::new("", cx)),
             annotation_subscription: None,
             state: RightPanelState::default(),
             terminal_gate: TerminalGate::default(),

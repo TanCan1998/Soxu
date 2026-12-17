@@ -10,6 +10,7 @@ use soxu_protocol::{
     ManagedScriptEntry, ScriptRiskLevel, ScriptRunSnapshot, ScriptRunState, ScriptWorkdirPolicy,
 };
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 
 /// 脚本清单加载态。
@@ -43,9 +44,23 @@ pub enum ScriptsLoadState {
         /// 需要的权限说明。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
 }
 
 impl ScriptsLoadState {
+    /// 是否为缺工作区/会话门控态（依赖就绪后允许自动补取一次）。
+    pub fn retries_when_ready(&self) -> bool {
+        matches!(self, Self::Localized(text) if crate::right_panel::is_auto_retry_gate_text(text))
+    }
+
+    /// 语言切换后就地重渲染带显式来源的 UI 文案。
+    pub fn relocalize(&mut self) {
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
+    }
+
     /// 是否为可直接渲染列表的状态。
     pub fn is_ready(&self) -> bool {
         matches!(self, Self::Ready)
@@ -66,6 +81,7 @@ impl ScriptsLoadState {
                 summary,
                 remediation,
             } => Some((summary.as_str(), remediation.as_str())),
+            Self::Localized(text) => Some((text.summary.as_str(), text.remediation.as_str())),
             Self::Idle | Self::Loading | Self::Ready => None,
         }
     }
@@ -148,7 +164,7 @@ impl ScriptRunView {
     }
 
     /// 状态文案。
-    pub fn state_label(&self) -> &'static str {
+    pub fn state_label(&self) -> LocalizedStr {
         match self.state {
             ScriptRunState::Queued => copy::SCRIPT_QUEUED,
             ScriptRunState::Running => copy::SCRIPT_RUNNING,
@@ -167,8 +183,10 @@ pub struct ScriptEntryView {
     pub script: ManagedScriptEntry,
     /// 最近一次运行态（客户端启动后才有）。
     pub run: Option<ScriptRunView>,
-    /// 最近一次动作失败原因（服务端错误摘要，成功后被清空）。
+    /// 最近一次动作失败原因（服务端错误摘要或 UI 生成文案，成功后被清空）。
     pub last_error: Option<String>,
+    /// `last_error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub last_error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl ScriptEntryView {
@@ -183,7 +201,7 @@ impl ScriptEntryView {
     }
 
     /// 风险文案。
-    pub fn risk_label(&self) -> &'static str {
+    pub fn risk_label(&self) -> LocalizedStr {
         match self.script.risk {
             ScriptRiskLevel::Low => copy::RISK_LOW,
             ScriptRiskLevel::Medium => copy::RISK_MEDIUM,
@@ -283,6 +301,8 @@ pub struct ScriptDetail {
     pub token: Option<String>,
     /// 请求失败时的可执行错误。
     pub error: Option<(String, String)>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedErrorText>,
 }
 
 /// 脚本页签完整状态。
@@ -306,4 +326,24 @@ pub struct ScriptsState {
     pub action_tokens: std::collections::BTreeMap<String, String>,
     /// 当前打开的详情面板（只读）。
     pub detail: Option<ScriptDetail>,
+}
+
+impl ScriptsState {
+    /// 语言切换后就地重渲染清单/条目/详情中已存储的文案。
+    pub fn relocalize(&mut self) {
+        self.load.relocalize();
+        for entry in &mut self.entries {
+            if let (Some(source), Some(error)) = (&entry.last_error_source, &mut entry.last_error) {
+                *error = source.render();
+            }
+        }
+        if let Some(detail) = &mut self.detail
+            && let Some(source) = &detail.error_source
+        {
+            detail.error = Some((
+                source.summary_source.render(),
+                source.remediation_source.render(),
+            ));
+        }
+    }
 }

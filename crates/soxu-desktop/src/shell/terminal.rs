@@ -76,10 +76,12 @@ impl WorkbenchShell {
         else {
             self.state.right_panel.terminal.fail(
                 &session_id,
-                crate::right_panel::PtyState::Failed {
-                    summary: copy::INVALID_PTY_SIZE.to_owned(),
-                    remediation: copy::PTY_RETRY_HINT.to_owned(),
-                },
+                crate::right_panel::PtyState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::INVALID_PTY_SIZE,
+                        copy::PTY_RETRY_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -122,10 +124,12 @@ impl WorkbenchShell {
             return;
         };
         let Some(pty_id) = self.state.right_panel.terminal.active_pty_id() else {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                copy::PTY_CLOSE_MISSING.to_owned(),
-                Some(copy::PTY_OPEN_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::PTY_CLOSE_MISSING),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::PTY_OPEN_HINT,
+                )),
                 cx,
             );
             return;
@@ -232,18 +236,18 @@ impl WorkbenchShell {
             return;
         };
         if text.is_empty() {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Info,
-                copy::PTY_BUFFER_EMPTY.to_owned(),
+                crate::i18n::LocalizedSource::from_localized(copy::PTY_BUFFER_EMPTY),
                 None,
                 cx,
             );
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.toasts_push(
+        self.toasts_push_ui(
             ToastLevel::Info,
-            copy::PTY_BUFFER_COPIED.to_owned(),
+            crate::i18n::LocalizedSource::from_localized(copy::PTY_BUFFER_COPIED),
             None,
             cx,
         );
@@ -252,19 +256,23 @@ impl WorkbenchShell {
     /// 粘贴系统剪贴板：按协议 8 KiB 上限切片写入。
     pub(super) fn paste_into_terminal(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                copy::CLIPBOARD_EMPTY.to_owned(),
-                Some(copy::CLIPBOARD_PASTE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::CLIPBOARD_EMPTY),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::CLIPBOARD_PASTE_HINT,
+                )),
                 cx,
             );
             return;
         };
         if !self.state.right_panel.terminal.accepts_input() {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Info,
-                copy::PTY_INPUT_UNAVAILABLE.to_owned(),
-                Some(copy::PTY_INPUT_UNAVAILABLE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::PTY_INPUT_UNAVAILABLE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::PTY_INPUT_UNAVAILABLE_HINT,
+                )),
                 cx,
             );
             return;

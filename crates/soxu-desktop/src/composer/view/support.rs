@@ -9,6 +9,7 @@ use soxu_protocol::{
 
 use crate::composer::changes::ChangeSummary;
 use crate::composer::permission::PermissionState;
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
 /// 会话目标 → 所属工作区摘要（快速对话返回 `None`）。
@@ -118,11 +119,11 @@ pub(crate) fn rollback_permission_if_unchanged(
 }
 
 /// 权限档位中文标签。
-pub(crate) fn permission_label(level: PermissionLevel) -> &'static str {
+pub(crate) fn permission_label(level: PermissionLevel) -> LocalizedStr {
     crate::composer::PERMISSION_CATALOG
         .iter()
         .find(|meta| meta.level == level)
-        .map_or("unknown", |meta| meta.label)
+        .map_or(LocalizedStr::new("unknown"), |meta| meta.label)
 }
 
 /// 快速对话（无工作区）会话的显示标签。
@@ -131,69 +132,87 @@ pub(crate) fn quick_chat_label() -> String {
 }
 
 /// 已发送内联状态。
+#[allow(dead_code)]
 pub(crate) fn status_sent() -> String {
     copy::STATUS_SENT.to_owned()
 }
+/// 已发送内联状态的结构化来源。
+pub(crate) fn status_sent_source() -> crate::i18n::LocalizedSource {
+    crate::i18n::LocalizedSource::from_localized(copy::STATUS_SENT)
+}
+pub(crate) fn status_preparing_source() -> crate::i18n::LocalizedSource {
+    crate::i18n::LocalizedSource::from_localized(copy::STATUS_PREPARING)
+}
+pub(crate) fn status_empty_source() -> crate::i18n::LocalizedSource {
+    crate::i18n::LocalizedSource::from_localized(copy::STATUS_EMPTY)
+}
 
 /// 无会话时的提示。
-pub(crate) fn status_no_session() -> String {
-    copy::STATUS_NO_SESSION.to_owned()
+pub(crate) fn status_no_session() -> LocalizedStr {
+    copy::STATUS_NO_SESSION
 }
 
 /// 无会话时发送/停止的提示。
-pub(crate) fn status_no_session_stop() -> String {
-    copy::STATUS_NO_SESSION_STOP.to_owned()
+pub(crate) fn status_no_session_stop() -> LocalizedStr {
+    copy::STATUS_NO_SESSION_STOP
 }
 
 /// 无会话时切换权限的提示。
-pub(crate) fn status_no_session_permission() -> String {
-    copy::STATUS_NO_SESSION_PERMISSION.to_owned()
+pub(crate) fn status_no_session_permission() -> LocalizedStr {
+    copy::STATUS_NO_SESSION_PERMISSION
 }
 
 /// 离线下发送被阻断的提示。
-pub(crate) fn status_offline_send() -> &'static str {
+pub(crate) fn status_offline_send() -> LocalizedStr {
     copy::STATUS_OFFLINE_SEND
 }
 
 /// 离线下停止被阻断的提示。
-pub(crate) fn status_offline_stop() -> &'static str {
+pub(crate) fn status_offline_stop() -> LocalizedStr {
     copy::STATUS_OFFLINE_STOP
 }
 
 /// 离线下权限切换被阻断的提示。
-pub(crate) fn status_offline_permission() -> &'static str {
+pub(crate) fn status_offline_permission() -> LocalizedStr {
     copy::STATUS_OFFLINE_PERMISSION
 }
 
 /// 准备期禁止重复提交的提示。
+#[allow(dead_code)]
 pub(crate) fn status_preparing() -> String {
     copy::STATUS_PREPARING.to_owned()
 }
 
 /// 空草稿不发送的提示。
+#[allow(dead_code)]
 pub(crate) fn status_empty() -> String {
     copy::STATUS_EMPTY.to_owned()
 }
 
-/// 队列回填完成提示。
-pub(crate) fn status_queue_refilled() -> String {
-    copy::STATUS_QUEUE_REFILLED.to_owned()
+/// 权限切换成功提示。
+#[allow(dead_code)]
+pub(crate) fn permission_changed(level: PermissionLevel) -> String {
+    copy::status_permission_changed(permission_label(level).text())
 }
 
-/// 权限切换成功提示。
-pub(crate) fn permission_changed(level: PermissionLevel) -> String {
-    format!(
-        "{}{}",
-        copy::STATUS_PERMISSION_CHANGED,
-        permission_label(level)
-    )
+/// 权限切换成功提示的结构化来源（档位标签按当前语言解析）。
+pub(crate) fn permission_changed_source(level: PermissionLevel) -> crate::i18n::LocalizedSource {
+    copy::status_permission_changed_source(permission_label(level))
 }
 
 /// 权限切换失败回滚提示。
+#[allow(dead_code)]
 pub(crate) fn permission_rolled_back(previous: Option<PermissionLevel>) -> String {
-    format!(
-        "{}{}",
-        copy::STATUS_PERMISSION_ROLLED_BACK,
-        previous.map_or(copy::STATUS_PERMISSION_PREVIOUS, permission_label)
-    )
+    let label = previous.map_or(copy::STATUS_PERMISSION_PREVIOUS.text(), |level| {
+        permission_label(level).text()
+    });
+    copy::status_permission_rolled_back(label)
+}
+
+/// 权限切换失败回滚提示的结构化来源（回滚档位标签按当前语言解析）。
+pub(crate) fn permission_rolled_back_source(
+    previous: Option<PermissionLevel>,
+) -> crate::i18n::LocalizedSource {
+    let label = previous.map_or(copy::STATUS_PERMISSION_PREVIOUS, permission_label);
+    copy::status_permission_rolled_back_source(label)
 }

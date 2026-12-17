@@ -42,10 +42,14 @@ impl WorkbenchState {
                 match target {
                     Some(target) => self.set_archived(target, archived, ctx),
                     None => {
-                        self.toasts.push(
+                        self.toasts.push_ui(
                             ToastLevel::Warning,
-                            crate::i18n::text::SESSION_MISSING,
-                            Some(crate::i18n::text::SESSION_MISSING_HINT.to_owned()),
+                            crate::i18n::LocalizedSource::from_localized(
+                                crate::i18n::text::SESSION_MISSING,
+                            ),
+                            Some(crate::i18n::LocalizedSource::from_localized(
+                                crate::i18n::text::SESSION_MISSING_HINT,
+                            )),
                             ctx.now_ms,
                         );
                         Vec::new()
@@ -57,10 +61,14 @@ impl WorkbenchState {
             }
             WorkbenchAction::ForgetWorkspace(workspace_id) => {
                 if !ctx.connected {
-                    self.toasts.push(
+                    self.toasts.push_ui(
                         ToastLevel::Danger,
-                        crate::i18n::text::FORGET_OFFLINE,
-                        Some(crate::i18n::text::OFFLINE_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(
+                            crate::i18n::text::FORGET_OFFLINE,
+                        ),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            crate::i18n::text::OFFLINE_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     return Vec::new();
@@ -77,10 +85,14 @@ impl WorkbenchState {
             }
             WorkbenchAction::DetachSubagent(subagent_id) => {
                 if !ctx.connected {
-                    self.toasts.push(
+                    self.toasts.push_ui(
                         ToastLevel::Danger,
-                        crate::i18n::text::DETACH_OFFLINE,
-                        Some(crate::i18n::text::OFFLINE_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(
+                            crate::i18n::text::DETACH_OFFLINE,
+                        ),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            crate::i18n::text::OFFLINE_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     return Vec::new();
@@ -144,10 +156,12 @@ impl WorkbenchState {
             return effects;
         }
         // 会话还不在快照里（例如左栏尚未同步快照）：给出可执行反馈。
-        self.toasts.push(
+        self.toasts.push_ui(
             ToastLevel::Warning,
-            copy::session_unopened(session_id),
-            Some(copy::SESSION_UNOPENED_HINT.to_owned()),
+            copy::session_unopened_source(session_id),
+            Some(crate::i18n::LocalizedSource::from_localized(
+                copy::SESSION_UNOPENED_HINT,
+            )),
             0,
         );
         effects
@@ -161,10 +175,12 @@ impl WorkbenchState {
         ctx: &ActionContext<'_>,
     ) -> Vec<Effect> {
         if !ctx.connected {
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Danger,
-                crate::i18n::text::ARCHIVE_OFFLINE,
-                Some(crate::i18n::text::OFFLINE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(crate::i18n::text::ARCHIVE_OFFLINE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    crate::i18n::text::OFFLINE_HINT,
+                )),
                 ctx.now_ms,
             );
             return Vec::new();
@@ -181,10 +197,12 @@ impl WorkbenchState {
 
     pub(super) fn create_quick_chat(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
         if !ctx.connected {
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Danger,
-                copy::QUICK_CHAT_OFFLINE,
-                Some(copy::WORKSPACE_OFFLINE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::QUICK_CHAT_OFFLINE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::WORKSPACE_OFFLINE_HINT,
+                )),
                 ctx.now_ms,
             );
             return Vec::new();
@@ -202,19 +220,23 @@ impl WorkbenchState {
     /// `Unsupported` 错误，属于「静默失败」。
     pub(super) fn open_workspace(&mut self, ctx: &ActionContext<'_>) -> Vec<Effect> {
         if !ctx.connected {
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Danger,
-                copy::OPEN_WORKSPACE_OFFLINE,
-                Some(copy::WORKSPACE_OFFLINE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::OPEN_WORKSPACE_OFFLINE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::WORKSPACE_OFFLINE_HINT,
+                )),
                 ctx.now_ms,
             );
             return Vec::new();
         }
         if !workspace_registry_available(ctx) {
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Danger,
-                copy::WORKSPACE_REGISTRY_DISABLED,
-                Some(copy::WORKSPACE_REGISTRY_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::WORKSPACE_REGISTRY_DISABLED),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::WORKSPACE_REGISTRY_HINT,
+                )),
                 ctx.now_ms,
             );
             return Vec::new();

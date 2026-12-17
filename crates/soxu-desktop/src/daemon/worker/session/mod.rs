@@ -17,21 +17,51 @@ use crate::daemon::cursor::{EventBuffer, EventCursor};
 use crate::daemon::endpoint::DaemonEndpoint;
 use crate::daemon::projection::SnapshotCounts;
 use crate::daemon::requests::{
-    REQUEST_SEND_TIMEOUT, RequestOutcome, timeout_error, transport_error,
+    REQUEST_SEND_TIMEOUT, RequestOutcome, request_serialize_failed_outcome,
+    snapshot_refresh_outcome, timeout_outcome,
 };
 use crate::daemon::runtime::UiRequest;
 use crate::daemon::status::DaemonStatus;
-use frames::{discard_unordered_snapshot, is_covered_at, snapshot_refresh_failure};
+use frames::{discard_unordered_snapshot, is_covered_at};
+
+/// 会话断开原因：保留显式 UI 结构化来源，外部/协议原始原因保持 Raw。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DisconnectReason {
+    /// 当前语言渲染文本（用于诊断 `last_error` 与 Raw 回退）。
+    pub(crate) text: String,
+    /// UI 结构化来源；外部原始原因为 `None`。
+    pub(crate) source: Option<crate::i18n::LocalizedSource>,
+}
+
+impl DisconnectReason {
+    pub(crate) fn ui(source: crate::i18n::LocalizedSource) -> Self {
+        Self {
+            text: source.render(),
+            source: Some(source),
+        }
+    }
+
+    pub(crate) fn ui_const(value: crate::i18n::LocalizedStr) -> Self {
+        Self::ui(crate::i18n::LocalizedSource::from_localized(value))
+    }
+
+    pub(crate) fn external(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            source: None,
+        }
+    }
+}
 
 pub(crate) enum SessionOutcome {
     Shutdown,
     Reconnect,
-    Disconnect(String),
+    Disconnect(DisconnectReason),
 }
 
 pub(crate) enum CatchUpError {
     Shutdown,
-    Reconnect(String),
+    Reconnect(DisconnectReason),
 }
 
 /// 单个文本帧对会话的影响。
@@ -114,10 +144,7 @@ impl Session {
             .collect();
         for request_id in expired {
             self.inflight.remove(&request_id);
-            self.outcomes.push_back((
-                request_id,
-                RequestOutcome::Transport(Box::new(timeout_error())),
-            ));
+            self.outcomes.push_back((request_id, timeout_outcome()));
         }
     }
 
@@ -137,13 +164,8 @@ impl Session {
             Ok(raw) => raw,
             Err(error) => {
                 // 本地序列化失败：立即给出可执行失败，不占用连接。
-                self.outcomes.push_back((
-                    request_id,
-                    RequestOutcome::Transport(Box::new(transport_error(
-                        copy::daemon::request_serialize_failed(error),
-                        copy::daemon::LOCAL_ERROR_HINT,
-                    ))),
-                ));
+                self.outcomes
+                    .push_back((request_id, request_serialize_failed_outcome(error)));
                 return true;
             }
         };
@@ -173,7 +195,7 @@ impl Session {
         if self.refresh_handshake.is_some() || self.refresh_ready.is_some() {
             self.outcomes.push_back((
                 request_id,
-                snapshot_refresh_failure(copy::daemon::SNAPSHOT_REFRESH_BUSY),
+                snapshot_refresh_outcome(copy::daemon::SNAPSHOT_REFRESH_BUSY),
             ));
         } else {
             let handshake = read_refresh_snapshot(
@@ -188,11 +210,11 @@ impl Session {
     /// 取得 UI 投递许可后同步摘要覆盖水位，保留主游标及快照未承载的事件。
     pub(crate) fn reconcile_snapshot(&mut self, hello: ServerHello) -> RequestOutcome {
         if hello.daemon_fingerprint != self.daemon_fingerprint {
-            return snapshot_refresh_failure(copy::daemon::SNAPSHOT_DAEMON_MISMATCH);
+            return snapshot_refresh_outcome(copy::daemon::SNAPSHOT_DAEMON_MISMATCH);
         }
         let baseline = hello.snapshot_seq.unwrap_or(hello.latest_seq);
         if baseline < self.cursor.last_applied().max(self.snapshot_floor_seq) {
-            return snapshot_refresh_failure(copy::daemon::SNAPSHOT_STALE);
+            return snapshot_refresh_outcome(copy::daemon::SNAPSHOT_STALE);
         }
         self.snapshot_floor_seq = baseline;
         self.pending.retain(|event| !is_covered_at(event, baseline));

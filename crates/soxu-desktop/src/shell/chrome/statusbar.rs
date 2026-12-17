@@ -56,6 +56,11 @@ impl StatusbarView {
         self.state.as_ref().map(|state| state.palette)
     }
 
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_message(&self) -> Option<&str> {
+        self.state.as_ref().map(|state| state.message.as_str())
+    }
+
     pub(in crate::shell) fn sync(&mut self, state: StatusbarState, cx: &mut Context<Self>) {
         if self.state.as_ref() != Some(&state) {
             self.state = Some(state);

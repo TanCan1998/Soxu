@@ -149,7 +149,7 @@ impl ComposerView {
             } else {
                 palette.text_tertiary
             })
-            .aria_label(copy::handoff_scope_aria(row.label, row.enabled));
+            .aria_label(copy::handoff_scope_aria(row.label.text(), row.enabled));
             scope_row = scope_row.child(activate_control(
                 button,
                 true,
@@ -250,14 +250,18 @@ impl ComposerView {
                 }
                 Ok(Ok(Some(_))) | Ok(Ok(None)) => {}
                 Ok(Err(error)) => {
-                    this.inline_status =
-                        Some((false, format!("{}{error}", copy::STATUS_PATH_PROMPT_FAILED)));
-                    cx.notify();
+                    this.set_inline_status_source(
+                        false,
+                        copy::status_path_prompt_failed_source(error),
+                        cx,
+                    );
                 }
                 Err(error) => {
-                    this.inline_status =
-                        Some((false, format!("{}{error}", copy::STATUS_PATH_RESULT_LOST)));
-                    cx.notify();
+                    this.set_inline_status_source(
+                        false,
+                        copy::status_path_result_lost_source(error),
+                        cx,
+                    );
                 }
             });
         })
@@ -293,8 +297,7 @@ impl ComposerView {
                 target_thinking: None,
             });
         }
-        self.inline_status = Some((true, copy::chips_added(paths.len())));
-        cx.notify();
+        self.set_inline_status_source(true, copy::chips_added_source(paths.len()), cx);
     }
 
     /// 引用当前工作树 Git Diff（无变更时给出明确说明，不伪造引用）。
@@ -303,8 +306,11 @@ impl ComposerView {
             return;
         };
         if session.state.changes.is_empty() {
-            self.inline_status = Some((false, copy::STATUS_NO_DIFF.to_owned()));
-            cx.notify();
+            self.set_inline_status_source(
+                false,
+                crate::i18n::LocalizedSource::from_localized(copy::STATUS_NO_DIFF),
+                cx,
+            );
             return;
         }
         let chip = ComposerChip {
@@ -317,9 +323,14 @@ impl ComposerView {
             target_thinking: None,
         };
         if session.state.chips.push(chip) {
-            self.inline_status = Some((true, copy::STATUS_DIFF_REFERENCED.to_owned()));
+            self.set_inline_status_source(
+                true,
+                crate::i18n::LocalizedSource::from_localized(copy::STATUS_DIFF_REFERENCED),
+                cx,
+            );
+        } else {
+            cx.notify();
         }
-        cx.notify();
     }
 }
 

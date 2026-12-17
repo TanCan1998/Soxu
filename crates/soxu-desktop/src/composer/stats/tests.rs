@@ -118,7 +118,7 @@ fn telemetry_view_has_eleven_rows() {
     assert_eq!(rows.len(), 11);
     assert_eq!(view.len(), 11);
 
-    let labels: Vec<&str> = rows.iter().map(|row| row.label).collect();
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.text()).collect();
     assert_eq!(
         labels,
         vec![

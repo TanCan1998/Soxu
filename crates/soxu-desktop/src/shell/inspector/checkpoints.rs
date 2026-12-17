@@ -49,10 +49,10 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_checkpoints(
                 None,
                 None,
-                CheckpointListState::Unavailable {
-                    summary: summary.to_owned(),
-                    remediation: remediation.to_owned(),
-                },
+                CheckpointListState::Localized(crate::i18n::LocalizedErrorText::from_strs(
+                    summary,
+                    remediation,
+                )),
             );
             cx.notify();
             return;
@@ -102,7 +102,8 @@ impl WorkbenchShell {
             } else {
                 cp::CP_MISSING_WORKSPACE
             };
-            self.state.right_panel.diff.fail_compare(message.to_owned());
+            let source = crate::i18n::LocalizedSource::from_localized(message);
+            self.state.right_panel.diff.fail_compare_source(source);
             cx.notify();
             return;
         };

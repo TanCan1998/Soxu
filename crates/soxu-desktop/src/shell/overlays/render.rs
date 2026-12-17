@@ -18,6 +18,8 @@ use crate::tokens::{sizing, spacing, typography};
 
 impl Render for OverlayHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        soxu_ui::redraw::drawing(cx.entity_id());
         let viewport = window.viewport_size();
         let hooks = self.hooks();
         let palette = self.palette;
@@ -310,7 +312,11 @@ fn render_palette(
                             }
                             cx.stop_propagation();
                         })
-                        .child(field.clone())
+                        .child(crate::ui::input_refresh::PlaceholderInput::new(
+                            field,
+                            crate::i18n::text::shell::SEARCH_PLACEHOLDER,
+                            palette,
+                        ))
                 }),
         )
         .child(results)

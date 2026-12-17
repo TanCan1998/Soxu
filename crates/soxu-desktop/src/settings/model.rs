@@ -1,6 +1,7 @@
 //! 设置分区的静态模型：几何常量、7 大分区表与取值文案映射。
 
 use crate::i18n::wave_e2_text as e2;
+use crate::i18n::{LocalizedStr, UiTextId};
 use soxu_protocol::{
     AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, TimestampFormatMode,
     UiFontPresetId, WorktreeLocationMode,
@@ -89,7 +90,7 @@ impl SettingsSection {
     ];
 
     /// 分区名（§2.2 表格「分区名称」列）。
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> LocalizedStr {
         match self {
             Self::Appearance => e2::SECTION_APPEARANCE,
             Self::Fonts => e2::SECTION_FONTS,
@@ -115,9 +116,9 @@ impl SettingsSection {
     }
 
     /// 分区细化配置项清单（§2.2 表格「细化配置项清单」列）。
-    pub const fn fields(self) -> &'static [&'static str] {
+    pub fn fields(self) -> Vec<LocalizedStr> {
         match self {
-            Self::Appearance => &[
+            Self::Appearance => vec![
                 e2::SETTING_THEME,
                 e2::SETTING_LOCALE,
                 e2::SETTING_ACCENT,
@@ -128,7 +129,7 @@ impl SettingsSection {
                 e2::SETTING_PANEL_WIDTH,
                 e2::SETTING_REDUCE_MOTION,
             ],
-            Self::Fonts => &[
+            Self::Fonts => vec![
                 e2::SETTING_UI_FONT,
                 e2::SETTING_UI_FONT_SIZE,
                 e2::SETTING_CODE_FOLLOW,
@@ -139,13 +140,13 @@ impl SettingsSection {
                 e2::SETTING_WRAP,
                 e2::SETTING_LIGATURES,
             ],
-            Self::Agents => &[
+            Self::Agents => vec![
                 e2::SETTING_ENVIRONMENT,
                 e2::SETTING_PROBE_INTERVAL,
                 e2::SETTING_COMPRESSION,
                 e2::SETTING_CLI_HEALTH,
             ],
-            Self::Workspace => &[
+            Self::Workspace => vec![
                 e2::SETTING_DEFAULT_BRANCH,
                 e2::SETTING_WORKTREE_LOCATION,
                 e2::SETTING_SHARED_CARGO,
@@ -153,19 +154,19 @@ impl SettingsSection {
                 e2::SETTING_AUTO_CHECKPOINT,
                 e2::SETTING_COMMIT_EMOJI,
             ],
-            Self::Security => &[
+            Self::Security => vec![
                 e2::SETTING_PERMISSION,
                 e2::SETTING_COMMAND_TIMEOUT,
                 e2::SETTING_REDACT_HOME,
                 e2::SETTING_REDLINE,
             ],
-            Self::Remote => &[
+            Self::Remote => vec![
                 e2::SETTING_LAN,
                 e2::SETTING_IDLE_LOCK,
                 e2::SETTING_PAIRING,
                 e2::SETTING_DEVICES,
             ],
-            Self::Shortcuts => &[
+            Self::Shortcuts => vec![
                 e2::SETTING_SHORTCUTS,
                 e2::SETTING_VERSIONS,
                 e2::SETTING_ONBOARDING,
@@ -283,15 +284,16 @@ pub fn code_preset(id: CodeFontPresetId) -> CodeFontPreset {
 
 /// 分区内的单行包装（统一 `debug_selector` 与行容器）。
 pub fn field_row(
-    id: &'static str,
-    title: &'static str,
-    description: Option<&str>,
+    id: impl UiTextId,
+    title: LocalizedStr,
+    description: Option<LocalizedStr>,
     control: impl gpui::IntoElement,
 ) -> gpui::AnyElement {
     use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
-    let mut row = SettingRow::new(id, title);
+    let id = id.ui_id();
+    let mut row = SettingRow::new(id, title.to_string());
     if let Some(text) = description {
-        row = row.description(text);
+        row = row.description(text.to_string());
     }
     let row = row.control(control);
     gpui::div()
@@ -302,7 +304,7 @@ pub fn field_row(
 }
 
 /// 主题模式可读文案（偏好 Schema 的 `themeMode`，语义与 `settings.theme.*` 一致）。
-pub fn theme_mode_label(mode: soxu_protocol::ThemeMode) -> &'static str {
+pub fn theme_mode_label(mode: soxu_protocol::ThemeMode) -> LocalizedStr {
     match mode {
         soxu_protocol::ThemeMode::Dark => e2::THEME_DARK,
         soxu_protocol::ThemeMode::Light => e2::THEME_LIGHT,
@@ -318,7 +320,7 @@ pub(super) fn validated_accent_hex(input: &str) -> Option<&str> {
 }
 
 /// 强调色预设文案（`accentPreset`）。
-pub fn accent_label(preset: AccentPresetId) -> &'static str {
+pub fn accent_label(preset: AccentPresetId) -> LocalizedStr {
     match preset {
         AccentPresetId::Emerald => e2::ACCENT_JADE,
         AccentPresetId::Ocean => e2::ACCENT_OCEAN,
@@ -331,7 +333,7 @@ pub fn accent_label(preset: AccentPresetId) -> &'static str {
 }
 
 /// 密度文案（`density`）。
-pub fn density_label(density: DensityMode) -> &'static str {
+pub fn density_label(density: DensityMode) -> LocalizedStr {
     match density {
         DensityMode::Compact => e2::DENSITY_COMPACT,
         DensityMode::Comfortable => e2::DENSITY_COMFORTABLE,
@@ -339,7 +341,7 @@ pub fn density_label(density: DensityMode) -> &'static str {
 }
 
 /// 行距文案（`uiLineHeight`）。
-pub fn line_height_label(mode: LineHeightMode) -> &'static str {
+pub fn line_height_label(mode: LineHeightMode) -> LocalizedStr {
     match mode {
         LineHeightMode::Compact => e2::DENSITY_COMPACT,
         LineHeightMode::Normal => e2::DENSITY_STANDARD,
@@ -348,7 +350,7 @@ pub fn line_height_label(mode: LineHeightMode) -> &'static str {
 }
 
 /// 时间戳文案（`timestampFormat`）。
-pub fn timestamp_label(mode: TimestampFormatMode) -> &'static str {
+pub fn timestamp_label(mode: TimestampFormatMode) -> LocalizedStr {
     match mode {
         TimestampFormatMode::Relative => e2::TIME_RELATIVE,
         TimestampFormatMode::Absolute => e2::TIME_ABSOLUTE,
@@ -356,7 +358,7 @@ pub fn timestamp_label(mode: TimestampFormatMode) -> &'static str {
 }
 
 /// 工作树位置文案（`worktreeLocation`）。
-pub fn worktree_label(mode: WorktreeLocationMode) -> &'static str {
+pub fn worktree_label(mode: WorktreeLocationMode) -> LocalizedStr {
     match mode {
         WorktreeLocationMode::Sibling => e2::WORKTREE_SIBLING,
         WorktreeLocationMode::Central => e2::WORKTREE_CENTRAL,
@@ -364,13 +366,13 @@ pub fn worktree_label(mode: WorktreeLocationMode) -> &'static str {
 }
 
 /// 权限档位文案（`defaultPermission`）。
-pub const fn permission_label(level: soxu_protocol::PermissionLevel) -> &'static str {
+pub const fn permission_label(level: soxu_protocol::PermissionLevel) -> LocalizedStr {
     match level {
         soxu_protocol::PermissionLevel::Plan => e2::PERMISSION_PLAN,
         soxu_protocol::PermissionLevel::ReadOnly => e2::PERMISSION_READ,
         soxu_protocol::PermissionLevel::Ask => e2::PERMISSION_ASK,
         soxu_protocol::PermissionLevel::AutoEdit => e2::PERMISSION_EDIT,
         soxu_protocol::PermissionLevel::FullAccess => e2::PERMISSION_FULL,
-        soxu_protocol::PermissionLevel::Turbo => "Turbo",
+        soxu_protocol::PermissionLevel::Turbo => LocalizedStr::new("Turbo"),
     }
 }

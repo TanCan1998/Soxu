@@ -29,7 +29,11 @@ impl LateEvents {
 
 mod chrome;
 mod connection;
+mod i18n_r3;
+mod input_state;
+mod locale_switch;
 mod panels;
+mod placeholder_inputs_r3;
 mod remote_repaint;
 mod replay;
 mod timeline_replay;

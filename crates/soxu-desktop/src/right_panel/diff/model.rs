@@ -2,6 +2,7 @@
 
 use soxu_protocol::{CheckpointState, GitPathChange};
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::diff::annotations::{Annotation, AnnotationTarget};
 use crate::right_panel::diff::{DiffListToken, DiffReviewToken, ParsedDiff, PatchState};
@@ -47,7 +48,7 @@ pub enum DiffViewMode {
 
 impl DiffViewMode {
     /// 视图文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Unified => copy::DIFF_MODE_UNIFIED,
             Self::Split => copy::DIFF_MODE_SPLIT,
@@ -96,9 +97,23 @@ pub enum DiffLoadState {
         /// 可执行修复建议。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
 }
 
 impl DiffLoadState {
+    /// 是否为缺工作区/会话门控态（依赖就绪后允许自动补取一次）。
+    pub fn retries_when_ready(&self) -> bool {
+        matches!(self, Self::Localized(text) if crate::right_panel::is_auto_retry_gate_text(text))
+    }
+
+    /// 语言切换后重渲染带显式来源的 UI 文案；外部文本逐字保留。
+    pub fn relocalize(&mut self) {
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
+    }
+
     /// 失败（含降级）的错误体。
     pub fn error(&self) -> Option<(&str, &str)> {
         match self {
@@ -110,6 +125,7 @@ impl DiffLoadState {
                 summary,
                 remediation,
             } => Some((summary.as_str(), remediation.as_str())),
+            Self::Localized(text) => Some((text.summary.as_str(), text.remediation.as_str())),
             Self::Idle | Self::Loading | Self::Ready => None,
         }
     }
@@ -218,6 +234,17 @@ pub enum CheckpointListState {
         /// 可执行修复建议。
         remediation: String,
     },
+    /// UI 生成的结构化错误/降级态。
+    Localized(crate::i18n::LocalizedErrorText),
+}
+
+impl CheckpointListState {
+    /// 语言切换后就地重渲染带显式来源的 UI 文案。
+    pub fn relocalize(&mut self) {
+        if let Self::Localized(text) = self {
+            text.relocalize();
+        }
+    }
 }
 
 /// 检查点对比概览（`RpcCommand::CompareCheckpoints` 的展示投影）。
@@ -239,6 +266,8 @@ pub struct CheckpointCompareState {
     pub endpoints: Option<(String, String)>,
     /// 失败摘要（`None` 表示未失败）。
     pub error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl CheckpointCompareState {
@@ -275,6 +304,8 @@ pub struct DiffState {
     pub patch: PatchState,
     /// 列表级提示（未跟踪未纳入比较 / 预算截断）。
     pub notice: Option<RightPanelEmpty>,
+    /// 列表级提示的显式 UI 结构化来源（切换语言就地重渲染）。
+    pub(crate) notice_source: Option<crate::right_panel::widgets::LocalizedNoticeText>,
     /// 联动待定位的文件路径：清单到达后自动选中（`Files`/时间线/输入舱触发）。
     pub pending_reveal: Option<String>,
     /// 检查点候选清单（`ListCheckpoints` 回填）。
@@ -295,6 +326,21 @@ pub struct DiffState {
     pub annotation_target: Option<AnnotationTarget>,
 }
 
+impl DiffState {
+    /// 语言切换后就地重渲染列表/补丁/检查点/提示中已存储的文案。
+    pub fn relocalize(&mut self) {
+        self.load.relocalize();
+        self.patch.relocalize();
+        self.checkpoint_load.relocalize();
+        if let (Some(source), Some(notice)) = (&self.notice_source, &mut self.notice) {
+            source.relocalize_into(notice);
+        }
+        if let (Some(source), Some(error)) = (&self.compare.error_source, &mut self.compare.error) {
+            *error = source.render();
+        }
+    }
+}
+
 impl Default for DiffState {
     fn default() -> Self {
         Self {
@@ -310,6 +356,7 @@ impl Default for DiffState {
             review_token: None,
             patch: PatchState::Idle,
             notice: None,
+            notice_source: None,
             pending_reveal: None,
             checkpoints: Vec::new(),
             checkpoint_load: CheckpointListState::Idle,

@@ -4,9 +4,10 @@ use crate::i18n::wave_f1_text as copy;
 use soxu_protocol::{DaemonEvent, EventEnvelope, RpcResponse, RpcResultData, ServerHello};
 use tokio::sync::mpsc;
 
+use super::super::handshake::RefreshFailure;
 use super::{Session, TextEffect};
 use crate::daemon::cursor::CursorDecision;
-use crate::daemon::requests::{RequestOutcome, transport_error};
+use crate::daemon::requests::{RequestOutcome, transport_error, transport_outcome};
 use crate::daemon::runtime::DaemonUpdate;
 
 pub(crate) enum ParsedFrame {
@@ -70,11 +71,17 @@ pub(crate) fn is_snapshot_covered_event(event: &DaemonEvent) -> bool {
     }
 }
 
-pub(crate) fn snapshot_refresh_failure(reason: impl Into<String>) -> RequestOutcome {
-    RequestOutcome::Transport(Box::new(transport_error(
-        reason,
-        copy::daemon::SNAPSHOT_KEEP_CONNECTION,
-    )))
+pub(crate) fn snapshot_refresh_failure(failure: RefreshFailure) -> RequestOutcome {
+    match failure.source {
+        Some(source) => transport_outcome(
+            source,
+            crate::i18n::LocalizedSource::from_localized(copy::daemon::SNAPSHOT_KEEP_CONNECTION),
+        ),
+        None => RequestOutcome::Transport(Box::new(transport_error(
+            failure.message,
+            copy::daemon::SNAPSHOT_KEEP_CONNECTION,
+        ))),
+    }
 }
 
 pub(crate) fn is_snapshot_outcome(outcome: &RequestOutcome) -> bool {
@@ -83,10 +90,12 @@ pub(crate) fn is_snapshot_outcome(outcome: &RequestOutcome) -> bool {
 
 pub(crate) fn discard_unordered_snapshot(outcome: RequestOutcome) -> RequestOutcome {
     if is_snapshot_outcome(&outcome) {
-        RequestOutcome::Transport(Box::new(transport_error(
-            copy::daemon::SNAPSHOT_DROPPED_WHILE_RESYNC,
-            copy::daemon::SNAPSHOT_RETRY_LATER,
-        )))
+        transport_outcome(
+            crate::i18n::LocalizedSource::from_localized(
+                copy::daemon::SNAPSHOT_DROPPED_WHILE_RESYNC,
+            ),
+            crate::i18n::LocalizedSource::from_localized(copy::daemon::SNAPSHOT_RETRY_LATER),
+        )
     } else {
         outcome
     }

@@ -68,21 +68,71 @@ impl ToastHost<'_> {
     }
 }
 impl super::super::WorkbenchShell {
+    #[allow(dead_code)]
+    /// 历史兼容：外部/原始错误 Toast（不做词典反向匹配，原始文本逐字保留）。
     pub(in crate::shell) fn push_error_toast(
         &mut self,
-        title: &str,
+        title: impl AsRef<str>,
         summary: String,
         remediation: String,
         cx: &mut Context<Self>,
     ) {
-        self.toasts_push(
+        self.toasts_push_marked(
             ToastLevel::Danger,
-            format!("{title}：{summary}"),
+            crate::i18n::text::shell::error_toast_title(title.as_ref(), &summary),
+            Some(remediation),
+            None,
+            None,
+            cx,
+        );
+    }
+
+    /// 外部/协议错误 Toast：标题模板与标题标签按当前语言渲染，摘要/修复建议原样保留。
+    pub(in crate::shell) fn push_error_toast_external(
+        &mut self,
+        title: crate::i18n::LocalizedStr,
+        summary: &str,
+        remediation: &str,
+        cx: &mut Context<Self>,
+    ) {
+        // 外部摘要作为原始参数直接嵌入标题模板，不参与词典匹配或二次翻译。
+        let title_source = crate::i18n::LocalizedSource::new("legacy.shell.f.error_toast_title")
+            .with_ui_str("title", title)
+            .with_raw("summary", summary);
+        self.toasts_push_marked(
+            ToastLevel::Danger,
+            title_source.render(),
+            Some(remediation.to_owned()),
+            Some(title_source),
+            None,
+            cx,
+        );
+    }
+
+    /// UI 生成的错误 Toast：摘要与修复建议均为结构化来源（实参显式区分 Raw/Ui）。
+    pub(in crate::shell) fn push_error_toast_ui(
+        &mut self,
+        title: crate::i18n::LocalizedStr,
+        summary: crate::i18n::LocalizedSource,
+        remediation: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        let title_source = crate::i18n::text::shell::error_toast_title_source(
+            crate::i18n::LocalizedSource::from_localized(title),
+            summary.clone(),
+        );
+        self.toasts_push_marked(
+            ToastLevel::Danger,
+            title_source.render(),
+            Some(remediation.render()),
+            Some(title_source),
             Some(remediation),
             cx,
         );
     }
 
+    /// 原始文本 Toast（不随语言切换重渲染）。
+    #[allow(dead_code)]
     pub(in crate::shell) fn toasts_push(
         &mut self,
         level: ToastLevel,
@@ -90,7 +140,50 @@ impl super::super::WorkbenchShell {
         detail: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.state.toasts.push(level, title, detail, self.now_ms);
+        self.toasts_push_marked(level, title, detail, None, None, cx);
+    }
+
+    /// UI 结构化 Toast（标题与详情均按当前语言渲染）。
+    pub(in crate::shell) fn toasts_push_ui(
+        &mut self,
+        level: ToastLevel,
+        title: crate::i18n::LocalizedSource,
+        detail: Option<crate::i18n::LocalizedSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let detail_text = detail.as_ref().map(crate::i18n::LocalizedSource::render);
+        self.toasts_push_marked(level, title.render(), detail_text, Some(title), detail, cx);
+    }
+
+    /// UI 标题 + 原始详情 Toast（例如外部错误/路径原因原样保留）。
+    pub(in crate::shell) fn toasts_push_ui_raw_detail(
+        &mut self,
+        level: ToastLevel,
+        title: crate::i18n::LocalizedSource,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts_push_marked(level, title.render(), detail, Some(title), None, cx);
+    }
+
+    /// 压入带显式来源标记的 Toast；`None` 来源表示外部/原始文本。
+    pub(in crate::shell) fn toasts_push_marked(
+        &mut self,
+        level: ToastLevel,
+        title: String,
+        detail: Option<String>,
+        title_source: Option<crate::i18n::LocalizedSource>,
+        detail_source: Option<crate::i18n::LocalizedSource>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.toasts.push_marked(
+            level,
+            title,
+            detail,
+            title_source,
+            detail_source,
+            self.now_ms,
+        );
         let palette = theme_state::current(cx).palette();
         self.overlay_host
             .update(cx, |host, cx| host.sync(&self.state, palette, cx));

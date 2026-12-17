@@ -215,7 +215,7 @@ fn five_card_kinds_project_into_timeline_rows() {
     let mcp = McpCard::new("aoci", "aoci_maintain", McpRoute::DirectWorkspace, 300).row(5);
     assert_eq!(
         mcp.subtitle.as_deref(),
-        Some(McpRoute::DirectWorkspace.label())
+        Some(McpRoute::DirectWorkspace.label().text())
     );
 
     // 5. 子代理：待审批 → 琥珀且展开。

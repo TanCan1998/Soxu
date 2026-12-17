@@ -123,10 +123,12 @@ impl WorkbenchState {
             if self.right_panel.diff.load == DiffLoadState::Ready
                 && !self.right_panel.diff.files.is_empty()
             {
-                self.toasts.push(
+                self.toasts.push_ui(
                     ToastLevel::Info,
-                    copy::FILE_NOT_IN_DIFF.to_owned(),
-                    Some(copy::FILE_NOT_IN_DIFF_HINT.to_owned()),
+                    crate::i18n::LocalizedSource::from_localized(copy::FILE_NOT_IN_DIFF),
+                    Some(crate::i18n::LocalizedSource::from_localized(
+                        copy::FILE_NOT_IN_DIFF_HINT,
+                    )),
                     ctx.now_ms,
                 );
             }
@@ -140,9 +142,9 @@ impl WorkbenchState {
             .matches_filter(&self.right_panel.diff.files[index])
         {
             self.right_panel.diff.filter.clear();
-            self.toasts.push(
+            self.toasts.push_ui(
                 ToastLevel::Info,
-                copy::DIFF_FILTER_CLEARED.to_owned(),
+                crate::i18n::LocalizedSource::from_localized(copy::DIFF_FILTER_CLEARED),
                 None,
                 ctx.now_ms,
             );
@@ -176,10 +178,12 @@ impl WorkbenchState {
             .diff
             .select_base(crate::right_panel::DiffBase::Checkpoint(checkpoint_id));
         let mut effects = self.reload_diff();
-        self.toasts.push(
+        self.toasts.push_ui(
             ToastLevel::Info,
-            copy::CHECKPOINT_BASE_SELECTED.to_owned(),
-            Some(copy::CHECKPOINT_BASE_HINT.to_owned()),
+            crate::i18n::LocalizedSource::from_localized(copy::CHECKPOINT_BASE_SELECTED),
+            Some(crate::i18n::LocalizedSource::from_localized(
+                copy::CHECKPOINT_BASE_HINT,
+            )),
             ctx.now_ms,
         );
         effects.push(Effect::Focus(FocusTarget::RightPanelRoot));
@@ -198,10 +202,12 @@ impl WorkbenchState {
                 if self.right_panel.terminal.accepts_input() {
                     vec![Effect::WritePty { data }]
                 } else {
-                    self.toasts.push(
+                    self.toasts.push_ui(
                         ToastLevel::Info,
-                        copy::PTY_INPUT_UNAVAILABLE.to_owned(),
-                        Some(copy::PTY_INPUT_UNAVAILABLE_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(copy::PTY_INPUT_UNAVAILABLE),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::PTY_INPUT_UNAVAILABLE_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     Vec::new()
@@ -244,19 +250,21 @@ impl WorkbenchState {
                     self.right_panel.activate(RightPanelTab::Diff);
                     self.begin_review()
                 } else {
-                    self.toasts.push(
+                    self.toasts.push_ui(
                         ToastLevel::Info,
-                        copy::file_has_no_changes(path),
-                        Some(copy::FILE_HAS_NO_CHANGES_HINT.to_owned()),
+                        copy::file_has_no_changes_source(path),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::FILE_HAS_NO_CHANGES_HINT,
+                        )),
                         ctx.now_ms,
                     );
                     Vec::new()
                 }
             }
             FileRowAction::Blocked { path, reason } => {
-                self.toasts.push(
+                self.toasts.push_ui_raw_detail(
                     ToastLevel::Warning,
-                    copy::file_open_failed(path),
+                    copy::file_open_failed_source(path),
                     Some(reason),
                     ctx.now_ms,
                 );

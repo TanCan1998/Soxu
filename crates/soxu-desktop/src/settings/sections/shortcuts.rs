@@ -1,5 +1,6 @@
 //! 分区 7：快捷键与关于（含 7 级色彩令牌自检与恢复默认）。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{
@@ -124,7 +125,7 @@ impl RenderOnce for SearchShortcut {
     }
 }
 
-const DARK_SURFACES: [(&str, &str, u32); 7] = [
+const DARK_SURFACES: [(&str, LocalizedStr, u32); 7] = [
     ("surface_inset", e2::SURFACE_INSET, dark::SURFACE_INSET),
     ("surface_canvas", e2::SURFACE_CANVAS, dark::SURFACE_CANVAS),
     (

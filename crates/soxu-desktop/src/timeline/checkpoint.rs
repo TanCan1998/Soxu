@@ -9,6 +9,7 @@
 //!    因此两者都被标注为「需要备份」；
 //! 2. `LiveSteps` **默认折叠成单行**微条，展开后才按 `1 → N` 单列垂直呈现。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use crate::theme::tokens::color::dark;
 use crate::theme::tokens::color::light;
@@ -108,7 +109,7 @@ impl RewindChoice {
     pub const ALL: [Self; 3] = [Self::ForkOnly, Self::FilesOnly, Self::Both];
 
     /// 选项文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::ForkOnly => copy::timeline::FORK_ONLY,
             Self::FilesOnly => copy::timeline::FILES_ONLY,
@@ -130,7 +131,7 @@ impl RewindChoice {
 }
 
 /// 回退三选一确认框标题。
-pub const REWIND_CONFIRM_TITLE: &str = text::REWIND_CONFIRM_TITLE;
+pub const REWIND_CONFIRM_TITLE: crate::i18n::LocalizedStr = text::REWIND_CONFIRM_TITLE;
 
 /// 步骤状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

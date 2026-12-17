@@ -3,8 +3,8 @@
 use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px};
 use soxu_ui::{a11y::A11yExt, measure::PrepaintMeasure, scrollbar::ScrollArea};
 
+use crate::i18n::MsgKey;
 use crate::i18n::right_panel_text as copy;
-use crate::i18n::{LOCALE_DEFAULT, MsgKey, lookup};
 use crate::right_panel::terminal::state::PtySessionView;
 use crate::right_panel::terminal::vt::{self, TermColor};
 use crate::right_panel::{PanelHost, RightPanelEmpty, RightPanelState, ScrollSet, widgets};
@@ -17,7 +17,7 @@ const TERM_LINE_MIN_HEIGHT_PX: f32 = 16.0;
 
 /// 终端文案走三语真相源强类型键（缺失时回落 key 本身，保证界面不空白）。
 fn terminal_msg(key: MsgKey) -> SharedString {
-    SharedString::from(lookup(LOCALE_DEFAULT, key).unwrap_or(key.as_str()))
+    SharedString::from(crate::i18n::tr(key.as_str()))
 }
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。

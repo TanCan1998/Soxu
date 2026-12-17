@@ -13,6 +13,7 @@
 //! 真实提交经 `soxu-protocol` 的 `CommitPlanPreview` 在 M6 由 daemon 承担。
 
 use super::ModalKind;
+use crate::i18n::LocalizedStr;
 use crate::i18n::{text::state as copy, wave_e2_text as e2};
 
 /// 当前协议对提交和回退的执行门禁，与界面及 RPC 入口共用。
@@ -35,7 +36,7 @@ pub const SUMMARY_MIN_CHARS: usize = 4;
 pub const SUMMARY_MAX_CHARS: usize = 72;
 
 /// 「无范围」选项文案（首行省略括号段）。
-pub const SCOPE_NONE_LABEL: &str = e2::COMMIT_SCOPE_NONE;
+pub const SCOPE_NONE_LABEL: LocalizedStr = e2::COMMIT_SCOPE_NONE;
 
 /// 提交范围预设（§3.2 组合选择器预设；自定义范围另行输入）。
 pub const SCOPE_PRESETS: [&str; 8] = [
@@ -337,7 +338,7 @@ mod tests {
             "✨ feat(desktop): 落地右栏审阅与设置模态"
         );
 
-        draft.set_scope_preset(SCOPE_NONE_LABEL);
+        draft.set_scope_preset(SCOPE_NONE_LABEL.text());
         assert!(draft.scope.is_empty());
         draft.kind = CommitKind::Fix;
         assert_eq!(draft.first_line(), "🐛 fix: 落地右栏审阅与设置模态");

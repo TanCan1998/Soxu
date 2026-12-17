@@ -7,11 +7,11 @@
 
 use gpui::SharedString;
 
-use crate::i18n::{LOCALE_DEFAULT, MsgKey, lookup};
+use crate::i18n::{MsgKey, tr};
 
-/// 按默认语言解析强类型文案键；缺失时回落到 key 本身，保证界面不出现空文案。
+/// 按当前运行时语言解析强类型文案键；缺失时回落到 key 本身，保证界面不出现空文案。
 pub fn msg(key: MsgKey) -> SharedString {
-    SharedString::from(lookup(LOCALE_DEFAULT, key).unwrap_or(key.as_str()))
+    SharedString::from(tr(key.as_str()))
 }
 
 /// 输入舱占位文案（会话中）。

@@ -23,6 +23,7 @@
 //! - [`artifact`]：时间线产物的只读预览页签；
 //! - [`widgets`]：空态卡、提示条与工具栏药丸按钮等共享原子。
 
+use crate::i18n::LocalizedStr;
 pub mod artifact;
 pub mod diff;
 pub mod files;
@@ -68,6 +69,16 @@ pub(crate) use terminal::TerminalGate;
 pub(crate) use terminal::view::terminal_text_layouts;
 pub use terminal::{PtySessionView, PtyState, TerminalState};
 pub use widgets::RightPanelEmpty;
+
+/// 判断结构化 UI 错误是否属于「缺工作区/会话」门控态。
+///
+/// 只有这类状态允许在依赖就绪后由壳层自动补取一次；传输/超时/协议拒绝/本地发送
+/// 失败虽然同样保留 `Localized` 以支持换语，但属于失败终态，不得自动重试。
+pub(crate) fn is_auto_retry_gate_text(text: &crate::i18n::LocalizedErrorText) -> bool {
+    use crate::i18n::text::shell as copy;
+    let key = text.summary_source.key;
+    key == copy::NO_WORKSPACE.key() || key == copy::CHECKPOINT_SESSION_REQUIRED.key()
+}
 
 /// 右栏渲染只依赖动作、还焦和终端尺寸，不依赖工作台全量状态。
 pub(crate) trait PanelHost: Render {
@@ -216,7 +227,7 @@ impl RightPanelTab {
     ];
 
     /// 页签文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         use crate::i18n::right_panel_text as copy;
         match self {
             Self::Diff => copy::TAB_DIFF,

@@ -88,10 +88,12 @@ impl super::super::WorkbenchShell {
         let allowed = matches!(self.daemon.status.state, ConnectionState::Online)
             && diagnostics_supported(self.daemon.status.capabilities.as_ref());
         if !allowed {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::DIAGNOSTICS_UNAVAILABLE.to_owned(),
-                Some(e2::CAPABILITY_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::DIAGNOSTICS_UNAVAILABLE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::CAPABILITY_HINT,
+                )),
                 cx,
             );
         }
@@ -103,10 +105,12 @@ impl super::super::WorkbenchShell {
         let allowed = matches!(self.daemon.status.state, ConnectionState::Online)
             && native_history_supported(self.daemon.status.capabilities.as_ref());
         if !allowed {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::HISTORY_UNAVAILABLE.to_owned(),
-                Some(e2::CAPABILITY_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::HISTORY_UNAVAILABLE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::CAPABILITY_HINT,
+                )),
                 cx,
             );
         }
@@ -117,18 +121,20 @@ impl super::super::WorkbenchShell {
     pub(crate) fn copy_environment_summary(&mut self, cx: &mut gpui::Context<Self>) {
         let summary = self.overlay_host.read(cx).environment_summary();
         if summary.is_empty() {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::DIAGNOSTICS_COPY_EMPTY.to_owned(),
-                Some(e2::DIAGNOSTICS_COPY_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::DIAGNOSTICS_COPY_EMPTY),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::DIAGNOSTICS_COPY_HINT,
+                )),
                 cx,
             );
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(summary));
-        self.toasts_push(
+        self.toasts_push_ui(
             ToastLevel::Success,
-            e2::DIAGNOSTICS_COPIED.to_owned(),
+            crate::i18n::LocalizedSource::from_localized(e2::DIAGNOSTICS_COPIED),
             None,
             cx,
         );
@@ -182,10 +188,12 @@ impl super::super::WorkbenchShell {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
             }
-            None => self.toasts_push(
+            None => self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::COMMIT_GATE_FAILED.to_owned(),
-                Some(e2::COMMIT_GATE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::COMMIT_GATE_FAILED),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::COMMIT_GATE_HINT,
+                )),
                 cx,
             ),
         }
@@ -202,10 +210,12 @@ impl super::super::WorkbenchShell {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
             }
-            None => self.toasts_push(
+            None => self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::COMMIT_PLAN_STALE.to_owned(),
-                Some(e2::GIT_REPREVIEW_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::COMMIT_PLAN_STALE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::GIT_REPREVIEW_HINT,
+                )),
                 cx,
             ),
         }
@@ -254,9 +264,9 @@ impl super::super::WorkbenchShell {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
             }
-            None => self.toasts_push(
+            None => self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::REWIND_SELECT_FIRST.to_owned(),
+                crate::i18n::LocalizedSource::from_localized(e2::REWIND_SELECT_FIRST),
                 None,
                 cx,
             ),
@@ -274,10 +284,12 @@ impl super::super::WorkbenchShell {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
             }
-            None => self.toasts_push(
+            None => self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::REWIND_PLAN_UNAVAILABLE.to_owned(),
-                Some(e2::REWIND_REPREVIEW_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::REWIND_PLAN_UNAVAILABLE),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::REWIND_REPREVIEW_HINT,
+                )),
                 cx,
             ),
         }
@@ -337,10 +349,12 @@ impl super::super::WorkbenchShell {
     ) {
         let online = matches!(self.daemon.status.state, ConnectionState::Online);
         if !online {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::DEVICE_REVOKE_FAILED.to_owned(),
-                Some(e2::DEVICE_REVOKE_OFFLINE_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::DEVICE_REVOKE_FAILED),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::DEVICE_REVOKE_OFFLINE_HINT,
+                )),
                 cx,
             );
             return;
@@ -351,10 +365,12 @@ impl super::super::WorkbenchShell {
             accepted
         });
         if !accepted {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Warning,
-                e2::DEVICE_REVOKE_FAILED.to_owned(),
-                Some(e2::DEVICE_REVOKE_BUSY_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(e2::DEVICE_REVOKE_FAILED),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    e2::DEVICE_REVOKE_BUSY_HINT,
+                )),
                 cx,
             );
             return;
@@ -462,7 +478,8 @@ impl super::super::WorkbenchShell {
             .update(cx, |host, cx| host.apply_result(kind, context, result, cx))
     }
 
-    /// 把失败原因回填到浮层对应域。
+    #[allow(dead_code)]
+    /// 把失败原因回填到浮层对应域（原始文本，不随语言切换重渲染）。
     pub(crate) fn apply_overlay_failure(
         &mut self,
         kind: PendingRequestKind,
@@ -472,6 +489,20 @@ impl super::super::WorkbenchShell {
     ) -> bool {
         self.overlay_host.update(cx, |host, cx| {
             host.apply_failure(kind, context, message, cx)
+        })
+    }
+
+    /// 把带显式结构化来源的失败原因回填到浮层对应域。
+    pub(crate) fn apply_overlay_failure_source(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<&RequestContext>,
+        message: &str,
+        source: &crate::i18n::LocalizedSource,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        self.overlay_host.update(cx, |host, cx| {
+            host.apply_failure_with_source(kind, context, message, Some(source), cx)
         })
     }
 }

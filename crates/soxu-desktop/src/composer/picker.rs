@@ -17,6 +17,7 @@ use soxu_protocol::{
 };
 use soxu_ui::BrandIcon;
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
 /// `lost-controls` 微提示存活时长（`3.5s`）。
@@ -40,7 +41,7 @@ pub fn brand_for(agent_id: &str) -> Option<BrandIcon> {
 }
 
 /// 思考档位的界面标签（低 / 中 / 高 / 极高 / 最高）。
-pub fn thinking_label(effort: ThinkingEffort) -> &'static str {
+pub fn thinking_label(effort: ThinkingEffort) -> LocalizedStr {
     match effort {
         ThinkingEffort::Low => copy::THINKING_LOW,
         ThinkingEffort::Medium => copy::THINKING_MEDIUM,
@@ -108,17 +109,24 @@ pub fn reconcile(
     )
 }
 
-/// 把协商出的失效控制项压成一句非阻塞提示；无降级时返回 `None`。
-pub fn lost_controls_text(notices: &[LostControlNotice]) -> Option<String> {
-    if notices.is_empty() {
+/// 把协商结果中的原始原因按原始文本拼接，并用 UI 模板（分隔符随语言切换）渲染。
+fn compose_lost_controls(reasons: &[String]) -> Option<String> {
+    if reasons.is_empty() {
         return None;
     }
-    let joined = notices
+    let separator = crate::i18n::tr("legacy.composer.lost_controls_separator");
+    let joined = reasons.join(separator);
+    let source = copy::lost_controls_source(joined);
+    Some(source.render())
+}
+
+/// 把协商出的失效控制项压成一句非阻塞提示；无降级时返回 `None`。
+pub fn lost_controls_text(notices: &[LostControlNotice]) -> Option<String> {
+    let reasons: Vec<String> = notices
         .iter()
-        .map(|notice| notice.reason_zh.as_str())
-        .collect::<Vec<_>>()
-        .join("；");
-    Some(copy::lost_controls(&joined))
+        .map(|notice| notice.reason_zh.clone())
+        .collect();
+    compose_lost_controls(&reasons)
 }
 
 /// `3.5s` 自消退的 `lost-controls` 微提示。
@@ -126,6 +134,8 @@ pub fn lost_controls_text(notices: &[LostControlNotice]) -> Option<String> {
 pub struct LostControlsHint {
     message: String,
     until: Instant,
+    /// 协商原始原因（原始文本，逐字保留；模板分隔符随语言切换）。
+    reasons: Option<Vec<String>>,
 }
 
 impl LostControlsHint {
@@ -134,12 +144,36 @@ impl LostControlsHint {
         Self {
             message,
             until: now + LOST_CONTROLS_HINT,
+            reasons: None,
         }
+    }
+
+    /// 由能力协商结果创建提示；无失效控制项时返回 `None`。
+    pub fn from_notices(notices: &[LostControlNotice], now: Instant) -> Option<Self> {
+        let reasons: Vec<String> = notices
+            .iter()
+            .map(|notice| notice.reason_zh.clone())
+            .collect();
+        let message = compose_lost_controls(&reasons)?;
+        Some(Self {
+            message,
+            until: now + LOST_CONTROLS_HINT,
+            reasons: Some(reasons),
+        })
     }
 
     /// 是否仍在显示窗口内。
     pub fn is_active(&self, now: Instant) -> bool {
         now < self.until
+    }
+
+    /// 语言切换后仅重渲染 UI 模板与分隔符；原始原因文本逐字保留。
+    pub fn relocalize(&mut self) {
+        if let Some(reasons) = &self.reasons
+            && let Some(message) = compose_lost_controls(reasons)
+        {
+            self.message = message;
+        }
     }
 
     /// 提示正文。
@@ -217,6 +251,61 @@ mod tests {
         assert!(text.contains("模型切换"));
         assert!(!text.contains('·'), "遥测与提示文案禁止中圆点分隔符");
         assert!(lost_controls_text(&[]).is_none());
+    }
+
+    #[test]
+    fn lost_controls_notices_relocalize_across_locales() {
+        let notices = vec![
+            LostControlNotice {
+                field: "model".to_owned(),
+                previous_value: "old-model".to_owned(),
+                fallback_value: "group/gpt-6.2-sol".to_owned(),
+                reason_zh: "已将模型切换为 Agy 支持的 group/gpt-6.2-sol".to_owned(),
+            },
+            LostControlNotice {
+                field: "permission".to_owned(),
+                previous_value: "自主运行".to_owned(),
+                fallback_value: "询问执行".to_owned(),
+                reason_zh: "权限已自适应调整为「询问执行」".to_owned(),
+            },
+            LostControlNotice {
+                field: "thinking".to_owned(),
+                previous_value: "极高".to_owned(),
+                fallback_value: "中".to_owned(),
+                reason_zh: "已因切换至 group/gpt-6.2-sol 自动调整不支持的思考档位 (极高 -> 中)"
+                    .to_owned(),
+            },
+        ];
+        crate::i18n::set_runtime_locale("zh-CN");
+        let mut hint = LostControlsHint::from_notices(&notices, Instant::now()).expect("有提示");
+        assert!(!hint.message().is_empty());
+        crate::i18n::set_runtime_locale("en-US");
+        hint.relocalize();
+        assert!(
+            hint.message()
+                .starts_with("Auto-calibrated to the new target's capabilities:")
+        );
+        assert!(
+            hint.message()
+                .contains("已将模型切换为 Agy 支持的 group/gpt-6.2-sol"),
+            "原始外部原因必须逐字保留：{}",
+            hint.message()
+        );
+        assert!(
+            hint.message().contains("; "),
+            "UI 分隔符必须切换为英文：{}",
+            hint.message()
+        );
+        crate::i18n::set_runtime_locale("zh-TW");
+        hint.relocalize();
+        assert!(hint.message().starts_with("已依新目標能力自動校準："));
+        assert!(
+            hint.message()
+                .contains("已将模型切换为 Agy 支持的 group/gpt-6.2-sol"),
+            "原始外部原因不得被反向词典改写：{}",
+            hint.message()
+        );
+        crate::i18n::set_runtime_locale("zh-CN");
     }
 
     #[test]

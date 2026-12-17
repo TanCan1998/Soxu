@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::i18n::text::state as copy;
+use crate::i18n::{LocalizedSource, LocalizedStr};
 
 /// Toast 语义级别。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,7 +19,7 @@ pub enum ToastLevel {
 
 impl ToastLevel {
     /// 中文标签（无障碍朗读与图标语义）。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Success => copy::TOAST_SUCCESS,
             Self::Warning => copy::TOAST_WARNING,
@@ -44,10 +45,14 @@ pub struct Toast {
     pub id: u64,
     /// 级别。
     pub level: ToastLevel,
-    /// 主文案。
+    /// 主文案（当前语言渲染结果）。
     pub title: String,
     /// 详细文案（失败时放 `summary_zh` 与 `remediation_zh`）。
     pub detail: Option<String>,
+    /// 主文案的显式 UI 结构化来源；`None` 表示外部/原始文本，切换语言时逐字保留。
+    pub title_source: Option<LocalizedSource>,
+    /// 详细文案的显式 UI 结构化来源；外部文本为 `None`。
+    pub detail_source: Option<LocalizedSource>,
     /// 到期时刻（毫秒）。
     pub expires_at_ms: u64,
 }
@@ -78,6 +83,44 @@ impl ToastQueue {
         detail: Option<String>,
         now_ms: u64,
     ) -> u64 {
+        self.push_marked(level, title.into(), detail, None, None, now_ms)
+    }
+
+    /// 压入带显式结构化来源的 UI Toast；外部/原始文本实参在源内标记为 Raw。
+    pub fn push_ui(
+        &mut self,
+        level: ToastLevel,
+        title: LocalizedSource,
+        detail: Option<LocalizedSource>,
+        now_ms: u64,
+    ) -> u64 {
+        let title_text = title.render();
+        let detail_text = detail.as_ref().map(LocalizedSource::render);
+        self.push_marked(level, title_text, detail_text, Some(title), detail, now_ms)
+    }
+
+    /// 压入 UI 标题 + 外部原始详情（如错误修复建议）。
+    pub fn push_ui_raw_detail(
+        &mut self,
+        level: ToastLevel,
+        title: LocalizedSource,
+        detail: Option<String>,
+        now_ms: u64,
+    ) -> u64 {
+        let title_text = title.render();
+        self.push_marked(level, title_text, detail, Some(title), None, now_ms)
+    }
+
+    /// 压入标题/详情并显式携带各自的结构化来源（`None` 即原始文本）。
+    pub fn push_marked(
+        &mut self,
+        level: ToastLevel,
+        title: String,
+        detail: Option<String>,
+        title_source: Option<LocalizedSource>,
+        detail_source: Option<LocalizedSource>,
+        now_ms: u64,
+    ) -> u64 {
         self.next_id = self.next_id.saturating_add(1);
         let id = self.next_id;
         if self.items.len() >= Self::MAX_VISIBLE {
@@ -87,8 +130,10 @@ impl ToastQueue {
         self.items.push_back(Toast {
             id,
             level,
-            title: title.into(),
+            title,
             detail,
+            title_source,
+            detail_source,
             expires_at_ms: now_ms.saturating_add(level.dwell_ms()),
         });
         id
@@ -126,6 +171,18 @@ impl ToastQueue {
     /// 被折叠掉的历史条数。
     pub fn folded(&self) -> u64 {
         self.folded
+    }
+
+    /// 语言切换后就地重渲染全部 Toast 文案（保留队列与到期时刻）。
+    pub fn relocalize_all(&mut self) {
+        for toast in &mut self.items {
+            if let Some(source) = &toast.title_source {
+                toast.title = source.render();
+            }
+            if let (Some(source), Some(detail)) = (&toast.detail_source, &mut toast.detail) {
+                *detail = source.render();
+            }
+        }
     }
 
     /// 最近一条（测试与状态栏诊断用）。

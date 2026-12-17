@@ -837,3 +837,333 @@ fn checkpoint_pill_is_keyboard_activatable(cx: &mut TestAppContext) {
         TimelineEvent::PreviewCheckpoint { checkpoint_id } if checkpoint_id == "ck-4"
     )));
 }
+
+/// 审批/提问卡本地校验错误带结构化来源，切换语言即时重渲染，后续操作清除来源不残留。
+#[gpui::test]
+fn card_validation_errors_relocalize_and_do_not_leak_stale_source(cx: &mut TestAppContext) {
+    use crate::i18n::{LocalizedSource, lookup_str, set_runtime_locale};
+
+    set_runtime_locale("zh-CN");
+    let runtime = runtime_with_pending(false);
+    let (window, _) = open_timeline(cx, runtime.timeline_snapshot("s1"), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+
+    // 先展开指导意见输入条，再塞入一条旧来源错误，验证空指导意见校验会覆盖它而不是沿用旧来源。
+    click_at(visual, "approval-reject:a1");
+    settle(visual);
+    assert!(
+        visual.debug_bounds("approval-guidance:a1").is_some(),
+        "拒绝按钮应展开指导意见输入条"
+    );
+    window
+        .update(cx, |view, _, cx| {
+            let state = view.approval_ui.entry("a1".to_owned()).or_default();
+            state.guidance_open = true;
+            state.error = Some("旧来源".to_owned());
+            state.error_source = Some(LocalizedSource::from_localized(
+                crate::i18n::text::shell::APPROVAL_SESSION_BLOCKED,
+            ));
+            cx.notify();
+        })
+        .expect("写入旧审批错误来源");
+    settle(visual);
+    click_at(visual, "approval-confirm-reject:a1");
+    let approval_error_zh =
+        lookup_str("zh-CN", "legacy.shell.approval_guidance_required").expect("审批校验文案");
+    window
+        .update(cx, |view, _, _| {
+            let state = view.approval_ui.get("a1").expect("审批交互态");
+            assert_eq!(state.error.as_deref(), Some(approval_error_zh));
+            assert!(state.error_source.is_some(), "校验错误必须有结构化来源");
+        })
+        .expect("读取审批校验错误");
+    set_runtime_locale("en-US");
+    window
+        .update(cx, |view, window, cx| view.relocalize(window, cx))
+        .expect("切换英文重渲染审批卡");
+    let approval_error_en =
+        lookup_str("en-US", "legacy.shell.approval_guidance_required").expect("英文审批校验");
+    window
+        .update(cx, |view, _, _| {
+            let state = view.approval_ui.get("a1").expect("审批交互态");
+            assert_eq!(state.error.as_deref(), Some(approval_error_en));
+            assert!(
+                !state
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .chars()
+                    .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+                "en-US 不得残留旧中文错误"
+            );
+        })
+        .expect("读取英文审批校验错误");
+    // 重新点击拒绝会清空错误及其来源；后续 relocalize 不得让旧来源复活。
+    click_at(visual, "approval-reject:a1");
+    window
+        .update(cx, |view, window, cx| view.relocalize(window, cx))
+        .expect("清空后再次重渲染");
+    window
+        .update(cx, |view, _, _| {
+            let state = view.approval_ui.get("a1").expect("审批交互态");
+            assert!(state.error.is_none());
+            assert!(state.error_source.is_none());
+        })
+        .expect("确认旧来源已清");
+
+    // 提问卡：空提交本地校验 → 切换繁体 → 选择选项清除错误且不复活旧来源。
+    click_at(visual, "ask-submit:q1");
+    let ask_error_tw =
+        lookup_str("zh-TW", "legacy.shell.question_answer_required").expect("繁体提问校验");
+    set_runtime_locale("zh-TW");
+    window
+        .update(cx, |view, window, cx| view.relocalize(window, cx))
+        .expect("切换繁体重渲染提问卡");
+    window
+        .update(cx, |view, _, _| {
+            let state = view.ask_ui.get("q1").expect("提问交互态");
+            assert_eq!(state.error.as_deref(), Some(ask_error_tw));
+            assert!(!state.error.as_deref().unwrap_or_default().contains("回答"));
+        })
+        .expect("读取繁体提问校验错误");
+    click_at(visual, "ask-option:q1:0");
+    window
+        .update(cx, |view, window, cx| view.relocalize(window, cx))
+        .expect("选择后重渲染");
+    window
+        .update(cx, |view, _, _| {
+            let state = view.ask_ui.get("q1").expect("提问交互态");
+            assert!(state.error.is_none());
+            assert!(state.error_source.is_none());
+        })
+        .expect("确认提问旧来源已清");
+    set_runtime_locale("zh-CN");
+}
+
+/// 审批 / 提问输入占位由独立占位层观察输入实体：首字立即隐藏、清空恢复、换语更新，
+/// 不重建输入实体，不破坏焦点 / 选区 / IME / 撤销行为。
+#[gpui::test]
+fn card_placeholder_overlay_tracks_input_without_parent_redraw(cx: &mut TestAppContext) {
+    use crate::i18n::{lookup_str, set_runtime_locale};
+    use crate::ui::input_refresh::{last_rendered_placeholder, last_rendered_placeholder_label};
+    use gpui::{EntityInputHandler, Focusable};
+
+    set_runtime_locale("zh-CN");
+    let runtime = runtime_with_pending(false);
+    let (window, _) = open_timeline(cx, runtime.timeline_snapshot("s1"), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    click_at(visual, "approval-reject:a1");
+
+    let approval_key = crate::timeline::text::APPROVAL_GUIDANCE_PLACEHOLDER.key();
+    let ask_key = crate::timeline::text::ASK_OTHER_PLACEHOLDER.key();
+    let (approval_field, ask_field) = window
+        .update(cx, |view, _, _| {
+            (
+                view.text_fields
+                    .get("approval-guidance:a1")
+                    .expect("审批指导意见输入实体")
+                    .clone(),
+                view.text_fields
+                    .get("ask-custom:q1:q-choice")
+                    .expect("提问自定义输入实体")
+                    .clone(),
+            )
+        })
+        .expect("读取卡片输入实体");
+    let approval_id = approval_field.entity_id();
+    let ask_id = ask_field.entity_id();
+    assert_eq!(
+        approval_key,
+        "legacy.timeline.approval_guidance_placeholder"
+    );
+    assert_eq!(ask_key, "legacy.timeline.ask_other_placeholder");
+    let approval_sel = "input-placeholder:legacy.timeline.approval_guidance_placeholder";
+    let ask_sel = "input-placeholder:legacy.timeline.ask_other_placeholder";
+    let approval_zh = lookup_str("zh-CN", approval_key).expect("中文审批占位");
+    let ask_zh = lookup_str("zh-CN", ask_key).expect("中文提问占位");
+
+    assert!(
+        visual.debug_bounds(approval_sel).is_some(),
+        "空审批输入显示占位层"
+    );
+    assert_eq!(
+        last_rendered_placeholder(approval_id, approval_key),
+        Some(Some(approval_zh.to_owned()))
+    );
+    assert_eq!(
+        last_rendered_placeholder_label(approval_id, approval_key).as_deref(),
+        Some(approval_zh)
+    );
+    assert!(
+        visual.debug_bounds(ask_sel).is_some(),
+        "空提问输入显示占位层"
+    );
+    assert_eq!(
+        last_rendered_placeholder(ask_id, ask_key),
+        Some(Some(ask_zh.to_owned()))
+    );
+    assert_eq!(
+        last_rendered_placeholder_label(ask_id, ask_key).as_deref(),
+        Some(ask_zh)
+    );
+
+    // 真实鼠标点击审批输入条后输入首字：父视图不重绘也应立即隐藏占位层。
+    click_at(visual, "approval-guidance:a1");
+    assert!(
+        window
+            .update(cx, |_, window, cx| approval_field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window))
+            .expect("审批输入焦点可读")
+    );
+    visual.simulate_input("改");
+    visual.run_until_parked();
+    assert_eq!(
+        window
+            .update(cx, |_, _, cx| approval_field.read(cx).text().to_owned())
+            .expect("审批输入内容可读"),
+        "改"
+    );
+    assert!(
+        visual.debug_bounds(approval_sel).is_none(),
+        "输入首字后占位层必须立即消失"
+    );
+    assert_eq!(
+        last_rendered_placeholder(approval_id, approval_key),
+        Some(None),
+        "非空态占位层落图为空（不得残留或重复）"
+    );
+    assert!(
+        window
+            .update(cx, |_, window, cx| approval_field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window))
+            .expect("焦点保持")
+    );
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    visual.simulate_keystrokes(select_all);
+    visual.simulate_keystrokes("backspace");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds(approval_sel).is_some(),
+        "清空后占位层必须恢复"
+    );
+    assert_eq!(
+        last_rendered_placeholder(approval_id, approval_key),
+        Some(Some(approval_zh.to_owned()))
+    );
+
+    // 换到英文：占位文案与无障碍标签一起换语，输入实体不变。
+    set_runtime_locale("en-US");
+    window
+        .update(cx, |view, window, cx| view.relocalize(window, cx))
+        .expect("切换英文");
+    settle(visual);
+    let approval_en = lookup_str("en-US", approval_key).expect("英文审批占位");
+    assert_ne!(approval_en, approval_zh);
+    assert_eq!(
+        last_rendered_placeholder(approval_id, approval_key),
+        Some(Some(approval_en.to_owned()))
+    );
+    assert_eq!(
+        last_rendered_placeholder_label(approval_id, approval_key).as_deref(),
+        Some(approval_en)
+    );
+    assert!(
+        !approval_en
+            .chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+        "en-US 占位不得残留中文"
+    );
+    assert_eq!(approval_field.entity_id(), approval_id);
+
+    // 提问自定义输入：真实点击占位区域聚焦 → IME 组合首字立即隐藏占位且保留 composing/marked。
+    let ask_bounds = visual.debug_bounds(ask_sel).expect("提问占位区域可点击");
+    visual.simulate_click(ask_bounds.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        window
+            .update(cx, |_, window, cx| ask_field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window))
+            .expect("提问输入焦点可读"),
+        "点击占位叠加区域仍应聚焦底层输入"
+    );
+    window
+        .update(cx, |_, window, cx| {
+            ask_field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "组合", Some(0..2), window, cx);
+            });
+        })
+        .expect("写入 IME 组合态");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds(ask_sel).is_none(),
+        "IME 组合首字后占位层必须立即消失"
+    );
+    assert_eq!(
+        last_rendered_placeholder(ask_id, ask_key),
+        Some(None),
+        "组合态不得叠加占位层"
+    );
+    window
+        .update(cx, |_, _, cx| {
+            assert!(ask_field.read(cx).is_composing());
+            assert_eq!(ask_field.read(cx).model().marked_range(), Some(0..2));
+        })
+        .expect("IME 标记保留");
+    set_runtime_locale("zh-TW");
+    window
+        .update(cx, |view, window, cx| view.relocalize(window, cx))
+        .expect("组合态切换繁体");
+    settle(visual);
+    assert!(
+        visual.debug_bounds(ask_sel).is_none(),
+        "切换语言不得在非空输入上叠加旧/新占位"
+    );
+    window
+        .update(cx, |_, _, cx| {
+            assert_eq!(ask_field.entity_id(), ask_id);
+            assert_eq!(ask_field.read(cx).text(), "组合");
+            assert!(ask_field.read(cx).is_composing());
+        })
+        .expect("组合态跨语言保留");
+    let ask_tw = lookup_str("zh-TW", ask_key).expect("繁体提问占位");
+    assert_eq!(
+        last_rendered_placeholder_label(ask_id, ask_key).as_deref(),
+        Some(ask_tw)
+    );
+    assert!(!ask_tw.contains("补充"), "繁体占位不得残留简体：{ask_tw}");
+    // 结束组合并清空后，恢复当前语言（繁体）占位。
+    window
+        .update(cx, |_, window, cx| {
+            ask_field.update(cx, |field, cx| {
+                field.unmark_text(window, cx);
+                field.replace_text_in_range(None, "", window, cx);
+            });
+        })
+        .expect("清空提问输入");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds(ask_sel).is_some(),
+        "清空后繁体占位层恢复"
+    );
+    assert_eq!(
+        last_rendered_placeholder(ask_id, ask_key),
+        Some(Some(ask_tw.to_owned()))
+    );
+    assert_eq!(
+        last_rendered_placeholder_label(ask_id, ask_key).as_deref(),
+        Some(ask_tw)
+    );
+    set_runtime_locale("zh-CN");
+}

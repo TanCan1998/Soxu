@@ -11,6 +11,7 @@
 //! 阶段边界（Issue #133）：纯内存状态机，不执行任何 Git 操作；真实回退经
 //! `soxu-protocol` 的 `RewindPlanPreview` / `RewindActionScope` 在 M6 由 daemon 承担。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 
 /// 回退三选一的互斥选项。
@@ -36,7 +37,7 @@ impl RewindChoice {
     pub const SAFE_DEFAULT: Self = Self::ForkConversationOnly;
 
     /// 选项文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::ForkConversationOnly => copy::modals::REWIND_FORK_ONLY,
             Self::ConversationAndWorktree => copy::modals::REWIND_CONVERSATION_AND_WORKTREE,
@@ -82,7 +83,7 @@ pub enum RewindError {
 
 impl RewindError {
     /// 面向用户的拒绝文案。
-    pub const fn message(self) -> &'static str {
+    pub const fn message(self) -> LocalizedStr {
         match self {
             Self::NoChoiceSelected => copy::modals::REWIND_NO_CHOICE,
             Self::Cancelled => copy::modals::REWIND_CANCELLED,

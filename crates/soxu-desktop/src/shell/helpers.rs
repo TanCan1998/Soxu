@@ -58,16 +58,12 @@ pub(super) fn preview_preferences_dir(
     .then(|| root.join("Soxu"))
 }
 
-pub(super) fn unexpected_result_error() -> soxu_protocol::ActionableError {
-    crate::daemon::transport_error(copy::UNEXPECTED_RPC_RESULT, copy::UNEXPECTED_RPC_HINT)
-}
-
 pub(super) fn validate_approval_decision(
     action: ApprovalResolutionKind,
     high_risk: bool,
     allow_session_permitted: bool,
     guidance_note: Option<&str>,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<String>, crate::i18n::LocalizedStr> {
     if action == ApprovalResolutionKind::AllowSession && (high_risk || !allow_session_permitted) {
         return Err(copy::APPROVAL_SESSION_BLOCKED);
     }

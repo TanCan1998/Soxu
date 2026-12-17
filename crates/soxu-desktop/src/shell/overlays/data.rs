@@ -5,6 +5,7 @@
 //! - 失败必须可读（`Load::Failed` 保留中文原因），绝不静默降级成空列表；
 //! - 这里不持有 `Window`/`Context`，可在无 GPU 环境下完整单测。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use std::collections::BTreeSet;
 
@@ -22,11 +23,31 @@ pub(in crate::shell) enum Load<T> {
     Loading,
     /// 成功载荷。
     Ready(T),
-    /// 失败原因（中文，可直接展示）。
+    /// 失败原因（外部/原始文本，可直接展示；切换语言保持原样）。
     Failed(String),
+    /// UI 生成的结构化失败原因（按当前语言重渲染）。
+    Localized {
+        /// 当前语言渲染结果。
+        text: String,
+        /// 显式结构化来源。
+        source: crate::i18n::LocalizedSource,
+    },
 }
 
 impl<T> Load<T> {
+    /// 由结构化 UI 来源构造失败态。
+    pub(in crate::shell) fn localized(source: crate::i18n::LocalizedSource) -> Self {
+        let text = source.render();
+        Self::Localized { text, source }
+    }
+
+    /// 语言切换后仅重渲染带显式 UI 来源的失败原因；外部文本逐字保留。
+    pub(in crate::shell) fn relocalize(&mut self) {
+        if let Self::Localized { text, source } = self {
+            *text = source.render();
+        }
+    }
+
     /// 是否从未请求。
     pub(in crate::shell) fn is_idle(&self) -> bool {
         matches!(self, Self::Idle)
@@ -41,6 +62,7 @@ impl<T> Load<T> {
     pub(in crate::shell) fn error(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason.as_str()),
+            Self::Localized { text, .. } => Some(text.as_str()),
             _ => None,
         }
     }
@@ -89,7 +111,7 @@ pub(in crate::shell) enum InboxKind {
 
 impl InboxKind {
     /// 分组标题。
-    pub(in crate::shell) const fn label(self) -> &'static str {
+    pub(in crate::shell) const fn label(self) -> LocalizedStr {
         match self {
             Self::Approval => e2::INBOX_APPROVAL_PENDING,
             Self::Input => e2::INBOX_ANSWER_PENDING,
@@ -156,7 +178,7 @@ impl InboxFilter {
     pub(in crate::shell) const ALL: [Self; 3] = [Self::All, Self::Approvals, Self::Inputs];
 
     /// 标签。
-    pub(in crate::shell) const fn label(self) -> &'static str {
+    pub(in crate::shell) const fn label(self) -> LocalizedStr {
         match self {
             Self::All => e2::ALL,
             Self::Approvals => e2::INBOX_APPROVAL,

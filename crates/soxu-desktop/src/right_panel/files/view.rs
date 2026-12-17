@@ -41,7 +41,12 @@ pub(crate) fn files_toolbar<V: PanelHost>(
                 .text_color(palette.text_tertiary)
                 .child(copy::item_count(state.files.total_entries())),
         )
-        .child(widgets::filter_slot("files-filter", field))
+        .child(widgets::filter_slot(
+            "files-filter",
+            field,
+            crate::i18n::text::shell::FILE_FILTER_PLACEHOLDER,
+            palette,
+        ))
         .child(widgets::toolbar_chip(
             "files-refresh",
             copy::COMMON_REFRESH,
@@ -142,7 +147,10 @@ pub(crate) fn files_body<V: PanelHost>(
     };
 
     if let Some((summary, remediation)) = root.state.error() {
-        let unavailable = matches!(root.state, ListingState::Unavailable { .. });
+        let unavailable = matches!(
+            root.state,
+            ListingState::Unavailable { .. } | ListingState::Localized(_)
+        );
         let empty = RightPanelEmpty {
             title: if unavailable {
                 copy::FILES_UNAVAILABLE_TITLE.to_owned()

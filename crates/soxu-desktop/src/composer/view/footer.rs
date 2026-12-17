@@ -129,8 +129,7 @@ impl ComposerView {
         if phase == TurnLifecycleState::Running && text.trim().is_empty() {
             self.emit_stop(&session_id, cx);
         } else if text.trim().is_empty() {
-            self.inline_status = Some((false, support::status_empty()));
-            cx.notify();
+            self.set_inline_status_source(false, support::status_empty_source(), cx);
         } else {
             let intent = if phase == TurnLifecycleState::Running {
                 match behavior {

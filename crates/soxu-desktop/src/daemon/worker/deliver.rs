@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use tokio::sync::mpsc;
 
 use super::WorkerCommand;
-use crate::daemon::requests::{RequestOutcome, not_connected_error};
+use crate::daemon::requests::{RequestOutcome, not_connected_outcome};
 use crate::daemon::runtime::DaemonUpdate;
 use crate::daemon::status::DaemonStatus;
 
@@ -74,7 +74,7 @@ pub(crate) async fn deliver_outcomes(
                 Some(WorkerCommand::Shutdown) | None => return FailureDelivery::Stop,
                 Some(WorkerCommand::Request { request_id, .. }) => queue.push_back((
                     request_id,
-                    RequestOutcome::Transport(Box::new(not_connected_error())),
+                    not_connected_outcome(),
                 )),
             },
             permit = updates.reserve() => match permit {
@@ -145,7 +145,7 @@ pub(crate) async fn send_status_reliable(
                         updates,
                         commands,
                         vec![request_id],
-                        RequestOutcome::Transport(Box::new(not_connected_error())),
+                        not_connected_outcome(),
                     )
                     .await;
                 }

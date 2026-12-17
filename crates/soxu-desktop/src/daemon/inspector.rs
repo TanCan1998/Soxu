@@ -114,10 +114,20 @@ pub fn diff_files(result: &WorkspaceDiffResult) -> Vec<DiffFile> {
 ///
 /// 两者都是「清单不等于全集」的诚实说明，必须可见而不是静默。
 pub fn list_notice(result: &WorkspaceDiffResult) -> Option<RightPanelEmpty> {
+    list_notice_text(result).map(|notice| notice.render_empty())
+}
+
+/// 列表级提示的结构化来源（标题/分段说明/处置建议均可随语言重渲染）。
+pub(crate) fn list_notice_text(
+    result: &WorkspaceDiffResult,
+) -> Option<crate::right_panel::widgets::LocalizedNoticeText> {
     let untracked = result.to.untracked_paths;
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<crate::i18n::LocalizedSource> = Vec::new();
     if untracked > 0 {
-        parts.push(copy::daemon::untracked_paths_note(untracked));
+        parts.push(
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.untracked_paths_note")
+                .with_raw("count", untracked.to_string()),
+        );
     }
     if let Some(reason) = result.incomplete_reason {
         use soxu_protocol::CheckpointDiffIncompleteReason as Incomplete;
@@ -126,17 +136,19 @@ pub fn list_notice(result: &WorkspaceDiffResult) -> Option<RightPanelEmpty> {
             Incomplete::DiffBudget => copy::daemon::INCOMPLETE_DIFF_BUDGET,
             Incomplete::EndpointCoverageAndDiffBudget => copy::daemon::INCOMPLETE_BOTH,
         };
-        parts.push(label.to_owned());
+        parts.push(crate::i18n::LocalizedSource::from_localized(label));
     }
     if parts.is_empty() {
         return None;
     }
-    Some(RightPanelEmpty {
-        title: copy::daemon::MANIFEST_INCOMPLETE_TITLE.to_owned(),
-        description: parts.join("；"),
-        is_error: false,
-        remediation: Some(copy::daemon::MANIFEST_INCOMPLETE_REMEDIATION.to_owned()),
-    })
+    Some(crate::right_panel::widgets::LocalizedNoticeText::new(
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::MANIFEST_INCOMPLETE_TITLE),
+        parts,
+        "legacy.daemon.notice_separator",
+        Some(crate::i18n::LocalizedSource::from_localized(
+            copy::daemon::MANIFEST_INCOMPLETE_REMEDIATION,
+        )),
+    ))
 }
 
 /// 单文件审阅结果的应用载荷：状态标签 + 已解析行。
@@ -167,10 +179,10 @@ pub fn review_view(payload: &DiffReviewPayload) -> ReviewView {
             parsed: ParsedDiff::default(),
         },
         (None, None) => ReviewView {
-            state: PatchState::Failed {
-                summary: copy::daemon::PATCH_MISSING_SUMMARY.to_owned(),
-                remediation: copy::daemon::RETRY_WITH_REQUEST_ID.to_owned(),
-            },
+            state: PatchState::Localized(crate::i18n::LocalizedErrorText::from_strs(
+                copy::daemon::PATCH_MISSING_SUMMARY,
+                copy::daemon::RETRY_WITH_REQUEST_ID,
+            )),
             parsed: ParsedDiff::default(),
         },
     }
@@ -358,10 +370,12 @@ pub fn files_notice(result: &WorkspaceFileTreeResult) -> Option<RightPanelEmpty>
     for reason in &result.incomplete_reason {
         use soxu_protocol::FileTreeIncomplete as Incomplete;
         let label = match reason {
-            Incomplete::EntryBudget => copy::daemon::INCOMPLETE_ENTRY_BUDGET,
-            Incomplete::DepthBudget => copy::daemon::INCOMPLETE_DEPTH_BUDGET,
-            Incomplete::ByteBudget => copy::daemon::INCOMPLETE_BYTE_BUDGET,
-            Incomplete::PathNotRepresentable => copy::daemon::INCOMPLETE_PATH_UNREPRESENTABLE,
+            Incomplete::EntryBudget => copy::daemon::INCOMPLETE_ENTRY_BUDGET.text(),
+            Incomplete::DepthBudget => copy::daemon::INCOMPLETE_DEPTH_BUDGET.text(),
+            Incomplete::ByteBudget => copy::daemon::INCOMPLETE_BYTE_BUDGET.text(),
+            Incomplete::PathNotRepresentable => {
+                copy::daemon::INCOMPLETE_PATH_UNREPRESENTABLE.text()
+            }
         };
         if !labels.contains(&label) {
             labels.push(label);
@@ -369,7 +383,7 @@ pub fn files_notice(result: &WorkspaceFileTreeResult) -> Option<RightPanelEmpty>
     }
     Some(RightPanelEmpty {
         title: copy::daemon::MANIFEST_TRUNCATED_TITLE.to_owned(),
-        description: labels.join("、"),
+        description: labels.join(crate::i18n::tr("legacy.daemon.files_incomplete_separator")),
         is_error: false,
         remediation: Some(copy::daemon::MANIFEST_TRUNCATED_REMEDIATION.to_owned()),
     })
@@ -517,7 +531,7 @@ mod tests {
 
         let violation = review_view(&payload(None, None));
         match violation.state {
-            PatchState::Failed { summary, .. } => assert!(summary.contains("跳过原因")),
+            PatchState::Localized(text) => assert!(text.summary.contains("跳过原因")),
             other => panic!("违约必须判失败，实际 {other:?}"),
         }
     }
@@ -554,6 +568,123 @@ mod tests {
             ..result
         };
         assert!(list_notice(&clean).is_none());
+    }
+
+    /// UI 生成的违约态与列表提示必须带结构化来源，跨语言就地重渲染且分隔符换语。
+    #[test]
+    fn ui_review_violation_and_diff_list_notice_relocalize_across_locales() {
+        use crate::i18n::{lookup_str, set_runtime_locale};
+        use crate::right_panel::RightPanelEmpty;
+        use crate::right_panel::diff::DiffState;
+        use crate::right_panel::diff::parse::{DiffListToken, PatchState};
+
+        set_runtime_locale("zh-CN");
+        let mut violation = review_view(&payload(None, None)).state;
+        assert!(matches!(violation, PatchState::Localized(_)));
+        let (violation_summary, violation_remediation) =
+            violation.error().expect("违约必须给错误体");
+        assert_eq!(
+            violation_summary,
+            copy::daemon::PATCH_MISSING_SUMMARY.text()
+        );
+        assert_eq!(
+            violation_remediation,
+            copy::daemon::RETRY_WITH_REQUEST_ID.text()
+        );
+
+        let result = WorkspaceDiffResult {
+            workspace_id: "w1".to_owned(),
+            session_id: "s1".to_owned(),
+            base: WorkspaceDiffBase::Uncommitted,
+            from: endpoint(0),
+            to: endpoint(7),
+            coverage: soxu_protocol::CheckpointCoverageSummary {
+                tracked_paths: 1,
+                untracked_paths: 7,
+                omitted_paths: 0,
+                manifest_digest: None,
+            },
+            omissions: Vec::new(),
+            incomplete_reason: Some(CheckpointDiffIncompleteReason::DiffBudget),
+            files: vec![summary("src/lib.rs", Some(1), Some(0))],
+        };
+        let token = DiffListToken {
+            request_id: "r1".to_owned(),
+            base: DiffBase::Uncommitted,
+        };
+        let mut diff = DiffState::default();
+        diff.begin_list(Some(token.clone()));
+        assert!(diff.apply_list_localized(&token, diff_files(&result), list_notice_text(&result)));
+        let notice = diff.notice.clone().expect("zh-CN 提示");
+        assert!(notice.description.contains('7'));
+        assert!(notice.description.contains('；'), "zh-CN 分隔符");
+
+        set_runtime_locale("en-US");
+        violation.relocalize();
+        let (violation_summary, violation_remediation) = violation.error().expect("违约错误保留");
+        assert_eq!(
+            violation_summary,
+            lookup_str("en-US", "legacy.daemon.patch_missing_summary").expect("英文摘要")
+        );
+        assert_eq!(
+            violation_remediation,
+            lookup_str("en-US", "legacy.shell.unexpected_rpc_hint").expect("英文建议")
+        );
+        assert!(
+            !violation_summary
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+            "en-US 违约摘要不得残留中文：{violation_summary}"
+        );
+        diff.relocalize();
+        let notice = diff.notice.clone().expect("en-US 提示");
+        assert_eq!(
+            notice.title,
+            lookup_str("en-US", "legacy.daemon.manifest_incomplete_title").expect("英文标题")
+        );
+        assert!(notice.description.contains('7'));
+        assert!(notice.description.contains("; "), "en-US 分隔符");
+        assert!(
+            !notice.description.contains('；'),
+            "en-US 提示不得沿用中文分号：{}",
+            notice.description
+        );
+
+        set_runtime_locale("zh-TW");
+        violation.relocalize();
+        let (violation_summary, _) = violation.error().expect("zh-TW 违约错误保留");
+        assert_eq!(
+            violation_summary,
+            lookup_str("zh-TW", "legacy.daemon.patch_missing_summary").expect("繁体摘要")
+        );
+        assert!(
+            !violation_summary.contains("跳过原因"),
+            "zh-TW 不得残留简体：{violation_summary}"
+        );
+        diff.relocalize();
+        let notice = diff.notice.clone().expect("zh-TW 提示");
+        assert!(notice.description.contains('7'));
+        assert!(notice.description.contains('；'), "zh-TW 分隔符");
+
+        // 外部原始提示不带来源：切换语言后逐字保留。
+        let raw = RightPanelEmpty {
+            title: "外部标题".to_owned(),
+            description: "外部；描述".to_owned(),
+            is_error: true,
+            remediation: Some("外部建议".to_owned()),
+        };
+        let raw_token = DiffListToken {
+            request_id: "r2".to_owned(),
+            base: DiffBase::Uncommitted,
+        };
+        let mut raw_diff = DiffState::default();
+        raw_diff.begin_list(Some(raw_token.clone()));
+        assert!(raw_diff.apply_list(&raw_token, Vec::new(), Some(raw.clone())));
+        set_runtime_locale("en-US");
+        raw_diff.relocalize();
+        assert_eq!(raw_diff.notice, Some(raw));
+
+        set_runtime_locale("zh-CN");
     }
 
     /// 文件清单结果级截断提示去重后逐项列出。

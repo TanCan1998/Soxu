@@ -1,8 +1,8 @@
 //! 偏好切换的局部重绘验收（WAVE-B-DECISION-2）。
 //!
 //! 口径：`reduce_motion` / `ui_font_size` 值真正改变的那一帧允许随引擎刷新一次；
-//! 之后的一切常规帧、幂等回填、切语言与侧栏宽度调整，都不得连带重绘未变更的
-//! 兄弟 `.cached()` 视图。
+//! 语言切换必须刷新所有已挂载的本地化视图（含 `.cached()` 输入舱与时间线）且不重建
+//! 状态/不丢焦点；之后的幂等回填与侧栏宽度调整不得连带重绘未变更的兄弟 `.cached()` 视图。
 
 use gpui::{TestAppContext, px};
 use soxu_protocol::SoxuPreferences;
@@ -68,7 +68,9 @@ fn idempotent_preference_sync_does_not_repaint_siblings(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn locale_and_left_width_changes_preserve_unrelated_cached_views(cx: &mut TestAppContext) {
+fn locale_change_repaints_localized_views_and_width_preserves_unrelated_cached_views(
+    cx: &mut TestAppContext,
+) {
     let window = open_shell(cx);
     let initial = SoxuPreferences::default();
     window
@@ -92,8 +94,16 @@ fn locale_and_left_width_changes_preserve_unrelated_cached_views(cx: &mut TestAp
         .expect("切换语言");
     cx.run_until_parked();
     let localized = sibling_counts(&window, cx);
-    assert_eq!(localized[5], before[5], "切换语言不得重绘空态输入舱");
-    assert_eq!(localized[3], before[3], "切换语言不得重绘对话内容面");
+    assert!(
+        localized[5] > before[5],
+        "切换语言必须立即重绘输入舱（placeholder/aria/状态文案）"
+    );
+    // 空态壳层由壳层画布直接承载引导文案，时间线实体未挂载；已挂载时由
+    // `locale_switch_refreshes_mounted_surfaces_and_preserves_state` 断言即时重绘。
+    assert!(
+        localized[3] >= before[3],
+        "切换语言不得额外破坏未挂载时间线"
+    );
     window
         .update(cx, |shell, window, cx| {
             use crate::ui::views::WorkbenchHost;

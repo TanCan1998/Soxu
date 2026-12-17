@@ -11,10 +11,456 @@
 //!
 //! 后续接 `preferences.json` 持久化时，仅需把 [`LOCALE_DEFAULT`] 换成用户偏好读取。
 
+#[allow(clippy::large_const_arrays)]
 #[path = "i18n_generated.rs"]
 mod generated;
 
 pub use generated::MsgKey;
+
+use std::cell::RefCell;
+use std::fmt;
+use std::ops::Deref;
+use std::sync::{Arc, RwLock};
+
+use gpui::{ElementId, IntoElement};
+
+thread_local! {
+    static ACTIVE_LOCALE: RefCell<String> = RefCell::new(LOCALE_DEFAULT.to_owned());
+    /// 后台 worker 线程绑定的共享语言句柄；UI 线程为 `None`，仍用线程本地语言。
+    static WORKER_LOCALE: RefCell<Option<Arc<SharedLocale>>> = const { RefCell::new(None) };
+}
+
+/// UI 与后台守护进程 worker 之间共享的当前界面语言。
+///
+/// 仅后台线程读取；每个连接持有独立句柄，避免测试或多窗口间相互污染。
+#[derive(Debug)]
+pub struct SharedLocale {
+    code: RwLock<String>,
+}
+
+impl SharedLocale {
+    /// 用初始语言创建共享句柄。
+    pub fn new(locale: impl Into<String>) -> Self {
+        Self {
+            code: RwLock::new(locale.into()),
+        }
+    }
+
+    /// 读取当前语言（读锁中毒时仍取回内容）。
+    pub fn get(&self) -> String {
+        self.code
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 更新当前语言。
+    pub fn set(&self, locale: &str) {
+        *self
+            .code
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = locale.to_owned();
+    }
+}
+
+/// 在给定线程绑定共享语言句柄，并返回退出时恢复原绑定的守卫。
+pub(crate) fn bind_worker_locale(handle: Arc<SharedLocale>) -> WorkerLocaleGuard {
+    let previous = WORKER_LOCALE.with(|slot| slot.borrow_mut().replace(handle));
+    WorkerLocaleGuard { previous }
+}
+
+/// 后台 worker 线程语言绑定守卫。
+pub(crate) struct WorkerLocaleGuard {
+    previous: Option<Arc<SharedLocale>>,
+}
+
+impl Drop for WorkerLocaleGuard {
+    fn drop(&mut self) {
+        WORKER_LOCALE.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+fn effective_locale() -> String {
+    if let Some(handle) = WORKER_LOCALE.with(|slot| slot.borrow().clone()) {
+        return handle.get();
+    }
+    ACTIVE_LOCALE.with(|cell| {
+        let locale = cell.borrow();
+        if locale.is_empty() {
+            LOCALE_DEFAULT.to_owned()
+        } else {
+            locale.clone()
+        }
+    })
+}
+
+/// 设置线程级当前界面语言（由 [`I18n::set_locale`] 同步）。
+pub fn set_runtime_locale(locale: &str) {
+    ACTIVE_LOCALE.with(|cell| {
+        *cell.borrow_mut() = locale.to_owned();
+    });
+}
+
+/// 读取当前界面语言（后台 worker 线程优先读取共享句柄）。
+pub fn runtime_locale() -> String {
+    effective_locale()
+}
+
+/// 按当前界面语言查词；缺失时回落 zh-CN，再缺失返回 key。
+pub fn tr(key: &'static str) -> &'static str {
+    let active = effective_locale();
+    generated::lookup_str(&active, key)
+        .or_else(|| generated::lookup_str(LOCALE_DEFAULT, key))
+        .unwrap_or(key)
+}
+
+/// 按当前界面语言插值；支持 `{name}`、`{name:spec}` 与按顺序的 `{}`。
+pub fn tf(key: &'static str, args: &[(&str, String)]) -> String {
+    let template = tr(key);
+    let mut rendered = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut positional = 0usize;
+    while let Some(open) = rest.find('{') {
+        rendered.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close) => {
+                let token = &after[..close];
+                let name = token.split(':').next().unwrap_or("");
+                let value = if name.is_empty() {
+                    let found = args
+                        .iter()
+                        .filter(|entry| entry.0.is_empty())
+                        .nth(positional)
+                        .map(|entry| entry.1.as_str());
+                    positional += 1;
+                    found
+                } else {
+                    args.iter()
+                        .find(|entry| entry.0 == name)
+                        .map(|entry| entry.1.as_str())
+                };
+                match value {
+                    Some(value) => rendered.push_str(value),
+                    None => {
+                        rendered.push('{');
+                        rendered.push_str(token);
+                        rendered.push('}');
+                    }
+                }
+                rest = &after[close + 1..];
+            }
+            None => {
+                rendered.push('{');
+                rest = after;
+            }
+        }
+    }
+    rendered.push_str(rest);
+    rendered
+}
+
+/// 本地化模板实参的显式来源。
+///
+/// 只有明确标记为 [`LocalizedArg::Ui`] 的 UI 生成结构才按当前语言重渲染；
+/// 外部协议/用户文本一律使用 [`LocalizedArg::Raw`]，切换语言时逐字保留，绝不参与
+/// 词典匹配或二次翻译。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalizedArg {
+    /// 外部/协议/用户原始文本（不翻译、不匹配词典）。
+    Raw(String),
+    /// UI 生成的嵌套结构化文案（渲染时按当前语言递归解析）。
+    Ui(Box<LocalizedSource>),
+}
+
+impl LocalizedArg {
+    /// 按当前界面语言渲染实参（Raw 原样返回，Ui 递归解析）。
+    pub fn text(&self) -> String {
+        self.render(0)
+    }
+
+    fn render(&self, depth: usize) -> String {
+        match self {
+            Self::Raw(value) => value.clone(),
+            Self::Ui(source) => source.render_depth(depth.saturating_add(1)),
+        }
+    }
+}
+
+/// UI 生成的结构化本地化文案：词典键 + 显式来源标记的实参。
+///
+/// 渲染总是发生在展示/刷新阶段，因此语言切换后按当前 locale 重新求值；
+/// 外部实参保持逐字不变，UI 标签与模板分隔符随语言切换。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalizedSource {
+    /// 词典键。
+    pub key: &'static str,
+    /// 占位符实参（空键表示按顺序的 `{}` 实参）。
+    pub args: Vec<(String, LocalizedArg)>,
+}
+
+impl LocalizedSource {
+    /// 无实参的词典键。
+    pub fn new(key: &'static str) -> Self {
+        Self {
+            key,
+            args: Vec::new(),
+        }
+    }
+
+    /// 绑定动态键常量。
+    pub fn from_localized(value: LocalizedStr) -> Self {
+        Self::new(value.key())
+    }
+
+    /// 追加外部/原始文本实参（不参与翻译）。
+    pub fn with_raw(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.args
+            .push((name.to_owned(), LocalizedArg::Raw(value.into())));
+        self
+    }
+
+    /// 追加显式来源实参（Raw 或 Ui）。
+    pub fn with_arg(mut self, name: &str, value: LocalizedArg) -> Self {
+        self.args.push((name.to_owned(), value));
+        self
+    }
+
+    /// 追加 UI 生成的结构化实参（按当前语言递归渲染）。
+    pub fn with_ui(mut self, name: &str, source: LocalizedSource) -> Self {
+        self.args
+            .push((name.to_owned(), LocalizedArg::Ui(Box::new(source))));
+        self
+    }
+
+    /// 追加 UI 词典键实参（按当前语言解析）。
+    pub fn with_ui_str(self, name: &str, value: LocalizedStr) -> Self {
+        self.with_ui(name, Self::from_localized(value))
+    }
+
+    /// 按当前界面语言重新渲染。
+    pub fn render(&self) -> String {
+        self.render_depth(0)
+    }
+
+    fn render_depth(&self, depth: usize) -> String {
+        if depth > MAX_LOCALIZED_SOURCE_DEPTH {
+            return self.key.to_owned();
+        }
+        let pairs: Vec<(&str, String)> = self
+            .args
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.render(depth)))
+            .collect();
+        tf(self.key, &pairs)
+    }
+}
+
+/// 可在切换语言时原地重渲染的 UI 生成错误摘要 + 修复建议。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalizedErrorText {
+    /// 当前语言摘要。
+    pub summary: String,
+    /// 当前语言修复建议。
+    pub remediation: String,
+    /// 摘要结构化来源。
+    pub summary_source: LocalizedSource,
+    /// 修复建议结构化来源。
+    pub remediation_source: LocalizedSource,
+}
+
+impl LocalizedErrorText {
+    /// 由结构化摘要/修复建议构造并生成当前语言渲染值。
+    pub fn new(summary_source: LocalizedSource, remediation_source: LocalizedSource) -> Self {
+        let summary = summary_source.render();
+        let remediation = remediation_source.render();
+        Self {
+            summary,
+            remediation,
+            summary_source,
+            remediation_source,
+        }
+    }
+
+    /// 由 UI 词典键构造。
+    pub fn from_strs(summary: LocalizedStr, remediation: LocalizedStr) -> Self {
+        Self::new(
+            LocalizedSource::from_localized(summary),
+            LocalizedSource::from_localized(remediation),
+        )
+    }
+
+    /// 按当前语言就地重渲染。
+    pub fn relocalize(&mut self) {
+        self.summary = self.summary_source.render();
+        self.remediation = self.remediation_source.render();
+    }
+}
+
+const MAX_LOCALIZED_SOURCE_DEPTH: usize = 8;
+
+/// 历史兼容入口：不再对任意文本做反向词典/模板猜测。
+///
+/// 外部/协议文本与用户数据不得经过值匹配翻译；UI 生成的组合文案必须用
+/// [`LocalizedSource`] 与显式来源标记重新渲染。
+pub fn capture_localized(_value: &str) -> Option<LocalizedSource> {
+    None
+}
+
+/// 历史兼容入口：不再对任意文本做反向词典/模板猜测，原样返回。
+pub fn relocalize_text(value: &str) -> String {
+    value.to_owned()
+}
+
+/// 历史兼容入口：不再就地反向匹配文本。
+pub fn relocalize_owned(_value: &mut String) {}
+
+/// 动态本地化字符串值：`pub const NAME: LocalizedStr = LocalizedStr::new("key");`
+/// 每次解析都读取当前界面语言，因此切换语言后无需重建常量。
+#[derive(Clone, Copy)]
+pub struct LocalizedStr(&'static str);
+
+impl LocalizedStr {
+    /// 绑定一个三语词典键。
+    pub const fn new(key: &'static str) -> Self {
+        Self(key)
+    }
+
+    /// 词典键。
+    pub const fn key(self) -> &'static str {
+        self.0
+    }
+
+    /// 按当前语言解析为文本。
+    pub fn text(self) -> &'static str {
+        tr(self.0)
+    }
+
+    /// 按当前语言解析并复制为 `String`（覆盖 `Clone` 的 blanket `ToOwned`）。
+    pub fn to_owned(self) -> String {
+        self.text().to_owned()
+    }
+
+    /// 规范简体中文文案（用于稳定的控件标识与无障碍回退）。
+    pub fn zh(self) -> &'static str {
+        generated::lookup_str(LOCALE_DEFAULT, self.0).unwrap_or(self.0)
+    }
+}
+
+/// 把本地化常量或静态字符串转成稳定的 UI 标识文本。
+pub trait UiTextId {
+    /// 稳定标识文本（本地化常量取 zh-CN 原文，确保标识不随语言切换漂移）。
+    fn ui_id(self) -> &'static str;
+}
+
+impl UiTextId for &'static str {
+    fn ui_id(self) -> &'static str {
+        self
+    }
+}
+
+impl UiTextId for LocalizedStr {
+    fn ui_id(self) -> &'static str {
+        self.zh()
+    }
+}
+
+impl Deref for LocalizedStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.text()
+    }
+}
+
+impl AsRef<str> for LocalizedStr {
+    fn as_ref(&self) -> &str {
+        self.text()
+    }
+}
+
+impl fmt::Display for LocalizedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+impl fmt::Debug for LocalizedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.text(), f)
+    }
+}
+
+impl PartialEq for LocalizedStr {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text()
+    }
+}
+
+impl Eq for LocalizedStr {}
+
+impl PartialEq<str> for LocalizedStr {
+    fn eq(&self, other: &str) -> bool {
+        self.text() == other
+    }
+}
+
+impl PartialEq<&str> for LocalizedStr {
+    fn eq(&self, other: &&str) -> bool {
+        self.text() == *other
+    }
+}
+
+impl PartialEq<String> for LocalizedStr {
+    fn eq(&self, other: &String) -> bool {
+        self.text() == other.as_str()
+    }
+}
+
+impl PartialEq<LocalizedStr> for str {
+    fn eq(&self, other: &LocalizedStr) -> bool {
+        self == other.text()
+    }
+}
+
+impl PartialEq<LocalizedStr> for &str {
+    fn eq(&self, other: &LocalizedStr) -> bool {
+        *self == other.text()
+    }
+}
+
+impl PartialEq<LocalizedStr> for String {
+    fn eq(&self, other: &LocalizedStr) -> bool {
+        self.as_str() == other.text()
+    }
+}
+
+impl From<LocalizedStr> for String {
+    fn from(value: LocalizedStr) -> Self {
+        value.text().to_owned()
+    }
+}
+
+impl From<LocalizedStr> for SharedString {
+    fn from(value: LocalizedStr) -> Self {
+        SharedString::from(value.text())
+    }
+}
+
+impl IntoElement for LocalizedStr {
+    type Element = SharedString;
+
+    fn into_element(self) -> Self::Element {
+        SharedString::from(self.text())
+    }
+}
+
+impl From<LocalizedStr> for ElementId {
+    fn from(value: LocalizedStr) -> Self {
+        ElementId::from(value.zh())
+    }
+}
 
 use std::collections::HashMap;
 
@@ -29,319 +475,742 @@ pub const LOCALE_DEFAULT: &str = "zh-CN";
 /// 等到 i18n 表解冻后这些常量可直接迁入 `design-system/soxu/i18n/*.json`。
 pub mod text {
     /// 归档状态更新被离线阻断。
-    pub const ARCHIVE_OFFLINE: &str = "无法更新归档状态";
+    pub const ARCHIVE_OFFLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.archive_offline");
     /// 移除工作区被离线阻断。
-    pub const FORGET_OFFLINE: &str = "无法移除工作区";
+    pub const FORGET_OFFLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.forget_offline");
     /// 子代理独立被离线阻断。
-    pub const DETACH_OFFLINE: &str = "无法独立子代理";
+    pub const DETACH_OFFLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.detach_offline");
     /// 离线统一修复建议。
-    pub const OFFLINE_HINT: &str = "守护进程未连接：恢复连接后重试，本次未产生任何改动";
+    pub const OFFLINE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.offline_hint");
     /// 会话已不在快照。
-    pub const SESSION_MISSING: &str = "该会话已不在当前快照中";
+    pub const SESSION_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.session_missing");
     /// 会话缺失时的修复建议。
-    pub const SESSION_MISSING_HINT: &str = "刷新工作台状态后再试；本次未发送任何请求";
+    pub const SESSION_MISSING_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.session_missing_hint");
     /// 子代理轨道标题。
-    pub const SUBAGENT_RAIL: &str = "子代理轨";
+    pub const SUBAGENT_RAIL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.subagents.title");
     /// 子代理独立成页签。
-    pub const DETACH_LABEL: &str = "独立成页签";
+    pub const DETACH_LABEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.detach_label");
     /// 新建快速对话（页签条固定 `+` 按钮）。
-    pub const NEW_QUICK_CHAT: &str = "新建快速对话";
+    pub const NEW_QUICK_CHAT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.new_quick_chat");
     /// 本地历史导入空态（Wave E 接入真实数据前的显式空列表）。
-    pub const IMPORT_EMPTY: &str = "尚未发现可导入的本地历史；连接守护进程后在此列出可导入项";
+    pub const IMPORT_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.import_empty");
     /// 偏好已保存。
-    pub const PREF_SAVED: &str = "偏好已保存";
+    pub const PREF_SAVED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.pref_saved");
     /// 归档状态已更新。
-    pub const ARCHIVE_UPDATED: &str = "归档状态已更新";
+    pub const ARCHIVE_UPDATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.archive_updated");
     /// 工作区已移除。
-    pub const FORGET_DONE: &str = "工作区已移除";
+    pub const FORGET_DONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.forget_done");
     /// 子代理已独立成页签。
-    pub const DETACH_DONE: &str = "子代理已独立成页签";
+    pub const DETACH_DONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.detach_done");
     /// 保存偏好失败。
-    pub const PREF_SAVE_FAILED: &str = "保存偏好失败";
+    pub const PREF_SAVE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.pref_save_failed");
     /// 更新归档状态失败。
-    pub const ARCHIVE_FAILED: &str = "更新归档状态失败";
+    pub const ARCHIVE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.archive_failed");
     /// 移除工作区失败。
-    pub const FORGET_FAILED: &str = "移除工作区失败";
+    pub const FORGET_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.forget_failed");
     /// 独立子代理失败。
-    pub const DETACH_FAILED: &str = "独立子代理失败";
+    pub const DETACH_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.text.detach_failed");
 
     /// 工作台提示与错误文案。
     pub(crate) mod shell {
-        pub(crate) const INBOX_LABEL: &str = "收件箱";
-        pub(crate) const SCHEDULES_UNAVAILABLE: &str = "当前守护进程未开启调度能力";
-        pub(crate) const SCHEDULES_LOADED: &str = "调度列表已加载";
-        pub(crate) const SCHEDULES_LOAD_FAILED: &str = "加载调度列表失败";
+        #![allow(dead_code)]
+        pub(crate) const INBOX_LABEL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.sidebar.inbox");
+        pub(crate) const SCHEDULES_UNAVAILABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.schedules_unavailable");
+        pub(crate) const SCHEDULES_LOADED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.schedules_loaded");
+        pub(crate) const SCHEDULES_LOAD_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.schedules_load_failed");
         pub(crate) fn first_message_expired() -> String {
-            "快速对话已创建，但未在预期时间内拿到会话，首条消息未发送".to_owned()
+            crate::i18n::tr("legacy.shell.f.first_message_expired").to_owned()
         }
 
-        pub(crate) const FIRST_MESSAGE_EXPIRED_HINT: &str =
-            "已自动归档这个空对话；草稿已保留，可重试或从左侧快速对话中继续";
+        pub(crate) const FIRST_MESSAGE_EXPIRED_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.first_message_expired_hint");
 
-        pub(crate) const DISMISS_TOAST: &str = "关闭提示";
-        pub(crate) const PREF_PERSIST_FAILED: &str = "偏好未保存到本机";
-        pub(crate) const PREF_PERSIST_FAILED_HINT: &str =
-            "检查应用数据目录权限与磁盘空间后重试；本次修改仅在当前会话生效";
-        pub(crate) const SIDEBAR_TITLE: &str = "快速对话与项目树";
-        pub(crate) const SIDEBAR_OPEN_WORKSPACE: &str = "打开工作区…";
-        pub(crate) const IMPORT_HISTORY: &str = "导入本地历史";
-        pub(crate) const ARCHIVE_LABEL: &str = "归档";
-        pub(crate) const REFRESH: &str = "刷新";
-        pub(crate) const RECONNECT: &str = "重试连接";
+        pub(crate) const DISMISS_TOAST: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.dismiss_toast");
+        pub(crate) const PREF_PERSIST_FAILED_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pref_persist_failed_hint");
+        /// 偏好保存失败详情（`{kind}` 为底层错误类别）。
+        pub(crate) fn pref_persist_failed_detail(kind: impl std::fmt::Display) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.pref_persist_failed_detail",
+                &[("kind", kind.to_string())],
+            )
+        }
+        /// 可执行错误摘要 + 修复建议（单一模板，供 Toast/浮层/内联状态复用）。
+        pub(crate) fn error_detail(
+            summary: impl std::fmt::Display,
+            remediation: impl std::fmt::Display,
+        ) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.error_detail",
+                &[
+                    ("summary", summary.to_string()),
+                    ("remediation", remediation.to_string()),
+                ],
+            )
+        }
+        /// 错误 Toast 标题（单一模板：失败标题 + 错误摘要）。
+        pub(crate) fn error_toast_title(
+            title: impl std::fmt::Display,
+            summary: impl std::fmt::Display,
+        ) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.error_toast_title",
+                &[
+                    ("title", title.to_string()),
+                    ("summary", summary.to_string()),
+                ],
+            )
+        }
+        pub(crate) const SIDEBAR_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.panel.sidebar");
+        pub(crate) const SIDEBAR_OPEN_WORKSPACE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.sidebar_open_workspace");
+        pub(crate) const IMPORT_HISTORY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.import_history");
+        pub(crate) const ARCHIVE_LABEL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.archive_label");
+        pub(crate) const REFRESH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.refresh");
+        pub(crate) const RECONNECT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.reconnect");
 
         pub(crate) fn status_counts(counts: crate::daemon::SnapshotCounts) -> String {
-            format!(
-                "项目 {} / 工作区 {} / 会话 {} / 待审批 {}",
-                counts.projects, counts.workspaces, counts.sessions, counts.pending_approvals
+            crate::i18n::tf(
+                "legacy.shell.f.status_counts",
+                &[
+                    ("", (counts.projects).to_string()),
+                    ("", (counts.workspaces).to_string()),
+                    ("", (counts.sessions).to_string()),
+                    ("", (counts.pending_approvals).to_string()),
+                ],
             )
         }
 
         pub(crate) fn event_sequence(seq: u64) -> String {
-            format!("事件 {seq}")
+            crate::i18n::tf("legacy.shell.f.event_sequence", &[("seq", seq.to_string())])
         }
 
         pub(crate) fn pending_requests(count: usize) -> String {
-            format!("在途请求 {count}")
+            crate::i18n::tf(
+                "legacy.shell.f.pending_requests",
+                &[("count", count.to_string())],
+            )
         }
 
-        pub(crate) const STOP_WAITING: &str = "正在等待当前回合退出，不重复发送停止请求";
-        pub(crate) const DIFF_DRAWER_ONLY: &str = "当前窄视口不并排右栏";
-        pub(crate) const DIFF_DRAWER_HINT: &str = "已切到变更对比页签。打开右侧抽屉即可查看变更";
-        pub(crate) const APPROVAL_ALREADY_HANDLED: &str =
-            "该审批已被其它端处理，当前状态已保留先到结果";
-        pub(crate) const QUESTION_ALREADY_HANDLED: &str = "该结构化提问已被处理；未重复提交答案";
-        pub(crate) const QUESTION_ANSWER_REQUIRED: &str = "每道题至少选择一个选项或填写自定义补充";
+        pub(crate) const STOP_WAITING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.stop_waiting");
+        pub(crate) const DIFF_DRAWER_ONLY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_drawer_only");
+        pub(crate) const DIFF_DRAWER_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_drawer_hint");
+        pub(crate) const APPROVAL_ALREADY_HANDLED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.approval_already_handled");
+        pub(crate) const QUESTION_ALREADY_HANDLED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.question_already_handled");
+        pub(crate) const QUESTION_ANSWER_REQUIRED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.question_answer_required");
         pub(crate) fn checkpoint_rewind(checkpoint_id: impl std::fmt::Display) -> String {
-            format!("打开检查点 {checkpoint_id} 的回退预览")
+            crate::i18n::tf(
+                "legacy.shell.f.checkpoint_rewind",
+                &[("checkpoint_id", checkpoint_id.to_string())],
+            )
         }
-        pub(crate) const REWIND_PREVIEW_ONLY: &str =
-            "仅预览，不执行任何写操作；执行能力仍受 M3 授权边界约束";
-        pub(crate) const TOOL_CONTENT_COPIED: &str = "已复制工具卡内容";
+        pub(crate) const REWIND_PREVIEW_ONLY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.rewind_preview_only");
+        pub(crate) const TOOL_CONTENT_COPIED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.tool_content_copied");
         pub(crate) fn session_error_detail(
             session_id: impl std::fmt::Display,
             detail_1: impl std::fmt::Display,
         ) -> String {
-            format!("会话 {session_id}：{}", detail_1)
+            crate::i18n::tf(
+                "legacy.shell.f.session_error_detail",
+                &[
+                    ("session_id", session_id.to_string()),
+                    ("", (detail_1).to_string()),
+                ],
+            )
         }
-        pub(crate) const RECONNECT_REQUESTED: &str = "已请求重连守护进程";
-        pub(crate) const RECONNECT_PENDING_HINT: &str =
-            "状态栏会显示新的连接状态；在途请求不会被当成已完成";
-        pub(crate) const UNEXPECTED_RPC_RESULT: &str = "守护进程返回了与请求不匹配的结果";
-        pub(crate) const UNEXPECTED_RPC_HINT: &str =
-            "重试一次；若持续失败请查看守护进程日志中的 request_id";
-        pub(crate) const APPROVAL_SESSION_BLOCKED: &str =
-            "高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」";
-        pub(crate) const APPROVAL_GUIDANCE_REQUIRED: &str = "拒绝审批必须填写非空指导意见";
-        pub(crate) const DIFF_UNAVAILABLE: &str = "守护进程未协商工作区 Diff 能力";
-        pub(crate) const DIFF_UNAVAILABLE_LEGACY_HINT: &str =
-            "请在宿主配置中声明 workspace_diff 能力位后重启守护进程；旧版守护进程不支持该能力";
-        pub(crate) const NO_WORKSPACE: &str = "尚未选中工作区";
-        pub(crate) const DIFF_WORKSPACE_REQUIRED: &str =
-            "在左栏选中工作区后重试；快速对话没有工作树";
-        pub(crate) const CHECKPOINT_SESSION_REQUIRED: &str = "Checkpoint 基准必须绑定会话";
-        pub(crate) const DIFF_CHECKPOINT_HINT: &str =
-            "切回「未提交」或「基准引用」可按工作区查看；Checkpoint 请在会话内查看";
-        pub(crate) const DIFF_UNAVAILABLE_HINT: &str =
-            "请在宿主配置中声明 workspace_diff 能力位后重启守护进程";
-        pub(crate) const SELECT_WORKSPACE: &str = "在左栏选中工作区后重试";
-        pub(crate) const PATCH_CHECKPOINT_HINT: &str =
-            "切回「未提交」或「基准引用」可按工作区查看补丁；Checkpoint 请在会话内查看";
-        pub(crate) const FILE_TREE_UNAVAILABLE: &str = "守护进程未协商工作区文件清单能力";
-        pub(crate) const FILE_TREE_UNAVAILABLE_HINT: &str =
-            "请在宿主配置中声明 workspace_file_tree 能力位后重启守护进程";
-        pub(crate) const FILE_TREE_WORKSPACE_REQUIRED: &str =
-            "在左栏选中一个工作区后重试；快速对话没有工作区";
-        pub(crate) const PICK_WORKSPACE_DIRECTORY: &str = "选择工作区目录";
+        pub(crate) const RECONNECT_REQUESTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.reconnect_requested");
+        pub(crate) const RECONNECT_PENDING_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.reconnect_pending_hint");
+        pub(crate) const UNEXPECTED_RPC_RESULT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.unexpected_rpc_result");
+        pub(crate) const UNEXPECTED_RPC_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.unexpected_rpc_hint");
+        pub(crate) const APPROVAL_SESSION_BLOCKED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.approval_session_blocked");
+        pub(crate) const APPROVAL_GUIDANCE_REQUIRED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.approval_guidance_required");
+        pub(crate) const DIFF_UNAVAILABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_unavailable");
+        pub(crate) const DIFF_UNAVAILABLE_LEGACY_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_unavailable_legacy_hint");
+        pub(crate) const NO_WORKSPACE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.no_workspace");
+        pub(crate) const DIFF_WORKSPACE_REQUIRED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_workspace_required");
+        pub(crate) const CHECKPOINT_SESSION_REQUIRED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.checkpoint_session_required");
+        pub(crate) const DIFF_CHECKPOINT_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_checkpoint_hint");
+        pub(crate) const DIFF_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_unavailable_hint");
+        pub(crate) const SELECT_WORKSPACE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.select_workspace");
+        pub(crate) const PATCH_CHECKPOINT_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.patch_checkpoint_hint");
+        pub(crate) const FILE_TREE_UNAVAILABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.file_tree_unavailable");
+        pub(crate) const FILE_TREE_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.file_tree_unavailable_hint");
+        pub(crate) const FILE_TREE_WORKSPACE_REQUIRED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.file_tree_workspace_required");
+        pub(crate) const PICK_WORKSPACE_DIRECTORY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pick_workspace_directory");
         pub(crate) fn workspace_picker_failed(error: impl std::fmt::Display) -> String {
-            format!("目录选择器打开失败：{error}")
+            crate::i18n::tf(
+                "legacy.shell.f.workspace_picker_failed",
+                &[("error", error.to_string())],
+            )
         }
-        pub(crate) const WORKSPACE_PICKER_HINT: &str =
-            "确认桌面端可访问系统文件对话框后重试；也可用 `soxu` CLI 直接提交打开工作区请求";
+        pub(crate) const WORKSPACE_PICKER_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.workspace_picker_hint");
         pub(crate) fn workspace_picker_lost(error: impl std::fmt::Display) -> String {
-            format!("目录选择结果丢失：{error}")
+            crate::i18n::tf(
+                "legacy.shell.f.workspace_picker_lost",
+                &[("error", error.to_string())],
+            )
         }
-        pub(crate) const WORKSPACE_PICKER_RETRY: &str = "重试一次；本次没有提交任何打开工作区请求";
-        pub(crate) const DAEMON_THREAD_MISSING: &str = "守护进程连接线程未启动";
-        pub(crate) const DAEMON_THREAD_HINT: &str =
-            "确认本机守护进程可访问；预览模式（--preview-fixture）不连接守护进程";
-        pub(crate) const SCRIPT_ACTION_FAILED: &str = "脚本操作失败";
-        pub(crate) const PTY_RESIZE_FAILED: &str = "终端尺寸同步失败";
+        pub(crate) const WORKSPACE_PICKER_RETRY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.workspace_picker_retry");
+        pub(crate) const DAEMON_THREAD_MISSING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.daemon_thread_missing");
+        pub(crate) const DAEMON_THREAD_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.daemon_thread_hint");
+        pub(crate) const SCRIPT_ACTION_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.script_action_failed");
+        pub(crate) const PTY_RESIZE_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_resize_failed");
         pub(crate) fn pty_resize_retry(detail_1: impl std::fmt::Display) -> String {
-            format!("{}；输入仍可用，下一次布局变化会重试", detail_1)
+            crate::i18n::tf(
+                "legacy.shell.f.pty_resize_retry",
+                &[("", (detail_1).to_string())],
+            )
         }
-        pub(crate) const SCRIPTS_UNAVAILABLE: &str = "守护进程未协商受管脚本能力";
-        pub(crate) const SCRIPTS_UNAVAILABLE_HINT: &str =
-            "请在宿主配置中声明 managed_scripts 能力位后重启守护进程";
-        pub(crate) const SCRIPTS_WORKSPACE_REQUIRED: &str =
-            "在左栏选中工作区后重试；脚本按工作区隔离";
-        pub(crate) const SCRIPT_WORKSPACE_MISSING: &str = "尚未选中工作区，无法启动脚本";
-        pub(crate) const INVALID_SCRIPT_ID: &str = "脚本标识不合法，无法启动";
-        pub(crate) const SEARCH_PLACEHOLDER: &str = "搜索会话 / 文件 / 命令...";
-        pub(crate) const SETTINGS_SEARCH_PLACEHOLDER: &str = "搜索设置分区与配置项";
-        pub(crate) const PAIRING_PLACEHOLDER: &str = "6 位配对码或 #offer= 链接";
-        pub(crate) const DIFF_FILTER_PLACEHOLDER: &str = "过滤变更文件路径";
-        pub(crate) const FILE_FILTER_PLACEHOLDER: &str = "过滤工作区文件路径";
-        pub(crate) const SCRIPT_FILTER_PLACEHOLDER: &str = "过滤脚本名称或标识";
-        pub(crate) const LEFT_DRAWER: &str = "左侧抽屉";
-        pub(crate) const WORKBENCH_LABEL: &str = "Soxu 工作台";
+        pub(crate) const SCRIPTS_UNAVAILABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.scripts_unavailable");
+        pub(crate) const SCRIPTS_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.scripts_unavailable_hint");
+        pub(crate) const SCRIPTS_WORKSPACE_REQUIRED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.scripts_workspace_required");
+        pub(crate) const SCRIPT_WORKSPACE_MISSING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.script_workspace_missing");
+        pub(crate) const INVALID_SCRIPT_ID: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.invalid_script_id");
+        pub(crate) const SEARCH_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.titlebar.search_placeholder");
+        pub(crate) const SETTINGS_SEARCH_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.settings_search_placeholder");
+        pub(crate) const PAIRING_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pairing_placeholder");
+        pub(crate) const DIFF_FILTER_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.diff_filter_placeholder");
+        pub(crate) const FILE_FILTER_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.file_filter_placeholder");
+        pub(crate) const SCRIPT_FILTER_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.script_filter_placeholder");
+        pub(crate) const LEFT_DRAWER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.left_drawer");
+        pub(crate) const WORKBENCH_LABEL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.workbench_label");
         pub(crate) fn interrupt_prepare_failed(message: impl std::fmt::Display) -> String {
-            format!("打断准备失败，草稿保留：{message}")
+            crate::i18n::tf(
+                "legacy.shell.f.interrupt_prepare_failed",
+                &[("message", message.to_string())],
+            )
         }
-        pub(crate) const QUEUE_REFILL: &str = "回填";
-        pub(crate) const QUEUE_CANCEL: &str = "取消";
+        pub(crate) const QUEUE_REFILL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.queue_refill");
+        pub(crate) const QUEUE_CANCEL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("common.cancel");
         pub(crate) fn queue_action_failed(
             action: impl std::fmt::Display,
             message: impl std::fmt::Display,
         ) -> String {
-            format!("{action}待发任务失败，已按服务端快照恢复队列：{message}")
+            crate::i18n::tf(
+                "legacy.shell.f.queue_action_failed",
+                &[
+                    ("action", action.to_string()),
+                    ("message", message.to_string()),
+                ],
+            )
         }
         pub(crate) fn queue_promotion_failed(message: impl std::fmt::Display) -> String {
-            format!("提级待发任务失败，已恢复队列：{message}")
+            crate::i18n::tf(
+                "legacy.shell.f.queue_promotion_failed",
+                &[("message", message.to_string())],
+            )
         }
-        pub(crate) const TURN_ACK_MISSING: &str = "守护进程未返回回合提交确认，草稿保持不变";
-        pub(crate) const TURN_ACK_HINT: &str =
-            "检查守护进程版本与 RpcResultData::TurnSubmitted 兼容性后重试";
-        pub(crate) const STOP_ACK_MISSING: &str = "守护进程未返回停止确认，打断未继续";
-        pub(crate) const STOP_ACK_HINT: &str = "草稿保持不变；请等待会话空闲或恢复连接后重试";
-        pub(crate) const INTERRUPT_WAIT_IDLE: &str = "已请求停止当前回合，等待会话空闲后自动发送";
-        pub(crate) const USER_INPUT_ACK: &str =
-            "回答已送达守护进程，等待 UserInputSubmitted 事件确认";
+        pub(crate) const TURN_ACK_MISSING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.turn_ack_missing");
+        pub(crate) const TURN_ACK_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.turn_ack_hint");
+        pub(crate) const STOP_ACK_MISSING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.stop_ack_missing");
+        pub(crate) const STOP_ACK_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.stop_ack_hint");
+        pub(crate) const INTERRUPT_WAIT_IDLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_wait_idle");
+        pub(crate) const USER_INPUT_ACK: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.user_input_ack");
         pub(crate) fn workspace_opened(project: impl std::fmt::Display) -> String {
-            format!("已打开工作区「{project}」")
+            crate::i18n::tf(
+                "legacy.shell.f.workspace_opened",
+                &[("project", project.to_string())],
+            )
         }
         pub(crate) fn workspace_opened_detail(
             display: impl std::fmt::Display,
             branch: impl std::fmt::Display,
             path: impl std::fmt::Display,
         ) -> String {
-            format!("{display} · 分支 {branch} · {path}")
-        }
-        pub(crate) const RECONNECT_HINT: &str = "请尝试重新连接守护进程";
-        pub(crate) const INTERRUPT_DUPLICATE_HINT: &str =
-            "该会话已有打断请求在等待；未重复发送，也未覆盖原草稿";
-        pub(crate) const INTERRUPT_DUPLICATE: &str = "打断请求已在等待";
-        pub(crate) const INTERRUPT_STOPPING: &str =
-            "正在停止当前回合；确认并收到空闲事件后将自动发送";
-        pub(crate) const INTERRUPT_SENDING: &str = "当前回合已停止，正在发送新指令";
-        pub(crate) fn interrupt_idle_timeout(detail_1: impl std::fmt::Display) -> String {
-            format!(
-                "等待会话 {} 空闲超时，打断未自动发送；原草稿已保留",
-                detail_1
+            crate::i18n::tf(
+                "legacy.shell.f.workspace_opened_detail",
+                &[
+                    ("display", display.to_string()),
+                    ("branch", branch.to_string()),
+                    ("path", path.to_string()),
+                ],
             )
         }
-        pub(crate) const INTERRUPT_FAILED: &str = "打断未完成";
-        pub(crate) const SELECTED_WORKSPACE_REMOVED: &str = "选中的工作区已移除";
-        pub(crate) const SELECTED_WORKSPACE_REMOVED_HINT: &str =
-            "已在左栏清除选中并失效右栏数据；需要时可以重新打开该目录";
-        pub(crate) const INTERRUPT_DISCONNECTED: &str =
-            "连接中断，打断未完成；原草稿已保留，恢复连接后可重试";
-        pub(crate) fn interrupt_cancelled(detail_1: impl std::fmt::Display) -> String {
-            format!("会话 {} 的打断已取消", detail_1)
+        pub(crate) const RECONNECT_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.reconnect_hint");
+        pub(crate) const INTERRUPT_DUPLICATE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_duplicate_hint");
+        pub(crate) const INTERRUPT_DUPLICATE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_duplicate");
+        pub(crate) const INTERRUPT_STOPPING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_stopping");
+        pub(crate) const INTERRUPT_SENDING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_sending");
+        pub(crate) fn interrupt_idle_timeout(detail_1: impl std::fmt::Display) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.interrupt_idle_timeout",
+                &[("", (detail_1).to_string())],
+            )
         }
-        pub(crate) const INVALID_PTY_SIZE: &str = "终端尺寸不合法，无法打开会话";
-        pub(crate) const PTY_RETRY_HINT: &str = "重试一次；若持续失败请查看守护进程日志";
-        pub(crate) const PTY_CLOSE_MISSING: &str = "还没有可关闭的终端会话";
-        pub(crate) const PTY_OPEN_HINT: &str = "先点「重连」打开一个终端";
-        pub(crate) const PTY_BUFFER_EMPTY: &str = "终端缓冲为空，没有可复制的内容";
-        pub(crate) const PTY_BUFFER_COPIED: &str = "已复制终端缓冲";
-        pub(crate) const CLIPBOARD_EMPTY: &str = "剪贴板没有可粘贴的文本";
-        pub(crate) const CLIPBOARD_PASTE_HINT: &str = "先复制一段文本，再按 Ctrl+V";
-        pub(crate) const PTY_INPUT_UNAVAILABLE: &str = "终端当前不接受输入";
-        pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: &str = "会话未运行：点「重连」重新打开终端";
+        pub(crate) const INTERRUPT_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_failed");
+        pub(crate) const SELECTED_WORKSPACE_REMOVED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.selected_workspace_removed");
+        pub(crate) const SELECTED_WORKSPACE_REMOVED_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.selected_workspace_removed_hint");
+        pub(crate) const INTERRUPT_DISCONNECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.interrupt_disconnected");
+        pub(crate) fn interrupt_cancelled(detail_1: impl std::fmt::Display) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.interrupt_cancelled",
+                &[("", (detail_1).to_string())],
+            )
+        }
+        pub(crate) const INVALID_PTY_SIZE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.invalid_pty_size");
+        pub(crate) const PTY_RETRY_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_retry_hint");
+        pub(crate) const PTY_CLOSE_MISSING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_close_missing");
+        pub(crate) const PTY_OPEN_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_open_hint");
+        pub(crate) const PTY_BUFFER_EMPTY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_buffer_empty");
+        pub(crate) const PTY_BUFFER_COPIED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_buffer_copied");
+        pub(crate) const CLIPBOARD_EMPTY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.clipboard_empty");
+        pub(crate) const CLIPBOARD_PASTE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.clipboard_paste_hint");
+        pub(crate) const PTY_INPUT_UNAVAILABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_input_unavailable");
+        pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_input_unavailable_hint");
+
+        // ---- 显式结构化来源构造器（UI 模板 + Raw/Ui 实参） ----
+        pub(crate) fn error_detail_source(
+            summary: crate::i18n::LocalizedSource,
+            remediation: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_detail")
+                .with_ui("summary", summary)
+                .with_ui("remediation", remediation)
+        }
+        pub(crate) fn error_detail_args(
+            summary: crate::i18n::LocalizedArg,
+            remediation: crate::i18n::LocalizedArg,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_detail")
+                .with_arg("summary", summary)
+                .with_arg("remediation", remediation)
+        }
+        pub(crate) fn error_detail_raw(
+            summary: impl Into<String>,
+            remediation: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_detail")
+                .with_raw("summary", summary)
+                .with_raw("remediation", remediation)
+        }
+        pub(crate) fn error_toast_title_source(
+            title: crate::i18n::LocalizedSource,
+            summary: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.error_toast_title")
+                .with_ui("title", title)
+                .with_ui("summary", summary)
+        }
+        pub(crate) fn pref_persist_failed_detail_source(
+            kind: impl std::fmt::Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.pref_persist_failed_detail")
+                .with_raw("kind", kind.to_string())
+        }
+        pub(crate) fn workspace_picker_failed_source(
+            error: impl std::fmt::Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_picker_failed")
+                .with_raw("error", error.to_string())
+        }
+        pub(crate) fn workspace_picker_lost_source(
+            error: impl std::fmt::Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_picker_lost")
+                .with_raw("error", error.to_string())
+        }
+        pub(crate) fn session_error_detail_source(
+            session_id: impl Into<String>,
+            remediation: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.session_error_detail")
+                .with_raw("session_id", session_id)
+                .with_raw("", remediation)
+        }
+        pub(crate) fn pty_resize_retry_source(
+            summary: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.pty_resize_retry")
+                .with_raw("", summary)
+        }
+        pub(crate) fn pty_resize_retry_ui_source(
+            summary: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.pty_resize_retry")
+                .with_ui("", summary)
+        }
+        pub(crate) fn interrupt_prepare_failed_source(
+            message: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.interrupt_prepare_failed")
+                .with_ui("message", message)
+        }
+        pub(crate) fn queue_action_failed_source(
+            action: crate::i18n::LocalizedStr,
+            message: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.queue_action_failed")
+                .with_ui_str("action", action)
+                .with_ui("message", message)
+        }
+        pub(crate) fn queue_promotion_failed_source(
+            message: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.queue_promotion_failed")
+                .with_ui("message", message)
+        }
+        pub(crate) fn workspace_opened_source(
+            project: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_opened")
+                .with_raw("project", project)
+        }
+        pub(crate) fn workspace_opened_detail_source(
+            display: impl Into<String>,
+            branch: impl Into<String>,
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.workspace_opened_detail")
+                .with_raw("display", display)
+                .with_raw("branch", branch)
+                .with_raw("path", path)
+        }
+        pub(crate) fn checkpoint_rewind_source(
+            checkpoint_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.checkpoint_rewind")
+                .with_raw("checkpoint_id", checkpoint_id)
+        }
+        pub(crate) fn interrupt_cancelled_source(
+            session_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.interrupt_cancelled")
+                .with_raw("", session_id)
+        }
+        pub(crate) fn interrupt_idle_timeout_source(
+            session_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.interrupt_idle_timeout")
+                .with_raw("", session_id)
+        }
     }
 
     /// 工作台动作和状态反馈。
     pub(crate) mod state {
-        pub(crate) const OFFLINE: &str = "守护进程未连接";
-        pub(crate) const CONNECT_HINT: &str = "请先启动守护进程或点击状态栏重连";
-        pub(crate) const THEME_DARK: &str = "纯黑深色";
-        pub(crate) const THEME_LIGHT: &str = "纯净浅色";
-        pub(crate) const THEME_SYSTEM: &str = "跟随系统";
-        pub(crate) const SCRIPT_ALREADY_RUNNING: &str = "该脚本已在运行";
-        pub(crate) const SCRIPT_ALREADY_RUNNING_HINT: &str = "先停止当前运行，再重新启动";
-        pub(crate) const SCRIPT_MISSING: &str = "脚本条目已不存在";
-        pub(crate) const SCRIPT_MISSING_HINT: &str = "清单可能已更新，先点刷新";
-        pub(crate) const NO_SCRIPT_FORCE_STOP: &str = "没有可强制停止的运行";
-        pub(crate) const NO_SCRIPT_RUNNING: &str = "该脚本当前不在运行状态";
-        pub(crate) const NO_SCRIPT_STOP: &str = "没有可停止的运行";
-        pub(crate) const SCRIPT_WAIT_FOR_START: &str = "等待服务端确认启动后再停止";
-        pub(crate) const FILE_NOT_IN_DIFF: &str = "该文件不在当前变更清单中";
-        pub(crate) const FILE_NOT_IN_DIFF_HINT: &str =
-            "它可能没有差异，或已被过滤词隐藏；换基准或清空过滤后重试";
-        pub(crate) const DIFF_FILTER_CLEARED: &str = "已清空过滤词以定位目标文件";
-        pub(crate) const CHECKPOINT_BASE_SELECTED: &str = "已切到检查点基准";
-        pub(crate) const CHECKPOINT_BASE_HINT: &str =
-            "此入口只读取当前链接的检查点，候选列表未加载";
-        pub(crate) const PTY_INPUT_UNAVAILABLE: &str = "终端当前不接受输入";
-        pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: &str = "会话未运行：点「重连」重新打开终端";
+        #![allow(dead_code)]
+        pub(crate) const OFFLINE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.offline");
+        pub(crate) const CONNECT_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.connect_hint");
+        pub(crate) const THEME_DARK: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("appearance.themeDarkTitle");
+        pub(crate) const THEME_LIGHT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("appearance.themeLightTitle");
+        pub(crate) const THEME_SYSTEM: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("appearance.themeSystemTitle");
+        pub(crate) const SCRIPT_ALREADY_RUNNING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.script_already_running");
+        pub(crate) const SCRIPT_ALREADY_RUNNING_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.script_already_running_hint");
+        pub(crate) const SCRIPT_MISSING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.script_missing");
+        pub(crate) const SCRIPT_MISSING_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.script_missing_hint");
+        pub(crate) const NO_SCRIPT_FORCE_STOP: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.no_script_force_stop");
+        pub(crate) const NO_SCRIPT_RUNNING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.no_script_running");
+        pub(crate) const NO_SCRIPT_STOP: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.no_script_stop");
+        pub(crate) const SCRIPT_WAIT_FOR_START: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.script_wait_for_start");
+        pub(crate) const FILE_NOT_IN_DIFF: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.file_not_in_diff");
+        pub(crate) const FILE_NOT_IN_DIFF_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.file_not_in_diff_hint");
+        pub(crate) const DIFF_FILTER_CLEARED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.diff_filter_cleared");
+        pub(crate) const CHECKPOINT_BASE_SELECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.checkpoint_base_selected");
+        pub(crate) const CHECKPOINT_BASE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.checkpoint_base_hint");
+        pub(crate) const PTY_INPUT_UNAVAILABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_input_unavailable");
+        pub(crate) const PTY_INPUT_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.pty_input_unavailable_hint");
         pub(crate) fn file_has_no_changes(path: impl std::fmt::Display) -> String {
-            format!("该文件没有变更：{path}")
+            crate::i18n::tf(
+                "legacy.state.f.file_has_no_changes",
+                &[("path", path.to_string())],
+            )
         }
-        pub(crate) const FILE_HAS_NO_CHANGES_HINT: &str =
-            "当前基准下该路径与工作树一致，无法在变更对比中打开；可在编辑器查看";
+        pub(crate) const FILE_HAS_NO_CHANGES_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.file_has_no_changes_hint");
         pub(crate) fn file_open_failed(path: impl std::fmt::Display) -> String {
-            format!("无法打开 {path}")
+            crate::i18n::tf(
+                "legacy.state.f.file_open_failed",
+                &[("path", path.to_string())],
+            )
         }
-        pub(crate) const RIGHT_DRAWER: &str = "右栏抽屉";
-        pub(crate) const LEFT_DRAWER: &str = "左栏抽屉";
-        pub(crate) const SEARCH_PANEL: &str = "搜索面板";
-        pub(crate) const SEARCH_NO_ACTION: &str = "没有可执行的结果";
-        pub(crate) const SEARCH_NO_ACTION_HINT: &str = "用方向键选择一行，或先输入关键词缩小范围";
-        pub(crate) const SETTINGS: &str = "设置";
-        pub(crate) const PAIRING_OFFLINE: &str = "配对请求未发出";
-        pub(crate) const PAIRING_OFFLINE_HINT: &str =
-            "守护进程未连接：等待状态栏回到「守护进程已连接」后再提交，输入内容已保留";
-        pub(crate) const PAIRING_REQUEST_SENT: &str = "配对请求已提交";
+        pub(crate) const RIGHT_DRAWER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.right_drawer");
+        pub(crate) const LEFT_DRAWER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.left_drawer");
+        pub(crate) const SEARCH_PANEL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.search_panel");
+        pub(crate) const SEARCH_NO_ACTION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.search_no_action");
+        pub(crate) const SEARCH_NO_ACTION_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.search_no_action_hint");
+        pub(crate) const SETTINGS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("mobile.navSettings");
+        pub(crate) const PAIRING_OFFLINE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.pairing_offline");
+        pub(crate) const PAIRING_OFFLINE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.pairing_offline_hint");
+        pub(crate) const PAIRING_REQUEST_SENT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.pairing_request_sent");
         pub(crate) fn pairing_wait(transport: impl std::fmt::Debug) -> String {
-            format!("传输模式：{transport:?}，等待守护进程返回配对结果")
+            crate::i18n::tf(
+                "legacy.state.f.pairing_wait",
+                &[("transport", (format!("{transport:?}")).to_string())],
+            )
         }
-        pub(crate) const PAIRING_INVALID: &str = "配对输入无效";
+        pub(crate) const PAIRING_INVALID: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.pairing_invalid");
         pub(crate) fn modal_unavailable(what: impl std::fmt::Display) -> String {
-            format!("{what}暂不可打开")
+            crate::i18n::tf(
+                "legacy.state.f.modal_unavailable",
+                &[("what", what.to_string())],
+            )
         }
-        pub(crate) const MODAL_UNAVAILABLE_HINT: &str =
-            "先关闭当前弹窗（Esc）再打开；同一时刻只允许一个模态";
+        pub(crate) const MODAL_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.modal_unavailable_hint");
         pub(crate) fn read_only_modal(detail_1: impl std::fmt::Display) -> String {
-            format!("{}尚未开放写操作", detail_1)
+            crate::i18n::tf(
+                "legacy.state.f.read_only_modal",
+                &[("", (detail_1).to_string())],
+            )
         }
-        pub(crate) const READ_ONLY_MODAL_HINT: &str =
-            "当前仅显示预览和门禁状态。请从受授权的 Git 写入入口执行操作";
+        pub(crate) const READ_ONLY_MODAL_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.read_only_modal_hint");
         pub(crate) fn file_revealed(path: impl std::fmt::Display) -> String {
-            format!("已在右栏定位 {path}")
+            crate::i18n::tf(
+                "legacy.state.f.file_revealed",
+                &[("path", path.to_string())],
+            )
         }
-        pub(crate) const FILE_REVEALED_HINT: &str = "在右侧检视器中查看所选文件";
+        pub(crate) const FILE_REVEALED_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.file_revealed_hint");
         pub(crate) fn symbol_missing(name: impl std::fmt::Display) -> String {
-            format!("符号 {name} 尚未可插入")
+            crate::i18n::tf(
+                "legacy.state.f.symbol_missing",
+                &[("name", name.to_string())],
+            )
         }
         pub(crate) fn symbol_missing_hint(path: impl std::fmt::Display) -> String {
-            format!("可在工作区编辑器查找此符号。文件位置：{path}")
+            crate::i18n::tf(
+                "legacy.state.f.symbol_missing_hint",
+                &[("path", path.to_string())],
+            )
         }
         pub(crate) fn theme_changed(detail_1: impl std::fmt::Display) -> String {
-            format!("主题已切换为「{}」", detail_1)
+            crate::i18n::tf(
+                "legacy.state.f.theme_changed",
+                &[("", (detail_1).to_string())],
+            )
         }
         pub(crate) fn command_unavailable(other: impl std::fmt::Display) -> String {
-            format!("命令「{other}」尚未实现")
+            crate::i18n::tf(
+                "legacy.state.f.command_unavailable",
+                &[("other", other.to_string())],
+            )
         }
-        pub(crate) const COMMAND_UNAVAILABLE_HINT: &str = "可从命令面板选择当前可用的操作";
-        pub(crate) const DENSITY_COMPACT: &str = "紧凑";
-        pub(crate) const DENSITY_COMFORTABLE: &str = "舒适";
-        pub(crate) const THEME_CHANGED_HINT: &str =
-            "按钮保持选中态表示已显式指定主题；再点一次继续循环";
-        pub(crate) const TOAST_SUCCESS: &str = "成功";
-        pub(crate) const TOAST_WARNING: &str = "警告";
-        pub(crate) const TOAST_ERROR: &str = "错误";
-        pub(crate) const TOAST_INFO: &str = "提示";
+        pub(crate) const COMMAND_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.command_unavailable_hint");
+        pub(crate) const DENSITY_COMPACT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.density_compact");
+        pub(crate) const DENSITY_COMFORTABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.density_comfortable");
+        pub(crate) const THEME_CHANGED_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.theme_changed_hint");
+        pub(crate) const TOAST_SUCCESS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.toast_success");
+        pub(crate) const TOAST_WARNING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.toast_warning");
+        pub(crate) const TOAST_ERROR: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.toast_error");
+        pub(crate) const TOAST_INFO: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.toast_info");
         pub(crate) fn session_unopened(session_id: impl std::fmt::Display) -> String {
-            format!("会话 {session_id} 尚未打开")
+            crate::i18n::tf(
+                "legacy.state.f.session_unopened",
+                &[("session_id", session_id.to_string())],
+            )
         }
-        pub(crate) const SESSION_UNOPENED_HINT: &str =
-            "先连接守护进程刷新工作台状态，再从命令面板重新打开";
-        pub(crate) const QUICK_CHAT_OFFLINE: &str = "无法新建快速对话";
-        pub(crate) const WORKSPACE_OFFLINE_HINT: &str =
-            "守护进程未连接：等待状态栏回到「守护进程已连接」后重试，或点击重连";
-        pub(crate) const OPEN_WORKSPACE_OFFLINE: &str = "无法打开工作区";
-        pub(crate) const WORKSPACE_REGISTRY_DISABLED: &str = "守护进程未开启工作区注册";
-        pub(crate) const WORKSPACE_REGISTRY_HINT: &str = "本次没有打开目录选择器，也没有发出请求：请在宿主配置中声明 workspace_registry 能力位并重启守护进程（旧版守护进程不支持该能力）";
+        pub(crate) const SESSION_UNOPENED_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.session_unopened_hint");
+        pub(crate) const QUICK_CHAT_OFFLINE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.quick_chat_offline");
+        pub(crate) const WORKSPACE_OFFLINE_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.workspace_offline_hint");
+        pub(crate) const OPEN_WORKSPACE_OFFLINE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.open_workspace_offline");
+        pub(crate) const WORKSPACE_REGISTRY_DISABLED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.workspace_registry_disabled");
+        pub(crate) const WORKSPACE_REGISTRY_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.state.workspace_registry_hint");
+
+        pub(crate) fn file_has_no_changes_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.file_has_no_changes")
+                .with_raw("path", path)
+        }
+        pub(crate) fn file_open_failed_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.file_open_failed")
+                .with_raw("path", path)
+        }
+        pub(crate) fn pairing_wait_source(
+            transport: impl std::fmt::Debug,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.pairing_wait")
+                .with_raw("transport", format!("{transport:?}"))
+        }
+        pub(crate) fn modal_unavailable_source(
+            what: crate::i18n::LocalizedStr,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.modal_unavailable")
+                .with_ui_str("what", what)
+        }
+        pub(crate) fn file_revealed_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.file_revealed").with_raw("path", path)
+        }
+        pub(crate) fn symbol_missing_source(
+            name: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.symbol_missing")
+                .with_raw("name", name)
+        }
+        pub(crate) fn symbol_missing_hint_source(
+            path: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.symbol_missing_hint")
+                .with_raw("path", path)
+        }
+        pub(crate) fn theme_changed_source(
+            theme_label: crate::i18n::LocalizedStr,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.theme_changed")
+                .with_ui_str("", theme_label)
+        }
+        pub(crate) fn command_unavailable_source(
+            other: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.command_unavailable")
+                .with_raw("other", other)
+        }
+        pub(crate) fn session_unopened_source(
+            session_id: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.state.f.session_unopened")
+                .with_raw("session_id", session_id)
+        }
     }
 }
 
@@ -372,6 +1241,7 @@ pub struct I18n {
 impl I18n {
     /// 以三语内置表（zh-CN 为默认）初始化，激活 zh-CN。
     pub fn new() -> Self {
+        set_runtime_locale(LOCALE_DEFAULT);
         Self {
             locales: builtin_locales(),
             active: LOCALE_DEFAULT.to_string(),
@@ -405,6 +1275,7 @@ impl I18n {
     pub fn set_locale(&mut self, code: &str) -> bool {
         if self.locales.contains_key(code) {
             self.active = code.to_string();
+            set_runtime_locale(&self.active);
             true
         } else {
             false
@@ -462,6 +1333,12 @@ impl I18n {
         }
         rendered.push_str(rest);
         SharedString::from(rendered)
+    }
+}
+
+impl Drop for I18n {
+    fn drop(&mut self) {
+        set_runtime_locale(LOCALE_DEFAULT);
     }
 }
 
@@ -736,6 +1613,146 @@ mod tests {
             );
         }
     }
+
+    /// en-US 不得残留任何汉字；zh-TW 不得残留简体专用字（专名/品牌不在此列时仍会命中）。
+    #[test]
+    fn translations_have_no_residual_simplified_chinese() {
+        fn is_han(ch: char) -> bool {
+            matches!(ch, '\u{4e00}'..='\u{9fff}')
+        }
+        const SIMPLIFIED_ONLY: &str = "这们为与发时开关设语应确认选择项编辑删档数剧据网络连状态运进过还没无错误显异单双侧栏页签视图标题检测试执录动频镜缩贴复载启闭创规则务记历问请输处环诊断员权许绝钮键盘体验费额余锁库码译径夹层级导变并对帮线账号证凭借户备称败钟质长宽边响该让给带师传统议讲话读写审阅书软属达远递邮隐随险难预览顾类计续暂丢弃识约离会从价优伤债倾偿储儿党兰兴养兽冈击刘刚剂剑剧劝办勋势卖厂厅厉压厌厕厢厦厨县参叙叠叶叹吓吕吗吨听吴呐呕呛呜咏咙哑哗唤啧啬啮啰啸喷喽嗫嘘嘱噜嚣团园围国圆圣场坏块坚坛坝坞坠垄垒垦垫堕墙壮壳壶够头夸夹夺奖妆妇妈娄娅娇娱婴孙学宁宝实宠审宪宫宽宾寝寻寿将尔尘尝尧尴层屉届屡屿岁岂岖岗岘岚岛岭峡崭嵘巅巩币帅帏帐帘帜帧广庄庆庐库应庙庞废张弥弯弹强归当录彻径徕忏忧怀态怂怅怆怜总怼怿恋恳恸恺恻恼恽悦悬悭悯惊惧惨惩惫惬惭惮惯愠愤愿慑懑懒戆戏戗战户扑扩扪扫扬扰抚抛抟抠抡抢护报担拟拢拣拥拦拧拨择挂挚挛挞挟挠挡挣挤挥捡换据掳掴掷掸掺揽揿搀搁搂搅携摄摆摈摊撑撵撷撸撺擞攒敌敛斋斓斗斩断旧旷昙昼显晋晒晓晔晕晖暂暧术机杂条来杨枥枨枪枫枭柜柠檬栅栈栉栊栋栌栎栏树样栾桠桡桢档桧桨桩梦检棂椁椟椠椤楼榄榇榈榉槟槠横樯樱橱橹橼檩欢欧歼殇残殒殓殚殡殴毁毕毙毡气氢氩氲汉汤汹沟没沣沤沥沦沧沪泞泪泷泸泺泻泼泽泾洁洒洼浃浅浆浇浈浊测济浏浐浑浒浓浔涂涌涛涝涟涞涡涣涤润涧涨涩淀渊渍渎渐渑渔渗温湾湿溃溅滚滞滟滠满滤滥滦滨滩漓潇潋潍潜澜濑濒灏灭灯灵灾灿炀炉炖炜炝点炼炽烁烂烛烟烦烧烨烩烫烬热焕焖营荧爱爷牍牵牺犊犷犸犹狈狞独狭狮狯狰狱狲猃猎猪猫献獭玑玮环现玺珐珑琏琐琼瑶璎瓒瓯电画畅疖疗疟疠疡疮蛎蛏蚕蛊蜗蜡蝇蝈蝉蝼蝾螨蛮蛰蛱蛲蛴蛊衔补衬袄袅袜袭装裤褛褴见观规觅视览觉觊觋觌觎觏觐觑触计订认讥讨让讪训议讯记讲讳讴讵讶讷许讹论讼讽设访诀证评诅识诈诉诊诋诌词诏译诒诓诔试诖诗诘诙诚诛诜话诞诟诠诡询诣诤该详诧诨诩诫诬语诮误诰诱诲诳诶谁调谄谅谆谇谈谊谋谌谍谎谏谐谑谒谓谔谕谖谗谙谚谛谜谝谟谠谡谢谣谤谥谦谧谨谩谪谫谬谭谮谯谰谱谲谴谵谶谷贝贞负贡财责贤败账货质贩贪贫贬购贮贯贰贱贲贴贵贶贷贸费贺贻贼贽贾贿赀赁赂赃资赅赆赇赈赉赊赋赌赍赎赏赐赑赒赓赔赕赖赗赘赙赚赛赜赝赞赟赠赡赢赣赵赶趋趱跃跄践跶跷跸跹跻踊踌踪踬踯蹑蹒蹰蹿躏躜车轧轨轩轫转轭轮软轰轱轲轳轴轻轼载轿辁辂较辄辅辆辇辈辉辋辍辎辏辐辑输辔辕辖辗辘辙辚辞辩辫边辽达迁过迈运还这进远违连迟迳迹适选逊递逦逻遗遥邓邝邬邮邹邺邻郁郧郸酝酱酽酾酿隶隽难雏雠雳雾霁霉静靥鞑鞒鞯韦韧韩韪韫韬韵页顶顷项顺须顽顾顿颀颁颂颃预颅领颇颈颉颊颌颍颎颏颐频颓颔颖颗题颚颛颜额颞颟颠颡颢颤颥颦颧风飏飒飓飕飖飘飙飞饥饦饧饨饩饪饫饬饭饮饯饰饱饲饴饵饶蚀饺饼饿馁馃馄馅馆馇馈馊馋馍馏馐馑馒馓馔馕马驭驮驯驰驱驲驳驴驵驶驷驸驹驺驻驼驽驾驿骀骁骂骃骄骅骆骇骈骉骊骋验骎骏骐骑骒骓骖骗骘骙骚骡骞骟骠骢骣骤骥骧髅髋髌鬓魇魉鱼鱽鱾鲀鲁鲂鲃鲄鲅鲆鲈鲉鲊鲋鲌鲍鲎鲏鲐鲑鲒鲓鲔鲕鲖鲗鲘鲙鲚鲛鲜鲝鲞鲟鲠鲡鲢鲣鲤鲥鲦鲧鲨鲩鲪鲫鲬鲭鲮鲯鲰鲱鲲鲳鲴鲵鲶鲷鲸鲹鲺鲻鳍鲼鲽鲾鲿鳀鳁鳂鳃鳄鳅鳆鳇鳈鳉鳊鳋鳌鳎鳏鳐鳓鳔鳕鳗鳘鳙鳚鳛鳜鳝鳞鳟鳠鳡鳢鸟鸠鸡鸢鸣鸤鸥鸦鸧鸨鸩鸪鸫鸬鸭鸮鸯鸰鸱鸲鸳鸵鸶鸷鸸鸹鸺鸻鸼鸽鸾鸿鹀鹁鹂鹄鹅鹆鹇鹈鹉鹊鹋鹌鹍鹎鹏鹐鹑鹒鹓鹔鹕鹖鹗鹘鹙鹚鹛鹜鹝鹞鹟鹠鹡鹢鹣鹤莺鹧鹨鹩鹪鹫鹬鹭鹰鹱鹳鹾麦麸黄黉黡黩黪黾鼋鼍鼹齐齑齿龀龁龃龄龅龆龇龈龉龊龋龌龙龚龛龟";
+        for locale in ["en-US", "zh-TW"] {
+            let table = generated::messages(locale).expect("内置 locale 必须有文案表");
+            for (key, value) in table {
+                if locale == "en-US" {
+                    assert!(
+                        !value.chars().any(is_han),
+                        "en-US 残留中文文案：{key} => {value}"
+                    );
+                } else {
+                    assert!(
+                        !value.chars().any(|ch| SIMPLIFIED_ONLY.contains(ch)),
+                        "zh-TW 残留简体字：{key} => {value}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn structured_sources_render_ui_templates_with_explicit_raw_args() {
+        set_runtime_locale("zh-CN");
+        let detail = LocalizedSource::new("legacy.shell.f.pref_persist_failed_detail")
+            .with_raw("kind", "AlreadyExists");
+        assert_eq!(detail.render(), "偏好未保存到本机 (AlreadyExists)");
+        let standalone = LocalizedSource::new("legacy.shell.f.error_detail")
+            .with_raw("summary", "外部摘要：保留")
+            .with_raw("remediation", "保留；原始");
+        assert_eq!(standalone.render(), "外部摘要：保留；保留；原始");
+        assert_eq!(relocalize_text("外部：原样；保留"), "外部：原样；保留");
+        set_runtime_locale("en-US");
+        assert_eq!(
+            detail.render(),
+            "Preferences were not saved locally (AlreadyExists)"
+        );
+        assert_eq!(
+            standalone.render(),
+            "外部摘要：保留; 保留；原始",
+            "只翻译 UI 模板分隔符，外部实参逐字保留"
+        );
+        assert_eq!(relocalize_text("外部：原样；保留"), "外部：原样；保留");
+        set_runtime_locale("zh-CN");
+    }
+
+    /// 生产用户可见路径不得再出现旧硬编码中文串（P1-3 回归守卫）。
+    #[test]
+    fn production_paths_have_no_legacy_hardcoded_chinese() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let probes: &[(&str, &[&str])] = &[
+            (
+                "src/daemon/runtime.rs",
+                &[
+                    "\"命令通道已满，请稍后重试\"",
+                    "\"无法创建守护进程连接线程：{error}\"",
+                ],
+            ),
+            (
+                "src/daemon/worker/mod.rs",
+                &[
+                    "\"无法创建守护进程连接运行时：{error}\"",
+                    "\"应用已关闭守护进程连接\"",
+                    "\"已按用户请求重新连接\"",
+                ],
+            ),
+            (
+                "src/settings/state.rs",
+                &[
+                    "\"主题模式\"",
+                    "\"界面语言\"",
+                    "\"主题强调色\"",
+                    "\"界面密度\"",
+                    "\"正文行距\"",
+                    "\"时间戳显示风格\"",
+                    "\"工作树位置\"",
+                ],
+            ),
+        ];
+        for (path, banned) in probes {
+            let text = std::fs::read_to_string(root.join(path)).expect("读取生产源文件");
+            for needle in *banned {
+                assert!(
+                    !text.contains(needle),
+                    "{path} 生产路径仍含硬编码中文串：{needle}"
+                );
+            }
+        }
+    }
+
+    /// 显式结构化来源：UI 模板与嵌套 UI 实参按当前语言重渲染，原始实参逐字保留。
+    #[test]
+    fn structured_localized_sources_render_across_locales() {
+        set_runtime_locale("zh-CN");
+        let direct = LocalizedStr::new("legacy.ui_f1.system_author");
+        let templated = LocalizedSource::new("legacy.e2.f.schedule_every_seconds")
+            .with_raw("every_seconds", "15");
+        assert_eq!(direct.text(), "系统");
+        assert_eq!(templated.render(), "每 15 秒");
+        let nested = LocalizedSource::new("legacy.shell.f.error_toast_title")
+            .with_ui_str("title", crate::i18n::text::PREF_SAVE_FAILED)
+            .with_ui(
+                "summary",
+                LocalizedSource::new("legacy.shell.f.error_detail")
+                    .with_ui(
+                        "summary",
+                        LocalizedSource::new("legacy.shell.unexpected_rpc_result"),
+                    )
+                    .with_ui(
+                        "remediation",
+                        LocalizedSource::new("legacy.shell.unexpected_rpc_hint"),
+                    ),
+            );
+        assert_eq!(
+            nested.render(),
+            "保存偏好失败：守护进程返回了与请求不匹配的结果；重试一次；若持续失败请查看守护进程日志中的 request_id"
+        );
+        set_runtime_locale("en-US");
+        assert_eq!(direct.text(), "System");
+        assert_eq!(templated.render(), "Every 15 seconds");
+        let rendered = nested.render();
+        assert!(rendered.contains("Failed to save preferences"));
+        assert!(rendered.contains("The daemon returned a result"));
+        assert!(rendered.contains("; "));
+        assert!(
+            !rendered
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+            "en-US 组合标题不得残留中文：{rendered}"
+        );
+        set_runtime_locale("zh-TW");
+        assert_eq!(direct.text(), "系統");
+        assert_eq!(templated.render(), "每 15 秒");
+        set_runtime_locale("zh-CN");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -757,23 +1774,33 @@ pub mod timeline_text {
 
     /// 折叠态行数读数：`6 行`（Oryn 工具卡右侧精简指标）。
     pub fn preview_line_count(lines: usize) -> String {
-        format!("{lines} 行")
+        crate::i18n::tf(
+            "legacy.timeline.f.preview_line_count",
+            &[("lines", lines.to_string())],
+        )
     }
 
     /// 折叠摘要行文案：`已折叠 9500 轮（#0–#9499）`。
     pub fn retention_summary_label(dropped: usize, first: usize, last: usize) -> String {
-        format!("已折叠 {dropped} 轮（#{first}–#{last}）")
+        crate::i18n::tf(
+            "legacy.timeline.f.retention_summary_label",
+            &[
+                ("dropped", dropped.to_string()),
+                ("first", first.to_string()),
+                ("last", last.to_string()),
+            ],
+        )
     }
 
     /// Oryn 工具卡类别标题（紧凑类型标题，避免「输入/输出」冗余文本）。
     pub fn tool_kind_title(kind: crate::timeline::model::ToolKind) -> String {
         use crate::timeline::model::ToolKind;
         let title = match kind {
-            ToolKind::ReadGroup => "只读探索",
-            ToolKind::FileEdit => "文件编辑",
-            ToolKind::Terminal => "终端命令",
-            ToolKind::Mcp => "MCP 工具",
-            ToolKind::Subagent => "子代理委派",
+            ToolKind::ReadGroup => crate::i18n::tr("legacy.timeline.f.tool_kind_title"),
+            ToolKind::FileEdit => crate::i18n::tr("legacy.timeline.f.tool_kind_title_2"),
+            ToolKind::Terminal => crate::i18n::tr("legacy.timeline.f.tool_kind_title_3"),
+            ToolKind::Mcp => crate::i18n::tr("legacy.timeline.f.tool_kind_title_4"),
+            ToolKind::Subagent => crate::i18n::tr("legacy.timeline.f.tool_kind_title_5"),
         };
         title.to_owned()
     }
@@ -782,18 +1809,21 @@ pub mod timeline_text {
     pub fn tool_status_label(status: soxu_protocol::ToolCallStatus) -> String {
         use soxu_protocol::ToolCallStatus;
         let label = match status {
-            ToolCallStatus::Running => "运行中",
-            ToolCallStatus::Succeeded => "成功",
-            ToolCallStatus::Failed => "失败",
-            ToolCallStatus::PendingApproval => "待审批",
-            ToolCallStatus::Cancelled => "已取消",
+            ToolCallStatus::Running => crate::i18n::tr("inbox.filterRunning"),
+            ToolCallStatus::Succeeded => crate::i18n::tr("legacy.state.toast_success"),
+            ToolCallStatus::Failed => crate::i18n::tr("status.failed"),
+            ToolCallStatus::PendingApproval => crate::i18n::tr("legacy.e2.inbox_approval_pending"),
+            ToolCallStatus::Cancelled => crate::i18n::tr("legacy.panel.script_cancelled"),
         };
         label.to_owned()
     }
 
     /// 终端退出码读数：`退出码 0`。
     pub fn tool_exit_code(code: i32) -> String {
-        format!("退出码 {code}")
+        crate::i18n::tf(
+            "legacy.timeline.f.tool_exit_code",
+            &[("code", code.to_string())],
+        )
     }
 
     /// 时长格式：毫秒 → 一位小数秒（`400` → `0.4s`）。
@@ -805,7 +1835,10 @@ pub mod timeline_text {
     ///
     /// 设计基准：`已检索并读取 6 个文件 (aoci.code.txt, lib.rs...) · 0.4s`（03 §2 第 1 行）。
     pub fn read_group_summary(file_count: usize, preview: &[String], duration_ms: u64) -> String {
-        let head = format!("已检索并读取 {file_count} 个文件");
+        let head = crate::i18n::tf(
+            "legacy.timeline.f.read_group_summary",
+            &[("file_count", file_count.to_string())],
+        );
         if preview.is_empty() {
             format!("{head} · {}", duration(duration_ms))
         } else {
@@ -819,7 +1852,14 @@ pub mod timeline_text {
 
     /// 文件编辑卡折叠态摘要：`修改 crates/soxu-magpie/src/lib.rs (+24 -5)`。
     pub fn file_edit_summary(path: &str, additions: u32, deletions: u32) -> String {
-        format!("修改 {path} (+{additions} -{deletions})")
+        crate::i18n::tf(
+            "legacy.timeline.f.file_edit_summary",
+            &[
+                ("path", path.to_string()),
+                ("additions", additions.to_string()),
+                ("deletions", deletions.to_string()),
+            ],
+        )
     }
 
     /// 终端命令卡折叠态摘要：`cargo test --workspace · ✓ 退出码 0 · 2.1s`。
@@ -827,12 +1867,22 @@ pub mod timeline_text {
     /// 退出码缺失（仍在运行）时用 `⟳ 运行中` 代替退出码段。
     pub fn terminal_summary(command: &str, exit_code: Option<i32>, duration_ms: u64) -> String {
         match exit_code {
-            Some(code) => format!(
-                "{command} · {} 退出码 {code} · {}",
-                if code == 0 { "✓" } else { "✗" },
-                duration(duration_ms)
+            Some(code) => crate::i18n::tf(
+                "legacy.timeline.f.terminal_summary",
+                &[
+                    ("command", command.to_string()),
+                    ("", (if code == 0 { "✓" } else { "✗" }).to_string()),
+                    ("code", code.to_string()),
+                    ("", (duration(duration_ms)).to_string()),
+                ],
             ),
-            None => format!("{command} · ⟳ 运行中 · {}", duration(duration_ms)),
+            None => crate::i18n::tf(
+                "legacy.timeline.f.terminal_summary_2",
+                &[
+                    ("command", command.to_string()),
+                    ("", (duration(duration_ms)).to_string()),
+                ],
+            ),
         }
     }
 
@@ -844,97 +1894,153 @@ pub mod timeline_text {
     /// 子代理委派卡折叠态摘要：`委派 pi (deepseek-v4.1-flash) · 巡检文档链接 · ⟳ 运行中`。
     pub fn subagent_summary(agent: &str, model: &str, intent: &str, running: bool) -> String {
         let tail = if running {
-            "⟳ 运行中"
+            crate::i18n::tr("legacy.timeline.f.subagent_summary")
         } else {
-            "✓ 已完成"
+            crate::i18n::tr("legacy.timeline.f.subagent_summary_2")
         };
-        format!("委派 {agent} ({model}) · {intent} · {tail}")
+        crate::i18n::tf(
+            "legacy.timeline.f.subagent_summary_3",
+            &[
+                ("agent", agent.to_string()),
+                ("model", model.to_string()),
+                ("intent", intent.to_string()),
+                ("tail", tail.to_string()),
+            ],
+        )
     }
 
     /// Diff 截断提示：`展开剩余 128 行隐藏差异`（03 §6 第 3 行）。
     pub fn diff_expand_label(hidden_lines: usize) -> String {
-        format!("展开剩余 {hidden_lines} 行隐藏差异")
+        crate::i18n::tf(
+            "legacy.timeline.f.diff_expand_label",
+            &[("hidden_lines", hidden_lines.to_string())],
+        )
     }
 
     /// Diff 收起提示：`隐藏剩余 128 行`（03 §6 第 3 行降级交互）。
     pub fn diff_collapse_label(hidden_lines: usize) -> String {
-        format!("隐藏剩余 {hidden_lines} 行")
+        crate::i18n::tf(
+            "legacy.timeline.f.diff_collapse_label",
+            &[("hidden_lines", hidden_lines.to_string())],
+        )
     }
 
     /// 只读活动组超限提示：`展开其余 N 条探索动作`。
     pub fn activity_more_label(hidden_count: usize) -> String {
-        format!("展开其余 {hidden_count} 条探索动作")
+        crate::i18n::tf(
+            "legacy.timeline.f.activity_more_label",
+            &[("hidden_count", hidden_count.to_string())],
+        )
     }
 
     /// 本轮变更文件列表超限提示：`在右侧 Diff 栏查看全部 N 个文件`。
     pub fn changed_files_more_label(total: usize) -> String {
-        format!("在右侧 Diff 栏查看全部 {total} 个文件")
+        crate::i18n::tf(
+            "legacy.timeline.f.changed_files_more_label",
+            &[("total", total.to_string())],
+        )
     }
 
     /// 终端运行中快捷操作：`终止命令`。
-    pub const TERMINAL_STOP: &str = "终止命令";
+    pub const TERMINAL_STOP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.terminal_stop");
 
     /// 审批卡标题：`需要人工授权 · Bash 命令执行`。
     pub fn approval_title(tool_label: &str) -> String {
-        format!("需要人工授权 · {tool_label}")
+        crate::i18n::tf(
+            "legacy.timeline.f.approval_title",
+            &[("tool_label", tool_label.to_string())],
+        )
     }
 
     /// 审批卡工作区徽标：`工作区: feat/m2-cli`。
     pub fn approval_workspace(branch: &str) -> String {
-        format!("工作区: {branch}")
+        crate::i18n::tf(
+            "legacy.timeline.f.approval_workspace",
+            &[("branch", branch.to_string())],
+        )
     }
 
     /// 高危红线审批卡风险横幅（绯红描边卡的必需文案，MASTER 铁律：语义色必须配文字）。
-    pub const REDLINE_BANNER: &str =
-        "命中高危破坏性红线：该操作可能删除或覆写不可恢复的数据，请先确认影响范围与回退方式";
+    pub const REDLINE_BANNER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.redline_banner");
 
     /// 审批卡三按钮文案（顺序即呈现顺序，03 §3）。
-    pub const APPROVAL_REJECT: &str = "拒绝并指导修改";
+    pub const APPROVAL_REJECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_reject");
     /// 常规「本会话允许」按钮文案。
-    pub const APPROVAL_ALLOW_SESSION: &str = "本会话允许同类只读/测试";
+    pub const APPROVAL_ALLOW_SESSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_allow_session");
     /// 主 CTA「允许一次」按钮文案（带 Enter 提示）。
-    pub const APPROVAL_ALLOW_ONCE: &str = "允许一次 (Enter)";
+    pub const APPROVAL_ALLOW_ONCE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_allow_once");
 
     /// 拒绝并指导的输入条占位符。
-    pub const APPROVAL_GUIDANCE_PLACEHOLDER: &str =
-        "输入拒绝原因与修改建议，Agent 将在同一轮内自我修正";
+    pub const APPROVAL_GUIDANCE_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_guidance_placeholder");
 
     /// 跨设备幂等消解后的单行审计记录：`已批准执行 (由 iPhone 遥控端 确认 · 22:41:08)`。
     pub fn approval_audit(action_label: &str, device: &str, clock: &str) -> String {
-        format!("{action_label} (由 {device} 确认 · {clock})")
+        crate::i18n::tf(
+            "legacy.timeline.f.approval_audit",
+            &[
+                ("action_label", action_label.to_string()),
+                ("device", device.to_string()),
+                ("clock", clock.to_string()),
+            ],
+        )
     }
 
     /// 审计动作：允许一次。
-    pub const APPROVAL_AUDIT_ALLOW_ONCE: &str = "已批准执行";
+    pub const APPROVAL_AUDIT_ALLOW_ONCE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_audit_allow_once");
     /// 审计动作：本会话允许同类操作。
-    pub const APPROVAL_AUDIT_ALLOW_SESSION: &str = "已允许本会话同类操作";
+    pub const APPROVAL_AUDIT_ALLOW_SESSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_audit_allow_session");
     /// 审计动作：拒绝并提交修改指引。
-    pub const APPROVAL_AUDIT_REJECT: &str = "已拒绝并提交修改指引";
+    pub const APPROVAL_AUDIT_REJECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_audit_reject");
     /// 本机决议来源的设备描述。
-    pub const DEVICE_LOCAL: &str = "桌面端";
+    pub const DEVICE_LOCAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.device_local");
 
     /// MCP 路由来源：Magpie 全局共享 Router。
-    pub const MCP_ROUTE_SHARED: &str = "Magpie Shared";
+    pub const MCP_ROUTE_SHARED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.mcp_route_shared");
     /// MCP 路由来源：当前 Worktree 专属 `direct` MCP。
-    pub const MCP_ROUTE_DIRECT: &str = "Direct 工作区";
+    pub const MCP_ROUTE_DIRECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.mcp_route_direct");
     /// MCP 路由来源：原生直连 MCP。
-    pub const MCP_ROUTE_NATIVE: &str = "Native Direct";
+    pub const MCP_ROUTE_NATIVE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.mcp_route_native");
 
     /// 提问卡进度头：`问题 1 / 2 · 需你确认架构选型`。
     pub fn ask_progress(index: usize, total: usize, title: &str) -> String {
-        format!("问题 {} / {total} · {title}", index + 1)
+        crate::i18n::tf(
+            "legacy.timeline.f.ask_progress",
+            &[
+                ("", (index + 1).to_string()),
+                ("total", total.to_string()),
+                ("title", title.to_string()),
+            ],
+        )
     }
 
     /// 提问卡推荐项徽标。
-    pub const ASK_RECOMMENDED: &str = "[推荐]";
+    pub const ASK_RECOMMENDED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_recommended");
     /// 提问卡自由输入占位符。
-    pub const ASK_OTHER_PLACEHOLDER: &str = "或补充其他说明...";
+    pub const ASK_OTHER_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_other_placeholder");
     /// 提问卡上一个按钮。
-    pub const ASK_PREV: &str = "上一题";
+    pub const ASK_PREV: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_prev");
     /// 提问卡下一个按钮。
-    pub const ASK_NEXT: &str = "下一题 →";
+    pub const ASK_NEXT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_next");
     /// 提问卡最终提交按钮。
-    pub const ASK_SUBMIT: &str = "确认提交全部回答";
+    pub const ASK_SUBMIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_submit");
 
     /// 检查点锚点横条：`检查点 #04 · commit 7c4e91a · 变更 4 个文件 (+86 -14)`。
     pub fn checkpoint_label(
@@ -944,137 +2050,202 @@ pub mod timeline_text {
         additions: u32,
         deletions: u32,
     ) -> String {
-        format!(
-            "检查点 #{ordinal:02} · commit {short_commit} · 变更 {files} 个文件 (+{additions} -{deletions})"
+        crate::i18n::tf(
+            "legacy.timeline.f.checkpoint_label",
+            &[
+                ("ordinal", (format!("{ordinal:02}")).to_string()),
+                ("short_commit", short_commit.to_string()),
+                ("files", files.to_string()),
+                ("additions", additions.to_string()),
+                ("deletions", deletions.to_string()),
+            ],
         )
     }
 
     /// 检查点锚点操作按钮。
-    pub const CHECKPOINT_VIEW_DIFF: &str = "查看本轮 Diff";
+    pub const CHECKPOINT_VIEW_DIFF: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.checkpoint_view_diff");
     /// 检查点回退按钮。
-    pub const CHECKPOINT_REWIND: &str = "回退至此轮";
+    pub const CHECKPOINT_REWIND: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.checkpoint_rewind");
 
     /// 回退三选一确认框标题（绝不静默覆写工作树，03 §4）。
-    pub const REWIND_CONFIRM_TITLE: &str = "选择回退方式（不会静默覆写工作树）";
+    pub const REWIND_CONFIRM_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.rewind_confirm_title");
 
     /// `LiveSteps` 默认折叠的单行焦点微条：`实时步骤焦点 · 2/4 · 等待人工确认安全门禁`。
     pub fn live_steps_label(done: usize, total: usize, current: &str) -> String {
         if total == 0 {
-            return "实时步骤焦点 · 0/0 · 暂无步骤".to_string();
+            return crate::i18n::tr("legacy.timeline.f.live_steps_label").to_string();
         }
         if current.is_empty() {
-            format!("实时步骤焦点 · {done}/{total}")
+            crate::i18n::tf(
+                "legacy.timeline.f.live_steps_label_2",
+                &[("done", done.to_string()), ("total", total.to_string())],
+            )
         } else {
-            format!("实时步骤焦点 · {done}/{total} · {current}")
+            crate::i18n::tf(
+                "legacy.timeline.f.live_steps_label_3",
+                &[
+                    ("done", done.to_string()),
+                    ("total", total.to_string()),
+                    ("current", current.to_string()),
+                ],
+            )
         }
     }
 
     /// 导航轨悬停气泡的轮次标题：`第 4 轮`。
     pub fn rail_turn_label(index: usize) -> String {
-        format!("第 {} 轮", index + 1)
+        crate::i18n::tf(
+            "legacy.timeline.f.rail_turn_label",
+            &[("", (index + 1).to_string())],
+        )
     }
 
     /// 中栏空态文案（与 `crate::i18n` 的 `shell.panel.canvas_empty` 同义）。
     ///
     /// 帧内不构造 [`crate::i18n::I18n`]（每次都会建两张 HashMap），因此在此以静态常量
     /// 提供同一文案；`i18n.rs` 解冻后改用 `I18n::t("shell.panel.canvas_empty")` 即可。
-    pub const CANVAS_EMPTY: &str = "要做点什么？";
+    pub const CANVAS_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.timeline.empty");
 
     /// 折叠态详情行数占位：`{n} 行详情`。
     pub fn detail_line_count(lines: usize) -> String {
-        format!("{lines} 行详情")
+        crate::i18n::tf(
+            "legacy.timeline.f.detail_line_count",
+            &[("lines", lines.to_string())],
+        )
     }
 
     /// 工具卡复制摘要按钮。
-    pub const COPY_SUMMARY: &str = "复制摘要";
+    pub const COPY_SUMMARY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.copy_summary");
     /// 工具卡复制输出按钮。
-    pub const COPY_OUTPUT: &str = "复制输出";
+    pub const COPY_OUTPUT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.copy_output");
 
     /// 工具输出预览小标题（失败态强调为尾部错误）。
     pub fn tool_preview_heading(target: &crate::timeline::model::ToolTarget) -> String {
         if matches!(target.status, soxu_protocol::ToolCallStatus::Failed) {
-            "失败输出尾部（协议预览）".to_owned()
+            crate::i18n::tr("legacy.timeline.f.tool_preview_heading").to_owned()
         } else {
-            "输出预览".to_owned()
+            crate::i18n::tr("legacy.timeline.f.tool_preview_heading_2").to_owned()
         }
     }
 
     /// 协议未下发行的说明：`另有 N 行未由协议下发；当前仅展示真实预览，不补造输出`。
     pub fn tool_hidden_lines(hidden: u32) -> String {
-        format!("另有 {hidden} 行未由协议下发；当前仅展示真实预览，不补造输出")
+        crate::i18n::tf(
+            "legacy.timeline.f.tool_hidden_lines",
+            &[("hidden", hidden.to_string())],
+        )
     }
 
     /// 协议未提供任何工具载荷时的显式空态。
     pub fn tool_no_payload() -> String {
-        "协议未提供摘要或输出预览".to_owned()
+        crate::i18n::tr("legacy.timeline.f.tool_no_payload").to_owned()
     }
 
     /// `Artifact` 产出卡类型标签。
-    pub const ARTIFACT_LABEL: &str = "产物";
+    pub const ARTIFACT_LABEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.artifact");
 
     /// `Artifact` 审阅状态行。
     pub fn artifact_review_pending(artifact_id: &str) -> String {
-        format!("待审阅 · {artifact_id}")
+        crate::i18n::tf(
+            "legacy.timeline.f.artifact_review_pending",
+            &[("artifact_id", artifact_id.to_string())],
+        )
     }
 
     /// 提问卡缺数据时的显式空态（绝不伪造选项）。
-    pub const ASK_EMPTY: &str = "提问数据为空，未伪造选项";
+    pub const ASK_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_empty");
 
     /// 选项的无障碍标签：`选项 3：xxx`。
     pub fn ask_option_label(index: usize, label: &str) -> String {
-        format!("选项 {}：{label}", index + 1)
+        crate::i18n::tf(
+            "legacy.timeline.f.ask_option_label",
+            &[("", (index + 1).to_string()), ("label", label.to_string())],
+        )
     }
 
     /// 提问卡提交中的按钮文案。
-    pub const ASK_SUBMIT_PENDING: &str = "提交中…";
+    pub const ASK_SUBMIT_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.ask_submit_pending");
 
     /// 提问卡未作答错误。
-    pub const ASK_ANSWER_REQUIRED: &str = "每道题至少选择一个选项或填写自定义补充";
+    pub const ASK_ANSWER_REQUIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.shell.question_answer_required");
 
     /// 提问卡已提交审计：`{title} · 已提交 {at}`。
     pub fn ask_submitted(title: &str, submitted_at: &str) -> String {
-        format!("{title} · 已提交 {submitted_at}")
+        crate::i18n::tf(
+            "legacy.timeline.f.ask_submitted",
+            &[
+                ("title", title.to_string()),
+                ("submitted_at", submitted_at.to_string()),
+            ],
+        )
     }
 
     /// `LiveSteps` 展开后无步骤明细时的提示。
     pub fn live_steps_no_detail() -> String {
-        "本轮暂无步骤明细".to_owned()
+        crate::i18n::tr("legacy.timeline.f.live_steps_no_detail").to_owned()
     }
 
     /// 审批卡「拒绝并指导」提交中。
-    pub const APPROVAL_REJECT_PENDING: &str = "拒绝 · 提交中…";
+    pub const APPROVAL_REJECT_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_reject_pending");
     /// 审批卡「收起拒绝指引」。
-    pub const APPROVAL_REJECT_FOLD: &str = "收起拒绝指引";
+    pub const APPROVAL_REJECT_FOLD: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_reject_fold");
     /// 审批卡「本会话」提交中。
-    pub const APPROVAL_SESSION_PENDING: &str = "本会话 · 提交中…";
+    pub const APPROVAL_SESSION_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_session_pending");
     /// 审批卡「允许一次」提交中。
-    pub const APPROVAL_ONCE_PENDING: &str = "允许一次 · 提交中…";
+    pub const APPROVAL_ONCE_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_once_pending");
     /// 审批卡「确认拒绝」提交中。
-    pub const APPROVAL_CONFIRM_REJECT_PENDING: &str = "确认拒绝 · 提交中…";
+    pub const APPROVAL_CONFIRM_REJECT_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_confirm_reject_pending");
     /// 审批卡「确认拒绝」。
-    pub const APPROVAL_CONFIRM_REJECT: &str = "确认拒绝";
+    pub const APPROVAL_CONFIRM_REJECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.approval_confirm_reject");
     /// 空指导意见错误。
-    pub const APPROVAL_GUIDANCE_REQUIRED: &str = "拒绝审批必须填写非空指导意见";
+    pub const APPROVAL_GUIDANCE_REQUIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.shell.approval_guidance_required");
 
     /// 审批卡来源行：`来源: xxx`。
     pub fn approval_source(source: &str) -> String {
-        format!("来源: {source}")
+        crate::i18n::tf(
+            "legacy.timeline.f.approval_source",
+            &[("source", source.to_string())],
+        )
     }
 
     /// 导航轨悬停气泡的待确认标记。
-    pub const RAIL_NEEDS_INPUT: &str = "待人工确认";
+    pub const RAIL_NEEDS_INPUT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.rail_needs_input");
 
     /// 导航轨悬停气泡的检查点标记：`检查点 #04`。
     pub fn checkpoint_short(ordinal: u32) -> String {
-        format!("检查点 #{ordinal:02}")
+        crate::i18n::tf(
+            "legacy.timeline.f.checkpoint_short",
+            &[("ordinal", (format!("{ordinal:02}")).to_string())],
+        )
     }
 
     /// 选区浮层「引用回复」。
-    pub const QUOTE_ACTION: &str = "引用回复";
+    pub const QUOTE_ACTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("quote.actionQuote");
     /// 选区浮层「复制回答」。
-    pub const QUOTE_COPY: &str = "复制回答";
+    pub const QUOTE_COPY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("quote.copyAnswer");
     /// 选区已写入输入舱的 Toast。
-    pub const QUOTE_INSERTED: &str = "已引用到输入舱";
+    pub const QUOTE_INSERTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.quote_inserted");
 
     #[cfg(test)]
     mod tests {
@@ -1172,193 +2343,358 @@ pub mod timeline_text {
 /// 独占维护），按本文件既有「集中词典」约定先集中在此：渲染文件只引用常量，
 /// 不写裸字符串；待真相源解冻后整体迁入并删除本模块。
 pub mod composer_text {
+    #![allow(dead_code)]
     // ---- 待发队列（MultiQueueBar） ----
     /// 队列条标题前缀。
-    pub const QUEUE_TITLE: &str = "待发指令队列";
+    pub const QUEUE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.queue_title");
     /// 尚未收到 `QueueUpdated` 事件时的显式空态。
-    pub const QUEUE_WAITING: &str = "等待当前会话的队列事件";
+    pub const QUEUE_WAITING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.queue_waiting");
     /// 队列能力说明（协议 v1 未提供重排与暂停时保持禁用）。
-    pub const QUEUE_PROTOCOL_NOTE: &str = "队列重排与暂停由守护进程维护；协议未提供时按钮保持禁用";
+    pub const QUEUE_PROTOCOL_NOTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.queue_protocol_note");
     /// 上移优先级。
-    pub const QUEUE_MOVE_UP: &str = "上移";
+    pub const QUEUE_MOVE_UP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("queue.moveUp");
     /// 下移优先级。
-    pub const QUEUE_MOVE_DOWN: &str = "下移";
+    pub const QUEUE_MOVE_DOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("queue.moveDown");
     /// 暂停队列。
-    pub const QUEUE_PAUSE: &str = "暂停";
+    pub const QUEUE_PAUSE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.queue_pause");
     /// 回填到编辑器。
-    pub const QUEUE_REFILL: &str = "回填";
+    pub const QUEUE_REFILL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.shell.queue_refill");
     /// 提级为热纠偏。
-    pub const QUEUE_PROMOTE: &str = "提级纠偏";
+    pub const QUEUE_PROMOTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.queue_promote");
     /// 撤回排队项。
-    pub const QUEUE_WITHDRAW: &str = "撤回排队";
+    pub const QUEUE_WITHDRAW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.queue_withdraw");
 
     /// 页脚左侧快捷投递提示。
-    pub const FOOTER_HINT: &str = "Enter 发送 · Shift+Enter 换行";
+    pub const FOOTER_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.footer_hint");
     /// 回合投递方式分段组的无障碍标签。
-    pub const FOOTER_MODE_ARIA: &str = "回合投递方式";
+    pub const FOOTER_MODE_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.footer_mode_aria");
 
     // ---- 连接与状态微条 ----
     /// 离线重连微条标题。
-    pub const OFFLINE_TITLE: &str = "正在重连守护进程";
+    pub const OFFLINE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.offline_title");
     /// 离线重连微条说明。
-    pub const OFFLINE_HINT: &str = "草稿与本轮队列已保留；恢复连接后可重试，诊断入口在底栏";
+    pub const OFFLINE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.offline_hint");
 
     // ---- 一体化 Agent · 模型 · 思考选择器 ----
     /// 选择器代理区标题。
-    pub const PICKER_AGENT_SECTION: &str = "原生驱动";
+    pub const PICKER_AGENT_SECTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_agent_section");
     /// 选择器模型区标题。
-    pub const PICKER_MODEL_SECTION: &str = "模型";
+    pub const PICKER_MODEL_SECTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.composer.model");
     /// 选择器思考区标题。
-    pub const PICKER_THINKING_SECTION: &str = "思考强度";
+    pub const PICKER_THINKING_SECTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.composer.thinking");
     /// 不支持独立思考档位时的默认项。
-    pub const PICKER_DEFAULT_THINKING: &str = "默认";
+    pub const PICKER_DEFAULT_THINKING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_default_thinking");
     /// 触发器无障碍标签。
-    pub const PICKER_TRIGGER_ARIA: &str = "选择代理、模型与思考强度";
+    pub const PICKER_TRIGGER_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_trigger_aria");
     /// 代理未声明可用模型。
-    pub const PICKER_NO_MODELS: &str = "该代理未声明可用模型";
+    pub const PICKER_NO_MODELS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_no_models");
     /// 没有已安装的原生代理。
-    pub const PICKER_NO_AGENTS: &str = "未检测到已安装的原生代理";
+    pub const PICKER_NO_AGENTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_no_agents");
 
     /// 思考档位：低。
-    pub const THINKING_LOW: &str = "低";
+    pub const THINKING_LOW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_low");
     /// 思考档位：中。
-    pub const THINKING_MEDIUM: &str = "中";
+    pub const THINKING_MEDIUM: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_medium");
     /// 思考档位：高。
-    pub const THINKING_HIGH: &str = "高";
+    pub const THINKING_HIGH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_high");
     /// 思考档位：极高。
-    pub const THINKING_XHIGH: &str = "极高";
+    pub const THINKING_XHIGH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_xhigh");
     /// 思考档位：最高。
-    pub const THINKING_MAX: &str = "最高";
+    pub const THINKING_MAX: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_max");
 
     // ---- 常驻权限与移交面板 ----
     /// 权限面板标题。
-    pub const PERMISSION_MENU_TITLE: &str = "执行权限";
+    pub const PERMISSION_MENU_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.permission_menu_title");
     /// 移交面板标题。
-    pub const HANDOFF_MENU_TITLE: &str = "移交目标：代理 · 模型 · 思考强度";
+    pub const HANDOFF_MENU_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.handoff_menu_title");
     /// 无可用移交目标。
-    pub const HANDOFF_NO_AGENT: &str = "没有检测到可用的原生代理";
+    pub const HANDOFF_NO_AGENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.handoff_no_agent");
     /// 移交目标未声明模型。
-    pub const HANDOFF_NO_MODEL: &str = "未声明可用模型";
+    pub const HANDOFF_NO_MODEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.handoff_no_model");
     /// 移交范围默认思考档位。
-    pub const HANDOFF_DEFAULT_THINKING: &str = "默认";
+    pub const HANDOFF_DEFAULT_THINKING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_default_thinking");
 
     // ---- `+` 菜单 ----
     /// `+` 菜单标题。
-    pub const PLUS_MENU_TITLE: &str = "添加上下文";
+    pub const PLUS_MENU_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.composer.attach");
     /// 协议未提供该动作。
-    pub const PLUS_PROTOCOL_MISSING: &str = "协议未提供";
+    pub const PLUS_PROTOCOL_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.plus_protocol_missing");
 
     // ---- 补全弹层 ----
     /// `#` 补全空态标题。
-    pub const AUTOCOMPLETE_HASH_UNAVAILABLE: &str = "文件索引尚未接通";
+    pub const AUTOCOMPLETE_HASH_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.autocomplete_hash_unavailable");
     /// `#` 补全空态说明。
-    pub const AUTOCOMPLETE_HASH_HINT: &str =
-        "右栏文件树接线后在此列出文件与符号；当前不伪造文件补全";
+    pub const AUTOCOMPLETE_HASH_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.autocomplete_hash_hint");
     /// 补全行的无障碍标签前缀。
-    pub const AUTOCOMPLETE_ARIA: &str = "补全";
+    pub const AUTOCOMPLETE_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.autocomplete_aria");
     /// `/` 补全浮层标题。
-    pub const AUTOCOMPLETE_SLASH_TITLE: &str = "技能与命令";
+    pub const AUTOCOMPLETE_SLASH_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.autocomplete_slash_title");
     /// `@` 补全浮层标题。
-    pub const AUTOCOMPLETE_AGENT_TITLE: &str = "跨代理移交";
+    pub const AUTOCOMPLETE_AGENT_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.autocomplete_agent_title");
 
     // ---- 底部遥测与会话统计浮层 ----
     /// 统计浮层标题。
-    pub const STATS_TITLE: &str = "上下文与会话统计";
+    pub const STATS_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.stats_title");
     /// 遥测空态读数。
-    pub const STATS_EMPTY: &str = "暂无遥测数据";
+    pub const STATS_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.stats_empty");
     /// 遥测空态说明。
-    pub const STATS_EMPTY_HINT: &str = "守护进程尚未下发遥测，显示为空态而非伪造数值";
+    pub const STATS_EMPTY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.stats_empty_hint");
     /// 展开「更多统计」。
-    pub const STATS_MORE: &str = "更多统计";
+    pub const STATS_MORE: crate::i18n::LocalizedStr = crate::i18n::LocalizedStr::new("stats.more");
     /// 收起「更多统计」。
-    pub const STATS_LESS: &str = "收起更多统计";
+    pub const STATS_LESS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.stats_less");
     /// 统计浮层触发器无障碍标签。
-    pub const STATS_ARIA: &str = "打开上下文与会话统计";
+    pub const STATS_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.stats_aria");
     /// 遥测行：轮次 / 步数。
-    pub const ROW_TURNS_STEPS: &str = "轮次 / 步数";
+    pub const ROW_TURNS_STEPS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.turnsSteps");
     /// 遥测行：累计 Token。
-    pub const ROW_TOTAL_TOKENS: &str = "累计 Token";
+    pub const ROW_TOTAL_TOKENS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.totalTokens");
     /// 遥测行：API 参考费用。
-    pub const ROW_API_COST: &str = "API 参考费用";
+    pub const ROW_API_COST: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.apiCost");
     /// 遥测行：平均速度。
-    pub const ROW_AVG_SPEED: &str = "平均速度";
+    pub const ROW_AVG_SPEED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.avgSpeed");
     /// 遥测行：峰值速度。
-    pub const ROW_PEAK_SPEED: &str = "峰值速度";
+    pub const ROW_PEAK_SPEED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.peakSpeed");
     /// 遥测行：最近速度。
-    pub const ROW_RECENT_SPEED: &str = "最近速度";
+    pub const ROW_RECENT_SPEED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.recentSpeed");
     /// 遥测行：缓存命中。
-    pub const ROW_CACHE_HIT: &str = "缓存命中";
+    pub const ROW_CACHE_HIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.cacheHit");
     /// 遥测行：缓存观察。
-    pub const ROW_CACHE_NOTE: &str = "缓存观察";
+    pub const ROW_CACHE_NOTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.cacheNote");
     /// 遥测行：模型用时。
-    pub const ROW_MODEL_TIME: &str = "模型用时";
+    pub const ROW_MODEL_TIME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.modelTime");
     /// 遥测行：工具用时。
-    pub const ROW_TOOL_TIME: &str = "工具用时";
+    pub const ROW_TOOL_TIME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("stats.toolTime");
     /// 遥测行：首 Token 延迟。
-    pub const ROW_TTFT: &str = "首 Token 延迟";
+    pub const ROW_TTFT: crate::i18n::LocalizedStr = crate::i18n::LocalizedStr::new("stats.ttft");
 
     // ---- 内联状态与提示 ----
     /// 已发送。
-    pub const STATUS_SENT: &str = "已发送";
+    pub const STATUS_SENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_sent");
     /// 等待守护进程确认。
-    pub const STATUS_WAITING_ACK: &str = "请求已发送，等待守护进程确认";
+    pub const STATUS_WAITING_ACK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_waiting_ack");
     /// 空草稿不发送。
-    pub const STATUS_EMPTY: &str = "输入为空，未发送";
+    pub const STATUS_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_empty");
     /// 无会话时不能发送。
-    pub const STATUS_NO_SESSION: &str = "请先打开一个会话，再发送指令";
+    pub const STATUS_NO_SESSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_no_session");
     /// 无会话时不能发送或停止。
-    pub const STATUS_NO_SESSION_STOP: &str = "请先打开一个会话，再发送或停止";
+    pub const STATUS_NO_SESSION_STOP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_no_session_stop");
     /// 无会话时不能切换权限。
-    pub const STATUS_NO_SESSION_PERMISSION: &str = "请先打开一个会话，再切换权限";
+    pub const STATUS_NO_SESSION_PERMISSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_no_session_permission");
     /// 准备期禁止重复提交。
-    pub const STATUS_PREPARING: &str = "运行环境准备中，暂不能提交";
+    pub const STATUS_PREPARING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_preparing");
     /// 离线下发送被阻断。
-    pub const STATUS_OFFLINE_SEND: &str = "守护进程未连接，指令未发出；草稿已保留";
+    pub const STATUS_OFFLINE_SEND: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_offline_send");
     /// 离线下停止被阻断。
-    pub const STATUS_OFFLINE_STOP: &str = "守护进程未连接，停止请求未发出";
+    pub const STATUS_OFFLINE_STOP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_offline_stop");
     /// 离线下权限切换被阻断。
-    pub const STATUS_OFFLINE_PERMISSION: &str = "守护进程未连接，权限未切换";
+    pub const STATUS_OFFLINE_PERMISSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_offline_permission");
     /// 队列项回填完成。
-    pub const STATUS_QUEUE_REFILLED: &str = "已回填待发任务";
+    pub const STATUS_QUEUE_REFILLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_queue_refilled");
     /// 队列项撤回请求已提交。
-    pub const STATUS_WITHDRAW_REQUESTED: &str = "撤回排队请求已提交";
+    pub const STATUS_WITHDRAW_REQUESTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_withdraw_requested");
     /// 无可用 Git Diff 引用。
-    pub const STATUS_NO_DIFF: &str = "当前会话没有可引用的 Git Diff";
+    pub const STATUS_NO_DIFF: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_no_diff");
     /// 已引用当前 Git Diff。
-    pub const STATUS_DIFF_REFERENCED: &str = "已引用当前 Git Diff";
+    pub const STATUS_DIFF_REFERENCED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_diff_referenced");
     /// 打开文件选择器失败前缀。
-    pub const STATUS_PATH_PROMPT_FAILED: &str = "文件选择器打开失败：";
+    pub const STATUS_PATH_PROMPT_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_path_prompt_failed");
     /// 文件选择结果丢失前缀。
-    pub const STATUS_PATH_RESULT_LOST: &str = "文件选择结果丢失：";
+    pub const STATUS_PATH_RESULT_LOST: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_path_result_lost");
     /// 权限切换成功前缀。
-    pub const STATUS_PERMISSION_CHANGED: &str = "权限已切换为 ";
+    pub const STATUS_PERMISSION_CHANGED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_permission_changed");
     /// 权限切换失败前缀。
-    pub const STATUS_PERMISSION_ROLLED_BACK: &str = "权限切换失败，已回滚为 ";
+    pub const STATUS_PERMISSION_ROLLED_BACK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_permission_rolled_back");
     /// 原档位缺失时的回滚文案。
-    pub const STATUS_PERMISSION_PREVIOUS: &str = "原档位";
+    pub const STATUS_PERMISSION_PREVIOUS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_permission_previous");
     /// 移交目标缺少可用模型前缀。
-    pub const STATUS_HANDOFF_NO_MODEL: &str = "未声明可用模型，无法创建移交：";
+    pub const STATUS_HANDOFF_NO_MODEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_handoff_no_model");
     /// 移交目标缺少可接线动作前缀。
-    pub const STATUS_PLUS_UNAVAILABLE: &str = "尚无可接线协议：";
+    pub const STATUS_PLUS_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.status_plus_unavailable");
+
+    /// 文件选择器打开失败（`{error}` 为底层原因）。
+    pub fn status_path_prompt_failed(error: impl std::fmt::Display) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_path_prompt_failed",
+            &[("error", error.to_string())],
+        )
+    }
+    /// 文件选择结果丢失（`{error}` 为底层原因）。
+    pub fn status_path_result_lost(error: impl std::fmt::Display) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_path_result_lost",
+            &[("error", error.to_string())],
+        )
+    }
+    /// 权限切换成功（`{level}` 为当前档位标签）。
+    pub fn status_permission_changed(level: &str) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_permission_changed",
+            &[("level", level.to_owned())],
+        )
+    }
+    /// 权限切换失败回滚（`{level}` 为回滚后的档位标签）。
+    pub fn status_permission_rolled_back(level: &str) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_permission_rolled_back",
+            &[("level", level.to_owned())],
+        )
+    }
+    /// 移交目标缺少可用模型（`{model}` 为目标代理标识）。
+    pub fn status_handoff_no_model(model: &str) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_handoff_no_model",
+            &[("model", model.to_owned())],
+        )
+    }
+
+    /// 文件选择器打开失败的结构化来源（错误原样保留）。
+    pub fn status_path_prompt_failed_source(
+        error: impl std::fmt::Display,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_path_prompt_failed")
+            .with_raw("error", error.to_string())
+    }
+    /// 文件选择结果丢失的结构化来源（错误原样保留）。
+    pub fn status_path_result_lost_source(
+        error: impl std::fmt::Display,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_path_result_lost")
+            .with_raw("error", error.to_string())
+    }
+    /// 权限切换成功的结构化来源（档位标签按当前语言渲染）。
+    pub fn status_permission_changed_source(
+        level: crate::i18n::LocalizedStr,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_permission_changed")
+            .with_ui_str("level", level)
+    }
+    /// 权限切换失败回滚的结构化来源（档位标签按当前语言渲染）。
+    pub fn status_permission_rolled_back_source(
+        level: crate::i18n::LocalizedStr,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_permission_rolled_back")
+            .with_ui_str("level", level)
+    }
+    /// 移交目标缺少可用模型的结构化来源（模型标识原样保留）。
+    pub fn status_handoff_no_model_source(
+        model: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.status_handoff_no_model")
+            .with_raw("model", model)
+    }
+    /// 已加入上下文标签数量的结构化来源。
+    pub fn chips_added_source(count: usize) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.f.chips_added")
+            .with_raw("count", count.to_string())
+    }
+    /// `lost-controls` 回退提示的结构化来源（原始原因逐字保留）。
+    pub fn lost_controls_source(notice: impl Into<String>) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.composer.f.lost_controls")
+            .with_raw("notice", notice)
+    }
 
     /// 无工作区绑定时的会话标签。
-    pub const QUICK_CHAT_LABEL: &str = "快速对话";
+    pub const QUICK_CHAT_LABEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.sidebar.quick_chats");
     /// 文件选择器标题（文件）。
-    pub const PICKER_PROMPT_FILES: &str = "选择上下文文件";
+    pub const PICKER_PROMPT_FILES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.picker_prompt_files");
     /// 文件选择器标题（目录）。
-    pub const PICKER_PROMPT_DIRS: &str = "选择工作区目录";
+    pub const PICKER_PROMPT_DIRS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.shell.pick_workspace_directory");
     /// 上下文标签移除的无障碍前缀。
-    pub const CHIP_REMOVE_ARIA: &str = "移除上下文标签 ";
+    pub const CHIP_REMOVE_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.chip_remove_aria");
     /// 移交胶囊的无障碍标签。
-    pub const CHIP_HANDOFF_ARIA: &str = "取消移交";
+    pub const CHIP_HANDOFF_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("composer.handoffClear");
     /// 添加上下文按钮的无障碍标签。
-    pub const PLUS_ARIA: &str = "添加上下文";
+    pub const PLUS_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.composer.attach");
     /// 选择移交代理的无障碍标签。
-    pub const HANDOFF_ARIA: &str = "选择移交代理";
+    pub const HANDOFF_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.handoff_aria");
 
     /// 已加入 `count` 个上下文标签。
     pub fn chips_added(count: usize) -> String {
-        format!("已加入 {count} 个上下文标签")
+        crate::i18n::tf(
+            "legacy.composer.f.chips_added",
+            &[("count", count.to_string())],
+        )
     }
 
     /// 队列条标题（携带条数）。
@@ -1368,641 +2704,1200 @@ pub mod composer_text {
 
     /// 移交范围微开关的无障碍标签。
     pub fn handoff_scope_aria(label: &str, enabled: bool) -> String {
-        format!(
-            "移交范围：{label}，当前{}",
-            if enabled { "已开启" } else { "已关闭" }
+        crate::i18n::tf(
+            "legacy.composer.f.handoff_scope_aria",
+            &[
+                ("label", label.to_string()),
+                (
+                    "",
+                    (if enabled {
+                        crate::i18n::tr("legacy.composer_f1.toggle_on")
+                    } else {
+                        crate::i18n::tr("legacy.composer.f.handoff_scope_aria_3")
+                    })
+                    .to_string(),
+                ),
+            ],
         )
     }
 
     /// 时长格式：`1分34秒`。
     pub fn duration_minutes_seconds(minutes: u64, seconds: u64) -> String {
-        format!("{minutes}分{seconds}秒")
+        crate::i18n::tf(
+            "legacy.composer.f.duration_minutes_seconds",
+            &[
+                ("minutes", minutes.to_string()),
+                ("seconds", seconds.to_string()),
+            ],
+        )
     }
 
     /// 时长格式：`34秒`。
     pub fn duration_seconds(seconds: u64) -> String {
-        format!("{seconds}秒")
+        crate::i18n::tf(
+            "legacy.composer.f.duration_seconds",
+            &[("seconds", seconds.to_string())],
+        )
     }
 
     /// `lost-controls` 回退微提示（因切换代理或模型自动降级）。
     pub fn lost_controls(notice: &str) -> String {
-        format!("已按新目标能力自动校准：{notice}")
+        crate::i18n::tf(
+            "legacy.composer.f.lost_controls",
+            &[("notice", notice.to_string())],
+        )
     }
 }
 
 /// Wave E2 设置、弹窗与自动化文案。
 pub mod wave_e2_text {
-    pub(crate) const COMMIT_SUMMARY_PLACEHOLDER: &str = "提交简述（4~72 字）";
-    pub(crate) const COMMIT_SCOPE_PLACEHOLDER: &str = "范围，例如 desktop";
-    pub(crate) const SCHEDULE_NAME_PLACEHOLDER: &str = "调度名称";
-    pub(crate) const SCHEDULE_VALUE_PLACEHOLDER: &str = "节奏取值";
-    pub(crate) const SCHEDULE_AGENT_PLACEHOLDER: &str = "目标 agent";
-    pub(crate) const SCHEDULE_PROMPT_PLACEHOLDER: &str = "触发指令";
-    pub(crate) const GIT_WRITE_PROTOCOL_UNAVAILABLE: &str = "当前协议未声明 Git 写入能力。";
+    pub(crate) const COMMIT_SUMMARY_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_summary_placeholder");
+    pub(crate) const COMMIT_SCOPE_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_scope_placeholder");
+    pub(crate) const SCHEDULE_NAME_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_name_placeholder");
+    pub(crate) const SCHEDULE_VALUE_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_value_placeholder");
+    pub(crate) const SCHEDULE_AGENT_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_agent_placeholder");
+    pub(crate) const SCHEDULE_PROMPT_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_prompt_placeholder");
+    pub(crate) const GIT_WRITE_PROTOCOL_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.git_write_protocol_unavailable");
 
-    pub(crate) const COMMIT_SCOPE_NONE: &str = "无范围";
-    pub(crate) const SCHEDULE_INTERVAL: &str = "固定周期";
-    pub(crate) const SCHEDULE_HEARTBEAT: &str = "空闲心跳";
-    pub(crate) const SCHEDULE_INTERVAL_SECONDS: &str = "间隔秒数（60 ~ 2592000）";
-    pub(crate) const SCHEDULE_CRON_EXAMPLE: &str = "cron 表达式，例如 0 3 * * *";
-    pub(crate) const SCHEDULE_HEARTBEAT_SECONDS: &str = "心跳间隔秒数（30 ~ 2592000）";
-    pub(crate) const SCHEDULE_CADENCE_REQUIRED: &str = "请填写调度节奏取值";
-    pub(crate) const SCHEDULE_INTEGER_REQUIRED: &str = "间隔必须是整数秒";
+    pub(crate) const COMMIT_SCOPE_NONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_scope_none");
+    pub(crate) const SCHEDULE_INTERVAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_interval");
+    pub(crate) const SCHEDULE_HEARTBEAT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_heartbeat");
+    pub(crate) const SCHEDULE_INTERVAL_SECONDS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_interval_seconds");
+    pub(crate) const SCHEDULE_CRON_EXAMPLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_cron_example");
+    pub(crate) const SCHEDULE_HEARTBEAT_SECONDS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_heartbeat_seconds");
+    pub(crate) const SCHEDULE_CADENCE_REQUIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_cadence_required");
+    pub(crate) const SCHEDULE_INTEGER_REQUIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_integer_required");
+    #[allow(dead_code)]
     pub(crate) fn schedule_interval_invalid(error: impl std::fmt::Display) -> String {
-        format!("间隔不在协议允许区间：{error}")
+        schedule_interval_invalid_source(error.to_string()).render()
     }
+    pub(crate) fn schedule_interval_invalid_source(
+        error: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.schedule_interval_invalid")
+            .with_raw("error", error)
+    }
+    #[allow(dead_code)]
     pub(crate) fn schedule_cron_invalid(error: impl std::fmt::Display) -> String {
-        format!("cron 表达式非法：{error}")
+        schedule_cron_invalid_source(error.to_string()).render()
     }
+    pub(crate) fn schedule_cron_invalid_source(
+        error: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.schedule_cron_invalid")
+            .with_raw("error", error)
+    }
+    #[allow(dead_code)]
     pub(crate) fn schedule_name_invalid(error: impl std::fmt::Display) -> String {
-        format!("名称非法：{error}")
+        schedule_name_invalid_source(error.to_string()).render()
+    }
+    pub(crate) fn schedule_name_invalid_source(
+        error: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.schedule_name_invalid")
+            .with_raw("error", error)
     }
     pub(crate) fn schedule_total(first: impl std::fmt::Display) -> String {
-        format!("共 {} 条调度定义", first)
+        crate::i18n::tf("legacy.e2.f.schedule_total", &[("", (first).to_string())])
     }
-    pub(crate) const SCHEDULE_CREATE: &str = "新建调度";
-    pub(crate) const SCHEDULE_EMPTY: &str = "当前工作区还没有调度定义";
-    pub(crate) const SCHEDULE_ACTIVE: &str = "运行中";
-    pub(crate) const SCHEDULE_DISABLED: &str = "已停用";
-    pub(crate) const SCHEDULE_EXPIRED: &str = "已过期";
+    pub(crate) const SCHEDULE_CREATE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_create");
+    pub(crate) const SCHEDULE_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_empty");
+    pub(crate) const SCHEDULE_ACTIVE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("inbox.filterRunning");
+    pub(crate) const SCHEDULE_DISABLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_disabled");
+    pub(crate) const SCHEDULE_EXPIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_expired");
     pub(crate) fn schedule_timing(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
         third: impl std::fmt::Display,
     ) -> String {
-        format!("{} · 下次 {}{}", first, second, third)
+        crate::i18n::tf(
+            "legacy.e2.f.schedule_timing",
+            &[
+                ("", (first).to_string()),
+                ("", (second).to_string()),
+                ("", (third).to_string()),
+            ],
+        )
     }
-    pub(crate) const SCHEDULE_UNPLANNED: &str = "未排期";
+    pub(crate) const SCHEDULE_UNPLANNED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_unplanned");
     pub(crate) fn schedule_last_run(first: impl std::fmt::Display) -> String {
-        format!(" · 上次 {}", first)
+        crate::i18n::tf(
+            "legacy.e2.f.schedule_last_run",
+            &[("", (first).to_string())],
+        )
     }
-    pub(crate) const SCHEDULE_DISABLE: &str = "停用";
-    pub(crate) const SCHEDULE_RESUME: &str = "恢复";
-    pub(crate) const SCHEDULE_RUN_NOW: &str = "立即运行";
-    pub(crate) const SCHEDULE_DELETE: &str = "删除";
-    pub(crate) const SCHEDULE_CRON_TIMING: &str = "cron 的下三次运行时间由守护进程在创建后返回";
+    pub(crate) const SCHEDULE_DISABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_disable");
+    pub(crate) const SCHEDULE_RESUME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("sidebar.restore");
+    pub(crate) const SCHEDULE_RUN_NOW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_run_now");
+    pub(crate) const SCHEDULE_DELETE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.delete");
+    pub(crate) const SCHEDULE_CRON_TIMING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_cron_timing");
     pub(crate) fn schedule_expected_run(at: impl std::fmt::Display) -> String {
-        format!("预计运行：{at}")
+        crate::i18n::tf(
+            "legacy.e2.f.schedule_expected_run",
+            &[("at", at.to_string())],
+        )
     }
-    pub(crate) const SCHEDULE_SUBMIT: &str = "提交调度";
+    pub(crate) const SCHEDULE_SUBMIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_submit");
     pub(crate) fn schedule_every_seconds(every_seconds: impl std::fmt::Display) -> String {
-        format!("每 {every_seconds} 秒")
+        crate::i18n::tf(
+            "legacy.e2.f.schedule_every_seconds",
+            &[("every_seconds", every_seconds.to_string())],
+        )
     }
     pub(crate) fn schedule_heartbeat_seconds(every_seconds: impl std::fmt::Display) -> String {
-        format!("心跳 {every_seconds} 秒")
+        crate::i18n::tf(
+            "legacy.e2.f.schedule_heartbeat_seconds",
+            &[("every_seconds", every_seconds.to_string())],
+        )
     }
-    pub(crate) const SECTION_APPEARANCE: &str = "外观与主题";
-    pub(crate) const SECTION_FONTS: &str = "字体与排版";
-    pub(crate) const SECTION_AGENTS: &str = "代理与路由器";
-    pub(crate) const SECTION_WORKSPACE: &str = "工作区与 Git";
-    pub(crate) const SECTION_SECURITY: &str = "安全与审批红线";
-    pub(crate) const SECTION_REMOTE: &str = "移动遥控与配对";
-    pub(crate) const SECTION_SHORTCUTS: &str = "快捷键与关于";
-    pub(crate) const SETTING_THEME: &str = "主题模式";
-    pub(crate) const SETTING_LOCALE: &str = "界面语言";
-    pub(crate) const SETTING_ACCENT: &str = "主题强调色";
-    pub(crate) const SETTING_DENSITY: &str = "界面密度";
-    pub(crate) const SETTING_LINE_HEIGHT: &str = "正文行距";
-    pub(crate) const SETTING_TIMESTAMPS: &str = "时间戳显示风格";
-    pub(crate) const SETTING_PANEL_WIDTH: &str = "侧栏宽度重置";
-    pub(crate) const SETTING_REDUCE_MOTION: &str = "减弱动效";
-    pub(crate) const SETTING_UI_FONT: &str = "界面字体";
-    pub(crate) const SETTING_UI_FONT_SIZE: &str = "UI 字号";
-    pub(crate) const SETTING_CODE_FOLLOW: &str = "代码字体跟随界面字体";
-    pub(crate) const SETTING_CODE_FONT: &str = "代码字体";
-    pub(crate) const SETTING_CODE_FONT_SIZE: &str = "代码字号";
-    pub(crate) const SETTING_TAB_SIZE: &str = "制表符宽度";
-    pub(crate) const SETTING_LINE_NUMBERS: &str = "显示代码行号";
-    pub(crate) const SETTING_WRAP: &str = "自动换行";
-    pub(crate) const SETTING_LIGATURES: &str = "连字";
-    pub(crate) const SETTING_ENVIRONMENT: &str = "协同与原生直连检测";
-    pub(crate) const SETTING_PROBE_INTERVAL: &str = "后台健康探测间隔";
-    pub(crate) const SETTING_COMPRESSION: &str = "上下文压缩建议阈值";
-    pub(crate) const SETTING_CLI_HEALTH: &str = "原生代理健康清单";
-    pub(crate) const SETTING_DEFAULT_BRANCH: &str = "默认基准分支";
-    pub(crate) const SETTING_WORKTREE_LOCATION: &str = "隔离工作树创建目录规则";
-    pub(crate) const SETTING_SHARED_CARGO: &str = "跨工作树共享 Rust 编译缓存";
-    pub(crate) const SETTING_CLOSE_WARNING: &str = "关闭前未提交提醒";
-    pub(crate) const SETTING_AUTO_CHECKPOINT: &str = "自动保存检查点";
-    pub(crate) const SETTING_COMMIT_EMOJI: &str = "提交表情前缀";
-    pub(crate) const SETTING_PERMISSION: &str = "默认权限档位";
-    pub(crate) const SETTING_COMMAND_TIMEOUT: &str = "命令执行超时限制";
-    pub(crate) const SETTING_REDACT_HOME: &str = "界面主目录脱敏折叠";
-    pub(crate) const SETTING_REDLINE: &str = "高危破坏性命令只读锁";
-    pub(crate) const SETTING_LAN: &str = "局域网直连服务";
-    pub(crate) const SETTING_IDLE_LOCK: &str = "空闲自动锁定超时";
-    pub(crate) const SETTING_PAIRING: &str = "二维码与 6 位动态配对码";
-    pub(crate) const SETTING_DEVICES: &str = "已授权手机在线列表";
-    pub(crate) const SETTING_SHORTCUTS: &str = "分类快捷键对照表";
-    pub(crate) const SETTING_VERSIONS: &str = "版本与协议信息";
-    pub(crate) const SETTING_ONBOARDING: &str = "重开新手三步引导";
-    pub(crate) const SETTING_PALETTE: &str = "7 级色彩令牌自检表";
-    pub(crate) const SETTING_RESET_ALL: &str = "恢复全部默认设置";
-    pub(crate) const THEME_DARK: &str = "纯黑深色";
-    pub(crate) const THEME_LIGHT: &str = "纯净浅色";
-    pub(crate) const THEME_SYSTEM: &str = "跟随系统";
-    pub(crate) const ACCENT_JADE: &str = "翡翠";
-    pub(crate) const ACCENT_OCEAN: &str = "海洋";
-    pub(crate) const ACCENT_VIOLET: &str = "紫罗兰";
-    pub(crate) const ACCENT_AMBER: &str = "琥珀";
-    pub(crate) const ACCENT_ROSE: &str = "玫瑰";
-    pub(crate) const ACCENT_CYAN: &str = "青蓝";
-    pub(crate) const ACCENT_CUSTOM: &str = "自定义";
-    pub(crate) const DENSITY_COMPACT: &str = "紧凑";
-    pub(crate) const DENSITY_COMFORTABLE: &str = "舒适";
-    pub(crate) const DENSITY_STANDARD: &str = "标准";
-    pub(crate) const DENSITY_RELAXED: &str = "宽松";
-    pub(crate) const TIME_RELATIVE: &str = "相对时间";
-    pub(crate) const TIME_ABSOLUTE: &str = "绝对时间";
-    pub(crate) const WORKTREE_SIBLING: &str = "同级目录";
-    pub(crate) const WORKTREE_CENTRAL: &str = "集中管理";
-    pub(crate) const PERMISSION_PLAN: &str = "计划";
-    pub(crate) const PERMISSION_READ: &str = "只读";
-    pub(crate) const PERMISSION_ASK: &str = "询问";
-    pub(crate) const PERMISSION_EDIT: &str = "自动编辑";
-    pub(crate) const PERMISSION_FULL: &str = "完全访问";
-    pub(crate) const SECONDS_15: &str = "15 秒";
-    pub(crate) const SECONDS_30: &str = "30 秒";
-    pub(crate) const SECONDS_60: &str = "60 秒";
-    pub(crate) const ENVIRONMENT_MAGPIE_SHARED: &str = "Magpie 托管（共享路由）";
-    pub(crate) const ENVIRONMENT_STANDALONE: &str = "原生独立直连";
-    pub(crate) const ENVIRONMENT_UNKNOWN: &str = "场景未知";
-    pub(crate) const DIAGNOSTICS_UNPROBED: &str = "尚未探测";
-    pub(crate) const ENVIRONMENT_MODE_HINT: &str =
-        "Magpie 已安装时走共享网关；缺失时无缝降级为原生目录扫描";
-    pub(crate) const DIAGNOSTICS_RESCAN: &str = "重新探测";
-    pub(crate) const PERSISTENCE_ONLY: &str = "仅配置持久化（待运行态接入）";
-    pub(crate) const FONT_PREVIEW_ONLY: &str = "预览即时更新，其余界面待运行态接入";
-    pub(crate) const COMPRESSION_HINT: &str = "当前协议没有压缩建议阈值的设置字段";
-    pub(crate) const COMPRESSION_READ_ONLY: &str = "只读：暂无持久化字段";
-    pub(crate) const DIAGNOSTICS_RESCAN_HINT: &str = "尚未探测：点击上方「重新探测」";
-    pub(crate) const DIAGNOSTICS_CLI_EMPTY: &str = "未探测到任何原生 CLI";
-    pub(crate) const VERSION_UNKNOWN: &str = "版本未知";
-    pub(crate) const CLI_INSTALLED: &str = "已安装";
-    pub(crate) const CLI_NOT_INSTALLED: &str = "未安装";
-    pub(crate) const THEME_MODE_HINT: &str = "纯黑深色 / 纯净浅色 / 跟随系统";
-    pub(crate) const LOCALE_HINT: &str = "可扩展语言注册表；点击切换并随偏好持久化";
-    pub(crate) const ACCENT_CUSTOM_HINT: &str = "当前使用自定义强调色";
-    pub(crate) const ACCENT_HEX_HINT: &str = "输入 #RRGGBB 后应用自定义强调色";
-    pub(crate) const ACCENT_HEX_FORMAT: &str = "#RRGGBB";
-    pub(crate) const ACCENT_HEX_INVALID: &str = "请输入 # 开头的 6 位十六进制色值";
-    pub(crate) const ACCENT_HEX_APPLY: &str = "应用色值";
-    pub(crate) const ACCENT_PRESET_HINT: &str = "6 款预设与 Web/移动端同源";
-    pub(crate) const DENSITY_HINT: &str = "紧凑适合小屏与长列表";
-    pub(crate) const PANEL_WIDTH_HINT: &str = "恢复设计令牌默认宽度";
-    pub(crate) const RESET: &str = "重置";
-    pub(crate) const REDUCE_MOTION_HINT: &str = "关闭主题过渡与位移动效，仅保留即时状态变化";
-    pub(crate) const FONT_LXGW: &str = "霞鹜文楷";
-    pub(crate) const FONT_SYSTEM_SANS: &str = "系统无衬线";
-    pub(crate) const TAB_TWO_SPACES: &str = "2 空格";
-    pub(crate) const TAB_FOUR_SPACES: &str = "4 空格";
-    pub(crate) const UI_FONT_HINT: &str = "字体族改变会立即刷新全局排版配置";
-    pub(crate) const UI_FONT_SIZE_HINT: &str = "12~17px，改动同时刷新窗口 rem 基准";
-    pub(crate) const CODE_FOLLOWS_UI: &str = "代码样张使用界面字体族，代码字号仍可单独调节";
-    pub(crate) const CODE_INDEPENDENT: &str = "独立选择代码字体，预览即时更新";
-    pub(crate) const FOLLOW: &str = "跟随";
-    pub(crate) const CODE_FOLLOW_DISABLED_HINT: &str = "当前已跟随界面字体";
-    pub(crate) const FONT_PREVIEW_UI: &str = "界面样张  Soxu 工作台 Aa 0123";
-    pub(crate) const FONT_PREVIEW_CODE: &str =
-        "let message = \"你好，Soxu\";\nprintln!(\"{message}\");";
-    pub(crate) const MINUTES_5: &str = "5 分钟";
-    pub(crate) const MINUTES_15: &str = "15 分钟";
-    pub(crate) const MINUTES_30: &str = "30 分钟";
-    pub(crate) const IDLE_LOCK_HINT: &str = "移动端无操作超过该时长后自动锁定并重新验证";
-    pub(crate) const PAIRING_SETTING_HINT: &str =
-        "在配对弹窗中生成一次性载荷、查看倒计时并吊销设备";
-    pub(crate) const OPEN_PAIRING: &str = "打开配对弹窗";
-    pub(crate) const DEVICES_EMPTY: &str = "还没有已授权设备";
-    pub(crate) const DEVICE_REVOKED: &str = "已吊销";
-    pub(crate) const ONLINE: &str = "在线";
-    pub(crate) const OFFLINE: &str = "离线";
+    pub(crate) const SECTION_APPEARANCE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.section_appearance");
+    pub(crate) const SECTION_FONTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.section_fonts");
+    pub(crate) const SECTION_AGENTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.section.magpie");
+    pub(crate) const SECTION_WORKSPACE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.section_workspace");
+    pub(crate) const SECTION_SECURITY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.section.security");
+    pub(crate) const SECTION_REMOTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.section.mobile");
+    pub(crate) const SECTION_SHORTCUTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.section.about");
+    pub(crate) const SETTING_THEME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_theme");
+    pub(crate) const SETTING_LOCALE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("appearance.languageLabel");
+    pub(crate) const SETTING_ACCENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("appearance.accentHeading");
+    pub(crate) const SETTING_DENSITY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_density");
+    pub(crate) const SETTING_LINE_HEIGHT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_line_height");
+    pub(crate) const SETTING_TIMESTAMPS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_timestamps");
+    pub(crate) const SETTING_PANEL_WIDTH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_panel_width");
+    pub(crate) const SETTING_REDUCE_MOTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_reduce_motion");
+    pub(crate) const SETTING_UI_FONT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.font.ui_family");
+    pub(crate) const SETTING_UI_FONT_SIZE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_ui_font_size");
+    pub(crate) const SETTING_CODE_FOLLOW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.font.follow_ui");
+    pub(crate) const SETTING_CODE_FONT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.font.code_family");
+    pub(crate) const SETTING_CODE_FONT_SIZE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.font.code_size");
+    pub(crate) const SETTING_TAB_SIZE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_tab_size");
+    pub(crate) const SETTING_LINE_NUMBERS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_line_numbers");
+    pub(crate) const SETTING_WRAP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_wrap");
+    pub(crate) const SETTING_LIGATURES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_ligatures");
+    pub(crate) const SETTING_ENVIRONMENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_environment");
+    pub(crate) const SETTING_PROBE_INTERVAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_probe_interval");
+    pub(crate) const SETTING_COMPRESSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_compression");
+    pub(crate) const SETTING_CLI_HEALTH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_cli_health");
+    pub(crate) const SETTING_DEFAULT_BRANCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_default_branch");
+    pub(crate) const SETTING_WORKTREE_LOCATION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_worktree_location");
+    pub(crate) const SETTING_SHARED_CARGO: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_shared_cargo");
+    pub(crate) const SETTING_CLOSE_WARNING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_close_warning");
+    pub(crate) const SETTING_AUTO_CHECKPOINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_auto_checkpoint");
+    pub(crate) const SETTING_COMMIT_EMOJI: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_commit_emoji");
+    pub(crate) const SETTING_PERMISSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_permission");
+    pub(crate) const SETTING_COMMAND_TIMEOUT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_command_timeout");
+    pub(crate) const SETTING_REDACT_HOME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_redact_home");
+    pub(crate) const SETTING_REDLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_redline");
+    pub(crate) const SETTING_LAN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_lan");
+    pub(crate) const SETTING_IDLE_LOCK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_idle_lock");
+    pub(crate) const SETTING_PAIRING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_pairing");
+    pub(crate) const SETTING_DEVICES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_devices");
+    pub(crate) const SETTING_SHORTCUTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_shortcuts");
+    pub(crate) const SETTING_VERSIONS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_versions");
+    pub(crate) const SETTING_ONBOARDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_onboarding");
+    pub(crate) const SETTING_PALETTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_palette");
+    pub(crate) const SETTING_RESET_ALL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.setting_reset_all");
+    pub(crate) const THEME_DARK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("appearance.themeDarkTitle");
+    pub(crate) const THEME_LIGHT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("appearance.themeLightTitle");
+    pub(crate) const THEME_SYSTEM: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("appearance.themeSystemTitle");
+    pub(crate) const ACCENT_JADE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_jade");
+    pub(crate) const ACCENT_OCEAN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_ocean");
+    pub(crate) const ACCENT_VIOLET: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_violet");
+    pub(crate) const ACCENT_AMBER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_amber");
+    pub(crate) const ACCENT_ROSE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_rose");
+    pub(crate) const ACCENT_CYAN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_cyan");
+    pub(crate) const ACCENT_CUSTOM: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("appearance.accentCustom");
+    pub(crate) const DENSITY_COMPACT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.state.density_compact");
+    pub(crate) const DENSITY_COMFORTABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.state.density_comfortable");
+    pub(crate) const DENSITY_STANDARD: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.density_standard");
+    pub(crate) const DENSITY_RELAXED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.density_relaxed");
+    pub(crate) const TIME_RELATIVE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.time_relative");
+    pub(crate) const TIME_ABSOLUTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.time_absolute");
+    pub(crate) const WORKTREE_SIBLING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.worktree_sibling");
+    pub(crate) const WORKTREE_CENTRAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.worktree_central");
+    pub(crate) const PERMISSION_PLAN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.permission_plan");
+    pub(crate) const PERMISSION_READ: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.permission_read");
+    pub(crate) const PERMISSION_ASK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.permission_ask");
+    pub(crate) const PERMISSION_EDIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.permission_edit");
+    pub(crate) const PERMISSION_FULL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.permission_full");
+    pub(crate) const SECONDS_15: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.seconds_15");
+    pub(crate) const SECONDS_30: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.seconds_30");
+    pub(crate) const SECONDS_60: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.seconds_60");
+    pub(crate) const ENVIRONMENT_MAGPIE_SHARED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.environment_magpie_shared");
+    pub(crate) const ENVIRONMENT_STANDALONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.environment_standalone");
+    pub(crate) const ENVIRONMENT_UNKNOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.environment_unknown");
+    pub(crate) const DIAGNOSTICS_UNPROBED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_unprobed");
+    pub(crate) const ENVIRONMENT_MODE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.environment_mode_hint");
+    pub(crate) const DIAGNOSTICS_RESCAN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_rescan");
+    pub(crate) const PERSISTENCE_ONLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.persistence_only");
+    pub(crate) const FONT_PREVIEW_ONLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.font_preview_only");
+    pub(crate) const COMPRESSION_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.compression_hint");
+    pub(crate) const COMPRESSION_READ_ONLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.compression_read_only");
+    pub(crate) const DIAGNOSTICS_RESCAN_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_rescan_hint");
+    pub(crate) const DIAGNOSTICS_CLI_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_cli_empty");
+    pub(crate) const VERSION_UNKNOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.version_unknown");
+    pub(crate) const CLI_INSTALLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.cli_installed");
+    pub(crate) const CLI_NOT_INSTALLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.cli_not_installed");
+    pub(crate) const THEME_MODE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.theme_mode_hint");
+    pub(crate) const LOCALE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.locale_hint");
+    pub(crate) const ACCENT_CUSTOM_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_custom_hint");
+    pub(crate) const ACCENT_HEX_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_hex_hint");
+    pub(crate) const ACCENT_HEX_FORMAT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_hex_format");
+    pub(crate) const ACCENT_HEX_INVALID: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_hex_invalid");
+    pub(crate) const ACCENT_HEX_APPLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_hex_apply");
+    pub(crate) const ACCENT_PRESET_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.accent_preset_hint");
+    pub(crate) const DENSITY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.density_hint");
+    pub(crate) const PANEL_WIDTH_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.panel_width_hint");
+    pub(crate) const RESET: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.reset");
+    pub(crate) const REDUCE_MOTION_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.reduce_motion_hint");
+    pub(crate) const FONT_LXGW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.font_lxgw");
+    pub(crate) const FONT_SYSTEM_SANS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.font_system_sans");
+    pub(crate) const TAB_TWO_SPACES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.tab_two_spaces");
+    pub(crate) const TAB_FOUR_SPACES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.tab_four_spaces");
+    pub(crate) const UI_FONT_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.ui_font_hint");
+    pub(crate) const UI_FONT_SIZE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.ui_font_size_hint");
+    pub(crate) const CODE_FOLLOWS_UI: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.code_follows_ui");
+    pub(crate) const CODE_INDEPENDENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.code_independent");
+    pub(crate) const FOLLOW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.follow");
+    pub(crate) const CODE_FOLLOW_DISABLED_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.code_follow_disabled_hint");
+    pub(crate) const FONT_PREVIEW_UI: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.font_preview_ui");
+    pub(crate) const FONT_PREVIEW_CODE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.font_preview_code");
+    pub(crate) const MINUTES_5: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.minutes_5");
+    pub(crate) const MINUTES_15: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.minutes_15");
+    pub(crate) const MINUTES_30: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.minutes_30");
+    pub(crate) const IDLE_LOCK_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.idle_lock_hint");
+    pub(crate) const PAIRING_SETTING_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_setting_hint");
+    pub(crate) const OPEN_PAIRING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.open_pairing");
+    pub(crate) const DEVICES_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.devices_empty");
+    pub(crate) const DEVICE_REVOKED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.device_revoked");
+    pub(crate) const ONLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.online");
+    pub(crate) const OFFLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.offline");
     pub(crate) fn authorized_phone_list(
         online: impl std::fmt::Display,
         first: impl std::fmt::Display,
     ) -> String {
-        format!("已授权手机在线列表（{online} / {} 在线）", first)
+        crate::i18n::tf(
+            "legacy.e2.f.authorized_phone_list",
+            &[("online", online.to_string()), ("", (first).to_string())],
+        )
     }
-    pub(crate) const SECONDS_120: &str = "120 秒";
-    pub(crate) const SECONDS_300: &str = "300 秒";
-    pub(crate) const TIME_UNLIMITED: &str = "无限制";
-    pub(crate) const REDLINE_LOCKED: &str = "高危破坏性命令只读锁（不可关闭）";
-    pub(crate) const REDLINE_HINT: &str =
-        "删除、格式化、重置未合并提交等动作固定走审批票据与 Safety 快照，不提供偏好开关";
-    pub(crate) const RESET_DEFAULTS: &str = "恢复默认";
-    pub(crate) const SHORTCUT_RECORD_HINT: &str = "请选择未占用的主修饰键 + Shift + 字母";
-    pub(crate) const SURFACE_INSET: &str = "最底层画布内嵌";
-    pub(crate) const SURFACE_CANVAS: &str = "主画布";
-    pub(crate) const SURFACE_SIDEBAR: &str = "侧栏/导航轨";
-    pub(crate) const SURFACE_CARD: &str = "卡片与面板";
-    pub(crate) const SURFACE_RAISED: &str = "浮起表面";
-    pub(crate) const SURFACE_FLOATING: &str = "浮层与对话框";
-    pub(crate) const SURFACE_TERMINAL: &str = "终端与命令输出";
-    pub(crate) const SHORTCUT_GROUP_SEARCH: &str = "全局搜索";
-    pub(crate) const SHORTCUT_GROUP_NAVIGATION: &str = "布局与导航";
-    pub(crate) const SHORTCUT_GROUP_COMPOSER: &str = "输入舱与审阅";
-    pub(crate) const SHORTCUT_SEARCH: &str = "打开全局搜索";
-    pub(crate) const SHORTCUT_RESULT_MOVE: &str = "移动搜索结果选中项";
-    pub(crate) const SHORTCUT_RESULT_GROUP: &str = "跳到相邻搜索分组";
-    pub(crate) const SHORTCUT_TOGGLE_SIDEBAR: &str = "切换左侧栏";
-    pub(crate) const SHORTCUT_TOGGLE_INSPECTOR: &str = "切换右侧检视器";
-    pub(crate) const SHORTCUT_CYCLE_TABS: &str = "切换会话页签";
-    pub(crate) const SHORTCUT_CLOSE_TAB: &str = "关闭当前会话页签";
-    pub(crate) const SHORTCUT_SEND: &str = "发送或按当前模式投递";
-    pub(crate) const SHORTCUT_NEWLINE: &str = "插入换行";
-    pub(crate) const SHORTCUT_QUEUE: &str = "运行中将消息入队";
-    pub(crate) const SHORTCUT_STEER: &str = "运行中纠偏";
-    pub(crate) const SHORTCUT_INTERRUPT: &str = "运行中中断并投递";
-    pub(crate) const SHORTCUT_REVIEW_TAB: &str = "切换检视器页签";
-    pub(crate) const SHORTCUT_REVIEW_FILTER: &str = "聚焦检视器过滤框";
-    pub(crate) const SHORTCUT_EXTRA_HINT: &str =
-        "全局搜索默认快捷键始终可用；录制的附加键仅本次启动有效";
-    pub(crate) const VERSIONS_HINT: &str = "桌面端与守护进程协议版本必须一致，否则握手会失败";
+    pub(crate) const SECONDS_120: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.seconds_120");
+    pub(crate) const SECONDS_300: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.seconds_300");
+    pub(crate) const TIME_UNLIMITED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.time_unlimited");
+    pub(crate) const REDLINE_LOCKED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.redline_locked");
+    pub(crate) const REDLINE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.redline_hint");
+    pub(crate) const RESET_DEFAULTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.reset_defaults");
+    pub(crate) const SHORTCUT_RECORD_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_record_hint");
+    pub(crate) const SURFACE_INSET: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_inset");
+    pub(crate) const SURFACE_CANVAS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_canvas");
+    pub(crate) const SURFACE_SIDEBAR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_sidebar");
+    pub(crate) const SURFACE_CARD: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_card");
+    pub(crate) const SURFACE_RAISED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_raised");
+    pub(crate) const SURFACE_FLOATING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_floating");
+    pub(crate) const SURFACE_TERMINAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.surface_terminal");
+    pub(crate) const SHORTCUT_GROUP_SEARCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_group_search");
+    pub(crate) const SHORTCUT_GROUP_NAVIGATION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_group_navigation");
+    pub(crate) const SHORTCUT_GROUP_COMPOSER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_group_composer");
+    pub(crate) const SHORTCUT_SEARCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_search");
+    pub(crate) const SHORTCUT_RESULT_MOVE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_result_move");
+    pub(crate) const SHORTCUT_RESULT_GROUP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_result_group");
+    pub(crate) const SHORTCUT_TOGGLE_SIDEBAR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_toggle_sidebar");
+    pub(crate) const SHORTCUT_TOGGLE_INSPECTOR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_toggle_inspector");
+    pub(crate) const SHORTCUT_CYCLE_TABS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_cycle_tabs");
+    pub(crate) const SHORTCUT_CLOSE_TAB: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_close_tab");
+    pub(crate) const SHORTCUT_SEND: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_send");
+    pub(crate) const SHORTCUT_NEWLINE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_newline");
+    pub(crate) const SHORTCUT_QUEUE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_queue");
+    pub(crate) const SHORTCUT_STEER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_steer");
+    pub(crate) const SHORTCUT_INTERRUPT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_interrupt");
+    pub(crate) const SHORTCUT_REVIEW_TAB: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_review_tab");
+    pub(crate) const SHORTCUT_REVIEW_FILTER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_review_filter");
+    pub(crate) const SHORTCUT_EXTRA_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.shortcut_extra_hint");
+    pub(crate) const VERSIONS_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.versions_hint");
     pub(crate) fn desktop_version(first: impl std::fmt::Display) -> String {
-        format!("桌面端 {}", first)
+        crate::i18n::tf("legacy.e2.f.desktop_version", &[("", (first).to_string())])
     }
     pub(crate) fn protocol_version(first: impl std::fmt::Display) -> String {
-        format!("协议 v{}", first)
+        crate::i18n::tf("legacy.e2.f.protocol_version", &[("", (first).to_string())])
     }
-    pub(crate) const ONBOARDING_REOPEN_HINT: &str = "清除本机完成标记后立即重新展示引导卡片";
-    pub(crate) const ONBOARDING_REOPEN: &str = "重新引导";
-    pub(crate) const PALETTE_SELF_CHECK_HINT: &str = "显示纯黑主题七级表面的令牌值";
-    pub(crate) const PALETTE_EXPAND: &str = "展开色彩令牌";
-    pub(crate) const PALETTE_COLLAPSE: &str = "收起色彩令牌";
-    pub(crate) const RESET_ALL_HINT: &str = "保留当前界面语言，其余偏好回到设计默认值";
-    pub(crate) const WORKSPACE_WRITE_HINT: &str =
-        "以上开关只改偏好；实际写入仍需经过审批红线与票据校验";
-    pub(crate) const SETTINGS_NO_MATCH: &str = "没有匹配的分区";
-    pub(crate) const SETTINGS_TITLE: &str = "设置";
-    pub(crate) const SETTINGS_CLOSE: &str = "关闭设置";
-    pub(crate) const DIAGNOSTICS_COPY_EMPTY: &str = "暂无可复制的诊断";
-    pub(crate) const DIAGNOSTICS_COPY_HINT: &str = "请先点击「重新探测」";
-    pub(crate) const DIAGNOSTICS_COPIED: &str = "环境摘要已复制";
-    pub(crate) const COMMIT_GATE_FAILED: &str = "提交门禁未通过";
-    pub(crate) const COMMIT_GATE_HINT: &str = "请补齐简述、勾选文件并确保范围只含 [a-z0-9_/-]";
-    pub(crate) const COMMIT_PLAN_STALE: &str = "提交计划已失效";
-    pub(crate) const GIT_REPREVIEW_HINT: &str = "请重新生成预演后再执行";
-    pub(crate) const REWIND_SELECT_FIRST: &str = "请先选择回退目标";
-    pub(crate) const REWIND_PLAN_UNAVAILABLE: &str = "回退计划不可用";
-    pub(crate) const REWIND_REPREVIEW_HINT: &str = "请重新生成回退计划";
+    pub(crate) const ONBOARDING_REOPEN_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_reopen_hint");
+    pub(crate) const ONBOARDING_REOPEN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_reopen");
+    pub(crate) const PALETTE_SELF_CHECK_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.palette_self_check_hint");
+    pub(crate) const PALETTE_EXPAND: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.palette_expand");
+    pub(crate) const PALETTE_COLLAPSE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.palette_collapse");
+    pub(crate) const RESET_ALL_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.reset_all_hint");
+    pub(crate) const WORKSPACE_WRITE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.workspace_write_hint");
+    pub(crate) const SETTINGS_NO_MATCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.settings_no_match");
+    pub(crate) const SETTINGS_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("mobile.navSettings");
+    pub(crate) const SETTINGS_CLOSE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.settings_close");
+    pub(crate) const DIAGNOSTICS_COPY_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_copy_empty");
+    pub(crate) const DIAGNOSTICS_COPY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_copy_hint");
+    pub(crate) const DIAGNOSTICS_COPIED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_copied");
+    pub(crate) const COMMIT_GATE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_gate_failed");
+    pub(crate) const COMMIT_GATE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_gate_hint");
+    pub(crate) const COMMIT_PLAN_STALE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_plan_stale");
+    pub(crate) const GIT_REPREVIEW_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.git_repreview_hint");
+    pub(crate) const REWIND_SELECT_FIRST: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_select_first");
+    pub(crate) const REWIND_PLAN_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_plan_unavailable");
+    pub(crate) const REWIND_REPREVIEW_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_repreview_hint");
     pub(crate) fn commit_first_line(first: impl std::fmt::Display) -> String {
-        format!("首行：{}", first)
+        crate::i18n::tf(
+            "legacy.e2.f.commit_first_line",
+            &[("", (first).to_string())],
+        )
     }
     pub(crate) fn commit_file_count(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("变更文件（{} / {} 已勾选）", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.commit_file_count",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
-    pub(crate) const COMMIT_FILES_EMPTY: &str =
-        "右栏暂无可见变更：先在右栏 Diff 页签选择基准或刷新清单";
-    pub(crate) const COMMIT_FIRST_LINE_GATE: &str = "首行格式";
-    pub(crate) const COMMIT_SCOPE_GATE: &str = "范围合法";
-    pub(crate) const COMMIT_PATH_GATE: &str = "无个人路径";
-    pub(crate) const COMMIT_SECRET_GATE: &str = "密钥扫描";
-    pub(crate) const COMMIT_FORMAT_HINT: &str = "范围仅允许 [a-z0-9_/-]；首行 4~72 字";
-    pub(crate) const COMMIT_PLAN_IDLE: &str = "尚未生成提交计划：门禁通过后可预演";
-    pub(crate) const COMMIT_PLAN_LOADING: &str = "正在生成提交计划…";
+    pub(crate) const COMMIT_FILES_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_files_empty");
+    pub(crate) const COMMIT_FIRST_LINE_GATE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_first_line_gate");
+    pub(crate) const COMMIT_SCOPE_GATE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_scope_gate");
+    pub(crate) const COMMIT_PATH_GATE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_path_gate");
+    pub(crate) const COMMIT_SECRET_GATE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_secret_gate");
+    pub(crate) const COMMIT_FORMAT_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_format_hint");
+    pub(crate) const COMMIT_PLAN_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_plan_idle");
+    pub(crate) const COMMIT_PLAN_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_plan_loading");
     pub(crate) fn commit_plan_identity(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
         third: impl std::fmt::Display,
     ) -> String {
-        format!("计划 {} · 分支 {} · 父提交 {}", first, second, third)
+        crate::i18n::tf(
+            "legacy.e2.f.commit_plan_identity",
+            &[
+                ("", (first).to_string()),
+                ("", (second).to_string()),
+                ("", (third).to_string()),
+            ],
+        )
     }
     pub(crate) fn plan_blocker(first: impl std::fmt::Display) -> String {
-        format!("阻断：{}", first)
+        crate::i18n::tf("legacy.e2.f.plan_blocker", &[("", (first).to_string())])
     }
     pub(crate) fn commit_plan_requirements(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("提交校验：{} 个钩子 · 签名要求 {}", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.commit_plan_requirements",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
-    pub(crate) const YES: &str = "是";
-    pub(crate) const NO: &str = "否";
+    pub(crate) const YES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.yes");
+    pub(crate) const NO: crate::i18n::LocalizedStr = crate::i18n::LocalizedStr::new("legacy.e2.no");
     pub(crate) fn commit_plan_expiry(first: impl std::fmt::Display) -> String {
-        format!("计划有效期至 {}，过期需重新预演", first)
+        crate::i18n::tf(
+            "legacy.e2.f.commit_plan_expiry",
+            &[("", (first).to_string())],
+        )
     }
-    pub(crate) const COMMIT_PREVIEW_GATE_HINT: &str =
-        "执行前必须先预演：预演会固化本计划的文件集合与提交消息摘要";
-    pub(crate) const COMMIT_SELECTION_HINT: &str = "提交只影响勾选路径，未勾选的暂存变更保持原样";
-    pub(crate) const COMMIT_PREVIEW: &str = "生成预演";
-    pub(crate) const COMMIT_EXECUTE: &str = "立即提交";
-    pub(crate) const DIAGNOSTICS_UNAVAILABLE: &str = "当前守护进程未提供环境诊断能力";
-    pub(crate) const HISTORY_UNAVAILABLE: &str = "当前守护进程未提供原生历史能力";
-    pub(crate) const CAPABILITY_HINT: &str =
-        "请升级守护进程或等待连接恢复后重试；界面不会把未协商能力当作可用";
-    pub(crate) const PAIRING_CLAIMED: &str = "配对已认领";
-    pub(crate) const PAIRING_CLAIM_FAILED: &str = "认领配对失败";
-    pub(crate) const HISTORY_UNGROUPED: &str = "未分组";
-    pub(crate) const HISTORY_TURNS_UNAVAILABLE: &str = "协议未提供轮次数";
-    pub(crate) const DIAGNOSTICS_METRICS: &str = "四项指标";
-    pub(crate) const DIAGNOSTICS_MODE: &str = "环境模式";
-    pub(crate) const DIAGNOSTICS_GATEWAY: &str = "网关探测";
-    pub(crate) const DIAGNOSTICS_MCP: &str = "MCP 路由";
-    pub(crate) const DIAGNOSTICS_SKILLS: &str = "Skill 路由";
-    pub(crate) const CLI_HEALTH_MATRIX: &str = "双列健康矩阵";
-    pub(crate) const ENV_PRESENCE: &str = "启动环境变量透视（仅显示是否设置）";
-    pub(crate) const ENV_PRESENT: &str = "已设置";
-    pub(crate) const ENV_ABSENT: &str = "未设置";
-    pub(crate) const GIT_STATUS_LOADED: &str = "已读取 Git 操作状态";
-    pub(crate) const GIT_STATUS_FAILED: &str = "读取 Git 操作状态失败";
-    pub(crate) const GIT_TARGET_MISMATCH: &str = "守护进程返回的计划目标不匹配。请重新预演。";
-    pub(crate) const COMMIT_STATS_UNKNOWN: &str = "行数未提供";
-    pub(crate) const COMMIT_BODY_PLACEHOLDER: &str = "提交正文（可选）";
-    pub(crate) const REWIND_SCOPE_CHECKPOINT: &str = "从检查点恢复工作树";
-    pub(crate) const REWIND_SCOPE_SAFETY_TREE: &str = "从安全快照恢复工作树";
-    pub(crate) const REWIND_SCOPE_SAFETY_INDEX: &str = "从安全快照恢复暂存区";
-    pub(crate) const REWIND_SAFETY_ID: &str = "输入已有安全快照标识";
+    pub(crate) const COMMIT_PREVIEW_GATE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_preview_gate_hint");
+    pub(crate) const COMMIT_SELECTION_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_selection_hint");
+    pub(crate) const COMMIT_PREVIEW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_preview");
+    pub(crate) const COMMIT_EXECUTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_execute");
+    pub(crate) const DIAGNOSTICS_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_unavailable");
+    pub(crate) const HISTORY_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_unavailable");
+    pub(crate) const CAPABILITY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.capability_hint");
+    pub(crate) const PAIRING_CLAIMED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_claimed");
+    pub(crate) const PAIRING_CLAIM_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_claim_failed");
+    pub(crate) const HISTORY_UNGROUPED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_ungrouped");
+    pub(crate) const HISTORY_TURNS_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_turns_unavailable");
+    pub(crate) const DIAGNOSTICS_METRICS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_metrics");
+    pub(crate) const DIAGNOSTICS_MODE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_mode");
+    pub(crate) const DIAGNOSTICS_GATEWAY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_gateway");
+    pub(crate) const DIAGNOSTICS_MCP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_mcp");
+    pub(crate) const DIAGNOSTICS_SKILLS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_skills");
+    pub(crate) const CLI_HEALTH_MATRIX: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.cli_health_matrix");
+    pub(crate) const ENV_PRESENCE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.env_presence");
+    pub(crate) const ENV_PRESENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.env_present");
+    pub(crate) const ENV_ABSENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.env_absent");
+    pub(crate) const GIT_STATUS_LOADED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.git_status_loaded");
+    pub(crate) const GIT_STATUS_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.git_status_failed");
+    pub(crate) const GIT_TARGET_MISMATCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.git_target_mismatch");
+    pub(crate) const COMMIT_STATS_UNKNOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_stats_unknown");
+    pub(crate) const COMMIT_BODY_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_body_placeholder");
+    pub(crate) const REWIND_SCOPE_CHECKPOINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_scope_checkpoint");
+    pub(crate) const REWIND_SCOPE_SAFETY_TREE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_scope_safety_tree");
+    pub(crate) const REWIND_SCOPE_SAFETY_INDEX: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_scope_safety_index");
+    pub(crate) const REWIND_SAFETY_ID: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_safety_id");
     pub(crate) fn commit_toggle_file(path: &str) -> String {
-        format!("切换提交文件选择：{path}")
+        crate::i18n::tf(
+            "legacy.e2.f.commit_toggle_file",
+            &[("path", path.to_string())],
+        )
     }
-    pub(crate) const INBOX_APPROVAL_PENDING: &str = "待审批";
-    pub(crate) const INBOX_ANSWER_PENDING: &str = "待回答";
-    pub(crate) const ALL: &str = "全部";
-    pub(crate) const INBOX_APPROVAL: &str = "审批";
-    pub(crate) const INBOX_QUESTION: &str = "提问";
+    pub(crate) const INBOX_APPROVAL_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_approval_pending");
+    pub(crate) const INBOX_ANSWER_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_answer_pending");
+    pub(crate) const ALL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("inbox.filterAll");
+    pub(crate) const INBOX_APPROVAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("mobile.navApprovals");
+    pub(crate) const INBOX_QUESTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_question");
     pub(crate) fn rewind_checkpoint_label(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("Turn {} · {} 个文件", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.rewind_checkpoint_label",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
-    pub(crate) const INBOX_TITLE: &str = "待处理分诊";
+    pub(crate) const INBOX_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_title");
     pub(crate) fn unread_count(first: impl std::fmt::Display) -> String {
-        format!("未读 {}", first)
+        crate::i18n::tf("legacy.e2.f.unread_count", &[("", (first).to_string())])
     }
-    pub(crate) const INBOX_EMPTY: &str = "当前过滤下没有待处理条目";
-    pub(crate) const READ: &str = "已读";
-    pub(crate) const UNREAD: &str = "未读";
+    pub(crate) const INBOX_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_empty");
+    pub(crate) const READ: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.read");
+    pub(crate) const UNREAD: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.unread");
     pub(crate) fn inbox_project_session(
         project: impl std::fmt::Display,
         session_id: impl std::fmt::Display,
     ) -> String {
-        format!("{project} · 会话 {session_id}")
+        crate::i18n::tf(
+            "legacy.e2.f.inbox_project_session",
+            &[
+                ("project", project.to_string()),
+                ("session_id", session_id.to_string()),
+            ],
+        )
     }
     pub(crate) fn inbox_session(session_id: impl std::fmt::Display) -> String {
-        format!("会话 {session_id}")
+        crate::i18n::tf(
+            "legacy.e2.f.inbox_session",
+            &[("session_id", session_id.to_string())],
+        )
     }
-    pub(crate) const INBOX_JUMP: &str = "跳转会话";
-    pub(crate) const INBOX_MARK_READ: &str = "标为已读";
-    pub(crate) const LAN_ADDRESS_REDACTED: &str = "内网地址已折叠";
-    pub(crate) const ENVIRONMENT_MAGPIE: &str = "Magpie 托管";
-    pub(crate) const PROBE_AVAILABLE: &str = "可用";
-    pub(crate) const PROBE_MISSING: &str = "缺失";
-    pub(crate) const PROBE_UNREADABLE: &str = "不可读";
-    pub(crate) const PROBE_INVALID: &str = "格式非法";
-    pub(crate) const PROBE_UNCHECKED: &str = "未检测";
-    pub(crate) const DIAGNOSTICS_PRIVACY: &str = "只读 · 敏感键已脱敏 · 内网地址已折叠";
-    pub(crate) const DIAGNOSTICS_TITLE: &str = "本机启动环境与路由";
-    pub(crate) const DIAGNOSTICS_COPY: &str = "复制摘要";
-    pub(crate) const DIAGNOSTICS_IDLE: &str = "尚未请求诊断";
-    pub(crate) const DIAGNOSTICS_LOADING: &str = "正在探测本机环境…";
+    pub(crate) const INBOX_JUMP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_jump");
+    pub(crate) const INBOX_MARK_READ: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_mark_read");
+    pub(crate) const LAN_ADDRESS_REDACTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.lan_address_redacted");
+    pub(crate) const ENVIRONMENT_MAGPIE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.environment_magpie");
+    pub(crate) const PROBE_AVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.probe_available");
+    pub(crate) const PROBE_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.probe_missing");
+    pub(crate) const PROBE_UNREADABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.probe_unreadable");
+    pub(crate) const PROBE_INVALID: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.probe_invalid");
+    pub(crate) const PROBE_UNCHECKED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.probe_unchecked");
+    pub(crate) const DIAGNOSTICS_PRIVACY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_privacy");
+    pub(crate) const DIAGNOSTICS_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_title");
+    pub(crate) const DIAGNOSTICS_COPY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.timeline.copy_summary");
+    pub(crate) const DIAGNOSTICS_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_idle");
+    pub(crate) const DIAGNOSTICS_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_loading");
     pub(crate) fn gateway_reachable_latency(latency: impl std::fmt::Display) -> String {
-        format!("网关可达 {latency}ms")
+        crate::i18n::tf(
+            "legacy.e2.f.gateway_reachable_latency",
+            &[("latency", latency.to_string())],
+        )
     }
-    pub(crate) const GATEWAY_REACHABLE: &str = "网关可达";
-    pub(crate) const GATEWAY_UNREACHABLE: &str = "网关不可达";
-    pub(crate) const GATEWAY_UNCHECKED: &str = "网关未探测";
+    pub(crate) const GATEWAY_REACHABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.gateway_reachable");
+    pub(crate) const GATEWAY_UNREACHABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.gateway_unreachable");
+    pub(crate) const GATEWAY_UNCHECKED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.gateway_unchecked");
     pub(crate) fn mcp_counts(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("MCP 共享 {} / 直连 {}", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.mcp_counts",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
     pub(crate) fn skill_counts(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("Skill 路由 {} / 直连 {}", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.skill_counts",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
     pub(crate) fn inspector_mcp_entries(mcp_label: impl std::fmt::Display) -> String {
-        format!("MCP 服务清单：{mcp_label}")
+        crate::i18n::tf(
+            "legacy.e2.f.inspector_mcp_entries",
+            &[("mcp_label", mcp_label.to_string())],
+        )
     }
     pub(crate) fn inspector_skill_entries(label: impl std::fmt::Display) -> String {
-        format!("Skill 路由表：{label}")
+        crate::i18n::tf(
+            "legacy.e2.f.inspector_skill_entries",
+            &[("label", label.to_string())],
+        )
     }
-    pub(crate) const THINKING_SUPPORT: &str = "思考档";
-    pub(crate) const STEER_SUPPORT: &str = "热纠偏";
-    pub(crate) const HISTORY_SUPPORT: &str = "历史可读";
-    pub(crate) const HISTORY_TITLE: &str = "本机原生历史（只读）";
-    pub(crate) const HISTORY_FETCH: &str = "读取最近 50 条";
-    pub(crate) const CLI_CAPABILITY_MISSING: &str = "旧端未声明该能力";
-    pub(crate) const HISTORY_IDLE: &str = "尚未读取原生历史";
-    pub(crate) const HISTORY_LOADING: &str = "正在读取…";
-    pub(crate) const HISTORY_EMPTY: &str = "没有可读的原生历史条目";
+    pub(crate) const THINKING_SUPPORT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.thinking_support");
+    pub(crate) const STEER_SUPPORT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.composer.steer");
+    pub(crate) const HISTORY_SUPPORT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_support");
+    pub(crate) const HISTORY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_title");
+    pub(crate) const HISTORY_FETCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_fetch");
+    pub(crate) const CLI_CAPABILITY_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.cli_capability_missing");
+    pub(crate) const HISTORY_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_idle");
+    pub(crate) const HISTORY_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_loading");
+    pub(crate) const HISTORY_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_empty");
     pub(crate) fn environment_summary(first: impl std::fmt::Display) -> String {
-        format!("环境：{}", first)
+        crate::i18n::tf(
+            "legacy.e2.f.environment_summary",
+            &[("", (first).to_string())],
+        )
     }
     pub(crate) fn gateway_summary(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("网关：{} / 延迟 {}ms", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.gateway_summary",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
-    pub(crate) const REACHABLE: &str = "可达";
-    pub(crate) const UNREACHABLE: &str = "不可达";
+    pub(crate) const REACHABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.reachable");
+    pub(crate) const UNREACHABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.unreachable");
     pub(crate) fn mcp_summary(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
         third: impl std::fmt::Display,
     ) -> String {
-        format!("MCP：共享 {} / 直连 {} / 未知 {}", first, second, third)
+        crate::i18n::tf(
+            "legacy.e2.f.mcp_summary",
+            &[
+                ("", (first).to_string()),
+                ("", (second).to_string()),
+                ("", (third).to_string()),
+            ],
+        )
     }
     pub(crate) fn skill_summary(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
         third: impl std::fmt::Display,
     ) -> String {
-        format!("Skill：路由 {} / 直连 {} / 未知 {}", first, second, third)
+        crate::i18n::tf(
+            "legacy.e2.f.skill_summary",
+            &[
+                ("", (first).to_string()),
+                ("", (second).to_string()),
+                ("", (third).to_string()),
+            ],
+        )
     }
-    pub(crate) const ONBOARDING_SKIP: &str = "跳过引导";
-    pub(crate) const ONBOARDING_PREVIOUS: &str = "上一步";
-    pub(crate) const ONBOARDING_MAGPIE: &str = "Magpie 已接管";
-    pub(crate) const ONBOARDING_STANDALONE: &str = "未安装 Magpie · 原生直连";
-    pub(crate) const ONBOARDING_CLI_EMPTY: &str =
-        "未探测到已安装的原生 CLI（可稍后在设置第 3 分区重新探测）";
-    pub(crate) const PAIRING_CODE: &str = "一次性配对码";
-    pub(crate) const PAIRING_LOADING: &str = "正在申请配对载荷…";
-    pub(crate) const PAIRING_QR_HINT: &str =
-        "二维码图形待 Wave F 补齐；可输入 6 位码或粘贴 #offer= 链接";
-    pub(crate) const PAIRING_REFRESH: &str = "重新生成";
-    pub(crate) const PAIRING_LAN: &str = "局域网直连";
-    pub(crate) const PAIRING_RELAY: &str = "加密中继";
-    pub(crate) const PAIRING_LAN_HINT: &str = "同一局域网内直连，延迟最低；跨网段时请改用加密中继";
-    pub(crate) const PAIRING_RELAY_HINT: &str =
-        "经中继转发并端到端加密；首次握手会校验守护进程指纹";
-    pub(crate) const PAIRING_SUBMIT: &str = "提交配对请求";
-    pub(crate) const PAIRING_INPUT_HINT: &str = "输入 6 位码或粘贴 #offer= 链接后提交";
+    pub(crate) const ONBOARDING_SKIP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_skip");
+    pub(crate) const ONBOARDING_PREVIOUS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_previous");
+    pub(crate) const ONBOARDING_MAGPIE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_magpie");
+    pub(crate) const ONBOARDING_STANDALONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_standalone");
+    pub(crate) const ONBOARDING_CLI_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_cli_empty");
+    pub(crate) const PAIRING_CODE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_code");
+    pub(crate) const PAIRING_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_loading");
+    pub(crate) const PAIRING_QR_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_qr_hint");
+    pub(crate) const PAIRING_REFRESH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_refresh");
+    pub(crate) const PAIRING_LAN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_lan");
+    pub(crate) const PAIRING_RELAY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_relay");
+    pub(crate) const PAIRING_LAN_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_lan_hint");
+    pub(crate) const PAIRING_RELAY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_relay_hint");
+    pub(crate) const PAIRING_SUBMIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_submit");
+    pub(crate) const PAIRING_INPUT_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_input_hint");
     pub(crate) fn paired_device_count(
         first: impl std::fmt::Display,
         second: impl std::fmt::Display,
     ) -> String {
-        format!("已授权设备 {} 台 · 在线 {} 台", first, second)
+        crate::i18n::tf(
+            "legacy.e2.f.paired_device_count",
+            &[("", (first).to_string()), ("", (second).to_string())],
+        )
     }
-    pub(crate) const DEVICE_REVOKE: &str = "吊销";
-    pub(crate) const MODAL_CLOSE: &str = "关闭对话框";
-    pub(crate) const SEARCH_EMPTY: &str = "没有匹配结果";
-    pub(crate) const REWIND_SAFETY_HINT: &str =
-        "回退前服务端会先创建 Safety 快照；未阅读影响范围不得执行";
-    pub(crate) const REWIND_SELECT: &str = "选择回退目标检查点";
-    pub(crate) const REWIND_CHECKPOINT_IDLE: &str = "尚未加载检查点";
-    pub(crate) const REWIND_CHECKPOINT_LOADING: &str = "正在加载检查点…";
-    pub(crate) const REWIND_CHECKPOINT_EMPTY: &str = "本次会话还没有可用检查点";
-    pub(crate) const REWIND_PLAN_IDLE: &str = "尚未预演：选择检查点后生成影响范围";
-    pub(crate) const REWIND_PLAN_LOADING: &str = "正在生成回退计划…";
+    pub(crate) const DEVICE_REVOKE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.device_revoke");
+    pub(crate) const MODAL_CLOSE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.modal_close");
+    pub(crate) const SEARCH_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.search_empty");
+    pub(crate) const REWIND_SAFETY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_safety_hint");
+    pub(crate) const REWIND_SELECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_select");
+    pub(crate) const REWIND_CHECKPOINT_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_checkpoint_idle");
+    pub(crate) const REWIND_CHECKPOINT_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_checkpoint_loading");
+    pub(crate) const REWIND_CHECKPOINT_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_checkpoint_empty");
+    pub(crate) const REWIND_PLAN_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_plan_idle");
+    pub(crate) const REWIND_PLAN_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_plan_loading");
     pub(crate) fn rewind_worktree_count(first: impl std::fmt::Display) -> String {
-        format!("工作树 {} 个文件", first)
+        crate::i18n::tf(
+            "legacy.e2.f.rewind_worktree_count",
+            &[("", (first).to_string())],
+        )
     }
     pub(crate) fn rewind_index_count(first: impl std::fmt::Display) -> String {
-        format!("暂存区 {} 个文件", first)
+        crate::i18n::tf(
+            "legacy.e2.f.rewind_index_count",
+            &[("", (first).to_string())],
+        )
     }
     pub(crate) fn rewind_safety_size(first: impl std::fmt::Display) -> String {
-        format!("安全快照 {} 字节", first)
+        crate::i18n::tf(
+            "legacy.e2.f.rewind_safety_size",
+            &[("", (first).to_string())],
+        )
     }
     pub(crate) fn rewind_plan_expiry(first: impl std::fmt::Display) -> String {
-        format!("计划有效期至 {}", first)
+        crate::i18n::tf(
+            "legacy.e2.f.rewind_plan_expiry",
+            &[("", (first).to_string())],
+        )
     }
-    pub(crate) const REWIND_ACKNOWLEDGED: &str = "已阅读影响范围";
-    pub(crate) const REWIND_ACKNOWLEDGE: &str = "我已阅读影响范围";
-    pub(crate) const REWIND_PREVIEW: &str = "生成回退计划";
-    pub(crate) const REWIND_EXECUTE: &str = "执行回退";
-    pub(crate) const REWIND_EXECUTION_HINT: &str =
-        "执行采用预演返回的审批票据；失败会保留 Safety 快照供恢复";
-    pub(crate) const SCHEDULE_FIELDS_REQUIRED: &str = "请填写名称、目标 agent 与触发指令";
-    pub(crate) const QUICK_CHAT_CREATED: &str = "已新建快速对话";
-    pub(crate) const SESSION_CREATED: &str = "已新建会话";
-    pub(crate) const WORKBENCH_REFRESHED: &str = "已刷新工作台状态";
-    pub(crate) const TURN_SUBMITTED: &str = "指令已交给守护进程";
-    pub(crate) const TURN_STOP_REQUESTED: &str = "已请求停止当前回合";
-    pub(crate) const SESSION_CAPABILITIES_CHANGED: &str = "会话能力已切换";
-    pub(crate) const QUEUED_MESSAGE_CANCELLED: &str = "已取消待发任务";
-    pub(crate) const QUEUED_MESSAGE_PROMOTED: &str = "待发任务已提级";
-    pub(crate) const APPROVAL_SUBMITTED: &str = "审批决议已提交";
-    pub(crate) const USER_INPUT_SUBMITTED: &str = "结构化回答已提交";
-    pub(crate) const DIFF_LIST_REFRESHED: &str = "变更清单已刷新";
-    pub(crate) const DIFF_PATCH_LOADED: &str = "文件补丁已读取";
-    pub(crate) const FILES_LOADED: &str = "文件清单已加载";
-    pub(crate) const SCRIPTS_REFRESHED: &str = "脚本清单已刷新";
-    pub(crate) const SCRIPT_RUN_REQUESTED: &str = "脚本启动请求已提交";
-    pub(crate) const SCRIPT_STOP_REQUESTED: &str = "脚本停止请求已提交";
-    pub(crate) const TERMINAL_OPENED: &str = "终端会话已建立";
-    pub(crate) const SCRIPT_STATUS_LOADED: &str = "脚本详情已读取";
-    pub(crate) const TERMINAL_RESIZED: &str = "终端尺寸已同步";
-    pub(crate) const TERMINAL_INPUT_SENT: &str = "终端输入已投递";
-    pub(crate) const WORKSPACE_OPENED: &str = "工作区已打开";
-    pub(crate) const DIAGNOSTICS_REFRESHED: &str = "启动环境诊断已刷新";
-    pub(crate) const HISTORY_LOADED: &str = "原生历史已读取";
-    pub(crate) const CHECKPOINTS_LOADED: &str = "检查点清单已加载";
-    pub(crate) const REWIND_PLAN_CREATED: &str = "回退计划已生成";
-    pub(crate) const REWIND_EXECUTED: &str = "回退已执行";
-    pub(crate) const COMMIT_PLAN_CREATED: &str = "提交计划已生成";
-    pub(crate) const COMMIT_EXECUTED: &str = "提交已执行";
-    pub(crate) const PAIRING_OFFER_CREATED: &str = "配对载荷已生成";
-    pub(crate) const DEVICE_REVOKE_DONE: &str = "设备已吊销";
-    pub(crate) const SCHEDULE_CREATED: &str = "调度已创建";
-    pub(crate) const SCHEDULE_UPDATED: &str = "调度已更新";
-    pub(crate) const RPC_COMPLETED: &str = "请求已完成";
-    pub(crate) const QUICK_CHAT_CREATE_FAILED: &str = "新建快速对话失败";
-    pub(crate) const SESSION_CREATE_FAILED: &str = "新建会话失败";
-    pub(crate) const WORKBENCH_REFRESH_FAILED: &str = "刷新工作台状态失败";
-    pub(crate) const TURN_SUBMIT_FAILED: &str = "指令提交失败";
-    pub(crate) const TURN_STOP_FAILED: &str = "停止回合失败";
-    pub(crate) const SESSION_CAPABILITIES_FAILED: &str = "切换会话能力失败";
-    pub(crate) const QUEUED_MESSAGE_CANCEL_FAILED: &str = "取消待发任务失败";
-    pub(crate) const QUEUED_MESSAGE_PROMOTE_FAILED: &str = "提级待发任务失败";
-    pub(crate) const APPROVAL_SUBMIT_FAILED: &str = "提交审批决议失败";
-    pub(crate) const USER_INPUT_SUBMIT_FAILED: &str = "提交结构化回答失败";
-    pub(crate) const DIFF_LIST_REFRESH_FAILED: &str = "刷新变更清单失败";
-    pub(crate) const DIFF_PATCH_LOAD_FAILED: &str = "读取文件补丁失败";
-    pub(crate) const FILES_LOAD_FAILED: &str = "加载文件清单失败";
-    pub(crate) const SCRIPTS_REFRESH_FAILED: &str = "读取脚本清单失败";
-    pub(crate) const SCRIPT_RUN_FAILED: &str = "启动脚本失败";
-    pub(crate) const SCRIPT_STOP_FAILED: &str = "停止脚本失败";
-    pub(crate) const TERMINAL_OPEN_FAILED: &str = "打开终端失败";
-    pub(crate) const SCRIPT_STATUS_LOAD_FAILED: &str = "读取脚本详情失败";
-    pub(crate) const TERMINAL_RESIZE_FAILED: &str = "调整终端尺寸失败";
-    pub(crate) const TERMINAL_OPERATION_FAILED: &str = "终端操作失败";
-    pub(crate) const WORKSPACE_OPEN_FAILED: &str = "打开工作区失败";
-    pub(crate) const DIAGNOSTICS_REFRESH_FAILED: &str = "读取启动环境诊断失败";
-    pub(crate) const HISTORY_LOAD_FAILED: &str = "读取原生历史失败";
-    pub(crate) const CHECKPOINTS_LOAD_FAILED: &str = "加载检查点失败";
-    pub(crate) const REWIND_PLAN_FAILED: &str = "生成回退计划失败";
-    pub(crate) const REWIND_EXECUTE_FAILED: &str = "执行回退失败";
-    pub(crate) const COMMIT_PLAN_FAILED: &str = "生成提交计划失败";
-    pub(crate) const COMMIT_EXECUTE_FAILED: &str = "执行提交失败";
-    pub(crate) const PAIRING_OFFER_FAILED: &str = "生成配对载荷失败";
-    pub(crate) const DEVICE_REVOKE_FAILED: &str = "吊销设备失败";
-    pub(crate) const SCHEDULE_CREATE_FAILED: &str = "创建调度失败";
-    pub(crate) const SCHEDULE_UPDATE_FAILED: &str = "更新调度失败";
-    pub(crate) const RPC_FAILED: &str = "请求失败";
+    pub(crate) const REWIND_ACKNOWLEDGED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_acknowledged");
+    pub(crate) const REWIND_ACKNOWLEDGE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_acknowledge");
+    pub(crate) const REWIND_PREVIEW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_preview");
+    pub(crate) const REWIND_EXECUTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_execute");
+    pub(crate) const REWIND_EXECUTION_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_execution_hint");
+    pub(crate) const SCHEDULE_FIELDS_REQUIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_fields_required");
+    pub(crate) const QUICK_CHAT_CREATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.quick_chat_created");
+    pub(crate) const SESSION_CREATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.session_created");
+    pub(crate) const WORKBENCH_REFRESHED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.workbench_refreshed");
+    pub(crate) const TURN_SUBMITTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.turn_submitted");
+    pub(crate) const TURN_STOP_REQUESTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.turn_stop_requested");
+    pub(crate) const SESSION_CAPABILITIES_CHANGED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.session_capabilities_changed");
+    pub(crate) const QUEUED_MESSAGE_CANCELLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.queued_message_cancelled");
+    pub(crate) const QUEUED_MESSAGE_PROMOTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.queued_message_promoted");
+    pub(crate) const APPROVAL_SUBMITTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.approval_submitted");
+    pub(crate) const USER_INPUT_SUBMITTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.user_input_submitted");
+    pub(crate) const DIFF_LIST_REFRESHED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diff_list_refreshed");
+    pub(crate) const DIFF_PATCH_LOADED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diff_patch_loaded");
+    pub(crate) const FILES_LOADED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.files_loaded");
+    pub(crate) const SCRIPTS_REFRESHED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.scripts_refreshed");
+    pub(crate) const SCRIPT_RUN_REQUESTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.script_run_requested");
+    pub(crate) const SCRIPT_STOP_REQUESTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.script_stop_requested");
+    pub(crate) const TERMINAL_OPENED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.terminal_opened");
+    pub(crate) const SCRIPT_STATUS_LOADED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.script_status_loaded");
+    pub(crate) const TERMINAL_RESIZED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.terminal_resized");
+    pub(crate) const TERMINAL_INPUT_SENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.terminal_input_sent");
+    pub(crate) const WORKSPACE_OPENED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.workspace_opened");
+    pub(crate) const DIAGNOSTICS_REFRESHED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_refreshed");
+    pub(crate) const HISTORY_LOADED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_loaded");
+    pub(crate) const CHECKPOINTS_LOADED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.checkpoints_loaded");
+    pub(crate) const REWIND_PLAN_CREATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_plan_created");
+    pub(crate) const REWIND_EXECUTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_executed");
+    pub(crate) const COMMIT_PLAN_CREATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_plan_created");
+    pub(crate) const COMMIT_EXECUTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_executed");
+    pub(crate) const PAIRING_OFFER_CREATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_offer_created");
+    pub(crate) const DEVICE_REVOKE_DONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.device_revoke_done");
+    pub(crate) const SCHEDULE_CREATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_created");
+    pub(crate) const SCHEDULE_UPDATED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_updated");
+    pub(crate) const RPC_COMPLETED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rpc_completed");
+    pub(crate) const QUICK_CHAT_CREATE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.quick_chat_create_failed");
+    pub(crate) const SESSION_CREATE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.session_create_failed");
+    pub(crate) const WORKBENCH_REFRESH_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.workbench_refresh_failed");
+    pub(crate) const TURN_SUBMIT_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.turn_submit_failed");
+    pub(crate) const TURN_STOP_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.turn_stop_failed");
+    pub(crate) const SESSION_CAPABILITIES_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.session_capabilities_failed");
+    pub(crate) const QUEUED_MESSAGE_CANCEL_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.queued_message_cancel_failed");
+    pub(crate) const QUEUED_MESSAGE_PROMOTE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.queued_message_promote_failed");
+    pub(crate) const APPROVAL_SUBMIT_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.approval_submit_failed");
+    pub(crate) const USER_INPUT_SUBMIT_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.user_input_submit_failed");
+    pub(crate) const DIFF_LIST_REFRESH_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diff_list_refresh_failed");
+    pub(crate) const DIFF_PATCH_LOAD_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diff_patch_load_failed");
+    pub(crate) const FILES_LOAD_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.files_load_failed");
+    pub(crate) const SCRIPTS_REFRESH_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.scripts_refresh_failed");
+    pub(crate) const SCRIPT_RUN_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.script_run_failed");
+    pub(crate) const SCRIPT_STOP_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.script_stop_failed");
+    pub(crate) const TERMINAL_OPEN_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.terminal_open_failed");
+    pub(crate) const SCRIPT_STATUS_LOAD_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.script_status_load_failed");
+    pub(crate) const TERMINAL_RESIZE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.terminal_resize_failed");
+    pub(crate) const TERMINAL_OPERATION_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.terminal_operation_failed");
+    pub(crate) const WORKSPACE_OPEN_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.workspace_open_failed");
+    pub(crate) const DIAGNOSTICS_REFRESH_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_refresh_failed");
+    pub(crate) const HISTORY_LOAD_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_load_failed");
+    pub(crate) const CHECKPOINTS_LOAD_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.checkpoints_load_failed");
+    pub(crate) const REWIND_PLAN_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_plan_failed");
+    pub(crate) const REWIND_EXECUTE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rewind_execute_failed");
+    pub(crate) const COMMIT_PLAN_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_plan_failed");
+    pub(crate) const COMMIT_EXECUTE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.commit_execute_failed");
+    pub(crate) const PAIRING_OFFER_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_offer_failed");
+    pub(crate) const DEVICE_REVOKE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.device_revoke_failed");
+    pub(crate) const SCHEDULE_CREATE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_create_failed");
+    pub(crate) const SCHEDULE_UPDATE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_update_failed");
+    pub(crate) const RPC_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rpc_failed");
+    #[allow(dead_code)]
     pub(crate) fn requests_interrupted(reason: impl std::fmt::Display) -> String {
-        format!("在途请求已中止：{reason}")
+        requests_interrupted_source(reason.to_string()).render()
     }
-    pub(crate) const RPC_INTERRUPTED_HINT: &str =
-        "等待连接恢复后重试；界面不会把这些请求显示为已完成";
+    pub(crate) fn requests_interrupted_source(
+        reason: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.requests_interrupted")
+            .with_raw("reason", reason)
+    }
+    pub(crate) const RPC_INTERRUPTED_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.rpc_interrupted_hint");
 
     // ── R1b：配对二维码示意区、认领门控与引导持久化反馈 ──
-    pub(crate) const PAIRING_QR_TITLE: &str = "扫码配对";
-    pub(crate) const PAIRING_QR_MATRIX_HINT: &str =
-        "同源矢量示意码；手机输入下方一次性载荷或 6 位码即可认领";
-    pub(crate) const PAIRING_OFFER_PAYLOAD: &str = "一次性载荷";
-    pub(crate) const PAIRING_CLAIM_PENDING: &str = "正在认领配对…";
-    pub(crate) const PAIRING_CLAIM_PENDING_HINT: &str =
-        "上一笔认领仍在处理中，等回包后再提交，避免重复登记同一凭据";
-    pub(crate) const PAIRING_CLAIM_OFFLINE_HINT: &str = "离线状态无法认领配对，请先连接守护进程";
+    pub(crate) const PAIRING_QR_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("header.pair");
+    pub(crate) const PAIRING_QR_MATRIX_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_qr_matrix_hint");
+    pub(crate) const PAIRING_OFFER_PAYLOAD: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_offer_payload");
+    pub(crate) const PAIRING_CLAIM_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_claim_pending");
+    pub(crate) const PAIRING_CLAIM_PENDING_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_claim_pending_hint");
+    pub(crate) const PAIRING_CLAIM_OFFLINE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_claim_offline_hint");
     pub(crate) fn pairing_claimed_device(name: impl std::fmt::Display) -> String {
-        format!("配对已认领，登记设备：{name}")
+        crate::i18n::tf(
+            "legacy.e2.f.pairing_claimed_device",
+            &[("name", name.to_string())],
+        )
     }
-    pub(crate) const PAIRING_CLAIM_ACK_MISSING: &str =
-        "认领回包不是 `PairingClaimed`，无法确认是否已登记设备；请刷新设备列表后重试";
-    pub(crate) const DEVICE_REVOKE_OFFLINE_HINT: &str = "离线状态无法吊销设备";
-    pub(crate) const DEVICE_REVOKE_BUSY_HINT: &str = "该设备正在吊销，完成后会刷新列表";
-    pub(crate) const ONBOARDING_PERSIST_FAILED: &str =
-        "引导完成标记写入失败，下次启动会再次提示；可稍后在设置里重开引导";
-    pub(crate) const ONBOARDING_RESET_FAILED: &str =
-        "清除引导完成标记失败，重开引导仅在本次进程生效";
-    pub(crate) const ONBOARDING_PROJECT_HINT: &str = "选择一种方式把 Git 项目接入 Soxu";
-    pub(crate) const ONBOARDING_PROJECT_PICK: &str = "选择本地目录";
-    pub(crate) const ONBOARDING_PROJECT_CLONE: &str = "克隆 GitHub 仓库";
-    pub(crate) const ONBOARDING_PROJECT_INIT: &str = "新建并初始化 Git 仓库";
-    pub(crate) const ONBOARDING_PROJECT_UNAVAILABLE: &str = "离线或未协商工作区能力时不可用";
-    pub(crate) const ONBOARDING_PAIRING_HINT: &str =
-        "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话";
-    pub(crate) const ONBOARDING_PAIRING_CODE_EMPTY: &str = "尚未生成配对码；打开配对弹窗即可生成";
+    pub(crate) fn pairing_claimed_device_source(
+        name: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.pairing_claimed_device")
+            .with_raw("name", name)
+    }
+    pub(crate) const PAIRING_CLAIM_ACK_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.pairing_claim_ack_missing");
+    pub(crate) const DEVICE_REVOKE_OFFLINE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.device_revoke_offline_hint");
+    pub(crate) const DEVICE_REVOKE_BUSY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.device_revoke_busy_hint");
+    pub(crate) const ONBOARDING_PERSIST_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_persist_failed");
+    pub(crate) const ONBOARDING_RESET_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_reset_failed");
+    pub(crate) const ONBOARDING_PROJECT_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_hint");
+    pub(crate) const ONBOARDING_PROJECT_PICK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_pick");
+    pub(crate) const ONBOARDING_PROJECT_CLONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_clone");
+    pub(crate) const ONBOARDING_PROJECT_INIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_init");
+    pub(crate) const ONBOARDING_PROJECT_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_unavailable");
+    pub(crate) const ONBOARDING_PAIRING_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_pairing_hint");
+    pub(crate) const ONBOARDING_PAIRING_CODE_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_pairing_code_empty");
     pub(crate) fn onboarding_pairing_code(code: impl std::fmt::Display) -> String {
-        format!("当前配对码：{code}")
+        crate::i18n::tf(
+            "legacy.e2.f.onboarding_pairing_code",
+            &[("code", code.to_string())],
+        )
     }
 
     // ── R1b：原生历史只读边界与诊断降级提示 ──
-    pub(crate) const HISTORY_RESUME: &str = "原位续接";
-    pub(crate) const HISTORY_FORK: &str = "分叉为新会话";
-    pub(crate) const HISTORY_WRITE_UNAVAILABLE: &str =
-        "当前协议未提供原生历史写入（续接/分叉）能力，此处只读展示";
-    pub(crate) const HISTORY_READ_ONLY: &str = "只读";
+    pub(crate) const HISTORY_RESUME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_resume");
+    pub(crate) const HISTORY_FORK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_fork");
+    pub(crate) const HISTORY_WRITE_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.history_write_unavailable");
+    pub(crate) const HISTORY_READ_ONLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.permission_read");
 
     // ── R1b：调度第 6 个 RPC、能力门控与模板 ──
-    pub(crate) const SCHEDULE_EDIT: &str = "编辑";
-    pub(crate) const SCHEDULE_SECTION_TIMED: &str = "定时调度";
-    pub(crate) const SCHEDULE_SECTION_HEARTBEAT: &str = "空闲心跳";
-    pub(crate) const SCHEDULE_TEMPLATE_TITLE: &str = "从模板开始";
-    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY: &str = "每日夜间整理";
-    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY: &str = "每周依赖巡检";
-    pub(crate) const SCHEDULE_TEMPLATE_IDLE: &str = "空闲心跳自检";
-    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY_PROMPT: &str = "整理昨日变更并输出待办清单";
-    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY_PROMPT: &str = "巡检依赖更新与安全公告";
-    pub(crate) const SCHEDULE_TEMPLATE_IDLE_PROMPT: &str = "空闲时自检构建与测试状态";
-    pub(crate) const SCHEDULE_CAPABILITY_MISSING: &str = "旧端未声明调度能力，新建与提交已禁用";
-    pub(crate) const SCHEDULE_HEARTBEAT_MISSING: &str = "旧端未声明心跳能力，空闲心跳栏不可新建";
-    pub(crate) const SCHEDULE_RUN_LOG_UNAVAILABLE: &str =
-        "协议未提供运行历史与未读失败计数，此处只展示最近一次时间";
-    pub(crate) const SCHEDULE_UPDATE_HINT: &str = "正在修改已有调度，保存后立即生效";
+    pub(crate) const SCHEDULE_EDIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("queue.edit");
+    pub(crate) const SCHEDULE_SECTION_TIMED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_section_timed");
+    pub(crate) const SCHEDULE_SECTION_HEARTBEAT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_heartbeat");
+    pub(crate) const SCHEDULE_TEMPLATE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_title");
+    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_nightly");
+    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_weekly");
+    pub(crate) const SCHEDULE_TEMPLATE_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_idle");
+    pub(crate) const SCHEDULE_TEMPLATE_NIGHTLY_PROMPT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_nightly_prompt");
+    pub(crate) const SCHEDULE_TEMPLATE_WEEKLY_PROMPT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_weekly_prompt");
+    pub(crate) const SCHEDULE_TEMPLATE_IDLE_PROMPT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_template_idle_prompt");
+    pub(crate) const SCHEDULE_CAPABILITY_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_capability_missing");
+    pub(crate) const SCHEDULE_HEARTBEAT_MISSING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_heartbeat_missing");
+    pub(crate) const SCHEDULE_RUN_LOG_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_run_log_unavailable");
+    pub(crate) const SCHEDULE_UPDATE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.schedule_update_hint");
 
     // ── R1b：分诊分组与批量已读 ──
-    pub(crate) const INBOX_ALL_READ: &str = "全部标为已读";
-    pub(crate) const INBOX_ATTENTION_UNAVAILABLE: &str =
-        "协议未提供失败/需关注聚合字段，此处只列待审批与待回答";
-    pub(crate) const INBOX_UNGROUPED: &str = "未归组";
+    pub(crate) const INBOX_ALL_READ: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("inbox.markAllRead");
+    pub(crate) const INBOX_ATTENTION_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_attention_unavailable");
+    pub(crate) const INBOX_UNGROUPED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.inbox_ungrouped");
 }
 
 /// 右栏检视器（Wave E1 `#359`）用户可见文案的唯一来源。
@@ -2014,552 +3909,832 @@ pub mod wave_e2_text {
 pub mod right_panel_text {
     // ---- 页签与面板 ----
     /// 页签：变更对比。
-    pub const TAB_DIFF: &str = "变更对比";
+    pub const TAB_DIFF: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.diff");
     /// 页签：产物。
-    pub const TAB_ARTIFACT: &str = "产物";
+    pub const TAB_ARTIFACT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.artifact");
     /// 页签：工作区文件。
-    pub const TAB_FILES: &str = "工作区文件";
+    pub const TAB_FILES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.tab_files");
     /// 页签：脚本。
-    pub const TAB_SCRIPTS: &str = "脚本";
+    pub const TAB_SCRIPTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.scripts");
     /// 页签：终端。
-    pub const TAB_TERMINAL: &str = "终端";
+    pub const TAB_TERMINAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.terminal");
     /// 页签头无障碍角色名。
-    pub const TAB_LIST_ARIA: &str = "检视器页签";
+    pub const TAB_LIST_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.tab_list_aria");
     /// 右栏根区域无障碍名。
-    pub const PANEL_ARIA: &str = "工作区检视器";
+    pub const PANEL_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.panel_aria");
     /// 行的陈旧提示（清单刚更新）。
-    pub const ROW_STALE: &str = "该行已不在当前清单中（清单刚更新）";
+    pub const ROW_STALE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.row_stale");
 
     // ---- 通用控件 ----
     /// 重试。
-    pub const COMMON_RETRY: &str = "重试";
+    pub const COMMON_RETRY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.retry");
     /// 刷新。
-    pub const COMMON_REFRESH: &str = "刷新";
+    pub const COMMON_REFRESH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.shell.refresh");
     /// 关闭。
-    pub const COMMON_CLOSE: &str = "关闭";
+    pub const COMMON_CLOSE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.window.close");
     /// 确认。
-    pub const COMMON_CONFIRM: &str = "确认";
+    pub const COMMON_CONFIRM: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.confirm");
     /// 取消。
-    pub const COMMON_CANCEL: &str = "取消";
+    pub const COMMON_CANCEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.cancel");
     /// 复制。
-    pub const COMMON_COPY: &str = "复制";
+    pub const COMMON_COPY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.copy");
     /// 提交（打开提交模态）。
-    pub const COMMIT_ACTION: &str = "提交";
+    pub const COMMIT_ACTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.commit_action");
     /// 条目计数徽标：`N 项`。
     pub fn item_count(count: usize) -> String {
-        format!("{count} 项")
+        crate::i18n::tf("legacy.panel.f.item_count", &[("count", count.to_string())])
     }
 
     // ---- Diff 基准与视图形态 ----
     /// 基准：未提交改动。
-    pub const DIFF_BASE_UNCOMMITTED: &str = "未提交改动";
+    pub const DIFF_BASE_UNCOMMITTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("inspector.baseUncommitted");
     /// 基准：对比某个引用。
     pub fn diff_base_ref(reference: &str) -> String {
-        format!("对比 {reference}")
+        crate::i18n::tf(
+            "legacy.panel.f.diff_base_ref",
+            &[("reference", reference.to_string())],
+        )
     }
     /// 基准：对比某个检查点。
     pub fn diff_base_checkpoint(id: &str) -> String {
-        format!("对比检查点 {id}")
+        crate::i18n::tf(
+            "legacy.panel.f.diff_base_checkpoint",
+            &[("id", id.to_string())],
+        )
     }
     /// 基准下拉的无障碍名。
-    pub const DIFF_BASE_ARIA: &str = "Diff 基准选择";
+    pub const DIFF_BASE_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_base_aria");
     /// 基准下拉的标签。
-    pub const DIFF_BASE_LABEL: &str = "对比基准";
+    pub const DIFF_BASE_LABEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_base_label");
     /// 检查点候选的分组标题。
-    pub const DIFF_BASE_GROUP_CHECKPOINTS: &str = "检查点";
+    pub const DIFF_BASE_GROUP_CHECKPOINTS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.timeline.checkpoint");
     /// 检查点清单尚未读取。
-    pub const CKPT_IDLE: &str = "尚未读取检查点";
+    pub const CKPT_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_idle");
     /// 检查点清单读取中。
-    pub const CKPT_LOADING: &str = "正在读取检查点";
+    pub const CKPT_LOADING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_loading");
     /// 检查点清单不可用。
-    pub const CKPT_UNAVAILABLE: &str = "检查点清单不可用";
+    pub const CKPT_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_unavailable");
     /// 会话还没有检查点。
-    pub const CKPT_EMPTY: &str = "该会话还没有检查点";
+    pub const CKPT_EMPTY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_empty");
     /// 检查点候选标签：`#4 · 86 文件`。
     pub fn ckpt_item(turn: u32, files: u32) -> String {
-        format!("#{turn} · {files} 文件")
+        crate::i18n::tf(
+            "legacy.panel.f.ckpt_item",
+            &[("turn", turn.to_string()), ("files", files.to_string())],
+        )
     }
     /// 检查点对比概览标题。
-    pub const CKPT_COMPARE_TITLE: &str = "检查点对比";
+    pub const CKPT_COMPARE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_compare_title");
     /// 检查点对比摘要：`86 文件 +120 -32`。
     pub fn ckpt_compare_summary(files: usize, added: u32, deleted: u32) -> String {
-        format!("{files} 文件 +{added} -{deleted}")
+        crate::i18n::tf(
+            "legacy.panel.f.ckpt_compare_summary",
+            &[
+                ("files", files.to_string()),
+                ("added", added.to_string()),
+                ("deleted", deleted.to_string()),
+            ],
+        )
     }
     /// 检查点对比覆盖不完整。
-    pub const CKPT_COMPARE_INCOMPLETE: &str = "对比覆盖不完整，仅展示已覆盖范围";
+    pub const CKPT_COMPARE_INCOMPLETE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_compare_incomplete");
     /// 检查点对比未展开（只统计已覆盖文件）。
-    pub const CKPT_COMPARE_IDLE: &str = "选定检查点后展示与最新检查点的差异概览";
+    pub const CKPT_COMPARE_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_compare_idle");
 
     /// 视图形态：单栏。
-    pub const DIFF_MODE_UNIFIED: &str = "单栏";
+    pub const DIFF_MODE_UNIFIED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.unified");
     /// 视图形态：双栏。
-    pub const DIFF_MODE_SPLIT: &str = "双栏";
+    pub const DIFF_MODE_SPLIT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.split");
     /// 窄面板强制回落单栏的提示。
-    pub const DIFF_SPLIT_NARROW: &str = "面板宽度不足 480px，已自动切回单栏";
+    pub const DIFF_SPLIT_NARROW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_split_narrow");
     /// 双栏左右两侧的列标题。
-    pub const DIFF_SPLIT_OLD: &str = "旧";
+    pub const DIFF_SPLIT_OLD: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_split_old");
     /// 双栏右侧列标题。
-    pub const DIFF_SPLIT_NEW: &str = "新";
+    pub const DIFF_SPLIT_NEW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_split_new");
 
     /// 差异过长截断提示。
     pub fn diff_truncated(lines: usize) -> String {
-        format!("差异过长，仅显示前 {lines} 行")
+        crate::i18n::tf(
+            "legacy.panel.f.diff_truncated",
+            &[("lines", lines.to_string())],
+        )
     }
 
     // ---- Diff 文件行与空态 ----
     /// 空态：尚未读取变更。
-    pub const DIFF_IDLE_TITLE: &str = "尚未读取变更";
+    pub const DIFF_IDLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_idle_title");
     /// 空态说明。
-    pub const DIFF_IDLE_DESC: &str = "进入右栏或点刷新后会向守护进程请求工作树差异";
+    pub const DIFF_IDLE_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_idle_desc");
     /// 空态修复建议。
-    pub const DIFF_IDLE_HINT: &str = "确认已选中工作区会话后点刷新";
+    pub const DIFF_IDLE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_idle_hint");
     /// 加载态标题。
-    pub const DIFF_LOADING_TITLE: &str = "正在读取变更";
+    pub const DIFF_LOADING_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_loading_title");
     /// 加载态说明。
-    pub const DIFF_LOADING_DESC: &str = "工作树差异在后台线程读取，界面保持可交互";
+    pub const DIFF_LOADING_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_loading_desc");
     /// 失败态标题。
-    pub const DIFF_FAILED_TITLE: &str = "变更不可用";
+    pub const DIFF_FAILED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_failed_title");
     /// 能力缺失态标题。
-    pub const DIFF_UNAVAILABLE_TITLE: &str = "守护进程未开启变更读取";
+    pub const DIFF_UNAVAILABLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_unavailable_title");
     /// 无变更态标题。
-    pub const DIFF_EMPTY_TITLE: &str = "暂无变更";
+    pub const DIFF_EMPTY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_empty_title");
     /// 无变更态说明。
-    pub const DIFF_EMPTY_DESC: &str = "工作树与所选基准一致";
+    pub const DIFF_EMPTY_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_empty_desc");
     /// 失败态修复建议。
-    pub const DIFF_FAIL_HINT: &str = "重试一次；若持续失败请查看守护进程日志中的 request_id";
+    pub const DIFF_FAIL_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.shell.unexpected_rpc_hint");
     /// 过滤无结果标题。
-    pub const DIFF_FILTERED_TITLE: &str = "没有匹配的文件";
+    pub const DIFF_FILTERED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_filtered_title");
     /// 过滤无结果说明。
-    pub const DIFF_FILTERED_DESC: &str = "调整 / 过滤词，或清空后查看全部变更";
+    pub const DIFF_FILTERED_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_filtered_desc");
     /// 行统计：二进制。
-    pub const DIFF_STAT_BINARY: &str = "二进制";
+    pub const DIFF_STAT_BINARY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_stat_binary");
     /// 行统计：服务端未给出。
-    pub const DIFF_STAT_UNAVAILABLE: &str = "统计不可用";
+    pub const DIFF_STAT_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_stat_unavailable");
 
     // ---- 单文件补丁态 ----
     /// 空态：选择文件。
-    pub const PATCH_IDLE_TITLE: &str = "选择一个文件查看补丁";
+    pub const PATCH_IDLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_idle_title");
     /// 空态说明。
-    pub const PATCH_IDLE_DESC: &str = "上方清单里的文件行可用鼠标点击或用方向键选择";
+    pub const PATCH_IDLE_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_idle_desc");
     /// 加载态标题。
-    pub const PATCH_LOADING_TITLE: &str = "正在读取补丁";
+    pub const PATCH_LOADING_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_loading_title");
     /// 加载态说明。
-    pub const PATCH_LOADING_DESC: &str = "单文件统一 patch 在后台读取，界面保持可交互";
+    pub const PATCH_LOADING_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_loading_desc");
     /// 失败态标题。
-    pub const PATCH_FAILED_TITLE: &str = "补丁不可用";
+    pub const PATCH_FAILED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_failed_title");
     /// 能力缺失态标题。
-    pub const PATCH_UNAVAILABLE_TITLE: &str = "守护进程未开启补丁读取";
+    pub const PATCH_UNAVAILABLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_unavailable_title");
     /// 就绪态标题（仅调试断言路径使用）。
-    pub const PATCH_READY_TITLE: &str = "补丁已就绪";
+    pub const PATCH_READY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_ready_title");
     /// 就绪态不应进入空态卡片的调试断言。
-    pub const PATCH_READY_DEBUG: &str = "Ready 不应走空态卡片";
+    pub const PATCH_READY_DEBUG: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.patch_ready_debug");
 
     /// 跳过原因：预算。
-    pub const SKIP_BUDGET_TITLE: &str = "补丁超出单文件预算";
+    pub const SKIP_BUDGET_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_budget_title");
     /// 跳过原因说明：预算。
-    pub const SKIP_BUDGET_DESC: &str =
-        "服务端不会返回半份补丁：请在编辑器或终端中查看该文件的完整差异";
+    pub const SKIP_BUDGET_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_budget_desc");
     /// 跳过原因：二进制。
-    pub const SKIP_BINARY_TITLE: &str = "二进制文件";
+    pub const SKIP_BINARY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_binary_title");
     /// 跳过原因说明：二进制。
-    pub const SKIP_BINARY_DESC: &str = "Git 判定为二进制，行文本没有意义；请在外部工具中比较";
+    pub const SKIP_BINARY_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_binary_desc");
     /// 跳过原因：无差异。
-    pub const SKIP_UNCHANGED_TITLE: &str = "该文件没有差异";
+    pub const SKIP_UNCHANGED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_unchanged_title");
     /// 跳过原因说明：无差异。
-    pub const SKIP_UNCHANGED_DESC: &str =
-        "该路径在当前基准与工作树之间完全一致；换个基准或选中其他文件";
+    pub const SKIP_UNCHANGED_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_unchanged_desc");
     /// 跳过原因：编码。
-    pub const SKIP_ENCODING_TITLE: &str = "补丁含非 UTF-8 字节";
+    pub const SKIP_ENCODING_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_encoding_title");
     /// 跳过原因说明：编码。
-    pub const SKIP_ENCODING_DESC: &str =
-        "无法作为行文本安全搬运：请用支持原始字节差异的工具打开该文件";
+    pub const SKIP_ENCODING_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.skip_encoding_desc");
 
     // ---- Files 页签 ----
     /// 符号链接不可打开。
-    pub const FILE_BLOCKED_SYMLINK: &str = "符号链接只标记，不跟随、不展开";
+    pub const FILE_BLOCKED_SYMLINK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_blocked_symlink");
     /// 子模块不可打开。
-    pub const FILE_BLOCKED_SUBMODULE: &str = "子模块（gitlink）只标记，不递归";
+    pub const FILE_BLOCKED_SUBMODULE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_blocked_submodule");
     /// 目录需要展开。
-    pub const FILE_BLOCKED_DIR: &str = "目录需要展开而不是打开";
+    pub const FILE_BLOCKED_DIR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_blocked_dir");
     /// 被忽略徽标。
-    pub const FILE_IGNORED_BADGE: &str = "忽略";
+    pub const FILE_IGNORED_BADGE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_ignored_badge");
     /// 截断原因：条目预算。
-    pub const FILE_INCOMPLETE_ENTRY: &str = "条目数达上限";
+    pub const FILE_INCOMPLETE_ENTRY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_incomplete_entry");
     /// 截断原因：深度预算。
-    pub const FILE_INCOMPLETE_DEPTH: &str = "深度达上限";
+    pub const FILE_INCOMPLETE_DEPTH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_incomplete_depth");
     /// 截断原因：字节预算。
-    pub const FILE_INCOMPLETE_BYTES: &str = "路径字节达上限";
+    pub const FILE_INCOMPLETE_BYTES: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_incomplete_bytes");
     /// 截断原因：路径不可表示。
-    pub const FILE_INCOMPLETE_PATH: &str = "存在无法表示为目标平台路径的条目";
+    pub const FILE_INCOMPLETE_PATH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.file_incomplete_path");
     /// 截断提示标题。
-    pub const FILES_TRUNCATED_TITLE: &str = "文件清单已截断";
+    pub const FILES_TRUNCATED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_truncated_title");
     /// 截断提示说明。
     pub fn files_truncated_desc(reasons: &str, entries: u32, mib: u64, depth: u32) -> String {
-        format!("{reasons}（服务端上限 {entries} 条 / {mib} MiB / 深度 {depth}）")
+        crate::i18n::tf(
+            "legacy.panel.f.files_truncated_desc",
+            &[
+                ("reasons", reasons.to_string()),
+                ("entries", entries.to_string()),
+                ("mib", mib.to_string()),
+                ("depth", depth.to_string()),
+            ],
+        )
     }
     /// 截断提示修复建议。
-    pub const FILES_TRUNCATED_HINT: &str = "展开具体目录按前缀重新加载，或清理未跟踪文件后刷新";
+    pub const FILES_TRUNCATED_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_truncated_hint");
     /// 空态：尚未载入。
-    pub const FILES_IDLE_TITLE: &str = "尚未载入文件树";
+    pub const FILES_IDLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_idle_title");
     /// 空态说明。
-    pub const FILES_IDLE_DESC: &str = "工作区文件清单由守护进程按 Git 索引枚举，尚未发起请求";
+    pub const FILES_IDLE_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_idle_desc");
     /// 空态修复建议。
-    pub const FILES_IDLE_HINT: &str = "切到「工作区文件」页签会立即请求一次；也可点刷新";
+    pub const FILES_IDLE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_idle_hint");
     /// 能力缺失标题。
-    pub const FILES_UNAVAILABLE_TITLE: &str = "守护进程未开启文件清单";
+    pub const FILES_UNAVAILABLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_unavailable_title");
     /// 失败标题。
-    pub const FILES_FAILED_TITLE: &str = "文件清单不可用";
+    pub const FILES_FAILED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_failed_title");
     /// 加载态标题。
-    pub const FILES_LOADING_TITLE: &str = "正在读取文件树";
+    pub const FILES_LOADING_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_loading_title");
     /// 加载态说明。
-    pub const FILES_LOADING_DESC: &str = "按 Git 索引枚举工作区文件，界面保持可交互";
+    pub const FILES_LOADING_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_loading_desc");
     /// 过滤无结果标题。
-    pub const FILES_FILTERED_TITLE: &str = "没有匹配的文件";
+    pub const FILES_FILTERED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.diff_filtered_title");
     /// 过滤无结果说明。
-    pub const FILES_FILTERED_DESC: &str = "调整 / 过滤词后重试";
+    pub const FILES_FILTERED_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_filtered_desc");
     /// 空工作区标题。
-    pub const FILES_EMPTY_TITLE: &str = "工作区没有可枚举文件";
+    pub const FILES_EMPTY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_empty_title");
     /// 空工作区说明。
-    pub const FILES_EMPTY_DESC: &str = "Git 索引与未跟踪清单均为空；被忽略项默认不列出";
+    pub const FILES_EMPTY_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.files_empty_desc");
 
     // ---- Scripts 页签 ----
     /// 运行态：排队中。
-    pub const SCRIPT_QUEUED: &str = "排队中";
+    pub const SCRIPT_QUEUED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_queued");
     /// 运行态：运行中。
-    pub const SCRIPT_RUNNING: &str = "运行中";
+    pub const SCRIPT_RUNNING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("inbox.filterRunning");
     /// 运行态：停止中。
-    pub const SCRIPT_STOPPING: &str = "停止中";
+    pub const SCRIPT_STOPPING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_stopping");
     /// 运行态：已退出。
-    pub const SCRIPT_EXITED: &str = "已退出";
+    pub const SCRIPT_EXITED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_exited");
     /// 运行态：失败。
-    pub const SCRIPT_FAILED: &str = "失败";
+    pub const SCRIPT_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("status.failed");
     /// 运行态：已取消。
-    pub const SCRIPT_CANCELLED: &str = "已取消";
+    pub const SCRIPT_CANCELLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_cancelled");
     /// 运行态：尚未运行。
-    pub const SCRIPT_NOT_RUNNING: &str = "未运行";
+    pub const SCRIPT_NOT_RUNNING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_not_running");
     /// 运行态：等待服务端确认。
-    pub const SCRIPT_PENDING_ACK: &str = "等待服务端确认";
+    pub const SCRIPT_PENDING_ACK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_pending_ack");
     /// 风险：低。
-    pub const RISK_LOW: &str = "低";
+    pub const RISK_LOW: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_low");
     /// 风险：中。
-    pub const RISK_MEDIUM: &str = "中";
+    pub const RISK_MEDIUM: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_medium");
     /// 风险：高。
-    pub const RISK_HIGH: &str = "高";
+    pub const RISK_HIGH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.composer.thinking_high");
     /// 风险：严重。
-    pub const RISK_CRITICAL: &str = "严重";
+    pub const RISK_CRITICAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.risk_critical");
     /// 风险徽标：`风险 高`。
     pub fn risk_badge(label: &str) -> String {
-        format!("风险 {label}")
+        crate::i18n::tf("legacy.panel.f.risk_badge", &[("label", label.to_string())])
     }
     /// 风险等级：`高 级`。
     pub fn risk_level(label: &str) -> String {
-        format!("{label} 级")
+        crate::i18n::tf("legacy.panel.f.risk_level", &[("label", label.to_string())])
     }
     /// 工作目录：工作区根。
-    pub const SCRIPT_WORKDIR_ROOT: &str = "工作区根目录";
+    pub const SCRIPT_WORKDIR_ROOT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_workdir_root");
     /// 工作目录：子目录。
     pub fn script_workdir_sub(relative: &str) -> String {
-        format!("子目录 {relative}")
+        crate::i18n::tf(
+            "legacy.panel.f.script_workdir_sub",
+            &[("relative", relative.to_string())],
+        )
     }
     /// 生命周期相位与快照状态不一致的调试断言。
-    pub const SCRIPT_PHASE_MISMATCH: &str = "生命周期相位与快照状态必须一致";
+    pub const SCRIPT_PHASE_MISMATCH: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_phase_mismatch");
     /// 启动确认标题。
     pub fn script_confirm_start(name: &str) -> String {
-        format!("确认启动「{name}」？")
+        crate::i18n::tf(
+            "legacy.panel.f.script_confirm_start",
+            &[("name", name.to_string())],
+        )
     }
     /// 启动确认正文。
     pub fn script_confirm_start_detail(risk: &str, workdir: &str, command: &str) -> String {
-        format!(
-            "风险等级：{risk}；工作目录：{workdir}；命令：{command}。高风险脚本会真实执行本地程序，可能修改文件或占用端口，请确认脚本内容可信。"
+        crate::i18n::tf(
+            "legacy.panel.f.script_confirm_start_detail",
+            &[
+                ("risk", risk.to_string()),
+                ("workdir", workdir.to_string()),
+                ("command", command.to_string()),
+            ],
         )
     }
     /// 强制停止确认标题。
     pub fn script_confirm_force(name: &str) -> String {
-        format!("强制停止「{name}」？")
+        crate::i18n::tf(
+            "legacy.panel.f.script_confirm_force",
+            &[("name", name.to_string())],
+        )
     }
     /// 强制停止确认正文。
-    pub const SCRIPT_CONFIRM_FORCE_DETAIL: &str = "强制停止会立即终止整个进程树，不再等待温和退出；未落盘的输出与临时文件可能丢失，服务端口会立刻断开。";
+    pub const SCRIPT_CONFIRM_FORCE_DETAIL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_confirm_force_detail");
     /// 空态：尚未读取清单。
-    pub const SCRIPT_EMPTY_IDLE_TITLE: &str = "尚未读取脚本清单";
+    pub const SCRIPT_EMPTY_IDLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_idle_title");
     /// 空态说明。
-    pub const SCRIPT_EMPTY_IDLE_DESC: &str = "切到「脚本」页签会自动读取工作区的 paseo.json";
+    pub const SCRIPT_EMPTY_IDLE_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_idle_desc");
     /// 空态修复建议。
-    pub const SCRIPT_EMPTY_IDLE_HINT: &str = "选中工作区后点刷新";
+    pub const SCRIPT_EMPTY_IDLE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_idle_hint");
     /// 加载态标题。
-    pub const SCRIPT_EMPTY_LOADING_TITLE: &str = "正在读取脚本清单";
+    pub const SCRIPT_EMPTY_LOADING_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_loading_title");
     /// 加载态说明。
-    pub const SCRIPT_EMPTY_LOADING_DESC: &str = "清单在后台读取，界面保持可交互";
+    pub const SCRIPT_EMPTY_LOADING_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_loading_desc");
     /// 失败标题。
-    pub const SCRIPT_EMPTY_FAILED_TITLE: &str = "脚本清单不可用";
+    pub const SCRIPT_EMPTY_FAILED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_failed_title");
     /// 能力缺失标题。
-    pub const SCRIPT_EMPTY_UNAVAILABLE_TITLE: &str = "守护进程未开启脚本能力";
+    pub const SCRIPT_EMPTY_UNAVAILABLE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_unavailable_title");
     /// 权限不足标题。
-    pub const SCRIPT_EMPTY_DENIED_TITLE: &str = "当前权限不足以运行脚本";
+    pub const SCRIPT_EMPTY_DENIED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_denied_title");
     /// 清单为空标题。
-    pub const SCRIPT_EMPTY_NONE_TITLE: &str = "该工作区没有受管脚本";
+    pub const SCRIPT_EMPTY_NONE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_none_title");
     /// 未找到清单标题。
-    pub const SCRIPT_EMPTY_NO_MANIFEST_TITLE: &str = "未找到 paseo.json";
+    pub const SCRIPT_EMPTY_NO_MANIFEST_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_no_manifest_title");
     /// 清单里没有可运行脚本。
     pub fn script_manifest_empty(manifest: &str) -> String {
-        format!("{manifest} 里没有声明可运行的脚本")
+        crate::i18n::tf(
+            "legacy.panel.f.script_manifest_empty",
+            &[("manifest", manifest.to_string())],
+        )
     }
     /// 未找到清单的修复建议。
-    pub const SCRIPT_EMPTY_NO_MANIFEST_HINT: &str =
-        "在工作区根目录的 paseo.json 中声明 scripts（程序 + 固定参数 + 风险等级），保存后点刷新";
+    pub const SCRIPT_EMPTY_NO_MANIFEST_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_empty_no_manifest_hint");
     /// 退出码徽标。
     pub fn script_exit_code(code: i32) -> String {
-        format!("退出码 {code}")
+        crate::i18n::tf(
+            "legacy.timeline.f.tool_exit_code",
+            &[("code", code.to_string())],
+        )
     }
     /// 退出码未知。
-    pub const SCRIPT_EXIT_UNKNOWN: &str = "退出码未知";
+    pub const SCRIPT_EXIT_UNKNOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_exit_unknown");
     /// 耗时徽标。
     pub fn script_duration(text: &str) -> String {
-        format!("耗时 {text}")
+        crate::i18n::tf(
+            "legacy.panel.f.script_duration",
+            &[("text", text.to_string())],
+        )
     }
     /// 耗时未知。
-    pub const SCRIPT_DURATION_UNKNOWN: &str = "耗时未知";
+    pub const SCRIPT_DURATION_UNKNOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_duration_unknown");
     /// 时长：`34秒`。
     pub fn duration_seconds(seconds: u64) -> String {
-        format!("{seconds}秒")
+        crate::i18n::tf(
+            "legacy.composer.f.duration_seconds",
+            &[("seconds", seconds.to_string())],
+        )
     }
     /// 时长：`1分34秒`。
     pub fn duration_minutes_seconds(minutes: u64, seconds: u64) -> String {
-        format!("{minutes}分{seconds}秒")
+        crate::i18n::tf(
+            "legacy.composer.f.duration_minutes_seconds",
+            &[
+                ("minutes", minutes.to_string()),
+                ("seconds", seconds.to_string()),
+            ],
+        )
     }
     /// 时长：`850毫秒`。
     pub fn duration_millis(millis: u64) -> String {
-        format!("{millis}毫秒")
+        crate::i18n::tf(
+            "legacy.panel.f.duration_millis",
+            &[("millis", millis.to_string())],
+        )
     }
     /// 脚本详情标题。
-    pub const SCRIPT_DETAIL_TITLE: &str = "脚本详情（只读）";
+    pub const SCRIPT_DETAIL_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_detail_title");
     /// 详情字段：脚本。
-    pub const SCRIPT_FIELD_NAME: &str = "脚本";
+    pub const SCRIPT_FIELD_NAME: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.scripts");
     /// 详情字段：命令。
-    pub const SCRIPT_FIELD_COMMAND: &str = "命令";
+    pub const SCRIPT_FIELD_COMMAND: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_command");
     /// 详情字段：风险。
-    pub const SCRIPT_FIELD_RISK: &str = "风险";
+    pub const SCRIPT_FIELD_RISK: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_risk");
     /// 详情字段：工作目录。
-    pub const SCRIPT_FIELD_WORKDIR: &str = "工作目录";
+    pub const SCRIPT_FIELD_WORKDIR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_workdir");
     /// 详情字段：类型。
-    pub const SCRIPT_FIELD_KIND: &str = "类型";
+    pub const SCRIPT_FIELD_KIND: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_kind");
     /// 详情：常驻服务。
-    pub const SCRIPT_KIND_SERVICE: &str = "常驻服务";
+    pub const SCRIPT_KIND_SERVICE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_kind_service");
     /// 详情：一次性。
-    pub const SCRIPT_KIND_ONESHOT: &str = "一次性";
+    pub const SCRIPT_KIND_ONESHOT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_kind_oneshot");
     /// 详情字段：超时。
-    pub const SCRIPT_FIELD_TIMEOUT: &str = "超时";
+    pub const SCRIPT_FIELD_TIMEOUT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_timeout");
     /// 常驻脚本没有超时。
-    pub const SCRIPT_TIMEOUT_NONE: &str = "无（常驻）";
+    pub const SCRIPT_TIMEOUT_NONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_timeout_none");
     /// 超时秒数。
     pub fn script_timeout_seconds(seconds: u64) -> String {
-        format!("{seconds} 秒")
+        crate::i18n::tf(
+            "legacy.panel.f.script_timeout_seconds",
+            &[("seconds", seconds.to_string())],
+        )
     }
     /// 详情字段：运行 ID。
-    pub const SCRIPT_FIELD_RUN_ID: &str = "运行 ID";
+    pub const SCRIPT_FIELD_RUN_ID: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_run_id");
     /// 详情字段：状态。
-    pub const SCRIPT_FIELD_STATE: &str = "状态";
+    pub const SCRIPT_FIELD_STATE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_state");
     /// 详情字段：退出码。
-    pub const SCRIPT_FIELD_EXIT_CODE: &str = "退出码";
+    pub const SCRIPT_FIELD_EXIT_CODE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_exit_code");
     /// 退出码未知（详情）。
-    pub const SCRIPT_EXIT_CODE_UNKNOWN: &str = "未知（未退出或未上报）";
+    pub const SCRIPT_EXIT_CODE_UNKNOWN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_exit_code_unknown");
     /// 耗时未知（详情）。
-    pub const SCRIPT_DURATION_UNKNOWN_DETAIL: &str = "未知（未结束）";
+    pub const SCRIPT_DURATION_UNKNOWN_DETAIL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_duration_unknown_detail");
     /// 详情字段：耗时。
-    pub const SCRIPT_FIELD_DURATION: &str = "耗时";
+    pub const SCRIPT_FIELD_DURATION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_duration");
     /// 详情字段：运行。
-    pub const SCRIPT_FIELD_RUN: &str = "运行";
+    pub const SCRIPT_FIELD_RUN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_field_run");
     /// 详情：尚未运行。
-    pub const SCRIPT_RUN_NONE: &str = "尚未运行";
+    pub const SCRIPT_RUN_NONE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_run_none");
     /// 详情读取失败。
-    pub const SCRIPT_DETAIL_ERROR: &str = "详情读取失败";
+    pub const SCRIPT_DETAIL_ERROR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_detail_error");
     /// 详情行无障碍名。
     pub fn script_detail_aria(name: &str) -> String {
-        format!("查看脚本{name}详情")
+        crate::i18n::tf(
+            "legacy.panel.f.script_detail_aria",
+            &[("name", name.to_string())],
+        )
     }
     /// 动作：详情。
-    pub const SCRIPT_ACTION_DETAIL: &str = "详情";
+    pub const SCRIPT_ACTION_DETAIL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_action_detail");
     /// 动作：温和停止。
-    pub const SCRIPT_ACTION_STOP: &str = "温和停止";
+    pub const SCRIPT_ACTION_STOP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_action_stop");
     /// 动作：强制停止。
-    pub const SCRIPT_ACTION_FORCE_STOP: &str = "强制停止";
+    pub const SCRIPT_ACTION_FORCE_STOP: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_action_force_stop");
     /// 动作：启动。
-    pub const SCRIPT_ACTION_RUN: &str = "启动";
+    pub const SCRIPT_ACTION_RUN: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_action_run");
     /// 过滤无结果标题。
-    pub const SCRIPT_FILTERED_TITLE: &str = "没有匹配的脚本";
+    pub const SCRIPT_FILTERED_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_filtered_title");
     /// 过滤无结果说明。
-    pub const SCRIPT_FILTERED_DESC: &str = "按名称或标识过滤。清空后可查看全部脚本。";
+    pub const SCRIPT_FILTERED_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.script_filtered_desc");
 
     // ---- Terminal 页签 ----
     /// 状态：未连接。
-    pub const TERM_STATUS_IDLE: &str = "未连接";
+    pub const TERM_STATUS_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_idle");
     /// 状态：正在打开。
-    pub const TERM_STATUS_OPENING: &str = "正在打开";
+    pub const TERM_STATUS_OPENING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_opening");
     /// 状态：运行中。
-    pub const TERM_STATUS_RUNNING: &str = "运行中";
+    pub const TERM_STATUS_RUNNING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("inbox.filterRunning");
     /// 状态：进程已退出。
-    pub const TERM_STATUS_EXITED: &str = "进程已退出";
+    pub const TERM_STATUS_EXITED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_exited");
     /// 状态：会话已关闭。
-    pub const TERM_STATUS_CLOSED: &str = "会话已关闭";
+    pub const TERM_STATUS_CLOSED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_closed");
     /// 状态：连接失败。
-    pub const TERM_STATUS_FAILED: &str = "连接失败";
+    pub const TERM_STATUS_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_failed");
     /// 状态：能力未开启。
-    pub const TERM_STATUS_CAPABILITY: &str = "能力未开启";
+    pub const TERM_STATUS_CAPABILITY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_capability");
     /// 状态：权限不足。
-    pub const TERM_STATUS_DENIED: &str = "权限不足";
+    pub const TERM_STATUS_DENIED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_denied");
     /// 未运行时的重连提示。
-    pub const TERM_HINT_RECONNECT: &str = "点「重连」可重新打开一个终端会话";
+    pub const TERM_HINT_RECONNECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_hint_reconnect");
     /// 退出态说明。
-    pub const TERM_EXITED_SUMMARY: &str = "进程已退出，会话不再接受输入";
+    pub const TERM_EXITED_SUMMARY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_exited_summary");
     /// 退出态修复建议。
-    pub const TERM_EXITED_HINT: &str = "点「重连」打开新的终端会话；退出前的输出仍保留在本地缓冲";
+    pub const TERM_EXITED_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_exited_hint");
     /// 重连分界线。
-    pub const TERM_REOPENED_NOTICE: &str =
-        "已重新打开终端会话；断开前的输出只存在于本地缓冲，服务端不提供历史回放。";
+    pub const TERM_REOPENED_NOTICE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_reopened_notice");
     /// 服务端关闭说明。
-    pub const TERM_CLOSED_BY_SERVER: &str = "服务端已关闭该会话";
+    pub const TERM_CLOSED_BY_SERVER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_closed_by_server");
     /// 失败摘要。
-    pub const TERM_FAILED_SUMMARY: &str = "服务端报告终端会话失败";
+    pub const TERM_FAILED_SUMMARY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_failed_summary");
     /// 失败修复建议。
-    pub const TERM_FAILED_HINT: &str = "点「重连」重新打开；若持续失败请查看守护进程日志";
+    pub const TERM_FAILED_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_failed_hint");
     /// 序号缺口说明。
     pub fn term_sequence_gap(last_sequence: u64, seen: u64) -> String {
-        format!("进程退出前最后一片序号为 {last_sequence}，本地只收到 {seen}：中间输出已缺失")
+        term_sequence_gap_source(last_sequence, seen).render()
+    }
+    pub fn term_sequence_gap_source(last_sequence: u64, seen: u64) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.panel.f.term_sequence_gap")
+            .with_raw("last_sequence", last_sequence.to_string())
+            .with_raw("seen", seen.to_string())
     }
     /// 软退出说明。
-    pub const TERM_EXITED_SOFT: &str = "进程已退出；本地缓冲保留退出前的输出";
+    pub const TERM_EXITED_SOFT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_exited_soft");
     /// 本地关闭标题。
-    pub const TERM_CLOSED_LOCAL: &str = "会话已关闭";
+    pub const TERM_CLOSED_LOCAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_status_closed");
     /// 本地关闭说明。
-    pub const TERM_CLOSED_LOCAL_HINT: &str = "会话已关闭；缓冲内容仅为本地的历史输出";
+    pub const TERM_CLOSED_LOCAL_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_closed_local_hint");
     /// 用户主动关闭。
-    pub const TERM_CLOSED_BY_USER: &str = "已按你的请求关闭";
+    pub const TERM_CLOSED_BY_USER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_closed_by_user");
     /// 尺寸同步失败。
-    pub const TERM_RESIZE_FAILED: &str = "终端尺寸同步失败；输入仍可用，下一次布局变化会重试";
+    pub const TERM_RESIZE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_resize_failed");
     /// 本地清屏提示。
-    pub const TERM_CLEARED: &str = "已清屏（仅清空本地显示缓冲，进程仍在运行）";
+    pub const TERM_CLEARED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_cleared");
     /// 关闭原因：客户端请求。
-    pub const TERM_CLOSE_CLIENT: &str = "客户端请求关闭";
+    pub const TERM_CLOSE_CLIENT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_close_client");
     /// 关闭原因：空闲超时。
-    pub const TERM_CLOSE_IDLE: &str = "空闲超时关闭";
+    pub const TERM_CLOSE_IDLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_close_idle");
     /// 关闭原因：守护进程。
-    pub const TERM_CLOSE_DAEMON: &str = "守护进程关闭";
+    pub const TERM_CLOSE_DAEMON: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_close_daemon");
     /// 关闭原因：错误。
-    pub const TERM_CLOSE_ERROR: &str = "错误导致关闭";
+    pub const TERM_CLOSE_ERROR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_close_error");
     /// 输出缓冲截断提示。
     pub fn term_buffer_truncated(dropped: u64) -> String {
-        format!("输出超出本地缓冲上限，已丢弃最早的 {dropped} 字节")
+        crate::i18n::tf(
+            "legacy.panel.f.term_buffer_truncated",
+            &[("dropped", dropped.to_string())],
+        )
     }
     /// 工具栏：重连。
-    pub const TERM_ACTION_RECONNECT: &str = "重连";
+    pub const TERM_ACTION_RECONNECT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_action_reconnect");
     /// 工具栏：清屏。
-    pub const TERM_ACTION_CLEAR: &str = "清屏";
+    pub const TERM_ACTION_CLEAR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_action_clear");
     /// 工具栏：粘贴。
-    pub const TERM_ACTION_PASTE: &str = "粘贴";
+    pub const TERM_ACTION_PASTE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_action_paste");
     /// 快捷键提示。
-    pub const TERM_HINT_KEYS: &str = "Tab 补全 · Esc 返回检视器";
+    pub const TERM_HINT_KEYS: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_hint_keys");
     /// 终端输出区无障碍名。
-    pub const TERM_OUTPUT_ARIA: &str = "受控终端。Tab 补全，Esc 返回检视器";
+    pub const TERM_OUTPUT_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_output_aria");
     /// 空态标题。
-    pub const TERM_EMPTY_TITLE: &str = "尚未选择会话";
+    pub const TERM_EMPTY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_empty_title");
     /// 空态说明。
-    pub const TERM_EMPTY_DESC: &str = "终端按会话隔离：先在中栏打开一个会话，再回到这里";
+    pub const TERM_EMPTY_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_empty_desc");
     /// 空态修复建议。
-    pub const TERM_EMPTY_HINT: &str = "选中会话后会自动打开一个终端会话";
+    pub const TERM_EMPTY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_empty_hint");
     /// 门控标题。
-    pub const TERM_GATE_TITLE: &str = "暂不能打开终端";
+    pub const TERM_GATE_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_title");
     /// 门控：无工作区。
-    pub const TERM_GATE_WORKSPACE: &str = "尚未选中工作区，当前没有可输入的终端。";
+    pub const TERM_GATE_WORKSPACE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_workspace");
     /// 门控修复：无工作区。
-    pub const TERM_GATE_WORKSPACE_HINT: &str = "请在左栏选中工作区。";
+    pub const TERM_GATE_WORKSPACE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_workspace_hint");
     /// 门控：未连接。
-    pub const TERM_GATE_CONNECTION: &str = "守护进程未连接，暂时不能打开受控终端。";
+    pub const TERM_GATE_CONNECTION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_connection");
     /// 门控修复：未连接。
-    pub const TERM_GATE_CONNECTION_HINT: &str = "请在状态栏重连守护进程。";
+    pub const TERM_GATE_CONNECTION_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_connection_hint");
     /// 门控：能力缺失。
-    pub const TERM_GATE_CAPABILITY: &str = "守护进程未协商 controlled_pty 能力。";
+    pub const TERM_GATE_CAPABILITY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_capability");
     /// 门控修复：能力缺失。
-    pub const TERM_GATE_CAPABILITY_HINT: &str = "请在宿主启用受控终端能力并重启守护进程。";
+    pub const TERM_GATE_CAPABILITY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.term_gate_capability_hint");
 
     // ---- 产物（Artifact）页签 ----
     /// 空态标题。
-    pub const ART_EMPTY_TITLE: &str = "暂无产物";
+    pub const ART_EMPTY_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_empty_title");
     /// 空态说明。
-    pub const ART_EMPTY_DESC: &str = "计划、审阅与摘要类产物会在这里列出";
+    pub const ART_EMPTY_DESC: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_empty_desc");
     /// 空态修复建议。
-    pub const ART_EMPTY_HINT: &str = "在时间线中打开一次计划或审阅报告后再回到这里";
+    pub const ART_EMPTY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_empty_hint");
     /// 列表标题。
-    pub const ART_LIST_TITLE: &str = "产物列表";
+    pub const ART_LIST_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_list_title");
     /// 详情标题。
-    pub const ART_DETAIL_TITLE: &str = "产物详情";
+    pub const ART_DETAIL_TITLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_detail_title");
     /// 复制动作。
-    pub const ART_COPY: &str = "复制";
+    pub const ART_COPY: crate::i18n::LocalizedStr = crate::i18n::LocalizedStr::new("common.copy");
     /// 复制禁用原因。
-    pub const ART_COPY_DISABLED: &str = "没有选中可复制的产物正文";
+    pub const ART_COPY_DISABLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_copy_disabled");
     /// 复制成功。
-    pub const ART_COPIED: &str = "产物已复制到剪贴板";
+    pub const ART_COPIED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_copied");
     /// 审阅态：待审阅。
-    pub const ART_PENDING: &str = "待审阅";
+    pub const ART_PENDING: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_pending");
     /// 审阅态：已批准。
-    pub const ART_APPROVED: &str = "已批准";
+    pub const ART_APPROVED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("artifact.approved");
     /// 审阅态：已标注。
-    pub const ART_NOTED: &str = "已标注";
+    pub const ART_NOTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_noted");
     /// 只读边界说明。
-    pub const ART_READONLY_HINT: &str = "只读预览：批准执行留在时间线卡片中完成";
+    pub const ART_READONLY_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_readonly_hint");
     /// 联动边界说明（渲染在列表底部）。
-    pub const ART_SOURCE_HINT: &str = "产物来自本会话时间线，右栏只做只读预览与复制";
+    pub const ART_SOURCE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.art_source_hint");
 
     // ---- 检查点清单与对比 ----
     /// 检查点清单：能力缺失。
-    pub const CHECKPOINTS_UNAVAILABLE: &str = "守护进程未开启检查点读取";
+    pub const CHECKPOINTS_UNAVAILABLE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_unavailable");
     /// 检查点清单：能力缺失修复建议。
-    pub const CHECKPOINTS_UNAVAILABLE_HINT: &str = "请启用 workspace_diff 能力后重启守护进程";
+    pub const CHECKPOINTS_UNAVAILABLE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_unavailable_hint");
     /// 检查点清单：需要先选中工作区。
-    pub const CHECKPOINTS_WORKSPACE_REQUIRED: &str = "选中工作区后可按会话读取检查点";
+    pub const CHECKPOINTS_WORKSPACE_REQUIRED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_workspace_required");
     /// 检查点对比：无工作区会话。
-    pub const CP_MISSING_WORKSPACE: &str = "没有可比较的工作区会话";
+    pub const CP_MISSING_WORKSPACE: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.cp_missing_workspace");
     /// 检查点对比：会话缺失。
-    pub const CP_MISSING_SESSION: &str = "检查点对比必须绑定会话";
+    pub const CP_MISSING_SESSION: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.cp_missing_session");
     /// 检查点失败后的重试。
-    pub const CKPT_RETRY: &str = "重试";
+    pub const CKPT_RETRY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.retry");
     /// 基准下拉中的检查点对比重试项。
-    pub const CKPT_COMPARE_RETRY: &str = "重试检查点对比";
+    pub const CKPT_COMPARE_RETRY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ckpt_compare_retry");
     /// 当前对比端点对：`#4 -> #1`。
     pub fn ckpt_endpoints(from: &str, to: &str) -> String {
-        format!("对比 {from} -> {to}")
+        crate::i18n::tf(
+            "legacy.panel.f.ckpt_endpoints",
+            &[("from", from.to_string()), ("to", to.to_string())],
+        )
     }
 
     /// 终端输出缺口的行内标记。
     pub fn term_output_gap(missing: u64) -> String {
-        format!("[输出缺口：缺少 {missing} 片输出，已无法补齐]")
+        crate::i18n::tf(
+            "legacy.panel.f.term_output_gap",
+            &[("missing", missing.to_string())],
+        )
     }
 
     /// 请求结局：检查点清单刷新成功。
-    pub const CHECKPOINTS_LISTED: &str = "检查点清单已刷新";
+    pub const CHECKPOINTS_LISTED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_listed");
     /// 请求结局：检查点对比读取成功。
-    pub const CHECKPOINTS_COMPARED: &str = "检查点对比已读取";
+    pub const CHECKPOINTS_COMPARED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_compared");
     /// 请求结局：检查点清单读取失败。
-    pub const CHECKPOINTS_LIST_FAILED: &str = "读取检查点清单失败";
+    pub const CHECKPOINTS_LIST_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_list_failed");
     /// 请求结局：检查点对比读取失败。
-    pub const CHECKPOINTS_COMPARE_FAILED: &str = "读取检查点对比失败";
+    pub const CHECKPOINTS_COMPARE_FAILED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.checkpoints_compare_failed");
 
     // ---- 行级内联批注 ----
     /// 输入条占位。
-    pub const ANN_PLACEHOLDER: &str = "写下对这一行的评审意见";
+    pub const ANN_PLACEHOLDER: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ann_placeholder");
     /// 确认附着。
-    pub const ANN_CONFIRM: &str = "附着到输入舱";
+    pub const ANN_CONFIRM: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ann_confirm");
     /// 取消。
-    pub const ANN_CANCEL: &str = "取消";
+    pub const ANN_CANCEL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("common.cancel");
     /// 附着成功的可见反馈。
-    pub const ANN_CONFIRMED: &str = "评审意见已写入输入舱草稿";
+    pub const ANN_CONFIRMED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ann_confirmed");
     /// 复制意见。
-    pub const ANN_COPY: &str = "复制意见";
+    pub const ANN_COPY: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.ann_copy");
     /// 行批注无障碍名。
     pub fn ann_row_aria(line: u32) -> String {
-        format!("第 {line} 行批注")
+        crate::i18n::tf("legacy.panel.f.ann_row_aria", &[("line", line.to_string())])
     }
     /// 批注计数徽标。
     pub fn ann_count(count: usize) -> String {
-        format!("{count} 条批注")
+        crate::i18n::tf("legacy.panel.f.ann_count", &[("count", count.to_string())])
     }
     /// 批注已附着提示（含文件与行）。
     pub fn ann_attached(path: &str, line: u32, side: &str) -> String {
@@ -2567,27 +4742,39 @@ pub mod right_panel_text {
     }
     /// 删除批注的无障碍名称。
     pub fn ann_remove(anchor: &str) -> String {
-        format!("删除批注 {anchor}")
+        crate::i18n::tf(
+            "legacy.panel.f.ann_remove",
+            &[("anchor", anchor.to_string())],
+        )
     }
 
     /// 分隔条无障碍名称。
-    pub const SPLITTER_SIDEBAR: &str = "调整左栏宽度";
+    pub const SPLITTER_SIDEBAR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.splitter_sidebar");
     /// 分隔条无障碍名称。
-    pub const SPLITTER_INSPECTOR: &str = "调整右栏宽度";
+    pub const SPLITTER_INSPECTOR: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.splitter_inspector");
     /// 分隔条当前宽度的无障碍读数。
     pub fn splitter_width(width: f32) -> String {
-        format!("{width:.0} 像素")
+        crate::i18n::tf(
+            "legacy.panel.f.splitter_width",
+            &[("width", (format!("{width:.0}")).to_string())],
+        )
     }
 
     // ---- 全宽审阅 ----
     /// 全宽审阅按钮文案。
-    pub const REVIEW_FULL_WIDTH_ON: &str = "全宽审阅";
+    pub const REVIEW_FULL_WIDTH_ON: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("shell.inspector.maximize");
     /// 还原按钮文案。
-    pub const REVIEW_FULL_WIDTH_OFF: &str = "还原宽度";
+    pub const REVIEW_FULL_WIDTH_OFF: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.review_full_width_off");
     /// 全宽审阅无障碍名。
-    pub const REVIEW_FULL_WIDTH_ARIA: &str = "切换全宽审阅模式（Esc 还原）";
+    pub const REVIEW_FULL_WIDTH_ARIA: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.review_full_width_aria");
     /// 抽屉态下全宽审阅的禁用原因（同时作为可见提示）。
-    pub const REVIEW_FULL_WIDTH_DRAWER_DISABLED: &str = "仅宽屏并排模式支持全宽审阅";
+    pub const REVIEW_FULL_WIDTH_DRAWER_DISABLED: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.panel.review_full_width_drawer_disabled");
 }
 
 // Wave F1 视觉卫生：渲染层中文文案的集中词典（`raw-cjk` 检查的唯一豁免点）。
@@ -2604,38 +4791,54 @@ pub mod wave_f1_text {
         use super::Display;
 
         /// 快捷指令芯片：规划。
-        pub const CHIP_PLAN: &str = "规划";
+        pub const CHIP_PLAN: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_plan");
         /// 快捷指令芯片说明：规划。
-        pub const CHIP_PLAN_DESC: &str = "先产出完整执行方案，暂不改动代码";
+        pub const CHIP_PLAN_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_plan_desc");
         /// 快捷指令芯片：审阅。
-        pub const CHIP_REVIEW: &str = "审阅";
+        pub const CHIP_REVIEW: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_review");
         /// 快捷指令芯片说明：审阅。
-        pub const CHIP_REVIEW_DESC: &str = "让代理审阅当前工作树改动并给出结论";
+        pub const CHIP_REVIEW_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_review_desc");
         /// 快捷指令芯片：全仓门禁。
-        pub const CHIP_GATE: &str = "全仓门禁";
+        pub const CHIP_GATE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_gate");
         /// 快捷指令芯片说明：全仓门禁。
-        pub const CHIP_GATE_DESC: &str = "运行仓库统一门禁检查并汇总结果";
+        pub const CHIP_GATE_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_gate_desc");
         /// 快捷指令芯片：压缩上下文。
-        pub const CHIP_COMPACT: &str = "压缩上下文";
+        pub const CHIP_COMPACT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_compact");
         /// 快捷指令芯片说明：压缩上下文。
-        pub const CHIP_COMPACT_DESC: &str = "压缩冗余对话上下文，释放窗口占用";
+        pub const CHIP_COMPACT_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_compact_desc");
         /// 快捷指令芯片：检查点。
-        pub const CHIP_CHECKPOINT: &str = "检查点";
+        pub const CHIP_CHECKPOINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.timeline.checkpoint");
         /// 快捷指令芯片说明：检查点。
-        pub const CHIP_CHECKPOINT_DESC: &str = "为当前工作树创建可回滚检查点";
+        pub const CHIP_CHECKPOINT_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_checkpoint_desc");
         /// 快捷指令芯片：移交。
-        pub const CHIP_HANDOFF: &str = "移交";
+        pub const CHIP_HANDOFF: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("composer.handoff");
         /// 快捷指令芯片说明：移交。
-        pub const CHIP_HANDOFF_DESC: &str = "把上下文移交给另一个代理继续推进";
+        pub const CHIP_HANDOFF_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.chip_handoff_desc");
 
         /// `+` 菜单：源码片段。
-        pub const MENU_SNIPPET: &str = "源码片段";
+        pub const MENU_SNIPPET: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.menu_snippet");
         /// `+` 菜单：目录。
-        pub const MENU_FOLDER: &str = "目录";
+        pub const MENU_FOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.menu_folder");
         /// `+` 菜单：最近终端输出。
-        pub const MENU_TERMINAL: &str = "最近终端输出";
+        pub const MENU_TERMINAL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.menu_terminal");
         /// `+` 菜单：图片或本地文件。
-        pub const MENU_IMAGE: &str = "图片或本地文件";
+        pub const MENU_IMAGE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.menu_image");
 
         /// 变更药丸文案：`3 个文件已更改 +47 -4`。
         pub fn changes_pill(
@@ -2643,74 +4846,117 @@ pub mod wave_f1_text {
             additions: impl Display,
             deletions: impl Display,
         ) -> String {
-            format!("{files} 个文件已更改 +{additions} -{deletions}")
+            crate::i18n::tf(
+                "legacy.composer_f1.f.changes_pill",
+                &[
+                    ("files", files.to_string()),
+                    ("additions", additions.to_string()),
+                    ("deletions", deletions.to_string()),
+                ],
+            )
         }
 
         /// 变更药丸无障碍文案：`查看 3 个变更文件的 Diff`。
         pub fn changes_aria(files: impl Display) -> String {
-            format!("查看 {files} 个变更文件的 Diff")
+            crate::i18n::tf(
+                "legacy.composer_f1.f.changes_aria",
+                &[("files", files.to_string())],
+            )
         }
 
         /// 内容列与输入舱上限一致性的编译期守卫说明。
-        pub const WIDTH_TOKEN_GUARD: &str = "输入舱与对话流的最大宽度令牌必须保持同值";
+        pub const WIDTH_TOKEN_GUARD: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.width_token_guard");
 
         /// 权限按钮无障碍文案：`执行权限：询问确认（Alt+P 循环）`。
         pub fn permission_aria(label: &str) -> String {
-            format!("执行权限：{label}（Alt+P 循环）")
+            crate::i18n::tf(
+                "legacy.composer_f1.f.permission_aria",
+                &[("label", label.to_string())],
+            )
         }
 
         /// 权限按钮悬停说明：中文标签 + 完整语义 + 循环快捷键。
         pub fn permission_hint(label: &str, description: &str) -> String {
-            format!("{label}：{description}（Alt+P 循环切换）")
+            crate::i18n::tf(
+                "legacy.composer_f1.f.permission_hint",
+                &[
+                    ("label", label.to_string()),
+                    ("description", description.to_string()),
+                ],
+            )
         }
 
         /// 权限档位：只读规划。
-        pub const PERMISSION_PLAN: &str = "只读规划";
+        pub const PERMISSION_PLAN: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_plan");
         /// 权限档位说明：只读规划。
-        pub const PERMISSION_PLAN_DESC: &str = "只读取和制定方案，不执行磁盘写入";
+        pub const PERMISSION_PLAN_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_plan_desc");
         /// 权限档位：只读分析。
-        pub const PERMISSION_ANALYZE: &str = "只读分析";
+        pub const PERMISSION_ANALYZE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_analyze");
         /// 权限档位说明：只读分析。
-        pub const PERMISSION_ANALYZE_DESC: &str = "禁止写入任何工作区文件或执行改动命令";
+        pub const PERMISSION_ANALYZE_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_analyze_desc");
         /// 权限档位：询问确认。
-        pub const PERMISSION_ASK: &str = "询问确认";
+        pub const PERMISSION_ASK: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_ask");
         /// 权限档位说明：询问确认。
-        pub const PERMISSION_ASK_DESC: &str = "文件写入或命令执行前请求人工确认";
+        pub const PERMISSION_ASK_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_ask_desc");
         /// 权限档位：自动编辑。
-        pub const PERMISSION_EDIT: &str = "自动编辑";
+        pub const PERMISSION_EDIT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.permission_edit");
         /// 权限档位说明：自动编辑。
-        pub const PERMISSION_EDIT_DESC: &str = "工作区内修改自动写入，危险命令仍确认";
+        pub const PERMISSION_EDIT_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_edit_desc");
         /// 权限档位：完全授权。
-        pub const PERMISSION_FULL: &str = "完全授权";
+        pub const PERMISSION_FULL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_full");
         /// 权限档位说明：完全授权。
-        pub const PERMISSION_FULL_DESC: &str = "当前工作树全权自主运行（受红线保护）";
+        pub const PERMISSION_FULL_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_full_desc");
         /// 权限档位：自主运行。
-        pub const PERMISSION_AUTO: &str = "自主运行";
+        pub const PERMISSION_AUTO: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_auto");
         /// 权限档位说明：自主运行。
-        pub const PERMISSION_AUTO_DESC: &str = "隔离工作树内自动推进，仅高危拦截";
+        pub const PERMISSION_AUTO_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.permission_auto_desc");
 
         /// 移交范围开关：摘要轮次。
-        pub const SCOPE_SUMMARY_TURNS: &str = "附带最近 3 轮结论摘要";
+        pub const SCOPE_SUMMARY_TURNS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.scope_summary_turns");
         /// 移交范围开关：未提交 Diff 路径。
-        pub const SCOPE_DIFF_PATHS: &str = "附带当前工作树未提交 Diff 路径";
+        pub const SCOPE_DIFF_PATHS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.scope_diff_paths");
         /// 移交范围开关：新建独立 Worktree。
-        pub const SCOPE_SPAWN_WORKTREE: &str = "在新建独立 Worktree 中启动";
+        pub const SCOPE_SPAWN_WORKTREE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.scope_spawn_worktree");
         /// 未指定思考强度时的默认值。
-        pub const THINKING_DEFAULT: &str = "默认";
+        pub const THINKING_DEFAULT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer.picker_default_thinking");
         /// 移交范围开关：已开启状态词。
-        pub const TOGGLE_ON: &str = "已开启";
+        pub const TOGGLE_ON: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.toggle_on");
         /// 移交范围开关：未开启状态词。
-        pub const TOGGLE_OFF: &str = "未开启";
+        pub const TOGGLE_OFF: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer_f1.toggle_off");
         /// 思考强度：低。
-        pub const EFFORT_LOW: &str = "低";
+        pub const EFFORT_LOW: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer.thinking_low");
         /// 思考强度：中。
-        pub const EFFORT_MEDIUM: &str = "中";
+        pub const EFFORT_MEDIUM: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer.thinking_medium");
         /// 思考强度：高。
-        pub const EFFORT_HIGH: &str = "高";
+        pub const EFFORT_HIGH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer.thinking_high");
         /// 思考强度：极高。
-        pub const EFFORT_XHIGH: &str = "极高";
+        pub const EFFORT_XHIGH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer.thinking_xhigh");
         /// 思考强度：最高。
-        pub const EFFORT_MAX: &str = "最高";
+        pub const EFFORT_MAX: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.composer.thinking_max");
     }
 
     /// 守护进程连接（`daemon`）文案。
@@ -2719,322 +4965,532 @@ pub mod wave_f1_text {
 
         /// 端点解析失败提示（`{addr}` 为原始输入，`{example}` 为合法示例）。
         pub fn endpoint_parse_failed(addr: impl std::fmt::Debug, example: &str) -> String {
-            format!("无法解析守护进程地址 {addr:?}：应为 host:port（例如 {example}）")
+            crate::i18n::tf(
+                "legacy.daemon.f.endpoint_parse_failed",
+                &[
+                    ("addr", (format!("{addr:?}")).to_string()),
+                    ("example", example.to_string()),
+                ],
+            )
         }
 
         /// 未跟踪/忽略路径未纳入比较的提示。
         pub fn untracked_paths_note(count: impl Display) -> String {
-            format!("{count} 个未跟踪/忽略路径未纳入比较")
+            crate::i18n::tf(
+                "legacy.daemon.f.untracked_paths_note",
+                &[("count", count.to_string())],
+            )
         }
 
         /// 清单不完整：端点覆盖。
-        pub const INCOMPLETE_ENDPOINT: &str = "端点覆盖不完整";
+        pub const INCOMPLETE_ENDPOINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.incomplete_endpoint");
         /// 清单不完整：Diff 预算。
-        pub const INCOMPLETE_DIFF_BUDGET: &str = "Diff 预算已触顶";
+        pub const INCOMPLETE_DIFF_BUDGET: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.incomplete_diff_budget");
         /// 清单不完整：端点覆盖与 Diff 预算同时触顶。
-        pub const INCOMPLETE_BOTH: &str = "端点覆盖与 Diff 预算同时不完整";
+        pub const INCOMPLETE_BOTH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.incomplete_both");
         /// 清单不完整：条目数达客户端上限。
-        pub const INCOMPLETE_ENTRY_BUDGET: &str = "条目数达客户端请求上限";
+        pub const INCOMPLETE_ENTRY_BUDGET: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.incomplete_entry_budget");
         /// 清单不完整：深度达服务端上限。
-        pub const INCOMPLETE_DEPTH_BUDGET: &str = "深度达服务端上限";
+        pub const INCOMPLETE_DEPTH_BUDGET: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.incomplete_depth_budget");
         /// 清单不完整：路径总字节达服务端上限。
-        pub const INCOMPLETE_BYTE_BUDGET: &str = "路径总字节达服务端上限";
+        pub const INCOMPLETE_BYTE_BUDGET: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.incomplete_byte_budget");
         /// 清单不完整：存在无法表示为目标平台路径的条目。
-        pub const INCOMPLETE_PATH_UNREPRESENTABLE: &str = "存在无法表示为目标平台路径的条目";
+        pub const INCOMPLETE_PATH_UNREPRESENTABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.panel.file_incomplete_path");
         /// 清单不完整标题。
-        pub const MANIFEST_INCOMPLETE_TITLE: &str = "清单不完整";
+        pub const MANIFEST_INCOMPLETE_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.manifest_incomplete_title");
         /// 清单不完整处置建议。
-        pub const MANIFEST_INCOMPLETE_REMEDIATION: &str =
-            "缩小对比范围、清理未跟踪文件或提高预算后重试";
+        pub const MANIFEST_INCOMPLETE_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.manifest_incomplete_remediation");
         /// 文件清单已截断标题。
-        pub const MANIFEST_TRUNCATED_TITLE: &str = "文件清单已截断";
+        pub const MANIFEST_TRUNCATED_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.panel.files_truncated_title");
         /// 文件清单已截断处置建议。
-        pub const MANIFEST_TRUNCATED_REMEDIATION: &str =
-            "展开具体目录按前缀重新加载，或清理未跟踪文件后刷新";
+        pub const MANIFEST_TRUNCATED_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.panel.files_truncated_hint");
         /// 补丁缺失摘要。
-        pub const PATCH_MISSING_SUMMARY: &str = "服务端未返回补丁，也未给出跳过原因";
+        pub const PATCH_MISSING_SUMMARY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.patch_missing_summary");
         /// 补丁缺失处置建议。
-        pub const PATCH_MISSING_REMEDIATION: &str =
-            "重试一次；若持续失败请查看守护进程日志中的 request_id";
+        pub const PATCH_MISSING_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.unexpected_rpc_hint");
         /// 通用重试建议（多处复用）。
-        pub const RETRY_WITH_REQUEST_ID: &str =
-            "重试一次；若持续失败请查看守护进程日志中的 request_id";
+        pub const RETRY_WITH_REQUEST_ID: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell.unexpected_rpc_hint");
 
         /// 请求失败：服务端拒绝但未给原因。
-        pub const REJECTED_WITHOUT_REASON: &str = "守护进程拒绝了该请求但未给出原因";
+        pub const REJECTED_WITHOUT_REASON: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.rejected_without_reason");
         /// 请求失败：本次操作未生效。
-        pub const NOT_APPLIED: &str = "本次操作未生效";
+        pub const NOT_APPLIED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.not_applied");
         /// 请求失败：界面不会把未生效请求当作已完成。
-        pub const NOT_APPLIED_DETAIL: &str = "该请求未生效，界面不会把它当作已完成";
+        pub const NOT_APPLIED_DETAIL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.not_applied_detail");
         /// 请求失败：成功响应缺少结果载荷。
-        pub const MISSING_PAYLOAD: &str = "守护进程返回成功但缺少结果载荷";
+        pub const MISSING_PAYLOAD: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.missing_payload");
         /// 请求失败：未连接。
-        pub const NOT_CONNECTED: &str = "守护进程未连接，请求未发出";
+        pub const NOT_CONNECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.not_connected");
         /// 请求失败处置：未连接。
-        pub const NOT_CONNECTED_REMEDIATION: &str =
-            "等待状态栏回到「守护进程已连接」后重试，或点击状态栏的重连入口";
+        pub const NOT_CONNECTED_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.not_connected_remediation");
         /// 请求失败：连接中断。
         pub fn transport_interrupted(reason: impl Display) -> String {
-            format!("与守护进程的连接中断：{reason}")
+            transport_interrupted_source(reason.to_string()).render()
+        }
+        pub fn transport_interrupted_source(
+            reason: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.transport_interrupted")
+                .with_raw("reason", reason)
+        }
+        /// 连接中断原因本身也是 UI 结构化文案时，模板与原因一起按当前语言重渲染。
+        pub fn transport_interrupted_ui_source(
+            reason: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.transport_interrupted")
+                .with_ui("reason", reason)
         }
         /// 请求失败处置：连接中断。
-        pub const TRANSPORT_REMEDIATION: &str =
-            "等待自动重连完成后重试；剪贴板内容与草稿不会被清空";
+        pub const TRANSPORT_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.transport_remediation");
         /// 请求失败：超时。
-        pub const TIMEOUT_SUMMARY: &str = "守护进程在限定时间内未响应";
+        pub const TIMEOUT_SUMMARY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.timeout_summary");
         /// 请求失败处置：超时。
-        pub const TIMEOUT_REMEDIATION: &str = "稍后重试；若持续超时请确认守护进程未被系统挂起";
+        pub const TIMEOUT_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.timeout_remediation");
         /// 请求失败：连接仍在追平。
-        pub const CATCH_UP_BUSY: &str = "连接正在追平断开期间积压的事件，本次请求未发出";
+        pub const CATCH_UP_BUSY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_busy");
         /// 请求失败处置：连接仍在追平。
-        pub const CATCH_UP_BUSY_REMEDIATION: &str =
-            "等状态栏计数稳定后重试；本次操作未生效，不会重复执行";
+        pub const CATCH_UP_BUSY_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_busy_remediation");
         /// 请求未能送达后台（`{message}` 为底层原因）。
         pub fn busy_unreachable(message: impl Display) -> String {
-            format!("请求未能送达后台：{message}")
+            crate::i18n::tf(
+                "legacy.daemon.f.busy_unreachable",
+                &[("message", message.to_string())],
+            )
         }
         /// 请求失败处置：未能送达后台。
-        pub const BUSY_REMEDIATION: &str = "等待连接恢复后重试";
+        pub const BUSY_REMEDIATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.busy_remediation");
+        /// 后台命令通道已满。
+        pub const COMMAND_CHANNEL_FULL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.command_channel_full");
+        /// 后台连接线程/运行时创建失败（`{error}` 为底层原因）。
+        pub fn connection_thread_failed(error: impl Display) -> String {
+            crate::i18n::tf(
+                "legacy.daemon.f.connection_thread_failed",
+                &[("error", error.to_string())],
+            )
+        }
+        /// 后台连接运行时创建失败（`{error}` 为底层原因）。
+        pub fn runtime_build_failed(error: impl Display) -> String {
+            crate::i18n::tf(
+                "legacy.daemon.f.runtime_build_failed",
+                &[("error", error.to_string())],
+            )
+        }
+        /// 断开原因：应用关闭连接。
+        pub const REASON_APP_SHUTDOWN: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.reason_app_shutdown");
+        /// 断开原因：用户请求重连。
+        pub const REASON_USER_RECONNECT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.reason_user_reconnect");
 
         /// 握手总预算耗尽（`{stage}` 为阶段名）。
         pub fn handshake_budget_exhausted(stage: &str) -> String {
-            format!("握手总预算耗尽（阶段 {stage}）")
+            crate::i18n::tf(
+                "legacy.daemon.f.handshake_budget_exhausted",
+                &[("stage", stage.to_string())],
+            )
         }
         /// 握手阶段超出截止时间（`{stage}` 为阶段名）。
         pub fn handshake_stage_timeout(stage: &str) -> String {
-            format!("握手阶段 {stage} 超出截止时间")
+            crate::i18n::tf(
+                "legacy.daemon.f.handshake_stage_timeout",
+                &[("stage", stage.to_string())],
+            )
         }
         /// 守护进程要求配对（`{code}` 为 HTTP 状态码）。
         pub fn pairing_required(code: impl Display) -> String {
-            format!("守护进程要求配对（HTTP {code}）")
+            crate::i18n::tf(
+                "legacy.daemon.f.pairing_required",
+                &[("code", code.to_string())],
+            )
         }
         /// 守护进程握手返回非 2xx 状态码。
         pub fn handshake_http_error(code: impl Display) -> String {
-            format!("守护进程握手返回 HTTP {code}")
+            crate::i18n::tf(
+                "legacy.daemon.f.handshake_http_error",
+                &[("code", code.to_string())],
+            )
         }
         /// 无法连接守护进程。
         pub fn connect_failed(error: impl Display) -> String {
-            format!("无法连接守护进程：{error}")
+            crate::i18n::tf(
+                "legacy.daemon.f.connect_failed",
+                &[("error", error.to_string())],
+            )
         }
         /// 握手帧序列化失败。
         pub fn hello_serialize_failed(error: impl Display) -> String {
-            format!("握手帧序列化失败：{error}")
+            hello_serialize_failed_source(error.to_string()).render()
+        }
+        pub fn hello_serialize_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.hello_serialize_failed")
+                .with_raw("error", error)
         }
         /// 发送握手帧失败。
         pub fn hello_send_failed(error: impl Display) -> String {
-            format!("发送握手帧失败：{error}")
+            crate::i18n::tf(
+                "legacy.daemon.f.hello_send_failed",
+                &[("error", error.to_string())],
+            )
         }
         /// 握手读取失败。
         pub fn handshake_read_failed(error: impl Display) -> String {
-            format!("握手读取失败：{error}")
+            crate::i18n::tf(
+                "legacy.daemon.f.handshake_read_failed",
+                &[("error", error.to_string())],
+            )
         }
         /// 协议版本不一致（`{daemon}` / `{client}` 为双方版本）。
         pub fn protocol_mismatch(daemon: impl Display, client: impl Display) -> String {
-            format!("守护进程协议版本 v{daemon} 与客户端 v{client} 不一致")
+            crate::i18n::tf(
+                "legacy.daemon.f.protocol_mismatch",
+                &[
+                    ("daemon", daemon.to_string()),
+                    ("client", client.to_string()),
+                ],
+            )
         }
         /// 无法构造刷新握手。
-        pub const REFRESH_HELLO_BUILD_FAILED: &str = "无法构造刷新握手";
+        pub const REFRESH_HELLO_BUILD_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.refresh_hello_build_failed");
         /// 副连接协议版本与客户端不一致。
-        pub const REFRESH_PROTOCOL_MISMATCH: &str = "副连接协议版本与客户端不一致";
+        pub const REFRESH_PROTOCOL_MISMATCH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.refresh_protocol_mismatch");
         /// 守护进程拒绝副连接握手。
-        pub const REFRESH_HELLO_REJECTED: &str = "守护进程拒绝副连接握手";
+        pub const REFRESH_HELLO_REJECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.refresh_hello_rejected");
         /// 副连接握手期间连接关闭。
-        pub const REFRESH_CLOSED: &str = "守护进程在副连接握手期间关闭连接";
+        pub const REFRESH_CLOSED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.refresh_closed");
         /// 副连接刷新握手超时。
-        pub const REFRESH_TIMEOUT: &str = "等待副连接刷新握手超时";
+        pub const REFRESH_TIMEOUT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.refresh_timeout");
         /// 握手阶段连接关闭。
-        pub const HANDSHAKE_CLOSED: &str = "守护进程在握手阶段关闭连接";
+        pub const HANDSHAKE_CLOSED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.handshake_closed");
         /// 守护进程拒绝握手。
-        pub const HANDSHAKE_REJECTED: &str = "守护进程拒绝握手";
+        pub const HANDSHAKE_REJECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.handshake_rejected");
 
         /// 快照刷新失败：保持主连接。
-        pub const SNAPSHOT_KEEP_CONNECTION: &str = "保持主连接，等待状态稳定后重新刷新";
+        pub const SNAPSHOT_KEEP_CONNECTION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.snapshot_keep_connection");
         /// 快照刷新失败：重同步期间到达的快照未应用。
-        pub const SNAPSHOT_DROPPED_WHILE_RESYNC: &str = "连接正在重同步，本次刷新快照未应用";
+        pub const SNAPSHOT_DROPPED_WHILE_RESYNC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.snapshot_dropped_while_resync");
         /// 快照刷新处置建议。
-        pub const SNAPSHOT_RETRY_LATER: &str = "等待工作台状态更新后重新刷新";
+        pub const SNAPSHOT_RETRY_LATER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.snapshot_retry_later");
 
         /// 请求序列化失败。
         pub fn request_serialize_failed(error: impl Display) -> String {
-            format!("请求序列化失败：{error}")
+            request_serialize_failed_source(error.to_string()).render()
+        }
+        pub fn request_serialize_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.request_serialize_failed")
+                .with_raw("error", error)
         }
         /// 本地错误提示。
-        pub const LOCAL_ERROR_HINT: &str = "这是客户端本地错误，请把该 request_id 报告给开发者";
+        pub const LOCAL_ERROR_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.local_error_hint");
         /// 请求发送失败。
         pub fn request_send_failed(error: impl Display) -> String {
-            format!("请求发送失败：{error}")
+            crate::i18n::tf(
+                "legacy.daemon.f.request_send_failed",
+                &[("error", error.to_string())],
+            )
         }
         /// 请求发送超时。
-        pub const REQUEST_SEND_TIMEOUT: &str = "请求发送超时";
+        pub const REQUEST_SEND_TIMEOUT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.request_send_timeout");
         /// 已有刷新正在进行。
-        pub const SNAPSHOT_REFRESH_BUSY: &str = "已有刷新正在进行";
+        pub const SNAPSHOT_REFRESH_BUSY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.snapshot_refresh_busy");
         /// 副连接与主连接不是同一守护进程。
-        pub const SNAPSHOT_DAEMON_MISMATCH: &str = "副连接与主连接不是同一守护进程";
+        pub const SNAPSHOT_DAEMON_MISMATCH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.snapshot_daemon_mismatch");
         /// 主连接已收到更新内容，本次快照未应用。
-        pub const SNAPSHOT_STALE: &str = "主连接已收到更新的事件或快照，本次快照未应用";
+        pub const SNAPSHOT_STALE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.snapshot_stale");
 
         /// 请求写入失败，连接已重建。
-        pub const WRITE_FAILED_RECONNECTED: &str = "请求写入失败，连接已重建";
+        pub const WRITE_FAILED_RECONNECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.write_failed_reconnected");
         /// 事件缓冲溢出，已重新握手取快照。
-        pub const BUFFER_OVERFLOW_RESYNC: &str = "事件缓冲溢出或游标缺口，已重新握手取快照";
+        pub const BUFFER_OVERFLOW_RESYNC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.buffer_overflow_resync");
         /// 守护进程关闭了连接。
-        pub const DAEMON_CLOSED: &str = "守护进程关闭了连接";
+        pub const DAEMON_CLOSED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.daemon_closed");
         /// 连接读取失败。
         pub fn read_failed(error: impl Display) -> String {
-            format!("连接读取失败：{error}")
+            read_failed_source(error.to_string()).render()
+        }
+        pub fn read_failed_source(error: impl Into<String>) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.read_failed")
+                .with_raw("error", error)
         }
         /// 追平请求序列化失败。
         pub fn catch_up_serialize_failed(error: impl Display) -> String {
-            format!("追平请求序列化失败：{error}")
+            catch_up_serialize_failed_source(error.to_string()).render()
+        }
+        pub fn catch_up_serialize_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.catch_up_serialize_failed")
+                .with_raw("error", error)
         }
         /// 追平请求发送失败。
         pub fn catch_up_send_failed(error: impl Display) -> String {
-            format!("追平请求发送失败：{error}")
+            catch_up_send_failed_source(error.to_string()).render()
+        }
+        pub fn catch_up_send_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.catch_up_send_failed")
+                .with_raw("error", error)
         }
         /// 等待追平响应超时。
-        pub const CATCH_UP_TIMEOUT: &str = "等待追平响应超时";
+        pub const CATCH_UP_TIMEOUT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_timeout");
         /// 守护进程拒绝追平请求。
-        pub const CATCH_UP_REJECTED: &str = "守护进程拒绝追平请求";
+        pub const CATCH_UP_REJECTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_rejected");
         /// 追平响应缺少事件页。
-        pub const CATCH_UP_NO_PAGE: &str = "追平响应缺少事件页";
+        pub const CATCH_UP_NO_PAGE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_no_page");
         /// 事件日志已裁剪。
-        pub const CATCH_UP_LOG_TRIMMED: &str = "事件日志已裁剪，需重新取快照";
+        pub const CATCH_UP_LOG_TRIMMED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_log_trimmed");
         /// 追平期间已应用事件缓冲溢出。
-        pub const CATCH_UP_APPLIED_OVERFLOW: &str = "追平期间已应用事件缓冲溢出";
+        pub const CATCH_UP_APPLIED_OVERFLOW: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_applied_overflow");
         /// 追平页内出现缺口。
-        pub const CATCH_UP_PAGE_GAP: &str = "追平页内出现缺口";
+        pub const CATCH_UP_PAGE_GAP: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_page_gap");
         /// 追平未推进游标。
-        pub const CATCH_UP_NO_PROGRESS: &str = "追平未推进游标";
+        pub const CATCH_UP_NO_PROGRESS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_no_progress");
         /// 追平后已应用事件缓冲溢出。
-        pub const CATCH_UP_TRAILING_OVERFLOW: &str = "追平后已应用事件缓冲溢出";
+        pub const CATCH_UP_TRAILING_OVERFLOW: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_trailing_overflow");
         /// 追平后仍有缺口。
-        pub const CATCH_UP_TRAILING_GAP: &str = "追平后仍有缺口";
+        pub const CATCH_UP_TRAILING_GAP: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_trailing_gap");
         /// 已请求重连。
-        pub const RECONNECT_REQUESTED: &str = "已请求重连";
+        pub const RECONNECT_REQUESTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.reconnect_requested");
         /// 追平期间事件积压溢出。
-        pub const CATCH_UP_INBOX_OVERFLOW: &str = "追平期间事件积压溢出";
+        pub const CATCH_UP_INBOX_OVERFLOW: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_inbox_overflow");
         /// 追平期间连接关闭。
-        pub const CATCH_UP_CLOSED: &str = "追平期间连接关闭";
+        pub const CATCH_UP_CLOSED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.catch_up_closed");
         /// 追平期间读取失败。
         pub fn catch_up_read_failed(error: impl Display) -> String {
-            format!("追平期间读取失败：{error}")
+            catch_up_read_failed_source(error.to_string()).render()
+        }
+        pub fn catch_up_read_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.catch_up_read_failed")
+                .with_raw("error", error)
         }
     }
 
     /// 模态框与设置面板（`modals`）文案。
     pub mod modals {
         /// 设置/透视：Magpie 协同模式。
-        pub const MAGPIE_MANAGED: &str = "Magpie 协同";
+        pub const MAGPIE_MANAGED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.magpie_managed");
         /// 设置/透视：独立原生模式。
-        pub const STANDALONE_NATIVE: &str = "独立原生模式 · Standalone Native";
+        pub const STANDALONE_NATIVE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.standalone_native");
         /// 已脱敏标记。
-        pub const MASKED: &str = "已脱敏";
+        pub const MASKED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.masked");
         /// 共享构建缓存命中。
-        pub const CACHE_HIT: &str = "共享构建缓存命中";
+        pub const CACHE_HIT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.cache_hit");
         /// 索引根说明。
-        pub const INDEX_ROOT_HINT: &str = "按当前工作树绑定索引根";
+        pub const INDEX_ROOT_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.index_root_hint");
         /// 未启用扩展宿主时的说明。
-        pub const NATIVE_CREDENTIALS: &str = "未启用，使用 CLI 原生凭据";
+        pub const NATIVE_CREDENTIALS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.native_credentials");
         /// 预留扩展点未激活。
-        pub const NOOP_EXTENSION_HOST: &str = "NoopExtensionHost · 预留扩展点未激活";
+        pub const NOOP_EXTENSION_HOST: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.noop_extension_host");
 
         /// 模态标题：结构化提交。
-        pub const TITLE_COMMIT: &str = "结构化提交";
+        pub const TITLE_COMMIT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.title_commit");
         /// 模态标题：手机遥控配对。
-        pub const TITLE_PAIRING: &str = "手机遥控配对";
+        pub const TITLE_PAIRING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.title_pairing");
         /// 模态标题：回退到检查点。
-        pub const TITLE_REWIND: &str = "回退到检查点";
+        pub const TITLE_REWIND: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.title_rewind");
         /// 模态标题：启动环境透视。
-        pub const TITLE_INSPECTOR: &str = "启动环境透视";
+        pub const TITLE_INSPECTOR: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.title_inspector");
 
         /// 配对：输入为空。
-        pub const PAIRING_EMPTY: &str = "请输入配对码或扫码链接";
+        pub const PAIRING_EMPTY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.pairing_empty");
         /// 配对：链接缺少令牌。
-        pub const PAIRING_MALFORMED: &str = "扫码链接缺少有效的一次性令牌";
+        pub const PAIRING_MALFORMED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.pairing_malformed");
         /// 配对：配对码格式无效。
-        pub const PAIRING_INVALID_CODE: &str = "配对码应为 6 位数字";
+        pub const PAIRING_INVALID_CODE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.pairing_invalid_code");
         /// 配对状态：在线。
-        pub const PAIRING_ONLINE: &str = "在线";
+        pub const PAIRING_ONLINE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.online");
         /// 配对状态：离线。
-        pub const PAIRING_OFFLINE: &str = "离线";
+        pub const PAIRING_OFFLINE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.offline");
         /// 无可用局域网地址。
-        pub const PAIRING_LAN_UNREACHABLE: &str = "未找到可达的局域网地址，请切换到加密中继通道";
+        pub const PAIRING_LAN_UNREACHABLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.pairing_lan_unreachable");
         /// 传输模式：局域网直连。
-        pub const TRANSPORT_LAN: &str = "局域网直连";
+        pub const TRANSPORT_LAN: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.pairing_lan");
         /// 传输模式：加密中继通道。
-        pub const TRANSPORT_RELAY: &str = "加密中继通道";
+        pub const TRANSPORT_RELAY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.transport_relay");
 
         /// 回退方式：仅分叉对话。
-        pub const REWIND_FORK_ONLY: &str = "仅分叉对话";
+        pub const REWIND_FORK_ONLY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.rewind_fork_only");
         /// 回退方式：对话与工作树一并回退。
-        pub const REWIND_CONVERSATION_AND_WORKTREE: &str = "对话与工作树一并回退";
+        pub const REWIND_CONVERSATION_AND_WORKTREE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.rewind_conversation_and_worktree");
         /// 回退：取消。
-        pub const REWIND_CANCEL: &str = "取消";
+        pub const REWIND_CANCEL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("common.cancel");
         /// 回退错误：未选择方式。
-        pub const REWIND_NO_CHOICE: &str = "请先选择一种回退方式";
+        pub const REWIND_NO_CHOICE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.rewind_no_choice");
         /// 回退错误：已取消。
-        pub const REWIND_CANCELLED: &str = "已取消回退，未改动任何文件";
+        pub const REWIND_CANCELLED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.rewind_cancelled");
         /// 回退错误：需要勾选确认。
-        pub const REWIND_NEEDS_CONFIRMATION: &str = "工作树回退需要勾选确认后才能执行";
+        pub const REWIND_NEEDS_CONFIRMATION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.rewind_needs_confirmation");
         /// 回退错误：存在冲突文件。
-        pub const REWIND_CONFLICTS: &str = "存在冲突文件，已阻止工作树回退";
+        pub const REWIND_CONFLICTS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.modals.rewind_conflicts");
         /// 冲突处置指引（`{preview}` 为冲突文件预览）。
         pub fn rewind_conflict_guidance(preview: impl super::Display) -> String {
-            format!("先运行 `git status` 处理冲突文件（{preview}），安全快照已保留，可随时恢复")
+            crate::i18n::tf(
+                "legacy.modals.f.rewind_conflict_guidance",
+                &[("preview", preview.to_string())],
+            )
         }
     }
 
     /// 引导页（`onboarding`）文案。
     pub mod onboarding {
         /// 生态只读说明。
-        pub const ECOSYSTEM_READ_ONLY: &str =
-            "Soxu 只读读取已有配置与历史，绝不篡改 ~/.claude / ~/.codex / ~/.pi / ~/.config/magpie";
+        pub const ECOSYSTEM_READ_ONLY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.ecosystem_read_only");
         /// 共享编译缓存说明。
-        pub const SHARED_CACHE: &str =
-            "已启用共享编译缓存：CARGO_TARGET_DIR 跨 Worktree 共享，免重复编全量 Rust";
+        pub const SHARED_CACHE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.shared_cache");
         /// 项目来源：选择本地目录。
-        pub const SOURCE_LOCAL: &str = "选择本地目录";
+        pub const SOURCE_LOCAL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_pick");
         /// 项目来源：克隆 GitHub 仓库。
-        pub const SOURCE_CLONE: &str = "克隆 GitHub 仓库";
+        pub const SOURCE_CLONE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_clone");
         /// 项目来源：新建并初始化 Git 仓库。
-        pub const SOURCE_INIT: &str = "新建并初始化 Git 仓库";
+        pub const SOURCE_INIT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.onboarding_project_init");
         /// 快捷键说明：命令面板。
-        pub const SHORTCUT_PALETTE: &str = "命令面板";
+        pub const SHORTCUT_PALETTE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.titlebar.command_palette");
         /// 快捷键说明：折叠左栏。
-        pub const SHORTCUT_TOGGLE_SIDEBAR: &str = "折叠左栏";
+        pub const SHORTCUT_TOGGLE_SIDEBAR: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.shortcut_toggle_sidebar");
         /// 快捷键说明：显隐右栏。
-        pub const SHORTCUT_TOGGLE_INSPECTOR: &str = "显隐右栏";
+        pub const SHORTCUT_TOGGLE_INSPECTOR: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.shortcut_toggle_inspector");
         /// 快捷键说明：发送。
-        pub const SHORTCUT_SEND: &str = "发送";
+        pub const SHORTCUT_SEND: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.shortcut_send");
         /// 快捷键说明：清空/关闭。
-        pub const SHORTCUT_ESCAPE: &str = "清空/关闭";
+        pub const SHORTCUT_ESCAPE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.shortcut_escape");
         /// Magpie 已接管。
-        pub const MAGPIE_MANAGED: &str = "Magpie 已接管：模型网关与 MCP/Skill 路由生效";
+        pub const MAGPIE_MANAGED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.magpie_managed");
         /// 未安装 Magpie。
-        pub const MAGPIE_STANDALONE: &str = "未安装 Magpie：直接驱动本机原生 CLI";
+        pub const MAGPIE_STANDALONE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.magpie_standalone");
         /// 步骤标题：生态自检。
-        pub const STEP_ECOSYSTEM_TITLE: &str = "本机生态零破坏自检";
+        pub const STEP_ECOSYSTEM_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.step_ecosystem_title");
         /// 步骤标题：绑定项目。
-        pub const STEP_PROJECT_TITLE: &str = "绑定首个 Git 项目与 Worktree 隔离";
+        pub const STEP_PROJECT_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.step_project_title");
         /// 步骤标题：手机遥控与快捷键。
-        pub const STEP_PAIRING_TITLE: &str = "手机遥控与快捷键速览";
+        pub const STEP_PAIRING_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.step_pairing_title");
         /// 步骤说明：生态自检。
-        pub const STEP_ECOSYSTEM_DESC: &str = "自动展示本机 Magpie 与原生 CLI 探测结果，只读不写";
+        pub const STEP_ECOSYSTEM_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.step_ecosystem_desc");
         /// 步骤说明：绑定项目。
-        pub const STEP_PROJECT_DESC: &str =
-            "选择本地目录、克隆仓库或初始化新仓库，并行开发走独立 Worktree";
+        pub const STEP_PROJECT_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.step_project_desc");
         /// 步骤说明：手机遥控与快捷键。
-        pub const STEP_PAIRING_DESC: &str = "扫码用手机遥控；五个最常用快捷键先熟悉一遍";
+        pub const STEP_PAIRING_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.step_pairing_desc");
         /// 下一步按钮。
-        pub const NEXT: &str = "下一步";
+        pub const NEXT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.next");
         /// 开始使用按钮。
-        pub const START: &str = "开始使用 Soxu";
+        pub const START: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("onboarding.cta");
         /// 跳过引导。
-        pub const SKIP: &str = "跳过引导";
+        pub const SKIP: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.onboarding_skip");
         /// 未探测到原生 CLI。
-        pub const EMPTY_CLI: &str = "未探测到已安装的原生 CLI（可稍后在设置中重新探测）";
+        pub const EMPTY_CLI: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.onboarding.empty_cli");
         /// 上一步按钮。
-        pub const BACK: &str = "上一步";
+        pub const BACK: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.onboarding_previous");
     }
 
     /// 预览夹具解析（`preview`）文案。
@@ -3042,44 +5498,67 @@ pub mod wave_f1_text {
         use super::Display;
 
         /// 命令行用法。
-        pub const USAGE: &str = "用法：soxu-desktop [--preview-fixture <path>]";
+        pub const USAGE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.preview.usage");
         /// `--preview-fixture` 重复指定。
         pub fn duplicate_flag() -> String {
-            format!("--preview-fixture 只能指定一次。{}", USAGE)
+            crate::i18n::tf(
+                "legacy.preview.f.duplicate_flag",
+                &[("", (USAGE).to_string())],
+            )
         }
         /// `--preview-fixture` 缺少路径。
         pub fn missing_path() -> String {
-            format!("--preview-fixture 缺少路径。{}", USAGE)
+            crate::i18n::tf(
+                "legacy.preview.f.missing_path",
+                &[("", (USAGE).to_string())],
+            )
         }
         /// `--preview-fixture` 路径为空。
         pub fn empty_path() -> String {
-            format!("--preview-fixture 路径不能为空。{}", USAGE)
+            crate::i18n::tf("legacy.preview.f.empty_path", &[("", (USAGE).to_string())])
         }
         /// 不支持的参数。
         pub fn unknown_argument(argument: impl std::fmt::Debug) -> String {
-            format!("不支持的参数 {argument:?}。{USAGE}")
+            crate::i18n::tf(
+                "legacy.preview.f.unknown_argument",
+                &[
+                    ("argument", (format!("{argument:?}")).to_string()),
+                    ("USAGE", USAGE.to_string()),
+                ],
+            )
         }
         /// 夹具读取失败。
         pub fn read_failed(path: impl Display, error: impl Display) -> String {
-            format!("无法读取夹具文件 '{path}': {error}。请确认路径存在且当前用户有读取权限。")
+            crate::i18n::tf(
+                "legacy.preview.f.read_failed",
+                &[("path", path.to_string()), ("error", error.to_string())],
+            )
         }
         /// 夹具 JSON 无效。
         pub fn invalid_json(path: impl Display, error: impl Display) -> String {
-            format!(
-                "夹具文件 '{path}' 不是有效的版本化 JSON：{error}。请检查字段名称、类型和 JSON 语法。"
+            crate::i18n::tf(
+                "legacy.preview.f.invalid_json",
+                &[("path", path.to_string()), ("error", error.to_string())],
             )
         }
         /// 夹具构建失败。
         pub fn build_failed(path: impl Display, error: impl Display) -> String {
-            format!("夹具文件 '{path}': {error}")
+            crate::i18n::tf(
+                "legacy.preview.f.build_failed",
+                &[("path", path.to_string()), ("error", error.to_string())],
+            )
         }
         /// 不支持的夹具版本。
         pub fn unsupported_version(version: impl Display) -> String {
-            format!("不支持夹具版本 {version}；当前支持版本 1。")
+            crate::i18n::tf(
+                "legacy.preview.f.unsupported_version",
+                &[("version", version.to_string())],
+            )
         }
         /// 轮次 id 重复。
         pub fn duplicate_turn(id: impl Display) -> String {
-            format!("轮次 id {id} 重复。")
+            crate::i18n::tf("legacy.preview.f.duplicate_turn", &[("id", id.to_string())])
         }
         /// 轮次 first_row 越界。
         pub fn turn_out_of_range(
@@ -3087,17 +5566,28 @@ pub mod wave_f1_text {
             first_row: impl Display,
             rows: impl Display,
         ) -> String {
-            format!("轮次 {id} 的 first_row={first_row} 超出 {rows} 行范围。")
+            crate::i18n::tf(
+                "legacy.preview.f.turn_out_of_range",
+                &[
+                    ("id", id.to_string()),
+                    ("first_row", first_row.to_string()),
+                    ("rows", rows.to_string()),
+                ],
+            )
         }
         /// turns 未按 first_row 递增。
-        pub const TURNS_NOT_ASCENDING: &str = "turns 必须按 first_row 严格递增排列。";
+        pub const TURNS_NOT_ASCENDING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.preview.turns_not_ascending");
         /// pins 指向不存在的轮次。
         pub fn pin_target_missing(label: impl Display) -> String {
-            format!("pins.{label} 指向不存在的轮次。")
+            crate::i18n::tf(
+                "legacy.preview.f.pin_target_missing",
+                &[("label", label.to_string())],
+            )
         }
         /// 行 id 重复。
         pub fn duplicate_row(id: impl Display) -> String {
-            format!("行 id {id} 重复。")
+            crate::i18n::tf("legacy.preview.f.duplicate_row", &[("id", id.to_string())])
         }
     }
 
@@ -3106,53 +5596,76 @@ pub mod wave_f1_text {
         use super::Display;
 
         /// 键位提示：打开面板。
-        pub const HINT_TOGGLE: &str = "⌘K 打开";
+        pub const HINT_TOGGLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.hint_toggle");
         /// 键位提示：清空/关闭。
-        pub const HINT_ESCAPE: &str = "Esc 清空/关闭";
+        pub const HINT_ESCAPE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.hint_escape");
         /// 键位提示：上下选择。
-        pub const HINT_MOVE: &str = "上下键 选择";
+        pub const HINT_MOVE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.hint_move");
         /// 键位提示：分区跳转。
-        pub const HINT_SECTION: &str = "Tab 分区跳转";
+        pub const HINT_SECTION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.hint_section");
         /// 键位提示：执行。
-        pub const HINT_CONFIRM: &str = "回车 执行";
+        pub const HINT_CONFIRM: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.hint_confirm");
         /// 底部键位提示栏顺序（选择 / 执行 / 分区 / 关闭）。
-        pub const FOOTER_HINTS: [&str; 4] = [HINT_MOVE, HINT_CONFIRM, HINT_SECTION, HINT_ESCAPE];
+        pub const FOOTER_HINTS: [crate::i18n::LocalizedStr; 4] =
+            [HINT_MOVE, HINT_CONFIRM, HINT_SECTION, HINT_ESCAPE];
         /// 面板触发器占位文案。
-        pub const TRIGGER_PLACEHOLDER: &str = "搜索会话 / 文件 / 命令...";
+        pub const TRIGGER_PLACEHOLDER: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.titlebar.search_placeholder");
 
         /// 分区名：推荐动作。
-        pub const SECTION_SUGGESTED: &str = "推荐动作";
+        pub const SECTION_SUGGESTED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.section_suggested");
         /// 分区名：活跃工作区与会话。
-        pub const SECTION_SESSIONS: &str = "活跃工作区与会话";
+        pub const SECTION_SESSIONS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.section_sessions");
         /// 分区名：工作区文件与代码符号。
-        pub const SECTION_FILES: &str = "工作区文件与代码符号";
+        pub const SECTION_FILES: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.section_files");
         /// 分区名：原生 CLI 历史。
-        pub const SECTION_HISTORY: &str = "原生 CLI 历史";
+        pub const SECTION_HISTORY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.section_history");
         /// 分区名：设置与命令。
-        pub const SECTION_COMMANDS: &str = "设置与命令";
+        pub const SECTION_COMMANDS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.section_commands");
 
         /// 命令：新建会话。
-        pub const CMD_NEW_SESSION: &str = "新建会话";
+        pub const CMD_NEW_SESSION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_new_session");
         /// 命令说明：新建会话。
-        pub const CMD_NEW_SESSION_DESC: &str = "在当前工作区开一个干净会话";
+        pub const CMD_NEW_SESSION_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_new_session_desc");
         /// 命令：打开或克隆项目。
-        pub const CMD_OPEN_PROJECT: &str = "打开或克隆项目";
+        pub const CMD_OPEN_PROJECT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_open_project");
         /// 命令说明：打开或克隆项目。
-        pub const CMD_OPEN_PROJECT_DESC: &str = "三合一：打开目录 / 克隆 / 初始化";
+        pub const CMD_OPEN_PROJECT_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_open_project_desc");
         /// 命令：打开设置。
-        pub const CMD_SETTINGS: &str = "打开设置";
+        pub const CMD_SETTINGS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_settings");
         /// 命令说明：打开设置。
-        pub const CMD_SETTINGS_DESC: &str = "7 分区设置弹窗";
+        pub const CMD_SETTINGS_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_settings_desc");
         /// 命令：切换明暗主题。
-        pub const CMD_TOGGLE_THEME: &str = "切换明暗主题";
+        pub const CMD_TOGGLE_THEME: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.titlebar.theme");
         /// 命令说明：切换明暗主题。
-        pub const CMD_TOGGLE_THEME_DESC: &str = "跟随系统或强制明暗";
+        pub const CMD_TOGGLE_THEME_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_toggle_theme_desc");
         /// 命令：新建隔离 Worktree。
-        pub const CMD_NEW_WORKTREE: &str = "新建隔离 Worktree";
+        pub const CMD_NEW_WORKTREE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_new_worktree");
         /// 命令说明：新建隔离 Worktree。
-        pub const CMD_NEW_WORKTREE_DESC: &str = "并行开发互不干扰";
+        pub const CMD_NEW_WORKTREE_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_new_worktree_desc");
         /// 命令：运行全仓门禁。
-        pub const CMD_CHECK_ALL: &str = "运行全仓门禁";
+        pub const CMD_CHECK_ALL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.cmd_check_all");
 
         /// 命令面板检索别名。
         pub const ALIASES_SETTINGS: &[&str] = &["settings", "preferences", "设置", "設定", "命令"];
@@ -3164,37 +5677,51 @@ pub mod wave_f1_text {
         pub const ALIASES_SCHEDULE: &[&str] = &["schedule", "automation", "调度", "排程"];
 
         /// 建议：审阅当前变更。
-        pub const SUG_REVIEW_DIFF: &str = "审阅当前变更";
+        pub const SUG_REVIEW_DIFF: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.sug_review_diff");
         /// 建议说明：审阅当前变更。
-        pub const SUG_REVIEW_DIFF_DESC: &str = "右栏 Diff 与行号槽";
+        pub const SUG_REVIEW_DIFF_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.sug_review_diff_desc");
         /// 建议：手机扫码配对。
-        pub const SUG_PAIR_MOBILE: &str = "手机扫码配对";
+        pub const SUG_PAIR_MOBILE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.sug_pair_mobile");
         /// 建议说明：手机扫码配对。
-        pub const SUG_PAIR_MOBILE_DESC: &str = "局域网直连或加密中继";
+        pub const SUG_PAIR_MOBILE_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.sug_pair_mobile_desc");
         /// 建议：打开自动化调度中心。
-        pub const SUG_SCHEDULES: &str = "打开自动化调度中心";
+        pub const SUG_SCHEDULES: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.sug_schedules");
         /// 建议说明：打开自动化调度中心。
-        pub const SUG_SCHEDULES_DESC: &str = "Schedules 与 Heartbeats";
+        pub const SUG_SCHEDULES_DESC: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.sug_schedules_desc");
 
         /// 空态：无匹配结果。
-        pub const EMPTY_NO_MATCH: &str = "没有匹配结果";
+        pub const EMPTY_NO_MATCH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.e2.search_empty");
         /// 空态提示：修正关键词或新建会话。
-        pub const EMPTY_HINT: &str = "修正关键词，或按回车新建会话";
+        pub const EMPTY_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.search.empty_hint");
 
         /// 会话计数（`{agent}` 为代理名）。
         pub fn session_count(agent: impl Display) -> String {
-            format!("{agent} 会话")
+            crate::i18n::tf(
+                "legacy.search.f.session_count",
+                &[("agent", agent.to_string())],
+            )
         }
     }
 
     /// 时间线（`timeline`）文案。
     pub mod timeline {
         /// 回退范围：仅分叉对话。
-        pub const FORK_ONLY: &str = "仅分叉对话（保留当前磁盘代码不变）";
+        pub const FORK_ONLY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.timeline_f1.fork_only");
         /// 回退范围：仅回退工作树代码。
-        pub const FILES_ONLY: &str = "仅回退工作树代码至该快照（保留后续对话记录）";
+        pub const FILES_ONLY: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.timeline_f1.files_only");
         /// 回退范围：代码与对话同步回退。
-        pub const BOTH: &str = "代码与对话同步回退";
+        pub const BOTH: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.timeline_f1.both");
     }
 
     /// 壳层与通用控件（`ui`）文案。
@@ -3202,71 +5729,96 @@ pub mod wave_f1_text {
         use super::Display;
 
         /// 设置搜索不支持 Enter 提交的边界标题。
-        pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: &str = "设置搜索不支持 Enter 提交";
+        pub const SETTINGS_SUBMIT_BOUNDARY_TITLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.settings_submit_boundary_title");
         /// 设置搜索的键盘说明。
-        pub const SETTINGS_FILTER_HINT: &str =
-            "分区过滤随输入即时生效；上下键切换分区，Tab 遍历控件，Esc 关闭设置";
+        pub const SETTINGS_FILTER_HINT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.settings_filter_hint");
 
         /// 轮次标签（`{index}` 为 1 基轮次号）。
         pub fn turn_label(index: impl Display) -> String {
-            format!("第 {index} 轮")
+            crate::i18n::tf("legacy.ui_f1.f.turn_label", &[("index", index.to_string())])
         }
         /// 系统消息作者名。
-        pub const SYSTEM_AUTHOR: &str = "系统";
+        pub const SYSTEM_AUTHOR: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.system_author");
         /// 已提交审计行（`{at}` 为提交时间）。
         pub fn submitted_audit(at: impl Display) -> String {
-            format!("已提交 · {at}")
+            crate::i18n::tf("legacy.ui_f1.f.submitted_audit", &[("at", at.to_string())])
         }
         /// 已回答提问的标题（`{title}` 为原题）。
         pub fn answered_title(title: &str) -> String {
-            format!("已回答 · {title}")
+            crate::i18n::tf(
+                "legacy.ui_f1.f.answered_title",
+                &[("title", title.to_string())],
+            )
         }
         /// 审批结论：已允许一次。
-        pub const APPROVE_ONCE: &str = "已允许一次";
+        pub const APPROVE_ONCE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.approve_once");
         /// 审批结论：已允许本会话。
-        pub const ALLOW_SESSION: &str = "已允许本会话";
+        pub const ALLOW_SESSION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.allow_session");
         /// 审批结论：已拒绝并提交指引。
-        pub const REJECT_WITH_GUIDANCE: &str = "已拒绝并提交指引";
+        pub const REJECT_WITH_GUIDANCE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.reject_with_guidance");
 
         /// 会话状态：运行中。
-        pub const STATUS_RUNNING: &str = "运行中";
+        pub const STATUS_RUNNING: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("inbox.filterRunning");
         /// 会话状态：待确认。
-        pub const STATUS_NEEDS_INPUT: &str = "待确认";
+        pub const STATUS_NEEDS_INPUT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.status_needs_input");
         /// 会话状态：失败。
-        pub const STATUS_FAILED: &str = "失败";
+        pub const STATUS_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("status.failed");
         /// 会话状态：新完成。
-        pub const STATUS_ATTENTION: &str = "新完成";
+        pub const STATUS_ATTENTION: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("inbox.filterAttention");
         /// 会话状态：空闲。
-        pub const STATUS_IDLE: &str = "空闲";
+        pub const STATUS_IDLE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("status.done");
 
         /// 树空态：未连接守护进程。
-        pub const NO_DAEMON: &str = "尚未连接守护进程";
+        pub const NO_DAEMON: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.no_daemon");
         /// 树空态：还没有项目。
-        pub const NO_PROJECTS: &str = "还没有项目";
+        pub const NO_PROJECTS: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.no_projects");
         /// 快速对话分组。
-        pub const QUICK_CHAT: &str = "快速对话";
+        pub const QUICK_CHAT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.sidebar.quick_chats");
         /// 已归档分组。
-        pub const ARCHIVED: &str = "已归档";
+        pub const ARCHIVED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.ui_f1.archived");
 
         /// 窗口控制：最小化。
-        pub const WINDOW_MINIMIZE: &str = "最小化";
+        pub const WINDOW_MINIMIZE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.window.minimize");
         /// 窗口控制：还原。
-        pub const WINDOW_RESTORE: &str = "还原";
+        pub const WINDOW_RESTORE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.window.restore");
         /// 窗口控制：最大化。
-        pub const WINDOW_MAXIMIZE: &str = "最大化";
+        pub const WINDOW_MAXIMIZE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.window.maximize");
         /// 窗口控制：关闭。
-        pub const WINDOW_CLOSE: &str = "关闭";
+        pub const WINDOW_CLOSE: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("shell.window.close");
     }
 
     /// 桌面进程入口（`main`）与启动守卫文案。
     pub mod shell {
         /// 启动日志标题。
-        pub const STARTUP: &str = "Soxu 桌面工作台启动";
+        pub const STARTUP: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell_f1.startup");
         /// 主窗口创建失败。
-        pub const WINDOW_CREATE_FAILED: &str = "Soxu 主窗口创建失败";
+        pub const WINDOW_CREATE_FAILED: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell_f1.window_create_failed");
         /// 焦点栈守卫。
-        pub const FOCUS_STACK_GUARD: &str = "焦点栈必须保持 7 层";
+        pub const FOCUS_STACK_GUARD: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell_f1.focus_stack_guard");
         /// 最窄视口守卫。
-        pub const NARROW_VIEWPORT_GUARD: &str = "不得低于规范支持的最窄 320px 视口";
+        pub const NARROW_VIEWPORT_GUARD: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.shell_f1.narrow_viewport_guard");
     }
 }

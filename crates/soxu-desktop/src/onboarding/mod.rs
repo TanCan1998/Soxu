@@ -19,6 +19,7 @@
 
 pub mod view;
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing};
@@ -42,13 +43,13 @@ pub const CARD_RADIUS_PX: f32 = radius::RADIUS_LG_PX;
 pub const PROGRESS_SEGMENTS: usize = STEP_COUNT;
 
 /// 只读承诺横幅文案（§一步骤 1 字面值）。
-pub const PROMISE_BANNER: &str = copy::onboarding::ECOSYSTEM_READ_ONLY;
+pub const PROMISE_BANNER: LocalizedStr = copy::onboarding::ECOSYSTEM_READ_ONLY;
 
 /// Step 2 的共享编译缓存提示（§一步骤 2 字面值）。
-pub const SHARED_TARGET_HINT: &str = copy::onboarding::SHARED_CACHE;
+pub const SHARED_TARGET_HINT: LocalizedStr = copy::onboarding::SHARED_CACHE;
 
 /// Step 2 三选一按钮（§一步骤 2）。
-pub const PROJECT_CHOICES: [&str; 3] = [
+pub const PROJECT_CHOICES: [LocalizedStr; 3] = [
     copy::onboarding::SOURCE_LOCAL,
     copy::onboarding::SOURCE_CLONE,
     copy::onboarding::SOURCE_INIT,
@@ -58,7 +59,7 @@ pub const PROJECT_CHOICES: [&str; 3] = [
 pub const PAIRING_URL_PREFIX: &str = "http://<ip>:7698/#offer=";
 
 /// Step 3 五张快捷键卡（§一步骤 3：5 个最常用快捷键）。
-pub const SHORTCUT_CARDS: [(&str, &str); 5] = [
+pub const SHORTCUT_CARDS: [(&str, LocalizedStr); 5] = [
     ("⌘K", copy::onboarding::SHORTCUT_PALETTE),
     ("⌘B", copy::onboarding::SHORTCUT_TOGGLE_SIDEBAR),
     ("⌘J", copy::onboarding::SHORTCUT_TOGGLE_INSPECTOR),
@@ -82,7 +83,7 @@ pub enum MagpieStatus {
 
 impl MagpieStatus {
     /// 状态卡文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Managed => copy::onboarding::MAGPIE_MANAGED,
             Self::StandaloneNative => copy::onboarding::MAGPIE_STANDALONE,
@@ -157,7 +158,7 @@ impl OnboardingStep {
     }
 
     /// 步骤标题。
-    pub const fn title(self) -> &'static str {
+    pub const fn title(self) -> LocalizedStr {
         match self {
             Self::Ecosystem => copy::onboarding::STEP_ECOSYSTEM_TITLE,
             Self::Project => copy::onboarding::STEP_PROJECT_TITLE,
@@ -166,7 +167,7 @@ impl OnboardingStep {
     }
 
     /// 步骤导读。
-    pub const fn subtitle(self) -> &'static str {
+    pub const fn subtitle(self) -> LocalizedStr {
         match self {
             Self::Ecosystem => copy::onboarding::STEP_ECOSYSTEM_DESC,
             Self::Project => copy::onboarding::STEP_PROJECT_DESC,
@@ -175,7 +176,7 @@ impl OnboardingStep {
     }
 
     /// 主按钮文案（打开时聚焦它）。
-    pub const fn primary_action(self) -> &'static str {
+    pub const fn primary_action(self) -> LocalizedStr {
         match self {
             Self::Ecosystem | Self::Project => copy::onboarding::NEXT,
             Self::Pairing => copy::onboarding::START,

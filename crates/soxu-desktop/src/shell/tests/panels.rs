@@ -193,11 +193,13 @@ fn vertical_stack_matches_viewport_for_all_evidence_sizes() {
 #[test]
 fn approval_guard_rejects_redline_session_allow_and_empty_guidance() {
     assert_eq!(
-        validate_approval_decision(ApprovalResolutionKind::AllowSession, true, true, None,),
+        validate_approval_decision(ApprovalResolutionKind::AllowSession, true, true, None,)
+            .map_err(|error| error.text()),
         Err("高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」")
     );
     assert_eq!(
-        validate_approval_decision(ApprovalResolutionKind::AllowSession, false, false, None,),
+        validate_approval_decision(ApprovalResolutionKind::AllowSession, false, false, None,)
+            .map_err(|error| error.text()),
         Err("高危审批禁止会话级放行；请选择「允许一次」或「拒绝并指导修改」")
     );
     assert_eq!(
@@ -206,7 +208,8 @@ fn approval_guard_rejects_redline_session_allow_and_empty_guidance() {
             false,
             true,
             Some("   "),
-        ),
+        )
+        .map_err(|error| error.text()),
         Err("拒绝审批必须填写非空指导意见")
     );
 }

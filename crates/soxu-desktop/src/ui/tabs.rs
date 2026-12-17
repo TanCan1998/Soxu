@@ -10,6 +10,7 @@
 //!
 //! 本模块纯内存、无 I/O、无 GPU 依赖。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 
 use std::collections::BTreeSet;
@@ -57,7 +58,7 @@ impl TabStatus {
     }
 
     /// 中文无障碍标签。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Running => copy::ui::STATUS_RUNNING,
             Self::NeedsInput => copy::ui::STATUS_NEEDS_INPUT,

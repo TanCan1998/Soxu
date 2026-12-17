@@ -31,6 +31,8 @@ pub(in crate::shell) struct OnboardingPanel {
     evaluated: bool,
     /// 最近一次完成标记写入失败原因（用户可见，不静默）。
     persist_error: Option<String>,
+    /// 失败原因的显式 UI 结构化来源。
+    persist_error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl Default for OnboardingPanel {
@@ -41,6 +43,7 @@ impl Default for OnboardingPanel {
             store: OnboardingStore::new(None),
             evaluated: false,
             persist_error: None,
+            persist_error_source: None,
         }
     }
 }
@@ -87,8 +90,14 @@ impl OnboardingPanel {
     pub(super) fn reopen(&mut self) -> Option<String> {
         let persisted = self.store.reset();
         self.persist_error = (!persisted).then(|| e2::ONBOARDING_RESET_FAILED.to_owned());
+        self.persist_error_source = (!persisted)
+            .then(|| crate::i18n::LocalizedSource::from_localized(e2::ONBOARDING_RESET_FAILED));
         self.state.show();
         self.persist_error.clone()
+    }
+
+    pub(super) fn persist_error_source(&self) -> Option<crate::i18n::LocalizedSource> {
+        self.persist_error_source.clone()
     }
 
     /// 前进一步；走到最后一步时写入完成标记，写失败时返回可见原因。
@@ -111,9 +120,18 @@ impl OnboardingPanel {
         self.persist_completion()
     }
 
+    /// 语言切换后就地重渲染已存储的失败原因。
+    pub(super) fn relocalize(&mut self) {
+        if let (Some(source), Some(error)) = (&self.persist_error_source, &mut self.persist_error) {
+            *error = source.render();
+        }
+    }
+
     fn persist_completion(&mut self) -> Option<String> {
         let persisted = self.store.mark_completed();
         self.persist_error = (!persisted).then(|| e2::ONBOARDING_PERSIST_FAILED.to_owned());
+        self.persist_error_source = (!persisted)
+            .then(|| crate::i18n::LocalizedSource::from_localized(e2::ONBOARDING_PERSIST_FAILED));
         self.persist_error.clone()
     }
 }
@@ -227,7 +245,7 @@ pub(super) fn render(
 
 #[derive(gpui::IntoElement)]
 struct PrimaryButton {
-    label: &'static str,
+    label: crate::i18n::LocalizedStr,
     hooks: Hooks,
 }
 
@@ -443,4 +461,74 @@ fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
         );
     }
     column.child(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{lookup_str, set_runtime_locale};
+
+    #[test]
+    fn reopen_and_completion_failures_carry_and_refresh_structured_sources() {
+        set_runtime_locale("zh-CN");
+        let mut panel = OnboardingPanel::with_store(OnboardingStore::new(None));
+        let error = panel.reopen().expect("无目录时重开必须报错");
+        assert_eq!(error, e2::ONBOARDING_RESET_FAILED.text());
+        assert_eq!(
+            panel.persist_error_source(),
+            Some(crate::i18n::LocalizedSource::from_localized(
+                e2::ONBOARDING_RESET_FAILED
+            ))
+        );
+        let mut persisted = OnboardingPanel::with_store(OnboardingStore::in_memory());
+        assert_eq!(persisted.reopen(), None);
+        assert!(persisted.persist_error.is_none());
+        assert!(persisted.persist_error_source().is_none());
+
+        set_runtime_locale("en-US");
+        panel.relocalize();
+        assert_eq!(
+            panel.persist_error.as_deref(),
+            Some(lookup_str("en-US", "legacy.e2.onboarding_reset_failed").expect("英文重置失败"))
+        );
+        assert!(
+            !panel
+                .persist_error
+                .as_deref()
+                .unwrap_or_default()
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}'))
+        );
+        set_runtime_locale("zh-TW");
+        panel.relocalize();
+        assert_eq!(
+            panel.persist_error.as_deref(),
+            Some(lookup_str("zh-TW", "legacy.e2.onboarding_reset_failed").expect("繁体重置失败"))
+        );
+        assert!(
+            !panel
+                .persist_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("引导"),
+            "zh-TW 不得残留简体文案"
+        );
+
+        let mut completion = OnboardingPanel::with_store(OnboardingStore::new(None));
+        let error = completion.skip().expect("无法落盘完成标记时必须报错");
+        assert_eq!(error, e2::ONBOARDING_PERSIST_FAILED.text());
+        assert_eq!(
+            completion.persist_error_source(),
+            Some(crate::i18n::LocalizedSource::from_localized(
+                e2::ONBOARDING_PERSIST_FAILED
+            ))
+        );
+        set_runtime_locale("en-US");
+        completion.relocalize();
+        assert_eq!(
+            completion.persist_error.as_deref(),
+            Some(lookup_str("en-US", "legacy.e2.onboarding_persist_failed").expect("英文落盘失败"))
+        );
+        set_runtime_locale("zh-CN");
+    }
 }

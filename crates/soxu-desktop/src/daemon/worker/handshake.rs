@@ -20,7 +20,7 @@ use super::{CLOSE_FLUSH_TIMEOUT, SNAPSHOT_SEND_TIMEOUT, WorkerCommand, WorkerCon
 use crate::daemon::cursor::{EventBuffer, EventCursor};
 use crate::daemon::endpoint::DaemonEndpoint;
 use crate::daemon::projection::SnapshotCounts;
-use crate::daemon::requests::{RequestOutcome, not_connected_error};
+use crate::daemon::requests::not_connected_outcome;
 use crate::daemon::runtime::DaemonUpdate;
 use crate::daemon::status::{ConnectionState, DaemonStatus};
 
@@ -109,7 +109,7 @@ where
                         updates,
                         commands,
                         vec![request_id],
-                        RequestOutcome::Transport(Box::new(not_connected_error())),
+                        not_connected_outcome(),
                     )
                     .await;
                 }
@@ -150,36 +150,75 @@ pub(crate) fn client_hello_text(client_version: &str) -> Result<String, ConnectF
     .map_err(|error| ConnectFailure::Rejected(copy::daemon::hello_serialize_failed(error)))
 }
 
+/// 副连接刷新失败：区分 UI 结构化文案与外部/协议原始文本。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefreshFailure {
+    /// 当前语言渲染结果。
+    pub(crate) message: String,
+    /// 显式 UI 结构化来源；外部/协议原始文本为 `None`。
+    pub(crate) source: Option<crate::i18n::LocalizedSource>,
+}
+
+impl RefreshFailure {
+    fn ui(source: crate::i18n::LocalizedSource) -> Self {
+        Self {
+            message: source.render(),
+            source: Some(source),
+        }
+    }
+
+    fn ui_const(value: crate::i18n::LocalizedStr) -> Self {
+        Self::ui(crate::i18n::LocalizedSource::from_localized(value))
+    }
+
+    fn external(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+}
+
 pub(crate) async fn read_refresh_snapshot(
     endpoint: DaemonEndpoint,
     client_version: String,
     budget: Duration,
-) -> Result<ServerHello, String> {
+) -> Result<ServerHello, RefreshFailure> {
     let (mut socket, hello) = timeout(budget, async {
         let (mut socket, _) = connect_async(endpoint.ws_url())
             .await
-            .map_err(|error| error.to_string())?;
-        let hello = client_hello_text(&client_version).map_err(|error| match error {
-            ConnectFailure::Rejected(message) => message,
-            _ => copy::daemon::REFRESH_HELLO_BUILD_FAILED.to_owned(),
+            .map_err(|error| RefreshFailure::external(error.to_string()))?;
+        let hello = serde_json::to_string(&ClientHello {
+            client_kind: ClientKind::Desktop,
+            client_version: client_version.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            after_seq: None,
+            device_id: None,
+        })
+        .map_err(|error| {
+            RefreshFailure::ui(copy::daemon::hello_serialize_failed_source(
+                error.to_string(),
+            ))
         })?;
         socket
             .send(Message::Text(hello.into()))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| RefreshFailure::external(error.to_string()))?;
         while let Some(frame) = socket.next().await {
-            match frame.map_err(|error| error.to_string())? {
+            match frame.map_err(|error| RefreshFailure::external(error.to_string()))? {
                 Message::Text(raw) => match parse_frame(raw.as_str()) {
                     ParsedFrame::Hello(hello) if hello.protocol_version == PROTOCOL_VERSION => {
                         return Ok((socket, hello));
                     }
                     ParsedFrame::Hello(_) => {
-                        return Err(copy::daemon::REFRESH_PROTOCOL_MISMATCH.to_owned());
+                        return Err(RefreshFailure::ui_const(
+                            copy::daemon::REFRESH_PROTOCOL_MISMATCH,
+                        ));
                     }
                     ParsedFrame::Response(response) if !response.ok => {
                         return Err(response.error.map_or_else(
-                            || copy::daemon::REFRESH_HELLO_REJECTED.to_owned(),
-                            |error| error.summary_zh,
+                            || RefreshFailure::ui_const(copy::daemon::REFRESH_HELLO_REJECTED),
+                            |error| RefreshFailure::external(error.summary_zh),
                         ));
                     }
                     _ => {}
@@ -188,16 +227,16 @@ pub(crate) async fn read_refresh_snapshot(
                 _ => {}
             }
         }
-        Err(copy::daemon::REFRESH_CLOSED.to_owned())
+        Err(RefreshFailure::ui_const(copy::daemon::REFRESH_CLOSED))
     })
     .await
-    .map_err(|_| copy::daemon::REFRESH_TIMEOUT.to_owned())??;
+    .map_err(|_| RefreshFailure::ui_const(copy::daemon::REFRESH_TIMEOUT))??;
     let _ = timeout(CLOSE_FLUSH_TIMEOUT, socket.send(Message::Close(None))).await;
     Ok(hello)
 }
 
 pub(crate) type RefreshHandshake =
-    Pin<Box<dyn Future<Output = Result<ServerHello, String>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<ServerHello, RefreshFailure>> + Send>>;
 
 pub(crate) async fn open_session(
     config: &WorkerConfig,

@@ -57,6 +57,14 @@ pub struct RightPanelState {
 }
 
 impl RightPanelState {
+    /// 语言切换后就地重渲染各页签已存储的提示与错误（不丢失任何状态/令牌）。
+    pub fn relocalize(&mut self) {
+        self.diff.relocalize();
+        self.files.relocalize();
+        self.scripts.relocalize();
+        self.terminal.relocalize();
+    }
+
     /// 空态右栏：`Diff` 页签、无变更、空文件快照。
     pub fn placeholder() -> Self {
         Self::default()

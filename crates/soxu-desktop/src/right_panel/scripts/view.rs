@@ -32,7 +32,12 @@ pub(crate) fn scripts_toolbar<V: PanelHost>(
         .border_b_1()
         .border_color(palette.border_hairline)
         .text_size(px(typography::TEXT_MICRO_PX))
-        .child(widgets::filter_slot("scripts-filter", filter))
+        .child(widgets::filter_slot(
+            "scripts-filter",
+            filter,
+            crate::i18n::text::shell::SCRIPT_FILTER_PLACEHOLDER,
+            palette,
+        ))
         .when(!manifest.is_empty(), |bar| {
             bar.child(
                 div()
@@ -121,7 +126,7 @@ fn script_detail_panel<V: PanelHost>(
         (copy::SCRIPT_FIELD_COMMAND.to_owned(), entry.command_label()),
         (
             copy::SCRIPT_FIELD_RISK.to_owned(),
-            copy::risk_level(entry.risk_label()),
+            copy::risk_level(entry.risk_label().text()),
         ),
         (copy::SCRIPT_FIELD_WORKDIR.to_owned(), entry.workdir_label()),
         (
@@ -173,7 +178,7 @@ fn script_detail_panel<V: PanelHost>(
     if let Some((summary, remediation)) = &detail.error {
         rows.push((
             copy::SCRIPT_DETAIL_ERROR.to_owned(),
-            format!("{summary}；{remediation}"),
+            crate::i18n::text::shell::error_detail(summary, remediation),
         ));
     }
 
@@ -250,7 +255,8 @@ pub(crate) fn scripts_body<V: PanelHost>(
             ScriptsLoadState::Idle
             | ScriptsLoadState::Failed { .. }
             | ScriptsLoadState::Unavailable { .. }
-            | ScriptsLoadState::Denied { .. } => Some(WorkbenchAction::RetryScripts),
+            | ScriptsLoadState::Denied { .. }
+            | ScriptsLoadState::Localized(_) => Some(WorkbenchAction::RetryScripts),
             ScriptsLoadState::Loading | ScriptsLoadState::Ready => None,
         };
         return body
@@ -332,7 +338,7 @@ pub(crate) fn scripts_body<V: PanelHost>(
                             } else {
                                 palette.text_tertiary
                             })
-                            .child(copy::risk_badge(entry.risk_label())),
+                            .child(copy::risk_badge(entry.risk_label().text())),
                     )
                     .child(
                         div()

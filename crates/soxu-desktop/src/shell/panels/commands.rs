@@ -70,9 +70,9 @@ impl WorkbenchShell {
                     self.composer.update(cx, |composer, cx| {
                         composer.append_quote(&formatted, window, cx);
                     });
-                    self.toasts_push(
+                    self.toasts_push_ui_raw_detail(
                         ToastLevel::Info,
-                        copy::ANN_CONFIRMED.to_owned(),
+                        crate::i18n::LocalizedSource::from_localized(copy::ANN_CONFIRMED),
                         Some(anchor),
                         cx,
                     );
@@ -104,7 +104,12 @@ impl WorkbenchShell {
             RightPanelCommand::CopyArtifact => {
                 if let Some(body) = self.state.right_panel.artifact.selected_body() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(body.to_owned()));
-                    self.toasts_push(ToastLevel::Info, copy::ART_COPIED.to_owned(), None, cx);
+                    self.toasts_push_ui(
+                        ToastLevel::Info,
+                        crate::i18n::LocalizedSource::from_localized(copy::ART_COPIED),
+                        None,
+                        cx,
+                    );
                 }
                 cx.notify();
             }

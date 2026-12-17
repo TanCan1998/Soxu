@@ -7,10 +7,11 @@
 //!   绝不把上一个请求的结局套到当前控件上；
 //! - 纯内存、无 I/O、无时钟，可在无 GPU 环境下完整单测。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use std::collections::BTreeMap;
 
-use crate::daemon::{RequestOutcome, transport_error};
+use crate::daemon::RequestOutcome;
 use crate::right_panel::DiffBase;
 use crate::ui::interrupt::InterruptRequest;
 use soxu_protocol::{
@@ -121,7 +122,7 @@ pub enum ScheduleWriteAction {
 
 impl PendingRequestKind {
     /// 成功 Toast 文案。
-    pub const fn success_label(self) -> &'static str {
+    pub const fn success_label(self) -> LocalizedStr {
         match self {
             Self::CreateQuickChat => e2::QUICK_CHAT_CREATED,
             Self::CreateSession => e2::SESSION_CREATED,
@@ -169,7 +170,7 @@ impl PendingRequestKind {
     }
 
     /// 失败 Toast 标题（细节文案由 `ActionableError.summary_zh` 提供）。
-    pub const fn failure_title(self) -> &'static str {
+    pub const fn failure_title(self) -> LocalizedStr {
         match self {
             Self::CreateQuickChat => e2::QUICK_CHAT_CREATE_FAILED,
             Self::CreateSession => e2::SESSION_CREATE_FAILED,
@@ -481,10 +482,10 @@ impl RequestTracker {
     /// 返回的 ID 集合按字典序稳定排序，便于测试断言与证据复现。
     pub fn drain_all(&mut self, reason: &str) -> Vec<RequestResolution> {
         let ids: Vec<String> = self.pending.keys().cloned().collect();
-        let outcome = RequestOutcome::Transport(Box::new(transport_error(
-            e2::requests_interrupted(reason),
-            e2::RPC_INTERRUPTED_HINT,
-        )));
+        let outcome = crate::daemon::transport_outcome(
+            e2::requests_interrupted_source(reason.to_owned()),
+            crate::i18n::LocalizedSource::from_localized(e2::RPC_INTERRUPTED_HINT),
+        );
         self.resolve_many(&ids, outcome)
     }
 

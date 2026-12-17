@@ -285,6 +285,136 @@ fn stale_resize_response_is_dropped_by_request_token() {
     );
 }
 
+/// UI 生成的终端状态/提示带结构化来源，跨语言重渲染；外部原始原因逐字保留。
+#[test]
+fn terminal_ui_state_and_notices_relocalize_across_locales() {
+    use crate::i18n::right_panel_text as copy;
+    use crate::i18n::{lookup_str, set_runtime_locale};
+
+    set_runtime_locale("zh-CN");
+    let mut terminal = TerminalState::default();
+    terminal.activate("s1");
+    terminal.apply_opened("s1", &snapshot("p1", PtySessionState::Running));
+    terminal.apply_output(&chunk("p1", 0, "out"));
+    terminal.apply_event(&PtyEvent::Exited {
+        pty_id: pty("p1"),
+        exit: PtyExitStatus {
+            exit_code: Some(0),
+            exit_signal: None,
+        },
+        last_sequence: 3,
+    });
+    assert_eq!(
+        terminal.active().and_then(|view| view.notice.clone()),
+        Some(copy::term_sequence_gap(3, 0))
+    );
+    set_runtime_locale("en-US");
+    terminal.relocalize();
+    let view = terminal.active().expect("活动视图");
+    let en_gap = copy::term_sequence_gap(3, 0);
+    assert_eq!(
+        view.notice.as_deref(),
+        Some(en_gap.as_str()),
+        "en-US 序号缺口提示必须重渲染"
+    );
+    assert!(
+        !view
+            .notice
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+        "en-US 终端提示不得残留中文"
+    );
+
+    // Closed 事件：本地关闭态与说明均重渲染。
+    terminal.apply_event(&PtyEvent::Closed(snapshot("p1", PtySessionState::Closed)));
+    set_runtime_locale("zh-TW");
+    terminal.relocalize();
+    let view = terminal.active().expect("活动视图");
+    assert_eq!(
+        view.state.message().map(|(summary, _)| summary),
+        Some(lookup_str("zh-TW", "legacy.panel.term_status_closed").expect("繁体关闭状态"))
+    );
+    assert_eq!(
+        view.notice.as_deref(),
+        Some(lookup_str("zh-TW", "legacy.panel.term_closed_local_hint").expect("繁体关闭说明"))
+    );
+    assert!(
+        !view.notice.as_deref().unwrap_or_default().contains("本地"),
+        "zh-TW 关闭说明不得残留简体"
+    );
+    assert!(
+        view.state
+            .message()
+            .is_some_and(|(_, remediation)| remediation == Some(copy::TERM_HINT_RECONNECT.text())),
+        "关闭态的修复建议必须随当前语言解析"
+    );
+
+    // 外部原始关闭原因 / 失败错误不带来源：切换语言后逐字保留。
+    terminal.view_mut("s1").expect("活动视图").state = PtyState::Closed {
+        reason: "外部关闭原因".to_owned(),
+    };
+    set_runtime_locale("en-US");
+    terminal.relocalize();
+    let view = terminal.active().expect("活动视图");
+    assert_eq!(
+        view.state.message().map(|(summary, _)| summary),
+        Some("外部关闭原因")
+    );
+    terminal.view_mut("s1").expect("活动视图").state = PtyState::Failed {
+        summary: "外部失败摘要".to_owned(),
+        remediation: "外部建议".to_owned(),
+    };
+    terminal.relocalize();
+    assert_eq!(
+        terminal.active().and_then(|view| view.state.message()),
+        Some(("外部失败摘要", Some("外部建议")))
+    );
+
+    // resize / 清屏 / 重连提示同样就地重渲染。
+    terminal.activate("s2");
+    terminal.apply_opened("s2", &snapshot("p2", PtySessionState::Running));
+    terminal.begin_resize("s2", 49, 30);
+    terminal.set_resize_token("s2", "desktop-rpc-9".to_owned());
+    assert!(terminal.fail_resize("s2", Some("desktop-rpc-9")));
+    set_runtime_locale("zh-CN");
+    terminal.relocalize();
+    assert_eq!(
+        terminal
+            .active()
+            .and_then(|view| view.resize_notice.as_deref()),
+        Some(copy::TERM_RESIZE_FAILED.text())
+    );
+    set_runtime_locale("zh-TW");
+    terminal.relocalize();
+    assert_eq!(
+        terminal
+            .active()
+            .and_then(|view| view.resize_notice.as_deref()),
+        Some(lookup_str("zh-TW", "legacy.panel.term_resize_failed").expect("繁体 resize 提示"))
+    );
+    terminal.clear("s2");
+    set_runtime_locale("en-US");
+    terminal.relocalize();
+    assert_eq!(
+        terminal.active().and_then(|view| view.notice.as_deref()),
+        Some(copy::TERM_CLEARED.text())
+    );
+    terminal.begin_reconnect("s2");
+    set_runtime_locale("zh-TW");
+    terminal.relocalize();
+    assert_eq!(
+        terminal.active().and_then(|view| view.notice.as_deref()),
+        Some(copy::TERM_REOPENED_NOTICE.text())
+    );
+    assert!(
+        !copy::TERM_REOPENED_NOTICE.text().contains("历史回放"),
+        "zh-TW 重连说明不得残留简体"
+    );
+    set_runtime_locale("zh-CN");
+}
+
 /// resize 失败：保持 Running 与可输入，清掉去抖以便同尺寸重试。
 #[test]
 fn resize_failure_keeps_terminal_running_and_retryable() {

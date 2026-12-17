@@ -27,10 +27,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use soxu_protocol::RpcCommand;
 
 use super::endpoint::DaemonEndpoint;
-use super::requests::{RequestOutcome, disconnected_error, not_connected_error};
+use super::requests::{disconnected_outcome, disconnected_outcome_source, not_connected_outcome};
 use super::retry::{RetryLadder, RetryPolicy};
 use super::runtime::DaemonUpdate;
 use super::status::{ConnectionState, DaemonStatus};
+use crate::i18n::SharedLocale;
+use crate::i18n::wave_f1_text as copy;
 
 mod deliver;
 mod handshake;
@@ -43,7 +45,7 @@ use deliver::{
     send_status_reliable,
 };
 use handshake::{ConnectFailure, open_session};
-use session::SessionOutcome;
+use session::{DisconnectReason, SessionOutcome};
 
 /// 握手（连接 + ClientHello + ServerHello）**总**超时（绝对截止时间，不按帧重置）。
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -89,6 +91,8 @@ pub(crate) struct WorkerConfig {
     pub handshake_timeout: Duration,
     /// 单个 UI 请求的绝对等待上限（测试可注入短预算）。
     pub request_timeout: Duration,
+    /// 与 UI 共享的当前界面语言（worker 生成错误时实时读取）。
+    pub locale: std::sync::Arc<SharedLocale>,
 }
 
 /// 后台线程入口（阻塞直到收到 shutdown 或 UI 通道关闭）。
@@ -97,6 +101,7 @@ pub(crate) fn run(
     mut commands: mpsc::Receiver<WorkerCommand>,
     updates: mpsc::Sender<DaemonUpdate>,
 ) {
+    let _locale_guard = crate::i18n::bind_worker_locale(config.locale.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,7 +109,7 @@ pub(crate) fn run(
         Ok(runtime) => runtime,
         Err(error) => {
             let _ = updates.try_send(DaemonUpdate::Status(DaemonStatus {
-                last_error: Some(format!("无法创建守护进程连接运行时：{error}")),
+                last_error: Some(copy::daemon::runtime_build_failed(error)),
                 ..DaemonStatus::default()
             }));
             return;
@@ -138,9 +143,17 @@ async fn connect_loop(
                 status = session.take_status();
                 // 会话结束：先交付已排队但未投递的结局，再把剩余在途请求收口为断线失败。
                 let reason = match &outcome {
-                    SessionOutcome::Shutdown => "应用已关闭守护进程连接",
-                    SessionOutcome::Reconnect => "已按用户请求重新连接",
-                    SessionOutcome::Disconnect(reason) => reason.as_str(),
+                    SessionOutcome::Shutdown => {
+                        DisconnectReason::ui_const(copy::daemon::REASON_APP_SHUTDOWN)
+                    }
+                    SessionOutcome::Reconnect => {
+                        DisconnectReason::ui_const(copy::daemon::REASON_USER_RECONNECT)
+                    }
+                    SessionOutcome::Disconnect(reason) => reason.clone(),
+                };
+                let disconnected = match reason.source.clone() {
+                    Some(source) => disconnected_outcome_source(source),
+                    None => disconnected_outcome(&reason.text),
                 };
                 let flushed = session.take_outcomes();
                 let mut reconnect_requested = false;
@@ -153,14 +166,7 @@ async fn connect_loop(
                     }
                 }
                 let pending = session.take_inflight();
-                match deliver_failures(
-                    updates,
-                    commands,
-                    pending,
-                    RequestOutcome::Transport(Box::new(disconnected_error(reason))),
-                )
-                .await
-                {
+                match deliver_failures(updates, commands, pending, disconnected).await {
                     FailureDelivery::Delivered { reconnect } => {
                         reconnect_requested |= reconnect;
                     }
@@ -181,7 +187,7 @@ async fn connect_loop(
                         status.last_error = None;
                     }
                     SessionOutcome::Disconnect(reason) => {
-                        status.last_error = Some(reason);
+                        status.last_error = Some(reason.text);
                     }
                 }
             }
@@ -260,7 +266,7 @@ async fn connect_loop(
                             updates,
                             commands,
                             vec![request_id],
-                            RequestOutcome::Transport(Box::new(not_connected_error())),
+                            not_connected_outcome(),
                         )
                         .await;
                     }
@@ -281,13 +287,9 @@ async fn park(
             Some(WorkerCommand::ReconnectNow) => return true,
             Some(WorkerCommand::Shutdown) | None => return false,
             Some(WorkerCommand::Request { request_id, .. }) => {
-                let _ = deliver_failures(
-                    updates,
-                    commands,
-                    vec![request_id],
-                    RequestOutcome::Transport(Box::new(not_connected_error())),
-                )
-                .await;
+                let _ =
+                    deliver_failures(updates, commands, vec![request_id], not_connected_outcome())
+                        .await;
             }
         }
     }

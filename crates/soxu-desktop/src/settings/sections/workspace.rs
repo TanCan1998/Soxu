@@ -1,5 +1,6 @@
 //! 分区 4：工作区与 Git。
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::WorktreeLocationMode;
@@ -9,7 +10,7 @@ use super::super::state::SettingsPatch;
 use super::{SectionCtx, chips_row, patch_handler, segmented_row, switch_row};
 use crate::tokens::typography;
 
-const WORKTREE_LABELS: [&str; 2] = [e2::WORKTREE_SIBLING, e2::WORKTREE_CENTRAL];
+const WORKTREE_LABELS: [LocalizedStr; 2] = [e2::WORKTREE_SIBLING, e2::WORKTREE_CENTRAL];
 
 pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let preferences = ctx.dialog.preferences();

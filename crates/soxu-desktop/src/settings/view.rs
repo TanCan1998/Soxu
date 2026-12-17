@@ -143,7 +143,13 @@ pub(crate) fn render_interactive(
                 .border_b_1()
                 .border_color(palette.border_hairline)
                 .child(e2::SETTINGS_TITLE)
-                .child(div().flex_1().min_w_0().child(field.clone()))
+                .child(div().flex_1().min_w_0().child(
+                    crate::ui::input_refresh::PlaceholderInput::new(
+                        field,
+                        crate::i18n::text::shell::SETTINGS_SEARCH_PLACEHOLDER,
+                        palette,
+                    ),
+                ))
                 .child(
                     IconButton::new("settings-close", Icon::X, e2::SETTINGS_CLOSE)
                         .on_click(hooks.chrome.control(WorkbenchAction::CloseSettings)),

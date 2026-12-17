@@ -53,6 +53,7 @@ impl ScriptsState {
                     script,
                     run,
                     last_error: None,
+                    last_error_source: None,
                 }
             })
             .collect();
@@ -95,6 +96,7 @@ impl ScriptsState {
         };
         entry.run = Some(ScriptRunView::from_snapshot(snapshot));
         entry.last_error = None;
+        entry.last_error_source = None;
         self.action_tokens.remove(snapshot.script_id.as_str());
         true
     }
@@ -122,8 +124,23 @@ impl ScriptsState {
         applied
     }
 
-    /// 动作失败：把乐观态收敛为失败终态，并保留错误摘要供行内展示。
+    /// 动作失败（外部/原始摘要）：把乐观态收敛为失败终态，并保留错误摘要供行内展示。
     pub fn mark_failed(&mut self, script_id: &str, summary: String) {
+        self.mark_failed_marked(script_id, summary, None);
+    }
+
+    /// 动作失败（UI 结构化摘要）：切换语言时随当前语言重渲染。
+    pub fn mark_failed_source(&mut self, script_id: &str, source: crate::i18n::LocalizedSource) {
+        let summary = source.render();
+        self.mark_failed_marked(script_id, summary, Some(source));
+    }
+
+    fn mark_failed_marked(
+        &mut self,
+        script_id: &str,
+        summary: String,
+        source: Option<crate::i18n::LocalizedSource>,
+    ) {
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -144,6 +161,7 @@ impl ScriptsState {
         run.finished_at = Some(Utc::now());
         entry.run = Some(run);
         entry.last_error = Some(summary);
+        entry.last_error_source = source;
     }
 
     /// 打开某条目的详情；有运行 ID 时返回它，由壳层发起 `InspectScript`。
@@ -163,6 +181,7 @@ impl ScriptsState {
             snapshot: None,
             token: None,
             error: None,
+            error_source: None,
         });
         run_id
     }
@@ -189,6 +208,7 @@ impl ScriptsState {
         }
         detail.snapshot = Some(snapshot.clone());
         detail.error = None;
+        detail.error_source = None;
         // 详情快照同时刷新列表里的运行态，保持两处一致。
         self.apply_run(snapshot);
         true
@@ -201,6 +221,27 @@ impl ScriptsState {
         summary: String,
         remediation: String,
     ) -> bool {
+        self.fail_inspected_marked(request_id, summary, remediation, None)
+    }
+
+    /// 详情请求失败（UI 结构化来源）。
+    pub fn fail_inspected_source(
+        &mut self,
+        request_id: Option<&str>,
+        source: crate::i18n::LocalizedErrorText,
+    ) -> bool {
+        let summary = source.summary.clone();
+        let remediation = source.remediation.clone();
+        self.fail_inspected_marked(request_id, summary, remediation, Some(source))
+    }
+
+    fn fail_inspected_marked(
+        &mut self,
+        request_id: Option<&str>,
+        summary: String,
+        remediation: String,
+        source: Option<crate::i18n::LocalizedErrorText>,
+    ) -> bool {
         let Some(detail) = self.detail.as_mut() else {
             return false;
         };
@@ -210,6 +251,7 @@ impl ScriptsState {
             return false;
         }
         detail.error = Some((summary, remediation));
+        detail.error_source = source;
         true
     }
 
@@ -370,7 +412,7 @@ impl ScriptsState {
                 Some((
                     copy::script_confirm_start(entry.name()),
                     copy::script_confirm_start_detail(
-                        entry.risk_label(),
+                        entry.risk_label().text(),
                         &entry.workdir_label(),
                         &entry.command_label(),
                     ),
@@ -427,6 +469,12 @@ impl ScriptsState {
                 description: summary.clone(),
                 is_error: true,
                 remediation: Some(remediation.clone()),
+            }),
+            ScriptsLoadState::Localized(text) => Some(RightPanelEmpty {
+                title: copy::SCRIPT_EMPTY_UNAVAILABLE_TITLE.to_owned(),
+                description: text.summary.clone(),
+                is_error: false,
+                remediation: Some(text.remediation.clone()),
             }),
             ScriptsLoadState::Ready => {
                 if self.entries.is_empty() {

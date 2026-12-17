@@ -27,26 +27,53 @@ pub(super) fn render(
         .min_h_0()
         .max_h(viewport.height * 0.7);
     column = column.child(render_types(data, palette, hooks));
+    column =
+        column.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(spacing::SPACE_2_PX))
+                .child(div().flex_1().min_w_0().child(
+                    crate::ui::input_refresh::PlaceholderInput::new(
+                        &fields.commit_summary,
+                        e2::COMMIT_SUMMARY_PLACEHOLDER,
+                        palette,
+                    ),
+                ))
+                .child(div().w(gpui::relative(0.35)).flex_shrink_0().child(
+                    crate::ui::input_refresh::PlaceholderInput::new(
+                        &fields.commit_scope,
+                        e2::COMMIT_SCOPE_PLACEHOLDER,
+                        palette,
+                    ),
+                )),
+        );
+    column = column.child(render_scopes(data, hooks));
+    let body_placeholder = data
+        .draft
+        .body
+        .is_empty()
+        .then(|| e2::COMMIT_BODY_PLACEHOLDER.text());
     column = column.child(
         div()
-            .flex()
-            .flex_row()
-            .gap(px(spacing::SPACE_2_PX))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(fields.commit_summary.clone()),
-            )
-            .child(
-                div()
-                    .w(gpui::relative(0.35))
-                    .flex_shrink_0()
-                    .child(fields.commit_scope.clone()),
-            ),
+            .relative()
+            .w_full()
+            .when_some(body_placeholder, |container, placeholder| {
+                container.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .font_family(crate::theme::tokens::typography::FONT_SANS)
+                        .text_size(px(typography::TEXT_BODY_PX))
+                        .line_height(px(typography::TEXT_BODY_PX * 1.5))
+                        .text_color(palette.text_tertiary)
+                        .child(SharedString::from(placeholder.to_owned())),
+                )
+            })
+            .child(TextEditor::new("commit-body", &fields.commit_body)),
     );
-    column = column.child(render_scopes(data, hooks));
-    column = column.child(TextEditor::new("commit-body", &fields.commit_body));
     column = column.child(render_files(data, palette, hooks));
     column = column.child(render_gate(data, palette));
     column = column.child(render_preview(data, palette));
@@ -56,8 +83,8 @@ pub(super) fn render(
 fn render_scopes(data: &CommitData, hooks: &Hooks) -> Div {
     use crate::modals::commit::{SCOPE_NONE_LABEL, SCOPE_PRESETS};
     let mut row = div().flex().flex_wrap().gap(px(spacing::SPACE_1_PX));
-    for (label, scope) in
-        std::iter::once((SCOPE_NONE_LABEL, "")).chain(SCOPE_PRESETS.map(|scope| (scope, scope)))
+    for (label, scope) in std::iter::once((SCOPE_NONE_LABEL, ""))
+        .chain(SCOPE_PRESETS.map(|scope| (crate::i18n::LocalizedStr::new(scope), scope)))
     {
         let selected = data.draft.scope == scope;
         row = row.child(
@@ -215,7 +242,7 @@ fn render_preview(data: &CommitData, palette: &Palette) -> Div {
     match &data.preview {
         Load::Idle => note_line(e2::COMMIT_PLAN_IDLE, palette),
         Load::Loading => note_line(e2::COMMIT_PLAN_LOADING, palette),
-        Load::Failed(reason) => div()
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => div()
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.semantic_danger)
             .child(reason.clone()),

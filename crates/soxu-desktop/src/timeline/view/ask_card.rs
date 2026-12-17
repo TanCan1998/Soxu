@@ -222,6 +222,7 @@ impl TimelineView {
                     this.ask_selection(&request_id, &question_id, &option_id, multi);
                     if let Some(state) = this.ask_ui.get_mut(&request_id) {
                         state.error = None;
+                        state.error_source = None;
                     }
                     cx.notify();
                 });
@@ -255,6 +256,7 @@ impl TimelineView {
                     );
                     if let Some(state) = this.ask_ui.get_mut(&shortcut_request_id) {
                         state.error = None;
+                        state.error_source = None;
                     }
                     cx.notify();
                     cx.stop_propagation();
@@ -274,7 +276,11 @@ impl TimelineView {
                 .border_1()
                 .border_color(palette.border_strong)
                 .bg(palette.surface_canvas)
-                .child(custom_field),
+                .child(crate::ui::input_refresh::PlaceholderInput::new(
+                    &custom_field,
+                    text::ASK_OTHER_PLACEHOLDER,
+                    palette,
+                )),
         );
 
         let mut nav = div()
@@ -309,6 +315,7 @@ impl TimelineView {
                 if let Some(state) = this.ask_ui.get_mut(&request_id) {
                     state.current = state.current.saturating_sub(1);
                     state.error = None;
+                    state.error_source = None;
                     cx.notify();
                 }
             })
@@ -344,6 +351,7 @@ impl TimelineView {
                     if let Some(state) = this.ask_ui.get_mut(&request_id) {
                         state.current = (state.current + 1).min(max);
                         state.error = None;
+                        state.error_source = None;
                         cx.notify();
                     }
                 })
@@ -406,7 +414,10 @@ impl TimelineView {
                         .filter(|note| !note.is_empty());
                     if selected_option_ids.is_empty() && custom_note.is_none() {
                         let state = this.ask_ui.entry(request_id.clone()).or_default();
-                        state.error = Some(text::ASK_ANSWER_REQUIRED.to_owned());
+                        let source =
+                            crate::i18n::LocalizedSource::from_localized(text::ASK_ANSWER_REQUIRED);
+                        state.error = Some(source.render());
+                        state.error_source = Some(source);
                         cx.notify();
                         return;
                     }
@@ -419,6 +430,7 @@ impl TimelineView {
                 let state = this.ask_ui.entry(request_id.clone()).or_default();
                 state.pending = true;
                 state.error = None;
+                state.error_source = None;
                 cx.emit(super::TimelineEvent::SubmitAsk {
                     request_id: request_id.clone(),
                     answers,

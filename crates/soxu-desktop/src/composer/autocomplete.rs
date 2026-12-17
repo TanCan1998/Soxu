@@ -10,6 +10,7 @@
 use soxu_protocol::AgentCapabilityDescriptor;
 
 use crate::composer::chips::{AUTOCOMPLETE_MAX_ROWS, filter_slash_commands};
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
 /// 补全类别。
@@ -34,7 +35,7 @@ impl AutocompleteKind {
     }
 
     /// 浮层标题（空态与分组头共用）。
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> LocalizedStr {
         match self {
             Self::Slash => copy::AUTOCOMPLETE_SLASH_TITLE,
             Self::Agent => copy::AUTOCOMPLETE_AGENT_TITLE,

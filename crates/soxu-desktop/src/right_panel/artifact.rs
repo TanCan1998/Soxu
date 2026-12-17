@@ -8,6 +8,7 @@
 use gpui::{Context, Div, div, prelude::*, px};
 use soxu_ui::{a11y::A11yExt, markdown::MarkdownView};
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::{
     PanelHost, RightPanelCommand, RightPanelEmpty, RightPanelState, cmd, widgets,
@@ -53,7 +54,7 @@ pub enum ArtifactReviewState {
 
 impl ArtifactReviewState {
     /// 状态文案。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Pending => copy::ART_PENDING,
             Self::Approved => copy::ART_APPROVED,

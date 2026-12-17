@@ -19,6 +19,8 @@ pub(super) struct SchedulePanel {
     pub(in crate::shell) workspace_id: String,
     pub(in crate::shell) rows: Option<Vec<ScheduleSummary>>,
     pub(in crate::shell) error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub(in crate::shell) error_source: Option<crate::i18n::LocalizedSource>,
     pub(in crate::shell) form_open: bool,
     pub(in crate::shell) kind: CadenceKind,
     pub(in crate::shell) selected: Option<String>,
@@ -36,6 +38,7 @@ impl SchedulePanel {
             workspace_id,
             rows: None,
             error: None,
+            error_source: None,
             form_open: false,
             kind: CadenceKind::default(),
             selected: None,
@@ -48,6 +51,7 @@ impl SchedulePanel {
     /// 列表回填。
     pub(super) fn set_loaded(&mut self, rows: Vec<ScheduleSummary>) {
         self.error = None;
+        self.error_source = None;
         self.rows = Some(rows);
     }
 
@@ -57,9 +61,16 @@ impl SchedulePanel {
         self.generation
     }
 
-    /// 失败回填（保留已加载列表）。
+    /// 失败回填（原始外部文本，保留已加载列表）。
     pub(super) fn set_failed(&mut self, reason: String) {
         self.error = Some(reason);
+        self.error_source = None;
+    }
+
+    /// 失败回填（UI 结构化来源）。
+    pub(super) fn set_failed_source(&mut self, source: crate::i18n::LocalizedSource) {
+        self.error = Some(source.render());
+        self.error_source = Some(source);
     }
 }
 
@@ -71,21 +82,27 @@ impl WorkbenchShell {
         self.schedule_return_focus = window.focused(cx);
         if self.daemon.status.state != crate::daemon::ConnectionState::Online {
             let mut panel = SchedulePanel::new(String::new());
-            panel.set_failed(crate::i18n::text::OFFLINE_HINT.to_owned());
+            panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                crate::i18n::text::OFFLINE_HINT,
+            ));
             self.schedule_panel = Some(panel);
             cx.notify();
             return;
         }
         let Some(workspace_id) = self.state.active_workspace().map(str::to_owned) else {
             let mut panel = SchedulePanel::new(String::new());
-            panel.set_failed(copy::SELECT_WORKSPACE.to_owned());
+            panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                copy::SELECT_WORKSPACE,
+            ));
             self.schedule_panel = Some(panel);
             cx.notify();
             return;
         };
         if !self.daemon.status.supports(DaemonFeature::Schedules) {
             let mut panel = SchedulePanel::new(workspace_id);
-            panel.set_failed(copy::SCHEDULES_UNAVAILABLE.to_owned());
+            panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                copy::SCHEDULES_UNAVAILABLE,
+            ));
             self.schedule_panel = Some(panel);
             cx.notify();
             return;
@@ -150,6 +167,27 @@ impl WorkbenchShell {
             Ok(rows) => panel.set_loaded(rows),
             Err(reason) => panel.set_failed(reason),
         }
+        cx.notify();
+    }
+
+    /// 列表请求失败（带显式 UI 结构化来源）。
+    pub(super) fn set_schedule_failure_source(
+        &mut self,
+        workspace_id: &str,
+        generation: Option<u64>,
+        source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.schedule_panel.as_mut() else {
+            return;
+        };
+        if panel.workspace_id != workspace_id {
+            return;
+        }
+        if generation.is_some_and(|value| value < panel.generation) {
+            return;
+        }
+        panel.set_failed_source(source);
         cx.notify();
     }
 
@@ -230,13 +268,14 @@ impl WorkbenchShell {
         }
         let (name_field, value_field, agent_field, prompt_field) =
             self.overlay_host.read(cx).schedule_fields();
-        name_field.update(cx, |field, cx| field.set_value(name, cx));
+        name_field.update(cx, |field, cx| field.set_value(name.text(), cx));
         value_field.update(cx, |field, cx| field.set_value(value, cx));
         agent_field.update(cx, |field, cx| field.set_value("", cx));
-        prompt_field.update(cx, |field, cx| field.set_value(prompt, cx));
+        prompt_field.update(cx, |field, cx| field.set_value(prompt.text(), cx));
         cx.notify();
     }
 
+    #[allow(dead_code)]
     /// 写操作失败：保留列表与表单草稿，只把原因显在错误行。
     pub(super) fn fail_schedule_write(
         &mut self,
@@ -248,6 +287,21 @@ impl WorkbenchShell {
             && panel.workspace_id == workspace_id
         {
             panel.set_failed(reason);
+        }
+        cx.notify();
+    }
+
+    /// 写操作失败（带显式 UI 结构化来源）。
+    pub(super) fn fail_schedule_write_source(
+        &mut self,
+        workspace_id: &str,
+        source: crate::i18n::LocalizedSource,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.schedule_panel.as_mut()
+            && panel.workspace_id == workspace_id
+        {
+            panel.set_failed_source(source);
         }
         cx.notify();
     }
@@ -291,16 +345,18 @@ impl WorkbenchShell {
         form.name = form.name.trim().to_owned();
         if !form.filled() {
             if let Some(panel) = self.schedule_panel.as_mut() {
-                panel.set_failed(e2::SCHEDULE_FIELDS_REQUIRED.to_owned());
+                panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                    e2::SCHEDULE_FIELDS_REQUIRED,
+                ));
             }
             cx.notify();
             return;
         }
-        let (cadence, name) = match (form.cadence(), form.schedule_name()) {
+        let (cadence, name) = match (form.cadence_source(), form.schedule_name_source()) {
             (Ok(cadence), Ok(name)) => (cadence, name),
             (Err(reason), _) | (_, Err(reason)) => {
                 if let Some(panel) = self.schedule_panel.as_mut() {
-                    panel.set_failed(reason);
+                    panel.set_failed_source(reason);
                 }
                 cx.notify();
                 return;

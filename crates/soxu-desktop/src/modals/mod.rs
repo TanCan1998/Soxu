@@ -19,6 +19,7 @@ pub mod rewind;
 use gpui::{Div, ParentElement, Styled, div, px};
 
 use crate::focus::{FocusDecision, FocusLayer, FocusStack};
+use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -46,7 +47,7 @@ impl ModalKind {
     pub const ALL: [Self; 4] = [Self::Commit, Self::Pairing, Self::Rewind, Self::Inspector];
 
     /// 模态标题。
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Commit => copy::modals::TITLE_COMMIT,
             Self::Pairing => copy::modals::TITLE_PAIRING,

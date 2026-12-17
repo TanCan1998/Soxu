@@ -17,6 +17,7 @@ use soxu_ui::components::{Button, ButtonVariant, SettingRow};
 
 use super::model::{SettingsSection, field_row};
 use super::state::{SettingsDialog, SettingsPatch};
+use crate::i18n::{LocalizedStr, UiTextId};
 use crate::shell::WorkbenchShell;
 use crate::shell::chrome::ChromeActions;
 use crate::theme::gpui_colors::Palette;
@@ -76,43 +77,49 @@ where
 
 /// 分区内「开关」行（`id` 同时作为 `debug_selector` 与控件键）。
 pub(super) fn switch_row(
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
+    id: impl UiTextId,
+    title: LocalizedStr,
+    description: LocalizedStr,
     on: bool,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let id = id.ui_id();
     field_row(
         id,
         title,
         Some(description),
-        soxu_ui::components::Switch::new(id, title, on)
+        soxu_ui::components::Switch::new(id, title.to_string(), on)
             .on_toggle(move |state, window, cx| on_toggle(state, window, cx)),
     )
 }
 
 /// 分区内「下拉」行。
-pub(super) fn dropdown_row(
-    id: &'static str,
-    title: &'static str,
-    description: Option<&str>,
-    options: &'static [&'static str],
+pub(super) fn dropdown_row<L: AsRef<str>>(
+    id: impl UiTextId,
+    title: LocalizedStr,
+    description: Option<LocalizedStr>,
+    options: &[L],
     selected: usize,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let id = id.ui_id();
     let selected = selected.min(options.len().saturating_sub(1));
+    let options: Vec<gpui::SharedString> = options
+        .iter()
+        .map(|option| gpui::SharedString::from(option.as_ref()))
+        .collect();
     field_row(
         id,
         title,
         description,
-        soxu_ui::components::Dropdown::new(id, title, options.iter().copied())
+        soxu_ui::components::Dropdown::new(id, title.to_string(), options)
             .selected(selected)
             .on_select(move |index, window, cx| on_select(index, window, cx)),
     )
 }
 
 /// 以最宽标签为基准估算等宽分段的总宽度，包含每格水平留白。
-pub(crate) fn compute_segmented_width(labels: &[&str], min_cell_px: f32) -> f32 {
+pub(crate) fn compute_segmented_width<L: AsRef<str>>(labels: &[L], min_cell_px: f32) -> f32 {
     const ASCII_PX: f32 = 7.5;
     const WIDE_PX: f32 = 13.0;
     const HORIZONTAL_PADDING_PX: f32 = 18.0;
@@ -122,6 +129,7 @@ pub(crate) fn compute_segmented_width(labels: &[&str], min_cell_px: f32) -> f32 
         .map(|label| {
             HORIZONTAL_PADDING_PX
                 + label
+                    .as_ref()
                     .chars()
                     .map(|ch| if ch.is_ascii() { ASCII_PX } else { WIDE_PX })
                     .sum::<f32>()
@@ -131,35 +139,41 @@ pub(crate) fn compute_segmented_width(labels: &[&str], min_cell_px: f32) -> f32 
 }
 
 /// 分区内「分段选择」行。最小宽度按单格传入。
-pub(super) fn segmented_row(
-    id: &'static str,
-    title: &'static str,
-    description: Option<&'static str>,
-    labels: &'static [&'static str],
+pub(super) fn segmented_row<L: AsRef<str>>(
+    id: impl UiTextId,
+    title: LocalizedStr,
+    description: Option<LocalizedStr>,
+    labels: &[L],
     selected: usize,
     min_cell_px: f32,
     on_change: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let id = id.ui_id();
     let selected = selected.min(labels.len().saturating_sub(1));
     let total_width = compute_segmented_width(labels, min_cell_px);
+    let options: Vec<gpui::SharedString> = labels
+        .iter()
+        .map(|label| gpui::SharedString::from(label.as_ref()))
+        .collect();
     field_row(
         id,
         title,
         description,
-        soxu_ui::components::Segmented::new(id, labels.iter().copied(), selected, px(total_width))
+        soxu_ui::components::Segmented::new(id, options, selected, px(total_width))
             .on_change(move |index, window, cx| on_change(index, window, cx)),
     )
 }
 
 /// 分区内「胶囊预设」多按钮组。
-pub(super) fn chips_row(
-    id: &'static str,
-    title: &'static str,
-    description: Option<&str>,
-    labels: &[(&'static str, bool)],
+pub(super) fn chips_row<L: AsRef<str> + Copy>(
+    id: impl UiTextId,
+    title: LocalizedStr,
+    description: Option<LocalizedStr>,
+    labels: &[(L, bool)],
     max_width: Option<Pixels>,
     on_click: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
+    let id = id.ui_id();
     let mut group = div()
         .flex()
         .flex_row()
@@ -173,7 +187,7 @@ pub(super) fn chips_row(
                 .flex_none()
                 .debug_selector(move || format!("settings-chip:{id}:{index}:{selected}"))
                 .child(
-                    Button::new(label.to_string(), label)
+                    Button::new(label.as_ref().to_string(), label.as_ref().to_string())
                         .variant(if selected {
                             ButtonVariant::Secondary
                         } else {
@@ -183,9 +197,9 @@ pub(super) fn chips_row(
                 ),
         );
     }
-    let mut row = SettingRow::new(id, title);
+    let mut row = SettingRow::new(id, title.to_string());
     if let Some(text) = description {
-        row = row.description(text);
+        row = row.description(text.to_string());
     }
     div()
         .flex_none()
@@ -214,27 +228,72 @@ mod tests {
 
     #[test]
     fn segmented_width_reserves_space_for_every_label() {
-        let cases: &[(&[&str], f32, f32)] = &[
+        let cases: Vec<(Vec<String>, f32, f32)> = vec![
             (
-                &[e2::THEME_DARK, e2::THEME_LIGHT, e2::THEME_SYSTEM],
+                vec![
+                    e2::THEME_DARK.text().to_owned(),
+                    e2::THEME_LIGHT.text().to_owned(),
+                    e2::THEME_SYSTEM.text().to_owned(),
+                ],
                 76.0,
                 228.0,
             ),
-            (&["Pure Black", "Pure Light", "Follow System"], 76.0, 347.0),
             (
-                &[
-                    e2::DENSITY_COMPACT,
-                    e2::DENSITY_STANDARD,
-                    e2::DENSITY_RELAXED,
+                vec![
+                    "Pure Black".to_owned(),
+                    "Pure Light".to_owned(),
+                    "Follow System".to_owned(),
+                ],
+                76.0,
+                347.0,
+            ),
+            (
+                vec![
+                    e2::DENSITY_COMPACT.text().to_owned(),
+                    e2::DENSITY_STANDARD.text().to_owned(),
+                    e2::DENSITY_RELAXED.text().to_owned(),
                 ],
                 52.0,
                 156.0,
             ),
-            (&[e2::TIME_RELATIVE, e2::TIME_ABSOLUTE], 76.0, 152.0),
-            (&["12", "13", "14", "15", "16", "17"], 34.0, 204.0),
-            (&["11", "12", "13", "14", "15", "16", "17"], 32.0, 231.0),
+            (
+                vec![
+                    e2::TIME_RELATIVE.text().to_owned(),
+                    e2::TIME_ABSOLUTE.text().to_owned(),
+                ],
+                76.0,
+                152.0,
+            ),
+            (
+                vec![
+                    "12".to_owned(),
+                    "13".to_owned(),
+                    "14".to_owned(),
+                    "15".to_owned(),
+                    "16".to_owned(),
+                    "17".to_owned(),
+                ],
+                34.0,
+                204.0,
+            ),
+            (
+                vec![
+                    "11".to_owned(),
+                    "12".to_owned(),
+                    "13".to_owned(),
+                    "14".to_owned(),
+                    "15".to_owned(),
+                    "16".to_owned(),
+                    "17".to_owned(),
+                ],
+                32.0,
+                231.0,
+            ),
         ];
-        for &(labels, min_cell, expected) in cases {
+        for (labels, min_cell, expected) in &cases {
+            let labels = labels.as_slice();
+            let min_cell = *min_cell;
+            let expected = *expected;
             let total = compute_segmented_width(labels, min_cell);
             assert_eq!(total, expected, "{labels:?}");
             let cell = total / labels.len() as f32;
@@ -246,6 +305,6 @@ mod tests {
             }
         }
         assert_eq!(compute_segmented_width(&["A中"], 0.0), 39.0);
-        assert_eq!(compute_segmented_width(&[], 76.0), 0.0);
+        assert_eq!(compute_segmented_width::<&str>(&[], 76.0), 0.0);
     }
 }

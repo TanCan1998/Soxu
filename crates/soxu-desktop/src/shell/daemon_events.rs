@@ -79,19 +79,24 @@ impl WorkbenchShell {
                             self.state.right_panel.terminal.apply_event(event);
                         }
                         soxu_protocol::DaemonEvent::ErrorRaised { session_id, error } => {
-                            let detail = session_id.as_ref().map_or_else(
-                                || Some(error.remediation_zh.clone()),
-                                |session_id| {
-                                    Some(copy::session_error_detail(
-                                        session_id,
-                                        &error.remediation_zh,
-                                    ))
-                                },
-                            );
-                            self.toasts_push(
+                            // 错误摘要/修复建议与 session_id 均为外部原始文本，逐字保留；
+                            // 仅会话详情模板中的 UI 前缀/分隔符随语言切换。
+                            let (detail, detail_source) = match session_id {
+                                Some(session_id) => {
+                                    let source = copy::session_error_detail_source(
+                                        session_id.clone(),
+                                        error.remediation_zh.clone(),
+                                    );
+                                    (Some(source.render()), Some(source))
+                                }
+                                None => (Some(error.remediation_zh.clone()), None),
+                            };
+                            self.toasts_push_marked(
                                 ToastLevel::Danger,
                                 error.summary_zh.clone(),
                                 detail,
+                                None,
+                                detail_source,
                                 cx,
                             );
                         }

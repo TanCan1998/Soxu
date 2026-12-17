@@ -78,6 +78,7 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
         state.diff.checkpoint_load,
         crate::right_panel::CheckpointListState::Failed { .. }
             | crate::right_panel::CheckpointListState::Unavailable { .. }
+            | crate::right_panel::CheckpointListState::Localized(_)
     );
     let retry_chip = widgets::toolbar_chip_state(
         "diff-base-retry",
@@ -131,7 +132,12 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                     WorkbenchAction::ToggleDiffViewMode,
                     cx,
                 ))
-                .child(widgets::filter_slot("diff-filter", field))
+                .child(widgets::filter_slot(
+                    "diff-filter",
+                    field,
+                    crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
+                    palette,
+                ))
                 .child(widgets::toolbar_chip(
                     "diff-refresh",
                     copy::COMMON_REFRESH,
@@ -270,6 +276,15 @@ fn patch_card<V: PanelHost>(patch: &PatchState, palette: &Palette, cx: &mut Cont
             },
             Some(WorkbenchAction::RetryDiffReview),
         ),
+        PatchState::Localized(text) => (
+            RightPanelEmpty {
+                title: copy::PATCH_UNAVAILABLE_TITLE.to_owned(),
+                description: text.summary.clone(),
+                is_error: false,
+                remediation: Some(text.remediation.clone()),
+            },
+            Some(WorkbenchAction::RetryDiffReview),
+        ),
         PatchState::Ready => {
             debug_assert!(false, "{}", copy::PATCH_READY_DEBUG);
             (
@@ -348,9 +363,8 @@ pub(crate) fn diff_body<V: PanelHost>(
     if let Some(empty) = state.diff.empty_state() {
         let retry = match &state.diff.load {
             crate::right_panel::DiffLoadState::Failed { .. }
-            | crate::right_panel::DiffLoadState::Unavailable { .. } => {
-                Some(WorkbenchAction::RetryDiff)
-            }
+            | crate::right_panel::DiffLoadState::Unavailable { .. }
+            | crate::right_panel::DiffLoadState::Localized(_) => Some(WorkbenchAction::RetryDiff),
             crate::right_panel::DiffLoadState::Loading
             | crate::right_panel::DiffLoadState::Ready => None,
             crate::right_panel::DiffLoadState::Idle => Some(WorkbenchAction::RetryDiff),

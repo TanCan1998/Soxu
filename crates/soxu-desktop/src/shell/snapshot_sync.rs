@@ -22,10 +22,12 @@ impl WorkbenchShell {
             .map(|workspace| workspace.workspace_id.clone())
             .collect();
         if self.state.reconcile_workspaces(&known) {
-            self.toasts_push(
+            self.toasts_push_ui(
                 ToastLevel::Info,
-                copy::SELECTED_WORKSPACE_REMOVED.to_owned(),
-                Some(copy::SELECTED_WORKSPACE_REMOVED_HINT.to_owned()),
+                crate::i18n::LocalizedSource::from_localized(copy::SELECTED_WORKSPACE_REMOVED),
+                Some(crate::i18n::LocalizedSource::from_localized(
+                    copy::SELECTED_WORKSPACE_REMOVED_HINT,
+                )),
                 cx,
             );
         }
@@ -112,10 +114,10 @@ impl WorkbenchShell {
             );
         } else if let Err(kind) = self.preferences.try_persist() {
             // 离线落盘失败必须可见：否则用户以为已保存，重启后静默回退。
-            self.push_error_toast(
+            self.push_error_toast_ui(
                 crate::i18n::text::PREF_SAVE_FAILED,
-                format!("{} ({kind:?})", copy::PREF_PERSIST_FAILED),
-                copy::PREF_PERSIST_FAILED_HINT.to_owned(),
+                copy::pref_persist_failed_detail_source(format!("{kind:?}")),
+                crate::i18n::LocalizedSource::from_localized(copy::PREF_PERSIST_FAILED_HINT),
                 cx,
             );
         }
@@ -159,8 +161,115 @@ impl WorkbenchShell {
             .overlay
             .settings_mut()
             .adopt_persisted(&preferences);
+        let previous_locale = self.i18n.active_locale().to_owned();
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
+        if self.i18n.active_locale() != previous_locale {
+            self.on_locale_changed(window, cx);
+        }
+    }
+
+    /// 语言切换后的全局就地刷新：重渲染已存储文案、重建派生目录并通知全部已挂载视图。
+    ///
+    /// 不重建 `WorkbenchState`、输入控件实体或焦点栈；打开的浮层/模态保持原层。
+    pub(super) fn on_locale_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(connection) = &self.connection {
+            connection.set_locale(self.i18n.active_locale());
+        }
+        self.state.toasts.relocalize_all();
+        self.state.pairing.relocalize();
+        self.state.right_panel.relocalize();
+        if let Some(panel) = &mut self.schedule_panel
+            && let (Some(source), Some(error)) = (&panel.error_source, &mut panel.error)
+        {
+            *error = source.render();
+        }
+        let snapshot = self.daemon.projection.snapshot().map(Arc::clone);
+        self.rebuild_catalog(snapshot.as_deref());
+        self.rebuild_rows(None);
+        self.state
+            .overlay
+            .palette_mut()
+            .refresh_catalog(&self.catalog);
+        self.composer
+            .update(cx, |composer, cx| composer.relocalize(cx));
+        self.timeline
+            .update(cx, |timeline, cx| timeline.relocalize(window, cx));
+        self.overlay_host.update(cx, |host, cx| host.relocalize(cx));
+        self.right_panel.update(cx, |_, cx| cx.notify());
+        // 时间线行标题/副标题在投影时本地化：重新投影当前会话并立即提交。
+        self.timeline_dirty = true;
+        self.force_timeline_flush = true;
+        self.flush_timeline_if_due(cx);
+        self.sync_chrome(cx);
+        self.publish_right_panel(cx);
+        self.sync_fields(cx);
+        cx.notify();
+    }
+
+    /// 重建搜索、设置、配对与右栏过滤输入框事件订阅。
+    pub(super) fn rebind_input_subscriptions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search_sub = cx.subscribe(
+            &self.search_field,
+            |this, entity, event: &TextInputEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::search_field_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        let settings_sub = cx.subscribe(
+            &self.settings_field,
+            |this, entity, event: &TextInputEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::settings_field_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        let pairing_sub = cx.subscribe(
+            &self.pairing_field,
+            |this, entity, event: &TextInputEvent, cx| {
+                let text = entity.read(cx).text().to_owned();
+                let action = crate::ui::keyboard::pairing_field_action(*event, &text);
+                this.dispatch_action(action, cx);
+            },
+        );
+        use crate::right_panel::FilterFocus;
+        let filters = [
+            (FilterFocus::Diff, &self.diff_filter_field),
+            (FilterFocus::Files, &self.file_filter_field),
+            (FilterFocus::Scripts, &self.scripts_filter_field),
+        ]
+        .map(|(target, field)| {
+            cx.subscribe_in(
+                field,
+                window,
+                move |this, entity, event: &TextInputEvent, window, cx| {
+                    if this.state.right_panel.filter_target() != Some(target) {
+                        return;
+                    }
+                    let text = entity.read(cx).text().to_owned();
+                    match event {
+                        TextInputEvent::Changed => {
+                            this.set_inspector_filter(target, text, window, cx)
+                        }
+                        TextInputEvent::Cancelled if !text.is_empty() => {
+                            this.set_inspector_filter(target, String::new(), window, cx)
+                        }
+                        TextInputEvent::Cancelled | TextInputEvent::Submitted => {
+                            this.state.right_panel.filter_focus = None;
+                            this.diff_focus.focus(window, cx);
+                        }
+                    }
+                },
+            )
+        });
+        let mut subscriptions = vec![search_sub, settings_sub, pairing_sub];
+        subscriptions.extend(filters);
+        self.input_subscriptions = subscriptions;
     }
 
     pub(super) fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {
@@ -169,13 +278,15 @@ impl WorkbenchShell {
             .update(cx, |composer, cx| composer.set_connected(connected, cx));
         if !connected {
             for request in self.interrupts.drain() {
-                let message = copy::INTERRUPT_DISCONNECTED.to_owned();
-                self.composer
-                    .update(cx, |composer, cx| composer.submit_failed(&message, cx));
-                self.toasts_push(
+                let message =
+                    crate::i18n::LocalizedSource::from_localized(copy::INTERRUPT_DISCONNECTED);
+                self.composer.update(cx, |composer, cx| {
+                    composer.submit_failed_source(message.clone(), cx)
+                });
+                self.toasts_push_ui(
                     ToastLevel::Warning,
-                    copy::interrupt_cancelled(request.session_id),
-                    Some(message.clone()),
+                    copy::interrupt_cancelled_source(request.session_id),
+                    Some(message),
                     cx,
                 );
             }

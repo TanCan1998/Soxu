@@ -60,7 +60,10 @@ impl WorkbenchShell {
             ComposerEvent::Stop { session_id } => {
                 if self.interrupts.is_pending(session_id) {
                     self.composer.update(cx, |composer, cx| {
-                        composer.show_pending(copy::STOP_WAITING, cx);
+                        composer.show_pending_source(
+                            crate::i18n::LocalizedSource::from_localized(copy::STOP_WAITING),
+                            cx,
+                        );
                     });
                     return;
                 }
@@ -160,23 +163,31 @@ impl WorkbenchShell {
                 if rendered(plan.inspector) {
                     self.diff_focus.focus(window, cx);
                 } else {
-                    self.toasts_push(
+                    self.toasts_push_ui(
                         ToastLevel::Info,
-                        copy::DIFF_DRAWER_ONLY.to_owned(),
-                        Some(copy::DIFF_DRAWER_HINT.to_owned()),
+                        crate::i18n::LocalizedSource::from_localized(copy::DIFF_DRAWER_ONLY),
+                        Some(crate::i18n::LocalizedSource::from_localized(
+                            copy::DIFF_DRAWER_HINT,
+                        )),
                         cx,
                     );
                 }
                 cx.notify();
             }
             ComposerEvent::Notice { message } => {
+                let source = crate::i18n::LocalizedSource::from_localized(*message);
                 self.composer.update(cx, |composer, cx| {
-                    composer.show_notice(message, cx);
+                    composer.show_notice_source(source.clone(), cx);
                 });
-                self.toasts_push(ToastLevel::Warning, message.clone(), None, cx);
+                self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
             }
             ComposerEvent::OfflineNotice { message } => {
-                self.toasts_push(ToastLevel::Warning, (*message).to_owned(), None, cx);
+                self.toasts_push_ui(
+                    ToastLevel::Warning,
+                    crate::i18n::LocalizedSource::from_localized(*message),
+                    None,
+                    cx,
+                );
             }
         }
     }
@@ -194,11 +205,13 @@ impl WorkbenchShell {
                 guidance_note,
             } => {
                 let Some(approval) = self.runtime.pending_approval(approval_id).cloned() else {
-                    let message = copy::APPROVAL_ALREADY_HANDLED.to_owned();
+                    let source = crate::i18n::LocalizedSource::from_localized(
+                        copy::APPROVAL_ALREADY_HANDLED,
+                    );
                     self.timeline.update(cx, |timeline, cx| {
-                        timeline.approval_settled(approval_id, Some(message.clone()), cx);
+                        timeline.approval_settled_source(approval_id, Some(source.clone()), cx);
                     });
-                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
                     return;
                 };
                 let note = match validate_approval_decision(
@@ -209,11 +222,11 @@ impl WorkbenchShell {
                 ) {
                     Ok(note) => note,
                     Err(message) => {
-                        let message = message.to_owned();
+                        let source = crate::i18n::LocalizedSource::from_localized(message);
                         self.timeline.update(cx, |timeline, cx| {
-                            timeline.approval_settled(approval_id, Some(message.clone()), cx);
+                            timeline.approval_settled_source(approval_id, Some(source.clone()), cx);
                         });
-                        self.toasts_push(ToastLevel::Danger, message, None, cx);
+                        self.toasts_push_ui(ToastLevel::Danger, source, None, cx);
                         return;
                     }
                 };
@@ -233,11 +246,13 @@ impl WorkbenchShell {
                 answers,
             } => {
                 if self.runtime.pending_input(request_id).is_none() {
-                    let message = copy::QUESTION_ALREADY_HANDLED.to_owned();
+                    let source = crate::i18n::LocalizedSource::from_localized(
+                        copy::QUESTION_ALREADY_HANDLED,
+                    );
                     self.timeline.update(cx, |timeline, cx| {
-                        timeline.ask_settled(request_id, Some(message.clone()), cx);
+                        timeline.ask_settled_source(request_id, Some(source.clone()), cx);
                     });
-                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
                     return;
                 }
                 if answers.is_empty()
@@ -249,11 +264,13 @@ impl WorkbenchShell {
                                 .is_none_or(|note| note.trim().is_empty())
                     })
                 {
-                    let message = copy::QUESTION_ANSWER_REQUIRED.to_owned();
+                    let source = crate::i18n::LocalizedSource::from_localized(
+                        copy::QUESTION_ANSWER_REQUIRED,
+                    );
                     self.timeline.update(cx, |timeline, cx| {
-                        timeline.ask_settled(request_id, Some(message.clone()), cx);
+                        timeline.ask_settled_source(request_id, Some(source.clone()), cx);
                     });
-                    self.toasts_push(ToastLevel::Warning, message, None, cx);
+                    self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
                     return;
                 }
                 self.send_request_with_context(
@@ -270,10 +287,12 @@ impl WorkbenchShell {
                 );
             }
             crate::timeline::view::TimelineEvent::PreviewCheckpoint { checkpoint_id } => {
-                self.toasts_push(
+                self.toasts_push_ui(
                     ToastLevel::Info,
-                    copy::checkpoint_rewind(checkpoint_id),
-                    Some(copy::REWIND_PREVIEW_ONLY.to_owned()),
+                    copy::checkpoint_rewind_source(checkpoint_id.clone()),
+                    Some(crate::i18n::LocalizedSource::from_localized(
+                        copy::REWIND_PREVIEW_ONLY,
+                    )),
                     cx,
                 );
                 self.dispatch_workbench(
@@ -295,9 +314,9 @@ impl WorkbenchShell {
             // 随 Wave E i18n 三语收口（不得在本臂内写死裸中文）。
             crate::timeline::view::TimelineEvent::CopyToolText { text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                self.toasts_push(
+                self.toasts_push_ui(
                     ToastLevel::Info,
-                    copy::TOOL_CONTENT_COPIED.to_owned(),
+                    crate::i18n::LocalizedSource::from_localized(copy::TOOL_CONTENT_COPIED),
                     None,
                     cx,
                 );
@@ -312,9 +331,11 @@ impl WorkbenchShell {
                 self.composer.update(cx, |composer, cx| {
                     composer.append_quote(&quoted, window, cx);
                 });
-                self.toasts_push(
+                self.toasts_push_ui(
                     ToastLevel::Info,
-                    crate::i18n::timeline_text::QUOTE_INSERTED.to_owned(),
+                    crate::i18n::LocalizedSource::from_localized(
+                        crate::i18n::timeline_text::QUOTE_INSERTED,
+                    ),
                     None,
                     cx,
                 );

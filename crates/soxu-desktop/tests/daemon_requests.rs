@@ -697,3 +697,72 @@ async fn desktop_write_command_errors_stay_bound_to_their_request() {
     drop(connection);
     server.await.expect("stub 任务应正常结束");
 }
+
+/// 真实后台 worker 线程生成传输超时错误时必须跟随 UI 共享语言，不得提前固化中文。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_transport_errors_follow_ui_locale() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定回环端口");
+    let endpoint = endpoint_for(&listener);
+
+    let server = tokio::spawn(async move {
+        let mut socket = accept(&listener).await;
+        let _ = expect_client_hello(&mut socket).await;
+        send_json(&mut socket, &server_hello(0, 0)).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        drop(socket);
+    });
+
+    let (connection, mut updates) = DaemonConnection::start_with_request_timeout(
+        endpoint,
+        RetryPolicy::for_tests(),
+        Duration::from_millis(250),
+    )
+    .expect("连接线程应能启动");
+    wait_online(&mut updates).await;
+
+    connection.set_locale("en-US");
+    let request_id = connection
+        .request(RpcCommand::GetStateSnapshot)
+        .expect("请求应被接受");
+    let outcome = wait_outcome(&mut updates, &request_id).await;
+    let error = outcome.error().expect("超时必须有可执行错误");
+    let en_summary = soxu_desktop::i18n::lookup_str("en-US", "legacy.daemon.timeout_summary")
+        .expect("英文超时文案存在");
+    let en_remediation =
+        soxu_desktop::i18n::lookup_str("en-US", "legacy.daemon.timeout_remediation")
+            .expect("英文超时建议存在");
+    assert_eq!(error.summary_zh, en_summary);
+    assert_eq!(error.remediation_zh, en_remediation);
+    assert!(
+        !error
+            .summary_zh
+            .chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+        "en-US worker 错误不得残留中文：{}",
+        error.summary_zh
+    );
+    assert!(
+        !error
+            .remediation_zh
+            .chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+        "en-US worker 建议不得残留中文：{}",
+        error.remediation_zh
+    );
+
+    connection.set_locale("zh-TW");
+    let request_id = connection
+        .request(RpcCommand::GetStateSnapshot)
+        .expect("请求应被接受");
+    let outcome = wait_outcome(&mut updates, &request_id).await;
+    let error = outcome.error().expect("超时必须有可执行错误");
+    let tw_summary = soxu_desktop::i18n::lookup_str("zh-TW", "legacy.daemon.timeout_summary")
+        .expect("繁体超时文案存在");
+    assert_eq!(error.summary_zh, tw_summary);
+    assert_ne!(error.summary_zh, "守护进程在限定时间内未响应");
+
+    drop(connection);
+    server.abort();
+}

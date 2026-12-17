@@ -18,6 +18,7 @@ use super::render::ViewSnapshot;
 use super::{ComposerMenu, ComposerView};
 use crate::composer::autocomplete::AutocompleteKind;
 use crate::composer::{picker, spec};
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
@@ -241,7 +242,7 @@ fn anchored_panel(
 }
 
 /// 菜单外壳：标题 + 纵向分组。
-pub(crate) fn menu_shell(title: &'static str, palette: &Palette) -> Div {
+pub(crate) fn menu_shell(title: LocalizedStr, palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -256,7 +257,7 @@ pub(crate) fn menu_shell(title: &'static str, palette: &Palette) -> Div {
 }
 
 /// 面板分组标题。
-pub(crate) fn section_header(title: &'static str, palette: &Palette) -> Div {
+pub(crate) fn section_header(title: LocalizedStr, palette: &Palette) -> Div {
     div()
         .px(px(spacing::SPACE_1_PX))
         .pt(px(spacing::SPACE_1_PX))
@@ -266,7 +267,7 @@ pub(crate) fn section_header(title: &'static str, palette: &Palette) -> Div {
 }
 
 /// 面板空态说明（警示色 + 明确文案，不隐藏入口）。
-pub(crate) fn section_empty(text: &'static str, palette: &Palette) -> Div {
+pub(crate) fn section_empty(text: LocalizedStr, palette: &Palette) -> Div {
     div()
         .px(px(spacing::SPACE_2_PX))
         .py(px(spacing::SPACE_1_PX))
@@ -279,9 +280,10 @@ pub(crate) fn section_empty(text: &'static str, palette: &Palette) -> Div {
 pub(crate) fn picker_row(
     id: String,
     selected: bool,
-    label: &str,
+    label: impl AsRef<str>,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
+    let label = label.as_ref();
     div()
         .id(ElementId::Name(SharedString::from(id)))
         .flex()
@@ -316,11 +318,12 @@ pub(crate) fn picker_row(
 /// 菜单行：可选禁用态与选中态。
 pub(crate) fn menu_row(
     id: String,
-    label: &str,
+    label: impl AsRef<str>,
     enabled: bool,
     selected: bool,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
+    let label = label.as_ref();
     let text_color = if !enabled {
         palette.action_disabled_fg
     } else if selected {
@@ -357,11 +360,13 @@ pub(crate) fn menu_row(
 /// 一行并在 `320px` 浮层内换行，`aria_label` 保留完整「标签（原因）」文本。
 pub(crate) fn menu_row_with_reason(
     id: String,
-    label: &str,
-    reason: &str,
+    label: impl AsRef<str>,
+    reason: impl AsRef<str>,
     key: &'static str,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
+    let label = label.as_ref();
+    let reason = reason.as_ref();
     let full = format!("{label}（{reason}）");
     let label_selector = format!("plus-label:{key}");
     let reason_selector = format!("plus-reason:{key}");

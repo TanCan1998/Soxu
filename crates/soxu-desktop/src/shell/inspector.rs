@@ -66,10 +66,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
-                crate::right_panel::DiffLoadState::Unavailable {
-                    summary: copy::DIFF_UNAVAILABLE.to_owned(),
-                    remediation: copy::DIFF_UNAVAILABLE_LEGACY_HINT.to_owned(),
-                },
+                crate::right_panel::DiffLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::DIFF_UNAVAILABLE,
+                        copy::DIFF_UNAVAILABLE_LEGACY_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -78,10 +80,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
-                crate::right_panel::DiffLoadState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::DIFF_WORKSPACE_REQUIRED.to_owned(),
-                },
+                crate::right_panel::DiffLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::DIFF_WORKSPACE_REQUIRED,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -91,10 +95,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
-                crate::right_panel::DiffLoadState::Unavailable {
-                    summary: copy::CHECKPOINT_SESSION_REQUIRED.to_owned(),
-                    remediation: copy::DIFF_CHECKPOINT_HINT.to_owned(),
-                },
+                crate::right_panel::DiffLoadState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::CHECKPOINT_SESSION_REQUIRED,
+                        copy::DIFF_CHECKPOINT_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -106,6 +112,7 @@ impl WorkbenchShell {
             session_id,
             base: base.clone(),
         };
+        self.state.right_panel.diff.begin_list(None);
         if let Some(request_id) =
             self.send_inspector_request(PendingRequestKind::WorkspaceDiff, command, context, cx)
         {
@@ -133,10 +140,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
-                crate::right_panel::PatchState::Unavailable {
-                    summary: copy::DIFF_UNAVAILABLE.to_owned(),
-                    remediation: copy::DIFF_UNAVAILABLE_HINT.to_owned(),
-                },
+                crate::right_panel::PatchState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::DIFF_UNAVAILABLE,
+                        copy::DIFF_UNAVAILABLE_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -145,10 +154,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
-                crate::right_panel::PatchState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::SELECT_WORKSPACE.to_owned(),
-                },
+                crate::right_panel::PatchState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::SELECT_WORKSPACE,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -157,10 +168,12 @@ impl WorkbenchShell {
             self.state.right_panel.diff.fail_review_unbound(
                 &base,
                 &path,
-                crate::right_panel::PatchState::Unavailable {
-                    summary: copy::CHECKPOINT_SESSION_REQUIRED.to_owned(),
-                    remediation: copy::PATCH_CHECKPOINT_HINT.to_owned(),
-                },
+                crate::right_panel::PatchState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::CHECKPOINT_SESSION_REQUIRED,
+                        copy::PATCH_CHECKPOINT_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -195,25 +208,27 @@ impl WorkbenchShell {
             .status
             .supports(DaemonFeature::WorkspaceFileTree)
         {
-            let token = format!("capability:{prefix}");
-            self.state.right_panel.files.begin(&prefix, token.clone());
-            self.state.right_panel.files.settle(
-                &token,
-                crate::right_panel::ListingState::Unavailable {
-                    summary: copy::FILE_TREE_UNAVAILABLE.to_owned(),
-                    remediation: copy::FILE_TREE_UNAVAILABLE_HINT.to_owned(),
-                },
+            self.state.right_panel.files.set_state(
+                &prefix,
+                crate::right_panel::ListingState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::FILE_TREE_UNAVAILABLE,
+                        copy::FILE_TREE_UNAVAILABLE_HINT,
+                    ),
+                ),
             );
             cx.notify();
             return;
         }
         let Some(workspace_id) = self.active_workspace_id() else {
-            self.state.right_panel.files.settle(
-                "",
-                crate::right_panel::ListingState::Unavailable {
-                    summary: copy::NO_WORKSPACE.to_owned(),
-                    remediation: copy::FILE_TREE_WORKSPACE_REQUIRED.to_owned(),
-                },
+            self.state.right_panel.files.set_state(
+                &prefix,
+                crate::right_panel::ListingState::Localized(
+                    crate::i18n::LocalizedErrorText::from_strs(
+                        copy::NO_WORKSPACE,
+                        copy::FILE_TREE_WORKSPACE_REQUIRED,
+                    ),
+                ),
             );
             cx.notify();
             return;
@@ -269,18 +284,22 @@ impl WorkbenchShell {
                     // 用户取消：不产生请求、不打扰。
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
-                        this.push_error_toast(
+                        this.push_error_toast_ui(
                             PendingRequestKind::OpenWorkspace.failure_title(),
-                            copy::workspace_picker_failed(error),
-                            copy::WORKSPACE_PICKER_HINT.to_owned(),
+                            copy::workspace_picker_failed_source(error),
+                            crate::i18n::LocalizedSource::from_localized(
+                                copy::WORKSPACE_PICKER_HINT,
+                            ),
                             cx,
                         );
                     }
                     Err(error) => {
-                        this.push_error_toast(
+                        this.push_error_toast_ui(
                             PendingRequestKind::OpenWorkspace.failure_title(),
-                            copy::workspace_picker_lost(error),
-                            copy::WORKSPACE_PICKER_RETRY.to_owned(),
+                            copy::workspace_picker_lost_source(error),
+                            crate::i18n::LocalizedSource::from_localized(
+                                copy::WORKSPACE_PICKER_RETRY,
+                            ),
                             cx,
                         );
                     }
@@ -299,11 +318,20 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let Some(connection) = &self.connection else {
-            let error = crate::daemon::transport_error(
+            let text = crate::i18n::LocalizedErrorText::from_strs(
                 copy::DAEMON_THREAD_MISSING,
                 copy::DAEMON_THREAD_HINT,
             );
-            self.apply_inspector_failure(&context, None, &error, cx);
+            let error = soxu_protocol::ActionableError::new(
+                soxu_protocol::ErrorCode::InternalError,
+                text.summary.clone(),
+                crate::i18n::LocalizedSource::from_localized(
+                    crate::i18n::wave_f1_text::daemon::NOT_APPLIED,
+                )
+                .render(),
+                text.remediation.clone(),
+            );
+            self.apply_inspector_failure_with_source(&context, None, &error, Some(&text), cx);
             return None;
         };
         match connection.request(command) {
@@ -313,8 +341,18 @@ impl WorkbenchShell {
                 Some(request_id)
             }
             Err(error) => {
+                let text = crate::i18n::LocalizedErrorText::new(
+                    error.summary_source(),
+                    error.remediation_source(),
+                );
                 let actionable = error.actionable();
-                self.apply_inspector_failure(&context, None, &actionable, cx);
+                self.apply_inspector_failure_with_source(
+                    &context,
+                    None,
+                    &actionable,
+                    Some(&text),
+                    cx,
+                );
                 None
             }
         }
@@ -329,11 +367,25 @@ impl WorkbenchShell {
     }
 
     /// 把右栏请求失败写回视图状态（能力缺失 → 可执行降级，其余 → 失败）。
+    #[allow(dead_code)]
     pub(super) fn apply_inspector_failure(
         &mut self,
         context: &RequestContext,
         request_id: Option<&str>,
         error: &soxu_protocol::ActionableError,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_inspector_failure_with_source(context, request_id, error, None, cx);
+    }
+
+    /// 把右栏请求失败写回视图状态；`source=Some` 表示 UI 生成错误（随语言重渲染），
+    /// `None` 表示外部 Daemon/协议原始错误（逐字保留）。
+    pub(super) fn apply_inspector_failure_with_source(
+        &mut self,
+        context: &RequestContext,
+        request_id: Option<&str>,
+        error: &soxu_protocol::ActionableError,
+        source: Option<&crate::i18n::LocalizedErrorText>,
         cx: &mut Context<Self>,
     ) {
         use crate::daemon::inspector;
@@ -343,13 +395,17 @@ impl WorkbenchShell {
         }
         match context {
             RequestContext::DiffList { base, .. } => {
-                self.state
-                    .right_panel
-                    .diff
-                    .fail_list(base, inspector::diff_load_state(error));
+                let state = match source {
+                    Some(text) => crate::right_panel::DiffLoadState::Localized(text.clone()),
+                    None => inspector::diff_load_state(error),
+                };
+                self.state.right_panel.diff.fail_list(base, state);
             }
             RequestContext::DiffReview { base, path, .. } => {
-                let state = inspector::patch_state(error);
+                let state = match source {
+                    Some(text) => crate::right_panel::PatchState::Localized(text.clone()),
+                    None => inspector::patch_state(error),
+                };
                 match request_id {
                     Some(id) => {
                         let token = crate::right_panel::DiffReviewToken {
@@ -367,11 +423,19 @@ impl WorkbenchShell {
                     }
                 }
             }
-            RequestContext::DirectoryListing { .. } => {
-                self.state
-                    .right_panel
-                    .files
-                    .settle(request_id.unwrap_or(""), inspector::listing_state(error));
+            RequestContext::DirectoryListing { prefix, .. } => {
+                let state = match source {
+                    Some(text) => crate::right_panel::ListingState::Localized(text.clone()),
+                    None => inspector::listing_state(error),
+                };
+                match request_id {
+                    Some(id) => {
+                        self.state.right_panel.files.settle(id, state);
+                    }
+                    None => {
+                        self.state.right_panel.files.set_state(prefix, state);
+                    }
+                }
             }
             RequestContext::CheckpointList { .. } => {
                 use crate::right_panel::CheckpointListState;
@@ -379,16 +443,17 @@ impl WorkbenchShell {
                     cx.notify();
                     return;
                 }
-                let detail = || (error.summary_zh.clone(), error.remediation_zh.clone());
-                let state = if inspector::capability_missing(error) {
+                let state = if let Some(text) = source {
+                    CheckpointListState::Localized(text.clone())
+                } else if inspector::capability_missing(error) {
                     CheckpointListState::Unavailable {
-                        summary: detail().0,
-                        remediation: detail().1,
+                        summary: error.summary_zh.clone(),
+                        remediation: error.remediation_zh.clone(),
                     }
                 } else {
                     CheckpointListState::Failed {
-                        summary: detail().0,
-                        remediation: detail().1,
+                        summary: error.summary_zh.clone(),
+                        remediation: error.remediation_zh.clone(),
                     }
                 };
                 let scope = self.state.right_panel.diff.checkpoint_scope.clone();
@@ -402,35 +467,61 @@ impl WorkbenchShell {
                     cx.notify();
                     return;
                 }
-                self.state
-                    .right_panel
-                    .diff
-                    .fail_compare(error.summary_zh.clone());
+                match source {
+                    Some(text) => self
+                        .state
+                        .right_panel
+                        .diff
+                        .fail_compare_source(text.summary_source.clone()),
+                    None => self
+                        .state
+                        .right_panel
+                        .diff
+                        .fail_compare(error.summary_zh.clone()),
+                }
             }
             RequestContext::ScriptList { .. } => {
-                self.state
-                    .right_panel
-                    .scripts
-                    .fail_list(request_id, inspector::scripts_state_from_error(error));
+                let state = match source {
+                    Some(text) => crate::right_panel::ScriptsLoadState::Localized(text.clone()),
+                    None => inspector::scripts_state_from_error(error),
+                };
+                self.state.right_panel.scripts.fail_list(request_id, state);
             }
             RequestContext::ScriptAction { script_id } => {
                 // 乐观态收敛为失败终态，并给出可执行 Toast（脚本动作必须可见）。
-                self.state
-                    .right_panel
-                    .scripts
-                    .mark_failed(script_id, error.summary_zh.clone());
-                self.push_error_toast(
-                    copy::SCRIPT_ACTION_FAILED,
-                    error.summary_zh.clone(),
-                    error.remediation_zh.clone(),
-                    cx,
-                );
+                match source {
+                    Some(text) => {
+                        self.state
+                            .right_panel
+                            .scripts
+                            .mark_failed_source(script_id, text.summary_source.clone());
+                        self.push_error_toast_ui(
+                            copy::SCRIPT_ACTION_FAILED,
+                            text.summary_source.clone(),
+                            text.remediation_source.clone(),
+                            cx,
+                        );
+                    }
+                    None => {
+                        self.state
+                            .right_panel
+                            .scripts
+                            .mark_failed(script_id, error.summary_zh.clone());
+                        self.push_error_toast_external(
+                            copy::SCRIPT_ACTION_FAILED,
+                            &error.summary_zh,
+                            &error.remediation_zh,
+                            cx,
+                        );
+                    }
+                }
             }
             RequestContext::PtyOpen { session_id } | RequestContext::PtyWrite { session_id } => {
-                self.state
-                    .right_panel
-                    .terminal
-                    .fail(session_id, inspector::pty_state_from_error(error));
+                let state = match source {
+                    Some(text) => crate::right_panel::PtyState::Localized(text.clone()),
+                    None => inspector::pty_state_from_error(error),
+                };
+                self.state.right_panel.terminal.fail(session_id, state);
             }
             RequestContext::PtyResize { session_id } => {
                 // 尺寸同步是次要能力：失败**不**把终端打成 Failed，
@@ -439,22 +530,56 @@ impl WorkbenchShell {
                     .right_panel
                     .terminal
                     .fail_resize(session_id, request_id);
-                self.toasts_push(
+                let detail = match source {
+                    Some(text) => copy::pty_resize_retry_ui_source(text.summary_source.clone()),
+                    None => copy::pty_resize_retry_source(error.summary_zh.clone()),
+                };
+                self.toasts_push_ui(
                     ToastLevel::Info,
-                    copy::PTY_RESIZE_FAILED.to_owned(),
-                    Some(copy::pty_resize_retry(&error.summary_zh)),
+                    crate::i18n::LocalizedSource::from_localized(copy::PTY_RESIZE_FAILED),
+                    Some(detail),
                     cx,
                 );
             }
-            RequestContext::ScriptInspect { .. } => {
-                self.state.right_panel.scripts.fail_inspected(
-                    request_id,
-                    error.summary_zh.clone(),
-                    error.remediation_zh.clone(),
-                );
-            }
+            RequestContext::ScriptInspect { .. } => match source {
+                Some(text) => {
+                    self.state
+                        .right_panel
+                        .scripts
+                        .fail_inspected_source(request_id, text.clone());
+                }
+                None => {
+                    self.state.right_panel.scripts.fail_inspected(
+                        request_id,
+                        error.summary_zh.clone(),
+                        error.remediation_zh.clone(),
+                    );
+                }
+            },
             _ => {}
         }
         cx.notify();
+    }
+
+    pub(super) fn apply_inspector_unexpected_result(
+        &mut self,
+        context: &RequestContext,
+        request_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = crate::i18n::LocalizedErrorText::new(
+            crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result"),
+            crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_hint"),
+        );
+        let error = soxu_protocol::ActionableError::new(
+            soxu_protocol::ErrorCode::InternalError,
+            text.summary.clone(),
+            crate::i18n::LocalizedSource::from_localized(
+                crate::i18n::wave_f1_text::daemon::NOT_APPLIED,
+            )
+            .render(),
+            text.remediation.clone(),
+        );
+        self.apply_inspector_failure_with_source(context, request_id, &error, Some(&text), cx);
     }
 }

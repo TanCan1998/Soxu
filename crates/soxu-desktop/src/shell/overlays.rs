@@ -461,6 +461,29 @@ impl OverlayHost {
     }
 
     /// 推送由快照派生的只读上下文（工作区/会话/待处理/设备/能力）。
+    /// 语言切换后就地重渲染浮层已存储的错误与提示文案（保留层、表单与焦点）。
+    pub(in crate::shell) fn relocalize(&mut self, cx: &mut Context<Self>) {
+        if let (Some(source), Some(error)) = (&self.commit.error_source, &mut self.commit.error) {
+            *error = source.render();
+        }
+        self.commit.preview.relocalize();
+        if let (Some(source), Some(error)) = (&self.rewind.error_source, &mut self.rewind.error) {
+            *error = source.render();
+        }
+        self.rewind.checkpoints.relocalize();
+        self.rewind.preview.relocalize();
+        self.inspector.diagnostics.relocalize();
+        self.inspector.history.relocalize();
+        self.pairing.offer.relocalize();
+        self.onboarding.relocalize();
+        for layer in &mut self.layers {
+            if let Layer::Modal(_, Some(pairing)) = layer {
+                pairing.relocalize();
+            }
+        }
+        cx.notify();
+    }
+
     pub(in crate::shell) fn sync_context(
         &mut self,
         context: OverlayContext,
@@ -473,6 +496,16 @@ impl OverlayHost {
         if !self.layers.is_empty() {
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_diagnostics_error(&self) -> Option<&str> {
+        self.inspector.diagnostics.error()
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_toasts(&self) -> &[ToastMessage] {
+        &self.toasts
     }
 
     #[cfg(test)]

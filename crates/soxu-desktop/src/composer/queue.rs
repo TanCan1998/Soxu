@@ -10,6 +10,7 @@
 
 use soxu_ui::Icon;
 
+use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
 /// 队列条相对输入舱的左右内缩（`12px`）。
@@ -52,7 +53,7 @@ pub struct QueueAction {
     /// Lucide 线性图标。
     pub icon: Icon,
     /// 中文标签（同时作为无障碍标签）。
-    pub label: &'static str,
+    pub label: LocalizedStr,
     /// 快捷键徽标（无绑定时为 `None`）。
     pub kbd: Option<&'static str>,
     /// 当前代理能力下是否可点击。

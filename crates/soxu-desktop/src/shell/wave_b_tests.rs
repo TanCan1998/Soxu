@@ -128,7 +128,7 @@ fn offline_persist_failure_is_visible_and_keeps_state(cx: &mut TestAppContext) {
             assert!(
                 titles
                     .iter()
-                    .any(|(_, title)| title.starts_with(crate::i18n::text::PREF_SAVE_FAILED)),
+                    .any(|(_, title)| title.starts_with(crate::i18n::text::PREF_SAVE_FAILED.text())),
                 "必须提示保存失败，实际：{titles:?}"
             );
             assert!(

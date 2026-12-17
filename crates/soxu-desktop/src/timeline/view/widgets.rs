@@ -90,7 +90,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card_button(
     id: impl Into<gpui::ElementId>,
-    label: &str,
+    label: impl AsRef<str>,
     enabled: bool,
     primary: bool,
     danger: bool,
@@ -98,6 +98,7 @@ pub(super) fn card_button(
     focus: &gpui::FocusHandle,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
+    let label = label.as_ref();
     let bg = if !enabled {
         palette.action_disabled_bg
     } else if primary {
