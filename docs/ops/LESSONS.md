@@ -30,20 +30,20 @@
 | `L-031` | GPUI 程序预览取证与并发锁 | 七点必须同帧闭合：① GPUI 逻辑视口不得再按 `scale_factor` 二次相除；② Win32 取证线程先设 per-monitor-aware V2，再用客户区/`PrintWindow(PW_RENDERFULLCONTENT)` 截图，DPI-unaware 的窗口几何与截图不得作为缺陷证据；③ 壳层以 `titlebar + body + statusbar == 逻辑高度` 显式预算，固定三段不 shrink，并用纯逻辑测试覆盖屏幕不可达的 `1280×720` 等尺寸；④ 阅读列宽必须是 `min(760, 实际中栏宽 − 导航轨占宽)`，空态不能暴露裁切，必须用非空夹具在右栏 Docked 验证；⑤ Windows GUI 采样会锁住 `target\release\*.exe`：先复制到 `%TEMP%` 再启动，禁止为解锁杀对端进程或另起 target 重编；⑥ `PrintWindow(PW_RENDERFULLCONTENT)` 若按 **client 尺寸**建图，窗口边框（本机 DPI 144 为 11 px）会让画面整体右移并把紧贴右缘的 UI 伪装成「右侧裁切」：必须按 **window 尺寸**建图，再用 `ClientToScreen(0,0)` 相对窗口原点的偏移裁出客户区，旧 client 尺寸图的 SHA 不得用于裁切判定；⑦ 结论更正后必须同批刷新 README、findings、manifest 与压缩包文件名，旧图只标记历史并退出验收；重新打包后逐文件复核字节/SHA，禁止沿用旧清单；⑧ 同场景重复取证 SHA 必须一致，与上一轮包同场景逐字节一致才能声称「渲染零回归」；⑨ `gpui-pre-windows 0.3.14` 关闭期打印无效句柄日志（`0x80070578`/`0x80040102`）属上游 `Drop` 关闭顺序噪声：只有 exit 0 + residual 0 + 句柄/线程从峰值回落三者同时成立才可如此判定，不得据此声称无泄漏，也不得靠升级依赖掩盖 | `L2 · Seen 5× (2026-11-30，#288/#290/#294 + 独立复核 + r3)` | 本文 / 程序预览验收（`CODE_STANDARDS.md` 晋升待主控落地） |
 | `L-033` | 指针状态机（GPUI 类） | 自绘可点击控件的「按下」必须**双路径清理**：`on_mouse_up` 只在 `hitbox.is_hovered(window)` 为真时回调，故还须绑 `on_mouse_up_out` 清 `pressed`（按住拖出时仍保持按下态，仅松开时清），否则按钮永久停在按下色 | `L2 · Seen 1×` | `ui/window_controls.rs` / 本文 |
 | `L-034` | CI 红灯归因与测试稳健性 | 失败先归因再动手：`git diff <base>..<head> -- <failing file>` 证明零改动 → 本机串行重复 ≥10 次 → 定位时序/环境假设（如 `sleep(700ms)` 或 `RUST_TEST_THREADS=1` 下 `libtest` 同行拼接）→ 改确定性信号或解析；禁盲目 rerun 或改业务代码 | `L2 · Seen 2× (2026-12-05)` | `daemon_connect.rs` / `pty_lifecycle.rs` / 本文 |
-| `L-035` | 能力断言与「缺口」定性 | 凡声称「框架不支持 / 无此 API / 原语缺失」，必须给依赖源码 `file:line`；「本轮未实现」与「框架做不到」严格区分。本波两次误判（动画 API、`ScrollHandle`）都因浅层 grep 就下结论 | `L2 · Seen 2×` | `docs/ops/REVIEW-TEMPLATE.md` 声明核对段 / 本文 |
 | `L-037` | 修复轮提交粒度 | 一条阻断 = 一个可回退提交，禁止把多条阻断压进单个巨提交：否则下轮只能整块重验、无法分条归因（`#322` R1 的 `a044f03` 一次改 22 文件，直接导致 R2 冒出 3 条新缺陷却无法定位来源） | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-038` | 拒绝语义可达性 | 新增「拒绝」分支时必须同时写一条**「允许路径可达」**用例：`#322` 的 `ForgetWorkspace` 先拒绝活动会话，而全仓会话只归档不删除 → 任何建过会话的工作区永久删不掉，两轮审核才发现 | `L2 · Seen 1× (2026-12-02)` | `docs/ops/REVIEW-TEMPLATE.md` §2.4 / 本文 |
 | `L-039` | GPUI 跨平台键绑定与 Action-IME 护栏 | ① `gpui-pre-0.3.14` `KeyBinding::new` 以 `os = None` 解析键位串，传入 `"secondary-..."` 会运行期 panic：必走 `KeyBinding::load(..., cx)` 或 `#[cfg(target_os = "macos")]` + `keystroke.secondary(cx)`，禁写 `platform \|\| control`；② GPUI 先派发 `Action` 再走 `on_key_down`，`ConfirmEntry` 等 Action 须显式查 `marked_text_range().is_some()` 保护 IME | `L2 · Seen 1× (2026-12-04, #338)` | `.agents/skills/gpui-interaction-crossplatform/SKILL.md` / 本文 |
-| `L-040` | Paseo 快照缓存与派发档位 | ① 修复 Node/CLI 工具链后若 Paseo 毫秒级复现旧 PID 报错，须经用户授权执行 `paseo restart`（不杀终端）清空 `provider-snapshot-manager` 缓存；② 主导者派发统一 `--provider claude` + `auto/deepseek-v4.1-flash-1214[1m]`（DeepSeek V4.1 Flash · routing group）+ `thinking=high`（禁传其他档位），经 `provider models claude --json` 核实；旧 `coding-high` 也仅支持 `high` | `L2 · Seen 2× (2026-12-04 #338, 2026-12-17)` | `scripts/paseo-run-claude.ps1` / 本文 |
 | `L-041` | GPUI `Entity::cached` 掩码边界与焦点环刷新 | ① `view.rs:544-585` 缓存键包含 `content_mask` 与 `bounds`，外层 `overflow_hidden` 宽度动效帧必 miss（仅保证内层恒宽不折行跳变），局部重绘 `0` 重绘断言须测静止与兄弟活动期；② `window.rs:6117-6126` 首次键盘切入触发焦点环全窗刷新，计数基线前须先稳定输入模态 | `L2 · Seen 1× (2026-12-05, #342)` | `shell.rs` / 本文 |
 | `L-043` | GPUI 焦点单一事实源与节点卸载还焦 | ① 过滤框快捷键（`/`）与 `Escape` 路由禁止用异步/局部布尔标记 `filter_focus` 替代真实 `FocusHandle::is_focused(window)`，否则鼠标或 `Tab` 进出后会吞字清空或让导航脱节；② 终端/子输入节点因断线、失能、工作区移除或非鼠标切页卸载时，即便外层容器仍可见，也必须在同步阶段检测实际焦点句柄并集中还焦至可见控件 | `L2 · Seen 1× (2026-12-05, #345)` | `shell.rs` / `ui/keyboard.rs` / 本文 |
 | `L-045` | GPUI 抽屉/动效退场与预览包一致性 | ① `<900px`/`<1120px` 双断点抽屉必须把 `tab_group()` 换成显式双向 Tab 环绕（`soxu_ui::keynav::step_within`），且在退场动画帧阻断内部键入/聚焦、仅放行反向重开与卸载后延迟还焦，并用虚拟时钟补常规动效单测；② Anode 坐标点击需以实时客户区矩形换算并配合硬件扫描码测试 ConPTY；③ 预览包 r4 重新打包后必须用脚本核验包内 sidecar/matrix 与主源码 commit 及 SHA 同源，删除已失效历史条目防过时引用 | `L2 · Seen 1× (2026-12-05, #309)` | `shell.rs` / `desktop-preview-qa-r4` / 本文 |
-| `L-046` | Paseo `send` 长文本投递 | 严禁把含空格/`#` 的正文作为命令行位置参数传给 `paseo send`（PowerShell/批处理包装会在首个单词处截断，任务书变形为一行标题）；一律写入 UTF-8 文件走 `scripts/paseo-dispatch.ps1`（`--prompt-file` + SHA-256 核验），投递后回核代理日志里的 `user_message.text` 与文件全文一致 | `L2 · Seen 1× (2026-12-06, #353-FOLLOWUP)` | `scripts/paseo-dispatch.ps1` / 本文 |
 | `L-048` | Anode 座席与 Paseo 结构化输出 | Windows Store MSIX `pwsh.exe` 在 Anode Session 4 内执行报 `Access Denied`（exit 1）：`cargo build` 与 PowerShell 门禁一律在**宿主机**运行，只有原生 `.exe`/`.cmd`/Python 取证脚本在 Session 4 内运行；调用 `paseo-run-claude.ps1`/`paseo-dispatch.ps1`/`paseo-ctl.ps1` 与 `gh` 等需解析 JSON/`agentId` 的命令统一前置 `rtk bypass`，避免浓缩输出截断关键结构化字段 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/paseo-run-claude.ps1` / 本文 |
 | `L-049` | 实机矩阵截图验收 | `verify-evidence.ps1` 只校验文件存在、sidecar 完整性与清单 SHA-256，**不替代**交互内容断言（命令面板含过滤词时首次 `Esc` 只清词、二次 `Esc` 才关闭，单次 `Esc` 会拍出与打开态逐字节相同的 PNG）；交稿前须对全量截图做 SHA-256 分组查重与 UIA 目标节点归零核验，零视觉增量/同字节帧须单独列明原因，严禁把未生效交互写成已核对 | `L2 · Seen 1× (2026-12-07, #360)` | `scripts/verify-evidence.ps1` / 本文 |
 | `L-050` | 跨平台标题栏几何与浮层锚点 | 依赖标题栏/窗口控件位置的工具坞与浮层必须复用**同一平台 overlay inset 单一来源**（macOS 红绿灯 `inset=78` 须参与锚点算术）：漏加只在 macOS 偏移；把锚点算术抽成参数化 `inset` 的纯函数并用 `inset=0/78` × 多宽度单测防回归；本机缺 macOS `metal` 工具链时以远端 `macos-arm64` CI 为权威，不提前声称已通过 | `L2 · Seen 1× (2026-12-17, #388)` | `shell/chrome/tools.rs` / 本文 |
 | `L-051` | 高危审批自动取焦与壳层权威守卫 | 卡片局部状态不得独立抢焦：焦点行为必须由壳层每帧权威守卫同步（modal/设置/命令面板/inbox/引导/调度/左右抽屉/终端持焦/输入舱 IME 组合），阻塞期间不调度、不写 `approval_focus_attempted`，仅 `FocusHandle::is_focused` 真正成立后标记，补试帧可重试，守卫解除触发补焦；显式焦点句柄先写 `tab_stop/tab_index` 再 `track_focus`；不得新增重复权威状态 | `L2 · Seen 1× (2026-12-17, #390)` | `timeline/view/focus_guard.rs` / `shell/runtime_frame.rs` / 本文 |
 | `L-052` | 浅色主题终端 ANSI 配色 | 终端不能用一套仅适配深色底的固定 ANSI 色表；改为 `term_color(color, palette)` 主题感知：Default 取 `palette.text_code`、16 色按 `palette.is_dark` 映射既有 `tokens::color::{dark,light}::ANSI_*`（不加新硬编码色），并写令牌映射与对比度断言（Default ≥7:1、非灰阶 ANSI ≥4.5:1）；主题切换过渡若前景立即切换而背景渐变会短暂闪变，应让前景背景同源过渡或同步直接切换 | `L2 · Seen 1× (2026-12-17, #390)` | `right_panel/terminal/view.rs` / 本文 |
+| `L-053` | GPUI 绘制期状态提交与缓存实体 | 绘制期 `cx.notify()` 会被吞且 `.cached()` 可能复用旧 prepaint：事件驱动的状态提交（如时间线快照）必须在绘制期外（`tick`/`apply_daemon_update` 事件通道）执行并 `cx.notify()`，render 路径只同步绑定；回归走真实事件通道 + 虚拟时钟断言无输入重绘且收敛后静置 0 重绘 | `L2 · Seen 1× (2026-12-17, #396/#397)` | `shell/runtime_frame.rs` / 本文 |
+| `L-054` | 实机无输入重绘验收 | 区分「数据已收敛」与「屏幕无输入也重绘」：事件后全程不发指针/键盘/尺寸输入，按精确时序抓帧（+2s/+5s/+15s/+18s）并逐帧记 SHA；静置同哈希只说明停稳，不能单独证明已重绘；须对照旧构建同场景 stale 帧并保留事件 seq/`resolved_by` 佐证 | `L2 · Seen 1× (2026-12-17, #392/#398)` | `docs/dev/desktop-preview-qa-g1-2026-12-17.md` / 本文 |
+| `L-055` | 320px 浮层长禁用原因 | 320px 宽浮层内禁用项标签与原因必须分行并 `whitespace_normal()` 自动换行（`menu_row_with_reason`），行高随内容自增，不得单行右缘截断；回归断言标签底 ≤ 原因顶、原因/行 bounds 在浮层内且行高 > 单行、点击禁用项无副作用 | `L2 · Seen 1× (2026-12-17, #396/#397)` | `composer/view/overlays.rs` / 本文 |
 
 ---
 
@@ -358,6 +358,24 @@
 - **预防动作**：终端前/背景与 ANSI 色一律走当前主题令牌，不硬编码深色专用色；`term_color(color, palette)` 按 `palette.is_dark` 映射既有 `tokens::color::{dark,light}::ANSI_*`，Default 使用 `palette.text_code`；补令牌映射单测与对比度断言（Default ≥ 7:1、非灰阶 ANSI ≥ 4.5:1）。主题过渡时前景与背景应同源过渡，或二者直接同步切换，避免颜色与底色短暂错配。
 - **验证方式**：`cargo test -p soxu-desktop`（R3 报告 lib 681 passed + 全部集成测试通过）与 clippy/fmt/设计系统/i18n/GUI 门禁通过；三平台 Rust 与 PWA CI 通过。**状态**：活跃（`L2 · Seen 1×`）。
 
+### `L-053` GPUI 绘制期禁止提交时间线快照：draw-phase `cx.notify` 会被吞且 `.cached()` 复用旧帧
+
+- **场景与根因**（`Seen 1× (2026-12-17, #396/#397)`）：`c490ff7` 实机中远端 RPC 消解审批后收件箱与底栏待审批计数即时更新，但时间线审计行静置 12s/49s 不出现（与消解前同哈希 `55F197DA…`/`8A113E20…`），一旦指针移动或窗口尺寸变化立即可见。根因：`WorkbenchShell::render` 调 `flush_runtime_bindings`，在 GPUI `Window::draw` 绘制期内调用 `TimelineView::apply_snapshot`；绘制期 `cx.notify()` 只把实体登记进 `dirty_views`，既不置脏窗口也不唤醒平台帧源，同时 `timeline_dirty` 被清空，时间线 `.cached()` 命中旧 prepaint 停在旧帧。
+- **预防动作**：绘制期内只同步绑定（`flush_render_bindings`），把事件驱动的状态提交（`flush_timeline_if_due`，保留 120ms 合批与首屏/会话切换强制语义）放到绘制期之外：`tick` 与 `apply_daemon_update` 事件通道提交并 `cx.notify()`；需要「无输入也重绘」的状态不得依赖 render 内副作用。回归走真实 `DaemonUpdate::Events` 通道 + 虚拟时钟 `tick`（`shell/tests/remote_repaint.rs`），断言无指针/键盘/尺寸输入即渲染出审计行、`soxu_ui::redraw::renders` 递增、收敛后有限收尾帧停止且静置 6 帧计数不变。
+- **验证方式**：`remote_approval_resolution_repaints_without_pointer_keyboard_or_resize` 通过（lib 687 passed + 集成测试全过；clippy/fmt/设计系统/i18n/GUI 门禁通过）；实机 `#398`/`#399` 在 `f084994` 新构建上 reject `+2.023s`/approve `+2.010s` 自动出现审计行，t5/15/18s 同哈希（`4FC257FE…`/`B0EB7E35…`）。**状态**：活跃（`L2 · Seen 1×`）。
+
+### `L-054` 实机验收必须区分「数据已收敛」与「无输入也重绘」并保留时序 SHA
+
+- **场景与根因**（`Seen 1× (2026-12-17, #392/#398)`）：`#392` 的 P2-1 中计数/收件箱先更新而时间线停在旧帧，静置 12s/49s 截图同哈希不能证明已重绘完整；反之修复后只抓单帧也无法证明「无需任何输入」即可收敛以及收敛后无持续空转重绘。
+- **预防动作**：把「数据收敛（守护事件/快照）」与「屏幕重绘」分开取证：① 事件后全程不发送指针/键盘/窗口尺寸输入；② 在 RPC 响应后记录精确时刻并按时序抓帧（如 +2s/+5s/+15s/+18s），逐帧记 SHA-256；③ 多帧同哈希用于证明停稳，不能替代「停稳前出现新哈希」；④ 对照旧构建同场景 stale 帧（附事件 seq 与 `resolved_by`）证明修复有效；⑤ 既有交互回归帧与旧基线逐字节一致才称「不回归」。
+- **验证方式**：`#398`（`f084994`，desktop `F9FEFAD2…`/daemon `24BB03B5…`）reject/approve 时序证据（`4FC257FE…`/`B0EB7E35…`）与旧 `c490ff7` stale 帧（`8A113E20…`/`55F197DA…`）对照；33 张 PNG+sidecar 经 `verify-evidence.ps1 -FailOnMissingSidecar -RequireInteractionChain` 退出 0。**状态**：活跃（`L2 · Seen 1×`）。
+
+### `L-055` 320px 浮层内长禁用原因必须分行换行而非单行截断
+
+- **场景与根因**（`Seen 1× (2026-12-17, #396/#397)`）：800×480 的 `+` 菜单浮层稳定宽 320px，禁用项「最近终端输出（尚未接入终端输出快照，请先复制终端内容再粘贴到输入框）」沿固定单行 `menu_row` 渲染，原因在右缘被截断为「请先复制终端内…」，禁用态可见但无法读全。
+- **预防动作**：长禁用原因改用 `menu_row_with_reason`：标签与原因各自独占一行（`flex_col`、`min_w_0` + `whitespace_normal()` 自动换行），行高随内容自增，保留完整 `aria_label="标签（原因）"`；回归断言浮层宽仍为 320px、标签底 ≤ 原因顶、原因/行 bounds 不越出浮层、原因行高 > 单行、点击禁用项无选择器副作用。
+- **验证方式**：`plus_menu_disabled_reasons_wrap_fully_inside_320px_surface` 通过；实机 `#398`/`#399` 在 800×480 深/浅色与 1280×720 深色下禁用原因完整可读（`18DCBE96…`、`3E68324D…`、`BB16C3CF…`、`77827D48…`），滚动后末项 `/check-all` 可点击插入。**状态**：活跃（`L2 · Seen 1×`）。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -391,4 +409,7 @@
 - `L-032` 子代理派发边界：`L2 · Seen 1×`，已由 2026-12-17 合入的 `AGENTS.md` 第三章第 4 条与 `.agents/skills/paseo-orchestrator/SKILL.md` 升格为硬条款（子代理禁止创建、派发或续派下一层 Paseo 代理，需要新代理立即 `[BLOCKED / NEED-DECISION]` 上报），为给 `L-050` 腾出活跃位归档，正文保留在第三节。
 - `L-042` 桌面端副握手双轨水位线与跨水位/跨广播待结算保护：`L2 · Seen 1×`，实现细节已由 `daemon/worker.rs`、`ui/session_runtime.rs` 及跨水位/跨广播/两种打断顺序回归用例固化并稳定多波，为给 `L-051` 腾出活跃位归档，详情保留在第三节。
 - `L-044` Pi 缓存门禁隔离、孤立进程锁回收与 `clean-targets` 保护：`L2 · Seen 1×`，Pi 派发已随 `#386` 退役（统一改用 Claude 派发），`.pi/agent/.agentrouter-*` 忽略已入库，`scripts/clean-targets.ps1` 的 30 秒判据与 `preview-evidence` 保护由 `scripts/tests/test-clean-targets.ps1` 回归固定，为给 `L-052` 腾出活跃位归档，详情保留在第三节。
-- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024`、`L-025`、`L-030` ~ `L-035`、`L-037` ~ `L-041`、`L-043`、`L-045`、`L-046`、`L-048` ~ `L-052`（共 25 条，仍在上限；再加新条目前须先归档一条）
+- `L-035` 能力断言与「缺口」定性：`L2 · Seen 2×`，已固化入 `docs/ops/REVIEW-TEMPLATE.md` §3 声明核对（否定性/能力性断言必须给依赖源码 `file:line`，「本轮未实现」与「原语缺失」分写），连续多波审核遵循；该条此前只在活跃表登记、第三节无明细，为给 `L-053` 腾出活跃位按「口径已固化且低频」归档，摘要与迁移理由保留在此。
+- `L-040` Paseo 快照缓存与派发档位：`L2 · Seen 2×`，派发统一配置已固化进 `ADR-017`、`scripts/paseo-run-claude.ps1` 与 `scripts/paseo-launch-wave.ps1`（强制 `claude` + `auto/deepseek-v4.1-flash-1214[1m]` + `thinking=high`，拒绝降档），旧 `coding-high` 口径已过时，快照缓存清理属低频运维操作，为给 `L-054` 腾出活跃位归档，正文保留在第三节。
+- `L-046` Paseo `send` 长文本投递：`L2 · Seen 1×`，已由 `scripts/paseo-dispatch.ps1`（`--prompt-file` UTF-8 文件 + SHA-256 核验）与 `scripts/test-paseo-orchestration.ps1` 回归机器化，投递后回核代理日志协议覆盖，连续多波零复发，为给 `L-055` 腾出活跃位归档，正文保留在第三节。
+- 当前活跃表为 `L-002`、`L-004`、`L-006`、`L-013`、`L-014`、`L-024`、`L-025`、`L-030`、`L-031`、`L-033`、`L-034`、`L-037`、`L-038`、`L-039`、`L-041`、`L-043`、`L-045`、`L-048` ~ `L-055`（共 25 条，仍在上限；再加新条目前须先归档一条）
