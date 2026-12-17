@@ -1044,7 +1044,12 @@ fn card_placeholder_overlay_tracks_input_without_parent_redraw(cx: &mut TestAppC
                 .is_focused(window))
             .expect("焦点保持")
     );
-    visual.simulate_keystrokes("ctrl-a");
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    visual.simulate_keystrokes(select_all);
     visual.simulate_keystrokes("backspace");
     visual.run_until_parked();
     assert!(

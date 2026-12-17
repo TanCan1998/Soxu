@@ -15,6 +15,13 @@ use soxu_protocol::{DaemonFeature, DaemonFeatureSet, GitPathChange, GitPathChang
 const PATCH: &str =
     "@@ -10,3 +10,4 @@ fn main() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n+let c = 4;\n }";
 
+/// 全选快捷键随平台主修饰键切换（macOS `cmd-a`，其他平台 `ctrl-a`）。
+const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
 fn draw(visual: &mut VisualTestContext) {
     for _ in 0..3 {
         visual.run_until_parked();
@@ -165,7 +172,7 @@ fn annotation_placeholder_tracks_input_and_locale_switch(cx: &mut TestAppContext
             .expect("批注焦点保持")
     );
 
-    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_keystrokes(SELECT_ALL);
     visual.simulate_keystrokes("backspace");
     visual.run_until_parked();
     assert!(
@@ -284,7 +291,7 @@ fn schedule_four_fields_placeholders_track_input_and_locale_switch(cx: &mut Test
             })
             .expect("读取初始字段");
         if !has_text.is_empty() {
-            visual.simulate_keystrokes("ctrl-a");
+            visual.simulate_keystrokes(SELECT_ALL);
             visual.simulate_keystrokes("backspace");
             visual.run_until_parked();
         }
@@ -341,7 +348,7 @@ fn schedule_four_fields_placeholders_track_input_and_locale_switch(cx: &mut Test
                     .is_focused(window))
                 .expect("调度字段焦点保持")
         );
-        visual.simulate_keystrokes("ctrl-a");
+        visual.simulate_keystrokes(SELECT_ALL);
         visual.simulate_keystrokes("backspace");
         visual.run_until_parked();
         assert!(
