@@ -1060,3 +1060,251 @@ fn queue_action_buttons_stay_square_without_overflow(cx: &mut TestAppContext) {
         "队列动作组跨度必须为 {expected_span:?}，实际 {actual_span:?}"
     );
 }
+
+fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("应存在可点击目标 {selector}"));
+    visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+}
+
+/// `+` 菜单项与动作同源绑定：禁用项明确说明且无副作用；文件/目录选择真实接线；斜杠命令插入草稿。
+#[gpui::test]
+fn plus_menu_actions_are_wired_from_one_source(cx: &mut TestAppContext) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+
+    click_selector(visual, "composer-plus");
+    settle_frames(visual);
+    for key in [
+        "context.snippet",
+        "context.folder",
+        "context.diff",
+        "context.terminal",
+        "context.image",
+        "shortcut.plan",
+        "shortcut.review",
+        "shortcut.check-all",
+    ] {
+        let selector: &'static str = Box::leak(format!("plus-item:{key}").into_boxed_str());
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "菜单项 {key} 必须保持可见"
+        );
+    }
+
+    // 无能力项：点击无任何副作用，菜单保持打开并带明确原因。
+    click_selector(visual, "plus-item:context.terminal");
+    assert!(!cx.did_prompt_for_paths(), "未接入项不得伪装打开选择器");
+    handle
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.menu, ComposerMenu::Plus);
+            assert_eq!(view.draft_text(cx), "");
+        })
+        .expect("输入舱状态可读");
+    click_selector(visual, "plus-item:context.image");
+    assert!(!cx.did_prompt_for_paths());
+
+    // 文件选择：真实调用原生路径选择器并生成文件芯片。
+    click_selector(visual, "plus-item:context.snippet");
+    assert!(
+        cx.did_prompt_for_paths(),
+        "源码文件项必须真实调用路径选择器"
+    );
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && options.multiple);
+        Some(vec![std::path::PathBuf::from("src/main.rs")])
+    });
+    visual.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            let chips = view.current_chips();
+            assert!(
+                chips
+                    .iter()
+                    .any(|chip| chip.kind == ComposerChipKind::File && chip.label == "main.rs"),
+                "文件选择应生成文件芯片：{chips:?}"
+            );
+        })
+        .expect("文件芯片可读");
+
+    // 目录选择：真实调用原生路径选择器并生成目录芯片。
+    click_selector(visual, "composer-plus");
+    settle_frames(visual);
+    click_selector(visual, "plus-item:context.folder");
+    assert!(cx.did_prompt_for_paths(), "目录项必须真实调用路径选择器");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec![std::path::PathBuf::from("crates/soxu-desktop")])
+    });
+    visual.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.current_chips().iter().any(|chip| {
+                chip.kind == ComposerChipKind::Folder && chip.label == "soxu-desktop"
+            }));
+        })
+        .expect("目录芯片可读");
+
+    // 快捷指令：真实插入命令并关闭菜单。
+    click_selector(visual, "composer-plus");
+    settle_frames(visual);
+    click_selector(visual, "plus-item:shortcut.plan");
+    handle
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.draft_text(cx), "/plan ");
+            assert_eq!(view.menu, ComposerMenu::None);
+        })
+        .expect("斜杠命令已插入草稿");
+}
+
+/// 运行中空草稿的 Ctrl/Cmd+Enter 与 Alt+Enter 不得误触发停止；裸 Enter 遵从已选模式，
+/// 显式快捷键仍可覆盖，IME 组合期继续不裁决。
+#[gpui::test]
+fn running_enter_matrix_respects_selected_mode_and_never_stops_on_empty(cx: &mut TestAppContext) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    let events = capture_events(&handle, cx);
+    let is_mac = cx.update(|cx| cx.platform_info().is_mac());
+    let ctrl_enter = if is_mac { "cmd-enter" } else { "ctrl-enter" };
+    handle
+        .update(cx, |view, window, cx| {
+            let session = view.sessions.get_mut("s1").expect("活动会话存在");
+            session.lifecycle = TurnLifecycleState::Running;
+            session.behavior = ActiveTurnBehavior::Steer;
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+            });
+        })
+        .expect("设置运行中会话与焦点");
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+
+    visual.simulate_keystrokes(&format!("{ctrl_enter} alt-enter"));
+    visual.run_until_parked();
+    assert!(
+        events.borrow().is_empty(),
+        "空草稿 Ctrl/Cmd+Enter 与 Alt+Enter 不得提交或误触停止：{:?}",
+        events.borrow()
+    );
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.set_value("运行中纠偏内容", window, cx);
+            });
+            let session = view.sessions.get_mut("s1").expect("活动会话存在");
+            session.behavior = ActiveTurnBehavior::Steer;
+        })
+        .expect("写入非空草稿");
+    settle_frames(visual);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [ComposerEvent::Submit {
+            behavior: ActiveTurnBehavior::Steer,
+            ..
+        }]
+    ));
+
+    events.borrow_mut().clear();
+    handle
+        .update(cx, |view, window, cx| {
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.set_value("显式快捷键覆盖", window, cx);
+            });
+            let session = view.sessions.get_mut("s1").expect("活动会话存在");
+            session.behavior = ActiveTurnBehavior::Queue;
+        })
+        .expect("切换已选模式为排队");
+    settle_frames(visual);
+    visual.simulate_keystrokes(ctrl_enter);
+    visual.run_until_parked();
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [ComposerEvent::Submit {
+            behavior: ActiveTurnBehavior::Steer,
+            ..
+        }]
+    ));
+}
+
+/// 键盘路径：Tab 到 `+` 按钮 → Enter 打开菜单 → Tab 到 `/plan` → Enter 插入命令并把焦点交回编辑器。
+#[gpui::test]
+fn plus_menu_slash_shortcut_is_keyboard_operable_and_returns_focus_to_editor(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+    let plus_focus = handle
+        .update(cx, |view, _, _| {
+            view.control_focuses.get("composer-plus").cloned()
+        })
+        .expect("输入舱可读")
+        .expect("`+` 按钮应有稳定焦点句柄");
+    let reached_plus = visual.update(|window, cx| {
+        for _ in 0..64 {
+            if plus_focus.is_focused(window) {
+                return true;
+            }
+            window.focus_next(cx);
+        }
+        plus_focus.is_focused(window)
+    });
+    assert!(reached_plus, "Tab 顺序必须能到达 `+` 按钮");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    settle_frames(visual);
+
+    let plan_focus = handle
+        .update(cx, |view, _, _| {
+            view.control_focuses.get("plus-menu:shortcut.plan").cloned()
+        })
+        .expect("输入舱可读")
+        .expect("`/plan` 菜单项应渲染并可聚焦");
+    let reached_plan = visual.update(|window, cx| {
+        for _ in 0..64 {
+            if plan_focus.is_focused(window) {
+                return true;
+            }
+            window.focus_next(cx);
+        }
+        plan_focus.is_focused(window)
+    });
+    assert!(reached_plan, "Tab 顺序必须能到达 `/plan` 菜单项");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    settle_frames(visual);
+
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(view.draft_text(cx), "/plan ");
+            assert_eq!(view.menu, ComposerMenu::None);
+            assert!(
+                view.editor().read(cx).focus_handle(cx).is_focused(window),
+                "插入斜杠命令后焦点必须回到编辑器"
+            );
+        })
+        .expect("输入舱可读");
+}
+
+/// 宽窄布局共用唯一可操作的投递方式组，脚条不再渲染重复分组。
+#[gpui::test]
+fn composer_mode_group_is_unique_across_widths(cx: &mut TestAppContext) {
+    for width in [1280.0_f32, 420.0_f32] {
+        let handle = open_composer_at(cx, width, 700.0);
+        let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+        settle_frames(visual);
+        assert!(
+            visual.debug_bounds("composer-modes").is_some(),
+            "宽度 {width} 下必须保留唯一可操作投递方式组"
+        );
+        assert!(
+            visual.debug_bounds("composer-modes-footer").is_none(),
+            "宽度 {width} 下脚条不得渲染重复的模式组"
+        );
+    }
+}

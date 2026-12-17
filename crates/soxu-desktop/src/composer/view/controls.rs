@@ -298,6 +298,7 @@ impl ComposerView {
     ) -> gpui::Stateful<Div> {
         let mut group = div()
             .id(ElementId::Name(SharedString::from("composer-modes")))
+            .debug_selector(|| "composer-modes".into())
             .flex()
             .flex_row()
             .items_center()
@@ -347,6 +348,7 @@ impl ComposerView {
             };
             let item = div()
                 .id(ElementId::Name(SharedString::from(name)))
+                .debug_selector(move || name.to_owned())
                 .w(px(spec::MODE_ITEM_WIDTH_PX))
                 .h(px(spec::MODE_ITEM_HEIGHT_PX))
                 .flex()

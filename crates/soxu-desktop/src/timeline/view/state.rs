@@ -44,6 +44,28 @@ impl TimelineView {
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
+        // 远端消解（未经本地点击）的卡片也要从进入审计态时开始计时，而不是每次
+        // 渲染都以「此刻」作为起点（否则进度永远停在 0 并持续请求动画帧）。
+        let resolved_approvals: Vec<String> = snapshot
+            .rows()
+            .iter()
+            .filter_map(|row| match snapshot.target(row.id) {
+                Some(TimelineRowTarget::Approval(target)) if target.audit.is_some() => {
+                    Some(target.approval_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let resolved_asks: Vec<String> = snapshot
+            .rows()
+            .iter()
+            .filter_map(|row| match snapshot.target(row.id) {
+                Some(TimelineRowTarget::Ask(target)) if target.submitted_at.is_some() => {
+                    Some(target.request_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
         let viewport = self.viewport_height;
         let follow_tail =
             window::is_at_bottom(self.scroll_offset, self.metrics.total_height(), viewport);
@@ -54,6 +76,8 @@ impl TimelineView {
             self.expanded.clear();
             self.hovered_turn = None;
             self.approval_ui.clear();
+            self.approval_focus_attempted.clear();
+            self.approval_focus_pending.clear();
             self.ask_ui.clear();
             self.text_fields.clear();
             self.card_focuses.clear();
@@ -67,8 +91,14 @@ impl TimelineView {
                 .retain(|row_id, _| live_rows.contains(row_id));
             self.approval_ui
                 .retain(|approval_id, _| live_approvals.contains(approval_id));
+            self.approval_focus_attempted
+                .retain(|approval_id| live_approvals.contains(approval_id));
+            self.approval_focus_pending
+                .retain(|approval_id| live_approvals.contains(approval_id));
             self.ask_ui
                 .retain(|request_id, _| live_asks.contains(request_id));
+            self.collapse_started
+                .retain(|id, _| live_approvals.contains(id) || live_asks.contains(id));
             self.text_fields.retain(|key, _| {
                 if let Some(approval_id) = key.strip_prefix("approval-guidance:") {
                     live_approvals.contains(approval_id)
@@ -127,6 +157,13 @@ impl TimelineView {
             });
         }
         (self.metrics, self.turn_tops) = layout_for(&self.snapshot, &self.expanded);
+        let now = std::time::Instant::now();
+        for approval_id in resolved_approvals {
+            self.collapse_started.entry(approval_id).or_insert(now);
+        }
+        for request_id in resolved_asks {
+            self.collapse_started.entry(request_id).or_insert(now);
+        }
         self.scroll_offset = window::offset_after_append(
             self.scroll_offset,
             follow_tail,

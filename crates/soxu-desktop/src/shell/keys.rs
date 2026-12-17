@@ -65,26 +65,28 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
-        // 第二优先：终端键位。终端页签里的方向键/Ctrl 组合属于 PTY，不是页签导航。
-        if self.terminal_accepts_keys()
+        // 第二优先：终端键位。终端页签里的方向键/Ctrl 组合/Esc 都属于 PTY，
+        // 不是页签导航或全局停止。仅当终端持焦且没有更高优先级弹窗/IME 组合时接管；
+        // 退出终端焦点走可发现的 `Shift+Tab`（见右下角提示与无障碍标签）。
+        let terminal_owns_keys = self.terminal_accepts_keys()
             && self
                 .right_panel
                 .read(cx)
                 .terminal_focus()
                 .is_focused(window)
+            && !self.state.overlay.modal_open()
+            && !self.state.overlay.palette().is_open()
+            && !self.state.overlay.settings().is_open()
+            && !self.state.inbox_open
+            && !self.composer.read(cx).is_composing(window, cx);
+        if terminal_owns_keys
+            && !(keystroke.key == "tab" && keystroke.modifiers.modified())
+            && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
         {
-            if keystroke.key == "escape" && !keystroke.modifiers.modified() {
-                self.diff_focus.focus(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            if !(keystroke.key == "tab" && keystroke.modifiers.modified())
-                && let Some(action) = crate::ui::keyboard::terminal_action(keystroke, false)
-            {
-                self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
-                cx.stop_propagation();
-                return;
-            }
+            // Esc 与普通键一样只向 PTY 发送一次，不落回全局 Escape/StopTurn。
+            self.dispatch_workbench(WorkbenchAction::TerminalKey(action), window, cx);
+            cx.stop_propagation();
+            return;
         }
         // 第三优先：右栏键位。只有在焦点确实落在右栏（含 `/` 过滤框）时才裁决，
         // 否则输入舱里的 `←/→` 会被错误地当成页签切换。

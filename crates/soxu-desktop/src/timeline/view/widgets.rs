@@ -1,7 +1,7 @@
 //! 时间线卡片通用控件：按钮、激活语义、色调映射与 Oryn 图标方块。
 
 use gpui::prelude::*;
-use gpui::{Div, Hsla, SharedString, div, px};
+use gpui::{Div, FocusHandle, Hsla, SharedString, div, px};
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::assets::Icon;
 use soxu_ui::keynav::ActivationExt;
@@ -66,6 +66,14 @@ pub(super) fn tool_tile(kind: ToolKind, palette: &Palette) -> Div {
         .child(tool_icon(kind).render(14.0, palette.text_primary))
 }
 
+/// 将 Tab 顺序与可停靠属性写入 `FocusHandle` 本体。
+///
+/// `Div::track_focus` 接收显式句柄时不会再把 `.tab_index/.tab_stop` 写回句柄，
+/// 因此所有卡片控件必须在 `track_focus` 前通过本函数生成已配置的句柄，Tab 导航才可达。
+pub(super) fn tab_focus(focus: &FocusHandle, index: isize, stop: bool) -> FocusHandle {
+    focus.clone().tab_index(index).tab_stop(stop)
+}
+
 /// 为卡片动作统一提供鼠标、键盘和辅助技术的激活入口。
 pub(super) fn activate<F>(
     element: gpui::Stateful<Div>,
@@ -118,12 +126,11 @@ pub(super) fn card_button(
     };
     let pressed_bg = palette.interaction_pressed;
     let focus_ring = palette.border_focus_ring;
+    let tracked_focus = tab_focus(focus, tab_order as isize, enabled);
 
     div()
         .id(id)
-        .track_focus(focus)
-        .tab_index(tab_order as isize)
-        .tab_stop(enabled)
+        .track_focus(&tracked_focus)
         .flex()
         .items_center()
         .justify_center()

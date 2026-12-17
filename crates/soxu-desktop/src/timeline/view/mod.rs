@@ -19,6 +19,7 @@ mod approval_card;
 mod artifact_card;
 mod ask_card;
 mod checkpoint_row;
+mod focus_guard;
 mod hover;
 mod list_sync;
 mod live_steps;
@@ -139,6 +140,8 @@ pub(super) fn layout_for(
     (metrics, turn_tops)
 }
 
+pub use focus_guard::TimelineFocusGuard;
+
 /// 主对话画布时间线视图。
 ///
 /// 由 `shell` 以 `cx.new` 创建并挂载；M5-B 共享 `shell.rs` 时只需换挂载点，不需要
@@ -178,6 +181,12 @@ pub struct TimelineView {
     rail_focus: CardFocusScope,
     /// 审批卡临时交互态（按 `approval_id`，协议事件到达后以审计行为准）。
     approval_ui: BTreeMap<String, ApprovalUiState>,
+    /// 壳层同步的权威焦点上下文（默认允许，独立测试/预览无壳层时等价于普通场景）。
+    focus_guard: TimelineFocusGuard,
+    /// 高危审批卡是否已真正完成默认聚焦（仅在 `is_focused` 成立后写入）。
+    approval_focus_attempted: BTreeSet<String>,
+    /// 正在等待布局后取焦的高危审批卡（防止同卡重复调度帧回调）。
+    approval_focus_pending: BTreeSet<String>,
     /// 结构化提问的当前题与选择态（按 `request_id`）。
     ask_ui: BTreeMap<String, AskUiState>,
     /// 卡片内真实单行输入（指导意见 / 自定义补充）。
@@ -192,6 +201,23 @@ pub struct TimelineView {
     quote: QuotePopoverState,
     /// `LiveSteps` 是否展开（默认折叠单行）。
     live_steps_expanded: bool,
+}
+
+impl TimelineView {
+    /// 审批/提问卡消解坍缩进度（`200ms` 缓动）。
+    ///
+    /// 起始时刻只在首次观测到已消解状态时写入一次；后续帧只读该起点，直到
+    /// 进度到 `1.0` 后不再请求动画帧，保证远端消解与静置状态都不会持续重绘。
+    pub(super) fn collapse_progress_for(&mut self, key: &str, reduce_motion: bool) -> f32 {
+        if reduce_motion {
+            return 1.0;
+        }
+        let started = *self
+            .collapse_started
+            .entry(key.to_owned())
+            .or_insert_with(Instant::now);
+        crate::timeline::gate::collapse_progress(started.elapsed().as_millis() as u64)
+    }
 }
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
@@ -231,6 +257,9 @@ impl TimelineView {
             active_turn: None,
             rail_focus: CardFocusScope::composer_level(0),
             approval_ui: BTreeMap::new(),
+            focus_guard: TimelineFocusGuard::default(),
+            approval_focus_attempted: BTreeSet::new(),
+            approval_focus_pending: BTreeSet::new(),
             ask_ui: BTreeMap::new(),
             text_fields: BTreeMap::new(),
             card_focuses: BTreeMap::new(),

@@ -1,7 +1,5 @@
 //! 结构化提问卡渲染：进度头、选项网格、数字快选与自定义补充。
 
-use std::time::Instant;
-
 use gpui::prelude::*;
 use gpui::{Div, Hsla, KeyDownEvent, SharedString, Window, div, px};
 use soxu_protocol::PendingUserInputAnswerItem;
@@ -10,12 +8,12 @@ use soxu_ui::assets::Icon;
 
 use crate::theme::gpui_colors::Palette;
 use crate::theme::tokens::{radius, spacing};
-use crate::timeline::gate::{self, AskQuestion};
+use crate::timeline::gate::AskQuestion;
 use crate::timeline::model::{AskTarget, TimelineRow};
 use crate::timeline::text;
 
 use super::TimelineView;
-use super::widgets::{activate, card_button};
+use super::widgets::{activate, card_button, tab_focus};
 
 impl TimelineView {
     #[allow(clippy::too_many_arguments)]
@@ -54,13 +52,12 @@ impl TimelineView {
         let row_id = row.id;
         let head_key = format!("ask-head:{}", target.request_id);
         let head_focus = self.focus_for(&head_key, cx);
+        let head_tracked = tab_focus(&head_focus, 0, true);
         let header = div()
             .id(("ask-head", row_id as usize))
             .a11y_button(row.title.clone())
             .aria_expanded(expanded)
-            .track_focus(&head_focus)
-            .tab_index(0)
-            .tab_stop(true)
+            .track_focus(&head_tracked)
             .focus_visible(|style| style.border_1().border_color(palette.border_focus_ring))
             .flex()
             .items_center()
@@ -151,14 +148,15 @@ impl TimelineView {
                 .collect::<Vec<_>>();
             let shortcut_request_id = request_id.clone();
             let shortcut_question_id = question.question_id.clone();
+            let option_selector = format!("ask-option:{request_id}:{index}");
+            let option_focus = tab_focus(&focus, index as isize, !disabled);
             let row_element = div()
                 .id(SharedString::from(format!("ask-option-{row_id}-{index}")))
+                .debug_selector(move || option_selector.clone())
                 .role(gpui::Role::ListBoxOption)
                 .aria_selected(is_selected)
                 .a11y_disabled(disabled)
-                .track_focus(&focus)
-                .tab_index(index as isize)
-                .tab_stop(!disabled)
+                .track_focus(&option_focus)
                 .focus_visible(|style| style.border_color(palette.border_focus_ring))
                 .flex()
                 .items_center()
@@ -357,6 +355,7 @@ impl TimelineView {
         let submit_key = format!("ask-submit:{}", target.request_id);
         let submit_focus = self.focus_for(&submit_key, cx);
         let submit_enabled = !ui.pending;
+        let submit_selector = target.request_id.clone();
         let submit = card_button(
             ("ask-submit", row_id as usize),
             if ui.pending {
@@ -370,7 +369,8 @@ impl TimelineView {
             2,
             &submit_focus,
             palette,
-        );
+        )
+        .debug_selector(move || format!("ask-submit:{submit_selector}"));
         let request_id = target.request_id.clone();
         let questions = target.questions.clone();
         nav = nav.child(if submit_enabled {
@@ -444,20 +444,11 @@ impl TimelineView {
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let started = self
-            .collapse_started
-            .get(request_id)
-            .copied()
-            .unwrap_or_else(Instant::now);
-        let elapsed = started.elapsed().as_millis() as u64;
-        let progress = if cx.reduce_motion() {
-            1.0
-        } else {
-            gate::collapse_progress(elapsed)
-        };
+        let progress = self.collapse_progress_for(request_id, cx.reduce_motion());
         if progress < 1.0 {
             window.request_animation_frame();
         }
+        let selector = request_id.to_owned();
         div()
             .flex()
             .items_center()
@@ -475,6 +466,7 @@ impl TimelineView {
             .text_size(px(12.0))
             .text_color(palette.text_secondary)
             .opacity(progress.clamp(0.0, 1.0))
+            .debug_selector(move || format!("ask-audit:{selector}"))
             .child(
                 Icon::Check
                     .render(14.0, palette.semantic_success)

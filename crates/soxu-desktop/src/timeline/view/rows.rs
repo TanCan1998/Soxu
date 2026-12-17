@@ -135,13 +135,12 @@ impl TimelineView {
     ) -> Div {
         let row_id = row.id;
         let focus = self.focus_for(&format!("generic-card:{row_id}"), cx);
+        let tracked_focus = super::widgets::tab_focus(&focus, 0, true);
         let clickable = div()
             .id(("timeline-card", row_id as usize))
             .role(gpui::Role::Button)
             .aria_expanded(expanded)
-            .track_focus(&focus)
-            .tab_index(0)
-            .tab_stop(true)
+            .track_focus(&tracked_focus)
             .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .border_1()
             .border_color(super::widgets::transparent_border())

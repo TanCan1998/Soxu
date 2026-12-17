@@ -144,18 +144,24 @@ pub enum KeyOutcome {
     Ignored,
 }
 
-/// 裁决一次按键。
+/// 裁决一次按键（使用调用方当前选中的投递模式作为裸 `Enter` 的默认意图）。
 ///
 /// 优先级（严格按此顺序，顺序本身即红线）：
 /// 1. **IME 组合期**：任何 `Enter` 一律 [`KeyOutcome::ConsumedByIme`]，绝不提交也不换行；
 /// 2. 非 `Enter`：`Ignored`（`Esc` 的取消/中断由焦点栈裁决，不在投递路径上）；
 /// 3. `Shift+Enter`：换行（运行中也一样，不打断当前回合）；
 /// 4. `Preparing` 期：任何 `Enter` 组合一律忽略（防重复派发）；
-/// 5. `Ctrl/Cmd+Shift+Enter`：运行中排队，空闲开新回合；
-/// 6. `Ctrl/Cmd+Enter`：运行中纠偏，空闲开新回合；
-/// 7. `Alt+Enter`：运行中打断重发，空闲开新回合；
-/// 8. 裸 `Enter`：空草稿忽略、运行中排队、空闲开新回合。
-pub fn resolve(stroke: &KeyStroke, phase: TurnLifecycleState, draft_empty: bool) -> KeyOutcome {
+/// 5. 空草稿：任何 `Enter` 组合都忽略——绝不把空草稿当成停止指令；
+/// 6. `Ctrl/Cmd+Shift+Enter`：运行中强制排队，空闲开新回合；
+/// 7. `Ctrl/Cmd+Enter`：运行中强制纠偏，空闲开新回合；
+/// 8. `Alt+Enter`：运行中强制打断重发，空闲开新回合；
+/// 9. 裸 `Enter`：运行中遵从已选模式（Queue/Steer/Interrupt），空闲开新回合。
+pub fn resolve_with_behavior(
+    stroke: &KeyStroke,
+    phase: TurnLifecycleState,
+    draft_empty: bool,
+    selected: ActiveTurnBehavior,
+) -> KeyOutcome {
     if stroke.ime_composing {
         return match stroke.key {
             ComposerKey::Enter => KeyOutcome::ConsumedByIme,
@@ -178,9 +184,15 @@ pub fn resolve(stroke: &KeyStroke, phase: TurnLifecycleState, draft_empty: bool)
         return KeyOutcome::Ignored;
     }
 
+    // 空草稿：显式快捷键（Ctrl/Cmd+Enter、Alt+Enter 等）与裸 Enter 都不得触发停止；
+    // 停止语义只属于运行中空草稿的主发送/停止键点击。
+    if draft_empty {
+        return KeyOutcome::Ignored;
+    }
+
     let running = matches!(phase, TurnLifecycleState::Running);
 
-    // 组合修饰键：Ctrl/Cmd+Shift > Ctrl/Cmd > Alt。
+    // 组合修饰键：Ctrl/Cmd+Shift > Ctrl/Cmd > Alt，显式覆盖已选模式。
     if stroke.ctrl_or_cmd && stroke.shift {
         return KeyOutcome::Submit(if running {
             SubmitIntent::Queue
@@ -203,16 +215,25 @@ pub fn resolve(stroke: &KeyStroke, phase: TurnLifecycleState, draft_empty: bool)
         });
     }
 
-    // 以下为裸 Enter。
-    if draft_empty {
-        // 空闲态空输入不可提交；运行中空输入的停止语义在发送键上，不在 Enter 上。
-        return KeyOutcome::Ignored;
-    }
+    // 裸 Enter：空闲开新回合；运行中遵从已选模式。
     KeyOutcome::Submit(if running {
-        SubmitIntent::Queue
+        behavior_intent(selected)
     } else {
         SubmitIntent::NewTurn
     })
+}
+
+/// 以默认排队模式裁决按键（无会话模式状态的纯调用方与既有测试使用）。
+pub fn resolve(stroke: &KeyStroke, phase: TurnLifecycleState, draft_empty: bool) -> KeyOutcome {
+    resolve_with_behavior(stroke, phase, draft_empty, ActiveTurnBehavior::Queue)
+}
+
+fn behavior_intent(behavior: ActiveTurnBehavior) -> SubmitIntent {
+    match behavior {
+        ActiveTurnBehavior::Queue => SubmitIntent::Queue,
+        ActiveTurnBehavior::Steer => SubmitIntent::Steer,
+        ActiveTurnBehavior::Interrupt => SubmitIntent::Interrupt,
+    }
 }
 
 #[cfg(test)]
@@ -389,5 +410,70 @@ mod tests {
         assert!(!KeyStroke::ctrl_enter().is_plain_enter());
         assert!(!KeyStroke::alt_enter().is_plain_enter());
         assert!(!KeyStroke::ime_enter().is_plain_enter());
+    }
+
+    /// 空草稿下任何 Enter 组合都不得提交或触发停止（尤其 Ctrl/Cmd+Enter 与 Alt+Enter）。
+    #[test]
+    fn empty_draft_modified_enter_never_submits_or_stops() {
+        for phase in [
+            TurnLifecycleState::Idle,
+            TurnLifecycleState::Running,
+            TurnLifecycleState::Preparing,
+        ] {
+            for stroke in [
+                KeyStroke::enter(),
+                KeyStroke::ctrl_enter(),
+                KeyStroke::ctrl_shift_enter(),
+                KeyStroke::alt_enter(),
+            ] {
+                assert_eq!(
+                    resolve_with_behavior(&stroke, phase, true, ActiveTurnBehavior::Interrupt),
+                    KeyOutcome::Ignored,
+                    "{phase:?} 空草稿 {stroke:?} 必须忽略"
+                );
+            }
+        }
+    }
+
+    /// 裸 Enter 运行中遵从已选投递模式，显式快捷键仍可覆盖。
+    #[test]
+    fn plain_enter_follows_selected_behavior_and_shortcuts_override() {
+        let running = TurnLifecycleState::Running;
+        for (selected, expected) in [
+            (ActiveTurnBehavior::Queue, SubmitIntent::Queue),
+            (ActiveTurnBehavior::Steer, SubmitIntent::Steer),
+            (ActiveTurnBehavior::Interrupt, SubmitIntent::Interrupt),
+        ] {
+            assert_eq!(
+                resolve_with_behavior(&KeyStroke::enter(), running, false, selected),
+                KeyOutcome::Submit(expected),
+                "裸 Enter 应遵从 {selected:?}"
+            );
+            assert_eq!(
+                resolve_with_behavior(&KeyStroke::ctrl_enter(), running, false, selected),
+                KeyOutcome::Submit(SubmitIntent::Steer),
+                "Ctrl/Cmd+Enter 始终显式覆盖为热纠偏"
+            );
+            assert_eq!(
+                resolve_with_behavior(&KeyStroke::ctrl_shift_enter(), running, false, selected),
+                KeyOutcome::Submit(SubmitIntent::Queue),
+                "Ctrl/Cmd+Shift+Enter 始终显式覆盖为排队"
+            );
+            assert_eq!(
+                resolve_with_behavior(&KeyStroke::alt_enter(), running, false, selected),
+                KeyOutcome::Submit(SubmitIntent::Interrupt),
+                "Alt+Enter 始终显式覆盖为打断重发"
+            );
+        }
+        // 空闲态裸 Enter 与组合键都开启新回合。
+        assert_eq!(
+            resolve_with_behavior(
+                &KeyStroke::enter(),
+                TurnLifecycleState::Idle,
+                false,
+                ActiveTurnBehavior::Interrupt
+            ),
+            KeyOutcome::Submit(SubmitIntent::NewTurn)
+        );
     }
 }

@@ -1,9 +1,10 @@
 //! `Terminal` 页签渲染：工具栏、等宽黑底输出区与门控空态。
 
-use gpui::{Context, Div, Hsla, div, prelude::*, px};
+use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px};
 use soxu_ui::{a11y::A11yExt, measure::PrepaintMeasure, scrollbar::ScrollArea};
 
 use crate::i18n::right_panel_text as copy;
+use crate::i18n::{LOCALE_DEFAULT, MsgKey, lookup};
 use crate::right_panel::terminal::state::PtySessionView;
 use crate::right_panel::terminal::vt::{self, TermColor};
 use crate::right_panel::{PanelHost, RightPanelEmpty, RightPanelState, ScrollSet, widgets};
@@ -13,6 +14,11 @@ use crate::ui::state::WorkbenchAction;
 
 /// 终端行最小高度（`13px` 代码字号的单行盒）。
 const TERM_LINE_MIN_HEIGHT_PX: f32 = 16.0;
+
+/// 终端文案走三语真相源强类型键（缺失时回落 key 本身，保证界面不空白）。
+fn terminal_msg(key: MsgKey) -> SharedString {
+    SharedString::from(lookup(LOCALE_DEFAULT, key).unwrap_or(key.as_str()))
+}
 
 /// Terminal 工具栏：状态 + 重连/清屏/复制/粘贴/关闭（单窗格，无分屏按钮）。
 pub(crate) fn terminal_toolbar<V: PanelHost>(
@@ -92,37 +98,33 @@ pub(crate) fn terminal_toolbar<V: PanelHost>(
     ))
 }
 
-/// ANSI 基础色 → 色板（等宽黑底终端）。
-fn term_color(color: TermColor) -> Hsla {
-    let rgb = match color {
-        TermColor::Default => 0xd8d8dc,
-        TermColor::Black => 0x1c1c1f,
-        TermColor::Red => 0xe06c75,
-        TermColor::Green => 0x98c379,
-        TermColor::Yellow => 0xe5c07b,
-        TermColor::Blue => 0x61afef,
-        TermColor::Magenta => 0xc678dd,
-        TermColor::Cyan => 0x56b6c2,
-        TermColor::White => 0xdcdfe4,
-        TermColor::BrightBlack => 0x7f848e,
-        TermColor::BrightRed => 0xff7b86,
-        TermColor::BrightGreen => 0xb3d68c,
-        TermColor::BrightYellow => 0xf0d197,
-        TermColor::BrightBlue => 0x7cc4ff,
-        TermColor::BrightMagenta => 0xda8ce6,
-        TermColor::BrightCyan => 0x7fd3de,
-        TermColor::BrightWhite => 0xffffff,
+/// ANSI 基础色 → 当前主题色板（默认前景使用 `text_code`，ANSI 16 色使用深浅主题令牌）。
+fn term_color(color: TermColor, palette: &Palette) -> Hsla {
+    use crate::theme::tokens::color::{dark, light};
+    let (dark_token, light_token) = match color {
+        TermColor::Default => return palette.text_code,
+        TermColor::Black => (dark::ANSI_BLACK, light::ANSI_BLACK),
+        TermColor::Red => (dark::ANSI_RED, light::ANSI_RED),
+        TermColor::Green => (dark::ANSI_GREEN, light::ANSI_GREEN),
+        TermColor::Yellow => (dark::ANSI_YELLOW, light::ANSI_YELLOW),
+        TermColor::Blue => (dark::ANSI_BLUE, light::ANSI_BLUE),
+        TermColor::Magenta => (dark::ANSI_MAGENTA, light::ANSI_MAGENTA),
+        TermColor::Cyan => (dark::ANSI_CYAN, light::ANSI_CYAN),
+        TermColor::White => (dark::ANSI_WHITE, light::ANSI_WHITE),
+        TermColor::BrightBlack => (dark::ANSI_BRIGHT_BLACK, light::ANSI_BRIGHT_BLACK),
+        TermColor::BrightRed => (dark::ANSI_BRIGHT_RED, light::ANSI_BRIGHT_RED),
+        TermColor::BrightGreen => (dark::ANSI_BRIGHT_GREEN, light::ANSI_BRIGHT_GREEN),
+        TermColor::BrightYellow => (dark::ANSI_BRIGHT_YELLOW, light::ANSI_BRIGHT_YELLOW),
+        TermColor::BrightBlue => (dark::ANSI_BRIGHT_BLUE, light::ANSI_BRIGHT_BLUE),
+        TermColor::BrightMagenta => (dark::ANSI_BRIGHT_MAGENTA, light::ANSI_BRIGHT_MAGENTA),
+        TermColor::BrightCyan => (dark::ANSI_BRIGHT_CYAN, light::ANSI_BRIGHT_CYAN),
+        TermColor::BrightWhite => (dark::ANSI_BRIGHT_WHITE, light::ANSI_BRIGHT_WHITE),
     };
-    let red = f32::from(u8::try_from((rgb >> 16) & 0xff).unwrap_or(0xdd)) / 255.0;
-    let green = f32::from(u8::try_from((rgb >> 8) & 0xff).unwrap_or(0xdd)) / 255.0;
-    let blue = f32::from(u8::try_from(rgb & 0xff).unwrap_or(0xdd)) / 255.0;
-    gpui::Rgba {
-        r: red,
-        g: green,
-        b: blue,
-        a: 1.0,
-    }
-    .into()
+    crate::theme::gpui_colors::solid_hsla(if palette.is_dark {
+        dark_token
+    } else {
+        light_token
+    })
 }
 
 #[cfg(test)]
@@ -142,7 +144,7 @@ pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
     TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
 }
 
-/// Terminal 页签内容区：等宽黑底 + 追加输出（单窗格）。
+/// Terminal 页签内容区：等宽主题令牌表面 + 追加输出（单窗格）。
 pub(crate) fn terminal_body<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
@@ -167,20 +169,15 @@ pub(crate) fn terminal_body<V: PanelHost>(
             .child(widgets::empty_card(&empty, palette, None, cx));
     };
 
-    // 终端表面与文字：等宽黑底，不跟随浅色主题（终端可读性优先）。
-    let surface = gpui::Rgba {
-        r: 11.0 / 255.0,
-        g: 11.0 / 255.0,
-        b: 13.0 / 255.0,
-        a: 1.0,
-    };
+    // 终端表面跟随当前主题令牌（`surface_terminal` 在深浅主题各自由令牌定义），
+    // 禁止硬编码深色背景。
     let mut body = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .w_full()
-        .bg(surface)
+        .bg(palette.surface_terminal)
         .px(px(spacing::SPACE_2_PX))
         .py(px(spacing::SPACE_1_5_PX))
         .font_family(crate::font::FontConfig::default().effective_code_family());
@@ -188,9 +185,10 @@ pub(crate) fn terminal_body<V: PanelHost>(
     if view.is_running() {
         body = body.child(
             div()
+                .debug_selector(|| "terminal-focus-hint".into())
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(palette.text_secondary)
-                .child(copy::TERM_HINT_KEYS),
+                .child(terminal_msg(MsgKey::ShellTerminalFocusHint)),
         );
     }
     if let Some(notice) = &view.notice {
@@ -230,7 +228,10 @@ pub(crate) fn terminal_body<V: PanelHost>(
     let mut output = div()
         .id("terminal-output-scroll")
         .debug_selector(|| "terminal-output-scroll".into())
-        .a11y(gpui::Role::Log, copy::TERM_OUTPUT_ARIA)
+        .a11y(
+            gpui::Role::Log,
+            terminal_msg(MsgKey::ShellTerminalOutputAria),
+        )
         .track_focus(&focus)
         .tab_index(0)
         .tab_stop(view.is_running())
@@ -271,7 +272,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
             let layout = glyphs.layout().clone();
             let text = div()
                 .text_size(px(typography::TEXT_CODE_PX))
-                .text_color(term_color(span.color))
+                .text_color(term_color(span.color, palette))
                 .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
                 .child(glyphs);
             #[cfg(test)]
@@ -335,5 +336,128 @@ impl TerminalGate {
             is_error: false,
             remediation: Some(remediation.to_owned()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::gpui_colors::solid_hsla;
+    use crate::theme::tokens::color::{dark, light};
+
+    fn luminance(color: Hsla) -> f32 {
+        let rgb = color.to_rgb();
+        let channel = |value: f32| {
+            if value <= 0.039_28 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+    }
+
+    fn contrast(left: Hsla, right: Hsla) -> f32 {
+        let l1 = luminance(left);
+        let l2 = luminance(right);
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn terminal_colors_follow_theme_tokens_and_stay_readable() {
+        for palette in [Palette::dark(), Palette::light()] {
+            let background = palette.surface_terminal;
+            let default = term_color(TermColor::Default, &palette);
+            assert_eq!(default, palette.text_code, "默认前景必须跟随主题 text_code");
+            assert!(
+                contrast(default, background) >= 7.0,
+                "默认前景对比度不足：{palette:?}"
+            );
+            let tokens = [
+                (TermColor::Black, dark::ANSI_BLACK, light::ANSI_BLACK, false),
+                (TermColor::Red, dark::ANSI_RED, light::ANSI_RED, true),
+                (TermColor::Green, dark::ANSI_GREEN, light::ANSI_GREEN, true),
+                (
+                    TermColor::Yellow,
+                    dark::ANSI_YELLOW,
+                    light::ANSI_YELLOW,
+                    true,
+                ),
+                (TermColor::Blue, dark::ANSI_BLUE, light::ANSI_BLUE, true),
+                (
+                    TermColor::Magenta,
+                    dark::ANSI_MAGENTA,
+                    light::ANSI_MAGENTA,
+                    true,
+                ),
+                (TermColor::Cyan, dark::ANSI_CYAN, light::ANSI_CYAN, true),
+                (TermColor::White, dark::ANSI_WHITE, light::ANSI_WHITE, true),
+                (
+                    TermColor::BrightBlack,
+                    dark::ANSI_BRIGHT_BLACK,
+                    light::ANSI_BRIGHT_BLACK,
+                    false,
+                ),
+                (
+                    TermColor::BrightRed,
+                    dark::ANSI_BRIGHT_RED,
+                    light::ANSI_BRIGHT_RED,
+                    true,
+                ),
+                (
+                    TermColor::BrightGreen,
+                    dark::ANSI_BRIGHT_GREEN,
+                    light::ANSI_BRIGHT_GREEN,
+                    true,
+                ),
+                (
+                    TermColor::BrightYellow,
+                    dark::ANSI_BRIGHT_YELLOW,
+                    light::ANSI_BRIGHT_YELLOW,
+                    true,
+                ),
+                (
+                    TermColor::BrightBlue,
+                    dark::ANSI_BRIGHT_BLUE,
+                    light::ANSI_BRIGHT_BLUE,
+                    true,
+                ),
+                (
+                    TermColor::BrightMagenta,
+                    dark::ANSI_BRIGHT_MAGENTA,
+                    light::ANSI_BRIGHT_MAGENTA,
+                    true,
+                ),
+                (
+                    TermColor::BrightCyan,
+                    dark::ANSI_BRIGHT_CYAN,
+                    light::ANSI_BRIGHT_CYAN,
+                    true,
+                ),
+                (
+                    TermColor::BrightWhite,
+                    dark::ANSI_BRIGHT_WHITE,
+                    light::ANSI_BRIGHT_WHITE,
+                    true,
+                ),
+            ];
+            for (color, dark_token, light_token, require_readable) in tokens {
+                let expected = solid_hsla(if palette.is_dark {
+                    dark_token
+                } else {
+                    light_token
+                });
+                let actual = term_color(color, &palette);
+                assert_eq!(actual, expected, "{color:?} 必须映射到当前主题令牌");
+                if require_readable {
+                    let ratio = contrast(actual, background);
+                    assert!(
+                        ratio >= 4.5,
+                        "{color:?} 在 {} 主题对比度不足：{ratio:.2}",
+                        if palette.is_dark { "深色" } else { "浅色" }
+                    );
+                }
+            }
+        }
     }
 }

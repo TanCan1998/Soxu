@@ -44,7 +44,7 @@ pub mod turn;
 pub mod view;
 pub mod window;
 
-pub use view::TimelineView;
+pub use view::{TimelineFocusGuard, TimelineView};
 
 use crate::theme::tokens::sizing;
 

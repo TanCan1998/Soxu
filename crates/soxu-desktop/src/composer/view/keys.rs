@@ -13,7 +13,9 @@ use gpui::{
 use super::ComposerView;
 use super::{ComposerEvent, ComposerMenu, support};
 use crate::composer::autocomplete::{self as autocomplete_model, Autocomplete, AutocompleteKind};
-use crate::composer::keys::{KeyOutcome, KeyStroke, SubmitIntent, resolve as resolve_key};
+use crate::composer::keys::{
+    KeyOutcome, KeyStroke, SubmitIntent, resolve_with_behavior as resolve_key_with_behavior,
+};
 use crate::composer::permission::CycleDirection;
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
@@ -72,10 +74,11 @@ impl ComposerView {
         if self.can_submit_quick_chat() {
             let text = self.draft_text(cx);
             if matches!(
-                resolve_key(
+                resolve_key_with_behavior(
                     stroke,
                     soxu_protocol::TurnLifecycleState::Idle,
-                    text.trim().is_empty()
+                    text.trim().is_empty(),
+                    soxu_protocol::ActiveTurnBehavior::Queue,
                 ),
                 KeyOutcome::Submit(_)
             ) {
@@ -90,8 +93,10 @@ impl ComposerView {
             return;
         };
         let lifecycle = session.lifecycle;
+        let behavior = session.behavior;
         let text = self.editor().read(cx).value().to_string();
-        let outcome = resolve_key(stroke, lifecycle, text.trim().is_empty());
+        let outcome =
+            resolve_key_with_behavior(stroke, lifecycle, text.trim().is_empty(), behavior);
         match outcome {
             KeyOutcome::Submit(intent) => self.emit_submit(intent, text, cx),
             KeyOutcome::InsertNewline | KeyOutcome::ConsumedByIme | KeyOutcome::Ignored => {}
@@ -128,11 +133,7 @@ impl ComposerView {
             return;
         };
         if text.trim().is_empty() {
-            if self.sessions.get(&session_id).is_some_and(|session| {
-                session.lifecycle == soxu_protocol::TurnLifecycleState::Running
-            }) {
-                self.emit_stop(&session_id, cx);
-            }
+            // 停止语义只属于运行中空草稿的主发送/停止键；Enter 快捷键不得在此误触发停止。
             return;
         }
         let Some(session) = self.sessions.get_mut(&session_id) else {
@@ -437,10 +438,14 @@ where
     F: Fn(&mut ComposerView, &mut Window, &mut Context<ComposerView>) + Clone + 'static,
 {
     let focus_ring = palette.border_focus_ring;
-    let element = element
-        .track_focus(focus)
+    // 显式 `track_focus` 不会自动把 `tab_index/tab_stop` 写回句柄，必须在跟踪前配置句柄本体，
+    // 否则控件无法通过 Tab 到达。
+    let tracked_focus = focus
+        .clone()
         .tab_index(tab_order as isize)
-        .tab_stop(enabled)
+        .tab_stop(enabled);
+    let element = element
+        .track_focus(&tracked_focus)
         .focus_visible(move |style| style.border_color(focus_ring));
     if !enabled {
         return element;
