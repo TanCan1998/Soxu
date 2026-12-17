@@ -144,24 +144,48 @@ pub fn busy_error() -> ActionableError {
     )
 }
 
+/// UI 侧提交请求的即时失败原因（保持 locale-neutral，展示时再按当前语言渲染）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestErrorKind {
+    /// 后台命令通道已满。
+    ChannelFull,
+    /// 后台线程已退出 / 通道关闭。
+    ThreadClosed,
+}
+
 /// UI 侧提交请求的即时失败（命令未能进入后台线程）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestError {
-    message: String,
+    kind: RequestErrorKind,
 }
 
 impl RequestError {
-    /// 以原因构造。
-    pub fn new(message: impl Into<String>) -> Self {
+    /// 后台命令通道已满。
+    pub fn channel_full() -> Self {
         Self {
-            message: message.into(),
+            kind: RequestErrorKind::ChannelFull,
         }
     }
 
-    /// 面向用户的可执行错误。
+    /// 后台线程已退出。
+    pub fn thread_closed() -> Self {
+        Self {
+            kind: RequestErrorKind::ThreadClosed,
+        }
+    }
+
+    /// 失败原因（按当前界面语言渲染）。
+    pub fn message(&self) -> String {
+        match self.kind {
+            RequestErrorKind::ChannelFull => copy::daemon::COMMAND_CHANNEL_FULL.to_owned(),
+            RequestErrorKind::ThreadClosed => copy::daemon::NOT_CONNECTED.to_owned(),
+        }
+    }
+
+    /// 面向用户的可执行错误（按当前界面语言渲染）。
     pub fn actionable(&self) -> ActionableError {
         transport_error(
-            copy::daemon::busy_unreachable(&self.message),
+            copy::daemon::busy_unreachable(self.message()),
             copy::daemon::BUSY_REMEDIATION,
         )
     }
@@ -169,7 +193,7 @@ impl RequestError {
 
 impl std::fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+        formatter.write_str(&self.message())
     }
 }
 
@@ -232,6 +256,86 @@ mod tests {
         let outcome =
             RequestOutcome::from_response(RpcResponse::err("desktop-rpc-4", original.clone()));
         assert_eq!(outcome.error(), Some(&original));
+    }
+
+    #[test]
+    fn request_error_renders_in_current_locale_without_prebaked_chinese() {
+        crate::i18n::set_runtime_locale("zh-CN");
+        assert_eq!(
+            RequestError::channel_full().to_string(),
+            crate::i18n::lookup_str("zh-CN", "legacy.daemon.command_channel_full")
+                .expect("测试文案 key 必须存在")
+        );
+        crate::i18n::set_runtime_locale("en-US");
+        let english = RequestError::channel_full();
+        assert_eq!(
+            english.to_string(),
+            crate::i18n::lookup_str("en-US", "legacy.daemon.command_channel_full")
+                .expect("测试文案 key 必须存在")
+        );
+        let actionable = english.actionable();
+        for text in [
+            actionable.summary_zh.as_str(),
+            actionable.remediation_zh.as_str(),
+            actionable.impact_scope_zh.as_str(),
+        ] {
+            assert!(
+                !text.chars().any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+                "en-US RequestError 不得残留中文：{text}"
+            );
+        }
+        crate::i18n::set_runtime_locale("zh-TW");
+        assert!(
+            RequestError::channel_full()
+                .to_string()
+                .contains("命令通道已滿")
+        );
+        crate::i18n::set_runtime_locale("zh-CN");
+    }
+
+    #[test]
+    fn shared_worker_locale_drives_from_response_until_unbound() {
+        let handle = std::sync::Arc::new(crate::i18n::SharedLocale::new("en-US"));
+        let guard = crate::i18n::bind_worker_locale(handle.clone());
+        let empty = RequestOutcome::from_response(RpcResponse {
+            request_id: "desktop-rpc-shared".to_owned(),
+            ok: true,
+            result: None,
+            error: None,
+        });
+        let error = empty.error().expect("缺载荷必须给出错误");
+        assert_eq!(
+            error.summary_zh,
+            crate::i18n::lookup_str("en-US", "legacy.daemon.missing_payload")
+                .expect("测试文案 key 必须存在")
+        );
+        assert_eq!(
+            error.remediation_zh,
+            crate::i18n::lookup_str("en-US", "legacy.shell.unexpected_rpc_hint")
+                .expect("测试文案 key 必须存在")
+        );
+        assert!(
+            !error
+                .summary_zh
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+            "en-US 共享语言下不得产出中文：{}",
+            error.summary_zh
+        );
+        handle.set("zh-TW");
+        let empty = RequestOutcome::from_response(RpcResponse {
+            request_id: "desktop-rpc-shared-2".to_owned(),
+            ok: false,
+            result: None,
+            error: None,
+        });
+        let error = empty.error().expect("拒绝必须有错误体");
+        assert_eq!(
+            error.summary_zh,
+            crate::i18n::lookup_str("zh-TW", "legacy.daemon.rejected_without_reason")
+                .expect("测试文案 key 必须存在")
+        );
+        drop(guard);
     }
 
     #[test]

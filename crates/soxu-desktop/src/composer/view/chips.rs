@@ -250,13 +250,11 @@ impl ComposerView {
                 }
                 Ok(Ok(Some(_))) | Ok(Ok(None)) => {}
                 Ok(Err(error)) => {
-                    this.inline_status =
-                        Some((false, format!("{}{error}", copy::STATUS_PATH_PROMPT_FAILED)));
+                    this.inline_status = Some((false, copy::status_path_prompt_failed(error)));
                     cx.notify();
                 }
                 Err(error) => {
-                    this.inline_status =
-                        Some((false, format!("{}{error}", copy::STATUS_PATH_RESULT_LOST)));
+                    this.inline_status = Some((false, copy::status_path_result_lost(error)));
                     cx.notify();
                 }
             });

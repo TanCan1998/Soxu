@@ -418,32 +418,33 @@ impl SettingsDialog {
         issues
     }
 
-    /// 外观摘要行（TOKEN 与回归证据共用）。
-    pub fn appearance_summary(&self) -> Vec<(&'static str, String)> {
+    /// 外观摘要行（TOKEN 与回归证据共用；标签按当前界面语言渲染）。
+    pub fn appearance_summary(&self) -> Vec<(String, String)> {
+        let label = |key: &'static str| crate::i18n::LocalizedStr::new(key).to_owned();
         vec![
             (
-                "主题模式",
+                label("legacy.e2.setting_theme"),
                 theme_mode_label(self.preferences.theme_mode).to_string(),
             ),
-            ("界面语言", self.preferences.locale.clone()),
+            (label("settings.language"), self.preferences.locale.clone()),
             (
-                "主题强调色",
+                label("appearance.accentHeading"),
                 accent_label(self.preferences.accent_preset).to_string(),
             ),
             (
-                "界面密度",
+                label("legacy.e2.setting_density"),
                 density_label(self.preferences.density).to_string(),
             ),
             (
-                "正文行距",
+                label("legacy.e2.setting_line_height"),
                 line_height_label(self.preferences.ui_line_height).to_string(),
             ),
             (
-                "时间戳显示风格",
+                label("legacy.e2.setting_timestamps"),
                 timestamp_label(self.preferences.timestamp_format).to_string(),
             ),
             (
-                "工作树位置",
+                label("legacy.e2.appearance_summary_worktree"),
                 worktree_label(self.preferences.worktree_location).to_string(),
             ),
         ]

@@ -582,6 +582,11 @@ impl OverlayHost {
     }
 
     #[cfg(test)]
+    pub(in crate::shell) fn displayed_diagnostics_error(&self) -> Option<&str> {
+        self.inspector.diagnostics.error()
+    }
+
+    #[cfg(test)]
     pub(in crate::shell) fn displayed_toasts(&self) -> &[ToastMessage] {
         &self.toasts
     }

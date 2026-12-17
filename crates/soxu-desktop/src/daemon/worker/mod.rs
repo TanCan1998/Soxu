@@ -31,6 +31,8 @@ use super::requests::{RequestOutcome, disconnected_error, not_connected_error};
 use super::retry::{RetryLadder, RetryPolicy};
 use super::runtime::DaemonUpdate;
 use super::status::{ConnectionState, DaemonStatus};
+use crate::i18n::SharedLocale;
+use crate::i18n::wave_f1_text as copy;
 
 mod deliver;
 mod handshake;
@@ -89,6 +91,8 @@ pub(crate) struct WorkerConfig {
     pub handshake_timeout: Duration,
     /// 单个 UI 请求的绝对等待上限（测试可注入短预算）。
     pub request_timeout: Duration,
+    /// 与 UI 共享的当前界面语言（worker 生成错误时实时读取）。
+    pub locale: std::sync::Arc<SharedLocale>,
 }
 
 /// 后台线程入口（阻塞直到收到 shutdown 或 UI 通道关闭）。
@@ -97,6 +101,7 @@ pub(crate) fn run(
     mut commands: mpsc::Receiver<WorkerCommand>,
     updates: mpsc::Sender<DaemonUpdate>,
 ) {
+    let _locale_guard = crate::i18n::bind_worker_locale(config.locale.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,7 +109,7 @@ pub(crate) fn run(
         Ok(runtime) => runtime,
         Err(error) => {
             let _ = updates.try_send(DaemonUpdate::Status(DaemonStatus {
-                last_error: Some(format!("无法创建守护进程连接运行时：{error}")),
+                last_error: Some(copy::daemon::runtime_build_failed(error)),
                 ..DaemonStatus::default()
             }));
             return;
@@ -138,9 +143,9 @@ async fn connect_loop(
                 status = session.take_status();
                 // 会话结束：先交付已排队但未投递的结局，再把剩余在途请求收口为断线失败。
                 let reason = match &outcome {
-                    SessionOutcome::Shutdown => "应用已关闭守护进程连接",
-                    SessionOutcome::Reconnect => "已按用户请求重新连接",
-                    SessionOutcome::Disconnect(reason) => reason.as_str(),
+                    SessionOutcome::Shutdown => copy::daemon::REASON_APP_SHUTDOWN.to_owned(),
+                    SessionOutcome::Reconnect => copy::daemon::REASON_USER_RECONNECT.to_owned(),
+                    SessionOutcome::Disconnect(reason) => reason.clone(),
                 };
                 let flushed = session.take_outcomes();
                 let mut reconnect_requested = false;
@@ -157,7 +162,7 @@ async fn connect_loop(
                     updates,
                     commands,
                     pending,
-                    RequestOutcome::Transport(Box::new(disconnected_error(reason))),
+                    RequestOutcome::Transport(Box::new(disconnected_error(&reason))),
                 )
                 .await
                 {

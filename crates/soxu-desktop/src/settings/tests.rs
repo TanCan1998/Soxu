@@ -219,9 +219,9 @@ fn defaults_match_design_choices() {
     assert!(dialog.validate().is_empty());
     let summary = dialog.appearance_summary();
     assert_eq!(summary.len(), 7);
-    assert_eq!(summary[0], ("主题模式", "纯黑深色".to_owned()));
-    assert_eq!(summary[1], ("界面语言", "zh-CN".to_owned()));
-    assert_eq!(summary[2], ("主题强调色", "翡翠".to_owned()));
+    assert_eq!(summary[0], ("主题模式".to_owned(), "纯黑深色".to_owned()));
+    assert_eq!(summary[1], ("界面语言".to_owned(), "zh-CN".to_owned()));
+    assert_eq!(summary[2], ("主题强调色".to_owned(), "翡翠".to_owned()));
     assert_eq!(ACCENT_PRESET_COUNT, 6);
     assert_eq!(LOCALE_PRESETS.len(), 3);
     assert_eq!(PROBE_INTERVAL_CHOICES_SECS, [15, 30, 60]);
@@ -232,6 +232,31 @@ fn defaults_match_design_choices() {
         CodeFontPreset::FiraCode
     );
     assert_eq!(theme_mode_label(soxu_protocol::ThemeMode::Dark), "纯黑深色");
+
+    crate::i18n::set_runtime_locale("en-US");
+    let english = dialog.appearance_summary();
+    assert_eq!(
+        english[0].0,
+        crate::i18n::lookup_str("en-US", "legacy.e2.setting_theme").expect("测试文案 key 必须存在")
+    );
+    assert_eq!(
+        english[6].0,
+        crate::i18n::lookup_str("en-US", "legacy.e2.appearance_summary_worktree")
+            .expect("测试文案 key 必须存在")
+    );
+    for (label, _) in &english {
+        assert!(
+            !label
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+            "en-US 外观摘要标签不得残留中文：{label}"
+        );
+    }
+    crate::i18n::set_runtime_locale("zh-TW");
+    let traditional = dialog.appearance_summary();
+    assert_eq!(traditional[0].0, "主題模式");
+    assert_eq!(traditional[6].0, "工作樹位置");
+    crate::i18n::set_runtime_locale("zh-CN");
 }
 
 /// 默认分支的真实默认值（对齐 `SoxuPreferences::default()`）。

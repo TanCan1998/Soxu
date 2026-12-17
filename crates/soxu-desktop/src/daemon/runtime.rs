@@ -11,12 +11,12 @@ use soxu_protocol::{DaemonEvent, EventEnvelope, RpcCommand, StateSnapshot};
 use tokio::sync::mpsc;
 
 use super::endpoint::DaemonEndpoint;
-use super::requests::{
-    REQUEST_TIMEOUT, RequestError, RequestIdGenerator, RequestOutcome, not_connected_error,
-};
+use super::requests::{REQUEST_TIMEOUT, RequestError, RequestIdGenerator, RequestOutcome};
 use super::retry::RetryPolicy;
 use super::status::DaemonStatus;
 use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig, WorkerRequest};
+use crate::i18n::SharedLocale;
+use crate::i18n::wave_f1_text as copy;
 
 /// 后台 → UI 更新通道容量（任务书要求 64–256 的有界通道）。
 pub const UI_CHANNEL_CAPACITY: usize = 128;
@@ -90,6 +90,8 @@ pub struct DaemonConnection {
     commands: mpsc::Sender<WorkerCommand>,
     thread: Option<JoinHandle<()>>,
     request_ids: RequestIdGenerator,
+    /// 与后台 worker 共享的界面语言（由 UI 切换语言时更新）。
+    locale: Arc<SharedLocale>,
 }
 
 impl DaemonConnection {
@@ -100,6 +102,7 @@ impl DaemonConnection {
             commands,
             thread: None,
             request_ids: RequestIdGenerator::default(),
+            locale: Arc::new(SharedLocale::new(crate::i18n::runtime_locale())),
         };
         (connection, move || match receiver.try_recv().ok()? {
             WorkerCommand::Request {
@@ -158,23 +161,26 @@ impl DaemonConnection {
         update_tx: mpsc::Sender<DaemonUpdate>,
     ) -> Result<Self, DaemonConnectionError> {
         let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let locale = Arc::new(SharedLocale::new(crate::i18n::runtime_locale()));
         let config = WorkerConfig {
             endpoint,
             retry,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
             request_timeout,
+            locale: Arc::clone(&locale),
         };
         let thread = std::thread::Builder::new()
             .name("soxu-daemon".to_owned())
             .spawn(move || worker::run(config, command_rx, update_tx))
             .map_err(|error| DaemonConnectionError {
-                message: format!("无法创建守护进程连接线程：{error}"),
+                message: copy::daemon::connection_thread_failed(error),
             })?;
         Ok(Self {
             commands: command_tx,
             thread: Some(thread),
             request_ids: RequestIdGenerator::default(),
+            locale,
         })
     }
 
@@ -199,13 +205,14 @@ impl DaemonConnection {
             operation,
         }) {
             Ok(()) => Ok(request_id),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                Err(RequestError::new("命令通道已满，请稍后重试"))
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                Err(RequestError::new(not_connected_error().summary_zh))
-            }
+            Err(mpsc::error::TrySendError::Full(_)) => Err(RequestError::channel_full()),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(RequestError::thread_closed()),
         }
+    }
+
+    /// 同步后台 worker 使用的界面语言（语言切换时由壳层调用）。
+    pub fn set_locale(&self, locale: &str) {
+        self.locale.set(locale);
     }
 
     /// 请求立即重连（清空退避阶梯）；用于用户显式重试。

@@ -20,11 +20,80 @@ pub use generated::MsgKey;
 use std::cell::RefCell;
 use std::fmt;
 use std::ops::Deref;
+use std::sync::{Arc, RwLock};
 
 use gpui::{ElementId, IntoElement};
 
 thread_local! {
     static ACTIVE_LOCALE: RefCell<String> = RefCell::new(LOCALE_DEFAULT.to_owned());
+    /// 后台 worker 线程绑定的共享语言句柄；UI 线程为 `None`，仍用线程本地语言。
+    static WORKER_LOCALE: RefCell<Option<Arc<SharedLocale>>> = const { RefCell::new(None) };
+}
+
+/// UI 与后台守护进程 worker 之间共享的当前界面语言。
+///
+/// 仅后台线程读取；每个连接持有独立句柄，避免测试或多窗口间相互污染。
+#[derive(Debug)]
+pub struct SharedLocale {
+    code: RwLock<String>,
+}
+
+impl SharedLocale {
+    /// 用初始语言创建共享句柄。
+    pub fn new(locale: impl Into<String>) -> Self {
+        Self {
+            code: RwLock::new(locale.into()),
+        }
+    }
+
+    /// 读取当前语言（读锁中毒时仍取回内容）。
+    pub fn get(&self) -> String {
+        self.code
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 更新当前语言。
+    pub fn set(&self, locale: &str) {
+        *self
+            .code
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = locale.to_owned();
+    }
+}
+
+/// 在给定线程绑定共享语言句柄，并返回退出时恢复原绑定的守卫。
+pub(crate) fn bind_worker_locale(handle: Arc<SharedLocale>) -> WorkerLocaleGuard {
+    let previous = WORKER_LOCALE.with(|slot| slot.borrow_mut().replace(handle));
+    WorkerLocaleGuard { previous }
+}
+
+/// 后台 worker 线程语言绑定守卫。
+pub(crate) struct WorkerLocaleGuard {
+    previous: Option<Arc<SharedLocale>>,
+}
+
+impl Drop for WorkerLocaleGuard {
+    fn drop(&mut self) {
+        WORKER_LOCALE.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+fn effective_locale() -> String {
+    if let Some(handle) = WORKER_LOCALE.with(|slot| slot.borrow().clone()) {
+        return handle.get();
+    }
+    ACTIVE_LOCALE.with(|cell| {
+        let locale = cell.borrow();
+        if locale.is_empty() {
+            LOCALE_DEFAULT.to_owned()
+        } else {
+            locale.clone()
+        }
+    })
 }
 
 /// 设置线程级当前界面语言（由 [`I18n::set_locale`] 同步）。
@@ -34,24 +103,17 @@ pub fn set_runtime_locale(locale: &str) {
     });
 }
 
-/// 读取线程级当前界面语言。
+/// 读取当前界面语言（后台 worker 线程优先读取共享句柄）。
 pub fn runtime_locale() -> String {
-    ACTIVE_LOCALE.with(|cell| cell.borrow().clone())
+    effective_locale()
 }
 
 /// 按当前界面语言查词；缺失时回落 zh-CN，再缺失返回 key。
 pub fn tr(key: &'static str) -> &'static str {
-    ACTIVE_LOCALE.with(|cell| {
-        let locale = cell.borrow();
-        let active = if locale.is_empty() {
-            LOCALE_DEFAULT
-        } else {
-            locale.as_str()
-        };
-        generated::lookup_str(active, key)
-            .or_else(|| generated::lookup_str(LOCALE_DEFAULT, key))
-            .unwrap_or(key)
-    })
+    let active = effective_locale();
+    generated::lookup_str(&active, key)
+        .or_else(|| generated::lookup_str(LOCALE_DEFAULT, key))
+        .unwrap_or(key)
 }
 
 /// 按当前界面语言插值；支持 `{name}`、`{name:spec}` 与按顺序的 `{}`。
@@ -233,7 +295,28 @@ fn exact_localized_key(value: &str) -> Option<&'static str> {
     None
 }
 
+const MAX_RELOCALIZE_DEPTH: usize = 4;
+
 fn locate_localized(value: &str) -> Option<LocalizedSource> {
+    locate_localized_depth(value, 0)
+}
+
+fn localize_capture(value: &str, depth: usize) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    if let Some(key) = exact_localized_key(value) {
+        return tr(key).to_owned();
+    }
+    if depth < MAX_RELOCALIZE_DEPTH
+        && let Some(source) = locate_localized_depth(value, depth + 1)
+    {
+        return source.render();
+    }
+    value.to_owned()
+}
+
+fn locate_localized_depth(value: &str, depth: usize) -> Option<LocalizedSource> {
     let active = runtime_locale();
     let mut locales: Vec<&str> = Vec::with_capacity(generated::LOCALES.len());
     locales.push(active.as_str());
@@ -256,19 +339,44 @@ fn locate_localized(value: &str) -> Option<LocalizedSource> {
         }
     }
     // 2. 模板命中：优先字面量更长的模板，降低泛化模板误命中。
+    // 仅允许具备足够字面上下文的模板参与反向匹配；单字符字面量模板（如 `{seconds}s`）
+    // 会把 `AlreadyExists` 之类外部值误识别，除显式结构化拼接模板外一律排除。
+    let is_structural_template = |key: &str| {
+        matches!(
+            key,
+            "legacy.shell.f.error_detail" | "legacy.shell.f.error_toast_title"
+        )
+    };
+    fn template_literal_char_count(template: &str) -> usize {
+        let mut count = 0usize;
+        let mut in_token = false;
+        for ch in template.chars() {
+            match ch {
+                '{' => in_token = true,
+                '}' => in_token = false,
+                _ if !in_token => count += 1,
+                _ => {}
+            }
+        }
+        count
+    }
     let mut templates: Vec<(&'static str, &'static str)> = Vec::new();
     for locale in &locales {
         if let Some(table) = generated::messages(locale) {
             for (key, template) in table {
-                if template.contains('{') {
-                    templates.push((key, template));
+                if !template.contains('{') {
+                    continue;
                 }
+                let literal_len = template_literal_char_count(template);
+                if literal_len < 2 && !is_structural_template(key) {
+                    continue;
+                }
+                templates.push((key, template));
             }
         }
     }
     templates.sort_by(|left, right| {
-        let literal_len = |text: &str| text.chars().filter(|ch| *ch != '{' && *ch != '}').count();
-        literal_len(right.1).cmp(&literal_len(left.1))
+        template_literal_char_count(right.1).cmp(&template_literal_char_count(left.1))
     });
     for (key, template) in templates {
         let Some(captures) = match_template(template, value) else {
@@ -287,10 +395,9 @@ fn locate_localized(value: &str) -> Option<LocalizedSource> {
         }
         for (token, capture) in tokens.into_iter().zip(captures) {
             let name = token.split(':').next().unwrap_or("");
-            // 实参本身若命中词典原值（如权限档位名），一并换算为当前语言。
-            let capture = exact_localized_key(&capture)
-                .map(|key| tr(key).to_owned())
-                .unwrap_or(capture);
+            // 实参本身若命中词典原值或嵌套模板（如权限档位名、错误摘要+修复建议），
+            // 一并按当前语言重渲染；递归深度受 `MAX_RELOCALIZE_DEPTH` 限制。
+            let capture = localize_capture(&capture, depth);
             args.push((name.to_owned(), capture));
         }
         let source = LocalizedSource { key, args };
@@ -555,10 +662,41 @@ pub mod text {
 
         pub(crate) const DISMISS_TOAST: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.shell.dismiss_toast");
-        pub(crate) const PREF_PERSIST_FAILED: crate::i18n::LocalizedStr =
-            crate::i18n::LocalizedStr::new("legacy.shell.pref_persist_failed");
         pub(crate) const PREF_PERSIST_FAILED_HINT: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.shell.pref_persist_failed_hint");
+        /// 偏好保存失败详情（`{kind}` 为底层错误类别）。
+        pub(crate) fn pref_persist_failed_detail(kind: impl std::fmt::Display) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.pref_persist_failed_detail",
+                &[("kind", kind.to_string())],
+            )
+        }
+        /// 可执行错误摘要 + 修复建议（单一模板，供 Toast/浮层/内联状态复用）。
+        pub(crate) fn error_detail(
+            summary: impl std::fmt::Display,
+            remediation: impl std::fmt::Display,
+        ) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.error_detail",
+                &[
+                    ("summary", summary.to_string()),
+                    ("remediation", remediation.to_string()),
+                ],
+            )
+        }
+        /// 错误 Toast 标题（单一模板：失败标题 + 错误摘要）。
+        pub(crate) fn error_toast_title(
+            title: impl std::fmt::Display,
+            summary: impl std::fmt::Display,
+        ) -> String {
+            crate::i18n::tf(
+                "legacy.shell.f.error_toast_title",
+                &[
+                    ("title", title.to_string()),
+                    ("summary", summary.to_string()),
+                ],
+            )
+        }
         pub(crate) const SIDEBAR_TITLE: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("shell.panel.sidebar");
         pub(crate) const SIDEBAR_OPEN_WORKSPACE: crate::i18n::LocalizedStr =
@@ -1427,27 +1565,131 @@ mod tests {
         }
     }
 
-    /// 反向本地化：词典原值与带占位符模板（含实参本地化）可跨语言重渲染。
+    #[test]
+    fn relocalize_wraps_pref_persist_failed_detail_without_losing_kind() {
+        set_runtime_locale("zh-CN");
+        let detail = tf(
+            "legacy.shell.f.pref_persist_failed_detail",
+            &[("kind", "AlreadyExists".to_owned())],
+        );
+        assert_eq!(detail, "偏好未保存到本机 (AlreadyExists)");
+        let standalone = tf(
+            "legacy.shell.f.error_detail",
+            &[
+                ("summary", tf("legacy.shell.unexpected_rpc_result", &[])),
+                ("remediation", tf("legacy.shell.unexpected_rpc_hint", &[])),
+            ],
+        );
+        assert_eq!(relocalize_text(&detail), detail);
+        assert!(
+            relocalize_text(&standalone)
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}'))
+        );
+        set_runtime_locale("en-US");
+        assert_eq!(
+            relocalize_text(&detail),
+            "Preferences were not saved locally (AlreadyExists)"
+        );
+        assert_eq!(
+            relocalize_text(&standalone),
+            "The daemon returned a result that does not match the request; Retry once; if it keeps failing, check request_id in the daemon log"
+        );
+        set_runtime_locale("zh-CN");
+    }
+
+    /// 生产用户可见路径不得再出现旧硬编码中文串（P1-3 回归守卫）。
+    #[test]
+    fn production_paths_have_no_legacy_hardcoded_chinese() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let probes: &[(&str, &[&str])] = &[
+            (
+                "src/daemon/runtime.rs",
+                &[
+                    "\"命令通道已满，请稍后重试\"",
+                    "\"无法创建守护进程连接线程：{error}\"",
+                ],
+            ),
+            (
+                "src/daemon/worker/mod.rs",
+                &[
+                    "\"无法创建守护进程连接运行时：{error}\"",
+                    "\"应用已关闭守护进程连接\"",
+                    "\"已按用户请求重新连接\"",
+                ],
+            ),
+            (
+                "src/settings/state.rs",
+                &[
+                    "\"主题模式\"",
+                    "\"界面语言\"",
+                    "\"主题强调色\"",
+                    "\"界面密度\"",
+                    "\"正文行距\"",
+                    "\"时间戳显示风格\"",
+                    "\"工作树位置\"",
+                ],
+            ),
+        ];
+        for (path, banned) in probes {
+            let text = std::fs::read_to_string(root.join(path)).expect("读取生产源文件");
+            for needle in *banned {
+                assert!(
+                    !text.contains(needle),
+                    "{path} 生产路径仍含硬编码中文串：{needle}"
+                );
+            }
+        }
+    }
+
+    /// 反向本地化：词典原值与带占位符模板（含嵌套实参本地化）可跨语言重渲染。
     #[test]
     fn relocalize_helpers_reverse_dictionary_and_templates() {
         set_runtime_locale("zh-CN");
         let direct = tr("legacy.ui_f1.system_author");
         let templated = tf(
-            "legacy.e2.schedule_every_seconds",
+            "legacy.e2.f.schedule_every_seconds",
             &[("every_seconds", "15".to_owned())],
         );
+        assert_eq!(direct, "系统");
+        assert_eq!(templated, "每 15 秒");
         set_runtime_locale("en-US");
-        assert_eq!(relocalize_text(direct), tr("legacy.ui_f1.system_author"));
-        assert_eq!(
-            relocalize_text(&templated),
-            tf(
-                "legacy.e2.schedule_every_seconds",
-                &[("every_seconds", "15".to_owned())]
-            )
-        );
+        assert_eq!(relocalize_text(direct), "System");
+        assert_eq!(relocalize_text(&templated), "Every 15 seconds");
         assert_ne!(relocalize_text(direct), direct);
         set_runtime_locale("zh-TW");
-        assert_eq!(relocalize_text(direct), tr("legacy.ui_f1.system_author"));
+        assert_eq!(relocalize_text(direct), "系統");
+        assert_eq!(relocalize_text(&templated), "每 15 秒");
+        set_runtime_locale("zh-CN");
+
+        // 嵌套模板：错误 Toast 标题 = 标题 + 错误详情（摘要 + 修复建议）
+        let summary = tf("legacy.shell.unexpected_rpc_result", &[]);
+        let remediation = tf("legacy.shell.unexpected_rpc_hint", &[]);
+        let detail = tf(
+            "legacy.shell.f.error_detail",
+            &[
+                ("summary", summary.clone()),
+                ("remediation", remediation.clone()),
+            ],
+        );
+        let title = tf(
+            "legacy.shell.f.error_toast_title",
+            &[
+                ("title", tr("legacy.text.pref_save_failed").to_owned()),
+                ("summary", detail.clone()),
+            ],
+        );
+        set_runtime_locale("en-US");
+        let rendered = relocalize_text(&title);
+        assert!(rendered.contains("Failed to save preferences"));
+        assert!(rendered.contains("The daemon returned a result"));
+        assert!(rendered.contains("; "));
+        assert!(
+            !rendered
+                .chars()
+                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+            "en-US 组合标题不得残留中文：{rendered}"
+        );
         set_runtime_locale("zh-CN");
     }
 }
@@ -2280,6 +2522,42 @@ pub mod composer_text {
     /// 移交目标缺少可接线动作前缀。
     pub const STATUS_PLUS_UNAVAILABLE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.composer.status_plus_unavailable");
+
+    /// 文件选择器打开失败（`{error}` 为底层原因）。
+    pub fn status_path_prompt_failed(error: impl std::fmt::Display) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_path_prompt_failed",
+            &[("error", error.to_string())],
+        )
+    }
+    /// 文件选择结果丢失（`{error}` 为底层原因）。
+    pub fn status_path_result_lost(error: impl std::fmt::Display) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_path_result_lost",
+            &[("error", error.to_string())],
+        )
+    }
+    /// 权限切换成功（`{level}` 为当前档位标签）。
+    pub fn status_permission_changed(level: &str) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_permission_changed",
+            &[("level", level.to_owned())],
+        )
+    }
+    /// 权限切换失败回滚（`{level}` 为回滚后的档位标签）。
+    pub fn status_permission_rolled_back(level: &str) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_permission_rolled_back",
+            &[("level", level.to_owned())],
+        )
+    }
+    /// 移交目标缺少可用模型（`{model}` 为目标代理标识）。
+    pub fn status_handoff_no_model(model: &str) -> String {
+        crate::i18n::tf(
+            "legacy.composer.status_handoff_no_model",
+            &[("model", model.to_owned())],
+        )
+    }
 
     /// 无工作区绑定时的会话标签。
     pub const QUICK_CHAT_LABEL: crate::i18n::LocalizedStr =
@@ -4668,6 +4946,29 @@ pub mod wave_f1_text {
         /// 请求失败处置：未能送达后台。
         pub const BUSY_REMEDIATION: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.daemon.busy_remediation");
+        /// 后台命令通道已满。
+        pub const COMMAND_CHANNEL_FULL: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.command_channel_full");
+        /// 后台连接线程/运行时创建失败（`{error}` 为底层原因）。
+        pub fn connection_thread_failed(error: impl Display) -> String {
+            crate::i18n::tf(
+                "legacy.daemon.f.connection_thread_failed",
+                &[("error", error.to_string())],
+            )
+        }
+        /// 后台连接运行时创建失败（`{error}` 为底层原因）。
+        pub fn runtime_build_failed(error: impl Display) -> String {
+            crate::i18n::tf(
+                "legacy.daemon.f.runtime_build_failed",
+                &[("error", error.to_string())],
+            )
+        }
+        /// 断开原因：应用关闭连接。
+        pub const REASON_APP_SHUTDOWN: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.reason_app_shutdown");
+        /// 断开原因：用户请求重连。
+        pub const REASON_USER_RECONNECT: crate::i18n::LocalizedStr =
+            crate::i18n::LocalizedStr::new("legacy.daemon.reason_user_reconnect");
 
         /// 握手总预算耗尽（`{stage}` 为阶段名）。
         pub fn handshake_budget_exhausted(stage: &str) -> String {

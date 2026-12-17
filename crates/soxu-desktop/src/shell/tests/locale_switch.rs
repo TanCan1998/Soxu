@@ -512,3 +512,391 @@ fn locale_switch_refreshes_open_palette_settings_and_modal(cx: &mut gpui::TestAp
         .expect("配对模态动态切换");
     visual.run_until_parked();
 }
+
+#[gpui::test]
+fn composed_error_texts_relocalize_without_residual_chinese(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::text::PREF_SAVE_FAILED;
+    use crate::i18n::text::shell::{error_detail, error_toast_title, pref_persist_failed_detail};
+    use crate::ui::requests::PendingRequestKind;
+    use soxu_protocol::{ActionableError, ErrorCode};
+
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let (connection, _requests) = DaemonConnection::recording();
+    let (toast_id, pref_toast_id) = window
+        .update(cx, |shell, _window, cx| {
+            shell.connection = Some(connection);
+            shell.daemon.status.state = ConnectionState::Online;
+            let error = ActionableError::new(
+                ErrorCode::InternalError,
+                LocalizedStr::new("legacy.shell.unexpected_rpc_result").to_owned(),
+                LocalizedStr::new("legacy.daemon.not_applied").to_owned(),
+                LocalizedStr::new("legacy.shell.unexpected_rpc_hint").to_owned(),
+            );
+            shell.on_request_failed(PendingRequestKind::SubmitTurn, None, None, &error, cx);
+            shell.on_request_failed(
+                PendingRequestKind::EnvironmentDiagnostics,
+                None,
+                None,
+                &error,
+                cx,
+            );
+            shell.push_error_toast(
+                PendingRequestKind::SubmitTurn.failure_title(),
+                error.summary_zh.clone(),
+                error.remediation_zh.clone(),
+                cx,
+            );
+            let toast_id = shell.state.toasts.latest().expect("错误 Toast").id;
+            shell.push_error_toast(
+                PREF_SAVE_FAILED,
+                pref_persist_failed_detail("NotConnected"),
+                crate::i18n::text::shell::PREF_PERSIST_FAILED_HINT.to_owned(),
+                cx,
+            );
+            let pref_toast_id = shell.state.toasts.latest().expect("偏好保存 Toast").id;
+            let inline = shell
+                .composer
+                .read(cx)
+                .inline_status
+                .as_ref()
+                .expect("请求失败内联状态")
+                .1
+                .clone();
+            assert_eq!(
+                inline,
+                error_detail(
+                    LocalizedStr::new("legacy.shell.unexpected_rpc_result").to_owned(),
+                    LocalizedStr::new("legacy.shell.unexpected_rpc_hint").to_owned(),
+                )
+            );
+            assert!(inline.contains('；'));
+            (toast_id, pref_toast_id)
+        })
+        .expect("准备组合错误文案");
+
+    for locale in ["en-US", "zh-TW"] {
+        window
+            .update(cx, |shell, window, cx| {
+                switch_locale(shell, window, cx, locale);
+                let title = expected(locale, PendingRequestKind::SubmitTurn.failure_title());
+                let summary = expected(
+                    locale,
+                    LocalizedStr::new("legacy.shell.unexpected_rpc_result"),
+                );
+                let remediation = expected(
+                    locale,
+                    LocalizedStr::new("legacy.shell.unexpected_rpc_hint"),
+                );
+                let expected_inline = error_detail(summary.clone(), remediation.clone());
+                assert_eq!(
+                    shell
+                        .composer
+                        .read(cx)
+                        .inline_status
+                        .as_ref()
+                        .expect("内联状态保留")
+                        .1,
+                    expected_inline,
+                    "{locale}: 组合内联错误必须整体重渲染"
+                );
+                assert_eq!(
+                    error_detail(summary.clone(), remediation.clone()),
+                    crate::i18n::tf(
+                        "legacy.shell.f.error_detail",
+                        &[
+                            ("summary", summary.clone()),
+                            ("remediation", remediation.clone()),
+                        ],
+                    )
+                );
+
+                let toast = shell
+                    .state
+                    .toasts
+                    .iter()
+                    .find(|toast| toast.id == toast_id)
+                    .expect("错误 Toast 保留");
+                assert_eq!(
+                    toast.title,
+                    error_toast_title(title.clone(), summary.clone()),
+                    "{locale}: Toast 标题必须按当前语言模板重渲染"
+                );
+                assert_eq!(toast.detail.as_deref(), Some(remediation.as_str()));
+                assert_eq!(
+                    shell.overlay_host.read(cx).displayed_diagnostics_error(),
+                    Some(expected_inline.as_str()),
+                    "{locale}: 浮层错误摘要必须整体重渲染"
+                );
+
+                let pref_toast = shell
+                    .state
+                    .toasts
+                    .iter()
+                    .find(|toast| toast.id == pref_toast_id)
+                    .expect("偏好保存 Toast 保留");
+                let pref_detail = pref_persist_failed_detail("NotConnected");
+                assert_eq!(
+                    pref_toast.title,
+                    error_toast_title(expected(locale, PREF_SAVE_FAILED), pref_detail),
+                    "{locale}: 嵌套偏好保存错误必须重渲染"
+                );
+                assert_eq!(
+                    pref_toast.detail.as_deref(),
+                    Some(
+                        expected(locale, crate::i18n::text::shell::PREF_PERSIST_FAILED_HINT)
+                            .as_str()
+                    )
+                );
+
+                let rendered = [
+                    shell
+                        .composer
+                        .read(cx)
+                        .inline_status
+                        .as_ref()
+                        .expect("内联状态必须存在")
+                        .1
+                        .clone(),
+                    toast.title.clone(),
+                    pref_toast.title.clone(),
+                ];
+                if locale == "en-US" {
+                    for text in &rendered {
+                        assert!(
+                            !text.chars().any(is_han),
+                            "en-US 组合错误不得残留中文：{text}"
+                        );
+                    }
+                } else {
+                    for text in &rendered {
+                        assert!(
+                            !contains_simplified(text),
+                            "zh-TW 组合错误不得残留简体字：{text}"
+                        );
+                    }
+                }
+            })
+            .expect("切换组合错误文案");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn composer_status_templates_relocalize_across_locales(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::composer_text::{
+        status_handoff_no_model, status_path_prompt_failed, status_path_result_lost,
+        status_permission_changed, status_permission_rolled_back,
+    };
+    use soxu_protocol::PermissionLevel;
+
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let (connection, _requests) = DaemonConnection::recording();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.daemon.status.state = ConnectionState::Online;
+            let inline = |shell: &WorkbenchShell, cx: &App| -> String {
+                shell
+                    .composer
+                    .read(cx)
+                    .inline_status
+                    .as_ref()
+                    .expect("内联状态必须存在")
+                    .1
+                    .clone()
+            };
+
+            shell.composer.update(cx, |composer, cx| {
+                composer.permission_settled("s1", PermissionLevel::AutoEdit, None, true, cx);
+            });
+            assert_eq!(
+                inline(shell, cx),
+                status_permission_changed(
+                    crate::i18n::lookup_str("zh-CN", "legacy.e2.permission_edit")
+                        .expect("测试文案 key 必须存在")
+                )
+            );
+            switch_locale(shell, window, cx, "en-US");
+            assert_eq!(
+                inline(shell, cx),
+                status_permission_changed(
+                    crate::i18n::lookup_str("en-US", "legacy.e2.permission_edit")
+                        .expect("测试文案 key 必须存在")
+                ),
+                "en-US: 权限切换状态模板必须重渲染"
+            );
+            let en_permission = inline(shell, cx);
+            assert!(
+                !en_permission.chars().any(is_han),
+                "不得残留中文：{en_permission}"
+            );
+
+            let path_prompt = status_path_prompt_failed("ENOENT");
+            shell
+                .composer
+                .update(cx, |composer, cx| composer.show_notice(path_prompt, cx));
+            switch_locale(shell, window, cx, "zh-TW");
+            assert_eq!(
+                inline(shell, cx),
+                status_path_prompt_failed("ENOENT"),
+                "zh-TW: 路径选择失败模板必须重渲染"
+            );
+            assert!(
+                !contains_simplified(&inline(shell, cx)),
+                "zh-TW 路径状态不得残留简体：{}",
+                inline(shell, cx)
+            );
+
+            let path_lost = status_path_result_lost("EACCES");
+            shell
+                .composer
+                .update(cx, |composer, cx| composer.show_notice(path_lost, cx));
+            switch_locale(shell, window, cx, "en-US");
+            assert_eq!(
+                inline(shell, cx),
+                status_path_result_lost("EACCES"),
+                "en-US: 路径结果丢失模板必须重渲染"
+            );
+            assert!(
+                !inline(shell, cx).chars().any(is_han),
+                "en-US 路径状态不得残留中文：{}",
+                inline(shell, cx)
+            );
+
+            switch_locale(shell, window, cx, "zh-CN");
+            let no_model = status_handoff_no_model("Agy");
+            shell
+                .composer
+                .update(cx, |composer, cx| composer.show_notice(no_model, cx));
+            switch_locale(shell, window, cx, "zh-TW");
+            assert_eq!(
+                inline(shell, cx),
+                status_handoff_no_model("Agy"),
+                "zh-TW: 移交缺少模型模板必须重渲染"
+            );
+            assert!(
+                !contains_simplified(&inline(shell, cx)),
+                "zh-TW 移交状态不得残留简体：{}",
+                inline(shell, cx)
+            );
+
+            switch_locale(shell, window, cx, "zh-CN");
+            shell.composer.update(cx, |composer, cx| {
+                composer.permission_settled(
+                    "s1",
+                    PermissionLevel::AutoEdit,
+                    Some(PermissionLevel::Ask),
+                    false,
+                    cx,
+                );
+            });
+            assert_eq!(
+                inline(shell, cx),
+                status_permission_rolled_back(
+                    crate::i18n::lookup_str("zh-CN", "legacy.composer_f1.permission_ask")
+                        .expect("测试文案 key 必须存在")
+                )
+            );
+            switch_locale(shell, window, cx, "en-US");
+            assert_eq!(
+                inline(shell, cx),
+                status_permission_rolled_back(
+                    crate::i18n::lookup_str("en-US", "legacy.composer_f1.permission_ask")
+                        .expect("测试文案 key 必须存在")
+                ),
+                "en-US: 权限回滚状态模板必须重渲染"
+            );
+            assert!(
+                !inline(shell, cx).chars().any(is_han),
+                "en-US 权限回滚状态不得残留中文：{}",
+                inline(shell, cx)
+            );
+        })
+        .expect("组合状态模板动态切换");
+}
+
+#[gpui::test]
+fn delayed_worker_error_texts_normalize_at_ui_boundary(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::text::shell::{error_detail, error_toast_title};
+    use crate::ui::requests::PendingRequestKind;
+    use soxu_protocol::{ActionableError, ErrorCode};
+
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    // 模拟 worker 在语言切换前已按 zh-CN 固化的桌面错误字段，切到 en-US 后才送达 UI。
+    let stale_zh_error = ActionableError::new(
+        ErrorCode::InternalError,
+        lookup_str("zh-CN", "legacy.daemon.timeout_summary")
+            .expect("中文超时摘要")
+            .to_owned(),
+        lookup_str("zh-CN", "legacy.daemon.not_applied")
+            .expect("中文影响范围")
+            .to_owned(),
+        lookup_str("zh-CN", "legacy.daemon.timeout_remediation")
+            .expect("中文超时建议")
+            .to_owned(),
+    );
+    window
+        .update(cx, |shell, window, cx| {
+            switch_locale(shell, window, cx, "en-US");
+            shell.on_request_failed(
+                PendingRequestKind::SubmitTurn,
+                None,
+                None,
+                &stale_zh_error,
+                cx,
+            );
+            let en_summary =
+                lookup_str("en-US", "legacy.daemon.timeout_summary").expect("英文摘要");
+            let en_remediation =
+                lookup_str("en-US", "legacy.daemon.timeout_remediation").expect("英文建议");
+            let inline = shell
+                .composer
+                .read(cx)
+                .inline_status
+                .as_ref()
+                .expect("内联状态")
+                .1
+                .clone();
+            assert_eq!(inline, error_detail(en_summary, en_remediation));
+            assert!(
+                !inline.chars().any(is_han),
+                "en-US 内联不得残留中文：{inline}"
+            );
+
+            shell.push_error_toast(
+                PendingRequestKind::SubmitTurn.failure_title(),
+                stale_zh_error.summary_zh.clone(),
+                stale_zh_error.remediation_zh.clone(),
+                cx,
+            );
+            let toast = shell.state.toasts.latest().expect("错误 Toast");
+            let expected_title = error_toast_title(
+                expected("en-US", PendingRequestKind::SubmitTurn.failure_title()),
+                en_summary,
+            );
+            assert_eq!(toast.title, expected_title);
+            assert_eq!(toast.detail.as_deref(), Some(en_remediation));
+            assert!(
+                !toast.title.chars().any(is_han),
+                "en-US Toast 标题不得残留中文：{}",
+                toast.title
+            );
+            assert!(
+                !toast.detail.as_deref().unwrap_or("").chars().any(is_han),
+                "en-US Toast 详情不得残留中文"
+            );
+        })
+        .expect("延迟错误在 UI 边界按当前语言渲染");
+}

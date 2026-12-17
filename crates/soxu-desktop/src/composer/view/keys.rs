@@ -255,8 +255,7 @@ impl ComposerView {
             let Some(selection) =
                 support::default_handoff_selection(&value, &self.agents, &self.models)
             else {
-                self.inline_status =
-                    Some((false, format!("{}{value}", copy::STATUS_HANDOFF_NO_MODEL)));
+                self.inline_status = Some((false, copy::status_handoff_no_model(&value)));
                 self.autocomplete = None;
                 cx.notify();
                 return true;

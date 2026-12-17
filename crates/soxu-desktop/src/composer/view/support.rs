@@ -183,18 +183,13 @@ pub(crate) fn status_queue_refilled() -> String {
 
 /// 权限切换成功提示。
 pub(crate) fn permission_changed(level: PermissionLevel) -> String {
-    format!(
-        "{}{}",
-        copy::STATUS_PERMISSION_CHANGED,
-        permission_label(level)
-    )
+    copy::status_permission_changed(permission_label(level).text())
 }
 
 /// 权限切换失败回滚提示。
 pub(crate) fn permission_rolled_back(previous: Option<PermissionLevel>) -> String {
-    format!(
-        "{}{}",
-        copy::STATUS_PERMISSION_ROLLED_BACK,
-        previous.map_or(copy::STATUS_PERMISSION_PREVIOUS, permission_label)
-    )
+    let label = previous.map_or(copy::STATUS_PERMISSION_PREVIOUS.text(), |level| {
+        permission_label(level).text()
+    });
+    copy::status_permission_rolled_back(label)
 }

@@ -12,11 +12,20 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         match update {
-            DaemonUpdate::Snapshot { snapshot, status } => {
+            DaemonUpdate::Snapshot {
+                snapshot,
+                mut status,
+            } => {
+                if let Some(error) = &mut status.last_error {
+                    crate::i18n::relocalize_owned(error);
+                }
                 self.daemon.status = status;
                 self.apply_authoritative_snapshot(snapshot, SnapshotSource::Handshake, window, cx);
             }
-            DaemonUpdate::Events { events, status } => {
+            DaemonUpdate::Events { events, mut status } => {
+                if let Some(error) = &mut status.last_error {
+                    crate::i18n::relocalize_owned(error);
+                }
                 let mut idle_sessions = Vec::new();
                 let mut projected = self.daemon.projection.snapshot().cloned();
                 let mut projection_changed = false;
@@ -107,7 +116,10 @@ impl WorkbenchShell {
                     self.on_session_idle(&session_id, cx);
                 }
             }
-            DaemonUpdate::Status(status) => {
+            DaemonUpdate::Status(mut status) => {
+                if let Some(error) = &mut status.last_error {
+                    crate::i18n::relocalize_owned(error);
+                }
                 self.daemon.status = status;
             }
             DaemonUpdate::Response {

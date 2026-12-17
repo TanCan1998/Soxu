@@ -3,6 +3,18 @@
 use super::*;
 use crate::i18n::text::shell as copy;
 
+/// 将桌面生成的错误字段归一化到当前 UI 语言（worker 可能在切换前已产出文本）。
+fn localized_actionable_error(
+    error: &soxu_protocol::ActionableError,
+) -> soxu_protocol::ActionableError {
+    soxu_protocol::ActionableError::new(
+        error.code,
+        crate::i18n::relocalize_text(&error.summary_zh),
+        crate::i18n::relocalize_text(&error.impact_scope_zh),
+        crate::i18n::relocalize_text(&error.remediation_zh),
+    )
+}
+
 impl WorkbenchShell {
     pub(super) fn report_resolutions(
         &mut self,
@@ -48,6 +60,7 @@ impl WorkbenchShell {
                     if transport_uncertain {
                         self.query_git_operation_status(resolution.context.as_ref(), cx);
                     }
+                    let error = localized_actionable_error(&error);
                     self.on_request_failed(
                         resolution.kind,
                         resolution.context,
@@ -74,11 +87,9 @@ impl WorkbenchShell {
         error: &soxu_protocol::ActionableError,
         cx: &mut Context<Self>,
     ) {
-        let message = format!(
-            "{}；{}",
-            error.summary_zh.trim(),
-            error.remediation_zh.trim()
-        );
+        let localized_error = localized_actionable_error(error);
+        let error = &localized_error;
+        let message = copy::error_detail(error.summary_zh.trim(), error.remediation_zh.trim());
         if self.apply_overlay_failure(kind, context.as_ref(), &message, cx) {
             self.sync_chrome(cx);
         }

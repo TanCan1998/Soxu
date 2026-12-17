@@ -75,9 +75,12 @@ impl super::super::WorkbenchShell {
         remediation: String,
         cx: &mut Context<Self>,
     ) {
+        // 错误可能由 worker 在语言切换前生成：展示时再统一按当前 UI 语言归一化。
+        let summary = crate::i18n::relocalize_text(&summary);
+        let remediation = crate::i18n::relocalize_text(&remediation);
         self.toasts_push(
             ToastLevel::Danger,
-            format!("{}：{summary}", title.as_ref()),
+            crate::i18n::text::shell::error_toast_title(title.as_ref(), &summary),
             Some(remediation),
             cx,
         );

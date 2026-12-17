@@ -173,7 +173,7 @@ fn script_detail_panel<V: PanelHost>(
     if let Some((summary, remediation)) = &detail.error {
         rows.push((
             copy::SCRIPT_DETAIL_ERROR.to_owned(),
-            format!("{summary}；{remediation}"),
+            crate::i18n::text::shell::error_detail(summary, remediation),
         ));
     }
 

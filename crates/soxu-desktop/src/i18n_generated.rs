@@ -1484,11 +1484,20 @@ pub enum MsgKey {
     LegacyComposerFLostControlThinkingAdjusted,
     LegacyComposerFLostControlThinkingUnsupported,
     LegacyComposerFLostControlLiveSteer,
+    LegacyShellFErrorDetail,
+    LegacyShellFErrorToastTitle,
+    LegacyShellFPrefPersistFailedDetail,
+    LegacyDaemonCommandChannelFull,
+    LegacyDaemonFConnectionThreadFailed,
+    LegacyDaemonFRuntimeBuildFailed,
+    LegacyDaemonReasonAppShutdown,
+    LegacyDaemonReasonUserReconnect,
+    LegacyE2AppearanceSummaryWorktree,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1475] = [
+    pub const ALL: [MsgKey; 1484] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -2964,6 +2973,15 @@ impl MsgKey {
         MsgKey::LegacyComposerFLostControlThinkingAdjusted,
         MsgKey::LegacyComposerFLostControlThinkingUnsupported,
         MsgKey::LegacyComposerFLostControlLiveSteer,
+        MsgKey::LegacyShellFErrorDetail,
+        MsgKey::LegacyShellFErrorToastTitle,
+        MsgKey::LegacyShellFPrefPersistFailedDetail,
+        MsgKey::LegacyDaemonCommandChannelFull,
+        MsgKey::LegacyDaemonFConnectionThreadFailed,
+        MsgKey::LegacyDaemonFRuntimeBuildFailed,
+        MsgKey::LegacyDaemonReasonAppShutdown,
+        MsgKey::LegacyDaemonReasonUserReconnect,
+        MsgKey::LegacyE2AppearanceSummaryWorktree,
     ];
 
     /// 原始 key 字符串。
@@ -4584,6 +4602,19 @@ impl MsgKey {
             MsgKey::LegacyComposerFLostControlLiveSteer => {
                 "legacy.composer.f.lost_control_live_steer"
             }
+            MsgKey::LegacyShellFErrorDetail => "legacy.shell.f.error_detail",
+            MsgKey::LegacyShellFErrorToastTitle => "legacy.shell.f.error_toast_title",
+            MsgKey::LegacyShellFPrefPersistFailedDetail => {
+                "legacy.shell.f.pref_persist_failed_detail"
+            }
+            MsgKey::LegacyDaemonCommandChannelFull => "legacy.daemon.command_channel_full",
+            MsgKey::LegacyDaemonFConnectionThreadFailed => {
+                "legacy.daemon.f.connection_thread_failed"
+            }
+            MsgKey::LegacyDaemonFRuntimeBuildFailed => "legacy.daemon.f.runtime_build_failed",
+            MsgKey::LegacyDaemonReasonAppShutdown => "legacy.daemon.reason_app_shutdown",
+            MsgKey::LegacyDaemonReasonUserReconnect => "legacy.daemon.reason_user_reconnect",
+            MsgKey::LegacyE2AppearanceSummaryWorktree => "legacy.e2.appearance_summary_worktree",
         }
     }
 
@@ -4598,7 +4629,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1484] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -5349,6 +5380,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
         MsgKey::LegacyDaemonCatchUpTrailingOverflow,
     ),
     (
+        "legacy.daemon.command_channel_full",
+        MsgKey::LegacyDaemonCommandChannelFull,
+    ),
+    (
         "legacy.daemon.daemon_closed",
         MsgKey::LegacyDaemonDaemonClosed,
     ),
@@ -5371,6 +5406,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
     (
         "legacy.daemon.f.connect_failed",
         MsgKey::LegacyDaemonFConnectFailed,
+    ),
+    (
+        "legacy.daemon.f.connection_thread_failed",
+        MsgKey::LegacyDaemonFConnectionThreadFailed,
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
@@ -5419,6 +5458,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
     (
         "legacy.daemon.f.request_serialize_failed",
         MsgKey::LegacyDaemonFRequestSerializeFailed,
+    ),
+    (
+        "legacy.daemon.f.runtime_build_failed",
+        MsgKey::LegacyDaemonFRuntimeBuildFailed,
     ),
     (
         "legacy.daemon.f.transport_interrupted",
@@ -5492,6 +5535,14 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
     (
         "legacy.daemon.patch_missing_summary",
         MsgKey::LegacyDaemonPatchMissingSummary,
+    ),
+    (
+        "legacy.daemon.reason_app_shutdown",
+        MsgKey::LegacyDaemonReasonAppShutdown,
+    ),
+    (
+        "legacy.daemon.reason_user_reconnect",
+        MsgKey::LegacyDaemonReasonUserReconnect,
     ),
     (
         "legacy.daemon.reconnect_requested",
@@ -5589,6 +5640,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
     ),
     ("legacy.e2.accent_rose", MsgKey::LegacyE2AccentRose),
     ("legacy.e2.accent_violet", MsgKey::LegacyE2AccentViolet),
+    (
+        "legacy.e2.appearance_summary_worktree",
+        MsgKey::LegacyE2AppearanceSummaryWorktree,
+    ),
     (
         "legacy.e2.approval_submit_failed",
         MsgKey::LegacyE2ApprovalSubmitFailed,
@@ -7979,6 +8034,14 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
         MsgKey::LegacyShellFCheckpointRewind,
     ),
     (
+        "legacy.shell.f.error_detail",
+        MsgKey::LegacyShellFErrorDetail,
+    ),
+    (
+        "legacy.shell.f.error_toast_title",
+        MsgKey::LegacyShellFErrorToastTitle,
+    ),
+    (
         "legacy.shell.f.event_sequence",
         MsgKey::LegacyShellFEventSequence,
     ),
@@ -8001,6 +8064,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
     (
         "legacy.shell.f.pending_requests",
         MsgKey::LegacyShellFPendingRequests,
+    ),
+    (
+        "legacy.shell.f.pref_persist_failed_detail",
+        MsgKey::LegacyShellFPrefPersistFailedDetail,
     ),
     (
         "legacy.shell.f.pty_resize_retry",
@@ -9095,7 +9162,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1475] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1484] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9386,7 +9453,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
     ("legacy.composer.status_empty", "输入为空，未发送"),
     (
         "legacy.composer.status_handoff_no_model",
-        "未声明可用模型，无法创建移交：",
+        "未声明可用模型，无法创建移交：{model}",
     ),
     (
         "legacy.composer.status_no_diff",
@@ -9418,17 +9485,20 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
     ),
     (
         "legacy.composer.status_path_prompt_failed",
-        "文件选择器打开失败：",
+        "文件选择器打开失败：{error}",
     ),
     (
         "legacy.composer.status_path_result_lost",
-        "文件选择结果丢失：",
+        "文件选择结果丢失：{error}",
     ),
-    ("legacy.composer.status_permission_changed", "权限已切换为 "),
+    (
+        "legacy.composer.status_permission_changed",
+        "权限已切换为 {level}",
+    ),
     ("legacy.composer.status_permission_previous", "原档位"),
     (
         "legacy.composer.status_permission_rolled_back",
-        "权限切换失败，已回滚为 ",
+        "权限切换失败，已回滚为 {level}",
     ),
     (
         "legacy.composer.status_plus_unavailable",
@@ -9584,6 +9654,10 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
         "legacy.daemon.catch_up_trailing_overflow",
         "追平后已应用事件缓冲溢出",
     ),
+    (
+        "legacy.daemon.command_channel_full",
+        "命令通道已满，请稍后重试",
+    ),
     ("legacy.daemon.daemon_closed", "守护进程关闭了连接"),
     (
         "legacy.daemon.f.busy_unreachable",
@@ -9604,6 +9678,10 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.f.connect_failed",
         "无法连接守护进程：{error}",
+    ),
+    (
+        "legacy.daemon.f.connection_thread_failed",
+        "无法创建守护进程连接线程：{error}",
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
@@ -9649,6 +9727,10 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.f.request_serialize_failed",
         "请求序列化失败：{error}",
+    ),
+    (
+        "legacy.daemon.f.runtime_build_failed",
+        "无法创建守护进程连接运行时：{error}",
     ),
     (
         "legacy.daemon.f.transport_interrupted",
@@ -9704,6 +9786,14 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.patch_missing_summary",
         "服务端未返回补丁，也未给出跳过原因",
+    ),
+    (
+        "legacy.daemon.reason_app_shutdown",
+        "应用已关闭守护进程连接",
+    ),
+    (
+        "legacy.daemon.reason_user_reconnect",
+        "已按用户请求重新连接",
     ),
     ("legacy.daemon.reconnect_requested", "已请求重连"),
     (
@@ -9783,6 +9873,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1475] = [
     ("legacy.e2.accent_preset_hint", "6 款预设与 Web/移动端同源"),
     ("legacy.e2.accent_rose", "玫瑰"),
     ("legacy.e2.accent_violet", "紫罗兰"),
+    ("legacy.e2.appearance_summary_worktree", "工作树位置"),
     ("legacy.e2.approval_submit_failed", "提交审批决议失败"),
     ("legacy.e2.approval_submitted", "审批决议已提交"),
     (
@@ -11177,6 +11268,8 @@ println!(\"{message}\");",
         "legacy.shell.f.checkpoint_rewind",
         "打开检查点 {checkpoint_id} 的回退预览",
     ),
+    ("legacy.shell.f.error_detail", "{summary}；{remediation}"),
+    ("legacy.shell.f.error_toast_title", "{title}：{summary}"),
     ("legacy.shell.f.event_sequence", "事件 {seq}"),
     (
         "legacy.shell.f.first_message_expired",
@@ -11192,6 +11285,10 @@ println!(\"{message}\");",
         "打断准备失败，草稿保留：{message}",
     ),
     ("legacy.shell.f.pending_requests", "在途请求 {count}"),
+    (
+        "legacy.shell.f.pref_persist_failed_detail",
+        "偏好未保存到本机 ({kind})",
+    ),
     (
         "legacy.shell.f.pty_resize_retry",
         "{}；输入仍可用，下一次布局变化会重试",
@@ -11994,7 +12091,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1484] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12294,7 +12391,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
     ("legacy.composer.status_empty", "輸入為空，未送出"),
     (
         "legacy.composer.status_handoff_no_model",
-        "未宣告可用模型，無法建立移交：",
+        "未宣告可用模型，無法建立移交：{model}",
     ),
     (
         "legacy.composer.status_no_diff",
@@ -12326,17 +12423,20 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
     ),
     (
         "legacy.composer.status_path_prompt_failed",
-        "檔案選擇器開啟失敗：",
+        "檔案選擇器開啟失敗：{error}",
     ),
     (
         "legacy.composer.status_path_result_lost",
-        "檔案選擇結果遺失：",
+        "檔案選擇結果遺失：{error}",
     ),
-    ("legacy.composer.status_permission_changed", "權限已切換為 "),
+    (
+        "legacy.composer.status_permission_changed",
+        "權限已切換為 {level}",
+    ),
     ("legacy.composer.status_permission_previous", "原檔位"),
     (
         "legacy.composer.status_permission_rolled_back",
-        "權限切換失敗，已回滾為 ",
+        "權限切換失敗，已回滾為 {level}",
     ),
     (
         "legacy.composer.status_plus_unavailable",
@@ -12492,6 +12592,10 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
         "legacy.daemon.catch_up_trailing_overflow",
         "追平後已套用事件緩衝區溢位",
     ),
+    (
+        "legacy.daemon.command_channel_full",
+        "命令通道已滿，請稍後重試",
+    ),
     ("legacy.daemon.daemon_closed", "守護進程關閉了連線"),
     (
         "legacy.daemon.f.busy_unreachable",
@@ -12512,6 +12616,10 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.f.connect_failed",
         "無法連線守護進程：{error}",
+    ),
+    (
+        "legacy.daemon.f.connection_thread_failed",
+        "無法建立守護進程連線執行緒：{error}",
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
@@ -12557,6 +12665,10 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.f.request_serialize_failed",
         "請求序列化失敗：{error}",
+    ),
+    (
+        "legacy.daemon.f.runtime_build_failed",
+        "無法建立守護進程連線執行階段：{error}",
     ),
     (
         "legacy.daemon.f.transport_interrupted",
@@ -12612,6 +12724,14 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.patch_missing_summary",
         "伺服器未回傳補丁，也未給出跳過原因",
+    ),
+    (
+        "legacy.daemon.reason_app_shutdown",
+        "應用程式已關閉守護進程連線",
+    ),
+    (
+        "legacy.daemon.reason_user_reconnect",
+        "已依使用者要求重新連線守護進程",
     ),
     ("legacy.daemon.reconnect_requested", "已請求重新連線"),
     (
@@ -12694,6 +12814,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1475] = [
     ("legacy.e2.accent_preset_hint", "6 款預設與 Web/行動端同源"),
     ("legacy.e2.accent_rose", "玫瑰"),
     ("legacy.e2.accent_violet", "紫羅蘭"),
+    ("legacy.e2.appearance_summary_worktree", "工作樹位置"),
     ("legacy.e2.approval_submit_failed", "提交審批決議失敗"),
     ("legacy.e2.approval_submitted", "審批決議已提交"),
     (
@@ -14124,6 +14245,8 @@ println!(\"{message}\");",
         "legacy.shell.f.checkpoint_rewind",
         "開啟檢查點 {checkpoint_id} 的回退預覽",
     ),
+    ("legacy.shell.f.error_detail", "{summary}；{remediation}"),
+    ("legacy.shell.f.error_toast_title", "{title}：{summary}"),
     ("legacy.shell.f.event_sequence", "事件 {seq}"),
     (
         "legacy.shell.f.first_message_expired",
@@ -14142,6 +14265,10 @@ println!(\"{message}\");",
         "中斷準備失敗，草稿保留：{message}",
     ),
     ("legacy.shell.f.pending_requests", "在途請求 {count}"),
+    (
+        "legacy.shell.f.pref_persist_failed_detail",
+        "偏好未儲存到本機 ({kind})",
+    ),
     (
         "legacy.shell.f.pty_resize_retry",
         "{}；輸入仍可用，下一次版面變化會重試",
@@ -14956,7 +15083,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1484] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -15030,7 +15157,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     ("appearance.themeDarkDesc", "True #000000 canvas"),
     ("appearance.themeDarkTitle", "Pure Black"),
     ("appearance.themeLightDesc", "High-contrast #FFFFFF mode"),
-    ("appearance.themeLightTitle", "Clean Light"),
+    ("appearance.themeLightTitle", "Pure Light"),
     ("appearance.themeSystemDesc", "Match OS color scheme"),
     ("appearance.themeSystemTitle", "System"),
     ("appearance.timestampAbsolute", "Absolute (e.g. 07:45:12)"),
@@ -15295,7 +15422,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     ("legacy.composer.status_empty", "Input is empty; not sent"),
     (
         "legacy.composer.status_handoff_no_model",
-        "No available models declared; cannot create handoff: ",
+        "No available models declared; cannot create handoff: {model}",
     ),
     (
         "legacy.composer.status_no_diff",
@@ -15327,15 +15454,15 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     ),
     (
         "legacy.composer.status_path_prompt_failed",
-        "Failed to open file picker: ",
+        "Failed to open file picker: {error}",
     ),
     (
         "legacy.composer.status_path_result_lost",
-        "File selection result lost: ",
+        "File selection result lost: {error}",
     ),
     (
         "legacy.composer.status_permission_changed",
-        "Permission changed to ",
+        "Permission changed to {level}",
     ),
     (
         "legacy.composer.status_permission_previous",
@@ -15343,7 +15470,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     ),
     (
         "legacy.composer.status_permission_rolled_back",
-        "Permission change failed; rolled back to ",
+        "Permission change failed; rolled back to {level}",
     ),
     (
         "legacy.composer.status_plus_unavailable",
@@ -15530,6 +15657,10 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
         "Applied-event buffer overflowed after catch-up",
     ),
     (
+        "legacy.daemon.command_channel_full",
+        "Command channel is full; try again shortly",
+    ),
+    (
         "legacy.daemon.daemon_closed",
         "The daemon closed the connection",
     ),
@@ -15552,6 +15683,10 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.f.connect_failed",
         "Cannot connect to daemon: {error}",
+    ),
+    (
+        "legacy.daemon.f.connection_thread_failed",
+        "Failed to create daemon connection thread: {error}",
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
@@ -15600,6 +15735,10 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.f.request_serialize_failed",
         "Failed to serialize request: {error}",
+    ),
+    (
+        "legacy.daemon.f.runtime_build_failed",
+        "Failed to create daemon connection runtime: {error}",
     ),
     (
         "legacy.daemon.f.transport_interrupted",
@@ -15673,6 +15812,14 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     (
         "legacy.daemon.patch_missing_summary",
         "The server returned no patch and no skip reason",
+    ),
+    (
+        "legacy.daemon.reason_app_shutdown",
+        "Application closed the daemon connection",
+    ),
+    (
+        "legacy.daemon.reason_user_reconnect",
+        "Reconnecting at user request",
     ),
     ("legacy.daemon.reconnect_requested", "Reconnect requested"),
     (
@@ -15767,6 +15914,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1475] = [
     ),
     ("legacy.e2.accent_rose", "Rose"),
     ("legacy.e2.accent_violet", "Violet"),
+    ("legacy.e2.appearance_summary_worktree", "Worktree location"),
     (
         "legacy.e2.approval_submit_failed",
         "Failed to submit approval decision",
@@ -17569,6 +17717,8 @@ println!(\"{message}\");",
         "legacy.shell.f.checkpoint_rewind",
         "Open rewind preview for checkpoint {checkpoint_id}",
     ),
+    ("legacy.shell.f.error_detail", "{summary}; {remediation}"),
+    ("legacy.shell.f.error_toast_title", "{title}: {summary}"),
     ("legacy.shell.f.event_sequence", "Event {seq}"),
     (
         "legacy.shell.f.first_message_expired",
@@ -17589,6 +17739,10 @@ println!(\"{message}\");",
     (
         "legacy.shell.f.pending_requests",
         "In-flight requests {count}",
+    ),
+    (
+        "legacy.shell.f.pref_persist_failed_detail",
+        "Preferences were not saved locally ({kind})",
     ),
     (
         "legacy.shell.f.pty_resize_retry",

@@ -114,7 +114,7 @@ impl WorkbenchShell {
             // 离线落盘失败必须可见：否则用户以为已保存，重启后静默回退。
             self.push_error_toast(
                 crate::i18n::text::PREF_SAVE_FAILED,
-                format!("{} ({kind:?})", copy::PREF_PERSIST_FAILED),
+                copy::pref_persist_failed_detail(format!("{kind:?}")),
                 copy::PREF_PERSIST_FAILED_HINT.to_owned(),
                 cx,
             );
@@ -171,6 +171,9 @@ impl WorkbenchShell {
     ///
     /// 不重建 `WorkbenchState`、输入控件实体或焦点栈；打开的浮层/模态保持原层。
     pub(super) fn on_locale_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(connection) = &self.connection {
+            connection.set_locale(self.i18n.active_locale());
+        }
         self.refresh_input_placeholders(window, cx);
         self.state.toasts.relocalize_all();
         if let Some(error) = &mut self.daemon.status.last_error {

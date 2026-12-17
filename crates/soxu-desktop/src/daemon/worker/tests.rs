@@ -62,6 +62,7 @@ fn config_for(addr: std::net::SocketAddr, handshake_timeout: Duration) -> Worker
         client_version: "test".to_owned(),
         handshake_timeout,
         request_timeout: REQUEST_TIMEOUT,
+        locale: Arc::new(crate::i18n::SharedLocale::new("zh-CN")),
     }
 }
 
