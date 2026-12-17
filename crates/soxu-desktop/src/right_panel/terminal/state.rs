@@ -57,13 +57,22 @@ pub enum PtyState {
     },
     /// UI 生成的结构化错误/降级态。
     Localized(crate::i18n::LocalizedErrorText),
+    /// UI 生成的本地关闭态（带显式结构化来源）。
+    ClosedLocalized {
+        /// 当前语言关闭原因。
+        reason: String,
+        /// 关闭原因结构化来源。
+        source: crate::i18n::LocalizedSource,
+    },
 }
 
 impl PtyState {
     /// 语言切换后重渲染带显式来源的 UI 文案。
     pub fn relocalize(&mut self) {
-        if let Self::Localized(text) = self {
-            text.relocalize();
+        match self {
+            Self::Localized(text) => text.relocalize(),
+            Self::ClosedLocalized { reason, source } => *reason = source.render(),
+            _ => {}
         }
     }
 
@@ -81,6 +90,7 @@ impl PtyState {
                 | Self::Closed { .. }
                 | Self::Failed { .. }
                 | Self::Localized(_)
+                | Self::ClosedLocalized { .. }
         )
     }
 
@@ -91,7 +101,7 @@ impl PtyState {
             Self::Opening => copy::TERM_STATUS_OPENING,
             Self::Running => copy::TERM_STATUS_RUNNING,
             Self::Exited { .. } => copy::TERM_STATUS_EXITED,
-            Self::Closed { .. } => copy::TERM_STATUS_CLOSED,
+            Self::Closed { .. } | Self::ClosedLocalized { .. } => copy::TERM_STATUS_CLOSED,
             Self::Failed { .. } | Self::Localized(_) => copy::TERM_STATUS_FAILED,
             Self::Unavailable { .. } => copy::TERM_STATUS_CAPABILITY,
             Self::Denied { .. } => copy::TERM_STATUS_DENIED,
@@ -114,7 +124,7 @@ impl PtyState {
                 remediation,
             } => Some((summary.as_str(), Some(remediation.as_str()))),
             Self::Localized(text) => Some((text.summary.as_str(), Some(text.remediation.as_str()))),
-            Self::Closed { reason } => {
+            Self::Closed { reason } | Self::ClosedLocalized { reason, .. } => {
                 Some((reason.as_str(), Some(copy::TERM_HINT_RECONNECT.text())))
             }
             Self::Exited { .. } => Some((
@@ -141,12 +151,16 @@ pub struct PtySessionView {
     pub rows: u16,
     /// 需要贴在缓冲上方的说明（重连分界、清屏提示等）。
     pub notice: Option<String>,
+    /// `notice` 的显式 UI 结构化来源；外部原始文本为 `None`。
+    notice_source: Option<crate::i18n::LocalizedSource>,
     /// 最近一次已下发（或已在途）的栅格尺寸：同尺寸不重复发 `ResizePty`。
     pub last_sent_size: Option<(u16, u16)>,
     /// 在途 `ResizePty` 的 `request_id`（陈旧响应丢弃）。
     pub resize_token: Option<String>,
     /// 尺寸调整的软错误：只提示，不改变会话可用性。
     pub resize_notice: Option<String>,
+    /// `resize_notice` 的显式 UI 结构化来源。
+    resize_notice_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl Default for PtySessionView {
@@ -158,9 +172,11 @@ impl Default for PtySessionView {
             columns: 80,
             rows: 24,
             notice: None,
+            notice_source: None,
             last_sent_size: None,
             resize_token: None,
             resize_notice: None,
+            resize_notice_source: None,
         }
     }
 }
@@ -187,6 +203,14 @@ impl TerminalState {
     pub fn relocalize(&mut self) {
         for view in self.sessions.values_mut() {
             view.state.relocalize();
+            if let (Some(source), Some(notice)) = (&view.notice_source, &mut view.notice) {
+                *notice = source.render();
+            }
+            if let (Some(source), Some(notice)) =
+                (&view.resize_notice_source, &mut view.resize_notice)
+            {
+                *notice = source.render();
+            }
         }
     }
 
@@ -243,6 +267,7 @@ impl TerminalState {
         if let Some(view) = self.sessions.get_mut(session_id) {
             view.state = PtyState::Opening;
             view.notice = None;
+            view.notice_source = None;
         }
     }
 
@@ -256,13 +281,13 @@ impl TerminalState {
             soxu_protocol::PtySessionState::Starting => PtyState::Opening,
             soxu_protocol::PtySessionState::Running => PtyState::Running,
             soxu_protocol::PtySessionState::Exited => exit_state(snapshot.exit),
-            soxu_protocol::PtySessionState::Closed => PtyState::Closed {
-                reason: copy::TERM_CLOSED_BY_SERVER.to_owned(),
-            },
-            soxu_protocol::PtySessionState::Failed => PtyState::Failed {
-                summary: copy::TERM_FAILED_SUMMARY.to_owned(),
-                remediation: copy::TERM_FAILED_HINT.to_owned(),
-            },
+            soxu_protocol::PtySessionState::Closed => local_closed(copy::TERM_CLOSED_BY_SERVER),
+            soxu_protocol::PtySessionState::Failed => {
+                PtyState::Localized(crate::i18n::LocalizedErrorText::from_strs(
+                    copy::TERM_FAILED_SUMMARY,
+                    copy::TERM_FAILED_HINT,
+                ))
+            }
         };
         view.columns = snapshot.size.columns;
         view.rows = snapshot.size.rows;
@@ -305,12 +330,14 @@ impl TerminalState {
                     .find(|view| view.pty_id.as_deref() == Some(pty_id.as_str()))
                 {
                     view.state = exit_state(Some(*exit));
-                    view.notice = Some(match view.buffer.last_sequence {
+                    let source = match view.buffer.last_sequence {
                         Some(seen) if *last_sequence > seen => {
-                            copy::term_sequence_gap(*last_sequence, seen)
+                            copy::term_sequence_gap_source(*last_sequence, seen)
                         }
-                        _ => copy::TERM_EXITED_SOFT.to_owned(),
-                    });
+                        _ => crate::i18n::LocalizedSource::from_localized(copy::TERM_EXITED_SOFT),
+                    };
+                    view.notice = Some(source.render());
+                    view.notice_source = Some(source);
                 }
             }
             PtyEvent::Closed(snapshot) => {
@@ -319,10 +346,11 @@ impl TerminalState {
                     .values_mut()
                     .find(|view| view.pty_id.as_deref() == Some(snapshot.pty_id.as_str()))
                 {
-                    view.state = PtyState::Closed {
-                        reason: copy::TERM_STATUS_CLOSED.to_owned(),
-                    };
-                    view.notice = Some(copy::TERM_CLOSED_LOCAL_HINT.to_owned());
+                    view.state = local_closed(copy::TERM_STATUS_CLOSED);
+                    let source =
+                        crate::i18n::LocalizedSource::from_localized(copy::TERM_CLOSED_LOCAL_HINT);
+                    view.notice = Some(source.render());
+                    view.notice_source = Some(source);
                 }
             }
         }
@@ -347,21 +375,23 @@ impl TerminalState {
         if let Some(view) = self.sessions.get_mut(session_id) {
             view.state = PtyState::Opening;
             view.pty_id = None;
-            view.notice = Some(PtySessionView::RECONNECT_NOTICE.to_owned());
+            let source =
+                crate::i18n::LocalizedSource::from_localized(PtySessionView::RECONNECT_NOTICE);
+            view.notice = Some(source.render());
+            view.notice_source = Some(source);
             // 序号从头开始：新会话的序号与旧会话无关。
             view.buffer.last_sequence = None;
             view.last_sent_size = None;
             view.resize_token = None;
             view.resize_notice = None;
+            view.resize_notice_source = None;
         }
     }
 
     /// 主动关闭登记。
     pub fn begin_close(&mut self, session_id: &str) {
         if let Some(view) = self.sessions.get_mut(session_id) {
-            view.state = PtyState::Closed {
-                reason: copy::TERM_CLOSED_BY_USER.to_owned(),
-            };
+            view.state = local_closed(copy::TERM_CLOSED_BY_USER);
         }
     }
 
@@ -410,6 +440,7 @@ impl TerminalState {
         }
         view.resize_token = None;
         view.resize_notice = None;
+        view.resize_notice_source = None;
         view.columns = snapshot.size.columns;
         view.rows = snapshot.size.rows;
         true
@@ -428,8 +459,9 @@ impl TerminalState {
         }
         view.resize_token = None;
         view.last_sent_size = None;
-        let message = copy::TERM_RESIZE_FAILED.to_owned();
-        view.resize_notice = Some(message);
+        let source = crate::i18n::LocalizedSource::from_localized(copy::TERM_RESIZE_FAILED);
+        view.resize_notice = Some(source.render());
+        view.resize_notice_source = Some(source);
         true
     }
 
@@ -437,7 +469,9 @@ impl TerminalState {
     pub fn clear(&mut self, session_id: &str) {
         if let Some(view) = self.sessions.get_mut(session_id) {
             view.buffer.clear();
-            view.notice = Some(copy::TERM_CLEARED.to_owned());
+            let source = crate::i18n::LocalizedSource::from_localized(copy::TERM_CLEARED);
+            view.notice = Some(source.render());
+            view.notice_source = Some(source);
         }
     }
 
@@ -451,6 +485,14 @@ impl TerminalState {
     /// 会话键列表（诊断与测试）。
     pub fn session_keys(&self) -> Vec<&str> {
         self.sessions.keys().map(String::as_str).collect()
+    }
+}
+
+fn local_closed(reason: crate::i18n::LocalizedStr) -> PtyState {
+    let source = crate::i18n::LocalizedSource::from_localized(reason);
+    PtyState::ClosedLocalized {
+        reason: source.render(),
+        source,
     }
 }
 

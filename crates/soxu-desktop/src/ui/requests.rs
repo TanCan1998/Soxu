@@ -11,7 +11,7 @@ use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use std::collections::BTreeMap;
 
-use crate::daemon::{RequestOutcome, transport_error};
+use crate::daemon::RequestOutcome;
 use crate::right_panel::DiffBase;
 use crate::ui::interrupt::InterruptRequest;
 use soxu_protocol::{
@@ -482,10 +482,10 @@ impl RequestTracker {
     /// 返回的 ID 集合按字典序稳定排序，便于测试断言与证据复现。
     pub fn drain_all(&mut self, reason: &str) -> Vec<RequestResolution> {
         let ids: Vec<String> = self.pending.keys().cloned().collect();
-        let outcome = RequestOutcome::Transport(Box::new(transport_error(
-            e2::requests_interrupted(reason),
-            e2::RPC_INTERRUPTED_HINT,
-        )));
+        let outcome = crate::daemon::transport_outcome(
+            e2::requests_interrupted_source(reason.to_owned()),
+            crate::i18n::LocalizedSource::from_localized(e2::RPC_INTERRUPTED_HINT),
+        );
         self.resolve_many(&ids, outcome)
     }
 

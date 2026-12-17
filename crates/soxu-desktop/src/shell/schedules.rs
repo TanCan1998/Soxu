@@ -51,6 +51,7 @@ impl SchedulePanel {
     /// 列表回填。
     pub(super) fn set_loaded(&mut self, rows: Vec<ScheduleSummary>) {
         self.error = None;
+        self.error_source = None;
         self.rows = Some(rows);
     }
 
@@ -81,21 +82,27 @@ impl WorkbenchShell {
         self.schedule_return_focus = window.focused(cx);
         if self.daemon.status.state != crate::daemon::ConnectionState::Online {
             let mut panel = SchedulePanel::new(String::new());
-            panel.set_failed(crate::i18n::text::OFFLINE_HINT.to_owned());
+            panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                crate::i18n::text::OFFLINE_HINT,
+            ));
             self.schedule_panel = Some(panel);
             cx.notify();
             return;
         }
         let Some(workspace_id) = self.state.active_workspace().map(str::to_owned) else {
             let mut panel = SchedulePanel::new(String::new());
-            panel.set_failed(copy::SELECT_WORKSPACE.to_owned());
+            panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                copy::SELECT_WORKSPACE,
+            ));
             self.schedule_panel = Some(panel);
             cx.notify();
             return;
         };
         if !self.daemon.status.supports(DaemonFeature::Schedules) {
             let mut panel = SchedulePanel::new(workspace_id);
-            panel.set_failed(copy::SCHEDULES_UNAVAILABLE.to_owned());
+            panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                copy::SCHEDULES_UNAVAILABLE,
+            ));
             self.schedule_panel = Some(panel);
             cx.notify();
             return;
@@ -338,16 +345,18 @@ impl WorkbenchShell {
         form.name = form.name.trim().to_owned();
         if !form.filled() {
             if let Some(panel) = self.schedule_panel.as_mut() {
-                panel.set_failed(e2::SCHEDULE_FIELDS_REQUIRED.to_owned());
+                panel.set_failed_source(crate::i18n::LocalizedSource::from_localized(
+                    e2::SCHEDULE_FIELDS_REQUIRED,
+                ));
             }
             cx.notify();
             return;
         }
-        let (cadence, name) = match (form.cadence(), form.schedule_name()) {
+        let (cadence, name) = match (form.cadence_source(), form.schedule_name_source()) {
             (Ok(cadence), Ok(name)) => (cadence, name),
             (Err(reason), _) | (_, Err(reason)) => {
                 if let Some(panel) = self.schedule_panel.as_mut() {
-                    panel.set_failed(reason);
+                    panel.set_failed_source(reason);
                 }
                 cx.notify();
                 return;

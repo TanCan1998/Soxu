@@ -312,6 +312,87 @@ fn detail_failure_is_bound_to_its_token() {
     );
 }
 
+/// UI 生成的脚本行/详情错误带结构化来源：切换语言后就地重渲染，外部原文保留。
+#[test]
+fn script_errors_relocalize_from_structured_sources() {
+    use crate::i18n::text::shell::{INVALID_SCRIPT_ID, SCRIPT_WORKSPACE_MISSING};
+    use crate::i18n::{LocalizedErrorText, LocalizedSource, set_runtime_locale};
+
+    set_runtime_locale("zh-CN");
+    let mut state = ready(vec![entry("dev", ScriptRiskLevel::Low)]);
+    state.request_start(0, now());
+    state.mark_failed_source(
+        "dev",
+        LocalizedSource::from_localized(SCRIPT_WORKSPACE_MISSING),
+    );
+    assert_eq!(
+        state.entries[0].last_error.as_deref(),
+        Some(SCRIPT_WORKSPACE_MISSING.text())
+    );
+
+    state.apply_run(&snapshot("dev", ScriptRunState::Running));
+    assert!(
+        state.entries[0].last_error.is_none(),
+        "新运行快照覆盖旧错误"
+    );
+    state.mark_failed_source(
+        "dev",
+        LocalizedSource::from_localized(SCRIPT_WORKSPACE_MISSING),
+    );
+    assert_eq!(state.open_detail(0).as_deref(), Some("run-1"));
+    state.set_inspect_token("desktop-rpc-i18n".to_owned());
+    assert!(state.fail_inspected_source(
+        Some("desktop-rpc-i18n"),
+        LocalizedErrorText::from_strs(SCRIPT_WORKSPACE_MISSING, INVALID_SCRIPT_ID),
+    ));
+
+    set_runtime_locale("en-US");
+    state.relocalize();
+    let en_summary = crate::i18n::lookup_str("en-US", "legacy.shell.script_workspace_missing")
+        .expect("英文脚本错误");
+    let en_hint =
+        crate::i18n::lookup_str("en-US", "legacy.shell.invalid_script_id").expect("英文脚本建议");
+    assert_eq!(state.entries[0].last_error.as_deref(), Some(en_summary));
+    let (detail_summary, detail_remediation) = state
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.error.as_ref())
+        .expect("详情错误保留");
+    assert_eq!(detail_summary, en_summary);
+    assert_eq!(detail_remediation, en_hint);
+    assert!(
+        !en_summary
+            .chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}')),
+        "en-US 脚本错误不得残留中文：{en_summary}"
+    );
+
+    set_runtime_locale("zh-TW");
+    state.relocalize();
+    let tw_summary = crate::i18n::lookup_str("zh-TW", "legacy.shell.script_workspace_missing")
+        .expect("繁体脚本错误");
+    assert_eq!(state.entries[0].last_error.as_deref(), Some(tw_summary));
+    assert!(
+        !tw_summary.contains("工作区"),
+        "zh-TW 脚本错误不得残留简体：{tw_summary}"
+    );
+    assert_eq!(
+        state
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.error.as_ref())
+            .map(|(summary, _)| summary.as_str()),
+        Some(tw_summary)
+    );
+
+    // 外部原始摘要不带来源：切换语言后逐字保留。
+    set_runtime_locale("en-US");
+    state.mark_failed("dev", "外部脚本失败".to_owned());
+    state.relocalize();
+    assert_eq!(state.entries[0].last_error.as_deref(), Some("外部脚本失败"));
+    set_runtime_locale("zh-CN");
+}
+
 /// 空态区分：无脚本 / 能力缺失 / 权限不足。
 #[test]
 fn empty_states_are_actionable_and_distinct() {

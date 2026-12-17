@@ -577,7 +577,7 @@ pub(super) fn refresh_with_late_events(
     click_refresh(visual);
     let failure = next(&mut updates);
     assert!(
-        matches!(&failure, DaemonUpdate::Response { outcome: RequestOutcome::Transport(error), .. } if error.summary_zh.contains("主连接已收到更新"))
+        matches!(&failure, DaemonUpdate::Response { outcome, .. } if outcome.error().is_some_and(|error| error.summary_zh.contains("主连接已收到更新")))
     );
     apply(failure, cx);
     window
@@ -638,7 +638,10 @@ pub(super) fn refresh_with_late_events(
         };
         if let Some(outcome) = outcome {
             assert!(
-                matches!(outcome, RequestOutcome::Transport(_)),
+                matches!(
+                    outcome,
+                    RequestOutcome::Transport(_) | RequestOutcome::TransportLocalized(_)
+                ),
                 "断线刷新只能以传输失败结算，实际为 {outcome:?}"
             );
             apply(update, cx);

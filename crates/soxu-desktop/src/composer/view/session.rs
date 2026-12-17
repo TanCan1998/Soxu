@@ -292,7 +292,11 @@ impl ComposerView {
             session.state.set_draft(queued_text);
         }
         if same_session {
-            self.inline_status = Some((true, support::status_queue_refilled()));
+            let source = crate::i18n::LocalizedSource::from_localized(
+                crate::i18n::composer_text::STATUS_QUEUE_REFILLED,
+            );
+            self.inline_status = Some((true, source.render()));
+            self.inline_status_source = Some(source);
         }
         cx.notify();
     }

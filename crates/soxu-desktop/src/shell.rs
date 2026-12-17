@@ -224,7 +224,7 @@ struct DaemonViewState {
 
 use helpers::{
     chunk_input, offline_data_dir, request_is_stale, session_workspace_pair,
-    unexpected_result_error, validate_approval_decision,
+    validate_approval_decision,
 };
 
 /// 把 `PanelVisibility` 收敛为「是否并排渲染该面板」。

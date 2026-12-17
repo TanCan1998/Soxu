@@ -745,7 +745,10 @@ async fn skip_reasons_reach_view_state_over_the_wire() {
             .apply_review(&token, inspector::review_view(&payload))
     );
     assert!(
-        matches!(state.diff.patch, PatchState::Failed { .. }),
+        matches!(
+            state.diff.patch,
+            PatchState::Failed { .. } | PatchState::Localized(_)
+        ),
         "违约必须判失败，实际 {:?}",
         state.diff.patch
     );

@@ -121,6 +121,7 @@ impl crate::right_panel::diff::model::DiffState {
             self.files.clear();
             self.selected = None;
             self.notice = None;
+            self.notice_source = None;
             self.pending_reveal = None;
         }
     }
@@ -223,6 +224,7 @@ impl crate::right_panel::diff::model::DiffState {
         self.list_token = None;
         self.review_token = None;
         self.notice = None;
+        self.notice_source = None;
         self.pending_reveal = None;
         self.reset_checkpoints();
         self.annotations.clear();
@@ -237,6 +239,7 @@ impl crate::right_panel::diff::model::DiffState {
         self.list_token = token;
         self.review_token = None;
         self.notice = None;
+        self.notice_source = None;
     }
 
     /// 应用列表结果；`request_id` 或基准不是当前请求时判为陈旧并丢弃（返回 `false`）。
@@ -246,11 +249,41 @@ impl crate::right_panel::diff::model::DiffState {
         files: Vec<DiffFile>,
         notice: Option<RightPanelEmpty>,
     ) -> bool {
+        let notice = notice.map(|notice| (notice, None));
+        self.apply_list_inner(token, files, notice)
+    }
+
+    /// 应用带显式 UI 结构化来源的列表结果与提示。
+    pub(crate) fn apply_list_localized(
+        &mut self,
+        token: &DiffListToken,
+        files: Vec<DiffFile>,
+        notice: Option<crate::right_panel::widgets::LocalizedNoticeText>,
+    ) -> bool {
+        let notice = notice.map(|source| {
+            let text = source.render_empty();
+            (text, Some(source))
+        });
+        self.apply_list_inner(token, files, notice)
+    }
+
+    fn apply_list_inner(
+        &mut self,
+        token: &DiffListToken,
+        files: Vec<DiffFile>,
+        notice: Option<(
+            RightPanelEmpty,
+            Option<crate::right_panel::widgets::LocalizedNoticeText>,
+        )>,
+    ) -> bool {
         if self.list_token.as_ref() != Some(token) || self.base != token.base {
             return false;
         }
         self.load = DiffLoadState::Ready;
+        let (notice, notice_source) =
+            notice.map_or((None, None), |(text, source)| (Some(text), source));
         self.notice = notice;
+        self.notice_source = notice_source;
         self.files = files;
         self.selected = (!self.files.is_empty()).then_some(0);
         // 联动待定位：清单到达后优先选中目标文件（只做一次）。
@@ -282,6 +315,7 @@ impl crate::right_panel::diff::model::DiffState {
         self.list_token = None;
         self.review_token = None;
         self.notice = None;
+        self.notice_source = None;
         true
     }
 
@@ -408,15 +442,27 @@ impl crate::right_panel::diff::model::DiffState {
             deleted,
             incomplete,
             error: None,
+            error_source: None,
             token: None,
         };
     }
 
-    /// 检查点对比失败（只落一条摘要，不覆盖 Diff 清单）。
+    /// 检查点对比失败（外部/原始摘要，只落一条摘要，不覆盖 Diff 清单）。
     pub fn fail_compare(&mut self, summary: impl Into<String>) {
         self.compare = CheckpointCompareState {
             loading: false,
             error: Some(summary.into()),
+            error_source: None,
+            ..CheckpointCompareState::default()
+        };
+    }
+
+    /// 检查点对比失败（UI 结构化摘要）。
+    pub fn fail_compare_source(&mut self, source: crate::i18n::LocalizedSource) {
+        self.compare = CheckpointCompareState {
+            loading: false,
+            error: Some(source.render()),
+            error_source: Some(source),
             ..CheckpointCompareState::default()
         };
     }

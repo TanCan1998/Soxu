@@ -261,6 +261,8 @@ pub struct CheckpointCompareState {
     pub endpoints: Option<(String, String)>,
     /// 失败摘要（`None` 表示未失败）。
     pub error: Option<String>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl CheckpointCompareState {
@@ -297,6 +299,8 @@ pub struct DiffState {
     pub patch: PatchState,
     /// 列表级提示（未跟踪未纳入比较 / 预算截断）。
     pub notice: Option<RightPanelEmpty>,
+    /// 列表级提示的显式 UI 结构化来源（切换语言就地重渲染）。
+    pub(crate) notice_source: Option<crate::right_panel::widgets::LocalizedNoticeText>,
     /// 联动待定位的文件路径：清单到达后自动选中（`Files`/时间线/输入舱触发）。
     pub pending_reveal: Option<String>,
     /// 检查点候选清单（`ListCheckpoints` 回填）。
@@ -323,8 +327,11 @@ impl DiffState {
         self.load.relocalize();
         self.patch.relocalize();
         self.checkpoint_load.relocalize();
-        if let Some(notice) = &mut self.notice {
-            notice.relocalize();
+        if let (Some(source), Some(notice)) = (&self.notice_source, &mut self.notice) {
+            source.relocalize_into(notice);
+        }
+        if let (Some(source), Some(error)) = (&self.compare.error_source, &mut self.compare.error) {
+            *error = source.render();
         }
     }
 }
@@ -344,6 +351,7 @@ impl Default for DiffState {
             review_token: None,
             patch: PatchState::Idle,
             notice: None,
+            notice_source: None,
             pending_reveal: None,
             checkpoints: Vec::new(),
             checkpoint_load: CheckpointListState::Idle,

@@ -178,8 +178,10 @@ pub struct ScriptEntryView {
     pub script: ManagedScriptEntry,
     /// 最近一次运行态（客户端启动后才有）。
     pub run: Option<ScriptRunView>,
-    /// 最近一次动作失败原因（服务端错误摘要，成功后被清空）。
+    /// 最近一次动作失败原因（服务端错误摘要或 UI 生成文案，成功后被清空）。
     pub last_error: Option<String>,
+    /// `last_error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub last_error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl ScriptEntryView {
@@ -294,6 +296,8 @@ pub struct ScriptDetail {
     pub token: Option<String>,
     /// 请求失败时的可执行错误。
     pub error: Option<(String, String)>,
+    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
+    pub error_source: Option<crate::i18n::LocalizedErrorText>,
 }
 
 /// 脚本页签完整状态。
@@ -323,5 +327,18 @@ impl ScriptsState {
     /// 语言切换后就地重渲染清单/条目/详情中已存储的文案。
     pub fn relocalize(&mut self) {
         self.load.relocalize();
+        for entry in &mut self.entries {
+            if let (Some(source), Some(error)) = (&entry.last_error_source, &mut entry.last_error) {
+                *error = source.render();
+            }
+        }
+        if let Some(detail) = &mut self.detail
+            && let Some(source) = &detail.error_source
+        {
+            detail.error = Some((
+                source.summary_source.render(),
+                source.remediation_source.render(),
+            ));
+        }
     }
 }

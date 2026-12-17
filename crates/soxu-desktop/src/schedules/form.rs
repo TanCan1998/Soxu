@@ -97,17 +97,24 @@ impl ScheduleForm {
             && !self.prompt.trim().is_empty()
     }
 
-    /// 解析节奏；失败返回可直接展示的中文原因。
+    /// 解析节奏；失败返回可直接展示的当前语言原因。
     pub fn cadence(&self) -> Result<ScheduleCadence, String> {
+        self.cadence_source().map_err(|source| source.render())
+    }
+
+    /// 解析节奏并返回显式结构化来源（供表单错误在切换语言后重渲染）。
+    pub fn cadence_source(&self) -> Result<ScheduleCadence, crate::i18n::LocalizedSource> {
         let raw = self.value.trim();
         if raw.is_empty() {
-            return Err(e2::SCHEDULE_CADENCE_REQUIRED.to_owned());
+            return Err(crate::i18n::LocalizedSource::from_localized(
+                e2::SCHEDULE_CADENCE_REQUIRED,
+            ));
         }
         match self.kind {
             CadenceKind::Interval | CadenceKind::Heartbeat => {
-                let seconds: u32 = raw
-                    .parse()
-                    .map_err(|_| e2::SCHEDULE_INTEGER_REQUIRED.to_owned())?;
+                let seconds: u32 = raw.parse().map_err(|_| {
+                    crate::i18n::LocalizedSource::from_localized(e2::SCHEDULE_INTEGER_REQUIRED)
+                })?;
                 let cadence = if self.kind == CadenceKind::Interval {
                     ScheduleCadence::Interval {
                         every_seconds: seconds,
@@ -119,13 +126,16 @@ impl ScheduleForm {
                     }
                 };
                 // 协议只在反序列化时校验周期边界：序列化再反序列化复用同一份判据。
-                let json = serde_json::to_value(&cadence).map_err(|error| error.to_string())?;
+                let json = serde_json::to_value(&cadence).map_err(|error| {
+                    crate::i18n::LocalizedSource::new("legacy.daemon.f.request_serialize_failed")
+                        .with_raw("error", error.to_string())
+                })?;
                 serde_json::from_value::<ScheduleCadence>(json)
-                    .map_err(e2::schedule_interval_invalid)
+                    .map_err(|error| e2::schedule_interval_invalid_source(error.to_string()))
             }
             CadenceKind::Cron => {
-                let expression =
-                    CronExpression::try_from(raw.to_owned()).map_err(e2::schedule_cron_invalid)?;
+                let expression = CronExpression::try_from(raw.to_owned())
+                    .map_err(|error| e2::schedule_cron_invalid_source(error.to_string()))?;
                 Ok(ScheduleCadence::Cron {
                     expression,
                     timezone: None,
@@ -136,7 +146,14 @@ impl ScheduleForm {
 
     /// 名称校验后的协议值。
     pub fn schedule_name(&self) -> Result<ScheduleName, String> {
-        ScheduleName::try_from(self.name.trim().to_owned()).map_err(e2::schedule_name_invalid)
+        self.schedule_name_source()
+            .map_err(|source| source.render())
+    }
+
+    /// 名称校验并返回显式结构化来源。
+    pub fn schedule_name_source(&self) -> Result<ScheduleName, crate::i18n::LocalizedSource> {
+        ScheduleName::try_from(self.name.trim().to_owned())
+            .map_err(|error| e2::schedule_name_invalid_source(error.to_string()))
     }
 
     /// 未来三次运行时间（仅固定周期/心跳可本地推导；cron 交由守护进程计算）。

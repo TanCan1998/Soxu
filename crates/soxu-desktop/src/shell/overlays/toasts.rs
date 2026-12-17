@@ -132,6 +132,7 @@ impl super::super::WorkbenchShell {
     }
 
     /// 原始文本 Toast（不随语言切换重渲染）。
+    #[allow(dead_code)]
     pub(in crate::shell) fn toasts_push(
         &mut self,
         level: ToastLevel,

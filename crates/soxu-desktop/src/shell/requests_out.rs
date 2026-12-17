@@ -28,9 +28,9 @@ impl WorkbenchShell {
                 let summary = error.summary_source();
                 let remediation = error.remediation_source();
                 let actionable = error.actionable();
-                let message_source =
-                    copy::error_detail_source(summary.clone(), remediation.clone());
-                self.on_request_failed_ui(kind, None, None, &actionable, message_source, cx);
+                let text =
+                    crate::i18n::LocalizedErrorText::new(summary.clone(), remediation.clone());
+                self.on_request_failed_ui(kind, None, None, &actionable, &text, cx);
                 self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
             }
         }
@@ -48,8 +48,8 @@ impl WorkbenchShell {
             let remediation =
                 crate::i18n::LocalizedSource::from_localized(copy::DAEMON_THREAD_HINT);
             let error = crate::daemon::transport_error(summary.render(), remediation.render());
-            let message_source = copy::error_detail_source(summary.clone(), remediation.clone());
-            self.on_request_failed_ui(kind, context, None, &error, message_source, cx);
+            let text = crate::i18n::LocalizedErrorText::new(summary.clone(), remediation.clone());
+            self.on_request_failed_ui(kind, context, None, &error, &text, cx);
             self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
             return;
         };
@@ -62,9 +62,9 @@ impl WorkbenchShell {
                 let summary = error.summary_source();
                 let remediation = error.remediation_source();
                 let actionable = error.actionable();
-                let message_source =
-                    copy::error_detail_source(summary.clone(), remediation.clone());
-                self.on_request_failed_ui(kind, context, None, &actionable, message_source, cx);
+                let text =
+                    crate::i18n::LocalizedErrorText::new(summary.clone(), remediation.clone());
+                self.on_request_failed_ui(kind, context, None, &actionable, &text, cx);
                 self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
             }
         }

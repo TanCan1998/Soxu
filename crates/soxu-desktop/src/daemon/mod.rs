@@ -28,7 +28,9 @@ pub use endpoint::{DAEMON_ADDR_ENV, DEFAULT_DAEMON_ADDR, DaemonEndpoint, Endpoin
 pub use projection::{DaemonProjection, SnapshotCounts};
 pub use requests::{
     DESKTOP_REQUEST_PREFIX, REQUEST_TIMEOUT, RequestError, RequestIdGenerator, RequestOutcome,
-    busy_error, not_connected_error, timeout_error, transport_error,
+    UiTransportError, busy_error, busy_outcome, disconnected_outcome, not_connected_error,
+    not_connected_outcome, request_serialize_failed_outcome, snapshot_refresh_outcome,
+    timeout_error, timeout_outcome, transport_error, transport_outcome,
 };
 pub use retry::{RetryLadder, RetryPolicy};
 #[cfg(test)]

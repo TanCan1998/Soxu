@@ -102,7 +102,8 @@ impl WorkbenchShell {
             } else {
                 cp::CP_MISSING_WORKSPACE
             };
-            self.state.right_panel.diff.fail_compare(message.to_owned());
+            let source = crate::i18n::LocalizedSource::from_localized(message);
+            self.state.right_panel.diff.fail_compare_source(source);
             cx.notify();
             return;
         };

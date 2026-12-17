@@ -20,12 +20,7 @@ impl WorkbenchShell {
         match context {
             RequestContext::DiffList { base, .. } => {
                 let RpcResultData::WorkspaceDiff(diff) = result else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 // 结果自报基准与请求基准不一致 → 串台/陈旧，直接丢弃。
@@ -37,12 +32,12 @@ impl WorkbenchShell {
                     base: base.clone(),
                 };
                 let files = inspector::diff_files(diff);
-                let notice = inspector::list_notice(diff);
+                let notice = inspector::list_notice_text(diff);
                 if !self
                     .state
                     .right_panel
                     .diff
-                    .apply_list(&token, files, notice)
+                    .apply_list_localized(&token, files, notice)
                 {
                     return;
                 }
@@ -52,12 +47,7 @@ impl WorkbenchShell {
             }
             RequestContext::DiffReview { base, path, .. } => {
                 let RpcResultData::DiffReview(payload) = result else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 if !inspector::payload_matches_request(payload, base, path) {
@@ -73,12 +63,7 @@ impl WorkbenchShell {
             }
             RequestContext::DirectoryListing { .. } => {
                 let RpcResultData::WorkspaceFileTree(tree) = result else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 self.state.right_panel.files.apply(request_id, tree);
@@ -91,12 +76,7 @@ impl WorkbenchShell {
                     return;
                 }
                 let RpcResultData::CheckpointsListed(listed) = result else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 if &listed.workspace_id != workspace_id
@@ -105,12 +85,7 @@ impl WorkbenchShell {
                         &item.workspace_id != workspace_id || &item.session_id != session_id
                     })
                 {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 }
                 let scope = (workspace_id.clone(), session_id.clone());
@@ -140,12 +115,7 @@ impl WorkbenchShell {
                     return;
                 }
                 let RpcResultData::CheckpointsCompared(compared) = result else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 if &compared.workspace_id != workspace_id
@@ -153,12 +123,7 @@ impl WorkbenchShell {
                     || compared.from.baseline != checkpoint_endpoint(from)
                     || compared.to.baseline != checkpoint_endpoint(to)
                 {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 }
                 let added: u32 = compared
@@ -184,12 +149,7 @@ impl WorkbenchShell {
                     listing,
                 )) = result
                 else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 self.state
@@ -206,12 +166,7 @@ impl WorkbenchShell {
                     _ => None,
                 };
                 let Some(snapshot) = snapshot else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 // 响应快照只是乐观态的第一次覆盖；后续以生命周期事件为准。
@@ -221,12 +176,7 @@ impl WorkbenchShell {
                 let RpcResultData::ControlledPty(soxu_protocol::PtyCommandResult::Opened(response)) =
                     result
                 else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 self.state
@@ -255,12 +205,7 @@ impl WorkbenchShell {
                     snapshot,
                 )) = result
                 else {
-                    self.apply_inspector_failure(
-                        context,
-                        Some(request_id),
-                        &unexpected_result_error(),
-                        cx,
-                    );
+                    self.apply_inspector_unexpected_result(context, Some(request_id), cx);
                     return;
                 };
                 self.state
@@ -419,19 +364,19 @@ impl WorkbenchShell {
     /// 启动脚本（高风险授权由服务端复核，客户端不伪造 `approval_id`）。
     pub(super) fn request_script_run(&mut self, script_id: String, cx: &mut Context<Self>) {
         let Some(workspace_id) = self.active_workspace_id() else {
-            self.state
-                .right_panel
-                .scripts
-                .mark_failed(&script_id, copy::SCRIPT_WORKSPACE_MISSING.to_owned());
+            self.state.right_panel.scripts.mark_failed_source(
+                &script_id,
+                crate::i18n::LocalizedSource::from_localized(copy::SCRIPT_WORKSPACE_MISSING),
+            );
             cx.notify();
             return;
         };
         let Some(command) = crate::daemon::inspector::run_script_command(&workspace_id, &script_id)
         else {
-            self.state
-                .right_panel
-                .scripts
-                .mark_failed(&script_id, copy::INVALID_SCRIPT_ID.to_owned());
+            self.state.right_panel.scripts.mark_failed_source(
+                &script_id,
+                crate::i18n::LocalizedSource::from_localized(copy::INVALID_SCRIPT_ID),
+            );
             cx.notify();
             return;
         };

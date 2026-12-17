@@ -12,7 +12,7 @@ use super::frames::{
 };
 use super::{CatchUpError, Session, SessionOutcome, TextEffect};
 use crate::daemon::cursor::CursorDecision;
-use crate::daemon::requests::{RequestOutcome, busy_error};
+use crate::daemon::requests::{RequestOutcome, busy_outcome};
 use crate::daemon::runtime::{DaemonUpdate, UiRequest};
 use crate::daemon::worker::{
     CATCH_UP_MAX_PAGES, CATCH_UP_PAGE_LIMIT, CATCH_UP_TIMEOUT, WorkerCommand, WorkerRequest,
@@ -264,7 +264,7 @@ impl Session {
                             // 以明确的「不可服务」错误结案，下一次交互可正常重试。
                             self.outcomes.push_back((
                                 request_id,
-                                RequestOutcome::Transport(Box::new(busy_error())),
+                                busy_outcome(),
                             ));
                             continue;
                         }
@@ -337,7 +337,7 @@ impl Session {
                             // 同上：追平期间不插入写帧，也不为单个 UI 请求重启连接。
                             self.outcomes.push_back((
                                 request_id,
-                                RequestOutcome::Transport(Box::new(busy_error())),
+                                busy_outcome(),
                             ));
                             continue;
                         }

@@ -84,7 +84,10 @@ async fn side_refresh_hello_has_an_absolute_timeout() {
     let refresh = read_refresh_snapshot(endpoint, "fixture".into(), Duration::from_millis(160));
     tokio::pin!(stalled, refresh);
     tokio::select! {
-        result = &mut refresh => assert_eq!(result.expect_err("未知帧不能延长副握手"), "等待副连接刷新握手超时"),
+        result = &mut refresh => assert_eq!(
+            result.expect_err("未知帧不能延长副握手").message,
+            "等待副连接刷新握手超时"
+        ),
         () = &mut stalled => panic!("夹具应保持连接直到刷新超时"),
         () = sleep(Duration::from_secs(3)) => panic!("副握手未按预算结束"),
     }

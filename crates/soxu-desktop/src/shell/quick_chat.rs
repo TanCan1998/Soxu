@@ -3,7 +3,7 @@
 use gpui::{Context, Window};
 use soxu_protocol::{ActiveTurnBehavior, ComposerChip, RpcCommand, RpcResultData};
 
-use super::{SessionTab, ToastLevel, WorkbenchShell, unexpected_result_error};
+use super::{SessionTab, ToastLevel, WorkbenchShell};
 use crate::daemon::ConnectionState;
 use crate::i18n::text::shell as copy;
 use crate::ui::requests::{PendingRequestKind, RequestContext};
@@ -131,7 +131,6 @@ impl WorkbenchShell {
                 );
             }
             _ => {
-                let _ = unexpected_result_error();
                 let source =
                     crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result");
                 self.fail_first_message_source(&source, cx);

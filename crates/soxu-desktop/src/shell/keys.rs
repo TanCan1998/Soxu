@@ -53,6 +53,18 @@ impl WorkbenchShell {
         if self.schedule_panel.is_some() {
             if keystroke.key == "escape" && !keystroke.modifiers.modified() {
                 self.close_schedules(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            // 调度表单里的真实输入框持焦时必须放行字符键，让 GPUI 的文本输入
+            // handler 收到平台输入；若在根节点无条件 stop_propagation，普通字符
+            // 会在 KeyDown 阶段被吞掉，输入框看起来聚焦却打不出字。
+            let (name, value, agent, prompt) = self.overlay_host.read(cx).schedule_fields();
+            let field_focused = [name, value, agent, prompt]
+                .iter()
+                .any(|field| field.read(cx).focus_handle(cx).is_focused(window));
+            if field_focused {
+                return;
             }
             cx.stop_propagation();
             return;

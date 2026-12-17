@@ -924,6 +924,12 @@ pub mod text {
             crate::i18n::LocalizedSource::new("legacy.shell.f.pty_resize_retry")
                 .with_raw("", summary)
         }
+        pub(crate) fn pty_resize_retry_ui_source(
+            summary: crate::i18n::LocalizedSource,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.shell.f.pty_resize_retry")
+                .with_ui("", summary)
+        }
         pub(crate) fn interrupt_prepare_failed_source(
             message: crate::i18n::LocalizedSource,
         ) -> crate::i18n::LocalizedSource {
@@ -2776,23 +2782,35 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.schedule_cadence_required");
     pub(crate) const SCHEDULE_INTEGER_REQUIRED: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.schedule_integer_required");
+    #[allow(dead_code)]
     pub(crate) fn schedule_interval_invalid(error: impl std::fmt::Display) -> String {
-        crate::i18n::tf(
-            "legacy.e2.f.schedule_interval_invalid",
-            &[("error", error.to_string())],
-        )
+        schedule_interval_invalid_source(error.to_string()).render()
     }
+    pub(crate) fn schedule_interval_invalid_source(
+        error: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.schedule_interval_invalid")
+            .with_raw("error", error)
+    }
+    #[allow(dead_code)]
     pub(crate) fn schedule_cron_invalid(error: impl std::fmt::Display) -> String {
-        crate::i18n::tf(
-            "legacy.e2.f.schedule_cron_invalid",
-            &[("error", error.to_string())],
-        )
+        schedule_cron_invalid_source(error.to_string()).render()
     }
+    pub(crate) fn schedule_cron_invalid_source(
+        error: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.schedule_cron_invalid")
+            .with_raw("error", error)
+    }
+    #[allow(dead_code)]
     pub(crate) fn schedule_name_invalid(error: impl std::fmt::Display) -> String {
-        crate::i18n::tf(
-            "legacy.e2.f.schedule_name_invalid",
-            &[("error", error.to_string())],
-        )
+        schedule_name_invalid_source(error.to_string()).render()
+    }
+    pub(crate) fn schedule_name_invalid_source(
+        error: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.schedule_name_invalid")
+            .with_raw("error", error)
     }
     pub(crate) fn schedule_total(first: impl std::fmt::Display) -> String {
         crate::i18n::tf("legacy.e2.f.schedule_total", &[("", (first).to_string())])
@@ -3764,11 +3782,15 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.schedule_update_failed");
     pub(crate) const RPC_FAILED: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.rpc_failed");
+    #[allow(dead_code)]
     pub(crate) fn requests_interrupted(reason: impl std::fmt::Display) -> String {
-        crate::i18n::tf(
-            "legacy.e2.f.requests_interrupted",
-            &[("reason", reason.to_string())],
-        )
+        requests_interrupted_source(reason.to_string()).render()
+    }
+    pub(crate) fn requests_interrupted_source(
+        reason: impl Into<String>,
+    ) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.e2.f.requests_interrupted")
+            .with_raw("reason", reason)
     }
     pub(crate) const RPC_INTERRUPTED_HINT: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.rpc_interrupted_hint");
@@ -4509,13 +4531,12 @@ pub mod right_panel_text {
         crate::i18n::LocalizedStr::new("legacy.panel.term_failed_hint");
     /// 序号缺口说明。
     pub fn term_sequence_gap(last_sequence: u64, seen: u64) -> String {
-        crate::i18n::tf(
-            "legacy.panel.f.term_sequence_gap",
-            &[
-                ("last_sequence", last_sequence.to_string()),
-                ("seen", seen.to_string()),
-            ],
-        )
+        term_sequence_gap_source(last_sequence, seen).render()
+    }
+    pub fn term_sequence_gap_source(last_sequence: u64, seen: u64) -> crate::i18n::LocalizedSource {
+        crate::i18n::LocalizedSource::new("legacy.panel.f.term_sequence_gap")
+            .with_raw("last_sequence", last_sequence.to_string())
+            .with_raw("seen", seen.to_string())
     }
     /// 软退出说明。
     pub const TERM_EXITED_SOFT: crate::i18n::LocalizedStr =
@@ -5024,10 +5045,13 @@ pub mod wave_f1_text {
             crate::i18n::LocalizedStr::new("legacy.daemon.not_connected_remediation");
         /// 请求失败：连接中断。
         pub fn transport_interrupted(reason: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.transport_interrupted",
-                &[("reason", reason.to_string())],
-            )
+            transport_interrupted_source(reason.to_string()).render()
+        }
+        pub fn transport_interrupted_source(
+            reason: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.transport_interrupted")
+                .with_raw("reason", reason)
         }
         /// 请求失败处置：连接中断。
         pub const TRANSPORT_REMEDIATION: crate::i18n::LocalizedStr =
@@ -5115,10 +5139,13 @@ pub mod wave_f1_text {
         }
         /// 握手帧序列化失败。
         pub fn hello_serialize_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.hello_serialize_failed",
-                &[("error", error.to_string())],
-            )
+            hello_serialize_failed_source(error.to_string()).render()
+        }
+        pub fn hello_serialize_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.hello_serialize_failed")
+                .with_raw("error", error)
         }
         /// 发送握手帧失败。
         pub fn hello_send_failed(error: impl Display) -> String {
@@ -5178,10 +5205,13 @@ pub mod wave_f1_text {
 
         /// 请求序列化失败。
         pub fn request_serialize_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.request_serialize_failed",
-                &[("error", error.to_string())],
-            )
+            request_serialize_failed_source(error.to_string()).render()
+        }
+        pub fn request_serialize_failed_source(
+            error: impl Into<String>,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.request_serialize_failed")
+                .with_raw("error", error)
         }
         /// 本地错误提示。
         pub const LOCAL_ERROR_HINT: crate::i18n::LocalizedStr =

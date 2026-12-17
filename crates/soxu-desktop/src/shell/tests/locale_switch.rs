@@ -651,12 +651,14 @@ fn composed_ui_templates_translate_and_user_data_stays_raw(cx: &mut gpui::TestAp
             shell.daemon.status.state = ConnectionState::Online;
             let summary = LocalizedSource::new("legacy.shell.unexpected_rpc_result");
             let remediation = LocalizedSource::new("legacy.shell.unexpected_rpc_hint");
+            let ui_text =
+                crate::i18n::LocalizedErrorText::new(summary.clone(), remediation.clone());
             shell.on_request_failed_ui(
                 PendingRequestKind::SubmitTurn,
                 None,
                 None,
                 &ui_error,
-                crate::i18n::text::shell::error_detail_source(summary.clone(), remediation.clone()),
+                &ui_text,
                 cx,
             );
             shell.on_request_failed_ui(
@@ -664,7 +666,7 @@ fn composed_ui_templates_translate_and_user_data_stays_raw(cx: &mut gpui::TestAp
                 None,
                 None,
                 &ui_error,
-                crate::i18n::text::shell::error_detail_source(summary, remediation),
+                &ui_text,
                 cx,
             );
             shell.push_error_toast_ui(

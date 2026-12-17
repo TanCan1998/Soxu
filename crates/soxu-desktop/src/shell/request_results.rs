@@ -18,6 +18,11 @@ fn unexpected_result_remediation_source() -> crate::i18n::LocalizedSource {
     crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_hint")
 }
 
+enum FailureOrigin<'a> {
+    External,
+    Ui(&'a crate::i18n::LocalizedErrorText),
+}
+
 impl WorkbenchShell {
     pub(super) fn report_resolutions(
         &mut self,
@@ -29,7 +34,10 @@ impl WorkbenchShell {
             if self.daemon.snapshot_refresh.as_deref() == Some(resolution.request_id.as_str()) {
                 self.daemon.snapshot_refresh = None;
             }
-            let transport_uncertain = matches!(&resolution.outcome, RequestOutcome::Transport(_));
+            let transport_uncertain = matches!(
+                &resolution.outcome,
+                RequestOutcome::Transport(_) | RequestOutcome::TransportLocalized(_)
+            );
             match resolution.outcome {
                 RequestOutcome::SnapshotReconciled {
                     snapshot,
@@ -61,6 +69,31 @@ impl WorkbenchShell {
                     window,
                     cx,
                 ),
+                RequestOutcome::TransportLocalized(info)
+                | RequestOutcome::FailedLocalized(info) => {
+                    if transport_uncertain {
+                        self.query_git_operation_status(resolution.context.as_ref(), cx);
+                    }
+                    let error = info.current_error();
+                    let text = crate::i18n::LocalizedErrorText::new(
+                        info.summary.clone(),
+                        info.remediation.clone(),
+                    );
+                    self.on_request_failed_ui(
+                        resolution.kind,
+                        resolution.context,
+                        Some(&resolution.request_id),
+                        &error,
+                        &text,
+                        cx,
+                    );
+                    self.push_error_toast_ui(
+                        resolution.kind.failure_title(),
+                        info.summary.clone(),
+                        info.remediation.clone(),
+                        cx,
+                    );
+                }
                 RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
                     if transport_uncertain {
                         self.query_git_operation_status(resolution.context.as_ref(), cx);
@@ -94,11 +127,14 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         // 外部/协议错误字段一律以 Raw 实参进入 UI 组合模板，不做词典匹配/翻译。
-        let message_source = copy::error_detail_args(
-            crate::i18n::LocalizedArg::Raw(error.summary_zh.trim().to_owned()),
-            crate::i18n::LocalizedArg::Raw(error.remediation_zh.trim().to_owned()),
+        self.on_request_failed_text(
+            kind,
+            context,
+            request_id,
+            error,
+            FailureOrigin::External,
+            cx,
         );
-        self.on_request_failed_text(kind, context, request_id, error, message_source, cx);
     }
 
     /// 桌面端 UI 生成的错误来源：摘要与修复建议均为结构化 UI 文案。
@@ -108,10 +144,17 @@ impl WorkbenchShell {
         context: Option<RequestContext>,
         request_id: Option<&str>,
         error: &soxu_protocol::ActionableError,
-        message_source: crate::i18n::LocalizedSource,
+        text: &crate::i18n::LocalizedErrorText,
         cx: &mut Context<Self>,
     ) {
-        self.on_request_failed_text(kind, context, request_id, error, message_source, cx);
+        self.on_request_failed_text(
+            kind,
+            context,
+            request_id,
+            error,
+            FailureOrigin::Ui(text),
+            cx,
+        );
     }
 
     fn on_request_failed_text(
@@ -120,9 +163,23 @@ impl WorkbenchShell {
         context: Option<RequestContext>,
         request_id: Option<&str>,
         error: &soxu_protocol::ActionableError,
-        message_source: crate::i18n::LocalizedSource,
+        origin: FailureOrigin<'_>,
         cx: &mut Context<Self>,
     ) {
+        let message_source = match origin {
+            FailureOrigin::External => copy::error_detail_args(
+                crate::i18n::LocalizedArg::Raw(error.summary_zh.trim().to_owned()),
+                crate::i18n::LocalizedArg::Raw(error.remediation_zh.trim().to_owned()),
+            ),
+            FailureOrigin::Ui(text) => copy::error_detail_source(
+                text.summary_source.clone(),
+                text.remediation_source.clone(),
+            ),
+        };
+        let ui_source = match origin {
+            FailureOrigin::External => None,
+            FailureOrigin::Ui(text) => Some(text),
+        };
         let error = localized_actionable_error(error);
         let error = &error;
         let message = message_source.render();
@@ -262,7 +319,9 @@ impl WorkbenchShell {
                 | PendingRequestKind::PtyResize
                 | PendingRequestKind::ScriptInspect,
                 Some(context),
-            ) => self.apply_inspector_failure(&context, request_id, error, cx),
+            ) => {
+                self.apply_inspector_failure_with_source(&context, request_id, error, ui_source, cx)
+            }
             (PendingRequestKind::ClaimPairing, _) => {
                 self.state
                     .pairing

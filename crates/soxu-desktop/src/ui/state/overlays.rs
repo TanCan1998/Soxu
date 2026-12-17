@@ -124,7 +124,12 @@ impl WorkbenchState {
                 title,
                 detail,
             } => {
-                self.toasts.push(level, title, detail, ctx.now_ms);
+                self.toasts.push_ui(
+                    level,
+                    crate::i18n::LocalizedSource::from_localized(title),
+                    detail.map(crate::i18n::LocalizedSource::from_localized),
+                    ctx.now_ms,
+                );
                 Vec::new()
             }
             WorkbenchAction::DismissToast(id) => {

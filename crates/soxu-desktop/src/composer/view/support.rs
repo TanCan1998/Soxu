@@ -148,18 +148,18 @@ pub(crate) fn status_empty_source() -> crate::i18n::LocalizedSource {
 }
 
 /// 无会话时的提示。
-pub(crate) fn status_no_session() -> String {
-    copy::STATUS_NO_SESSION.to_owned()
+pub(crate) fn status_no_session() -> LocalizedStr {
+    copy::STATUS_NO_SESSION
 }
 
 /// 无会话时发送/停止的提示。
-pub(crate) fn status_no_session_stop() -> String {
-    copy::STATUS_NO_SESSION_STOP.to_owned()
+pub(crate) fn status_no_session_stop() -> LocalizedStr {
+    copy::STATUS_NO_SESSION_STOP
 }
 
 /// 无会话时切换权限的提示。
-pub(crate) fn status_no_session_permission() -> String {
-    copy::STATUS_NO_SESSION_PERMISSION.to_owned()
+pub(crate) fn status_no_session_permission() -> LocalizedStr {
+    copy::STATUS_NO_SESSION_PERMISSION
 }
 
 /// 离线下发送被阻断的提示。
@@ -187,11 +187,6 @@ pub(crate) fn status_preparing() -> String {
 #[allow(dead_code)]
 pub(crate) fn status_empty() -> String {
     copy::STATUS_EMPTY.to_owned()
-}
-
-/// 队列回填完成提示。
-pub(crate) fn status_queue_refilled() -> String {
-    copy::STATUS_QUEUE_REFILLED.to_owned()
 }
 
 /// 权限切换成功提示。

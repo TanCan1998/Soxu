@@ -49,30 +49,72 @@ pub enum RequestOutcome {
         status: Box<super::status::DaemonStatus>,
         snapshot_floor_seq: u64,
     },
-    /// 守护进程返回可执行错误（三要素中文文案）。
+    /// 守护进程返回可执行错误（三要素中文文案）；外部原文逐字保留。
     Failed(Box<ActionableError>),
-    /// 传输层失败（断线/超时/未连接）；`code` 固定为传输类错误码。
+    /// 传输层失败（外部/原始错误体）；`code` 固定为传输类错误码。
     Transport(Box<ActionableError>),
+    /// 桌面端 UI 生成的传输层失败（带显式结构化来源，可随语言重渲染）。
+    TransportLocalized(Box<UiTransportError>),
+    /// 桌面端 UI 生成的可执行失败（如服务端拒绝但缺错误体：结构化来源，随语言重渲染）。
+    FailedLocalized(Box<UiTransportError>),
+}
+
+/// 桌面端本地生成的传输错误：协议三要素的显式来源与当前渲染缓存。
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiTransportError {
+    /// 当前语言渲染的协议错误体（保留 code/diagnostic）。
+    pub error: ActionableError,
+    /// 摘要结构化来源。
+    pub summary: crate::i18n::LocalizedSource,
+    /// 影响范围结构化来源。
+    pub impact: crate::i18n::LocalizedSource,
+    /// 修复建议结构化来源。
+    pub remediation: crate::i18n::LocalizedSource,
+}
+
+impl UiTransportError {
+    /// 由结构化三要素构造。
+    pub fn new(
+        summary: crate::i18n::LocalizedSource,
+        impact: crate::i18n::LocalizedSource,
+        remediation: crate::i18n::LocalizedSource,
+    ) -> Self {
+        let error = ActionableError::new(
+            ErrorCode::InternalError,
+            summary.render(),
+            impact.render(),
+            remediation.render(),
+        );
+        Self {
+            error,
+            summary,
+            impact,
+            remediation,
+        }
+    }
+
+    /// 在当前语言下重新渲染完整协议错误体。
+    pub fn current_error(&self) -> ActionableError {
+        let mut error = self.error.clone();
+        error.summary_zh = self.summary.render();
+        error.impact_scope_zh = self.impact.render();
+        error.remediation_zh = self.remediation.render();
+        error
+    }
 }
 
 impl RequestOutcome {
     /// 由守护进程响应构造结局：`ok=false` 且缺错误体时补默认文案，绝不产生空错误。
     pub fn from_response(response: RpcResponse) -> Self {
         if response.ok {
-            return response.result.map_or_else(
-                || Self::Transport(Box::new(missing_result_error())),
-                |result| Self::Ok(Box::new(result)),
-            );
+            return response
+                .result
+                .map_or_else(missing_result_outcome, |result| Self::Ok(Box::new(result)));
         }
-        let error = response.error.unwrap_or_else(|| {
-            ActionableError::new(
-                ErrorCode::InternalError,
-                copy::daemon::REJECTED_WITHOUT_REASON,
-                copy::daemon::NOT_APPLIED,
-                copy::daemon::RETRY_WITH_REQUEST_ID,
-            )
-        });
-        Self::Failed(Box::new(error))
+        match response.error {
+            Some(error) => Self::Failed(Box::new(error)),
+            None => failed_localized_outcome(),
+        }
     }
 
     /// 是否为成功结局。
@@ -85,6 +127,7 @@ impl RequestOutcome {
         match self {
             Self::Ok(_) | Self::SnapshotReconciled { .. } => None,
             Self::Failed(error) | Self::Transport(error) => Some(error),
+            Self::TransportLocalized(info) | Self::FailedLocalized(info) => Some(&info.error),
         }
     }
 }
@@ -102,6 +145,7 @@ pub fn transport_error(
     )
 }
 
+#[allow(dead_code)]
 fn missing_result_error() -> ActionableError {
     transport_error(
         copy::daemon::MISSING_PAYLOAD,
@@ -141,6 +185,93 @@ pub fn busy_error() -> ActionableError {
     transport_error(
         copy::daemon::CATCH_UP_BUSY,
         copy::daemon::CATCH_UP_BUSY_REMEDIATION,
+    )
+}
+
+/// UI 生成的传输错误 outcome（摘要/修复建议走显式结构化来源）。
+pub fn transport_outcome(
+    summary: crate::i18n::LocalizedSource,
+    remediation: crate::i18n::LocalizedSource,
+) -> RequestOutcome {
+    let impact = crate::i18n::LocalizedSource::from_localized(copy::daemon::NOT_APPLIED_DETAIL);
+    RequestOutcome::TransportLocalized(Box::new(UiTransportError::new(
+        summary,
+        impact,
+        remediation,
+    )))
+}
+
+fn ui_constant_outcome(
+    summary: crate::i18n::LocalizedStr,
+    remediation: crate::i18n::LocalizedStr,
+) -> RequestOutcome {
+    transport_outcome(
+        crate::i18n::LocalizedSource::from_localized(summary),
+        crate::i18n::LocalizedSource::from_localized(remediation),
+    )
+}
+
+fn missing_result_outcome() -> RequestOutcome {
+    ui_constant_outcome(
+        copy::daemon::MISSING_PAYLOAD,
+        copy::daemon::RETRY_WITH_REQUEST_ID,
+    )
+}
+
+/// 服务端 `ok=false` 但缺错误体：UI 兜底文案也必须带显式来源，切换语言就地重渲染。
+fn failed_localized_outcome() -> RequestOutcome {
+    RequestOutcome::FailedLocalized(Box::new(UiTransportError::new(
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::REJECTED_WITHOUT_REASON),
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::NOT_APPLIED),
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::RETRY_WITH_REQUEST_ID),
+    )))
+}
+
+/// 未连接时拒绝请求的 UI 结构化 outcome。
+pub fn not_connected_outcome() -> RequestOutcome {
+    ui_constant_outcome(
+        copy::daemon::NOT_CONNECTED,
+        copy::daemon::NOT_CONNECTED_REMEDIATION,
+    )
+}
+
+/// 断线导致在途请求失败的 UI 结构化 outcome（reason 保持原始实参）。
+pub fn disconnected_outcome(reason: &str) -> RequestOutcome {
+    transport_outcome(
+        copy::daemon::transport_interrupted_source(reason.to_owned()),
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::TRANSPORT_REMEDIATION),
+    )
+}
+
+/// 请求超时的 UI 结构化 outcome。
+pub fn timeout_outcome() -> RequestOutcome {
+    ui_constant_outcome(
+        copy::daemon::TIMEOUT_SUMMARY,
+        copy::daemon::TIMEOUT_REMEDIATION,
+    )
+}
+
+/// 连接追平繁忙的 UI 结构化 outcome。
+pub fn busy_outcome() -> RequestOutcome {
+    ui_constant_outcome(
+        copy::daemon::CATCH_UP_BUSY,
+        copy::daemon::CATCH_UP_BUSY_REMEDIATION,
+    )
+}
+
+/// 请求序列化失败的 UI 结构化 outcome（底层错误保持原始实参）。
+pub fn request_serialize_failed_outcome(error: impl std::fmt::Display) -> RequestOutcome {
+    transport_outcome(
+        copy::daemon::request_serialize_failed_source(error.to_string()),
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::LOCAL_ERROR_HINT),
+    )
+}
+
+/// 快照刷新失败的 UI 结构化 outcome（摘要为 UI 词典项，保持主连接建议）。
+pub fn snapshot_refresh_outcome(summary: crate::i18n::LocalizedStr) -> RequestOutcome {
+    transport_outcome(
+        crate::i18n::LocalizedSource::from_localized(summary),
+        crate::i18n::LocalizedSource::from_localized(copy::daemon::SNAPSHOT_KEEP_CONNECTION),
     )
 }
 

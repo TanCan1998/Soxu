@@ -175,13 +175,19 @@ impl WorkbenchShell {
                 cx.notify();
             }
             ComposerEvent::Notice { message } => {
+                let source = crate::i18n::LocalizedSource::from_localized(*message);
                 self.composer.update(cx, |composer, cx| {
-                    composer.show_notice(message, cx);
+                    composer.show_notice_source(source.clone(), cx);
                 });
-                self.toasts_push(ToastLevel::Warning, message.clone(), None, cx);
+                self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
             }
             ComposerEvent::OfflineNotice { message } => {
-                self.toasts_push(ToastLevel::Warning, (*message).to_owned(), None, cx);
+                self.toasts_push_ui(
+                    ToastLevel::Warning,
+                    crate::i18n::LocalizedSource::from_localized(*message),
+                    None,
+                    cx,
+                );
             }
         }
     }

@@ -1173,6 +1173,9 @@ pub enum MsgKey {
     LegacyDaemonIncompleteByteBudget,
     LegacyDaemonManifestIncompleteTitle,
     LegacyDaemonManifestIncompleteRemediation,
+    LegacyDaemonNoticeSeparator,
+    LegacyDaemonFilesIncompleteSeparator,
+    LegacyPanelFilesReasonSeparator,
     LegacyDaemonPatchMissingSummary,
     LegacyDaemonRejectedWithoutReason,
     LegacyDaemonNotApplied,
@@ -1497,7 +1500,7 @@ pub enum MsgKey {
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1484] = [
+    pub const ALL: [MsgKey; 1487] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -2662,6 +2665,9 @@ impl MsgKey {
         MsgKey::LegacyDaemonIncompleteByteBudget,
         MsgKey::LegacyDaemonManifestIncompleteTitle,
         MsgKey::LegacyDaemonManifestIncompleteRemediation,
+        MsgKey::LegacyDaemonNoticeSeparator,
+        MsgKey::LegacyDaemonFilesIncompleteSeparator,
+        MsgKey::LegacyPanelFilesReasonSeparator,
         MsgKey::LegacyDaemonPatchMissingSummary,
         MsgKey::LegacyDaemonRejectedWithoutReason,
         MsgKey::LegacyDaemonNotApplied,
@@ -4241,6 +4247,11 @@ impl MsgKey {
             MsgKey::LegacyDaemonManifestIncompleteRemediation => {
                 "legacy.daemon.manifest_incomplete_remediation"
             }
+            MsgKey::LegacyDaemonNoticeSeparator => "legacy.daemon.notice_separator",
+            MsgKey::LegacyDaemonFilesIncompleteSeparator => {
+                "legacy.daemon.files_incomplete_separator"
+            }
+            MsgKey::LegacyPanelFilesReasonSeparator => "legacy.panel.files_reason_separator",
             MsgKey::LegacyDaemonPatchMissingSummary => "legacy.daemon.patch_missing_summary",
             MsgKey::LegacyDaemonRejectedWithoutReason => "legacy.daemon.rejected_without_reason",
             MsgKey::LegacyDaemonNotApplied => "legacy.daemon.not_applied",
@@ -4629,7 +4640,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1484] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1487] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -5472,6 +5483,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1484] = [
         MsgKey::LegacyDaemonFUntrackedPathsNote,
     ),
     (
+        "legacy.daemon.files_incomplete_separator",
+        MsgKey::LegacyDaemonFilesIncompleteSeparator,
+    ),
+    (
         "legacy.daemon.handshake_closed",
         MsgKey::LegacyDaemonHandshakeClosed,
     ),
@@ -5531,6 +5546,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1484] = [
     (
         "legacy.daemon.not_connected_remediation",
         MsgKey::LegacyDaemonNotConnectedRemediation,
+    ),
+    (
+        "legacy.daemon.notice_separator",
+        MsgKey::LegacyDaemonNoticeSeparator,
     ),
     (
         "legacy.daemon.patch_missing_summary",
@@ -7368,6 +7387,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1484] = [
         MsgKey::LegacyPanelFilesLoadingTitle,
     ),
     (
+        "legacy.panel.files_reason_separator",
+        MsgKey::LegacyPanelFilesReasonSeparator,
+    ),
+    (
         "legacy.panel.files_truncated_hint",
         MsgKey::LegacyPanelFilesTruncatedHint,
     ),
@@ -9162,7 +9185,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1484] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1484] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1487] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9740,6 +9763,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1484] = [
         "legacy.daemon.f.untracked_paths_note",
         "{count} 个未跟踪/忽略路径未纳入比较",
     ),
+    ("legacy.daemon.files_incomplete_separator", "、"),
     (
         "legacy.daemon.handshake_closed",
         "守护进程在握手阶段关闭连接",
@@ -9783,6 +9807,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1484] = [
         "legacy.daemon.not_connected_remediation",
         "等待状态栏回到「守护进程已连接」后重试，或点击状态栏的重连入口",
     ),
+    ("legacy.daemon.notice_separator", "；"),
     (
         "legacy.daemon.patch_missing_summary",
         "服务端未返回补丁，也未给出跳过原因",
@@ -10878,6 +10903,7 @@ println!(\"{message}\");",
         "按 Git 索引枚举工作区文件，界面保持可交互",
     ),
     ("legacy.panel.files_loading_title", "正在读取文件树"),
+    ("legacy.panel.files_reason_separator", " / "),
     (
         "legacy.panel.files_truncated_hint",
         "展开具体目录按前缀重新加载，或清理未跟踪文件后刷新",
@@ -12091,7 +12117,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1484] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1487] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12678,6 +12704,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1484] = [
         "legacy.daemon.f.untracked_paths_note",
         "{count} 個未追蹤/忽略路徑未納入比較",
     ),
+    ("legacy.daemon.files_incomplete_separator", "、"),
     (
         "legacy.daemon.handshake_closed",
         "守護進程在握手階段關閉連線",
@@ -12721,6 +12748,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1484] = [
         "legacy.daemon.not_connected_remediation",
         "等待狀態列回到「守護進程已連線」後重試，或點擊狀態列的重連入口",
     ),
+    ("legacy.daemon.notice_separator", "；"),
     (
         "legacy.daemon.patch_missing_summary",
         "伺服器未回傳補丁，也未給出跳過原因",
@@ -13840,6 +13868,7 @@ println!(\"{message}\");",
         "依 Git 索引列舉工作區檔案，介面保持可互動",
     ),
     ("legacy.panel.files_loading_title", "正在讀取檔案樹"),
+    ("legacy.panel.files_reason_separator", " / "),
     (
         "legacy.panel.files_truncated_hint",
         "展開具體目錄依前綴重新載入，或清理未追蹤檔案後重新整理",
@@ -15083,7 +15112,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1484] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1487] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -15748,6 +15777,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1484] = [
         "legacy.daemon.f.untracked_paths_note",
         "{count} untracked/ignored paths excluded from comparison",
     ),
+    ("legacy.daemon.files_incomplete_separator", ", "),
     (
         "legacy.daemon.handshake_closed",
         "The daemon closed the connection during handshake",
@@ -15809,6 +15839,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1484] = [
         "legacy.daemon.not_connected_remediation",
         "Wait for Daemon connected in the status bar and retry, or click Reconnect in the status bar",
     ),
+    ("legacy.daemon.notice_separator", "; "),
     (
         "legacy.daemon.patch_missing_summary",
         "The server returned no patch and no skip reason",
@@ -17255,6 +17286,7 @@ println!(\"{message}\");",
         "Enumerating workspace files from the Git index; the UI stays interactive",
     ),
     ("legacy.panel.files_loading_title", "Loading file tree"),
+    ("legacy.panel.files_reason_separator", ", "),
     (
         "legacy.panel.files_truncated_hint",
         "Expand a specific directory to reload by prefix, or clean untracked files and refresh",

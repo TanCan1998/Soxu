@@ -259,8 +259,8 @@ pub fn settings_field_action(event: TextInputEvent, text: &str) -> WorkbenchActi
         TextInputEvent::Changed => WorkbenchAction::SetSettingsQuery(text.to_owned()),
         TextInputEvent::Submitted => WorkbenchAction::Notify {
             level: ToastLevel::Warning,
-            title: SETTINGS_SUBMIT_BOUNDARY_TITLE.to_owned(),
-            detail: Some(SETTINGS_SUBMIT_BOUNDARY_DETAIL.to_owned()),
+            title: SETTINGS_SUBMIT_BOUNDARY_TITLE,
+            detail: Some(SETTINGS_SUBMIT_BOUNDARY_DETAIL),
         },
         TextInputEvent::Cancelled => WorkbenchAction::Escape,
     }

@@ -794,7 +794,7 @@ fn checkpoints_reject_wrong_payloads_and_ignore_compares_after_base_changes(
         .update(cx, |shell, _, cx| {
             assert!(matches!(
                 shell.state.right_panel.diff.checkpoint_load,
-                CheckpointListState::Failed { .. }
+                CheckpointListState::Failed { .. } | CheckpointListState::Localized(_)
             ));
             assert!(shell.state.right_panel.diff.checkpoints.is_empty());
             shell.request_checkpoints(cx);

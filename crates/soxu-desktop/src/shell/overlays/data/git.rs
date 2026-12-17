@@ -67,6 +67,7 @@ impl CommitData {
         self.revision = self.revision.wrapping_add(1);
         self.preview = Load::Idle;
         self.error = None;
+        self.error_source = None;
     }
 
     pub(in crate::shell) fn toggle(&mut self, path: &str) -> bool {
@@ -230,6 +231,7 @@ impl RewindData {
         self.preview = Load::Idle;
         self.acknowledged = None;
         self.error = None;
+        self.error_source = None;
     }
 
     pub(in crate::shell) fn begin_preview(&mut self) {

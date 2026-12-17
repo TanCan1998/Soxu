@@ -26,10 +26,64 @@ pub struct RightPanelEmpty {
     pub remediation: Option<String>,
 }
 
-impl RightPanelEmpty {
-    /// 语言切换后就地重渲染标题、说明与修复建议。
-    pub fn relocalize(&mut self) {
-        // 外部错误原文保持逐字不变。
+/// UI 生成的右栏提示（标题/分段说明/处置建议）显式结构化来源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalizedNoticeText {
+    /// 标题来源。
+    pub(crate) title: crate::i18n::LocalizedSource,
+    /// 说明分段来源（按当前语言分隔符拼接）。
+    pub(crate) description_parts: Vec<crate::i18n::LocalizedSource>,
+    /// 说明分段分隔符词典键。
+    pub(crate) description_separator: &'static str,
+    /// 处置建议来源。
+    pub(crate) remediation: Option<crate::i18n::LocalizedSource>,
+}
+
+impl LocalizedNoticeText {
+    pub(crate) fn new(
+        title: crate::i18n::LocalizedSource,
+        description_parts: Vec<crate::i18n::LocalizedSource>,
+        description_separator: &'static str,
+        remediation: Option<crate::i18n::LocalizedSource>,
+    ) -> Self {
+        Self {
+            title,
+            description_parts,
+            description_separator,
+            remediation,
+        }
+    }
+
+    fn description(&self) -> String {
+        let separator = crate::i18n::tr(self.description_separator);
+        self.description_parts
+            .iter()
+            .map(crate::i18n::LocalizedSource::render)
+            .collect::<Vec<_>>()
+            .join(separator)
+    }
+
+    /// 按当前语言渲染为右栏提示。
+    pub(crate) fn render_empty(&self) -> RightPanelEmpty {
+        RightPanelEmpty {
+            title: self.title.render(),
+            description: self.description(),
+            is_error: false,
+            remediation: self
+                .remediation
+                .as_ref()
+                .map(crate::i18n::LocalizedSource::render),
+        }
+    }
+
+    /// 语言切换时就地刷新已存储的提示文案。
+    pub(crate) fn relocalize_into(&self, target: &mut RightPanelEmpty) {
+        target.title = self.title.render();
+        target.description = self.description();
+        target.remediation = self
+            .remediation
+            .as_ref()
+            .map(crate::i18n::LocalizedSource::render);
     }
 }
 

@@ -498,7 +498,7 @@ impl FileTree {
         Some(RightPanelEmpty {
             title: copy::FILES_TRUNCATED_TITLE.to_owned(),
             description: copy::files_truncated_desc(
-                &reasons.join(" / "),
+                &reasons.join(crate::i18n::tr("legacy.panel.files_reason_separator")),
                 SERVER_TREE_ENTRY_CAP,
                 SERVER_TREE_BYTE_CAP / (1024 * 1024),
                 SERVER_TREE_DEPTH_CAP,

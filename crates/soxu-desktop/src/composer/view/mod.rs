@@ -137,7 +137,7 @@ pub enum ComposerEvent {
     /// 变更药丸：切右栏 Diff 并聚焦。
     FocusDiff,
     /// 明确不可用或需要用户处理的内联提示。
-    Notice { message: String },
+    Notice { message: LocalizedStr },
     /// 断线时无法发送的操作，连接提示仍由连接状态派生。
     OfflineNotice { message: LocalizedStr },
 }

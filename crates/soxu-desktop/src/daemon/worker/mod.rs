@@ -27,7 +27,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use soxu_protocol::RpcCommand;
 
 use super::endpoint::DaemonEndpoint;
-use super::requests::{RequestOutcome, disconnected_error, not_connected_error};
+use super::requests::{disconnected_outcome, not_connected_outcome};
 use super::retry::{RetryLadder, RetryPolicy};
 use super::runtime::DaemonUpdate;
 use super::status::{ConnectionState, DaemonStatus};
@@ -158,13 +158,8 @@ async fn connect_loop(
                     }
                 }
                 let pending = session.take_inflight();
-                match deliver_failures(
-                    updates,
-                    commands,
-                    pending,
-                    RequestOutcome::Transport(Box::new(disconnected_error(&reason))),
-                )
-                .await
+                match deliver_failures(updates, commands, pending, disconnected_outcome(&reason))
+                    .await
                 {
                     FailureDelivery::Delivered { reconnect } => {
                         reconnect_requested |= reconnect;
@@ -265,7 +260,7 @@ async fn connect_loop(
                             updates,
                             commands,
                             vec![request_id],
-                            RequestOutcome::Transport(Box::new(not_connected_error())),
+                            not_connected_outcome(),
                         )
                         .await;
                     }
@@ -286,13 +281,9 @@ async fn park(
             Some(WorkerCommand::ReconnectNow) => return true,
             Some(WorkerCommand::Shutdown) | None => return false,
             Some(WorkerCommand::Request { request_id, .. }) => {
-                let _ = deliver_failures(
-                    updates,
-                    commands,
-                    vec![request_id],
-                    RequestOutcome::Transport(Box::new(not_connected_error())),
-                )
-                .await;
+                let _ =
+                    deliver_failures(updates, commands, vec![request_id], not_connected_outcome())
+                        .await;
             }
         }
     }

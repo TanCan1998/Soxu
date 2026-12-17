@@ -374,10 +374,10 @@ pub enum WorkbenchAction {
     Notify {
         /// 级别。
         level: ToastLevel,
-        /// 主文案。
-        title: String,
-        /// 详细文案。
-        detail: Option<String>,
+        /// 主文案（UI 词典键，展示时按当前语言渲染）。
+        title: crate::i18n::LocalizedStr,
+        /// 详细文案（UI 词典键）。
+        detail: Option<crate::i18n::LocalizedStr>,
     },
     /// 手动关闭一条 Toast。
     DismissToast(u64),
