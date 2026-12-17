@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use chrono::Utc;
 use gpui::{
-    EntityInputHandler, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext, Window,
-    WindowHandle, px,
+    Bounds, Context, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, Render,
+    ScrollDelta, ScrollEvent, ScrollSource, Styled, TestAppContext, TouchPhase, VisualTestContext,
+    Window, WindowHandle, div, point, prelude::*, px,
 };
 use soxu_protocol::{
     AgentCapabilityDescriptor, ComposerChipKind, ModelDescriptor, PermissionLevel,
@@ -15,6 +16,7 @@ use soxu_protocol::{
 };
 
 use super::keys::{ctrl_enter_stroke, ctrl_shift_enter_stroke, interrupt_enter_stroke};
+use super::overlays::place_overlay;
 use super::support;
 use super::*;
 use crate::composer::keys::KeyStroke;
@@ -1307,4 +1309,368 @@ fn composer_mode_group_is_unique_across_widths(cx: &mut TestAppContext) {
             "宽度 {width} 下脚条不得渲染重复的模式组"
         );
     }
+}
+
+/// 宿主输入舱测试壳：复刻工作台 `Titlebar(48) + Body + Statusbar(30)` 纵向骨架，
+/// 输入舱贴在主体底部并通过 `with_cache_slot` 回填真实高度（#393 浮层定位回归）。
+struct ComposerHost {
+    composer: Entity<ComposerView>,
+}
+
+impl ComposerHost {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner = cx.entity_id();
+        let composer = cx.new(|cx| ComposerView::new(window, cx).with_cache_slot(owner));
+        Self { composer }
+    }
+}
+
+impl Render for ComposerHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let titlebar = px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX);
+        let statusbar = px(crate::tokens::sizing::STATUSBAR_HEIGHT_PX);
+        let body_height = (window.viewport_size().height - titlebar - statusbar).max(px(0.0));
+        let composer_height = self.composer.read(cx).cached_height().min(body_height);
+        let mut composer_bounds = div()
+            .w_full()
+            .h(composer_height)
+            .flex_none()
+            .min_w_0()
+            .debug_selector(|| "host-composer-slot".into());
+        let composer = self
+            .composer
+            .clone()
+            .cached(composer_bounds.style().clone());
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(titlebar)
+                    .debug_selector(|| "host-titlebar".into()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .h(body_height)
+                    .flex_none()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().w_full())
+                    .child(composer_bounds.child(composer)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(statusbar)
+                    .debug_selector(|| "host-statusbar".into()),
+            )
+    }
+}
+
+/// 打开带真实工作台纵向骨架的输入舱宿主并回填测试能力数据。
+fn open_composer_host(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+) -> (
+    WindowHandle<ComposerHost>,
+    Entity<ComposerView>,
+    &'static mut VisualTestContext,
+) {
+    init_test_app(cx);
+    let handle = cx.open_window(gpui::size(px(width), px(height)), ComposerHost::new);
+    let composer = handle
+        .read_with(cx, |host, _| host.composer.clone())
+        .expect("宿主输入舱可读");
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    composer.update_in(visual, seed_active_session);
+    composer.update_in(visual, |view, _window, cx| {
+        view.agents = vec![agent("codex", true, true), agent("pi", true, true)];
+        view.models = vec![model(vec![
+            ThinkingEffort::Low,
+            ThinkingEffort::Medium,
+            ThinkingEffort::High,
+        ])];
+        cx.notify();
+    });
+    settle_frames(visual);
+    settle_frames(visual);
+    (handle, composer, visual)
+}
+
+fn show_menu(composer: &Entity<ComposerView>, visual: &mut VisualTestContext, menu: ComposerMenu) {
+    composer.update_in(visual, |view, _window, cx| {
+        view.autocomplete = None;
+        view.menu = menu;
+        cx.notify();
+    });
+    settle_frames(visual);
+}
+
+fn show_autocomplete(composer: &Entity<ComposerView>, visual: &mut VisualTestContext) {
+    composer.update_in(visual, |view, window, cx| {
+        view.menu = ComposerMenu::None;
+        view.editor_entity()
+            .update(cx, |editor, cx| editor.set_value("/", window, cx));
+        view.on_text_changed("/".to_owned(), window, cx);
+    });
+    settle_frames(visual);
+}
+
+fn overlay_selector(menu: ComposerMenu) -> &'static str {
+    match menu {
+        ComposerMenu::Picker => "composer-picker-surface",
+        ComposerMenu::Stats => "composer-stats-surface",
+        ComposerMenu::Plus | ComposerMenu::Permission | ComposerMenu::Handoff => {
+            "composer-menu-surface"
+        }
+        ComposerMenu::None => unreachable!("空菜单没有浮层"),
+    }
+}
+
+/// 浮层统一几何契约：面板不侵入标题栏/窗口控制簇、bounds 在窗口内、
+/// 稳定宽度 `min(POPOVER_WIDTH_PX, W-16)`，底边锚在输入舱上沿上方 `POPOVER_GAP_PX`。
+fn assert_overlay_inside_workbench(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    width: f32,
+    height: f32,
+) -> Bounds<gpui::Pixels> {
+    let surface = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("浮层 {selector} 必须渲染"));
+    let titlebar = visual
+        .debug_bounds("host-titlebar")
+        .expect("宿主标题栏必须渲染");
+    let slot = visual
+        .debug_bounds("host-composer-slot")
+        .expect("宿主输入舱槽位必须渲染");
+    assert!(
+        surface.size.width > px(0.0) && surface.size.height > px(0.0),
+        "{selector} 必须有真实几何：{surface:?}"
+    );
+    assert!(
+        surface.left() >= px(0.0) && surface.right() <= px(width),
+        "{selector} 横向越界：{surface:?} vs {width}"
+    );
+    assert!(
+        surface.top() >= px(0.0) && surface.bottom() <= px(height),
+        "{selector} 纵向越界：{surface:?} vs {height}"
+    );
+    assert!(
+        surface.top() >= titlebar.bottom(),
+        "{selector} 不得侵入标题栏：{surface:?} vs {titlebar:?}"
+    );
+    assert!(
+        !surface.intersects(&titlebar),
+        "{selector} 不得遮挡标题栏：{surface:?} vs {titlebar:?}"
+    );
+    let controls_width = px(crate::tokens::sizing::WINDOW_CONTROL_WIDTH_PX * 3.0);
+    let controls = Bounds {
+        origin: point(px(width) - controls_width, px(0.0)),
+        size: gpui::size(
+            controls_width,
+            px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX),
+        ),
+    };
+    assert!(
+        !surface.intersects(&controls),
+        "{selector} 不得覆盖窗口控制簇：{surface:?} vs {controls:?}"
+    );
+    let expected_width =
+        crate::composer::spec::POPOVER_WIDTH_PX.min(width - crate::tokens::spacing::SPACE_4_PX);
+    assert!(
+        (surface.size.width - px(expected_width)).abs() <= px(1.0),
+        "{selector} 必须采用稳定浮层宽度 {expected_width}px：{surface:?}"
+    );
+    let expected_gap = px(crate::composer::spec::POPOVER_GAP_PX);
+    assert!(
+        (slot.top() - surface.bottom() - expected_gap).abs() <= px(1.5),
+        "{selector} 底边必须锚定在输入舱上沿上方 {expected_gap:?}：{surface:?} vs {slot:?}"
+    );
+    surface
+}
+
+/// `place_overlay` 纯几何契约：800×480 与 1280×720 下不越过安全顶边、锚在输入舱上方。
+#[test]
+fn place_overlay_keeps_panels_below_titlebar_and_above_composer() {
+    let titlebar = px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX);
+    let narrow = place_overlay(
+        gpui::size(px(800.0), px(480.0)),
+        px(140.0),
+        crate::composer::spec::POPOVER_WIDTH_PX,
+    );
+    assert_eq!(narrow.width, px(320.0));
+    assert_eq!(narrow.x, px(240.0));
+    assert_eq!(narrow.bottom, px(302.0));
+    assert_eq!(narrow.max_height, px(244.0));
+    assert!(
+        narrow.bottom - narrow.max_height - px(2.0) >= titlebar,
+        "窄视口浮层顶部必须避开标题栏：{narrow:?}"
+    );
+
+    let desktop = place_overlay(
+        gpui::size(px(1280.0), px(720.0)),
+        px(160.0),
+        crate::composer::spec::POPOVER_WIDTH_PX,
+    );
+    assert_eq!(desktop.width, px(320.0));
+    assert_eq!(desktop.x, px(480.0));
+    assert_eq!(desktop.bottom, px(522.0));
+    assert_eq!(desktop.max_height, px(464.0));
+    assert!(desktop.bottom - desktop.max_height - px(2.0) >= titlebar);
+
+    let ultra_narrow = place_overlay(gpui::size(px(320.0), px(480.0)), px(140.0), 320.0);
+    assert_eq!(ultra_narrow.width, px(304.0));
+    assert_eq!(ultra_narrow.x, px(8.0));
+    assert_eq!(ultra_narrow.x + ultra_narrow.width, px(312.0));
+}
+
+/// 全部输入舱浮层（`+`/权限/移交/统计/选择器/补全）在两个目标视口下共用统一外壳几何。
+#[gpui::test]
+fn composer_overlays_share_surface_geometry_at_both_viewports(cx: &mut TestAppContext) {
+    for (width, height) in [(1280.0_f32, 720.0_f32), (800.0, 480.0)] {
+        let (_handle, composer, visual) = open_composer_host(cx, width, height);
+        for menu in [
+            ComposerMenu::Plus,
+            ComposerMenu::Permission,
+            ComposerMenu::Handoff,
+            ComposerMenu::Stats,
+            ComposerMenu::Picker,
+        ] {
+            show_menu(&composer, visual, menu);
+            assert_overlay_inside_workbench(visual, overlay_selector(menu), width, height);
+            show_menu(&composer, visual, ComposerMenu::None);
+        }
+        show_autocomplete(&composer, visual);
+        assert_overlay_inside_workbench(visual, "composer-autocomplete-surface", width, height);
+        composer.update_in(visual, |view, _window, cx| {
+            view.autocomplete = None;
+            view.menu = ComposerMenu::None;
+            cx.notify();
+        });
+        settle_frames(visual);
+    }
+}
+
+/// 800×480：`+` 菜单超出可用高度时启用内部滚动，滚动后末项可点击并真实插入命令。
+#[gpui::test]
+fn plus_menu_scrolls_last_item_into_view_and_click_lands_at_800x480(cx: &mut TestAppContext) {
+    let (_handle, composer, visual) = open_composer_host(cx, 800.0, 480.0);
+    click_selector(visual, "composer-plus");
+    settle_frames(visual);
+    let surface = visual
+        .debug_bounds("composer-menu-surface")
+        .expect("`+` 菜单必须渲染");
+    let titlebar = visual
+        .debug_bounds("host-titlebar")
+        .expect("宿主标题栏必须渲染");
+    assert!(
+        surface.top() >= titlebar.bottom(),
+        "`+` 菜单不得被钳到标题栏：{surface:?} vs {titlebar:?}"
+    );
+
+    let last: &'static str = "plus-item:shortcut.check-all";
+    let before = visual.debug_bounds(last).expect("末项必须存在于菜单布局中");
+    assert!(
+        before.bottom() > surface.bottom(),
+        "800×480 下 `+` 菜单应超出可用高度并启用内部滚动：{before:?} vs {surface:?}"
+    );
+
+    let pointer = surface.center();
+    visual.simulate_mouse_move(pointer, None, Modifiers::default());
+    visual.simulate_event(ScrollEvent {
+        position: pointer,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-240.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    settle_frames(visual);
+
+    let after = visual.debug_bounds(last).expect("滚动后末项仍应存在布局");
+    assert!(
+        after.top() >= surface.top() - px(0.5) && after.bottom() <= surface.bottom() + px(0.5),
+        "滚动后末项必须完整落入可视表面：{after:?} vs {surface:?}"
+    );
+    assert!(
+        after.bottom() < before.bottom(),
+        "滚动后末项必须上移到可视区：{after:?} vs {before:?}"
+    );
+
+    visual.simulate_click(after.center(), Modifiers::none());
+    settle_frames(visual);
+    composer.update_in(visual, |view, _window, cx| {
+        assert_eq!(view.draft_text(cx), "/check-all ");
+        assert_eq!(view.menu, ComposerMenu::None);
+    });
+}
+
+/// 800×480：`+` 菜单仍可通过 Tab/Enter 键盘导航到可见项并插入命令、还焦编辑器。
+#[gpui::test]
+fn plus_menu_stays_keyboard_operable_at_800x480(cx: &mut TestAppContext) {
+    let (_handle, composer, visual) = open_composer_host(cx, 800.0, 480.0);
+    let plus_focus = composer
+        .update_in(visual, |view, _window, _cx| {
+            view.control_focuses.get("composer-plus").cloned()
+        })
+        .expect("`+` 按钮应有稳定焦点句柄");
+    let reached_plus = visual.update(|window, cx| {
+        for _ in 0..64 {
+            if plus_focus.is_focused(window) {
+                return true;
+            }
+            window.focus_next(cx);
+        }
+        plus_focus.is_focused(window)
+    });
+    assert!(reached_plus, "Tab 顺序必须能到达 `+` 按钮");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    settle_frames(visual);
+
+    let surface = visual
+        .debug_bounds("composer-menu-surface")
+        .expect("Enter 应打开 `+` 菜单");
+    let titlebar = visual
+        .debug_bounds("host-titlebar")
+        .expect("宿主标题栏必须渲染");
+    assert!(
+        surface.top() >= titlebar.bottom(),
+        "键盘打开的 `+` 菜单不得侵入标题栏：{surface:?} vs {titlebar:?}"
+    );
+
+    let plan_focus = composer
+        .update_in(visual, |view, _window, _cx| {
+            view.control_focuses.get("plus-menu:shortcut.plan").cloned()
+        })
+        .expect("`/plan` 菜单项应渲染并可聚焦");
+    let reached_plan = visual.update(|window, cx| {
+        for _ in 0..64 {
+            if plan_focus.is_focused(window) {
+                return true;
+            }
+            window.focus_next(cx);
+        }
+        plan_focus.is_focused(window)
+    });
+    assert!(reached_plan, "Tab 顺序必须能到达 `/plan` 菜单项");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    settle_frames(visual);
+
+    composer.update_in(visual, |view, window, cx| {
+        assert_eq!(view.draft_text(cx), "/plan ");
+        assert_eq!(view.menu, ComposerMenu::None);
+        assert!(
+            view.editor().read(cx).focus_handle(cx).is_focused(window),
+            "插入斜杠命令后焦点必须回到编辑器"
+        );
+    });
 }
