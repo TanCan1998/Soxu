@@ -7,9 +7,10 @@
 //! 具体面板：一体化选择器与统计详单在 `panels.rs`，`+`/权限/移交在 `menus.rs`。
 
 use gpui::{
-    AnyElement, Div, ElementId, IntoElement, ParentElement, Pixels, Point, SharedString, Styled,
-    Window, div, point, prelude::*, px,
+    Anchor, AnyElement, Div, ElementId, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    Window, anchored, deferred, div, point, prelude::*, px,
 };
+use soxu_ui::scrollbar::ScrollArea;
 use soxu_ui::{Icon, popup};
 
 use super::keys::activate_control;
@@ -19,7 +20,7 @@ use crate::composer::autocomplete::AutocompleteKind;
 use crate::composer::{picker, spec};
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, sizing, spacing, typography};
 
 impl ComposerView {
     /// 打开中的浮层统一出口：`None` 表示没有浮层。
@@ -30,54 +31,36 @@ impl ComposerView {
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> Option<AnyElement> {
+        let placement = place_overlay(
+            window.viewport_size(),
+            self.cached_height(),
+            spec::POPOVER_WIDTH_PX,
+        );
         if let Some(auto) = self.autocomplete.clone() {
-            let height = px(
-                spec::AUTOCOMPLETE_ROW_HEIGHT_PX * auto.visible_rows() as f32 + spacing::SPACE_8_PX,
-            );
-            let anchor = self.overlay_anchor(window, spec::POPOVER_WIDTH_PX, height);
             let panel = self.autocomplete_panel(&auto, palette, cx);
             return Some(anchored_panel(
                 "composer-autocomplete",
-                anchor,
+                placement,
                 panel,
+                palette,
                 "composer-autocomplete-surface",
                 cx,
             ));
         }
-        let (id, height, debug) = match self.menu {
+        let (id, debug) = match self.menu {
             ComposerMenu::None => return None,
-            ComposerMenu::Picker => (
-                "composer-picker-popover",
-                spec::POPOVER_HEIGHT_PX,
-                "composer-picker-surface",
-            ),
-            ComposerMenu::Stats => (
-                "composer-stats-popover",
-                spec::MENU_MAX_HEIGHT_PX,
-                "composer-stats-surface",
-            ),
-            ComposerMenu::Plus | ComposerMenu::Permission | ComposerMenu::Handoff => (
-                "composer-menu-popover",
-                spec::MENU_MAX_HEIGHT_PX,
-                "composer-menu-surface",
-            ),
+            ComposerMenu::Picker => ("composer-picker-popover", "composer-picker-surface"),
+            ComposerMenu::Stats => ("composer-stats-popover", "composer-stats-surface"),
+            ComposerMenu::Plus | ComposerMenu::Permission | ComposerMenu::Handoff => {
+                ("composer-menu-popover", "composer-menu-surface")
+            }
         };
-        let anchor = self.overlay_anchor(window, spec::POPOVER_WIDTH_PX, px(height));
         let panel = match self.menu {
             ComposerMenu::Picker => self.picker_panel(snap, palette, cx),
             ComposerMenu::Stats => self.stats_panel(snap, palette, cx),
             _ => self.menu_panel(snap, palette, cx),
         };
-        Some(anchored_panel(id, anchor, panel, debug, cx))
-    }
-
-    /// 输入舱上沿锚点：水平居中、垂直方向按估算高度向上生长。
-    fn overlay_anchor(&self, window: &Window, width_px: f32, height_px: Pixels) -> Point<Pixels> {
-        let viewport = window.viewport_size();
-        let x = ((viewport.width - px(width_px)) / 2.0).max(px(spacing::SPACE_2_PX));
-        let y = (viewport.height - self.cached_height() - height_px - px(spec::POPOVER_GAP_PX))
-            .max(px(spacing::SPACE_2_PX));
-        point(x, y)
+        Some(anchored_panel(id, placement, panel, palette, debug, cx))
     }
 
     /// 补全弹层：最多 8 行、每行 34px，命中项高亮。
@@ -162,32 +145,97 @@ impl ComposerView {
     }
 }
 
-/// 把面板包成「点外关闭 + 穿透阻断」的锚定浮层。
+/// 输入舱锚定浮层的窗口内几何：底边锚在输入舱上沿上方，高度受安全顶边约束。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct OverlayPlacement {
+    /// 浮层左上角横坐标（视口居中并保留两侧边距）。
+    pub(super) x: Pixels,
+    /// 浮层底边纵坐标（`BottomLeft` 锚点位置）。
+    pub(super) bottom: Pixels,
+    /// 浮层稳定宽度（不超视口可用宽度）。
+    pub(super) width: Pixels,
+    /// 浮层内容最大高度；超出后由内部滚动条承接。
+    pub(super) max_height: Pixels,
+}
+
+/// 计算输入舱浮层位置：水平居中，底边贴近输入舱上沿，顶部避开标题栏与控制簇。
+///
+/// 工作台宿主中输入舱位于状态横梁之上，因此输入舱上沿 = 视口高 − 状态栏 − 输入舱实测高。
+/// 安全顶边保留标题栏高度与 `8px` 边距，确保浮层不会盖住标题栏/窗口控制簇。
+pub(super) fn place_overlay(
+    viewport: gpui::Size<Pixels>,
+    composer_height: Pixels,
+    preferred_width_px: f32,
+) -> OverlayPlacement {
+    let margin = px(spacing::SPACE_2_PX);
+    let safe_top = px(sizing::TITLEBAR_HEIGHT_PX) + margin;
+    let composer_top =
+        (viewport.height - px(sizing::STATUSBAR_HEIGHT_PX) - composer_height).max(px(0.0));
+    let bottom = (composer_top - px(spec::POPOVER_GAP_PX)).max(safe_top);
+    // 外框上下各 `1px` 描边计入总高，从可用高度中预留 `2px`。
+    let available = (bottom - safe_top - px(spacing::SPACE_HALF_PX)).max(px(0.0));
+    let inner_width = (viewport.width - px(spacing::SPACE_4_PX)).max(px(0.0));
+    let width = px(preferred_width_px).min(inner_width);
+    let x = margin + ((inner_width - width) / 2.0).max(px(0.0));
+    OverlayPlacement {
+        x,
+        bottom,
+        width,
+        max_height: available,
+    }
+}
+
+/// 把面板包成统一表面外壳 + 内部滚动 + 点外关闭 + 穿透阻断的锚定浮层。
+///
+/// 表面令牌：`surface_floating` 底、`border_strong` 1px 内聚描边、`radius.md` 圆角；
+/// 纯黑规范禁止外阴影，层级由亮度阶差与描边表达。全部输入舱浮层（`+`/权限/移交/
+/// 补全/选择器/统计）共用此入口，保证背景、边界与宽度一致。
 fn anchored_panel(
     id: &'static str,
-    anchor: Point<Pixels>,
+    placement: OverlayPlacement,
     panel: Div,
+    palette: &Palette,
     debug_selector: &'static str,
     cx: &mut gpui::Context<ComposerView>,
 ) -> AnyElement {
     let weak = cx.weak_entity();
+    let content = div()
+        .id(ElementId::Name(SharedString::from(format!("{id}-scroll"))))
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .w_full()
+        .child(panel);
     let surface = div()
         .occlude()
         .flex()
         .flex_col()
         .min_w_0()
-        .w_full()
+        .w(placement.width)
+        .bg(palette.surface_floating)
+        .border_1()
+        .border_color(palette.border_strong)
+        .rounded(px(radius::RADIUS_MD_PX))
+        .overflow_hidden()
+        .text_color(palette.text_primary)
         .debug_selector(move || debug_selector.to_owned())
-        .child(panel);
-    popup::floating(
-        anchor,
-        popup::dismissible(
-            ElementId::Name(SharedString::from(id)),
-            surface,
-            move |_window, cx| {
-                let _ = weak.update(cx, |view, cx| view.close_menu(cx));
-            },
-        ),
+        .child(
+            ScrollArea::new(SharedString::from(format!("{id}-scroll-area")), content)
+                .max_height(placement.max_height),
+        );
+    let dismissible = popup::dismissible(
+        ElementId::Name(SharedString::from(id)),
+        surface,
+        move |_window, cx| {
+            let _ = weak.update(cx, |view, cx| view.close_menu(cx));
+        },
+    );
+    deferred(
+        anchored()
+            .anchor(Anchor::BottomLeft)
+            .position(point(placement.x, placement.bottom))
+            .snap_to_window_with_margin(px(spacing::SPACE_2_PX))
+            .child(dismissible),
     )
     .into_any_element()
 }
