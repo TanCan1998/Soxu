@@ -1231,6 +1231,66 @@ fn running_enter_matrix_respects_selected_mode_and_never_stops_on_empty(cx: &mut
     ));
 }
 
+/// 键盘路径：Tab 到 `+` 按钮 → Enter 打开菜单 → Tab 到 `/plan` → Enter 插入命令并把焦点交回编辑器。
+#[gpui::test]
+fn plus_menu_slash_shortcut_is_keyboard_operable_and_returns_focus_to_editor(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+    let plus_focus = handle
+        .update(cx, |view, _, _| {
+            view.control_focuses.get("composer-plus").cloned()
+        })
+        .expect("输入舱可读")
+        .expect("`+` 按钮应有稳定焦点句柄");
+    let reached_plus = visual.update(|window, cx| {
+        for _ in 0..64 {
+            if plus_focus.is_focused(window) {
+                return true;
+            }
+            window.focus_next(cx);
+        }
+        plus_focus.is_focused(window)
+    });
+    assert!(reached_plus, "Tab 顺序必须能到达 `+` 按钮");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    settle_frames(visual);
+
+    let plan_focus = handle
+        .update(cx, |view, _, _| {
+            view.control_focuses.get("plus-menu:shortcut.plan").cloned()
+        })
+        .expect("输入舱可读")
+        .expect("`/plan` 菜单项应渲染并可聚焦");
+    let reached_plan = visual.update(|window, cx| {
+        for _ in 0..64 {
+            if plan_focus.is_focused(window) {
+                return true;
+            }
+            window.focus_next(cx);
+        }
+        plan_focus.is_focused(window)
+    });
+    assert!(reached_plan, "Tab 顺序必须能到达 `/plan` 菜单项");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    settle_frames(visual);
+
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(view.draft_text(cx), "/plan ");
+            assert_eq!(view.menu, ComposerMenu::None);
+            assert!(
+                view.editor().read(cx).focus_handle(cx).is_focused(window),
+                "插入斜杠命令后焦点必须回到编辑器"
+            );
+        })
+        .expect("输入舱可读");
+}
+
 /// 宽窄布局共用唯一可操作的投递方式组，脚条不再渲染重复分组。
 #[gpui::test]
 fn composer_mode_group_is_unique_across_widths(cx: &mut TestAppContext) {

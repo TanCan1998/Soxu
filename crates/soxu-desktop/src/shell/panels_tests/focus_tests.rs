@@ -104,6 +104,101 @@ fn focus_is(
 }
 
 #[gpui::test]
+fn high_risk_approval_does_not_steal_focus_from_left_drawer_and_focuses_after_close(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    seed_active_shell_session(&window, cx, "approval-left-drawer");
+    settle_host(visual);
+    visual.simulate_keystrokes("ctrl-b");
+    settle_host(visual);
+    let (drawer_focus, drawer_open) = window
+        .update(cx, |shell, window, cx| {
+            (
+                shell.left_drawer_focus.clone(),
+                shell.state.overlay.left_drawer_open()
+                    && shell.left_drawer_focus.contains_focused(window, cx),
+            )
+        })
+        .expect("左抽屉状态可读");
+    assert!(drawer_open, "窄视口 Ctrl+B 应打开左抽屉并收拢焦点");
+
+    send_high_risk_approval(&window, cx, "approval-left-drawer", "a-left-drawer");
+    settle_host(visual);
+    let reject = timeline_reject_focus(&window, cx, "a-left-drawer");
+    assert!(
+        focus_is(&window, cx, &drawer_focus),
+        "左抽屉打开时高危审批不得抢焦"
+    );
+    assert!(!focus_is(&window, cx, &reject));
+
+    visual.simulate_keystrokes("escape");
+    settle_host(visual);
+    assert!(
+        window
+            .update(cx, |shell, _, _| !shell.state.overlay.left_drawer_open())
+            .expect("左抽屉状态可读"),
+        "Esc 应关闭左抽屉"
+    );
+    assert!(
+        focus_is(&window, cx, &reject),
+        "关闭左抽屉后合法场景应补焦到拒绝按钮"
+    );
+}
+
+#[gpui::test]
+fn high_risk_approval_does_not_steal_focus_from_right_drawer_and_focuses_after_close(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1000.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    seed_active_shell_session(&window, cx, "approval-right-drawer");
+    settle_host(visual);
+    visual.simulate_keystrokes("ctrl-j");
+    settle_host(visual);
+    let (drawer_focus, drawer_open) = window
+        .update(cx, |shell, window, cx| {
+            (
+                shell.diff_focus.clone(),
+                shell.state.overlay.right_drawer_open()
+                    && shell.diff_focus.contains_focused(window, cx),
+            )
+        })
+        .expect("右抽屉状态可读");
+    assert!(drawer_open, "中间视口 Ctrl+J 应打开右抽屉并收拢焦点");
+
+    send_high_risk_approval(&window, cx, "approval-right-drawer", "a-right-drawer");
+    settle_host(visual);
+    let reject = timeline_reject_focus(&window, cx, "a-right-drawer");
+    assert!(
+        window
+            .update(cx, |_, window, cx| drawer_focus
+                .contains_focused(window, cx))
+            .expect("窗口可读"),
+        "右抽屉打开时高危审批不得抢走焦点"
+    );
+    assert!(!focus_is(&window, cx, &reject));
+
+    visual.simulate_keystrokes("escape");
+    settle_host(visual);
+    assert!(
+        window
+            .update(cx, |shell, _, _| !shell.state.overlay.right_drawer_open())
+            .expect("右抽屉状态可读"),
+        "Esc 应关闭右抽屉"
+    );
+    assert!(
+        focus_is(&window, cx, &reject),
+        "关闭右抽屉后合法场景应补焦到拒绝按钮"
+    );
+}
+
+#[gpui::test]
 fn high_risk_approval_does_not_steal_focus_from_settings_and_focuses_after_close(
     cx: &mut TestAppContext,
 ) {

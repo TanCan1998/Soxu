@@ -8,12 +8,12 @@ use super::TimelineView;
 
 /// 壳层权威焦点上下文快照（每帧由 `WorkbenchShell::flush_runtime_bindings` 同步）。
 ///
-/// 高危审批卡默认取焦前必须检查：上层弹窗/面板/引导/分诊/调度是否占用前景、
+/// 高危审批卡默认取焦前必须检查：上层弹窗/面板/左右抽屉/引导/分诊/调度是否占用前景、
 /// 终端是否持焦、输入舱是否处于 IME 组合期。该结构只承载壳层权威状态的派生布尔，
 /// 不在时间线内重复维护第二套覆盖层/焦点状态机。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimelineFocusGuard {
-    /// 模态、设置、命令面板、收件分诊、引导或调度面板正在占用前景。
+    /// 模态、设置、命令面板、左右抽屉、收件分诊、引导或调度面板正在占用前景。
     pub overlay_blocking: bool,
     /// 受控终端当前持有键盘焦点。
     pub terminal_focused: bool,

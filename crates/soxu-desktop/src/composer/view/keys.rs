@@ -438,10 +438,14 @@ where
     F: Fn(&mut ComposerView, &mut Window, &mut Context<ComposerView>) + Clone + 'static,
 {
     let focus_ring = palette.border_focus_ring;
-    let element = element
-        .track_focus(focus)
+    // 显式 `track_focus` 不会自动把 `tab_index/tab_stop` 写回句柄，必须在跟踪前配置句柄本体，
+    // 否则控件无法通过 Tab 到达。
+    let tracked_focus = focus
+        .clone()
         .tab_index(tab_order as isize)
-        .tab_stop(enabled)
+        .tab_stop(enabled);
+    let element = element
+        .track_focus(&tracked_focus)
         .focus_visible(move |style| style.border_color(focus_ring));
     if !enabled {
         return element;

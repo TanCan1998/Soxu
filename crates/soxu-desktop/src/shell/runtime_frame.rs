@@ -116,6 +116,8 @@ impl WorkbenchShell {
             overlay_blocking: self.state.overlay.modal_open()
                 || self.state.overlay.palette().is_open()
                 || self.state.overlay.settings().is_open()
+                || self.state.overlay.left_drawer_open()
+                || self.state.overlay.right_drawer_open()
                 || self.state.inbox_open
                 || self.overlay_host.read(cx).onboarding_visible()
                 || self.schedule_panel.is_some(),

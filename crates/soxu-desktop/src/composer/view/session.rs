@@ -475,6 +475,8 @@ impl ComposerView {
         });
         self.on_text_changed(next, window, cx);
         self.menu = ComposerMenu::None;
+        let focus = self.editor().read(cx).focus_handle(cx);
+        focus.focus(window, cx);
         cx.notify();
     }
 }
