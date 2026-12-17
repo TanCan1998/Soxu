@@ -57,6 +57,11 @@ pub enum ListingState {
 }
 
 impl ListingState {
+    /// 是否为缺工作区/会话门控态（依赖就绪后允许自动补取一次）。
+    pub fn retries_when_ready(&self) -> bool {
+        matches!(self, Self::Localized(text) if crate::right_panel::is_auto_retry_gate_text(text))
+    }
+
     /// 语言切换后就地重渲染带显式来源的 UI 文案。
     pub fn relocalize(&mut self) {
         if let Self::Localized(text) = self {
@@ -292,6 +297,26 @@ impl FileTree {
         true
     }
 
+    /// 写入某前缀的终态（能力缺失 / 缺工作区门控 / 发送阶段失败）。
+    ///
+    /// 不要求已有在途令牌；清空令牌使旧在途响应无法覆盖该终态。
+    pub fn set_state(&mut self, prefix: &str, state: ListingState) {
+        let entry = self
+            .listings
+            .entry(prefix.to_owned())
+            .or_insert_with(|| DirectoryListing {
+                prefix: prefix.to_owned(),
+                entries: Vec::new(),
+                state: ListingState::Loading,
+                truncated: false,
+                incomplete: Vec::new(),
+                totals: ListingTotals::default(),
+                token: None,
+            });
+        entry.state = state;
+        entry.token = None;
+    }
+
     /// 把某次在途请求置为终态（失败 / 能力缺失）；陈旧 ID 返回 `false`。
     pub fn settle(&mut self, request_id: &str, state: ListingState) -> bool {
         let Some(listing) = self
@@ -323,17 +348,13 @@ impl FileTree {
     /// 某目录是否需要按前缀补取。
     ///
     /// 规则只有两条：
-    /// 1. 该前缀自己失败/降级过 → 需要重取；
+    /// 1. 该前缀处于「缺工作区/会话」门控态 → 依赖就绪后需要重取；传输/协议/本地
+    ///    发送失败等终态即使保留 `Localized` 换语文案，也不自动重取；
     /// 2. 该前缀此前从未单独请求过 → 只有「祖先清单被截断」时才需要补取；
     ///    祖先清单完整时，子树已经从同一次结果里派生出来，不必再打一次请求。
     pub fn needs_listing(&self, prefix: &str) -> bool {
         match self.listings.get(prefix) {
-            Some(listing) => match &listing.state {
-                ListingState::Loading | ListingState::Ready => false,
-                ListingState::Failed { .. }
-                | ListingState::Unavailable { .. }
-                | ListingState::Localized(_) => true,
-            },
+            Some(listing) => listing.state.retries_when_ready(),
             None => self.may_still_grow(prefix),
         }
     }

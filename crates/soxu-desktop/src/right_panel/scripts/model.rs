@@ -49,6 +49,11 @@ pub enum ScriptsLoadState {
 }
 
 impl ScriptsLoadState {
+    /// 是否为缺工作区/会话门控态（依赖就绪后允许自动补取一次）。
+    pub fn retries_when_ready(&self) -> bool {
+        matches!(self, Self::Localized(text) if crate::right_panel::is_auto_retry_gate_text(text))
+    }
+
     /// 语言切换后就地重渲染带显式来源的 UI 文案。
     pub fn relocalize(&mut self) {
         if let Self::Localized(text) = self {

@@ -714,3 +714,174 @@ fn local_inspector_transport_and_protocol_violation_errors_relocalize(cx: &mut T
     }
     set_runtime_locale("zh-CN");
 }
+
+#[gpui::test]
+fn inspector_send_failures_are_not_auto_retried_by_every_frame(cx: &mut TestAppContext) {
+    set_runtime_locale("zh-CN");
+    let window = open_shell(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.state.inspector.visible = true;
+            shell.state.active_workspace = Some("w".to_owned());
+            shell.daemon.status.capabilities = Some(DaemonFeatureSet::from_features([
+                DaemonFeature::WorkspaceDiff,
+                DaemonFeature::WorkspaceFileTree,
+                DaemonFeature::ManagedScripts,
+            ]));
+
+            // `open_shell` 的首帧已按默认能力写入过初始降级态；重置右栏数据后从 Idle 起测。
+            shell.state.right_panel.diff = Default::default();
+            shell.state.right_panel.files = Default::default();
+            shell.state.right_panel.scripts = Default::default();
+
+            // Diff：连接命令通道已关闭，发送失败必须落终态 `Localized`。
+            let (closed, closed_receiver) = DaemonConnection::recording();
+            drop(closed_receiver);
+            shell.connection = Some(closed);
+            shell.state.right_panel.active = crate::right_panel::RightPanelTab::Diff;
+            shell.ensure_inspector_data(cx);
+            let diff = &shell.state.right_panel.diff.load;
+            assert!(matches!(
+                diff,
+                crate::right_panel::DiffLoadState::Localized(_)
+            ));
+            assert!(!diff.retries_when_ready(), "发送失败不得标记为可自动补取");
+
+            // Files / Scripts：无连接，发送阶段失败必须写回对应前缀/清单状态。
+            shell.connection = None;
+            shell.state.right_panel.active = crate::right_panel::RightPanelTab::Files;
+            shell.ensure_inspector_data(cx);
+            let root_state = &shell
+                .state
+                .right_panel
+                .files
+                .root()
+                .expect("无连接失败也必须写入根清单终态")
+                .state;
+            assert!(matches!(
+                root_state,
+                crate::right_panel::ListingState::Localized(_)
+            ));
+            assert!(!root_state.retries_when_ready());
+
+            shell.state.right_panel.active = crate::right_panel::RightPanelTab::Scripts;
+            shell.ensure_inspector_data(cx);
+            let scripts = &shell.state.right_panel.scripts.load;
+            assert!(matches!(
+                scripts,
+                crate::right_panel::ScriptsLoadState::Localized(_)
+            ));
+            assert!(!scripts.retries_when_ready());
+
+            // 恢复可用连接后连续触发首屏加载：失败终态不得产生任何自动重试请求。
+            let (connection, mut next) = DaemonConnection::recording();
+            shell.connection = Some(connection);
+            for tab in [
+                crate::right_panel::RightPanelTab::Diff,
+                crate::right_panel::RightPanelTab::Files,
+                crate::right_panel::RightPanelTab::Scripts,
+            ] {
+                shell.state.right_panel.active = tab;
+                shell.ensure_inspector_data(cx);
+                shell.ensure_inspector_data(cx);
+            }
+            assert!(
+                next().is_none(),
+                "发送失败终态不得被 ensure_inspector_data 自动重发"
+            );
+            assert!(matches!(
+                shell.state.right_panel.diff.load,
+                crate::right_panel::DiffLoadState::Localized(_)
+            ));
+            assert!(matches!(
+                shell.state.right_panel.files.root().map(|root| &root.state),
+                Some(crate::right_panel::ListingState::Localized(_))
+            ));
+            assert!(matches!(
+                shell.state.right_panel.scripts.load,
+                crate::right_panel::ScriptsLoadState::Localized(_)
+            ));
+        })
+        .expect("失败终态不自动重试");
+    set_runtime_locale("zh-CN");
+}
+
+#[gpui::test]
+fn missing_workspace_gate_auto_retries_once_when_workspace_appears(cx: &mut TestAppContext) {
+    set_runtime_locale("zh-CN");
+    let window = open_shell(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.state.inspector.visible = true;
+            shell.state.active_workspace = None;
+            shell.connection = None;
+            shell.daemon.status.capabilities = Some(DaemonFeatureSet::from_features([
+                DaemonFeature::WorkspaceDiff,
+                DaemonFeature::WorkspaceFileTree,
+                DaemonFeature::ManagedScripts,
+            ]));
+            // `open_shell` 的首帧已按默认能力写入过初始降级态；重置右栏数据后从 Idle 起测。
+            shell.state.right_panel.diff = Default::default();
+            shell.state.right_panel.files = Default::default();
+            shell.state.right_panel.scripts = Default::default();
+
+            shell.state.right_panel.active = crate::right_panel::RightPanelTab::Diff;
+            shell.ensure_inspector_data(cx);
+            assert!(
+                shell.state.right_panel.diff.load.retries_when_ready(),
+                "diff={:?}",
+                shell.state.right_panel.diff.load
+            );
+            shell.state.right_panel.active = crate::right_panel::RightPanelTab::Files;
+            shell.ensure_inspector_data(cx);
+            shell.state.right_panel.active = crate::right_panel::RightPanelTab::Scripts;
+            shell.ensure_inspector_data(cx);
+            assert!(
+                shell.state.right_panel.diff.load.retries_when_ready(),
+                "diff={:?}",
+                shell.state.right_panel.diff.load
+            );
+            assert!(
+                shell
+                    .state
+                    .right_panel
+                    .files
+                    .root()
+                    .is_some_and(|root| root.state.retries_when_ready())
+            );
+            assert!(shell.state.right_panel.scripts.load.retries_when_ready());
+
+            // 依赖就绪后每帧检查只补发一次，进入 Loading 后不再重复。
+            let (connection, mut next) = DaemonConnection::recording();
+            shell.connection = Some(connection);
+            shell.state.active_workspace = Some("w".to_owned());
+            for tab in [
+                crate::right_panel::RightPanelTab::Diff,
+                crate::right_panel::RightPanelTab::Files,
+                crate::right_panel::RightPanelTab::Scripts,
+            ] {
+                shell.state.right_panel.active = tab;
+                shell.ensure_inspector_data(cx);
+                shell.ensure_inspector_data(cx);
+            }
+            let mut count = 0;
+            while next().is_some() {
+                count += 1;
+            }
+            assert_eq!(count, 3, "Diff/Files/Scripts 各只补发一次");
+            assert_eq!(
+                shell.state.right_panel.diff.load,
+                crate::right_panel::DiffLoadState::Loading
+            );
+            assert_eq!(
+                shell.state.right_panel.files.root().map(|root| &root.state),
+                Some(&crate::right_panel::ListingState::Loading)
+            );
+            assert_eq!(
+                shell.state.right_panel.scripts.load,
+                crate::right_panel::ScriptsLoadState::Loading
+            );
+        })
+        .expect("缺工作区门控态就绪后只补发一次");
+    set_runtime_locale("zh-CN");
+}

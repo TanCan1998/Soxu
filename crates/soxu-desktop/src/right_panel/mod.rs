@@ -70,6 +70,16 @@ pub(crate) use terminal::view::terminal_text_layouts;
 pub use terminal::{PtySessionView, PtyState, TerminalState};
 pub use widgets::RightPanelEmpty;
 
+/// 判断结构化 UI 错误是否属于「缺工作区/会话」门控态。
+///
+/// 只有这类状态允许在依赖就绪后由壳层自动补取一次；传输/超时/协议拒绝/本地发送
+/// 失败虽然同样保留 `Localized` 以支持换语，但属于失败终态，不得自动重试。
+pub(crate) fn is_auto_retry_gate_text(text: &crate::i18n::LocalizedErrorText) -> bool {
+    use crate::i18n::text::shell as copy;
+    let key = text.summary_source.key;
+    key == copy::NO_WORKSPACE.key() || key == copy::CHECKPOINT_SESSION_REQUIRED.key()
+}
+
 /// 右栏渲染只依赖动作、还焦和终端尺寸，不依赖工作台全量状态。
 pub(crate) trait PanelHost: Render {
     fn dispatch_panel(

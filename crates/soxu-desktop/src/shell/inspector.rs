@@ -112,6 +112,7 @@ impl WorkbenchShell {
             session_id,
             base: base.clone(),
         };
+        self.state.right_panel.diff.begin_list(None);
         if let Some(request_id) =
             self.send_inspector_request(PendingRequestKind::WorkspaceDiff, command, context, cx)
         {
@@ -207,10 +208,8 @@ impl WorkbenchShell {
             .status
             .supports(DaemonFeature::WorkspaceFileTree)
         {
-            let token = format!("capability:{prefix}");
-            self.state.right_panel.files.begin(&prefix, token.clone());
-            self.state.right_panel.files.settle(
-                &token,
+            self.state.right_panel.files.set_state(
+                &prefix,
                 crate::right_panel::ListingState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::FILE_TREE_UNAVAILABLE,
@@ -222,8 +221,8 @@ impl WorkbenchShell {
             return;
         }
         let Some(workspace_id) = self.active_workspace_id() else {
-            self.state.right_panel.files.settle(
-                "",
+            self.state.right_panel.files.set_state(
+                &prefix,
                 crate::right_panel::ListingState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::NO_WORKSPACE,
@@ -424,15 +423,19 @@ impl WorkbenchShell {
                     }
                 }
             }
-            RequestContext::DirectoryListing { .. } => {
+            RequestContext::DirectoryListing { prefix, .. } => {
                 let state = match source {
                     Some(text) => crate::right_panel::ListingState::Localized(text.clone()),
                     None => inspector::listing_state(error),
                 };
-                self.state
-                    .right_panel
-                    .files
-                    .settle(request_id.unwrap_or(""), state);
+                match request_id {
+                    Some(id) => {
+                        self.state.right_panel.files.settle(id, state);
+                    }
+                    None => {
+                        self.state.right_panel.files.set_state(prefix, state);
+                    }
+                }
             }
             RequestContext::CheckpointList { .. } => {
                 use crate::right_panel::CheckpointListState;

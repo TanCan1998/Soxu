@@ -224,6 +224,7 @@ impl WorkbenchShell {
     /// 1. 从未加载过（`Idle` / 无根清单）；
     /// 2. 上次因「还没有工作区会话/工作区」而降级，但**现在有了** → 自动重试一次。
     ///    首屏快照可能晚于右栏渲染，不重试就会一直停在降级空态（真实缺陷，实机复现过）。
+    ///    只有缺工作区/会话门控态可重试；传输/协议/本地发送失败等终态只走显式重试。
     pub(super) fn sidebar_is_docked(&self, plan: crate::layout::LayoutPlan) -> bool {
         rendered(plan.sidebar) && self.state.sidebar.visible
     }
@@ -256,11 +257,7 @@ impl WorkbenchShell {
         match self.state.right_panel.active {
             crate::right_panel::RightPanelTab::Diff
                 if self.state.right_panel.diff.load == crate::right_panel::DiffLoadState::Idle
-                    || (matches!(
-                        self.state.right_panel.diff.load,
-                        crate::right_panel::DiffLoadState::Unavailable { .. }
-                            | crate::right_panel::DiffLoadState::Localized(_)
-                    ) && diff_ready) =>
+                    || (self.state.right_panel.diff.load.retries_when_ready() && diff_ready) =>
             {
                 self.state.right_panel.diff.begin_list(None);
                 self.request_diff_list(cx);
@@ -275,24 +272,21 @@ impl WorkbenchShell {
             }
             crate::right_panel::RightPanelTab::Files
                 if self.state.right_panel.files.root().is_none()
-                    || (self.state.right_panel.files.root().is_some_and(|root| {
-                        matches!(
-                            root.state,
-                            crate::right_panel::ListingState::Unavailable { .. }
-                                | crate::right_panel::ListingState::Localized(_)
-                        )
-                    }) && has_workspace) =>
+                    || (self
+                        .state
+                        .right_panel
+                        .files
+                        .root()
+                        .is_some_and(|root| root.state.retries_when_ready())
+                        && has_workspace) =>
             {
                 self.request_directory(String::new(), cx);
             }
             crate::right_panel::RightPanelTab::Scripts
                 if self.state.right_panel.scripts.load
                     == crate::right_panel::ScriptsLoadState::Idle
-                    || (matches!(
-                        self.state.right_panel.scripts.load,
-                        crate::right_panel::ScriptsLoadState::Unavailable { .. }
-                            | crate::right_panel::ScriptsLoadState::Localized(_)
-                    ) && has_workspace) =>
+                    || (self.state.right_panel.scripts.load.retries_when_ready()
+                        && has_workspace) =>
             {
                 self.state.right_panel.scripts.begin_list(None);
                 self.request_scripts_list(cx);
@@ -353,6 +347,7 @@ impl WorkbenchShell {
         };
         let command = crate::daemon::inspector::list_scripts_command(&workspace_id);
         let context = RequestContext::ScriptList { workspace_id };
+        self.state.right_panel.scripts.begin_list(None);
         if let Some(request_id) =
             self.send_inspector_request(PendingRequestKind::ScriptsList, command, context, cx)
         {
