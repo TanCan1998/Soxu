@@ -15,6 +15,7 @@ fn flatten_tracks_utf8_byte_ranges_for_links() {
     flatten(
         content,
         &palette,
+        tokens::typography::FONT_MONO,
         RunStyle::body(&palette),
         &mut text,
         &mut runs,
@@ -25,6 +26,37 @@ fn flatten_tracks_utf8_byte_ranges_for_links() {
     assert_eq!(target, "main.rs:12");
     assert_eq!(text.get(range.clone()), Some("main.rs:12"));
     assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+}
+
+#[test]
+fn inline_code_uses_the_effective_family_in_nested_runs() {
+    let palette = Palette::dark();
+    let blocks = super::super::parser::parse("text **`print(123)`**");
+    let [Block::Paragraph(content)] = blocks.as_slice() else {
+        panic!("必须是单个段落");
+    };
+    for (follows, expected) in [(false, "Cascadia Code"), (true, "Inter")] {
+        let config = crate::TypographyConfig {
+            ui_family: "Inter".into(),
+            code_family: "Cascadia Code".into(),
+            code_follows_ui: follows,
+            ..Default::default()
+        };
+        let (mut text, mut runs, mut links) = (String::new(), Vec::new(), Vec::new());
+        flatten(
+            content,
+            &palette,
+            &config.effective_code_family(),
+            RunStyle::body(&palette),
+            &mut text,
+            &mut runs,
+            &mut links,
+        );
+        assert_eq!(text, "text print(123)");
+        assert_eq!(runs[0].font.family.as_ref(), tokens::typography::FONT_SANS);
+        assert_eq!(runs[1].font.family.as_ref(), expected);
+        assert_eq!(runs[1].background_color, Some(palette.semantic_code_wash));
+    }
 }
 
 #[test]

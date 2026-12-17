@@ -418,6 +418,24 @@ impl super::super::WorkbenchShell {
         });
     }
 
+    /// 只更新字体浮层的显示状态，不触发偏好写盘。
+    pub(crate) fn set_settings_font_picker(
+        &mut self,
+        picker: crate::settings::FontPicker,
+        open: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self
+            .state
+            .overlay
+            .settings_mut()
+            .set_font_picker(picker, open)
+        {
+            self.sync_chrome(cx);
+            cx.notify();
+        }
+    }
+
     /// 应用设置补丁：写入草稿后走统一的偏好下发/落盘通道。
     pub(crate) fn apply_settings_patch(
         &mut self,

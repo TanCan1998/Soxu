@@ -16,7 +16,7 @@ use soxu_protocol::{EnvironmentDiagnostics, PairedDeviceSummary};
 use soxu_ui::components::{Button, ButtonVariant, SettingRow};
 
 use super::model::{SettingsSection, field_row};
-use super::state::{SettingsDialog, SettingsPatch};
+use super::state::{FontPicker, SettingsDialog, SettingsPatch};
 use crate::i18n::{LocalizedStr, UiTextId};
 use crate::shell::WorkbenchShell;
 use crate::shell::chrome::ChromeActions;
@@ -93,28 +93,39 @@ pub(super) fn switch_row(
     )
 }
 
-/// 分区内「下拉」行。
-pub(super) fn dropdown_row<L: AsRef<str>>(
-    id: impl UiTextId,
+/// 字体下拉行；展开状态由设置弹窗统一持有。
+pub(super) fn font_dropdown_row<L: AsRef<str>>(
+    ctx: &SectionCtx<'_>,
+    picker: FontPicker,
     title: LocalizedStr,
     description: Option<LocalizedStr>,
     options: &[L],
     selected: usize,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let id = id.ui_id();
+    let control_id = match picker {
+        FontPicker::Interface => "settings-ui-font",
+        FontPicker::Code => "settings-code-font",
+    };
+    let shell = ctx.shell.clone();
     let selected = selected.min(options.len().saturating_sub(1));
     let options: Vec<gpui::SharedString> = options
         .iter()
         .map(|option| gpui::SharedString::from(option.as_ref()))
         .collect();
     field_row(
-        id,
+        title,
         title,
         description,
-        soxu_ui::components::Dropdown::new(id, title.to_string(), options)
+        soxu_ui::components::Dropdown::new(control_id, title.to_string(), options)
             .selected(selected)
-            .on_select(move |index, window, cx| on_select(index, window, cx)),
+            .open(ctx.dialog.font_picker() == Some(picker))
+            .on_toggle(move |open, _, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.set_settings_font_picker(picker, open, cx)
+                });
+            })
+            .on_select(on_select),
     )
 }
 

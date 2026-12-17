@@ -9,6 +9,17 @@ use crate::ui::views::WorkbenchHost;
 use gpui::{EntityInputHandler, Focusable, TestAppContext};
 use soxu_protocol::{CommitPreviewRequest, PermissionLevel, RpcCommand};
 
+/// 同时派发真实 KeyDown / KeyUp，覆盖 GPUI 在释放时合成点击的路径。
+fn press_key_with_release(visual: &mut gpui::VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).expect("解析按键");
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+}
+
 #[gpui::test]
 fn first_run_blocks_workbench_until_dismissed_and_replaces_settings(cx: &mut TestAppContext) {
     cx.set_platform_info(gpui::PlatformInfo {
@@ -372,6 +383,153 @@ fn accent_editor_rejects_invalid_hex_and_applies_valid_hex(cx: &mut TestAppConte
         visual.debug_bounds("settings-accent-error").is_some(),
         "应用后仍可从原输入焦点继续编辑"
     );
+}
+
+#[gpui::test]
+fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext) {
+    use crate::settings::SettingsSection;
+    use gpui::{Modifiers, MouseButton, point};
+    use soxu_protocol::{CodeFontPresetId, UiFontPresetId};
+
+    const UI_TRIGGER: &str = "dropdown-trigger:settings-ui-font";
+    const UI_MENU: &str = "dropdown-options:settings-ui-font";
+    const UI_LAST: &str = "dropdown-option:settings-ui-font:4";
+    const CODE_TRIGGER: &str = "dropdown-trigger:settings-code-font";
+    const CODE_MENU: &str = "dropdown-options:settings-code-font";
+    const CODE_LAST: &str = "dropdown-option:settings-code-font:4";
+    let viewport = gpui::size(px(800.), px(480.));
+    let mods = Modifiers::none();
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    for locale in ["zh-CN", "zh-TW", "en-US"] {
+        let handle = cx.open_window(viewport, super::super::WorkbenchShell::new);
+        let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+        let (connection, mut next) = DaemonConnection::recording();
+        handle
+            .update(cx, |shell, window, cx| {
+                shell.connection = Some(connection);
+                shell.daemon.status.state = ConnectionState::Online;
+                shell.sync_preferences(
+                    soxu_protocol::SoxuPreferences {
+                        locale: locale.into(),
+                        reduce_motion: true,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+                shell.dispatch_workbench(
+                    WorkbenchAction::SelectSettingsSection(SettingsSection::Fonts),
+                    window,
+                    cx,
+                );
+            })
+            .expect("打开字体分区");
+        draw_modal(visual);
+        let ui = visual.debug_bounds(UI_TRIGGER).expect("界面字体触发器");
+        let code = visual.debug_bounds(CODE_TRIGGER).expect("代码字体触发器");
+        let elsewhere = point(ui.left() - px(8.), ui.center().y);
+        visual.simulate_mouse_move(ui.center(), None, mods);
+        visual.simulate_mouse_down(ui.center(), MouseButton::Right, mods);
+        visual.simulate_mouse_up(ui.center(), MouseButton::Right, mods);
+        visual.simulate_mouse_down(ui.center(), MouseButton::Left, mods);
+        draw_modal(visual);
+        assert!(
+            visual.debug_bounds(UI_MENU).is_none(),
+            "按下未释放不得打开：{locale}"
+        );
+        visual.simulate_mouse_move(elsewhere, MouseButton::Left, mods);
+        visual.simulate_mouse_up(elsewhere, MouseButton::Left, mods);
+        draw_modal(visual);
+        assert!(
+            visual.debug_bounds(UI_MENU).is_none(),
+            "拖出不得打开：{locale}"
+        );
+        assert!(next().is_none(), "未选择不得提交偏好");
+
+        press_key_with_release(visual, "space");
+        draw_modal(visual);
+        for bounds in [
+            ui,
+            visual.debug_bounds(UI_MENU).expect("键盘打开界面字体"),
+            visual.debug_bounds(UI_LAST).expect("末项存在"),
+        ] {
+            assert!(bounds.left() >= px(0.) && bounds.right() <= viewport.width);
+            assert!(bounds.top() >= px(0.) && bounds.bottom() <= viewport.height);
+        }
+        visual.simulate_keystrokes("end");
+        draw_modal(visual);
+        press_key_with_release(visual, "enter");
+        draw_modal(visual);
+        assert!(visual.debug_bounds(UI_MENU).is_none());
+        assert!(visual.debug_bounds("focused-control").is_some());
+        handle
+            .update(cx, |shell, _, cx| {
+                assert_eq!(
+                    shell.preferences.current().ui_font_preset,
+                    UiFontPresetId::SystemSans
+                );
+                assert_eq!(
+                    soxu_ui::theme::typography::current(cx).ui_family.as_ref(),
+                    ".SystemUIFont"
+                );
+            })
+            .expect("确认界面字体");
+
+        visual.simulate_click(ui.center(), mods);
+        draw_modal(visual);
+        visual.simulate_click(code.center(), mods);
+        draw_modal(visual);
+        assert!(visual.debug_bounds(UI_MENU).is_none());
+        let menu = visual.debug_bounds(CODE_MENU).expect("只打开代码字体");
+        let last = visual.debug_bounds(CODE_LAST).expect("代码字体末项存在");
+        for bounds in [code, menu, last] {
+            assert!(bounds.left() >= px(0.) && bounds.right() <= viewport.width);
+            assert!(bounds.top() >= px(0.) && bounds.bottom() <= viewport.height);
+        }
+        visual.simulate_keystrokes("escape");
+        draw_modal(visual);
+        assert!(visual.debug_bounds(CODE_MENU).is_none());
+        handle
+            .update(cx, |shell, _, _| {
+                assert!(shell.state.settings().is_open());
+                assert_eq!(shell.state.settings().font_picker(), None);
+            })
+            .expect("首个 Esc 只关闭下拉");
+        press_key_with_release(visual, "enter");
+        draw_modal(visual);
+        assert!(
+            visual.debug_bounds(CODE_MENU).is_some(),
+            "Esc 后焦点仍在代码字体触发器"
+        );
+        visual.simulate_click(last.center(), mods);
+        draw_modal(visual);
+        handle
+            .update(cx, |shell, _, cx| {
+                assert_eq!(
+                    shell.preferences.current().code_font_preset,
+                    CodeFontPresetId::CascadiaCode
+                );
+                assert_eq!(
+                    soxu_ui::theme::typography::current(cx)
+                        .effective_code_family()
+                        .as_ref(),
+                    "Cascadia Code"
+                );
+            })
+            .expect("确认代码字体");
+        visual.simulate_keystrokes("escape");
+        draw_modal(visual);
+        handle
+            .update(cx, |shell, window, _| {
+                assert!(!shell.state.settings().is_open());
+                window.remove_window();
+            })
+            .expect("下拉已关闭时 Esc 关闭设置");
+    }
 }
 
 #[gpui::test]

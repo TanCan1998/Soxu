@@ -34,6 +34,7 @@ pub struct PreferencesStore {
     current: SoxuPreferences,
     applied: AppliedState,
     path: Option<PathBuf>,
+    font_families: Option<Vec<String>>,
 }
 
 impl PreferencesStore {
@@ -43,6 +44,7 @@ impl PreferencesStore {
             current: SoxuPreferences::default(),
             applied: AppliedState::default(),
             path: data_dir.map(|dir| dir.join(PREFERENCES_FILE)),
+            font_families: None,
         }
     }
 
@@ -102,7 +104,12 @@ impl PreferencesStore {
     /// 应用界面字号（rem 基准）；仅在取值变化时写入窗口。
     pub fn apply_typography(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let size = self.current.ui_font_size;
-        let config = typography(&self.current);
+        let mut config = typography(&self.current);
+        // 首次应用时读取平台字体集合；后续仅查内存，不在绘制时枚举字体。
+        let families = self
+            .font_families
+            .get_or_insert_with(|| cx.text_system().all_font_names());
+        config.ui_family = installed_ui_family(self.current.ui_font_preset, families).into();
         // 只有配置真的不同才写全局：无差别的 update_global 会通知全部观察者，
         // 从而把同一帧里的兄弟 `.cached()` 视图一起拖进重绘。
         if cx.global::<TypographyConfig>() != &config {
@@ -289,6 +296,25 @@ pub fn typography(preferences: &SoxuPreferences) -> TypographyConfig {
     }
 }
 
+/// 预设 ID 保持不变，只选择当前平台实际可用的字体族。
+fn installed_ui_family(id: UiFontPresetId, families: &[String]) -> &'static str {
+    let primary = ui_preset(id).primary_family();
+    let candidates: &[&str] = match id {
+        UiFontPresetId::SystemSans => return primary,
+        UiFontPresetId::LxgwWenkai => &["LXGW WenKai Screen", primary, "Noto Sans SC"],
+        _ => &[primary, "Noto Sans SC", "HarmonyOS Sans SC"],
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| {
+            families
+                .iter()
+                .any(|family| family.eq_ignore_ascii_case(candidate))
+        })
+        .unwrap_or(ui_preset(UiFontPresetId::SystemSans).primary_family())
+}
+
 fn ui_preset(id: UiFontPresetId) -> UiFontPreset {
     match id {
         UiFontPresetId::IbmPlexNoto => UiFontPreset::IbmPlexNoto,
@@ -362,6 +388,24 @@ mod tests {
         assert_eq!(config.code_size_px, 13.0);
         assert_eq!(config.ui_line_height, 1.6);
         assert_eq!(config.effective_code_family().as_ref(), "JetBrains Mono");
+    }
+
+    #[test]
+    fn ui_font_selects_first_installed_family_without_changing_preset() {
+        let families =
+            ["Noto Sans SC", "inter", "LXGW WenKai", "LXGW WenKai Screen"].map(str::to_owned);
+        let default = UiFontPresetId::InterNoto;
+        assert_eq!(installed_ui_family(default, &families), "Inter");
+        assert_eq!(installed_ui_family(default, &families[..1]), "Noto Sans SC");
+        assert_eq!(installed_ui_family(default, &[]), ".SystemUIFont");
+        assert_eq!(
+            installed_ui_family(UiFontPresetId::LxgwWenkai, &families),
+            "LXGW WenKai Screen"
+        );
+        assert_eq!(
+            installed_ui_family(UiFontPresetId::SystemSans, &families),
+            ".SystemUIFont"
+        );
     }
 
     #[test]

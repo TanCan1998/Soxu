@@ -68,6 +68,7 @@ impl RenderOnce for MarkdownView {
         let palette = theme_state::current(cx).palette();
         let ctx = BlockContext {
             palette,
+            code_family: crate::theme::typography::current(cx).effective_code_family(),
             body: px(tokens::typography::TEXT_BODY_PX),
             row: px(tokens::typography::TEXT_BODY_PX * 1.6),
             on_link: self.on_link_click.clone(),
@@ -156,6 +157,7 @@ impl RenderOnce for MarkdownView {
 #[derive(Clone)]
 struct BlockContext {
     palette: Palette,
+    code_family: SharedString,
     body: Pixels,
     row: Pixels,
     on_link: Option<LinkHandler>,
@@ -338,7 +340,7 @@ fn inline_element(
     id: SharedString,
     content: &[Inline],
     ctx: &BlockContext,
-    style: RunStyle,
+    style: RunStyle<'_>,
     font_size: Pixels,
     row: Pixels,
 ) -> AnyElement {
@@ -348,6 +350,7 @@ fn inline_element(
     flatten(
         content,
         &ctx.palette,
+        &ctx.code_family,
         style,
         &mut text,
         &mut runs,

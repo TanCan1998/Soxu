@@ -65,11 +65,19 @@ pub enum SettingsPatch {
     ResetAll,
 }
 
+/// 设置弹窗内互斥的字体浮层；不属于持久化偏好。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FontPicker {
+    Interface,
+    Code,
+}
+
 /// 设置弹窗状态（纯内存）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsDialog {
     open: bool,
     active: SettingsSection,
+    font_picker: Option<FontPicker>,
     query: String,
     preferences: SoxuPreferences,
     stack: FocusStack,
@@ -81,6 +89,7 @@ impl Default for SettingsDialog {
         Self {
             open: false,
             active: SettingsSection::default(),
+            font_picker: None,
             query: String::new(),
             preferences: SoxuPreferences::default(),
             stack: FocusStack::new(),
@@ -103,6 +112,26 @@ impl SettingsDialog {
     /// 当前分区。
     pub fn active_section(&self) -> SettingsSection {
         self.active
+    }
+
+    pub(crate) fn font_picker(&self) -> Option<FontPicker> {
+        self.font_picker
+    }
+
+    /// 关闭事件只影响原浮层，不会把另一个已经打开的浮层关掉。
+    pub(crate) fn set_font_picker(&mut self, picker: FontPicker, open: bool) -> bool {
+        let previous = self.font_picker;
+        if open {
+            if self.open
+                && self.active == SettingsSection::Fonts
+                && (picker != FontPicker::Code || self.code_font_picker_enabled())
+            {
+                self.font_picker = Some(picker);
+            }
+        } else if previous == Some(picker) {
+            self.font_picker = None;
+        }
+        self.font_picker != previous
     }
 
     /// 只读偏好快照。
@@ -157,6 +186,7 @@ impl SettingsDialog {
             self.stack.push(layer);
         }
         self.captured = None;
+        self.font_picker = None;
         self.open = false;
         closed
     }
@@ -173,7 +203,10 @@ impl SettingsDialog {
 
     /// 激活某分区。
     pub fn activate(&mut self, section: SettingsSection) {
-        self.active = section;
+        if self.active != section {
+            self.font_picker = None;
+            self.active = section;
+        }
     }
 
     /// 按 `delta` 切换分区（有搜索词时只在可见分区内移动）。
@@ -189,14 +222,14 @@ impl SettingsDialog {
         };
         let Some(index) = scope.iter().position(|section| *section == self.active) else {
             if let Some(first) = scope.first() {
-                self.active = *first;
+                self.activate(*first);
             }
             return;
         };
         let len = i32::try_from(scope.len()).unwrap_or(1).max(1);
         let next = (i32::try_from(index).unwrap_or(0) + delta).rem_euclid(len);
         if let Some(section) = scope.get(usize::try_from(next).unwrap_or(0)) {
-            self.active = *section;
+            self.activate(*section);
         }
     }
 
@@ -277,6 +310,9 @@ impl SettingsDialog {
     /// 切换代码字体跟随界面字体的内存偏好。
     pub fn toggle_code_follows_ui(&mut self) {
         self.preferences.code_follows_ui = !self.preferences.code_follows_ui;
+        if self.preferences.code_follows_ui {
+            self.set_font_picker(FontPicker::Code, false);
+        }
     }
 
     /// 实际生效的代码字体族。
@@ -306,7 +342,11 @@ impl SettingsDialog {
             SettingsPatch::LineHeight(mode) => preferences.ui_line_height = mode,
             SettingsPatch::TimestampFormat(mode) => preferences.timestamp_format = mode,
             SettingsPatch::UiFontPreset(preset) => preferences.ui_font_preset = preset,
-            SettingsPatch::CodeFontPreset(preset) => preferences.code_font_preset = preset,
+            SettingsPatch::CodeFontPreset(preset) => {
+                if !preferences.code_follows_ui {
+                    preferences.code_font_preset = preset;
+                }
+            }
             SettingsPatch::CodeFontSize(size) => {
                 preferences.code_font_size = clamp_to_range(size, CODE_FONT_SIZE_RANGE);
             }
@@ -383,6 +423,9 @@ impl SettingsDialog {
     /// 用守护进程回填对齐全部持久化字段。
     pub fn adopt_persisted(&mut self, preferences: &SoxuPreferences) {
         self.preferences.clone_from(preferences);
+        if preferences.code_follows_ui {
+            self.set_font_picker(FontPicker::Code, false);
+        }
     }
 
     /// 测试专用：直接访问草稿偏好（驱动边界值用例）。

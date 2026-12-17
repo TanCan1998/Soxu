@@ -5,7 +5,7 @@ use crate::i18n::wave_e2_text as e2;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use soxu_protocol::{CodeFontPresetId, UiFontPresetId};
 
-use super::super::state::SettingsPatch;
+use super::super::state::{FontPicker, SettingsPatch};
 use super::{SectionCtx, field_row, patch_handler, segmented_row, switch_row};
 use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
@@ -52,8 +52,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         .position(|id| *id == preferences.ui_font_preset)
         .unwrap_or_default();
     let shell_ui = shell.clone();
-    rows.push(super::dropdown_row(
-        e2::SETTING_UI_FONT,
+    rows.push(super::font_dropdown_row(
+        ctx,
+        FontPicker::Interface,
         e2::SETTING_UI_FONT,
         Some(e2::UI_FONT_HINT),
         &UI_FONT_LABELS,
@@ -111,10 +112,11 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let enabled = ctx.dialog.code_font_picker_enabled();
     let shell_code = shell.clone();
     rows.push(if enabled {
-        super::dropdown_row(
+        super::font_dropdown_row(
+            ctx,
+            FontPicker::Code,
             e2::SETTING_CODE_FONT,
-            e2::SETTING_CODE_FONT,
-            Some(e2::FONT_PREVIEW_ONLY),
+            None,
             &CODE_FONT_LABELS,
             selected,
             move |index, window, cx| {

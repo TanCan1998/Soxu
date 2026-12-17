@@ -238,6 +238,16 @@ impl TimelineView {
         let snapshot_rows_len = snapshot.rows().len();
         cx.observe_global::<crate::theme::theme_state::ThemeState>(|_, cx| cx.notify())
             .detach();
+        // 行内代码独立于工作台继承字体：代码族变更也要使缓存的时间线重绘。
+        let mut code_family = soxu_ui::theme::typography::current(cx).effective_code_family();
+        cx.observe_global::<soxu_ui::TypographyConfig>(move |_, cx| {
+            let next = soxu_ui::theme::typography::current(cx).effective_code_family();
+            if next != code_family {
+                code_family = next;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             snapshot,
             cadence: StreamCadence::new(),
