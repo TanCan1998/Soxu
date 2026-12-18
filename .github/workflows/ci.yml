@@ -175,8 +175,8 @@ jobs:
 
       - name: Verify Git Emoji commit & PR title conventions
         shell: pwsh
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
+        # 脚本读取 Actions 提供的 GITHUB_EVENT_PATH / GITHUB_SHA，校验固定事件端点。
+        # 不改变合成合并树检出或随后 Gitleaks 的全历史扫描。
         run: ./scripts/verify-commits-and-privacy.ps1 -Mode CiCheck
 
       - name: Run Gitleaks v8.30+ secret & privacy scan

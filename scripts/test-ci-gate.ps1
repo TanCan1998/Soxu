@@ -1061,6 +1061,17 @@ try {
     Assert-Check ($ciPlanObject.selfTest -eq $true) "触及 ci.yml 或门禁脚本时 selfTest 必须为 true"
   }
 
+  foreach ($emojiPath in @('scripts/test-git-emoji-scope.ps1', 'scripts/verify-commits-and-privacy.ps1')) {
+    $emojiPlan = Invoke-PlanMode (New-ScopeJson -Rust $false -RustScope 'none' -ChangedFiles @($emojiPath))
+    Assert-Pass "通过：$emojiPath 单独触及也能构建门禁计划" $emojiPlan
+    if ($emojiPlan.Code -eq 0) {
+      Assert-Check (($emojiPlan.Output | ConvertFrom-Json).selfTest -eq $true) "$emojiPath 单独触及也必须触发门禁自测"
+    }
+  }
+  $emojiResult = Invoke-Script (Join-Path $PSScriptRoot 'test-git-emoji-scope.ps1') @()
+  Assert-Pass 'Git Emoji 固定范围与隐私回归' $emojiResult
+  if ($emojiResult.Code -eq 0) { Write-Host $emojiResult.Output.TrimEnd() }
+
   # 检测器输出自身矛盾必须失败关闭，不能生成跳过 Rust/PWA 的计划
   Assert-Fail "失败：rust=false 但 rustScope=workspace" (Invoke-PlanMode (New-ScopeJson -Rust $false -RustScope "workspace")) 'CI-GATE-ERROR' 2
   Assert-Fail "失败：rust=true 但 rustScope=none" (Invoke-PlanMode (New-ScopeJson -Rust $true -RustScope "none")) 'CI-GATE-ERROR' 2

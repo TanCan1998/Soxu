@@ -286,8 +286,10 @@ function New-GatePlan($Scope) {
     ".github/workflows/ci.yml",
     "scripts/verify-ci-gate.ps1",
     "scripts/test-ci-gate.ps1",
+    "scripts/test-git-emoji-scope.ps1",
     "scripts/detect-check-scope.ps1",
-    "scripts/check-all.ps1"
+    "scripts/check-all.ps1",
+    "scripts/verify-commits-and-privacy.ps1"
   )
   $selfTest = [bool]$full -or (@($changed | Where-Object { $_ -in $gateTouchPaths }).Count -gt 0)
   $releaseContract = [bool]$full -or (@($changed | Where-Object { $_ -eq ".github/workflows/release.yml" }).Count -gt 0)

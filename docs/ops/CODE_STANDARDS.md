@@ -26,7 +26,15 @@
 
 ---
 
-## 三、审查、合入与联动发版铁律（Review, Merge & Release）
+## 三、Git Emoji、隐私与密钥门禁
+
+- PR：必须校验 PR 标题及事件 `base.sha..head.sha` 中每个新增提交的标题。即使 base 与 head 在共同祖先处分叉，也不把基线独有历史或 GitHub 合成合并提交算作 PR 新增提交。
+- `main` push：只校验事件 `before..after` 中的全部新增标题，拒绝非快进。手动 CI 校验固定事件 checkout，以当次检出的 `refs/remotes/origin/main` 为增量基线。
+- 本地：`pwsh -NoProfile -File scripts/check-all.ps1 [-BaseRef <ref>]` 将基准固定为提交 SHA（默认 `refs/remotes/origin/main`），对照实际 `HEAD`。缺少基准或历史不完整时失败，不回退到前一提交。`-Full` 只扩大构建与测试范围。主动审计全部可达 Emoji 历史使用 `pwsh -NoProfile -File scripts/verify-commits-and-privacy.ps1 -Mode HistoryAudit`。
+- 范围只影响 Emoji 标题检查。合法空范围仍执行当次适用的 PR 标题检查、全跟踪文件卫生与原有 Gitleaks 历史扫描。`.githooks`、隐私规则、受保护分支与 `CI Gate` 真实证据契约不变。
+- 治理修复须走正常 PR 检查。待修复合入并更新台账后，受影响的旧 PR 须正常同步最新 `main`，由新合并树触发 CI 并收集本次证据；不可复用旧 CI 结论。
+
+## 四、审查、合入与联动发版铁律（Review, Merge & Release）
 
 1. **合并最新 `main` 实测后再审查收口**：主控或下游 PR 审查不能只看静态 Diff，必须基于最新 `main` 合并结果在目标平台独立复跑门禁。
 2. **合入强制锁定已审 SHA**：主控合并 PR 必须使用 `gh pr merge <pr> --squash --delete-branch --match-head-commit <reviewed_sha>`，防止审查后突发新提交混入主线；且 PR 正文中 `Closes #<issue>` 必须裸写（不得套反引号）。
