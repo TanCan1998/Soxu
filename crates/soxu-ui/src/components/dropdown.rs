@@ -569,16 +569,15 @@ mod tests {
             });
             let visual = VisualTestContext::from_window(*handle, cx).into_mut();
             visual.run_until_parked();
-            let option = visual
-                .debug_bounds("dropdown-option:test:0")
-                .expect("首项已布局");
+            let step = if in_modal {
+                "模态内菜单初次布局"
+            } else {
+                "被模态覆盖的停靠菜单初次布局"
+            };
+            let option = required_bounds(visual, "dropdown-option:test:0", step);
             if in_modal {
-                let trigger = visual
-                    .debug_bounds("dropdown-trigger:test")
-                    .expect("选框已布局");
-                let menu = visual
-                    .debug_bounds("dropdown-options:test")
-                    .expect("菜单已布局");
+                let trigger = required_bounds(visual, "dropdown-trigger:test", step);
+                let menu = required_bounds(visual, "dropdown-options:test", step);
                 assert!(
                     menu.top() >= px(8.) && menu.bottom() < trigger.top(),
                     "限高后向上展开：{menu:?}, {trigger:?}"
