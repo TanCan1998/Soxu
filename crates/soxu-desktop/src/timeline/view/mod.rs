@@ -226,6 +226,12 @@ impl TimelineView {
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
 
+fn markdown_families(cx: &gpui::App) -> (gpui::SharedString, gpui::SharedString) {
+    let typography = soxu_ui::theme::typography::current(cx);
+    let code = typography.effective_code_family();
+    (typography.ui_family, code)
+}
+
 impl TimelineView {
     /// 创建空时间线视图（壳层挂载用）。
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -238,6 +244,16 @@ impl TimelineView {
         let snapshot_rows_len = snapshot.rows().len();
         cx.observe_global::<crate::theme::theme_state::ThemeState>(|_, cx| cx.notify())
             .detach();
+        // Markdown 自行绘制正文和行内代码，两个有效族都要使缓存的时间线重绘。
+        let mut families = markdown_families(cx);
+        cx.observe_global::<soxu_ui::TypographyConfig>(move |_, cx| {
+            let next = markdown_families(cx);
+            if next != families {
+                families = next;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             snapshot,
             cadence: StreamCadence::new(),
@@ -549,4 +565,41 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         self.render_frame(window, cx)
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn markdown_font_changes_invalidate_timeline_only_when_rendered_families_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    use soxu_ui::theme::typography::{self, TypographyConfig};
+
+    let mut fonts = TypographyConfig {
+        ui_family: "Inter".into(),
+        code_family: "Maple Mono".into(),
+        ..Default::default()
+    };
+    cx.update(|app| typography::set(fonts.clone(), app));
+    let timeline = cx.new(TimelineView::new);
+    let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = redraws.clone();
+    let _observe = cx.update(|app| app.observe(&timeline, move |_, _| count.set(count.get() + 1)));
+
+    fonts.ui_family = "Noto Sans SC".into();
+    cx.update(|app| {
+        typography::set(fonts.clone(), app);
+        assert_eq!(
+            markdown_families(app),
+            ("Noto Sans SC".into(), "Maple Mono".into())
+        );
+    });
+    assert_eq!(redraws.get(), 1, "仅改正文族也必须使缓存失效");
+
+    fonts.code_follows_ui = true;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    assert_eq!(redraws.get(), 2, "行内代码改为跟随时也使缓存失效");
+
+    fonts.code_family = "Fira Code".into();
+    cx.update(|app| typography::set(fonts, app));
+    assert_eq!(redraws.get(), 2, "跟随态的未使用代码族不影响渲染");
 }

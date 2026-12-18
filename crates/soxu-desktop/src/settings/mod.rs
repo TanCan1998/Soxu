@@ -21,6 +21,7 @@ pub use onboarding_store::OnboardingStore;
 pub use state::{SettingsDialog, SettingsPatch};
 
 pub(crate) use sections::shortcuts::is_recorded_search_chord;
+pub(crate) use state::FontPicker;
 pub(crate) use view::{SettingsHooks, render_interactive};
 
 #[cfg(test)]

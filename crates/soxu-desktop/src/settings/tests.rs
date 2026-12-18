@@ -152,6 +152,37 @@ fn code_font_follows_ui_toggle() {
 }
 
 #[test]
+fn font_pickers_are_exclusive_and_following_preserves_the_independent_choice() {
+    use super::state::FontPicker;
+    use soxu_protocol::CodeFontPresetId;
+
+    let mut dialog = SettingsDialog::new();
+    dialog.activate(SettingsSection::Fonts);
+    assert!(!dialog.set_font_picker(FontPicker::Interface, true));
+    assert!(dialog.open_dialog());
+    assert!(dialog.set_font_picker(FontPicker::Interface, true));
+    assert!(dialog.set_font_picker(FontPicker::Code, true));
+    assert!(!dialog.set_font_picker(FontPicker::Interface, false));
+    assert_eq!(dialog.font_picker(), Some(FontPicker::Code));
+    dialog.apply_patch(SettingsPatch::CodeFontPreset(CodeFontPresetId::FiraCode));
+    dialog.toggle_code_follows_ui();
+    assert_eq!(dialog.font_picker(), None);
+    assert!(!dialog.set_font_picker(FontPicker::Code, true));
+    dialog.apply_patch(SettingsPatch::CodeFontPreset(
+        CodeFontPresetId::CascadiaCode,
+    ));
+    dialog.toggle_code_follows_ui();
+    assert_eq!(dialog.effective_code_family(), "Fira Code");
+    assert!(dialog.set_font_picker(FontPicker::Interface, true));
+    dialog.activate(SettingsSection::Appearance);
+    assert_eq!(dialog.font_picker(), None);
+    dialog.activate(SettingsSection::Fonts);
+    assert!(dialog.set_font_picker(FontPicker::Code, true));
+    dialog.close_dialog();
+    assert_eq!(dialog.font_picker(), None);
+}
+
+#[test]
 fn patches_change_every_persisted_field() {
     let mut dialog = SettingsDialog::new();
     dialog.apply_patch(SettingsPatch::TabSize(4));

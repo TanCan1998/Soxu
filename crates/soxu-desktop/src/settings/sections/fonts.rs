@@ -2,10 +2,12 @@
 
 use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px,
+};
 use soxu_protocol::{CodeFontPresetId, UiFontPresetId};
 
-use super::super::state::SettingsPatch;
+use super::super::state::{FontPicker, SettingsPatch};
 use super::{SectionCtx, field_row, patch_handler, segmented_row, switch_row};
 use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
@@ -47,17 +49,18 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let shell = ctx.shell.clone();
     let mut rows = Vec::new();
 
-    let selected = UI_FONT_IDS
+    let ui_selected = UI_FONT_IDS
         .iter()
         .position(|id| *id == preferences.ui_font_preset)
         .unwrap_or_default();
     let shell_ui = shell.clone();
-    rows.push(super::dropdown_row(
-        e2::SETTING_UI_FONT,
+    rows.push(super::font_dropdown_row(
+        ctx,
+        FontPicker::Interface,
         e2::SETTING_UI_FONT,
         Some(e2::UI_FONT_HINT),
         &UI_FONT_LABELS,
-        selected,
+        ui_selected,
         move |index, window, cx| {
             let Some(id) = UI_FONT_IDS.get(index).copied() else {
                 return;
@@ -111,10 +114,11 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let enabled = ctx.dialog.code_font_picker_enabled();
     let shell_code = shell.clone();
     rows.push(if enabled {
-        super::dropdown_row(
+        super::font_dropdown_row(
+            ctx,
+            FontPicker::Code,
             e2::SETTING_CODE_FONT,
-            e2::SETTING_CODE_FONT,
-            Some(e2::FONT_PREVIEW_ONLY),
+            None,
             &CODE_FONT_LABELS,
             selected,
             move |index, window, cx| {
@@ -129,14 +133,12 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             e2::SETTING_CODE_FONT,
             e2::SETTING_CODE_FONT,
             Some(e2::CODE_FOLLOW_DISABLED_HINT),
-            div().opacity(0.55).child(
-                soxu_ui::components::Button::new(
-                    "settings-fonts-code-family-locked",
-                    ctx.dialog.effective_code_family().to_owned(),
-                )
-                .variant(soxu_ui::components::ButtonVariant::Secondary)
-                .disabled(true),
-            ),
+            soxu_ui::components::Button::new(
+                "settings-fonts-code-family-locked",
+                UI_FONT_LABELS[ui_selected],
+            )
+            .variant(soxu_ui::components::ButtonVariant::Secondary)
+            .disabled(true),
         )
     });
 
@@ -203,8 +205,19 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         move |_, window, cx| patch_handler(&shell_lig, SettingsPatch::ToggleLigatures)(window, cx),
     ));
 
-    let fonts = crate::preferences::typography(preferences);
     rows.push(
+        FontPreview(ctx.palette.surface_card_muted, ctx.palette.text_primary).into_any_element(),
+    );
+    rows
+}
+
+/// 样张与工作台共用已经解析过的排版配置；不直接把预设名交给平台字体系统。
+#[derive(gpui::IntoElement)]
+struct FontPreview(Hsla, Hsla);
+
+impl RenderOnce for FontPreview {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let fonts = soxu_ui::theme::typography::current(cx);
         div()
             .flex()
             .flex_col()
@@ -213,8 +226,8 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             .gap(px(spacing::SPACE_2_PX))
             .p(px(spacing::SPACE_3_PX))
             .rounded(px(radius::RADIUS_SM_PX))
-            .bg(ctx.palette.surface_card_muted)
-            .text_color(ctx.palette.text_primary)
+            .bg(self.0)
+            .text_color(self.1)
             .child(
                 div()
                     .font_family(fonts.ui_family.clone())
@@ -228,7 +241,5 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
                     .text_size(px(fonts.code_size_px))
                     .child(e2::FONT_PREVIEW_CODE),
             )
-            .into_any_element(),
-    );
-    rows
+    }
 }

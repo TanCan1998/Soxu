@@ -5,11 +5,11 @@ use std::ops::Range;
 use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, font, px};
 
 use super::parser::Inline;
-use crate::theme::{Palette, tokens};
+use crate::theme::Palette;
 
 #[derive(Clone, Copy)]
-pub(super) struct RunStyle {
-    pub(super) family: &'static str,
+pub(super) struct RunStyle<'a> {
+    pub(super) family: &'a str,
     pub(super) bold: bool,
     pub(super) italic: bool,
     pub(super) strike: bool,
@@ -18,10 +18,17 @@ pub(super) struct RunStyle {
     pub(super) background: Option<Hsla>,
 }
 
-impl RunStyle {
+#[cfg(test)]
+impl RunStyle<'static> {
     pub(super) fn body(palette: &Palette) -> Self {
+        Self::body_with_family(palette, crate::theme::tokens::typography::FONT_SANS)
+    }
+}
+
+impl<'a> RunStyle<'a> {
+    pub(super) fn body_with_family(palette: &Palette, family: &'a str) -> Self {
         Self {
-            family: tokens::typography::FONT_SANS,
+            family,
             bold: false,
             italic: false,
             strike: false,
@@ -32,7 +39,7 @@ impl RunStyle {
     }
 }
 
-pub(super) fn text_run(text: &str, style: RunStyle) -> TextRun {
+pub(super) fn text_run(text: &str, style: RunStyle<'_>) -> TextRun {
     let mut typeface = font(style.family);
     if style.bold {
         typeface = typeface.bold();
@@ -61,7 +68,8 @@ pub(super) fn text_run(text: &str, style: RunStyle) -> TextRun {
 pub(super) fn flatten(
     inlines: &[Inline],
     palette: &Palette,
-    style: RunStyle,
+    code_family: &str,
+    style: RunStyle<'_>,
     text: &mut String,
     runs: &mut Vec<TextRun>,
     links: &mut Vec<(Range<usize>, String)>,
@@ -77,7 +85,7 @@ pub(super) fn flatten(
                 runs.push(text_run(
                     value,
                     RunStyle {
-                        family: tokens::typography::FONT_MONO,
+                        family: code_family,
                         background: Some(palette.semantic_code_wash),
                         ..style
                     },
@@ -86,6 +94,7 @@ pub(super) fn flatten(
             Inline::Strong(inner) => flatten(
                 inner,
                 palette,
+                code_family,
                 RunStyle {
                     bold: true,
                     ..style
@@ -97,6 +106,7 @@ pub(super) fn flatten(
             Inline::Emphasis(inner) => flatten(
                 inner,
                 palette,
+                code_family,
                 RunStyle {
                     italic: true,
                     ..style
@@ -108,6 +118,7 @@ pub(super) fn flatten(
             Inline::Strike(inner) => flatten(
                 inner,
                 palette,
+                code_family,
                 RunStyle {
                     strike: true,
                     ..style
@@ -121,6 +132,7 @@ pub(super) fn flatten(
                 flatten(
                     label,
                     palette,
+                    code_family,
                     RunStyle {
                         color: palette.semantic_accent,
                         underline: true,
