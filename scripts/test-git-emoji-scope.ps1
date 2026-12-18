@@ -42,6 +42,30 @@ function New-Push([string]$Before, [string]$After) {
   return @{ before = $Before; after = $After; ref = 'refs/heads/main' }
 }
 
+function Assert-LocalCheckAllPropagatesSelfTestFailure([string]$Base) {
+  # 在夹具内运行真实入口；桩在第 1 步明确失败，绝不会启动 Rust/PWA 构建。
+  $fixtureScripts = Join-Path $repo 'scripts'
+  New-Item -ItemType Directory -Path $fixtureScripts | Out-Null
+  $entry = Join-Path $fixtureScripts 'check-all.ps1'
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'check-all.ps1') -Destination $entry
+  Set-Content -LiteralPath (Join-Path $fixtureScripts 'detect-check-scope.ps1') -Value @'
+'{"full":true,"changedFiles":["scripts/test-git-emoji-scope.ps1"]}'
+'@ -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $fixtureScripts 'verify-commits-and-privacy.ps1') -Value 'exit 0' -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $fixtureScripts 'test-ci-gate.ps1') -Value 'exit 79' -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $fixtureScripts 'test-git-emoji-scope.ps1') -Value @'
+Write-Host 'emoji-selftest-exit-47'
+exit 47
+'@ -Encoding utf8
+  $text = & pwsh -NoProfile -File $entry -Full -BaseRef $Base 2>&1 | Out-String
+  $code = $LASTEXITCODE
+  if ($code -ne 47 -or -not $text.Contains('emoji-selftest-exit-47')) {
+    throw "本地 check-all 必须只运行 Emoji 专项并透传 exit 47，实得 exit ${code}：`n$text"
+  }
+  $script:checks++
+  Write-Host '✓ 本地 check-all 运行 Emoji 专项并原样传播非零退出 (exit 47)'
+}
+
 function Test-Case {
   param(
     [string]$Name,
@@ -192,6 +216,7 @@ exit $LASTEXITCODE
     $blockedMerge = New-FixtureCommit $blockedTree 'Merge synthetic privacy fixture' @($blockedBase, $goodHead)
     Test-Case '检出合并树上基线独有的禁用文件仍拦截' -Checkout $blockedMerge -Payload (New-Pr $blockedBase $goodHead) -Code 1 -Marker '敏感凭据或密钥文件' -NoScan
     Test-Case '合法空范围仍对全部跟踪文件执行卫生门禁' -Checkout $blockedBase -Payload (New-Pr $blockedBase $blockedBase) -Code 1 -Marker '敏感凭据或密钥文件' -NoScan
+    Assert-LocalCheckAllPropagatesSelfTestFailure $base
   } finally {
     Pop-Location
   }

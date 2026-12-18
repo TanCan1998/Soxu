@@ -70,9 +70,10 @@ Invoke-Step "[1/7] 校验新增提交 Git Emoji 标题与全仓隐私安全..." 
     pwsh -NoProfile -File scripts/test-check-scope.ps1
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
-  # 这些门禁路径（含专项自测脚本）由检测器归入基础设施全量范围。
+  # 检测器将相关工作流和脚本（含专项本身）归入基础设施全量范围。
+  # 本地只跑不依赖 Bash 或英文诊断的 Emoji 专项；完整 CI Gate 矩阵仍由远端运行。
   if ($plan.full) {
-    pwsh -NoProfile -File scripts/test-ci-gate.ps1
+    pwsh -NoProfile -File scripts/test-git-emoji-scope.ps1
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
   # CI-D：工具链版本的唯一真相源是 mise.toml。读取脚本或工作流变更时必须跑它的回归矩阵，
