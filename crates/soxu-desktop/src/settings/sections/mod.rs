@@ -119,6 +119,7 @@ pub(super) fn font_dropdown_row<L: AsRef<str>>(
         description,
         soxu_ui::components::Dropdown::new(control_id, title.to_string(), options)
             .selected(selected)
+            .in_modal()
             .open(ctx.dialog.font_picker() == Some(picker))
             .on_toggle(move |open, _, cx| {
                 let _ = shell.update(cx, |shell, cx| {

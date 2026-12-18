@@ -106,6 +106,80 @@ impl CodeFontPreset {
             Self::CascadiaCode => "Cascadia Code",
         }
     }
+
+    fn known_families(self) -> impl Iterator<Item = &'static str> {
+        // 仅列已知等宽家族，不用前缀匹配，以免误选 Propo 等比例变体。
+        let aliases: &[&str] = match self {
+            Self::JetBrainsMono => &[
+                "JetBrains Mono NL",
+                "JetBrainsMono Nerd Font Mono",
+                "JetBrainsMono NF Mono",
+                "JetBrainsMono NFM",
+                "JetBrainsMono Nerd Font",
+                "JetBrainsMono NF",
+                "JetBrainsMonoNL Nerd Font Mono",
+                "JetBrainsMonoNL NFM",
+                "JetBrainsMonoNL NF",
+            ],
+            Self::FiraCode => &[
+                "FiraCode Nerd Font Mono",
+                "FiraCode NF Mono",
+                "FiraCode Nerd Font",
+            ],
+            Self::MapleMono => &[
+                "Maple Mono NF CN Mono",
+                "Maple Mono NF Mono",
+                "Maple Mono NF",
+                "Maple Mono",
+            ],
+            Self::IbmPlexMono => &[
+                "BlexMono Nerd Font Mono",
+                "BlexMono NF Mono",
+                "BlexMono Nerd Font",
+            ],
+            Self::CascadiaCode => &[
+                "Cascadia Mono",
+                "CaskaydiaCove Nerd Font Mono",
+                "CaskaydiaCove NF Mono",
+                "CaskaydiaCove Nerd Font",
+            ],
+        };
+        std::iter::once(self.primary_family()).chain(aliases.iter().copied())
+    }
+
+    /// 依次查找预设、等宽代名与平台回退；没有已知等宽族时由调用方降级。
+    pub(crate) fn installed_family(self, families: &[String]) -> Option<&str> {
+        let platform: &[&str] = if cfg!(target_os = "windows") {
+            &["Cascadia Mono", "Consolas"]
+        } else if cfg!(target_os = "macos") {
+            &["Menlo", "Monaco"]
+        } else {
+            &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"]
+        };
+        self.known_families()
+            .chain(platform.iter().copied())
+            .chain(
+                Self::ALL
+                    .into_iter()
+                    .filter(|preset| *preset != self)
+                    .flat_map(Self::known_families),
+            )
+            .chain([
+                "Consolas",
+                "Menlo",
+                "Monaco",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "Noto Sans Mono",
+                "Courier New",
+            ])
+            .find_map(|candidate| {
+                families
+                    .iter()
+                    .find(|family| family.eq_ignore_ascii_case(candidate))
+                    .map(String::as_str)
+            })
+    }
 }
 
 /// 字体配置：界面/代码独立预设 + 跟随开关。
@@ -152,6 +226,49 @@ impl FontConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_code_families_prefer_exact_then_known_alias() {
+        for (preset, alias) in CodeFontPreset::ALL.into_iter().zip([
+            "JetBrainsMono NF",
+            "FiraCode Nerd Font Mono",
+            "Maple Mono",
+            "BlexMono NF Mono",
+            "Cascadia Mono",
+        ]) {
+            let families = [alias, preset.primary_family()].map(str::to_owned);
+            assert_eq!(
+                preset.installed_family(&families),
+                Some(preset.primary_family())
+            );
+            assert_eq!(preset.installed_family(&families[..1]), Some(alias));
+        }
+    }
+
+    #[test]
+    fn missing_code_family_prefers_platform_mono_and_rejects_proportional_variants() {
+        let platform = if cfg!(target_os = "windows") {
+            "Consolas"
+        } else if cfg!(target_os = "macos") {
+            "Menlo"
+        } else {
+            "DejaVu Sans Mono"
+        };
+        let families = [
+            "JetBrainsMono Nerd Font Propo",
+            "Maple Mono NF CN",
+            platform,
+        ]
+        .map(str::to_owned);
+        let preset = CodeFontPreset::JetBrainsMono;
+        assert_eq!(preset.installed_family(&families), Some(platform));
+        assert_eq!(
+            preset.installed_family(&families[..2]),
+            Some("Maple Mono NF CN")
+        );
+        assert_eq!(preset.installed_family(&families[..1]), None);
+        assert_eq!(preset.installed_family(&[]), None);
+    }
 
     /// 默认配置：界面 Inter + 代码 JetBrains Mono，独立模式。
     #[test]

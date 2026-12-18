@@ -66,9 +66,11 @@ impl MarkdownView {
 impl RenderOnce for MarkdownView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
+        let fonts = crate::theme::typography::current(cx);
         let ctx = BlockContext {
             palette,
-            code_family: crate::theme::typography::current(cx).effective_code_family(),
+            code_family: fonts.effective_code_family(),
+            ui_family: fonts.ui_family,
             body: px(tokens::typography::TEXT_BODY_PX),
             row: px(tokens::typography::TEXT_BODY_PX * 1.6),
             on_link: self.on_link_click.clone(),
@@ -132,7 +134,7 @@ impl RenderOnce for MarkdownView {
             .min_w_0()
             .w_full()
             .text_size(ctx.body)
-            .font_family(tokens::typography::FONT_SANS)
+            .font_family(ctx.ui_family.clone())
             .text_color(palette.text_primary);
         for (index, block) in self.blocks.into_iter().enumerate() {
             let element = block_element(
@@ -157,6 +159,7 @@ impl RenderOnce for MarkdownView {
 #[derive(Clone)]
 struct BlockContext {
     palette: Palette,
+    ui_family: SharedString,
     code_family: SharedString,
     body: Pixels,
     row: Pixels,
@@ -185,7 +188,7 @@ fn block_element(
             };
             let style = RunStyle {
                 bold: true,
-                ..RunStyle::body(palette)
+                ..RunStyle::body_with_family(palette, &ctx.ui_family)
             };
             div()
                 .id(id.clone())
@@ -205,7 +208,7 @@ fn block_element(
             id,
             &content,
             ctx,
-            RunStyle::body(palette),
+            RunStyle::body_with_family(palette, &ctx.ui_family),
             ctx.body,
             ctx.row,
         ),
@@ -377,7 +380,7 @@ fn table_cell(id: SharedString, cell: &[Inline], ctx: &BlockContext, head: bool)
         } else {
             ctx.palette.text_primary
         },
-        ..RunStyle::body(&ctx.palette)
+        ..RunStyle::body_with_family(&ctx.palette, &ctx.ui_family)
     };
     div()
         .id(id.clone())

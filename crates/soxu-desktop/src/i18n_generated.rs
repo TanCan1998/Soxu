@@ -9914,11 +9914,11 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1487] = [
     ("legacy.e2.code_follow_disabled_hint", "当前已跟随界面字体"),
     (
         "legacy.e2.code_follows_ui",
-        "代码样张使用界面字体族，代码字号仍可单独调节",
+        "Markdown 行内代码和代码样张使用界面字体",
     ),
     (
         "legacy.e2.code_independent",
-        "独立选择代码字体，预览即时更新",
+        "独立设置行内代码和样张字体；未安装时由系统字体替代",
     ),
     ("legacy.e2.commit_body_placeholder", "提交正文（可选）"),
     ("legacy.e2.commit_execute", "立即提交"),
@@ -10580,7 +10580,10 @@ println!(\"{message}\");",
     ("legacy.e2.turn_stop_requested", "已请求停止当前回合"),
     ("legacy.e2.turn_submit_failed", "指令提交失败"),
     ("legacy.e2.turn_submitted", "指令已交给守护进程"),
-    ("legacy.e2.ui_font_hint", "字体族改变会立即刷新全局排版配置"),
+    (
+        "legacy.e2.ui_font_hint",
+        "即时更新工作台常规文字和 Markdown 正文",
+    ),
     (
         "legacy.e2.ui_font_size_hint",
         "12~17px，改动同时刷新窗口 rem 基准",
@@ -12858,11 +12861,11 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1487] = [
     ("legacy.e2.code_follow_disabled_hint", "目前已跟隨介面字型"),
     (
         "legacy.e2.code_follows_ui",
-        "程式碼樣張使用介面字型族，程式碼字級仍可單獨調整",
+        "Markdown 行內程式碼和樣張使用介面字型",
     ),
     (
         "legacy.e2.code_independent",
-        "獨立選擇程式碼字型，預覽即時更新",
+        "獨立設定行內程式碼和樣張字型；未安裝時由系統字型替代",
     ),
     ("legacy.e2.commit_body_placeholder", "提交正文（選填）"),
     ("legacy.e2.commit_execute", "立即提交"),
@@ -13535,7 +13538,7 @@ println!(\"{message}\");",
     ("legacy.e2.turn_submitted", "指令已交給守護進程"),
     (
         "legacy.e2.ui_font_hint",
-        "字型族改變會立即重新整理全域排版設定",
+        "即時更新工作台一般文字和 Markdown 正文",
     ),
     (
         "legacy.e2.ui_font_size_hint",
@@ -15976,11 +15979,11 @@ pub const EN_US_MESSAGES: [(&str, &str); 1487] = [
     ),
     (
         "legacy.e2.code_follows_ui",
-        "The code sample uses the UI font family; code size can still be adjusted separately",
+        "Inline Markdown code and the code sample use the UI font",
     ),
     (
         "legacy.e2.code_independent",
-        "Choose the code font independently; preview updates live",
+        "Choose a font for inline code and the sample. Missing fonts use a system fallback",
     ),
     (
         "legacy.e2.commit_body_placeholder",
@@ -16878,7 +16881,7 @@ println!(\"{message}\");",
     ("legacy.e2.turn_submitted", "Prompt handed to daemon"),
     (
         "legacy.e2.ui_font_hint",
-        "Changing the font family immediately refreshes global typography",
+        "Updates workbench text and Markdown prose immediately",
     ),
     (
         "legacy.e2.ui_font_size_hint",

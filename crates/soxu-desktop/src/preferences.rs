@@ -104,12 +104,11 @@ impl PreferencesStore {
     /// 应用界面字号（rem 基准）；仅在取值变化时写入窗口。
     pub fn apply_typography(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let size = self.current.ui_font_size;
-        let mut config = typography(&self.current);
         // 首次应用时读取平台字体集合；后续仅查内存，不在绘制时枚举字体。
         let families = self
             .font_families
             .get_or_insert_with(|| cx.text_system().all_font_names());
-        config.ui_family = installed_ui_family(self.current.ui_font_preset, families).into();
+        let config = resolved_typography(&self.current, families);
         // 只有配置真的不同才写全局：无差别的 update_global 会通知全部观察者，
         // 从而把同一帧里的兄弟 `.cached()` 视图一起拖进重绘。
         if cx.global::<TypographyConfig>() != &config {
@@ -296,6 +295,18 @@ pub fn typography(preferences: &SoxuPreferences) -> TypographyConfig {
     }
 }
 
+fn resolved_typography(preferences: &SoxuPreferences, families: &[String]) -> TypographyConfig {
+    let mut config = typography(preferences);
+    let system = UiFontPreset::SystemSans.primary_family();
+    config.ui_family = installed_ui_family(preferences.ui_font_preset, families).into();
+    // 极端精简系统可能没有已知等宽族：用平台 UI 字体保证可读，不承诺等宽。
+    config.code_family = code_preset(preferences.code_font_preset)
+        .installed_family(families)
+        .unwrap_or(system)
+        .into();
+    config
+}
+
 /// 预设 ID 保持不变，只选择当前平台实际可用的字体族。
 fn installed_ui_family(id: UiFontPresetId, families: &[String]) -> &'static str {
     let primary = ui_preset(id).primary_family();
@@ -418,10 +429,29 @@ mod tests {
         let path = dir.join("preferences.json");
         let mut store = PreferencesStore::new(Some(dir.clone()));
         store.current.ui_font_size = 15;
+        store.current.ui_font_preset = UiFontPresetId::IbmPlexNoto;
+        store.current.code_follows_ui = true;
+        store.current.code_font_preset = soxu_protocol::CodeFontPresetId::MapleMono;
+        let families = ["IBM Plex Sans", "Maple Mono"].map(str::to_owned);
+        let original = resolved_typography(store.current(), &families);
         assert!(store.persist());
         let mut reloaded = PreferencesStore::new(Some(dir.clone()));
         reloaded.load();
-        assert_eq!(reloaded.current().ui_font_size, 15);
+        assert_eq!(
+            reloaded.current(),
+            store.current(),
+            "落盘保存预设身份而不是解析族"
+        );
+        let config = resolved_typography(reloaded.current(), &families);
+        assert_eq!(config, original);
+        assert_eq!(config.effective_code_family().as_ref(), "IBM Plex Sans");
+        assert_eq!(config.code_family.as_ref(), "Maple Mono");
+        let no_mono = resolved_typography(reloaded.current(), &families[..1]);
+        assert_eq!(no_mono.code_family.as_ref(), ".SystemUIFont");
+        let mut independent = reloaded.current().clone();
+        independent.code_follows_ui = false;
+        let config = resolved_typography(&independent, &families);
+        assert_eq!(config.effective_code_family().as_ref(), "Maple Mono");
         let first = std::fs::read(&path).expect("首次写入存在");
         assert!(reloaded.persist(), "二次写入必须成功");
         let second = std::fs::read(&path).expect("二次写入存在");

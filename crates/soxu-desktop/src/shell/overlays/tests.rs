@@ -466,18 +466,19 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
         draw_modal(visual);
         assert!(visual.debug_bounds(UI_MENU).is_none());
         assert!(visual.debug_bounds("focused-control").is_some());
-        handle
+        let (baseline, baseline_fonts) = handle
             .update(cx, |shell, _, cx| {
-                assert_eq!(
-                    shell.preferences.current().ui_font_preset,
-                    UiFontPresetId::SystemSans
-                );
-                assert_eq!(
-                    soxu_ui::theme::typography::current(cx).ui_family.as_ref(),
-                    ".SystemUIFont"
-                );
+                let fonts = soxu_ui::theme::typography::current(cx);
+                let preferences = shell.preferences.current();
+                assert_eq!(preferences.ui_font_preset, UiFontPresetId::SystemSans);
+                assert_eq!(fonts.ui_family.as_ref(), ".SystemUIFont");
+                (preferences.clone(), fonts)
             })
             .expect("确认界面字体");
+        assert_eq!(
+            next().expect("界面选择应提交一次").operation,
+            WorkerRequest::Rpc(Box::new(RpcCommand::UpdatePreferences(baseline.clone())))
+        );
 
         visual.simulate_click(ui.center(), mods);
         draw_modal(visual);
@@ -486,10 +487,64 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
         assert!(visual.debug_bounds(UI_MENU).is_none());
         let menu = visual.debug_bounds(CODE_MENU).expect("只打开代码字体");
         let last = visual.debug_bounds(CODE_LAST).expect("代码字体末项存在");
-        for bounds in [code, menu, last] {
-            assert!(bounds.left() >= px(0.) && bounds.right() <= viewport.width);
-            assert!(bounds.top() >= px(0.) && bounds.bottom() <= viewport.height);
+        let above = menu.bottom() <= code.top() - px(3.);
+        let below = menu.top() >= code.bottom() + px(3.);
+        assert!(
+            above || below,
+            "下拉不盖住触发器：{locale}, {menu:?}, {code:?}"
+        );
+        if viewport.height - code.bottom() - px(12.) < menu.size.height {
+            assert!(
+                above,
+                "下方放不下时必须向上翻转：{locale}, {menu:?}, {code:?}"
+            );
         }
+        for bounds in [menu, last] {
+            assert!(bounds.left() >= px(8.) && bounds.right() <= viewport.width - px(8.));
+            assert!(
+                bounds.top() >= px(8.) && bounds.bottom() <= viewport.height - px(8.),
+                "窗口安全边距：{locale}, {bounds:?}"
+            );
+        }
+        visual.simulate_click(code.center(), mods);
+        draw_modal(visual);
+        assert!(
+            visual.debug_bounds(CODE_MENU).is_none(),
+            "二次点击只关闭：{locale}"
+        );
+        visual.simulate_click(code.center(), mods);
+        draw_modal(visual);
+        let outside = point(menu.left() - px(24.), code.center().y);
+        visual.simulate_mouse_down(code.center(), MouseButton::Right, mods);
+        visual.simulate_mouse_up(code.center(), MouseButton::Right, mods);
+        visual.simulate_mouse_down(code.center(), MouseButton::Left, mods);
+        visual.simulate_mouse_move(outside, MouseButton::Left, mods);
+        visual.simulate_mouse_up(outside, MouseButton::Left, mods);
+        draw_modal(visual);
+        assert!(
+            visual.debug_bounds(CODE_MENU).is_some(),
+            "右键与拖出不得关闭或选择：{locale}"
+        );
+        visual.simulate_click(outside, mods);
+        draw_modal(visual);
+        assert!(
+            visual.debug_bounds(CODE_MENU).is_none(),
+            "点外关闭：{locale}"
+        );
+        for key in ["tab", "shift-tab"] {
+            visual.simulate_click(code.center(), mods);
+            draw_modal(visual);
+            assert!(visual.debug_bounds(CODE_MENU).is_some());
+            visual.simulate_keystrokes(key);
+            draw_modal(visual);
+            assert!(
+                visual.debug_bounds(CODE_MENU).is_none(),
+                "{key} 关闭下拉：{locale}"
+            );
+        }
+        assert!(next().is_none(), "关闭、右键、拖出、移焦都不能发送偏好请求");
+        visual.simulate_click(code.center(), mods);
+        draw_modal(visual);
         visual.simulate_keystrokes("escape");
         draw_modal(visual);
         assert!(visual.debug_bounds(CODE_MENU).is_none());
@@ -507,20 +562,43 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
         );
         visual.simulate_click(last.center(), mods);
         draw_modal(visual);
+        let expected = soxu_protocol::SoxuPreferences {
+            code_font_preset: CodeFontPresetId::CascadiaCode,
+            ..baseline.clone()
+        };
         handle
             .update(cx, |shell, _, cx| {
+                assert_eq!(shell.preferences.current(), &expected);
                 assert_eq!(
-                    shell.preferences.current().code_font_preset,
-                    CodeFontPresetId::CascadiaCode
-                );
-                assert_eq!(
-                    soxu_ui::theme::typography::current(cx)
-                        .effective_code_family()
-                        .as_ref(),
-                    "Cascadia Code"
+                    soxu_ui::theme::typography::current(cx).ui_family,
+                    baseline_fonts.ui_family
                 );
             })
-            .expect("确认代码字体");
+            .expect("代码选择即时生效，不改变界面字体");
+        let request = next().expect("代码选择应提交一次");
+        assert_eq!(
+            request.operation,
+            WorkerRequest::Rpc(Box::new(RpcCommand::UpdatePreferences(expected)))
+        );
+        handle
+            .update(cx, |shell, window, cx| {
+                shell.apply_daemon_update(
+                    crate::daemon::DaemonUpdate::Response {
+                        request_id: request.request_id,
+                        outcome: crate::daemon::RequestOutcome::Failed(Box::new(
+                            crate::daemon::transport_error("rejected", "retry"),
+                        )),
+                    },
+                    window,
+                    cx,
+                );
+                shell.flush_runtime_bindings(window, cx);
+                assert_eq!(shell.preferences.current(), &baseline);
+                assert_eq!(shell.state.settings().preferences(), &baseline);
+                assert_eq!(soxu_ui::theme::typography::current(cx), baseline_fonts);
+            })
+            .expect("请求失败还原偏好、设置草稿和有效字体");
+        assert!(next().is_none(), "回滚不得再次发送请求");
         visual.simulate_keystrokes("escape");
         draw_modal(visual);
         handle

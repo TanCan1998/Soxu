@@ -7,9 +7,6 @@ use super::common::*;
 /// 下拉面板最小宽度（保证长选项可读且不撑破容器）。
 const DROPDOWN_MIN_WIDTH_PX: f32 = 136.0;
 
-/// 下拉菜单的延迟绘制层级：设置弹窗整体以 MODAL 层级延迟绘制，菜单必须更高才能可见。
-const DROPDOWN_OVERLAY_PRIORITY: usize = tokens::z_index::FLOATING as usize;
-
 /// 展开与选择都由宿主控制的下拉框。
 #[derive(gpui::IntoElement)]
 pub struct Dropdown {
@@ -18,6 +15,7 @@ pub struct Dropdown {
     items: Vec<SharedString>,
     open: bool,
     selected: Option<usize>,
+    in_modal: bool,
     toggle: Option<ToggleHandler>,
     select: Option<SelectHandler>,
 }
@@ -35,9 +33,16 @@ impl Dropdown {
             items: items.into_iter().map(Into::into).collect(),
             open: false,
             selected: None,
+            in_modal: false,
             toggle: None,
             select: None,
         }
+    }
+
+    /// 在模态上层绘制，并把菜单附着到实测触发器，空间不足时翻转或滚动。
+    pub fn in_modal(mut self) -> Self {
+        self.in_modal = true;
+        self
     }
 
     /// 设置展开状态。
@@ -79,6 +84,7 @@ impl RenderOnce for Dropdown {
         let focus = press.focus.clone();
         let pressed = press.pressed;
         let open = self.open;
+        let in_modal = self.in_modal;
         let disabled = self.toggle.is_none() || count == 0;
         let selector = self.id.to_string();
         let cursor_id = SharedString::from(format!("{selector}-menu-highlight"));
@@ -153,12 +159,14 @@ impl RenderOnce for Dropdown {
                 .border_1()
                 .border_color(palette.border_subtle)
                 .bg(if pressed {
-                    palette.interaction_pressed
+                    palette.surface_control.blend(palette.interaction_pressed)
                 } else {
                     palette.surface_control
                 })
                 .when(!disabled && !pressed, |trigger| {
-                    trigger.hover(move |style| style.bg(palette.interaction_hover))
+                    trigger.hover(move |style| {
+                        style.bg(palette.surface_control.blend(palette.interaction_hover))
+                    })
                 })
                 .text_size(px(tokens::typography::TEXT_BODY_PX))
                 .text_color(palette.text_primary)
@@ -170,9 +178,6 @@ impl RenderOnce for Dropdown {
                 .child(div().flex_none().child(
                     Icon::ChevronDown.render(tokens::sizing::ICON_SM_PX, palette.text_tertiary),
                 ))
-                .child(crate::measure::PrepaintMeasure::new(move |bounds, _, _| {
-                    measured.set(Some(bounds));
-                }))
                 .child(
                     div()
                         .absolute()
@@ -228,7 +233,12 @@ impl RenderOnce for Dropdown {
         }
         group = group.child(trigger);
         if open && !disabled {
+            // 选框外框与组同尺寸；从组测量，避免把选框的边框厚度漏掉。
+            group = group.child(crate::measure::PrepaintMeasure::new(move |bounds, _, _| {
+                measured.set(Some(bounds));
+            }));
             let dismiss = self.toggle.clone();
+            let anchor_bounds = trigger_bounds.clone();
             let panel_selector = selector.clone();
             let panel = div()
                 .id("options")
@@ -285,32 +295,134 @@ impl RenderOnce for Dropdown {
                             }
                         })
                 }));
-            group = group.child(
-                div()
-                    .absolute()
-                    .top(px(tokens::sizing::DOCK_PILL_HEIGHT_PX))
-                    .left_0()
-                    .child(
-                        gpui::deferred(
+            group = if in_modal {
+                group.child(modal_panel(anchor_bounds, panel))
+            } else {
+                group.child(
+                    div()
+                        .absolute()
+                        .top(px(tokens::sizing::DOCK_PILL_HEIGHT_PX))
+                        .left_0()
+                        .child(gpui::deferred(
                             gpui::anchored()
                                 .snap_to_window_with_margin(px(tokens::spacing::SPACE_2_PX))
                                 .child(panel),
-                        )
-                        // 设置弹窗整体以 MODAL 层级延迟绘制；菜单必须更高，才能出现在弹窗之上。
-                        .with_priority(DROPDOWN_OVERLAY_PRIORITY),
-                    ),
-            );
+                        )),
+                )
+            };
         }
         group
     }
 }
 
+fn modal_panel(
+    trigger: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
+    panel: Stateful<Div>,
+) -> impl IntoElement {
+    crate::measure::PrepaintMeasure::new(move |_, window, cx| {
+        let Some(trigger) = trigger.get() else { return };
+        if !window.content_mask().bounds.intersects(&trigger) {
+            return;
+        }
+        let gap = px(tokens::spacing::SPACE_1_PX);
+        let margin = px(tokens::spacing::SPACE_2_PX);
+        let inset = margin + window.client_inset().unwrap_or_default();
+        let viewport = window.viewport_size();
+        let width = viewport.width - inset * 2.;
+        let above = trigger.top() - inset - gap;
+        let below = viewport.height - inset - trigger.bottom() - gap;
+        let height = above.max(below);
+        if width <= px(0.) || height <= px(0.) {
+            return;
+        }
+        // 只能占用触发器某一侧；超出该侧的内容在菜单内滚动。实际翻转由 GPUI 完成。
+        let panel = panel
+            .min_w(trigger.size.width.max(px(DROPDOWN_MIN_WIDTH_PX)).min(width))
+            .max_w(width)
+            .max_h(height)
+            .overflow_y_scroll()
+            .overflow_x_hidden();
+        let mut menu = gpui::anchored()
+            .attach(trigger, gpui::Anchor::BottomRight)
+            .anchor(gpui::Anchor::TopRight)
+            .offset(gpui::point(px(0.), gap))
+            .snap_to_window_with_margin(margin)
+            .child(panel)
+            .into_any_element();
+        menu.layout_as_root(viewport.map(gpui::AvailableSpace::Definite), window, cx);
+        // 等同 deferred 的预绘制调度；必须先拿到本帧触发器的真实边界。
+        window.defer_draw(
+            menu,
+            gpui::Point::default(),
+            tokens::z_index::FLOATING as usize,
+            None,
+        );
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
 
-    #[test]
-    fn dropdown_overlay_paints_above_modal_dialog() {
-        assert!(DROPDOWN_OVERLAY_PRIORITY > tokens::z_index::MODAL as usize);
+    struct Host {
+        in_modal: bool,
+        selected: Rc<Cell<Option<usize>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selected = self.selected.clone();
+            let dropdown = Dropdown::new("test", "字体", ["One", "Two", "Three", "Four", "Five"])
+                .open(true)
+                .on_toggle(|_, _, _| {})
+                .on_select(move |ix, _, _| selected.set(Some(ix)));
+            let root = div().size_full().pt(px(68.)).pl(px(24.));
+            if self.in_modal {
+                root.child(div().w(px(144.)).child(dropdown.in_modal()))
+            } else {
+                root.child(div().w(px(144.)).child(dropdown)).child(
+                    gpui::deferred(div().absolute().inset_0().occlude())
+                        .with_priority(tokens::z_index::MODAL as usize),
+                )
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn modal_dropdown_is_height_limited_and_dock_menu_cannot_cover_modal(cx: &mut TestAppContext) {
+        for in_modal in [true, false] {
+            let selected = Rc::new(Cell::new(None));
+            let handle = cx.open_window(size(px(320.), px(160.)), |_, _| Host {
+                in_modal,
+                selected: selected.clone(),
+            });
+            let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+            visual.run_until_parked();
+            let option = visual
+                .debug_bounds("dropdown-option:test:0")
+                .expect("首项已布局");
+            if in_modal {
+                let trigger = visual
+                    .debug_bounds("dropdown-trigger:test")
+                    .expect("选框已布局");
+                let menu = visual
+                    .debug_bounds("dropdown-options:test")
+                    .expect("菜单已布局");
+                assert!(
+                    menu.top() >= px(8.) && menu.bottom() < trigger.top(),
+                    "限高后向上展开：{menu:?}, {trigger:?}"
+                );
+                assert!(
+                    menu.size.height < option.size.height * 5. && menu.contains(&option.center())
+                );
+            }
+            visual.simulate_click(option.center(), Modifiers::none());
+            assert_eq!(
+                selected.get(),
+                in_modal.then_some(0),
+                "只有模态内的菜单可点"
+            );
+        }
     }
 }

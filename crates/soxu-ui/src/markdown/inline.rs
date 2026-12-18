@@ -5,7 +5,7 @@ use std::ops::Range;
 use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, font, px};
 
 use super::parser::Inline;
-use crate::theme::{Palette, tokens};
+use crate::theme::Palette;
 
 #[derive(Clone, Copy)]
 pub(super) struct RunStyle<'a> {
@@ -18,10 +18,17 @@ pub(super) struct RunStyle<'a> {
     pub(super) background: Option<Hsla>,
 }
 
+#[cfg(test)]
 impl RunStyle<'static> {
     pub(super) fn body(palette: &Palette) -> Self {
+        Self::body_with_family(palette, crate::theme::tokens::typography::FONT_SANS)
+    }
+}
+
+impl<'a> RunStyle<'a> {
+    pub(super) fn body_with_family(palette: &Palette, family: &'a str) -> Self {
         Self {
-            family: tokens::typography::FONT_SANS,
+            family,
             bold: false,
             italic: false,
             strike: false,
