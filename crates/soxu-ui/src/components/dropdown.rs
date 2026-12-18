@@ -430,6 +430,17 @@ mod tests {
         visual.run_until_parked();
     }
 
+    fn required_bounds(
+        visual: &mut VisualTestContext,
+        selector: &'static str,
+        step: &str,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        match visual.debug_bounds(selector) {
+            Some(bounds) => bounds,
+            None => panic!("{step}: 缺少布局边界 {selector}"),
+        }
+    }
+
     fn assert_highlight_visible(visual: &mut VisualTestContext, index: usize, step: &str) {
         const OPTIONS: [&str; 5] = [
             "dropdown-option:test:0",
@@ -438,10 +449,8 @@ mod tests {
             "dropdown-option:test:3",
             "dropdown-option:test:4",
         ];
-        let row = visual.debug_bounds(OPTIONS[index]).expect("选项布局");
-        let menu = visual
-            .debug_bounds("dropdown-options:test")
-            .expect("菜单布局");
+        let row = required_bounds(visual, OPTIONS[index], step);
+        let menu = required_bounds(visual, "dropdown-options:test", step);
         let (highlight, scale) = visual.update(|window, cx| {
             let color = gpui::solid_background(state::current(cx).palette().interaction_selected);
             let highlight = window
@@ -479,18 +488,12 @@ mod tests {
         });
         let visual = VisualTestContext::from_window(*handle, cx).into_mut();
         settle(visual);
-        let trigger = visual
-            .debug_bounds("dropdown-trigger:test")
-            .expect("触发器布局");
+        let trigger = required_bounds(visual, "dropdown-trigger:test", "首次打开前");
         visual.simulate_click(trigger.center(), Modifiers::none());
         settle(visual);
         assert_highlight_visible(visual, 0, "首次打开");
-        let menu = visual
-            .debug_bounds("dropdown-options:test")
-            .expect("限高菜单");
-        let last = visual
-            .debug_bounds("dropdown-option:test:4")
-            .expect("末项布局");
+        let menu = required_bounds(visual, "dropdown-options:test", "首次打开");
+        let last = required_bounds(visual, "dropdown-option:test:4", "首次打开");
         assert!(menu.bottom() < trigger.top() && last.top() > menu.bottom());
 
         for (key, index) in [
@@ -509,7 +512,10 @@ mod tests {
             assert_highlight_visible(visual, index, key);
             assert_eq!(selected.get(), None, "导航不得提交");
         }
-        let enter = gpui::Keystroke::parse("enter").expect("解析 Enter");
+        let enter = match gpui::Keystroke::parse("enter") {
+            Ok(enter) => enter,
+            Err(error) => panic!("确认高亮末项前无法解析 Enter：{error}"),
+        };
         visual.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
             is_held: false,
@@ -544,9 +550,7 @@ mod tests {
             source: gpui::ScrollSource::Pointer,
         });
         settle(visual);
-        let first = visual
-            .debug_bounds("dropdown-option:test:0")
-            .expect("首项布局");
+        let first = required_bounds(visual, "dropdown-option:test:0", "滚轮滚回后");
         assert!(first.top() >= menu.top() && first.bottom() <= menu.bottom());
         visual.simulate_click(first.center(), Modifiers::none());
         settle(visual);
