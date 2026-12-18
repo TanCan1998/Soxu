@@ -61,6 +61,7 @@ $InfraFullPaths = @(
   "scripts/detect-check-scope.ps1",
   "scripts/test-check-scope.ps1",
   "scripts/test-ci-gate.ps1",
+  "scripts/test-git-emoji-scope.ps1",
   "scripts/verify-ci-gate.ps1",
   "scripts/verify-commits-and-privacy.ps1"
 )

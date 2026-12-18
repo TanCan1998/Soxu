@@ -2,7 +2,7 @@
   [ValidateSet("Auto", "Full")]
   [string]$Scope = "Auto",
   [switch]$Full,
-  [string]$BaseRef = ""
+  [string]$BaseRef = "refs/remotes/origin/main"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,12 +25,19 @@ function Invoke-Step([string]$Title, [scriptblock]$Block) {
   }
 }
 
-$detectArgs = @("-NoProfile", "-File", (Join-Path $PSScriptRoot "detect-check-scope.ps1"), "-IncludeWorkingTree", "-Json")
+# 将本地基线解析一次；范围检测和 Emoji 门禁必须使用同一个实际提交，不能退回 HEAD~1。
+if ([string]::IsNullOrWhiteSpace($BaseRef)) { throw '本地 Git Emoji 基线不能为空。' }
+$baseError = '本地 Git Emoji 基线不可用；请提供有效的 -BaseRef 或更新 refs/remotes/origin/main。'
+if ($BaseRef -ceq 'refs/remotes/origin/main') {
+  # --verify 按精确 ref 查询，不接受与远端跟踪 ref 同名的本地分支或 tag。
+  $BaseRef = git show-ref --verify --hash $BaseRef
+  if ($LASTEXITCODE -ne 0) { throw $baseError }
+}
+$baseSha = git --no-replace-objects rev-parse --verify --end-of-options "$BaseRef^{commit}"
+if ($LASTEXITCODE -ne 0) { throw $baseError }
+$detectArgs = @("-NoProfile", "-File", (Join-Path $PSScriptRoot "detect-check-scope.ps1"), "-IncludeWorkingTree", "-Json", "-BaseRef", $baseSha)
 if ($Full -or $Scope -eq "Full") {
   $detectArgs += "-Full"
-}
-if (-not [string]::IsNullOrWhiteSpace($BaseRef)) {
-  $detectArgs += @("-BaseRef", $BaseRef)
 }
 
 $scopeRaw = (& pwsh @detectArgs | Out-String)
@@ -56,11 +63,18 @@ if ($plan.PSObject.Properties["fallbackReasons"] -and @($plan.fallbackReasons).C
   Write-Host ("==> 保守回退原因：{0}" -f (@($plan.fallbackReasons) -join ' ; ')) -ForegroundColor Yellow
 }
 
-Invoke-Step "[1/7] 校验 Git Emoji 提交历史与隐私安全..." {
-  pwsh -NoProfile -File scripts/verify-commits-and-privacy.ps1 -Mode CiCheck
+Invoke-Step "[1/7] 校验新增提交 Git Emoji 标题与全仓隐私安全..." {
+  pwsh -NoProfile -File scripts/verify-commits-and-privacy.ps1 -Mode LocalCheck -BaseRef $baseSha
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   if ($plan.checkScopeSelfTest) {
     pwsh -NoProfile -File scripts/test-check-scope.ps1
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
+  # 检测器将相关工作流和脚本（含专项本身）归入基础设施全量范围。
+  # 本地只跑不依赖 Bash 或英文诊断的 Emoji 专项；完整 CI Gate 矩阵仍由远端运行。
+  if ($plan.full) {
+    pwsh -NoProfile -File scripts/test-git-emoji-scope.ps1
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
   # CI-D：工具链版本的唯一真相源是 mise.toml。读取脚本或工作流变更时必须跑它的回归矩阵，
   # 否则 CI 可能悄悄退回已安装版本或硬编码常量，而本地门禁看不出来。
