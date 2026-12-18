@@ -1061,6 +1061,17 @@ try {
     Assert-Check ($ciPlanObject.selfTest -eq $true) "触及 ci.yml 或门禁脚本时 selfTest 必须为 true"
   }
 
+  foreach ($emojiPath in @('scripts/test-git-emoji-scope.ps1', 'scripts/verify-commits-and-privacy.ps1')) {
+    $emojiPlan = Invoke-PlanMode (New-ScopeJson -Rust $false -RustScope 'none' -ChangedFiles @($emojiPath))
+    Assert-Pass "通过：$emojiPath 单独触及也能构建门禁计划" $emojiPlan
+    if ($emojiPlan.Code -eq 0) {
+      Assert-Check (($emojiPlan.Output | ConvertFrom-Json).selfTest -eq $true) "$emojiPath 单独触及也必须触发门禁自测"
+    }
+  }
+  $emojiResult = Invoke-Script (Join-Path $PSScriptRoot 'test-git-emoji-scope.ps1') @()
+  Assert-Pass 'Git Emoji 固定范围与隐私回归' $emojiResult
+  if ($emojiResult.Code -eq 0) { Write-Host $emojiResult.Output.TrimEnd() }
+
   # 检测器输出自身矛盾必须失败关闭，不能生成跳过 Rust/PWA 的计划
   Assert-Fail "失败：rust=false 但 rustScope=workspace" (Invoke-PlanMode (New-ScopeJson -Rust $false -RustScope "workspace")) 'CI-GATE-ERROR' 2
   Assert-Fail "失败：rust=true 但 rustScope=none" (Invoke-PlanMode (New-ScopeJson -Rust $true -RustScope "none")) 'CI-GATE-ERROR' 2
@@ -2357,11 +2368,40 @@ $args = @(
   }
   Assert-Fail "失败：缺少 mise.toml 版本读取步骤" (Invoke-WorkflowContract $variantNoVersionSource) 'toolchain_source_script_missing'
 
-  $variantGroupNotEventScoped = New-WorkflowVariant ".github/workflows/ci.yml" "ci-concurrency-group" {
-    param($text)
-    $text.Replace('  group: ci-${{ github.event_name }}-${{ github.ref }}', '  group: ci-${{ github.ref }}')
+  $concurrencyWorkflow = Get-Content -LiteralPath $ciWorkflow -Raw -Encoding utf8
+  $pushRunSelector = '${{ github.event_name == ''push'' && github.run_id || github.ref }}'
+  $groupTemplate = [regex]::Match($concurrencyWorkflow, '(?m)^  group: (.+)$').Groups[1].Value.Trim()
+  $cancelTemplate = [regex]::Match($concurrencyWorkflow, '(?m)^  cancel-in-progress: (.+)$').Groups[1].Value.Trim()
+  # 本地只求值本工作流固定的两个表达式，不冒充 Actions 的远端调度器。
+  function Get-ConcurrencyFixture([string]$EventName, [string]$Ref, [string]$RunId) {
+    $suffix = if ($EventName -ceq 'push') { $RunId } else { $Ref }
+    $group = $groupTemplate.Replace('${{ github.event_name }}', $EventName).Replace($pushRunSelector, $suffix)
+    if ($group.Contains('${{') -or $cancelTemplate -cne '${{ github.event_name == ''pull_request'' }}') {
+      throw '并发夹具不能求值未知工作流表达式。'
+    }
+    return @{ Group = $group; Cancel = ($EventName -ceq 'pull_request') }
   }
-  Assert-Fail "失败：并发分组未按事件分开" (Invoke-WorkflowContract $variantGroupNotEventScoped) 'concurrency_group_not_event_scoped'
+  $pushes = @(101..103 | ForEach-Object { Get-ConcurrencyFixture 'push' 'refs/heads/main' "$_" })
+  Assert-Check (($pushes.Group -join ',') -ceq 'ci-push-101,ci-push-102,ci-push-103' -and $true -notin $pushes.Cancel) 'A/B/C 三次 main push 按 run 分组且不取消在途 run'
+  $prFirst = Get-ConcurrencyFixture 'pull_request' 'refs/pull/1/merge' '104'
+  $prNext = Get-ConcurrencyFixture 'pull_request' 'refs/pull/1/merge' '105'
+  $prOther = Get-ConcurrencyFixture 'pull_request' 'refs/pull/2/merge' '106'
+  Assert-Check ($prFirst.Group -ceq $prNext.Group -and $prFirst.Cancel -and $prNext.Cancel) '同 ref PR 同组，新 run 取消旧 run'
+  Assert-Check ($prFirst.Group -cne $prOther.Group) '不同 PR ref 分组独立'
+  $manualMain = Get-ConcurrencyFixture 'workflow_dispatch' 'refs/heads/main' '101'
+  $manualPrRef = Get-ConcurrencyFixture 'workflow_dispatch' 'refs/pull/1/merge' '104'
+  Assert-Check ($manualMain.Group -cnotin $pushes.Group -and $manualPrRef.Group -cne $prFirst.Group -and -not $manualMain.Cancel -and -not $manualPrRef.Cancel) '手动触发即使复用测试 ref 或 run ID 也与 push/PR 隔离'
+
+  $variantGroupNotEventScoped = New-WorkflowVariant '.github/workflows/ci.yml' 'ci-concurrency-group' {
+    param($text)
+    $text.Replace("  group: $groupTemplate", '  group: ci-${{ github.ref }}')
+  }
+  Assert-Fail '失败：并发分组未按事件分开' (Invoke-WorkflowContract $variantGroupNotEventScoped) 'concurrency_group_not_event_or_push_run_scoped'
+  $variantSharedPushGroup = New-WorkflowVariant '.github/workflows/ci.yml' 'ci-concurrency-shared-push' {
+    param($text)
+    $text.Replace($pushRunSelector, '${{ github.ref }}')
+  }
+  Assert-Fail '失败：恢复 R1 按 ref 的共享 push 组会漏掉 pending 推送' (Invoke-WorkflowContract $variantSharedPushGroup) 'concurrency_group_not_event_or_push_run_scoped'
 
   $variantCancelLiteral = New-WorkflowVariant ".github/workflows/ci.yml" "ci-concurrency-cancel-literal" {
     param($text)
