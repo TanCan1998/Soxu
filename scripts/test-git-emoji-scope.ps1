@@ -7,7 +7,7 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $Guard = (Resolve-Path -LiteralPath $Guard).Path
 $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 $temp = [IO.Directory]::CreateTempSubdirectory('soxu-emoji-scope-').FullName
-$repo = Join-Path $temp 'repo'
+$repo = Join-Path $temp 'repo # % 夹具'
 $eventFile = Join-Path $temp 'event.json'
 $scanLog = Join-Path $temp 'scan.jsonl'
 $runner = Join-Path $temp 'invoke-guard.ps1'
@@ -221,11 +221,18 @@ exit $LASTEXITCODE
     Pop-Location
   }
 
-  $shallow = Join-Path $temp 'shallow'
-  Invoke-Git @('clone', '-q', '--depth=1', '--branch=main', ([uri]$repo).AbsoluteUri, $shallow) | Out-Null
+  # 让源分支至少有两条提交，以便实际验证深度截断。
+  Invoke-Git @('-C', $repo, 'update-ref', 'refs/heads/main', $base) | Out-Null
+  $shallow = Join-Path $temp 'shallow # % 夹具'
+  # 不把 Unix 路径强转成 URI；--no-local 强制使用 Git 传输协议，使本地路径也遵守 --depth。
+  Invoke-Git @('clone', '-q', '--depth=1', '--branch=main', '--no-local', '--', $repo, $shallow) | Out-Null
   Push-Location -LiteralPath $shallow
   try {
-    Test-Case '浅历史即使端点相同仍失败' -Checkout $fork -Payload (New-Pr $fork $fork) -Code 1 -Marker '浅克隆'
+    if ((Invoke-Git @('rev-parse', '--is-shallow-repository')) -cne 'true' -or
+        (Invoke-Git @('rev-list', '--count', 'HEAD')) -cne '1') {
+      throw 'Git 未生成深度为 1 的真实浅克隆。'
+    }
+    Test-Case '浅历史即使端点相同仍失败' -Checkout $base -Payload (New-Pr $base $base) -Code 1 -Marker '浅克隆'
   } finally {
     Pop-Location
   }
