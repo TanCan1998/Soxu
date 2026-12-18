@@ -512,6 +512,7 @@
   "legacy.composer.picker_default_thinking": "Default",
   "legacy.composer.picker_trigger_aria": "Choose agent, model, and thinking effort",
   "legacy.composer.picker_no_models": "This agent declares no available models",
+  "legacy.composer.picker_no_models_short": "No models",
   "legacy.composer.picker_no_agents": "No installed native agents detected",
   "legacy.composer.thinking_low": "Low",
   "legacy.composer.thinking_medium": "Medium",

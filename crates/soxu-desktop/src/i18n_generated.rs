@@ -522,6 +522,7 @@ pub enum MsgKey {
     LegacyComposerPickerDefaultThinking,
     LegacyComposerPickerTriggerAria,
     LegacyComposerPickerNoModels,
+    LegacyComposerPickerNoModelsShort,
     LegacyComposerPickerNoAgents,
     LegacyComposerThinkingLow,
     LegacyComposerThinkingMedium,
@@ -1500,7 +1501,7 @@ pub enum MsgKey {
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1487] = [
+    pub const ALL: [MsgKey; 1488] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -2014,6 +2015,7 @@ impl MsgKey {
         MsgKey::LegacyComposerPickerDefaultThinking,
         MsgKey::LegacyComposerPickerTriggerAria,
         MsgKey::LegacyComposerPickerNoModels,
+        MsgKey::LegacyComposerPickerNoModelsShort,
         MsgKey::LegacyComposerPickerNoAgents,
         MsgKey::LegacyComposerThinkingLow,
         MsgKey::LegacyComposerThinkingMedium,
@@ -3542,6 +3544,7 @@ impl MsgKey {
             }
             MsgKey::LegacyComposerPickerTriggerAria => "legacy.composer.picker_trigger_aria",
             MsgKey::LegacyComposerPickerNoModels => "legacy.composer.picker_no_models",
+            MsgKey::LegacyComposerPickerNoModelsShort => "legacy.composer.picker_no_models_short",
             MsgKey::LegacyComposerPickerNoAgents => "legacy.composer.picker_no_agents",
             MsgKey::LegacyComposerThinkingLow => "legacy.composer.thinking_low",
             MsgKey::LegacyComposerThinkingMedium => "legacy.composer.thinking_medium",
@@ -4640,7 +4643,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1487] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -5029,6 +5032,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1487] = [
     (
         "legacy.composer.picker_no_models",
         MsgKey::LegacyComposerPickerNoModels,
+    ),
+    (
+        "legacy.composer.picker_no_models_short",
+        MsgKey::LegacyComposerPickerNoModelsShort,
     ),
     (
         "legacy.composer.picker_prompt_files",
@@ -9185,7 +9192,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1487] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1487] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1488] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9446,6 +9453,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1487] = [
         "未检测到已安装的原生代理",
     ),
     ("legacy.composer.picker_no_models", "该代理未声明可用模型"),
+    ("legacy.composer.picker_no_models_short", "无可用模型"),
     ("legacy.composer.picker_prompt_files", "选择上下文文件"),
     (
         "legacy.composer.picker_trigger_aria",
@@ -12120,7 +12128,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1487] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1488] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12387,6 +12395,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1487] = [
         "未偵測到已安裝的原生代理",
     ),
     ("legacy.composer.picker_no_models", "此代理未宣告可用模型"),
+    ("legacy.composer.picker_no_models_short", "無可用模型"),
     ("legacy.composer.picker_prompt_files", "選擇上下文檔案"),
     (
         "legacy.composer.picker_trigger_aria",
@@ -15115,7 +15124,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1487] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1488] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -15415,6 +15424,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1487] = [
         "legacy.composer.picker_no_models",
         "This agent declares no available models",
     ),
+    ("legacy.composer.picker_no_models_short", "No models"),
     (
         "legacy.composer.picker_prompt_files",
         "Choose context files",

@@ -6,7 +6,7 @@
 //!
 //! 三段骨架（06 页 §二）：
 //! 1. 搜索输入区 `52px`（恒定持焦的输入条）；
-//! 2. 分区结果列表：分区头 `26px` 大写 `text.tertiary`，行高 `40 / 54 / 48`；
+//! 2. 分区结果列表：分区头 `26px` 本地化标题，使用 `text.tertiary`，行高 `40 / 54 / 48`；
 //! 3. 底部键位提示栏 `36px`（`#171717` 即 `surface.card`）。
 
 use gpui::{Div, ParentElement, Styled, div, px};
@@ -121,7 +121,7 @@ fn render_input_area(state: &PaletteState, palette: &Palette) -> Div {
         .child(body)
 }
 
-/// 单个分区：`26px` 大写分区头 + 若干行。
+/// 单个分区：`26px` 本地化分区头 + 若干行。
 fn render_section(section: &SectionResults, active: Option<&str>, palette: &Palette) -> Div {
     let mut column = div().flex().flex_col().child(
         div()

@@ -512,6 +512,7 @@
   "legacy.composer.picker_default_thinking": "默认",
   "legacy.composer.picker_trigger_aria": "选择代理、模型与思考强度",
   "legacy.composer.picker_no_models": "该代理未声明可用模型",
+  "legacy.composer.picker_no_models_short": "无可用模型",
   "legacy.composer.picker_no_agents": "未检测到已安装的原生代理",
   "legacy.composer.thinking_low": "低",
   "legacy.composer.thinking_medium": "中",

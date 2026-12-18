@@ -199,7 +199,7 @@ fn render_palette(
         .min_h_0()
         .overflow_y_scroll();
     for section in state.results().sections() {
-        let section_id = section.section().header();
+        let section_id = section.section().debug_id();
         results = results.child(
             div()
                 .debug_selector(move || format!("palette-section:{section_id}"))
