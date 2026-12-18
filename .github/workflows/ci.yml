@@ -14,15 +14,14 @@ on:
         default: scope
 
 # CI-D 并发策略（字面量必须是 GitHub 当前接受的取值，由 verify-ci-gate.ps1 的契约防守）：
-#   - 组名含事件名：workflow_dispatch 与 push/PR 各自独立分组，手动全量验证不占主线槽位；
-#   - PR 新提交取消同组旧 run 节省算力；
-#   - main 不取消在途 run（cancel-in-progress 解析为 false），后续 run 进入 pending 排队；
+#   - main push 每个 run 独立分组：共享 single 队列会替换 pending run，后续 before..after 无法补查被替换的推送；
+#   - PR 仍按 ref 分组，新提交取消同组旧 run；手动触发按事件与 ref 另组，与 push / PR 隔离；
 #   - 实测结论（run 46023242089）：queue: max 与 cancel-in-progress 的组合是运行时求值检测的，
 #     即使写成表达式，只要 PR 上解析为 true 就会让整个 run 因 workflow 文件非法而零作业失败：
 #     “The combination of 'queue: max' and 'cancel-in-progress: true' is not allowed”。
-#     同一 workflow 必须同时服务 PR（取消）与 main（排队），因此只能显式使用 GitHub 合法值 single。
+#     因此继续显式使用 GitHub 合法值 single。
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   queue: single
 
@@ -175,8 +174,8 @@ jobs:
 
       - name: Verify Git Emoji commit & PR title conventions
         shell: pwsh
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
+        # 脚本读取 Actions 提供的 GITHUB_EVENT_PATH / GITHUB_SHA，校验固定事件端点。
+        # 不改变合成合并树检出或随后 Gitleaks 的全历史扫描。
         run: ./scripts/verify-commits-and-privacy.ps1 -Mode CiCheck
 
       - name: Run Gitleaks v8.30+ secret & privacy scan
