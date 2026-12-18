@@ -1309,8 +1309,8 @@ function Invoke-ContractMode([string]$PathValue) {
     }
   }
 
-  # 并发分组：组名必须按事件分开（手动触发不占用 push/PR 的槽位），
-  # 只有 PR 才取消旧 run（main 保留在途并排队），且 queue 不得与 cancel-in-progress: true 共存。
+  # push 必须按 run 隔离，避免 single 队列漏掉某段 before..after；
+  # PR 和手动触发仍按事件/ref 分组，只有 PR 才取消同组旧 run。
   $concurrencyLines = [System.Collections.Generic.List[string]]::new()
   $inConcurrency = $false
   foreach ($line in (Get-WorkflowLines $text)) {
@@ -1324,10 +1324,12 @@ function Invoke-ContractMode([string]$PathValue) {
     $errors.Add("concurrency_block_missing")
   } else {
     $concurrencyText = ($concurrencyLines -join "`n")
-    if ($concurrencyText -notmatch 'group:\s*ci-\$\{\{\s*github\.event_name\s*\}\}-\$\{\{\s*github\.ref\s*\}\}') {
-      $errors.Add("concurrency_group_not_event_scoped")
+    $groupLines = @($concurrencyLines | Where-Object { $_ -match '^\s+group:' })
+    $expectedGroup = 'group: ci-${{ github.event_name }}-${{ github.event_name == ''push'' && github.run_id || github.ref }}'
+    if ($groupLines.Count -ne 1 -or $groupLines[0].Trim() -cne $expectedGroup) {
+      $errors.Add("concurrency_group_not_event_or_push_run_scoped")
     }
-    if ($concurrencyText -notmatch 'cancel-in-progress:\s*\$\{\{\s*github\.event_name\s*==\s*.pull_request.\s*\}\}') {
+    if ($concurrencyText -notmatch '(?m)^\s+cancel-in-progress:\s*\$\{\{\s*github\.event_name\s*==\s*''pull_request''\s*\}\}\s*$') {
       $errors.Add("concurrency_pr_cancel_missing")
     }
     $queueMatch = [regex]::Match($concurrencyText, '(?m)^\s+queue:\s*(\S+)\s*$')
