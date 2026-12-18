@@ -186,6 +186,7 @@ impl Render for ComposerView {
 
         let composer_placeholder = snap.draft_empty.then(crate::composer::text::placeholder);
         let mut frame = div()
+            .debug_selector(|| "composer-frame".into())
             .relative()
             .flex()
             .flex_col()

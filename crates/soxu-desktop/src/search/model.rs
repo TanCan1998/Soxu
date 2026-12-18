@@ -60,8 +60,8 @@ impl SearchSection {
         }
     }
 
-    /// 分区头文案（设计稿 `26px` 大写标签，英文标识遵循 06 页括注）。
-    pub const fn header(self) -> &'static str {
+    /// 分区的稳定调试选择器后缀，不随语言变化，也不用于显示。
+    pub(crate) const fn debug_id(self) -> &'static str {
         match self {
             Self::Suggested => "SUGGESTED",
             Self::Sessions => "SESSIONS",
@@ -71,7 +71,12 @@ impl SearchSection {
         }
     }
 
-    /// 分区中文名（无障碍朗读与设置页引用）。
+    /// 读取当前语言的分区标题，在渲染时调用以跟随动态切换。
+    pub fn header(self) -> &'static str {
+        self.label().text()
+    }
+
+    /// 分区标题的本地化键。
     pub const fn label(self) -> LocalizedStr {
         match self {
             Self::Suggested => copy::search::SECTION_SUGGESTED,
@@ -371,19 +376,60 @@ impl SearchCatalog {
 mod tests {
     use super::*;
 
-    /// 五分区顺序与 06 页 §二字面一致，且序位单调。
+    /// 五分区顺序与 06 页 §二一致，且序位单调。
     #[test]
     fn sections_keep_the_fixed_spec_order() {
         assert_eq!(SearchSection::ALL.len(), SECTION_COUNT);
-        let headers: Vec<&str> = SearchSection::ALL.iter().map(|s| s.header()).collect();
         assert_eq!(
-            headers,
-            vec!["SUGGESTED", "SESSIONS", "FILES", "HISTORY", "COMMANDS"]
+            SearchSection::ALL.map(SearchSection::debug_id),
+            ["SUGGESTED", "SESSIONS", "FILES", "HISTORY", "COMMANDS"]
         );
         for (index, section) in SearchSection::ALL.iter().enumerate() {
             assert_eq!(section.rank(), index, "分区序位必须等于其在 ALL 中的下标");
-            assert!(!section.label().is_empty());
             assert!(!section.icon().is_empty());
+        }
+    }
+
+    #[test]
+    fn section_headers_follow_runtime_locale() {
+        let mut i18n = crate::i18n::I18n::new();
+        let simplified = [
+            "推荐动作",
+            "活跃工作区与会话",
+            "工作区文件与代码符号",
+            "原生 CLI 历史",
+            "设置与命令",
+        ];
+        for (locale, expected) in [
+            ("zh-CN", simplified),
+            (
+                "en-US",
+                [
+                    "Suggested",
+                    "Active workspaces & sessions",
+                    "Workspace files & code symbols",
+                    "Native CLI history",
+                    "Settings & commands",
+                ],
+            ),
+            (
+                "zh-TW",
+                [
+                    "推薦動作",
+                    "活躍工作區與工作階段",
+                    "工作區檔案與程式碼符號",
+                    "原生 CLI 歷史",
+                    "設定與命令",
+                ],
+            ),
+            ("zh-CN", simplified),
+        ] {
+            assert!(i18n.set_locale(locale));
+            assert_eq!(
+                SearchSection::ALL.map(SearchSection::header),
+                expected,
+                "{locale}"
+            );
         }
     }
 

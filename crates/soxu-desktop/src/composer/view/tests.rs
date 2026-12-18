@@ -885,111 +885,226 @@ fn settle_frames(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
-/// 左控制行三钮的真实几何：两两不交叠、完整落在控制行内，且各自宽度符合形态（P1-A 叠撞回归）。
-///
-/// `expect_permission_label` 为 `false` 时断言权限钮已按 `show_permission_label` 契约
-/// 退化为纯图标钮（`pages/02` §三.2 的超窄降级要求）。
-fn assert_left_control_row_is_disjoint(
+/// 实际输入舱宽度由并排栏或抽屉布局决定，而不是由测试窗口宽度代替。
+fn open_composer_with_content_width(
     cx: &mut TestAppContext,
     width: f32,
-    height: f32,
-    expect_permission_label: bool,
-) {
-    let handle = open_composer_at(cx, width, height);
+) -> WindowHandle<ComposerView> {
+    use crate::composer::metrics::{CANVAS_GUTTER_PX, ComposerGeometry};
+    let (viewport, height) = if width == 760.0 {
+        (800.0, 480.0)
+    } else {
+        (1120.0, 591.0)
+    };
+    let sidebar = 260.0;
+    let inspector = (viewport - sidebar - 2.0 * CANVAS_GUTTER_PX - width).max(0.0);
+    let handle = open_composer_at(cx, viewport, height);
+    let plan = crate::layout::LayoutPlan::for_width(viewport);
+    let geometry = ComposerGeometry::new(viewport, &plan, sidebar, inspector);
+    assert_eq!(geometry.content_width, width);
+    handle
+        .update(cx, |view, _, cx| view.sync_geometry(geometry, cx))
+        .expect("模拟宿主传入同步几何");
+    handle
+}
+
+const COMPOSER_HIT_TARGETS: [&str; 8] = [
+    "composer-plus",
+    "composer-permission",
+    "composer-handoff",
+    "composer-picker",
+    "composer-mode-steer",
+    "composer-mode-queue",
+    "composer-mode-interrupt",
+    "composer-send",
+];
+
+fn composer_bounds(visual: &mut VisualTestContext, id: &'static str) -> Bounds<gpui::Pixels> {
+    let bounds = visual
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("缺少 {id}"));
+    assert!(
+        bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
+        "{id}: {bounds:?}"
+    );
+    bounds
+}
+
+fn assert_contained(child: Bounds<gpui::Pixels>, parent: Bounds<gpui::Pixels>) {
+    assert!(
+        child.left() >= parent.left()
+            && child.right() <= parent.right()
+            && child.top() >= parent.top()
+            && child.bottom() <= parent.bottom(),
+        "{child:?} 越出 {parent:?}"
+    );
+}
+
+#[gpui::test]
+fn composer_controls_fit_real_content_width_with_long_and_empty_models(cx: &mut TestAppContext) {
+    for locale in ["zh-CN", "en-US", "zh-TW"] {
+        crate::i18n::set_runtime_locale(locale);
+        for width in [348.0, 448.0, 540.0, 760.0] {
+            let handle = open_composer_with_content_width(cx, width);
+            let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+            for empty in [false, true] {
+                handle
+                    .update(cx, |view, _, cx| {
+                        let mut descriptor = model(Vec::new());
+                        descriptor.display_name = "Long named model / 超長模型名稱 ".repeat(12);
+                        view.current_session_mut().expect("当前会话").model_id = if empty {
+                            String::new()
+                        } else {
+                            descriptor.model_id.clone()
+                        };
+                        view.models = if empty { Vec::new() } else { vec![descriptor] };
+                        cx.notify();
+                    })
+                    .expect("更新当前模型");
+                settle_frames(visual);
+                let frame = composer_bounds(visual, "composer-frame");
+                assert_eq!(frame.size.width, px(width));
+                let row = composer_bounds(visual, "composer-control-row");
+                let buttons = COMPOSER_HIT_TARGETS.map(|id| composer_bounds(visual, id));
+                for button in buttons {
+                    assert_contained(button, row);
+                }
+                assert!(
+                    buttons
+                        .windows(2)
+                        .all(|pair| pair[0].right() <= pair[1].left()),
+                    "{locale} {width}px empty={empty}: {buttons:?}"
+                );
+                assert_eq!(
+                    buttons[0].size.width,
+                    px(crate::composer::spec::CONTROL_HEIGHT_PX)
+                );
+                for (control, id, shown) in [
+                    (buttons[1], "composer-permission-label", width >= 500.0),
+                    (buttons[2], "composer-handoff-label", width >= 600.0),
+                ] {
+                    if shown {
+                        assert_contained(composer_bounds(visual, id), control);
+                    } else {
+                        assert!(visual.debug_bounds(id).is_none());
+                        assert_eq!(
+                            control.size.width,
+                            px(crate::composer::spec::CONTROL_HEIGHT_PX)
+                        );
+                    }
+                }
+                let picker = buttons[3];
+                let icon = composer_bounds(visual, "composer-picker-icon");
+                let text = composer_bounds(visual, "composer-picker-label");
+                let arrow = composer_bounds(visual, "composer-picker-chevron");
+                for part in [icon, text, arrow] {
+                    assert_contained(part, picker);
+                }
+                assert_eq!(icon.size.width, px(crate::composer::spec::CONTROL_ICON_PX));
+                assert_eq!(arrow.size.width, px(crate::composer::spec::INLINE_ICON_PX));
+                assert!(icon.right() <= text.left() && text.right() <= arrow.left());
+                let hint = composer_bounds(visual, "composer-footer-hint");
+                let stats = composer_bounds(visual, "composer-stats");
+                assert!(hint.right() <= stats.left());
+                assert_contained(stats, frame);
+            }
+        }
+    }
+    crate::i18n::set_runtime_locale("zh-CN");
+}
+
+#[gpui::test]
+fn composer_compact_controls_keep_clicks_and_keyboard_picker_focus(cx: &mut TestAppContext) {
+    let handle = open_composer_with_content_width(cx, 348.0);
+    let events = capture_events(&handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.current_session_mut()
+                .expect("当前会话")
+                .model_id
+                .clear();
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.set_value("本地夹具草稿", window, cx)
+            });
+            cx.notify();
+        })
+        .expect("注入无模型态草稿");
     let visual = VisualTestContext::from_window(*handle, cx).into_mut();
     settle_frames(visual);
 
-    let row = visual
-        .debug_bounds("composer-control-row")
-        .expect("控制行必须渲染");
-    let plus = visual
-        .debug_bounds("composer-plus")
-        .expect("`+` 附件钮必须渲染");
-    let permission = visual
-        .debug_bounds("composer-permission")
-        .expect("常驻权限钮必须渲染");
-    let handoff = visual
-        .debug_bounds("composer-handoff")
-        .expect("移交钮必须渲染");
-    let handoff_label = visual
-        .debug_bounds("composer-handoff-label")
-        .expect("移交钮必须渲染可见文字");
+    // 左键拖离与右键按放不打开选择器。
+    let trigger = composer_bounds(visual, "composer-picker").center();
+    let outside = point(trigger.x, px(360.0));
+    visual.simulate_mouse_down(trigger, gpui::MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(outside, gpui::MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_down(trigger, gpui::MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(trigger, gpui::MouseButton::Right, Modifiers::none());
+    handle
+        .update(cx, |view, _, _| assert_eq!(view.menu, ComposerMenu::None))
+        .expect("不误触发");
 
-    for (name, bounds) in [
-        ("composer-plus", plus),
-        ("composer-permission", permission),
-        ("composer-handoff", handoff),
+    for (control, menu) in [
+        ("composer-plus", ComposerMenu::Plus),
+        ("composer-permission", ComposerMenu::Permission),
+        ("composer-handoff", ComposerMenu::Handoff),
+        ("composer-picker", ComposerMenu::Picker),
+        ("composer-stats", ComposerMenu::Stats),
     ] {
+        click_selector(visual, control);
+        settle_frames(visual);
         assert!(
-            bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
-            "{name} 必须有真实几何：{bounds:?}"
+            visual.debug_bounds(overlay_selector(menu)).is_some(),
+            "{control}"
         );
-        assert!(
-            bounds.left() >= row.left()
-                && bounds.right() <= row.right()
-                && bounds.top() >= row.top()
-                && bounds.bottom() <= row.bottom(),
-            "{name} 必须完整落在控制行内：{bounds:?} vs {row:?}"
-        );
+        visual.simulate_keystrokes("escape");
+        settle_frames(visual);
+        handle
+            .update(cx, |view, _, _| assert_eq!(view.menu, ComposerMenu::None))
+            .expect("Esc 关闭浮层");
     }
 
-    assert!(!plus.intersects(&permission), "`+` 与权限钮不得交叠");
-    assert!(!permission.intersects(&handoff), "权限钮与移交钮不得交叠");
-    assert!(!plus.intersects(&handoff), "`+` 与移交钮不得交叠");
+    let picker_focus = handle
+        .update(cx, |view, _, _| {
+            view.control_focuses["composer-picker"].clone()
+        })
+        .expect("选择器拥有稳定焦点句柄");
+    assert!(
+        visual.update(|window, cx| {
+            (0..16).any(|_| {
+                window.focus_next(cx);
+                picker_focus.is_focused(window)
+            })
+        }),
+        "Tab 必须可到达选择器"
+    );
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    assert!(visual.debug_bounds("composer-picker-surface").is_some());
+    visual.simulate_keystrokes("escape");
+    settle_frames(visual);
+    assert!(visual.debug_bounds("composer-picker-surface").is_none());
+    assert!(visual.update(|window, _| picker_focus.is_focused(window)));
 
-    // 权限钮标签：宽屏必须真实排版，超窄区间必须消失（退化为纯图标）。
-    let permission_label = visual.debug_bounds("composer-permission-label");
-    if expect_permission_label {
-        let label = permission_label.expect("宽屏下权限钮必须展示可见中文标签");
-        assert!(
-            label.size.width > px(0.0)
-                && label.left() >= permission.left()
-                && label.right() <= permission.right(),
-            "权限标签必须是实际排版且落在权限钮内部：{label:?} vs {permission:?}"
-        );
-    } else {
-        assert!(
-            permission_label.is_none(),
-            "超窄区间权限钮必须退化为纯图标钮，实际仍渲染标签：{permission_label:?}"
-        );
+    for (control, behavior) in [
+        ("composer-mode-steer", ActiveTurnBehavior::Steer),
+        ("composer-mode-interrupt", ActiveTurnBehavior::Interrupt),
+        ("composer-mode-queue", ActiveTurnBehavior::Queue),
+    ] {
+        click_selector(visual, control);
+        settle_frames(visual);
+        handle
+            .update(cx, |view, _, _| {
+                assert_eq!(view.current_session().expect("当前会话").behavior, behavior);
+            })
+            .expect("模式热区仍独立生效");
     }
-
-    // `+` 是纯图标钮：宽度锁定为一个控制高度，绝不会被 ARIA 文案撑开。
-    let control_height = crate::composer::spec::CONTROL_HEIGHT_PX;
-    assert!(
-        (plus.size.width - px(control_height)).abs() < px(0.5),
-        "`+` 必须是 `CONTROL_HEIGHT_PX` 见方的纯图标钮，实际 {plus:?}"
-    );
-    // 移交钮包含图标 + 「@移交」文字，必须自适应撑宽（旧实现固定 28px 才会叠撞）。
-    assert!(
-        handoff.size.width > px(control_height) + px(8.0),
-        "移交钮宽度必须容纳图标与文字，实际 {handoff:?}"
-    );
-    assert!(
-        handoff_label.size.width > px(0.0)
-            && handoff_label.left() >= handoff.left()
-            && handoff_label.right() <= handoff.right(),
-        "移交文字必须是实际排版且落在按钮内部：{handoff_label:?} vs {handoff:?}"
-    );
-}
-
-/// `1280×720` 桌面视口下左控制行不得出现任何叠撞。
-#[gpui::test]
-fn left_control_row_buttons_never_overlap_at_desktop_viewport(cx: &mut TestAppContext) {
-    assert_left_control_row_is_disjoint(cx, 1280.0, 720.0, true);
-}
-
-/// `800×480` 最小视口下左控制行不得出现任何叠撞（窄视口挤压回归）。
-#[gpui::test]
-fn left_control_row_buttons_never_overlap_at_minimum_viewport(cx: &mut TestAppContext) {
-    assert_left_control_row_is_disjoint(cx, 800.0, 480.0, true);
-}
-
-/// `360×480` 超窄视口（`MIN_WINDOW_WIDTH`，低于 `BREAKPOINT_ULTRA_COMPACT_PX`）：
-/// 权限钮必须按契约退化为纯图标钮，且左行三钮仍不叠撞、不越界。
-#[gpui::test]
-fn left_control_row_degrades_permission_label_at_ultra_narrow_viewport(cx: &mut TestAppContext) {
-    assert_left_control_row_is_disjoint(cx, 360.0, 480.0, false);
+    click_selector(visual, "composer-send");
+    settle_frames(visual);
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [ComposerEvent::Submit { .. }]
+    ));
 }
 
 /// 队列动作钮几何防呆：固定 `QUEUE_CONTROL_PX` 方盒、两两不交叠且不越出队列行。

@@ -3,7 +3,7 @@
 //! `1px` hairline 分隔；左侧快捷投递提示（窄屏收拢模式组），右侧三色 `ProgressRing`、
 //! 时钟速率读数与 `SessionStatsPopover` 触发器。主键按四态语义决定停止或提交。
 
-use gpui::{Div, ElementId, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*, px};
 use soxu_protocol::{ActiveTurnBehavior, TurnLifecycleState};
 use soxu_ui::Icon;
 
@@ -32,23 +32,40 @@ impl ComposerView {
 
         // 宽窄布局共用同一入口：投递方式只有主操控行右侧的可操作分组，
         // 脚条不再渲染重复（且不可操作）的模式图标组。
-        let left: gpui::AnyElement = div()
+        let left = div()
+            .debug_selector(|| "composer-footer-hint".into())
             .flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap(px(spacing::SPACE_1_PX))
-            .child(Icon::Keyboard.render(spec::INLINE_ICON_PX, palette.text_tertiary))
-            .child(SharedString::from(copy::FOOTER_HINT))
-            .into_any_element();
+            .child(
+                div()
+                    .flex_none()
+                    .child(Icon::Keyboard.render(spec::INLINE_ICON_PX, palette.text_tertiary)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(copy::FOOTER_HINT)),
+            );
 
         let stats_focus = self.focus_for("composer-stats", cx);
         let stats_control = div()
             .id(ElementId::Name(SharedString::from("composer-stats")))
+            .debug_selector(|| "composer-stats".into())
             .flex()
+            .flex_none()
             .flex_row()
+            .whitespace_nowrap()
             .items_center()
             .gap(px(spacing::SPACE_1_5_PX))
             .px(px(spacing::SPACE_1_PX))
             .rounded(px(radius::RADIUS_XS_PX))
+            .border_1()
+            .border_color(crate::composer::hsla_transparent())
             .cursor_pointer()
             .aria_label(copy::STATS_ARIA)
             .hover(|style| style.bg(palette.interaction_hover))

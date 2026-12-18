@@ -55,7 +55,7 @@ impl ComposerView {
             .flex_row()
             .items_center()
             .gap(px(spacing::SPACE_1_PX))
-            .min_w_0();
+            .flex_none();
 
         // `+` 附件与命令入口：透明热区圆钮 + SVG 图标。
         let plus_focus = self.focus_for("composer-plus", cx);
@@ -80,8 +80,6 @@ impl ComposerView {
         let permission_color = tone_color(snap.permission.meta().tone, palette);
         let permission_focus = self.focus_for("composer-permission", cx);
         let permission_enabled = !snap.switch_pending;
-        // 超窄区间契约：`content_width < BREAKPOINT_ULTRA_COMPACT_PX` 时退化为纯图标钮，
-        // 由 `PermissionState::show_label` 统一定夺，渲染层不得硬锁中文标签。
         let show_permission_label = snap.permission.show_label(&snap.geometry);
         let permission_button = div()
             .id(ElementId::Name(SharedString::from("composer-permission")))
@@ -92,7 +90,10 @@ impl ComposerView {
             .gap(px(spacing::SPACE_1_PX))
             .h(px(spec::CONTROL_HEIGHT_PX))
             .px(px(spacing::SPACE_1_5_PX))
+            .justify_center()
             .rounded(px(radius::RADIUS_SM_PX))
+            .border_1()
+            .border_color(hsla_transparent())
             .cursor(if permission_enabled {
                 gpui::CursorStyle::PointingHand
             } else {
@@ -100,8 +101,7 @@ impl ComposerView {
             })
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(permission_color)
-            // 常驻权限钮不参与收缩、不换行：宽屏展示中文标签，超窄区间按契约只留图标，
-            // 因此任何视口下文字都不会被挤进相邻按钮。
+            // 按输入舱宽度收掉文字，热区不参与挤压。
             .flex_none()
             .whitespace_nowrap()
             .debug_selector(|| "composer-permission".into())
@@ -111,6 +111,7 @@ impl ComposerView {
                 permission_icon(snap.permission.meta().tone)
                     .render(spec::CONTROL_ICON_PX, permission_color),
             )
+            .when(!show_permission_label, icon_only)
             .when(show_permission_label, |control| {
                 control.child(
                     div()
@@ -147,15 +148,14 @@ impl ComposerView {
             },
         ));
 
-        // `@` 移交：选中后仅切自身选中态（紫罗兰柔底 + 描边），图标与文字不变。
+        // `@` 移交：收拢只省略可见文字，选中态、图标及辅助名称不变。
         let handoff_focus = self.focus_for("composer-handoff", cx);
         let handoff_color = if snap.handoff_active {
             palette.semantic_handoff
         } else {
             palette.text_secondary
         };
-        // 图标 + 「@移交」文字并列：必须走无文本底座并按内容自适应宽度，
-        // 绝不复用固定 `28px` 的纯图标按钮（那会把文字与图标压在同一方盒里叠撞）。
+        let show_handoff_label = snap.geometry.show_handoff_label();
         let handoff_button = button_shell(
             ElementId::Name(SharedString::from("composer-handoff")),
             copy::HANDOFF_ARIA,
@@ -169,13 +169,16 @@ impl ComposerView {
         .text_color(handoff_color)
         .debug_selector(|| "composer-handoff".into())
         .child(Icon::AtSign.render(spec::CONTROL_ICON_PX, handoff_color))
-        .child(
-            div()
-                .text_size(px(typography::TEXT_CAPTION_PX))
-                .whitespace_nowrap()
-                .debug_selector(|| "composer-handoff-label".into())
-                .child(text::msg(crate::i18n::MsgKey::ComposerHandoff)),
-        )
+        .when(!show_handoff_label, icon_only)
+        .when(show_handoff_label, |button| {
+            button.child(
+                div()
+                    .text_size(px(typography::TEXT_CAPTION_PX))
+                    .whitespace_nowrap()
+                    .debug_selector(|| "composer-handoff-label".into())
+                    .child(text::msg(crate::i18n::MsgKey::ComposerHandoff)),
+            )
+        })
         .when(snap.handoff_active, |button| {
             button
                 .bg(with_alpha(palette.semantic_handoff, 0.14))
@@ -204,33 +207,64 @@ impl ComposerView {
             .flex_row()
             .items_center()
             .gap(px(spacing::SPACE_1_5_PX))
-            .flex_shrink_0();
+            .flex_1()
+            .min_w_0()
+            .justify_end();
 
-        // 一体化 Agent · 模型 · 思考轻触发器（无外框）。
+        // 仅选择器文字与左栏之间的空白可以收缩，图标、尾箭头和其他按钮保留尺寸。
         let picker_focus = self.focus_for("composer-picker", cx);
-        let label = picker::trigger_label(&snap.model_id, &snap.models, snap.thinking);
+        let full_label = picker::trigger_label(&snap.model_id, &snap.models, snap.thinking);
+        let aria_label = format!("{}: {full_label}", copy::PICKER_TRIGGER_ARIA);
+        let label = if snap.model_id.is_empty() {
+            crate::i18n::tr("legacy.composer.picker_no_models_short").into()
+        } else {
+            full_label
+        };
         let mut trigger = div()
             .id(ElementId::Name(SharedString::from("composer-picker")))
+            .role(gpui::Role::Button)
+            .debug_selector(|| "composer-picker".into())
             .flex()
             .flex_row()
+            .min_w_0()
             .items_center()
             .gap(px(spacing::SPACE_1_PX))
             .h(px(spec::CONTROL_HEIGHT_PX))
             .px(px(spacing::SPACE_1_5_PX))
             .rounded(px(radius::RADIUS_SM_PX))
+            .border_1()
+            .border_color(hsla_transparent())
             .cursor_pointer()
-            .aria_label(copy::PICKER_TRIGGER_ARIA)
+            .aria_label(aria_label)
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.text_secondary)
             .hover(|style| style.bg(palette.interaction_hover))
-            .child(match picker::brand_for(&snap.agent_id) {
-                Some(brand) => brand.render(spec::CONTROL_ICON_PX).into_any_element(),
-                None => Icon::Bot
-                    .render(spec::CONTROL_ICON_PX, palette.text_secondary)
-                    .into_any_element(),
-            })
-            .child(SharedString::from(label))
-            .child(Icon::ChevronDown.render(spec::INLINE_ICON_PX, palette.text_tertiary));
+            .active(|style| style.bg(palette.interaction_pressed))
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "composer-picker-icon".into())
+                    .child(match picker::brand_for(&snap.agent_id) {
+                        Some(brand) => brand.render(spec::CONTROL_ICON_PX).into_any_element(),
+                        None => Icon::Bot
+                            .render(spec::CONTROL_ICON_PX, palette.text_secondary)
+                            .into_any_element(),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| "composer-picker-label".into())
+                    .child(SharedString::from(label)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "composer-picker-chevron".into())
+                    .child(Icon::ChevronDown.render(spec::INLINE_ICON_PX, palette.text_tertiary)),
+            );
         if snap.menu == ComposerMenu::Picker {
             trigger = trigger.bg(palette.interaction_selected);
         }
@@ -252,12 +286,16 @@ impl ComposerView {
         let send_focus = self.focus_for("composer-send", cx);
         let send = div()
             .id(ElementId::Name(SharedString::from("composer-send")))
+            .debug_selector(|| "composer-send".into())
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
             .w(px(spec::SEND_SIZE_PX))
             .h(px(spec::SEND_SIZE_PX))
             .rounded(px(radius::RADIUS_PILL_PX))
+            .border_1()
+            .border_color(hsla_transparent())
             .bg(background)
             .opacity(if can_send { 1.0 } else { 0.55 })
             .cursor(if can_send {
@@ -300,6 +338,7 @@ impl ComposerView {
             .id(ElementId::Name(SharedString::from("composer-modes")))
             .debug_selector(|| "composer-modes".into())
             .flex()
+            .flex_none()
             .flex_row()
             .items_center()
             .gap(px(spacing::SPACE_HALF_PX))
@@ -355,6 +394,8 @@ impl ComposerView {
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::RADIUS_XS_PX))
+                .border_1()
+                .border_color(hsla_transparent())
                 .cursor(if snap.active_known {
                     gpui::CursorStyle::PointingHand
                 } else {
@@ -397,16 +438,20 @@ fn icon_button(
     color: Hsla,
     palette: &Palette,
 ) -> gpui::Stateful<Div> {
-    button_shell(
+    icon_only(button_shell(
         ElementId::Name(SharedString::from(id)),
         SharedString::from(aria.as_ref()),
         true,
         palette,
-    )
-    .flex_none()
-    .w(px(spec::CONTROL_HEIGHT_PX))
-    .px(px(spacing::SPACE_HALF_PX))
+    ))
     .child(icon.render(spec::CONTROL_ICON_PX, color))
+}
+
+fn icon_only(button: Stateful<Div>) -> Stateful<Div> {
+    button
+        .flex_none()
+        .w(px(spec::CONTROL_HEIGHT_PX))
+        .px(px(spacing::SPACE_HALF_PX))
 }
 
 /// 权限色调 → 语义图标（警示/危险档用 `shield-alert`）。
