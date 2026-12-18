@@ -70,6 +70,11 @@ impl Dropdown {
     }
 }
 
+struct MenuNavigation {
+    index: usize,
+    scroll: Option<gpui::ScrollHandle>,
+}
+
 impl RenderOnce for Dropdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
@@ -87,13 +92,27 @@ impl RenderOnce for Dropdown {
         let in_modal = self.in_modal;
         let disabled = self.toggle.is_none() || count == 0;
         let selector = self.id.to_string();
-        let cursor_id = SharedString::from(format!("{selector}-menu-highlight"));
-        let cursor = window.use_keyed_state(cursor_id, cx, |_, _| initial_index);
-        let highlighted = (*cursor.read(cx)).min(count.saturating_sub(1));
-        let cursor = cursor.downgrade();
+        let active = open && !disabled;
+        let nav_id = SharedString::from(format!("{selector}-menu-navigation"));
+        // 闭合帧使用另一个键，重新打开时从宿主选中项创建导航和滚动状态。
+        let navigation = window.use_keyed_state((nav_id, usize::from(active)), cx, |_, _| {
+            let scroll = (active && in_modal).then(|| {
+                let scroll = gpui::ScrollHandle::new();
+                scroll.scroll_to_item(initial_index);
+                scroll
+            });
+            MenuNavigation {
+                index: initial_index,
+                scroll,
+            }
+        });
+        let nav = navigation.read(cx);
+        let highlighted = nav.index.min(count.saturating_sub(1));
+        let menu_scroll = nav.scroll.clone();
+        let navigation = navigation.downgrade();
         let dismiss = self.toggle.clone();
         let return_focus = focus.clone();
-        let nav_cursor = cursor.clone();
+        let key_navigation = navigation.clone();
         let mut group = div()
             .id(self.id)
             .relative()
@@ -125,14 +144,17 @@ impl RenderOnce for Dropdown {
                         }
                     }
                     "up" | "down" | "home" | "end" => {
-                        let _ = nav_cursor.update(cx, |ix, cx| {
-                            let current = (*ix).min(count - 1);
-                            *ix = match key {
+                        let _ = key_navigation.update(cx, |nav, cx| {
+                            let current = nav.index.min(count - 1);
+                            nav.index = match key {
                                 "up" => (current + count - 1) % count,
                                 "down" => (current + 1) % count,
                                 "end" => count - 1,
                                 _ => 0,
                             };
+                            if let Some(scroll) = &nav.scroll {
+                                scroll.scroll_to_item(nav.index);
+                            }
                             cx.notify();
                         });
                     }
@@ -186,13 +208,9 @@ impl RenderOnce for Dropdown {
                 );
         let mut trigger = pressable(trigger, &control, palette.border_focus_ring, disabled);
         if let Some(toggle) = self.toggle.clone().filter(|_| !disabled) {
-            let toggle_cursor = cursor.clone();
             let toggle_focus = focus.clone();
             let toggle_trigger = Rc::new(move |window: &mut Window, cx: &mut App| {
                 toggle_focus.focus(window, cx);
-                if !open {
-                    let _ = toggle_cursor.update(cx, |ix, _| *ix = initial_index);
-                }
                 toggle(!open, window, cx);
             });
             let pointer = toggle_trigger.clone();
@@ -215,9 +233,9 @@ impl RenderOnce for Dropdown {
                     window.prevent_default();
                     if !event.is_held {
                         if open {
-                            let current = cursor
+                            let current = navigation
                                 .upgrade()
-                                .map_or(highlighted, |cursor| *cursor.read(cx));
+                                .map_or(highlighted, |navigation| navigation.read(cx).index);
                             if let Some(select) = &select {
                                 select(current.min(count - 1), window, cx);
                             }
@@ -261,42 +279,53 @@ impl RenderOnce for Dropdown {
                     {
                         dismiss(false, window, cx);
                     }
-                })
-                .children(self.items.into_iter().enumerate().map(|(index, item)| {
-                    let select = self.select.clone();
-                    let close = self.toggle.clone();
-                    let focus = focus.clone();
-                    let option_selector = format!("dropdown-option:{selector}:{index}");
-                    div()
-                        .id(("option", index))
-                        .debug_selector(move || option_selector.clone())
-                        .px(px(tokens::spacing::SPACE_3_PX))
-                        .py(px(tokens::spacing::SPACE_1_PX))
-                        .a11y(gpui::Role::ListBoxOption, item.clone())
-                        .aria_selected(self.selected == Some(index))
-                        .text_size(px(tokens::typography::TEXT_BODY_PX))
-                        .text_color(palette.text_primary)
-                        .bg(if index == highlighted {
-                            palette.interaction_selected
-                        } else {
-                            transparent_black()
-                        })
-                        .hover(move |style| style.bg(palette.interaction_hover))
-                        .active(move |style| style.bg(palette.interaction_pressed))
-                        .cursor_pointer()
-                        .child(item)
-                        .on_activate(move |window, cx| {
-                            focus.focus(window, cx);
-                            if let Some(select) = &select {
-                                select(index, window, cx);
-                            }
-                            if let Some(close) = &close {
-                                close(false, window, cx);
-                            }
-                        })
-                }));
-            group = if in_modal {
-                group.child(modal_panel(anchor_bounds, panel))
+                });
+            let options = self.items.into_iter().enumerate().map(|(index, item)| {
+                let select = self.select.clone();
+                let close = self.toggle.clone();
+                let focus = focus.clone();
+                let option_selector = format!("dropdown-option:{selector}:{index}");
+                div()
+                    .id(("option", index))
+                    .debug_selector(move || option_selector.clone())
+                    .px(px(tokens::spacing::SPACE_3_PX))
+                    .py(px(tokens::spacing::SPACE_1_PX))
+                    .a11y(gpui::Role::ListBoxOption, item.clone())
+                    .aria_selected(self.selected == Some(index))
+                    .text_size(px(tokens::typography::TEXT_BODY_PX))
+                    .text_color(palette.text_primary)
+                    .bg(if index == highlighted {
+                        palette.interaction_selected
+                    } else {
+                        transparent_black()
+                    })
+                    .hover(move |style| style.bg(palette.interaction_hover))
+                    .active(move |style| style.bg(palette.interaction_pressed))
+                    .cursor_pointer()
+                    .child(item)
+                    .on_activate(move |window, cx| {
+                        focus.focus(window, cx);
+                        if let Some(select) = &select {
+                            select(index, window, cx);
+                        }
+                        if let Some(close) = &close {
+                            close(false, window, cx);
+                        }
+                    })
+            });
+            group = if let Some(scroll) = menu_scroll {
+                // 滚动边界与裁切区都取内层尺寸，避免边框盖住滚到视口边缘的高亮项。
+                let viewport = div()
+                    .id("scroll-viewport")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .track_scroll(&scroll)
+                    .children(options);
+                group.child(modal_panel(
+                    anchor_bounds,
+                    panel.flex().flex_col().child(viewport),
+                ))
             } else {
                 group.child(
                     div()
@@ -306,7 +335,7 @@ impl RenderOnce for Dropdown {
                         .child(gpui::deferred(
                             gpui::anchored()
                                 .snap_to_window_with_margin(px(tokens::spacing::SPACE_2_PX))
-                                .child(panel),
+                                .child(panel.children(options)),
                         )),
                 )
             };
@@ -339,9 +368,7 @@ fn modal_panel(
         let panel = panel
             .min_w(trigger.size.width.max(px(DROPDOWN_MIN_WIDTH_PX)).min(width))
             .max_w(width)
-            .max_h(height)
-            .overflow_y_scroll()
-            .overflow_x_hidden();
+            .max_h(height);
         let mut menu = gpui::anchored()
             .attach(trigger, gpui::Anchor::BottomRight)
             .anchor(gpui::Anchor::TopRight)
@@ -367,15 +394,23 @@ mod tests {
 
     struct Host {
         in_modal: bool,
+        open: bool,
         selected: Rc<Cell<Option<usize>>>,
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let selected = self.selected.clone();
+            let host = cx.weak_entity();
             let dropdown = Dropdown::new("test", "字体", ["One", "Two", "Three", "Four", "Five"])
-                .open(true)
-                .on_toggle(|_, _, _| {})
+                .open(self.open)
+                .when_some(selected.get(), Dropdown::selected)
+                .on_toggle(move |open, _, cx| {
+                    let _ = host.update(cx, |host, cx| {
+                        host.open = open;
+                        cx.notify();
+                    });
+                })
                 .on_select(move |ix, _, _| selected.set(Some(ix)));
             let root = div().size_full().pt(px(68.)).pl(px(24.));
             if self.in_modal {
@@ -389,12 +424,143 @@ mod tests {
         }
     }
 
+    fn settle(visual: &mut VisualTestContext) {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    }
+
+    fn assert_highlight_visible(visual: &mut VisualTestContext, index: usize, step: &str) {
+        const OPTIONS: [&str; 5] = [
+            "dropdown-option:test:0",
+            "dropdown-option:test:1",
+            "dropdown-option:test:2",
+            "dropdown-option:test:3",
+            "dropdown-option:test:4",
+        ];
+        let row = visual.debug_bounds(OPTIONS[index]).expect("选项布局");
+        let menu = visual
+            .debug_bounds("dropdown-options:test")
+            .expect("菜单布局");
+        let (highlight, scale) = visual.update(|window, cx| {
+            let color = gpui::solid_background(state::current(cx).palette().interaction_selected);
+            let highlight = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == color);
+            (highlight, window.scale_factor())
+        });
+        let highlight = highlight.unwrap_or_else(|| {
+            panic!("{step}: 高亮项 {index} 被裁掉；选项 {row:?}，菜单 {menu:?}")
+        });
+        let rect = gpui::Bounds::from_corners(
+            row.origin
+                .scale(scale)
+                .map(|v| gpui::ScaledPixels(v.0.round())),
+            row.bottom_right()
+                .scale(scale)
+                .map(|v| gpui::ScaledPixels(v.0.round())),
+        );
+        assert_eq!(highlight.bounds, rect, "{step}: 高亮项下标");
+        let viewport = highlight.content_mask.bounds;
+        assert!(
+            rect.top() >= viewport.top() && rect.bottom() <= viewport.bottom(),
+            "{step}: 高亮项 {index} 的边界 {rect:?} 超出实际裁切区 {viewport:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn modal_dropdown_scrolls_keyboard_highlight_into_view(cx: &mut TestAppContext) {
+        let selected = Rc::new(Cell::new(None));
+        let handle = cx.open_window(size(px(320.), px(160.)), |_, _| Host {
+            in_modal: true,
+            open: false,
+            selected: selected.clone(),
+        });
+        let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+        settle(visual);
+        let trigger = visual
+            .debug_bounds("dropdown-trigger:test")
+            .expect("触发器布局");
+        visual.simulate_click(trigger.center(), Modifiers::none());
+        settle(visual);
+        assert_highlight_visible(visual, 0, "首次打开");
+        let menu = visual
+            .debug_bounds("dropdown-options:test")
+            .expect("限高菜单");
+        let last = visual
+            .debug_bounds("dropdown-option:test:4")
+            .expect("末项布局");
+        assert!(menu.bottom() < trigger.top() && last.top() > menu.bottom());
+
+        for (key, index) in [
+            ("end", 4),
+            ("home", 0),
+            ("down", 1),
+            ("down", 2),
+            ("up", 1),
+            ("up", 0),
+            ("up", 4),
+            ("down", 0),
+            ("end", 4),
+        ] {
+            visual.simulate_keystrokes(key);
+            settle(visual);
+            assert_highlight_visible(visual, index, key);
+            assert_eq!(selected.get(), None, "导航不得提交");
+        }
+        let enter = gpui::Keystroke::parse("enter").expect("解析 Enter");
+        visual.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        visual.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+        settle(visual);
+        assert_eq!(selected.get(), Some(4), "Enter 确认画面中已高亮的末项");
+        assert!(visual.debug_bounds("dropdown-options:test").is_none());
+
+        visual.simulate_click(trigger.center(), Modifiers::none());
+        settle(visual);
+        assert_highlight_visible(visual, 4, "重新打开时末项已选中");
+        visual.simulate_keystrokes("home");
+        settle(visual);
+        assert_highlight_visible(visual, 0, "滚回首项，保留已提交的末项");
+        visual.simulate_keystrokes("escape");
+        settle(visual);
+        assert!(visual.debug_bounds("dropdown-options:test").is_none());
+        assert_eq!(selected.get(), Some(4));
+        visual.simulate_keystrokes("enter");
+        settle(visual);
+        assert_highlight_visible(visual, 4, "Esc 后由原触发器打开，重新定位到末项");
+
+        let position = menu.center();
+        visual.simulate_mouse_move(position, None, Modifiers::none());
+        visual.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(240.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        settle(visual);
+        let first = visual
+            .debug_bounds("dropdown-option:test:0")
+            .expect("首项布局");
+        assert!(first.top() >= menu.top() && first.bottom() <= menu.bottom());
+        visual.simulate_click(first.center(), Modifiers::none());
+        settle(visual);
+        assert_eq!(selected.get(), Some(0), "滚轮滚回后可点击首项");
+        assert!(visual.debug_bounds("dropdown-options:test").is_none());
+    }
+
     #[gpui::test]
     fn modal_dropdown_is_height_limited_and_dock_menu_cannot_cover_modal(cx: &mut TestAppContext) {
         for in_modal in [true, false] {
             let selected = Rc::new(Cell::new(None));
             let handle = cx.open_window(size(px(320.), px(160.)), |_, _| Host {
                 in_modal,
+                open: true,
                 selected: selected.clone(),
             });
             let visual = VisualTestContext::from_window(*handle, cx).into_mut();
