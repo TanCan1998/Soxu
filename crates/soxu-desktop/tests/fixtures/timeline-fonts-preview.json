@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "live_steps": "离线字体预览夹具 · 无 Daemon 连接",
+  "pins": {
+    "selected_turn": 2
+  },
+  "turns": [
+    {
+      "id": 1,
+      "index": 0,
+      "prompt_preview": "展示工具卡伪命令行与输出预览的代码字体族",
+      "first_row": 0
+    },
+    {
+      "id": 2,
+      "index": 1,
+      "prompt_preview": "展示审批卡命令文本的离线合成展示态",
+      "first_row": 3,
+      "needs_input": true
+    }
+  ],
+  "rows": [
+    {
+      "id": 1,
+      "kind": "user_message",
+      "title": "请使用离线脱敏夹具展示时间线工具卡与审批卡的代码字体族。",
+      "body_lines": 1
+    },
+    {
+      "id": 2,
+      "kind": "assistant_message",
+      "title": "助手",
+      "subtitle": "以下两张卡片均为纯内存离线合成数据，用于核对 `effective_code_family()` 在工具卡伪命令行、输出预览与审批命令块中的呈现。",
+      "body_lines": 2
+    },
+    {
+      "id": 3,
+      "kind": "tool_card",
+      "title": "离线合成工具卡 · 字体预览",
+      "body_lines": 5,
+      "expanded": true,
+      "tone": "neutral",
+      "tool": {
+        "kind": "terminal",
+        "intent": "离线合成样例：核对工具卡伪命令行与输出预览的代码字体族",
+        "pseudo_lines": [
+          "preview-demo --mode=read-only --fixture=timeline-fonts-01",
+          "inspect-sample --format=compact --no-network"
+        ],
+        "summary": "离线合成样例：2 行伪命令行、3 行输出预览（未执行任何外部命令）",
+        "preview_lines": [
+          "[sample] surface=tool-pseudo   family=effective_code_family",
+          "[sample] surface=tool-preview  status=synthetic-ok duration=0ms",
+          "[sample] glyphs: 0123456789 O0 Il1 -> => != === fn sample() {}"
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "kind": "approval_gate",
+      "title": "离线预览审批卡：合成命令文本展示",
+      "body_lines": 3,
+      "expanded": true,
+      "tone": "needs_input",
+      "approval": {
+        "approval_id": "preview-approval-01",
+        "tool_label": "preview-only",
+        "branch": "fixture/sample-branch",
+        "command": "preview-noop --dry-run --target=synthetic-sandbox --scope=display-only",
+        "warning": "仅离线预览展示：无 Daemon 连接、不可执行，也不会产生真实授权。",
+        "source": "fixture-bot",
+        "created_at": "2026-01-01 00:00"
+      }
+    }
+  ]
+}

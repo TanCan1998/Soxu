@@ -2,7 +2,7 @@
 //!
 //! 文件系统访问只发生在启动前；渲染视图只接收已验证、已应用保留策略的快照。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use crate::i18n::wave_f1_text as copy;
 use crate::timeline::model::{
-    RetentionPolicy, RowTone, TimelineRow, TimelineRowKind, TimelineSnapshot, TurnPins,
-    TurnSnapshot,
+    ApprovalTarget, RetentionPolicy, RowId, RowTone, TimelineRow, TimelineRowKind,
+    TimelineRowTarget, TimelineSnapshot, ToolKind, ToolTarget, TurnPins, TurnSnapshot,
 };
 
 const FIXTURE_VERSION: u32 = 1;
@@ -63,6 +63,71 @@ struct RowFixture {
     body_lines: usize,
     #[serde(default)]
     tone: ToneFixture,
+    #[serde(default)]
+    tool: Option<ToolPreviewFixture>,
+    #[serde(default)]
+    approval: Option<ApprovalPreviewFixture>,
+}
+
+/// 仅限离线预览解析层的工具卡展示数据（只覆盖伪命令行与输出预览，不承载通用事件或 RPC）。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolPreviewFixture {
+    #[serde(default)]
+    kind: ToolKindFixture,
+    #[serde(default)]
+    intent: String,
+    #[serde(default)]
+    pseudo_lines: Vec<String>,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    preview_lines: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ToolKindFixture {
+    #[default]
+    ReadGroup,
+    FileEdit,
+    Terminal,
+    Mcp,
+    Subagent,
+}
+
+impl From<ToolKindFixture> for ToolKind {
+    fn from(kind: ToolKindFixture) -> Self {
+        match kind {
+            ToolKindFixture::ReadGroup => Self::ReadGroup,
+            ToolKindFixture::FileEdit => Self::FileEdit,
+            ToolKindFixture::Terminal => Self::Terminal,
+            ToolKindFixture::Mcp => Self::Mcp,
+            ToolKindFixture::Subagent => Self::Subagent,
+        }
+    }
+}
+
+/// 仅限离线预览解析层的合成审批展示数据。
+///
+/// 预览模式下 `WorkbenchShell` 不启动 Daemon（`connection = None`）且 `runtime` 无真实待决审批，
+/// 此处进一步固定 `high_risk = false`、`allow_session_permitted = false` 与 `audit = None`，
+/// 保证审批命令文本进入真实 `approval_card` 渲染路径的同时不提供任何授权能力。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalPreviewFixture {
+    approval_id: String,
+    command: String,
+    #[serde(default)]
+    tool_label: String,
+    #[serde(default)]
+    branch: String,
+    #[serde(default)]
+    warning: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    created_at: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -199,12 +264,19 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
     }
 
     let mut row_ids = HashSet::with_capacity(fixture.rows.len());
+    let mut approval_ids = HashSet::new();
+    let mut targets: BTreeMap<RowId, TimelineRowTarget> = BTreeMap::new();
     let rows = fixture
         .rows
         .into_iter()
         .map(|row| {
             if !row_ids.insert(row.id) {
                 return Err(copy::preview::duplicate_row(row.id));
+            }
+            if let Some(target) =
+                build_row_target(row.id, row.kind, row.tool, row.approval, &mut approval_ids)?
+            {
+                targets.insert(row.id, target);
             }
             let mut timeline_row =
                 TimelineRow::new(row.id, row.kind.into(), row.title, row.body_lines)
@@ -221,10 +293,87 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
         turns,
         rows,
         fixture.live_steps,
-        std::collections::BTreeMap::new(),
+        targets,
         RetentionPolicy::default(),
         TurnPins::new(fixture.pins.live_turn, fixture.pins.selected_turn),
     ))
+}
+
+fn build_row_target(
+    row_id: RowId,
+    kind: RowKindFixture,
+    tool: Option<ToolPreviewFixture>,
+    approval: Option<ApprovalPreviewFixture>,
+    approval_ids: &mut HashSet<String>,
+) -> Result<Option<TimelineRowTarget>, String> {
+    match (tool, approval) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(format!(
+            "row {row_id}: cannot specify both tool and approval"
+        )),
+        (Some(tool), None) => {
+            if !matches!(kind, RowKindFixture::ToolCard) {
+                return Err(format!("row {row_id}: tool target requires kind tool_card"));
+            }
+            let has_code_surface = tool.pseudo_lines.iter().any(|line| !line.trim().is_empty())
+                || tool
+                    .preview_lines
+                    .iter()
+                    .any(|line| !line.trim().is_empty());
+            if !has_code_surface {
+                return Err(format!(
+                    "row {row_id}: tool target requires non-empty pseudo_lines or preview_lines"
+                ));
+            }
+            Ok(Some(TimelineRowTarget::Tool(ToolTarget {
+                kind: tool.kind.into(),
+                intent: tool.intent,
+                pseudo_lines: tool.pseudo_lines,
+                summary: tool.summary,
+                preview_lines: tool.preview_lines,
+                ..ToolTarget::default()
+            })))
+        }
+        (None, Some(approval)) => {
+            if !matches!(kind, RowKindFixture::ApprovalGate) {
+                return Err(format!(
+                    "row {row_id}: approval target requires kind approval_gate"
+                ));
+            }
+            if !is_valid_preview_id(&approval.approval_id) {
+                return Err(format!("row {row_id}: invalid approval_id"));
+            }
+            if !approval_ids.insert(approval.approval_id.clone()) {
+                return Err(format!(
+                    "row {row_id}: duplicate approval_id {}",
+                    approval.approval_id
+                ));
+            }
+            if approval.command.trim().is_empty() {
+                return Err(format!("row {row_id}: approval command must not be empty"));
+            }
+            Ok(Some(TimelineRowTarget::Approval(ApprovalTarget {
+                approval_id: approval.approval_id,
+                tool_label: approval.tool_label,
+                branch: approval.branch,
+                command: approval.command,
+                warning: approval.warning,
+                source: approval.source,
+                created_at: approval.created_at,
+                high_risk: false,
+                allow_session_permitted: false,
+                audit: None,
+            })))
+        }
+    }
+}
+
+fn is_valid_preview_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[cfg(test)]
@@ -268,8 +417,246 @@ mod tests {
                 .iter()
                 .any(|row| row.kind == TimelineRowKind::ApprovalGate)
         );
+        assert!(
+            snapshot
+                .rows()
+                .iter()
+                .all(|row| snapshot.target(row.id).is_none()),
+            "既有旧夹具未提供类型化展示目标，应保持原有 generic_card 兜底行为"
+        );
         assert!(snapshot.turns().iter().any(|turn| turn.needs_input));
         assert_eq!(snapshot.live_steps(), Some("正在检查渲染状态 · 2/3"));
+    }
+
+    #[test]
+    fn loads_typed_fonts_preview_fixture_with_tool_and_approval_targets() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/timeline-fonts-preview.json");
+        let snapshot = load_fixture(&path).expect("类型化字体预览夹具应能加载");
+
+        let tool_row = snapshot
+            .rows()
+            .iter()
+            .find(|row| row.kind == TimelineRowKind::ToolCard)
+            .expect("夹具应包含工具卡行");
+        assert!(tool_row.expanded, "工具卡应默认展开以直接展示代码表面");
+        let Some(TimelineRowTarget::Tool(tool)) = snapshot.target(tool_row.id) else {
+            panic!("工具卡行必须构造真正的 ToolTarget");
+        };
+        assert_eq!(tool.kind, ToolKind::Terminal);
+        assert!(
+            tool.pseudo_lines
+                .iter()
+                .any(|line| line.contains("preview-demo")),
+            "工具卡应携带脱敏伪命令行"
+        );
+        assert!(
+            tool.preview_lines
+                .iter()
+                .any(|line| line.contains("surface=tool-preview")),
+            "工具卡应携带脱敏输出预览"
+        );
+
+        let approval_row = snapshot
+            .rows()
+            .iter()
+            .find(|row| row.kind == TimelineRowKind::ApprovalGate)
+            .expect("夹具应包含审批卡行");
+        assert!(approval_row.expanded, "审批卡应默认展开以直接展示命令块");
+        let Some(TimelineRowTarget::Approval(approval)) = snapshot.target(approval_row.id) else {
+            panic!("审批卡行必须构造真正的 ApprovalTarget");
+        };
+        assert_eq!(approval.approval_id, "preview-approval-01");
+        assert!(approval.command.contains("preview-noop"));
+        assert!(approval.audit.is_none(), "命令文本仅在未消解态渲染");
+        assert!(!approval.high_risk, "离线预览审批固定为非高危");
+        assert!(
+            !approval.allow_session_permitted,
+            "离线预览审批不得开启会话级放行"
+        );
+    }
+
+    #[test]
+    fn rejects_mismatched_invalid_duplicate_and_unknown_preview_targets() {
+        let build_err = |json: &str| {
+            let fixture: FixtureFile = serde_json::from_str(json).expect("结构应能反序列化");
+            build_snapshot(fixture).expect_err("非法目标配置必须被拒绝")
+        };
+
+        // 1. 行类型错配：tool 挂在 approval_gate；approval 挂在 tool_card。
+        assert!(
+            build_err(
+                r#"{"version":1,"turns":[{"id":1,"index":0,"prompt_preview":"p","first_row":0}],"rows":[{"id":1,"kind":"approval_gate","title":"t","tool":{"pseudo_lines":["demo"]}}]}"#
+            )
+            .contains("tool_card")
+        );
+        assert!(
+            build_err(
+                r#"{"version":1,"turns":[{"id":1,"index":0,"prompt_preview":"p","first_row":0}],"rows":[{"id":1,"kind":"tool_card","title":"t","approval":{"approval_id":"a-1","command":"demo"}}]}"#
+            )
+            .contains("approval_gate")
+        );
+        // 2. 同一行同时指定 tool 与 approval。
+        assert!(
+            build_err(
+                r#"{"version":1,"turns":[{"id":1,"index":0,"prompt_preview":"p","first_row":0}],"rows":[{"id":1,"kind":"tool_card","title":"t","tool":{"pseudo_lines":["demo"]},"approval":{"approval_id":"a-1","command":"demo"}}]}"#
+            )
+            .contains("both tool and approval")
+        );
+        // 3. 无效 approval_id / 重复 approval_id / 空命令 / 空工具代码文本。
+        for bad_id in ["", "   ", "bad id", "a/b", "a:1"] {
+            let json = format!(
+                r#"{{"version":1,"turns":[{{"id":1,"index":0,"prompt_preview":"p","first_row":0}}],"rows":[{{"id":1,"kind":"approval_gate","title":"t","approval":{{"approval_id":"{bad_id}","command":"demo"}}}}]}}"#
+            );
+            assert!(build_err(&json).contains("invalid approval_id"));
+        }
+        assert!(
+            build_err(
+                r#"{"version":1,"turns":[{"id":1,"index":0,"prompt_preview":"p","first_row":0}],"rows":[{"id":1,"kind":"approval_gate","title":"t1","approval":{"approval_id":"dup-1","command":"demo-1"}},{"id":2,"kind":"approval_gate","title":"t2","approval":{"approval_id":"dup-1","command":"demo-2"}}]}"#
+            )
+            .contains("duplicate approval_id")
+        );
+        assert!(
+            build_err(
+                r#"{"version":1,"turns":[{"id":1,"index":0,"prompt_preview":"p","first_row":0}],"rows":[{"id":1,"kind":"approval_gate","title":"t","approval":{"approval_id":"ok-1","command":"   "}}]}"#
+            )
+            .contains("command must not be empty")
+        );
+        assert!(
+            build_err(
+                r#"{"version":1,"turns":[{"id":1,"index":0,"prompt_preview":"p","first_row":0}],"rows":[{"id":1,"kind":"tool_card","title":"t","tool":{"intent":"空"}}]}"#
+            )
+            .contains("non-empty pseudo_lines or preview_lines")
+        );
+        // 4. 未知字段与禁止注入字段（high_risk / allow_session_permitted / audit）。
+        for json in [
+            r#"{"version":1,"turns":[],"rows":[{"id":1,"kind":"tool_card","title":"t","tool":{"pseudo_lines":["demo"],"extra":true}}]}"#,
+            r#"{"version":1,"turns":[],"rows":[{"id":1,"kind":"approval_gate","title":"t","approval":{"approval_id":"a-1","command":"demo","allow_session_permitted":true}}]}"#,
+            r#"{"version":1,"turns":[],"rows":[{"id":1,"kind":"approval_gate","title":"t","approval":{"approval_id":"a-1","command":"demo","high_risk":true}}]}"#,
+            r#"{"version":1,"turns":[],"rows":[{"id":1,"kind":"approval_gate","title":"t","approval":{"approval_id":"a-1","command":"demo","audit":"done"}}]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<FixtureFile>(json).is_err(),
+                "未知或禁注字段必须被 serde deny_unknown_fields 拒绝"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn typed_preview_fixture_renders_all_three_card_code_font_surfaces(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::timeline::view::{
+            TimelineView, clear_card_code_families, rendered_card_code_family,
+        };
+        use gpui::{VisualTestContext, px, size};
+        use soxu_ui::theme::typography::{self, TypographyConfig};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/timeline-fonts-preview.json");
+        let snapshot = load_fixture(&path).expect("类型化字体预览夹具应能加载");
+        let tool_row_id = snapshot
+            .rows()
+            .iter()
+            .find(|row| row.kind == TimelineRowKind::ToolCard)
+            .expect("夹具含工具卡")
+            .id;
+        let approval_row_id = snapshot
+            .rows()
+            .iter()
+            .find(|row| row.kind == TimelineRowKind::ApprovalGate)
+            .expect("夹具含审批卡")
+            .id;
+
+        clear_card_code_families();
+        cx.update(|app| {
+            soxu_ui::init(app);
+            app.set_reduce_motion(true);
+            typography::set(
+                TypographyConfig {
+                    ui_family: "IBM Plex Sans".into(),
+                    code_family: "Maple Mono".into(),
+                    code_follows_ui: false,
+                    ..Default::default()
+                },
+                app,
+            );
+            app.set_global(PreviewTimeline(snapshot));
+        });
+        let window = cx.open_window(size(px(1000.0), px(900.0)), |_, cx| TimelineView::new(cx));
+        let entity = window
+            .update(cx, |_, _, cx| cx.entity_id())
+            .expect("时间线窗口已挂载");
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&events);
+        window
+            .update(cx, |_, _, cx| {
+                cx.subscribe_self(move |_, event: &crate::timeline::view::TimelineEvent, _| {
+                    sink.borrow_mut().push(event.clone());
+                })
+                .detach();
+            })
+            .expect("时间线窗口可订阅");
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        for _ in 0..4 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+
+        // 离线预览审批卡的「本会话允许」处于禁用态：真实点击不得发出任何审批事件。
+        let session_bounds = visual
+            .debug_bounds("approval-session:preview-approval-01")
+            .expect("审批卡应渲染「本会话允许」按钮");
+        visual.simulate_click(session_bounds.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(
+            events.borrow().is_empty(),
+            "离线预览审批卡的「本会话允许」必须禁用且不发出决议事件"
+        );
+
+        for (row_id, surface) in [
+            (tool_row_id, "tool-pseudo"),
+            (tool_row_id, "tool-preview"),
+            (approval_row_id, "approval-command"),
+        ] {
+            assert_eq!(
+                rendered_card_code_family(entity, row_id, surface).as_deref(),
+                Some("Maple Mono"),
+                "夹具渲染必须经真实卡片路径命中 {surface}"
+            );
+        }
+
+        // 切换「代码跟随界面」后，三处表面同步切换为界面字体族。
+        clear_card_code_families();
+        cx.update(|app| {
+            typography::set(
+                TypographyConfig {
+                    ui_family: "IBM Plex Sans".into(),
+                    code_family: "Maple Mono".into(),
+                    code_follows_ui: true,
+                    ..Default::default()
+                },
+                app,
+            );
+        });
+        for _ in 0..4 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+
+        for (row_id, surface) in [
+            (tool_row_id, "tool-pseudo"),
+            (tool_row_id, "tool-preview"),
+            (approval_row_id, "approval-command"),
+        ] {
+            assert_eq!(
+                rendered_card_code_family(entity, row_id, surface).as_deref(),
+                Some("IBM Plex Sans"),
+                "切换跟随模式后 {surface} 应实时跟随界面字体族"
+            );
+        }
     }
 
     #[test]

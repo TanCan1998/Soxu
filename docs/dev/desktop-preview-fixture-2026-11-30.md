@@ -227,3 +227,35 @@
 | `git diff --check` | 无输出，退出码 0 |
 | `pwsh -NoProfile -File scripts/check-all.ps1` | 退出码 0，7/7 通过：`[1/7]` Emoji + gitleaks 全仓隐私扫描「no leaks found」（231 commits / 12.55 MB）；`[2/7]`–`[7/7]` 按 docs-only 增量跳过（cargo fmt/clippy/test 与 PWA 构建未执行，符合本任务禁止编译的约束） |
 | `git status -sb` | 仅本文件修改 |
+
+## 9. 类型化工具卡 / 审批卡离线预览夹具（#309 / #407，2026-12-19）
+
+> 目的：让显式 `--preview-fixture` 可加载脱敏合成的类型化展示数据，使时间线按 `TimelineRowTarget::Tool` 与 `TimelineRowTarget::Approval` 分派进入真实 `tool_card` / `approval_card` 渲染路径（而非兜底 `generic_card`），覆盖 #407 接通的三处代码字体表面（工具卡伪命令行、工具卡输出预览、审批卡命令文本）。既有 `session-preview.json` 保持零改动与原有默认行为。
+
+### 9.1 夹具路径与离线使用口径
+
+- **新增独立夹具**：`crates/soxu-desktop/tests/fixtures/timeline-fonts-preview.json`（完全脱敏合成数据，不含真实可执行命令、真实主机名或用户路径）。
+- **显式启动参数口径**（如需后续实机目视复验，仍必须显式传参，默认空参启动不受影响）：
+  ```powershell
+  soxu-desktop --preview-fixture crates/soxu-desktop/tests/fixtures/timeline-fonts-preview.json
+  ```
+  如需与本机偏好完全隔离，可配合环境变量 `SOXU_PREVIEW_APPDATA` 指向一次性临时目录。
+- **离线自动化复验口径**（不启动实机桌面、不连接 Daemon）：
+  ```powershell
+  pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo test -p soxu-desktop preview::tests --locked --jobs 2"
+  ```
+
+### 9.2 安全隔离与审批展示约束
+
+1. **零 Daemon 连接与零用户配置触碰**：
+   - `main.rs` 仅在显式 `--preview-fixture` 存在时于启动前读取只读 JSON 并注册 `PreviewTimeline` 全局；
+   - `WorkbenchShell::new`（`crates/soxu-desktop/src/shell/lifecycle.rs`）检测到 `PreviewTimeline` 后强制 `connection = None`，永不调用 `start_daemon`，偏好目录与引导存储走预览隔离分支，不读取或改写用户主目录配置。
+2. **审批卡采用未消解展示态的原因与不可授权证明**：
+   - `TimelineView::approval_card`（`crates/soxu-desktop/src/timeline/view/approval_card.rs`）在 `target.audit.is_some()` 时会提前收拢为单行 `audit_row`，不会渲染审批命令代码块，因此验证 #407 审批命令文本表面必须构造 `audit: None` 的展开态展示数据；
+   - 解析层 DTO（`crates/soxu-desktop/src/preview.rs`）启用 `#[serde(deny_unknown_fields)]`，严格校验行类型与目标匹配、`approval_id` 格式与唯一性及展示文本非空，拒绝注入 `high_risk`、`allow_session_permitted`、`audit` 或任何通用事件/RPC 字段，并硬编码 `high_risk = false`、`allow_session_permitted = false`（UI 层「本会话允许」保持禁用、无回调）；
+   - 即使在预览窗口内误触审批按钮，`WorkbenchShell::on_timeline_event`（`shell/composer_events.rs`）首先因 `runtime.pending_approval` 为空直接拦截，次层 `send_request_with_context`（`shell/requests_out.rs`）也因 `connection = None` 拒绝发包，不具备任何真实授权或命令执行能力。
+
+### 9.3 局限与未覆盖项
+
+- 本新增夹具仅提供离线解析层校验与 `#[gpui::test]` 下的虚拟窗口渲染/有效字体族断言，**不包含** Anode 实机窗口启动、像素截图取证、真实操作系统字体回退渲染或桌面实机焦点/IME/缩放交互验证；
+- 仅覆盖工具卡（伪命令行/输出预览）与审批卡（合成命令文本）两类只读展示数据，不支持也不开放通用事件回放、RPC 注入或真实审批执行。
