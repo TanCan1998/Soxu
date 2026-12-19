@@ -27,7 +27,7 @@
 
 ## ADR-006：全线采用最新稳定版工具链与 Git Emoji + 隐私拦截双重门禁
 - **状态**：已采纳（2026-11-24）
-- **决策**：默认采用 Rust `1.99+`（`edition = "2024"`, `resolver = "3"`）、Node `26`、`pnpm 12`、`gpui-component v0.11+` 与 `actions/checkout@v7` 等最新稳定版；所有提交强制执行 Git Emoji 规范与 `gitleaks` + 个人路径隐私扫描（本地 `.githooks` + 云端 Actions 双重拦截）。
+- **决策**：默认采用 Rust `1.99+`（`edition = "2024"`, `resolver = "3"`）、Node `26`、`pnpm 12`、`gpui-component v0.11+` 与 `actions/checkout@v7` 等最新稳定版；所有提交强制执行 Git Emoji 规范与 `gitleaks` + 个人路径隐私扫描（本地 `.githooks` + 云端 Actions 双重拦截）。`#405` 对日常 Emoji 校验范围与显式历史审计的细化见 [ADR-019](#adr-019git-emoji-增量校验与-main-push-逐次留证)。
 
 ## ADR-007：主控只编排审查、Antigravity 延期与 Pi/Git 正交并行
 - **状态**：已采纳（2026-11-25，治理 Issue `#34`）
@@ -69,7 +69,7 @@
   1. **版本单一真相源**：新增 `scripts/read-mise-versions.ps1`，从受信任来源（工作树或 `-Ref` 提交）严格提取三个精确版本。缺项、范围/浮动/复合/标签版本、重复声明、未知工具或字段、畸形 TOML 一律非零退出，**不回退内置默认值**；输出只含版本、`mise.toml` 摘要与 ref 名，不含绝对路径或令牌。
   2. **只读一次、按输出传递**：版本只在 `detect-changes` 解析并写成 `rust_version` / `node_version` / `pnpm_version` / `mise_toml_sha256`，其余作业一律消费输出；安装后各跑一次 `-AssertInstalled` 把实测 `rustc` / `node` / `pnpm` 与声明比对，让"参数写对但没真装上"也失败闭合。
   3. **缓存键七维绑定**：`platform.id` / `runner.os` / `runner.arch` / `rust_version` / `profile-dev` / `features-default` / `hashFiles('Cargo.lock')`。实测缓存键由 `v0-rust-rust-check-<os>-<arch>-<hash>` 变为 `v0-rust-<platform>-<os>-<arch>-rust-<version>-profile-dev-features-default-lock-<sha>-…`，新旧键不交叉，不会跨工具链或跨依赖图复用。
-  4. **并发按事件分组**：组名 `ci-<event>-<ref>`，`cancel-in-progress` 仅对 `pull_request` 为真。**实测约束**：GitHub 在**运行时**求值 `concurrency`，`queue: max` 与解析为 `true` 的 `cancel-in-progress`（动态表达式同样算）共存会让整个 workflow 判非法并**零作业**失败。因此在"同一 workflow 必须同时服务 PR 取消与 main 排队"的前提下只能使用 `queue: single`，并把该组合写进静态契约（`concurrency_queue_max_with_dynamic_cancel`）拦住后续回退。
+  4. **并发按事件分组（原决策；`main` push 后由 `#405` 调整，见 [ADR-019](#adr-019git-emoji-增量校验与-main-push-逐次留证)）**：组名 `ci-<event>-<ref>`，`cancel-in-progress` 仅对 `pull_request` 为真。**实测约束**：GitHub 在**运行时**求值 `concurrency`，`queue: max` 与解析为 `true` 的 `cancel-in-progress`（动态表达式同样算）共存会让整个 workflow 判非法并**零作业**失败。因此在"同一 workflow 必须同时服务 PR 取消与 main 排队"的前提下只能使用 `queue: single`，并把该组合写进静态契约（`concurrency_queue_max_with_dynamic_cancel`）拦住后续回退。
   5. **发布链路同源且不缓存**：发布仓从已核验 `commit_sha` 的 `mise.toml` 读版本（复用源仓解析器，不复制实现、不写常量），三作业消费输出并实测比对；发布链**不挂任何持久依赖缓存**，并把 `rust-cache` / `actions/cache` / `sccache` / pnpm cache 纳入禁止清单——主仓 CI 与发布仓共用 Actions 缓存服务，同键构建可能命中不同源码树的指纹产物。
   6. **darwin-amd64 原生 Intel**：正式发布的 amd64 改由 `macos-15-intel` 原生构建并执行二进制 + daemon 冒烟，不再以 arm64 宿主交叉编译后标注"未原生验证"；四平台资产名、SHA256SUMS 严格校验、SLSA、逐作业 SHA 校验与只读权限保持不变。
 - **实测证据**（同一 SHA `cd32db4`、同一 Runner 标签与工具链、`Cargo.lock` 未变，run `46024301919` 的 attempt 1 冷 / attempt 2 热）：
@@ -181,3 +181,17 @@
      - **复验与修复事实**：`#392` 合并后隔离实机复验（PR `#395`，`7904094`，报告 `docs/dev/desktop-preview-qa-g1-2026-12-17.md`，68 张 PNG+sidecar，`verify-evidence.ps1` 退出 0）首轮在 `5740e93` 阻塞上报 `#393`（输入舱 `+`/权限/移交浮层无背景/描边/圆角，800×480 顶入标题栏），`#394`（`c490ff7`）以统一 `anchored_panel` 表面外壳 + `place_overlay` 安全定位与滚动修复并在 `c490ff7` 复验通过。`#396` 两项 P2 观察由 `#397`（`f084994`）修复并经 `#398` 修复后实机快速复验（PR `#399`，`bae5514`，追加报告 70 行、33 张 PNG+sidecar，新二进制 desktop `F9FEFAD2…`/daemon `24BB03B5…`）确认：P2-1 根因为绘制期 `flush_runtime_bindings` 调 `TimelineView::apply_snapshot` 时 GPUI draw-phase 吞掉 `cx.notify()` 且 `.cached()` 复用旧帧，拆为 `flush_render_bindings`（render 不提交快照）与 `flush_timeline_if_due`（`tick` 与 `apply_daemon_update` 非绘制期提交）并补真实事件路径 `shell/tests/remote_repaint.rs` 回归，实机无输入静置在 reject `+2.023s`/approve `+2.010s` 自动出现审计行且 t5/15/18s 同哈希（`4FC257FE…`/`B0EB7E35…`）；P2-2 以 `menu_row_with_reason` 标签与原因分行换行并补 320px 回归，实机禁用原因完整换行无截断（`18DCBE96…`、`3E68324D…`、`BB16C3CF…`、`77827D48…`）；既有审批默认焦点/Enter 不批准/鼠标允许路径回归通过。
      - **门禁结论**：主导者裁定 G1-A+B 合并实机回归及 P2-1/P2-2 观察项闭环，本 ADR 第 3 条 G2 门禁满足。**P2-3 不随本轮关闭**：`deferred` 浮层内菜单项未出现在 UIA 树，仍为后续无障碍专项；物理键盘原生中文 IME 候选窗、真实读屏软件播报、物理 90Hz+ 真屏帧率、macOS/Linux 真机、真实 Daemon 业务写链路仍未验证，不得写成已通过。
      - **G2 拆分与顺序**：G2 拆为 **G2-A `#400` 三语动态切换覆盖全界面**（独立分支 `feat/400-g2a-i18n` 进行中，不在本收口分支内）→ **G2-B 设置真接线**（排队）→ **G3 等待 G2**；`#305`/`#309` 保持 `OPEN`，不随 G1 收口 PR 关闭。
+
+- **G2 合入补充（2026-12-18）**：`#402` 完成 G2-A 三语切换，`#403` 修复合入后发现的繁中命令分组和输入舱叠字；`#404` 只交付 G2-B 字体首批，不将其认定为设置全量接线。真实 Daemon 业务写链路、跨平台 GUI 和物理专项验收不由 PR / CI 代替；未获授权的写入口继续按本 ADR 第 2 条保持受控。`#305` / `#309` 仍开放，G3 不启动。精确 SHA、验证范围及未闭合事项见 [`PROGRESS.md` §2.5](PROGRESS.md#25-进行中与未闭合)。
+
+## ADR-019：Git Emoji 增量校验与 main push 逐次留证
+
+- **状态**：已授权并合入（2026-12-18，`#405` / `9572453274563a221250f081300dc9e829b876f0`）。本条追记已合入决策，不新增授权。
+- **背景**：`#402` 合入后的 `main` push 与 `#403` / `#404` 的旧治理运行把主干祖先标题 `d230d68` 误算进强制滚动标题检查，独立扫描因前序失败而跳过。不能通过重写历史、跳过 hooks 或借用其他运行的证据来解除阻塞。
+- **决策**：
+  1. **标题校验与历史审计分离（细化 ADR-006）**：日常门禁对固定基线检查新增标题，PR 仍检查 PR 标题；范围或历史无法核验时失败，不静默退回滚动窗口。全部可达标题历史改由显式 `HistoryAudit` 审计。各事件和本地的参数与范围见 `#405` 合入后的 [`CODE_STANDARDS.md`](CODE_STANDARDS.md) 第四节。
+  2. **避免后续 push 替换待运行的增量检查（调整 ADR-011 第 4 条）**：`main` 每次 push 按 `run_id` 独立分组，PR 仍按 ref 分组并取消同组旧 run，手动触发与两者隔离。保留 `queue: single` 与禁止 `queue: max` 搭配 PR 动态取消的约束。多 push 并发调度只有工作流契约和夹具证据，未在 GitHub 实测。
+  3. **扫描与 hooks 不变**：只调整 Emoji 标题范围，保留原合成合并树检出、完整历史、全跟踪文件卫生、远端实际 Gitleaks 全历史扫描与本地既有扫描行为；未执行的扫描不计通过。`.githooks`、隐私规则、受保护分支与 `CI Gate` 证据契约不变。
+- **决策链与证据**：旧 CI 归因 → 单独授权 `#405` → R2 独审批准并留下非阻断 P2（在本日志补记 push 并发分组）→ R3 修复 Linux 夹具，独审对精确 head `a725aeedf0f0a5076a21b39e0beb79e0ea8dd789` 批准 → PR run `50307090686` 通过后正常 squash → 本地台账追记 R2 的 P2，不把文档收尾算作 `#405` 的代码改动。主线 push 与业务 PR 的后续证据分别登记于 [`PROGRESS.md`](PROGRESS.md)，本决策不替代任何业务审核、线程处理或实机验收。
+- **后续合入口径**：`#403` / `#404` 分别按各自精确已审 head、PR CI 与 squash 后独立 `main` push 留证。候选树与合并树一致只证明内容一致，不能以 PR CI 代替 `main` push，更不能把条件跳过标为通过；旧失败与新成功均保留在各自的运行记录。
+- **G2 收口留证（2026-12-18 合入与 CI 回读；2026-12-19 台账复核）**：`#402` 的 PR run `50082642258`（`pull_request`，head `8760fdde`）`completed/success`（8/8），Gitleaks 实扫 273 个提交、无泄漏，四个条件专项 `skipped`（不计通过）；合入后 `main` push run `50084596391`（`push`，head `3baade0`）在旧 `[Git History]` 步骤被祖先 `d230d68` 标题阻断，Gitleaks 与条件专项均 `skipped`，属旧治理红灯而非 G2-A 业务失败。`#405` 合入后的主线 push run `50311286536`（`push`，head `9572453`）已回读为 `completed/success`（8/8），Gitleaks 实扫 270 个提交、无泄漏，治理专项实际执行通过；其 PR run `50307090686`（`pull_request`，head `a725aee`）8/8 通过，Gitleaks 实扫 274 个提交、无泄漏。`#403` 的 PR run `50315116448`（`pull_request`，head `786bdca`）和主线 run `50317986165`（`push`，head `d30c446`）均 `completed/success`（8/8），Gitleaks 实扫 270 / 269 个提交、无泄漏，四个条件专项 `skipped`（不计通过）。`#404` 的 PR run `50326766981`（`pull_request`，head `171cf00`）和主线 run `50330776572`（`push`，head `f328e42`）均 `completed/success`（8/8），Gitleaks 实扫 270 / 266 个提交、无泄漏，四个条件专项 `skipped`（不计通过）。运行状态、步骤、未覆盖实机项与目标工作树 AOCI 实测见 [`PROGRESS.md` §2.5](PROGRESS.md#25-进行中与未闭合)；CI 绿不代替真实设备、完整认知校验或 AOCI 对齐，本独立文档 PR 也不写成已合入。
