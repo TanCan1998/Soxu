@@ -282,9 +282,12 @@
 
 ### 9.3 类型化目标保留裁齐与显式预览预算
 
+- **保留摘要行 ID 保留字校验**：`preview.rs` 直接使用共享常量 `RETENTION_SUMMARY_ROW_ID`（`u64::MAX`）校验所有夹具输入行 ID，拒绝任何使用该内部 ID 的行，确保超轮次裁剪生成的保留摘要行不会与夹具行 ID 冲突或继承任一夹具目标。
 - **保留裁剪同步**：共享 `TimelineSnapshot::new_with_retention` 裁剪超限轮次/行时不会同步裁剪 `targets`，且共享 `TimelineSnapshot::estimated_bytes()` 仅统计轮次与行的估算字节，**不包含** `targets` 文本。`preview.rs` 在存在类型化目标时先以共享保留策略做确定性只读预演，并剔除所有已裁剪行对应的 `target`，保证最终快照只保留留存行的目标。
-- **显式溢出安全预算**：`preview.rs` 在解析层独立强制总字节上限 `MAX_PREVIEW_TARGET_TEXT_BYTES = DEFAULT_RETENTION_MAX_BYTES / 8`（`1,048,576` 字节 = `1 MiB`，与共享 8 MiB 保留预算协调），覆盖范围包括夹具内全部类型化工具卡文本字段（`pseudo_lines`、`preview_lines`、`intent`、`summary`）与审批卡文本字段（`command`、`approval_id`、`tool_label`、`branch`、`warning`、`source`、`created_at`）的 UTF-8 字节累加。
-- **拒绝行为**：累加全程使用溢出安全算术（`checked_add`）；单条或跨行累计超过 `1 MiB` 或触发算术溢出时，直接拒绝加载并返回夹具构建错误（`preview target text exceeds budget` / `preview target text budget overflow`）。
+- **显式溢出安全预算（文本字节 + 工具行元素数双边界）**：
+  - **文本字节预算**：`preview.rs` 在解析层独立强制总字节上限 `MAX_PREVIEW_TARGET_TEXT_BYTES = DEFAULT_RETENTION_MAX_BYTES / 8`（`1,048,576` 字节 = `1 MiB`，与共享 8 MiB 保留预算协调），覆盖夹具内全部类型化工具卡文本字段（`pseudo_lines`、`preview_lines`、`intent`、`summary`）与审批卡文本字段（`command`、`approval_id`、`tool_label`、`branch`、`warning`、`source`、`created_at`）的 UTF-8 字节累加；
+  - **工具行元素总数上限**：与 `1 MiB` 文本字节预算独立计量，`preview.rs` 另对全夹具所有类型化工具卡的 `pseudo_lines` 与 `preview_lines` 施加累计元素数量上限 `MAX_PREVIEW_TOOL_LINES = 4,096`（空字符串元素同样计入，不改变普通合法夹具格式或 `1 MiB` UTF-8 文本预算口径）；
+  - **拒绝行为**：两项累加均使用溢出安全算术（`checked_add`）；单条或跨行累计超限或触发算术溢出时，直接拒绝加载并返回夹具构建错误（`preview target text exceeds budget` / `preview target text budget overflow` / `preview tool line count exceeds limit` / `preview tool line count overflow`）。
 
 ### 9.4 局限与未覆盖项
 

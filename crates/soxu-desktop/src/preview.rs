@@ -12,9 +12,9 @@ use serde::Deserialize;
 
 use crate::i18n::wave_f1_text as copy;
 use crate::timeline::model::{
-    ApprovalTarget, DEFAULT_RETENTION_MAX_BYTES, RetentionPolicy, RowId, RowTone, TimelineRow,
-    TimelineRowKind, TimelineRowTarget, TimelineSnapshot, ToolKind, ToolTarget, TurnPins,
-    TurnSnapshot,
+    ApprovalTarget, DEFAULT_RETENTION_MAX_BYTES, RETENTION_SUMMARY_ROW_ID, RetentionPolicy, RowId,
+    RowTone, TimelineRow, TimelineRowKind, TimelineRowTarget, TimelineSnapshot, ToolKind,
+    ToolTarget, TurnPins, TurnSnapshot,
 };
 
 const FIXTURE_VERSION: u32 = 1;
@@ -24,6 +24,11 @@ const FIXTURE_VERSION: u32 = 1;
 /// 共享 [`TimelineSnapshot::estimated_bytes`] 不统计 `targets` 载荷；此处在预览解析层
 /// 独立限制所有类型化工具卡与审批卡展示文本的总 UTF-8 字节数，防止超大预览目标绕过预算。
 const MAX_PREVIEW_TARGET_TEXT_BYTES: usize = DEFAULT_RETENTION_MAX_BYTES / 8;
+
+/// 离线预览类型化工具卡伪命令行与输出预览的全夹具总元素数量上限（含空字符串元素）。
+///
+/// 与 1 MiB UTF-8 文本字节预算独立计量，防止海量空字符串元素绕过字节预算。
+const MAX_PREVIEW_TOOL_LINES: usize = 4_096;
 
 /// 通过 GPUI 全局状态把启动时构建的快照交给现有壳层构造器。
 #[derive(Clone)]
@@ -271,24 +276,24 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
     }
 
     let mut row_ids = HashSet::with_capacity(fixture.rows.len());
-    let mut approval_ids = HashSet::new();
-    let mut target_text_bytes = 0usize;
+    let mut target_state = TargetValidationState::default();
     let mut targets: BTreeMap<RowId, TimelineRowTarget> = BTreeMap::new();
     let rows = fixture
         .rows
         .into_iter()
         .map(|row| {
+            if row.id == RETENTION_SUMMARY_ROW_ID {
+                return Err(format!(
+                    "row {}: reserved retention summary row id is not allowed",
+                    row.id
+                ));
+            }
             if !row_ids.insert(row.id) {
                 return Err(copy::preview::duplicate_row(row.id));
             }
-            if let Some(target) = build_row_target(
-                row.id,
-                row.kind,
-                row.tool,
-                row.approval,
-                &mut approval_ids,
-                &mut target_text_bytes,
-            )? {
+            if let Some(target) =
+                build_row_target(row.id, row.kind, row.tool, row.approval, &mut target_state)?
+            {
                 targets.insert(row.id, target);
             }
             let mut timeline_row =
@@ -330,13 +335,19 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
     ))
 }
 
+#[derive(Default)]
+struct TargetValidationState {
+    approval_ids: HashSet<String>,
+    target_text_bytes: usize,
+    tool_line_count: usize,
+}
+
 fn build_row_target(
     row_id: RowId,
     kind: RowKindFixture,
     tool: Option<ToolPreviewFixture>,
     approval: Option<ApprovalPreviewFixture>,
-    approval_ids: &mut HashSet<String>,
-    target_text_bytes: &mut usize,
+    state: &mut TargetValidationState,
 ) -> Result<Option<TimelineRowTarget>, String> {
     match (tool, approval) {
         (None, None) => Ok(None),
@@ -357,6 +368,18 @@ fn build_row_target(
                     "row {row_id}: tool target requires non-empty pseudo_lines or preview_lines"
                 ));
             }
+            accumulate_tool_lines(
+                &mut state.tool_line_count,
+                tool.pseudo_lines.len(),
+                MAX_PREVIEW_TOOL_LINES,
+                row_id,
+            )?;
+            accumulate_tool_lines(
+                &mut state.tool_line_count,
+                tool.preview_lines.len(),
+                MAX_PREVIEW_TOOL_LINES,
+                row_id,
+            )?;
             let bytes = checked_strings_bytes(
                 [tool.intent.as_str(), tool.summary.as_str()]
                     .into_iter()
@@ -366,7 +389,7 @@ fn build_row_target(
                 MAX_PREVIEW_TARGET_TEXT_BYTES,
             )?;
             accumulate_target_bytes(
-                target_text_bytes,
+                &mut state.target_text_bytes,
                 bytes,
                 MAX_PREVIEW_TARGET_TEXT_BYTES,
                 row_id,
@@ -389,7 +412,7 @@ fn build_row_target(
             if !is_valid_preview_id(&approval.approval_id) {
                 return Err(format!("row {row_id}: invalid approval_id"));
             }
-            if !approval_ids.insert(approval.approval_id.clone()) {
+            if !state.approval_ids.insert(approval.approval_id.clone()) {
                 return Err(format!(
                     "row {row_id}: duplicate approval_id {}",
                     approval.approval_id
@@ -412,7 +435,7 @@ fn build_row_target(
                 MAX_PREVIEW_TARGET_TEXT_BYTES,
             )?;
             accumulate_target_bytes(
-                target_text_bytes,
+                &mut state.target_text_bytes,
                 bytes,
                 MAX_PREVIEW_TARGET_TEXT_BYTES,
                 row_id,
@@ -431,6 +454,24 @@ fn build_row_target(
             })))
         }
     }
+}
+
+fn accumulate_tool_lines(
+    total: &mut usize,
+    additional: usize,
+    limit: usize,
+    row_id: RowId,
+) -> Result<(), String> {
+    let next = total
+        .checked_add(additional)
+        .ok_or_else(|| format!("row {row_id}: preview tool line count overflow (limit {limit})"))?;
+    if next > limit {
+        return Err(format!(
+            "row {row_id}: preview tool line count exceeds limit ({next} > {limit})"
+        ));
+    }
+    *total = next;
+    Ok(())
 }
 
 fn accumulate_target_bytes(
@@ -987,6 +1028,133 @@ mod tests {
 
         let mut total = usize::MAX;
         let overflow = accumulate_target_bytes(&mut total, 1, MAX_PREVIEW_TARGET_TEXT_BYTES, 9)
+            .expect_err("usize::MAX + 1 必须安全报溢出错误");
+        assert!(overflow.contains("overflow"), "意外溢出错误：{overflow}");
+    }
+
+    #[test]
+    fn rejects_reserved_retention_summary_row_id() {
+        let plain = FixtureFile {
+            version: FIXTURE_VERSION,
+            turns: vec![turn_fx(1, 0, 0, false)],
+            rows: vec![row_fx(
+                RETENTION_SUMMARY_ROW_ID,
+                RowKindFixture::UserMessage,
+                None,
+                None,
+            )],
+            live_steps: None,
+            pins: PinsFixture::default(),
+        };
+        let err = build_snapshot(plain).expect_err("输入行不得使用保留摘要行 ID");
+        assert!(
+            err.contains("reserved retention summary row id"),
+            "意外错误：{err}"
+        );
+
+        // 即便放在超轮次夹具中且携带类型化工具目标，也必须在解析阶段拒绝，防止摘要行继承目标。
+        let mut turns = Vec::with_capacity(505);
+        let mut rows = Vec::with_capacity(505);
+        turns.push(turn_fx(1, 0, 0, false));
+        rows.push(row_fx(
+            RETENTION_SUMMARY_ROW_ID,
+            RowKindFixture::ToolCard,
+            Some(tool_fx(vec!["demo-collision".to_owned()], vec![])),
+            None,
+        ));
+        for index in 1..505usize {
+            turns.push(turn_fx(index as u64 + 1, index, index, false));
+            rows.push(row_fx(
+                index as u64,
+                RowKindFixture::UserMessage,
+                None,
+                None,
+            ));
+        }
+        let err = build_snapshot(FixtureFile {
+            version: FIXTURE_VERSION,
+            turns,
+            rows,
+            live_steps: None,
+            pins: PinsFixture::default(),
+        })
+        .expect_err("带目标的保留摘要行 ID 碰撞必须被拒绝");
+        assert!(
+            err.contains("reserved retention summary row id"),
+            "意外错误：{err}"
+        );
+    }
+
+    #[test]
+    fn rejects_excessive_tool_line_elements_including_empty_strings() {
+        let t = |id, pseudo, preview| {
+            row_fx(
+                id,
+                RowKindFixture::ToolCard,
+                Some(tool_fx(pseudo, preview)),
+                None,
+            )
+        };
+        let empty_lines = |count: usize, marker: &str| {
+            let mut lines = Vec::with_capacity(count);
+            lines.push(marker.to_owned());
+            lines.resize(count, String::new());
+            lines
+        };
+
+        // 1. 单行伪命令行或输出预览塞满空字符串超过元素上限（总 UTF-8 字节仅 4 B，远小于 1 MiB）。
+        for rows in [
+            vec![t(
+                1,
+                empty_lines(MAX_PREVIEW_TOOL_LINES + 1, "demo"),
+                vec![],
+            )],
+            vec![t(
+                1,
+                vec![],
+                empty_lines(MAX_PREVIEW_TOOL_LINES + 1, "demo"),
+            )],
+            // 2. 跨行全夹具累计超过上限（每行各占一半 + 1）。
+            vec![
+                t(1, empty_lines(MAX_PREVIEW_TOOL_LINES / 2 + 1, "p1"), vec![]),
+                t(2, vec![], empty_lines(MAX_PREVIEW_TOOL_LINES / 2 + 1, "p2")),
+            ],
+        ] {
+            let err = build_snapshot(FixtureFile {
+                version: FIXTURE_VERSION,
+                turns: vec![turn_fx(1, 0, 0, false)],
+                rows,
+                live_steps: None,
+                pins: PinsFixture::default(),
+            })
+            .expect_err("超限工具行元素数（含空串）必须被拒绝");
+            assert!(
+                err.contains("preview tool line count exceeds limit"),
+                "意外错误：{err}"
+            );
+        }
+
+        // 3. 恰好等于上限（含空字符串）应允许通过。
+        let half = MAX_PREVIEW_TOOL_LINES / 2;
+        build_snapshot(FixtureFile {
+            version: FIXTURE_VERSION,
+            turns: vec![turn_fx(1, 0, 0, false)],
+            rows: vec![
+                t(1, empty_lines(half, "ok-1"), vec![]),
+                t(
+                    2,
+                    vec![],
+                    empty_lines(MAX_PREVIEW_TOOL_LINES - half, "ok-2"),
+                ),
+            ],
+            live_steps: None,
+            pins: PinsFixture::default(),
+        })
+        .expect("恰好等于工具行元素总数上限时应允许通过");
+
+        // 4. 算术溢出保护。
+        let mut total = usize::MAX;
+        let overflow = accumulate_tool_lines(&mut total, 1, MAX_PREVIEW_TOOL_LINES, 7)
             .expect_err("usize::MAX + 1 必须安全报溢出错误");
         assert!(overflow.contains("overflow"), "意外溢出错误：{overflow}");
     }
