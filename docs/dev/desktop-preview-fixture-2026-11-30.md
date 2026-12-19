@@ -232,30 +232,62 @@
 
 > 目的：让显式 `--preview-fixture` 可加载脱敏合成的类型化展示数据，使时间线按 `TimelineRowTarget::Tool` 与 `TimelineRowTarget::Approval` 分派进入真实 `tool_card` / `approval_card` 渲染路径（而非兜底 `generic_card`），覆盖 #407 接通的三处代码字体表面（工具卡伪命令行、工具卡输出预览、审批卡命令文本）。既有 `session-preview.json` 保持零改动与原有默认行为。
 
-### 9.1 夹具路径与离线使用口径
+### 9.1 夹具路径、离线验证与安全复验前置条件
 
 - **新增独立夹具**：`crates/soxu-desktop/tests/fixtures/timeline-fonts-preview.json`（完全脱敏合成数据，不含真实可执行命令、真实主机名或用户路径）。
-- **显式启动参数口径**（如需后续实机目视复验，仍必须显式传参，默认空参启动不受影响）：
-  ```powershell
-  soxu-desktop --preview-fixture crates/soxu-desktop/tests/fixtures/timeline-fonts-preview.json
-  ```
-  如需与本机偏好完全隔离，可配合环境变量 `SOXU_PREVIEW_APPDATA` 指向一次性临时目录。
-- **离线自动化复验口径**（不启动实机桌面、不连接 Daemon）：
+- **离线自动化复验口径**（不启动桌面程序、不连 Daemon、不读写任何偏好目录）：
   ```powershell
   pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo test -p soxu-desktop preview::tests --locked --jobs 2"
   ```
+- **后续如需实机目视复验的前置条件与命令**（本单未做实机启动；以下条件**任一项无法确认即不得启动**）：
+  1. 必须显式传入 `--preview-fixture crates/soxu-desktop/tests/fixtures/timeline-fonts-preview.json`（漏传会走普通启动路径并尝试连接 Daemon、读写真实应用数据目录）；
+  2. 偏好目录必须隔离：要么**不设置** `SOXU_PREVIEW_APPDATA` 且确认 `LOCALAPPDATA` 未指向 Windows 历史约定目录 `%TEMP%\soxu-preview-r5\appdata`（进入纯内存 `data_dir = None` 模式），要么将 `SOXU_PREVIEW_APPDATA` 指向**本次新建、独占、绝对路径、不含 `..`、确认不与正常应用数据根重叠、且目标目录及全部父路径均无重解析点（符号链接 / 目录联接）**的一次性目录；
+  3. 显式关闭帧日志环境变量 `SOXU_FRAME_LOG`（移除或设为 `0`），避免向外部路径写帧日志；
+  4. 复验全程**不点击任何审批动作按钮**，仅核对时间线卡片展示与字体切换。
 
-### 9.2 安全隔离与审批展示约束
+  前置目录核验与启动示例（PowerShell 7；目录不满足独占/非重叠/无重解析点时立即中止）：
+  ```powershell
+  # 1. 新建本次独占临时目录并核验目标与所有父路径均无重解析点，且不与正常数据根重叠
+  $previewRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("soxu-preview-isolated-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $previewRoot -ErrorAction Stop | Out-Null
+  $normalRoots = @($env:LOCALAPPDATA, $env:XDG_DATA_HOME) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_) }
+  $cursor = [System.IO.Path]::GetFullPath($previewRoot)
+  while ($cursor) {
+    $item = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "检测到重解析点，禁止启动：$cursor" }
+    if ($normalRoots -contains $cursor) { throw "与正常应用数据根重叠，禁止启动：$cursor" }
+    $parent = Split-Path -Parent $cursor
+    if ($parent -eq $cursor) { break }
+    $cursor = $parent
+  }
 
-1. **零 Daemon 连接与零用户配置触碰**：
-   - `main.rs` 仅在显式 `--preview-fixture` 存在时于启动前读取只读 JSON 并注册 `PreviewTimeline` 全局；
-   - `WorkbenchShell::new`（`crates/soxu-desktop/src/shell/lifecycle.rs`）检测到 `PreviewTimeline` 后强制 `connection = None`，永不调用 `start_daemon`，偏好目录与引导存储走预览隔离分支，不读取或改写用户主目录配置。
-2. **审批卡采用未消解展示态的原因与不可授权证明**：
+  # 2. 显式绑定隔离环境变量并关闭 SOXU_FRAME_LOG，仅以 --preview-fixture 启动（切勿点击审批动作）
+  $env:SOXU_PREVIEW_APPDATA = $previewRoot
+  $env:SOXU_FRAME_LOG = "0"
+  soxu-desktop --preview-fixture crates/soxu-desktop/tests/fixtures/timeline-fonts-preview.json
+  ```
+
+### 9.2 源码级隔离边界（区分离线路径与启动参数依赖）
+
+1. **Daemon 与审批隔离（由显式 `--preview-fixture` 路径保证离线）**：
+   - `crates/soxu-desktop/src/main.rs` 仅在显式 `--preview-fixture` 存在时于启动前读取只读 JSON 并注册 `PreviewTimeline` 全局；
+   - `crates/soxu-desktop/src/shell/lifecycle.rs` 检测到 `PreviewTimeline` 后强制 `connection = None`，不调用 `start_daemon`，也不建立 WS/IPC 连接；
    - `TimelineView::approval_card`（`crates/soxu-desktop/src/timeline/view/approval_card.rs`）在 `target.audit.is_some()` 时会提前收拢为单行 `audit_row`，不会渲染审批命令代码块，因此验证 #407 审批命令文本表面必须构造 `audit: None` 的展开态展示数据；
-   - 解析层 DTO（`crates/soxu-desktop/src/preview.rs`）启用 `#[serde(deny_unknown_fields)]`，严格校验行类型与目标匹配、`approval_id` 格式与唯一性及展示文本非空，拒绝注入 `high_risk`、`allow_session_permitted`、`audit` 或任何通用事件/RPC 字段，并硬编码 `high_risk = false`、`allow_session_permitted = false`（UI 层「本会话允许」保持禁用、无回调）；
-   - 即使在预览窗口内误触审批按钮，`WorkbenchShell::on_timeline_event`（`shell/composer_events.rs`）首先因 `runtime.pending_approval` 为空直接拦截，次层 `send_request_with_context`（`shell/requests_out.rs`）也因 `connection = None` 拒绝发包，不具备任何真实授权或命令执行能力。
+   - 解析层 DTO（`crates/soxu-desktop/src/preview.rs`）启用 `#[serde(deny_unknown_fields)]`，严格校验行类型与目标匹配、`approval_id` 格式与唯一性及展示文本非空，拒绝注入 `high_risk`、`allow_session_permitted`、`audit` 或任何通用事件/RPC 字段，并固定 `high_risk = false`、`allow_session_permitted = false`（UI 层「本会话允许」保持禁用、无回调）；
+   - 即便在壳层中误触审批按钮，`crates/soxu-desktop/src/shell/composer_events.rs` 的 `on_timeline_event` 首行因 `runtime.pending_approval` 为空直接拦截，次层 `crates/soxu-desktop/src/shell/requests_out.rs` 的 `send_request_with_context` 也因 `connection = None` 拒绝发包，不具备真实授权或命令执行能力。
+2. **偏好目录隔离（取决于启动路径与环境变量，非无条件免疫）**：
+   - `crates/soxu-desktop/src/shell/lifecycle.rs` 在 `isolated || explicit.is_some()` 分支下调用 `crates/soxu-desktop/src/shell/helpers.rs::preview_preferences_dir`；非预览启动且未设 `SOXU_PREVIEW_APPDATA` 时则会回落至 `offline_data_dir()`（本机真实应用数据目录）；
+   - `preview_preferences_dir` 仅校验 `SOXU_PREVIEW_APPDATA` 为绝对路径且不含 `..` 父目录段（未设该变量且未命中 Windows 历史约定目录 `%TEMP%\soxu-preview-r5\appdata` 时返回 `None`，进入纯内存无落盘态）；该函数**本身不校验**目录是否与真实数据根重叠，也不检测符号链接/目录联接等重解析点；
+   - 当 `data_dir` 非 `None` 时，启动阶段会执行 `shell.preferences.load()`（`shell/lifecycle.rs`），设置变更且离线时会执行 `self.preferences.try_persist()`（`crates/soxu-desktop/src/shell/snapshot_sync.rs`）写入 `<data_dir>/preferences.json`。因此必须严格遵守 §9.1 的前置目录核验，不能确认目录安全时不得启动。
 
-### 9.3 局限与未覆盖项
+### 9.3 类型化目标保留裁齐与显式预览预算
 
-- 本新增夹具仅提供离线解析层校验与 `#[gpui::test]` 下的虚拟窗口渲染/有效字体族断言，**不包含** Anode 实机窗口启动、像素截图取证、真实操作系统字体回退渲染或桌面实机焦点/IME/缩放交互验证；
+- **保留裁剪同步**：共享 `TimelineSnapshot::new_with_retention` 裁剪超限轮次/行时不会同步裁剪 `targets`，且共享 `TimelineSnapshot::estimated_bytes()` 仅统计轮次与行的估算字节，**不包含** `targets` 文本。`preview.rs` 在存在类型化目标时先以共享保留策略做确定性只读预演，并剔除所有已裁剪行对应的 `target`，保证最终快照只保留留存行的目标。
+- **显式溢出安全预算**：`preview.rs` 在解析层独立强制总字节上限 `MAX_PREVIEW_TARGET_TEXT_BYTES = DEFAULT_RETENTION_MAX_BYTES / 8`（`1,048,576` 字节 = `1 MiB`，与共享 8 MiB 保留预算协调），覆盖范围包括夹具内全部类型化工具卡文本字段（`pseudo_lines`、`preview_lines`、`intent`、`summary`）与审批卡文本字段（`command`、`approval_id`、`tool_label`、`branch`、`warning`、`source`、`created_at`）的 UTF-8 字节累加。
+- **拒绝行为**：累加全程使用溢出安全算术（`checked_add`）；单条或跨行累计超过 `1 MiB` 或触发算术溢出时，直接拒绝加载并返回夹具构建错误（`preview target text exceeds budget` / `preview target text budget overflow`）。
+
+### 9.4 局限与未覆盖项
+
+- 本新增夹具的自动化验证仅包含离线解析校验、保留裁齐/预算边界测试，以及 `#[gpui::test]` 虚拟窗口下的行分派、`effective_code_family()` 字体族传递与禁用态断言；
+- **不包含**实机桌面进程启动、Anode 探针或像素截图、操作系统真实字形渲染与缺失字体回退，也**不构成**人工桌面焦点、IME 输入或 DPI 缩放交互证据；
 - 仅覆盖工具卡（伪命令行/输出预览）与审批卡（合成命令文本）两类只读展示数据，不支持也不开放通用事件回放、RPC 注入或真实审批执行。

@@ -12,11 +12,18 @@ use serde::Deserialize;
 
 use crate::i18n::wave_f1_text as copy;
 use crate::timeline::model::{
-    ApprovalTarget, RetentionPolicy, RowId, RowTone, TimelineRow, TimelineRowKind,
-    TimelineRowTarget, TimelineSnapshot, ToolKind, ToolTarget, TurnPins, TurnSnapshot,
+    ApprovalTarget, DEFAULT_RETENTION_MAX_BYTES, RetentionPolicy, RowId, RowTone, TimelineRow,
+    TimelineRowKind, TimelineRowTarget, TimelineSnapshot, ToolKind, ToolTarget, TurnPins,
+    TurnSnapshot,
 };
 
 const FIXTURE_VERSION: u32 = 1;
+
+/// 离线预览类型化展示目标的显式总字节上限（与共享保留预算 8 MiB 协调，取 1/8 = 1 MiB）。
+///
+/// 共享 [`TimelineSnapshot::estimated_bytes`] 不统计 `targets` 载荷；此处在预览解析层
+/// 独立限制所有类型化工具卡与审批卡展示文本的总 UTF-8 字节数，防止超大预览目标绕过预算。
+const MAX_PREVIEW_TARGET_TEXT_BYTES: usize = DEFAULT_RETENTION_MAX_BYTES / 8;
 
 /// 通过 GPUI 全局状态把启动时构建的快照交给现有壳层构造器。
 #[derive(Clone)]
@@ -265,6 +272,7 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
 
     let mut row_ids = HashSet::with_capacity(fixture.rows.len());
     let mut approval_ids = HashSet::new();
+    let mut target_text_bytes = 0usize;
     let mut targets: BTreeMap<RowId, TimelineRowTarget> = BTreeMap::new();
     let rows = fixture
         .rows
@@ -273,9 +281,14 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
             if !row_ids.insert(row.id) {
                 return Err(copy::preview::duplicate_row(row.id));
             }
-            if let Some(target) =
-                build_row_target(row.id, row.kind, row.tool, row.approval, &mut approval_ids)?
-            {
+            if let Some(target) = build_row_target(
+                row.id,
+                row.kind,
+                row.tool,
+                row.approval,
+                &mut approval_ids,
+                &mut target_text_bytes,
+            )? {
                 targets.insert(row.id, target);
             }
             let mut timeline_row =
@@ -289,13 +302,31 @@ fn build_snapshot(fixture: FixtureFile) -> Result<TimelineSnapshot, String> {
         })
         .collect::<Result<Vec<_>, String>>()?;
 
+    let policy = RetentionPolicy::default();
+    let pins = TurnPins::new(fixture.pins.live_turn, fixture.pins.selected_turn);
+    // 共享保留策略裁剪旧轮次/行时不会同步裁剪 `targets`；仅在存在类型化目标时做一次
+    // 确定性只读预演，确保已被裁掉的行不再把 target 残留在最终快照中。
+    if !targets.is_empty() {
+        let preview_retained = TimelineSnapshot::new_with_retention(
+            turns.clone(),
+            rows.clone(),
+            None,
+            BTreeMap::new(),
+            policy,
+            pins,
+        );
+        let retained_row_ids: HashSet<RowId> =
+            preview_retained.rows().iter().map(|row| row.id).collect();
+        targets.retain(|row_id, _| retained_row_ids.contains(row_id));
+    }
+
     Ok(TimelineSnapshot::new_with_retention(
         turns,
         rows,
         fixture.live_steps,
         targets,
-        RetentionPolicy::default(),
-        TurnPins::new(fixture.pins.live_turn, fixture.pins.selected_turn),
+        policy,
+        pins,
     ))
 }
 
@@ -305,6 +336,7 @@ fn build_row_target(
     tool: Option<ToolPreviewFixture>,
     approval: Option<ApprovalPreviewFixture>,
     approval_ids: &mut HashSet<String>,
+    target_text_bytes: &mut usize,
 ) -> Result<Option<TimelineRowTarget>, String> {
     match (tool, approval) {
         (None, None) => Ok(None),
@@ -325,6 +357,20 @@ fn build_row_target(
                     "row {row_id}: tool target requires non-empty pseudo_lines or preview_lines"
                 ));
             }
+            let bytes = checked_strings_bytes(
+                [tool.intent.as_str(), tool.summary.as_str()]
+                    .into_iter()
+                    .chain(tool.pseudo_lines.iter().map(String::as_str))
+                    .chain(tool.preview_lines.iter().map(String::as_str)),
+                row_id,
+                MAX_PREVIEW_TARGET_TEXT_BYTES,
+            )?;
+            accumulate_target_bytes(
+                target_text_bytes,
+                bytes,
+                MAX_PREVIEW_TARGET_TEXT_BYTES,
+                row_id,
+            )?;
             Ok(Some(TimelineRowTarget::Tool(ToolTarget {
                 kind: tool.kind.into(),
                 intent: tool.intent,
@@ -352,6 +398,25 @@ fn build_row_target(
             if approval.command.trim().is_empty() {
                 return Err(format!("row {row_id}: approval command must not be empty"));
             }
+            let bytes = checked_strings_bytes(
+                [
+                    approval.approval_id.as_str(),
+                    approval.tool_label.as_str(),
+                    approval.branch.as_str(),
+                    approval.command.as_str(),
+                    approval.warning.as_str(),
+                    approval.source.as_str(),
+                    approval.created_at.as_str(),
+                ],
+                row_id,
+                MAX_PREVIEW_TARGET_TEXT_BYTES,
+            )?;
+            accumulate_target_bytes(
+                target_text_bytes,
+                bytes,
+                MAX_PREVIEW_TARGET_TEXT_BYTES,
+                row_id,
+            )?;
             Ok(Some(TimelineRowTarget::Approval(ApprovalTarget {
                 approval_id: approval.approval_id,
                 tool_label: approval.tool_label,
@@ -366,6 +431,35 @@ fn build_row_target(
             })))
         }
     }
+}
+
+fn accumulate_target_bytes(
+    total: &mut usize,
+    additional: usize,
+    limit: usize,
+    row_id: RowId,
+) -> Result<(), String> {
+    let next = total.checked_add(additional).ok_or_else(|| {
+        format!("row {row_id}: preview target text budget overflow (limit {limit} bytes)")
+    })?;
+    if next > limit {
+        return Err(format!(
+            "row {row_id}: preview target text exceeds budget ({next} > {limit} bytes)"
+        ));
+    }
+    *total = next;
+    Ok(())
+}
+
+fn checked_strings_bytes<'a, I>(strings: I, row_id: RowId, limit: usize) -> Result<usize, String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut sum = 0usize;
+    for text in strings {
+        accumulate_target_bytes(&mut sum, text.len(), limit, row_id)?;
+    }
+    Ok(sum)
 }
 
 fn is_valid_preview_id(id: &str) -> bool {
@@ -552,21 +646,34 @@ mod tests {
         use gpui::{VisualTestContext, px, size};
         use soxu_ui::theme::typography::{self, TypographyConfig};
 
+        let settle = |visual: &mut VisualTestContext| {
+            for _ in 0..4 {
+                visual.run_until_parked();
+                visual.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            visual.run_until_parked();
+        };
+
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/timeline-fonts-preview.json");
         let snapshot = load_fixture(&path).expect("类型化字体预览夹具应能加载");
-        let tool_row_id = snapshot
+        let tool_id = snapshot
             .rows()
             .iter()
-            .find(|row| row.kind == TimelineRowKind::ToolCard)
+            .find(|r| r.kind == TimelineRowKind::ToolCard)
             .expect("夹具含工具卡")
             .id;
-        let approval_row_id = snapshot
+        let approval_id = snapshot
             .rows()
             .iter()
-            .find(|row| row.kind == TimelineRowKind::ApprovalGate)
+            .find(|r| r.kind == TimelineRowKind::ApprovalGate)
             .expect("夹具含审批卡")
             .id;
+        let surfaces = [
+            (tool_id, "tool-pseudo"),
+            (tool_id, "tool-preview"),
+            (approval_id, "approval-command"),
+        ];
 
         clear_card_code_families();
         cx.update(|app| {
@@ -584,9 +691,7 @@ mod tests {
             app.set_global(PreviewTimeline(snapshot));
         });
         let window = cx.open_window(size(px(1000.0), px(900.0)), |_, cx| TimelineView::new(cx));
-        let entity = window
-            .update(cx, |_, _, cx| cx.entity_id())
-            .expect("时间线窗口已挂载");
+        let entity = window.update(cx, |_, _, cx| cx.entity_id()).expect("窗口");
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = std::rc::Rc::clone(&events);
         window
@@ -596,30 +701,19 @@ mod tests {
                 })
                 .detach();
             })
-            .expect("时间线窗口可订阅");
+            .expect("订阅");
         let visual = VisualTestContext::from_window(*window, cx).into_mut();
-        for _ in 0..4 {
-            visual.run_until_parked();
-            visual.update(|window, cx| window.simulate_next_frame(cx));
-        }
-        visual.run_until_parked();
+        settle(visual);
 
-        // 离线预览审批卡的「本会话允许」处于禁用态：真实点击不得发出任何审批事件。
-        let session_bounds = visual
+        // 离线预览审批卡的「本会话允许」处于禁用态：点击不得发出任何审批事件。
+        let bounds = visual
             .debug_bounds("approval-session:preview-approval-01")
             .expect("审批卡应渲染「本会话允许」按钮");
-        visual.simulate_click(session_bounds.center(), gpui::Modifiers::none());
+        visual.simulate_click(bounds.center(), gpui::Modifiers::none());
         visual.run_until_parked();
-        assert!(
-            events.borrow().is_empty(),
-            "离线预览审批卡的「本会话允许」必须禁用且不发出决议事件"
-        );
+        assert!(events.borrow().is_empty(), "「本会话允许」禁用不得发事件");
 
-        for (row_id, surface) in [
-            (tool_row_id, "tool-pseudo"),
-            (tool_row_id, "tool-preview"),
-            (approval_row_id, "approval-command"),
-        ] {
+        for (row_id, surface) in surfaces {
             assert_eq!(
                 rendered_card_code_family(entity, row_id, surface).as_deref(),
                 Some("Maple Mono"),
@@ -640,17 +734,8 @@ mod tests {
                 app,
             );
         });
-        for _ in 0..4 {
-            visual.run_until_parked();
-            visual.update(|window, cx| window.simulate_next_frame(cx));
-        }
-        visual.run_until_parked();
-
-        for (row_id, surface) in [
-            (tool_row_id, "tool-pseudo"),
-            (tool_row_id, "tool-preview"),
-            (approval_row_id, "approval-command"),
-        ] {
+        settle(visual);
+        for (row_id, surface) in surfaces {
             assert_eq!(
                 rendered_card_code_family(entity, row_id, surface).as_deref(),
                 Some("IBM Plex Sans"),
@@ -681,28 +766,25 @@ mod tests {
     #[test]
     fn six_hundred_turn_fixture_obeys_default_retention_and_pins() {
         let turns = (0..600)
-            .map(|index| {
+            .map(|i| {
                 format!(
-                    r#"{{"id":{id},"index":{index},"prompt_preview":"第 {index} 轮","first_row":{index},"needs_input":{approval}}}"#,
-                    id = index + 1,
-                    approval = index == 1
+                    r#"{{"id":{id},"index":{i},"prompt_preview":"第 {i} 轮","first_row":{i},"needs_input":{a}}}"#,
+                    id = i + 1,
+                    a = i == 1
                 )
             })
             .collect::<Vec<_>>()
             .join(",");
         let rows = (0..600)
-            .map(|index| {
-                format!(
-                    r#"{{"id":{index},"kind":"user_message","title":"第 {index} 轮","body_lines":1}}"#
-                )
+            .map(|i| {
+                format!(r#"{{"id":{i},"kind":"user_message","title":"第 {i} 轮","body_lines":1}}"#)
             })
             .collect::<Vec<_>>()
             .join(",");
         let json = format!(
             r#"{{"version":1,"turns":[{turns}],"rows":[{rows}],"pins":{{"live_turn":1,"selected_turn":3}}}}"#
         );
-        let fixture: FixtureFile =
-            serde_json::from_str(&json).expect("生成的 600 轮夹具应符合 DTO");
+        let fixture: FixtureFile = serde_json::from_str(&json).expect("600 轮夹具应符合 DTO");
         let snapshot = build_snapshot(fixture).expect("600 轮夹具应通过校验");
 
         assert!(snapshot.retained_turns() <= 500);
@@ -714,5 +796,198 @@ mod tests {
             snapshot.retention().dropped_turns + snapshot.retained_turns(),
             600
         );
+    }
+
+    fn turn_fx(id: u64, index: usize, first_row: usize, needs_input: bool) -> TurnFixture {
+        TurnFixture {
+            id,
+            index,
+            prompt_preview: format!("turn-{index}"),
+            first_row,
+            needs_input,
+            checkpoint: None,
+        }
+    }
+
+    fn row_fx(
+        id: u64,
+        kind: RowKindFixture,
+        tool: Option<ToolPreviewFixture>,
+        approval: Option<ApprovalPreviewFixture>,
+    ) -> RowFixture {
+        RowFixture {
+            id,
+            kind,
+            expanded: tool.is_some() || approval.is_some(),
+            title: format!("r-{id}"),
+            subtitle: None,
+            body_lines: 1,
+            tone: ToneFixture::Neutral,
+            tool,
+            approval,
+        }
+    }
+
+    fn tool_fx(pseudo: Vec<String>, preview: Vec<String>) -> ToolPreviewFixture {
+        ToolPreviewFixture {
+            kind: ToolKindFixture::Terminal,
+            intent: String::new(),
+            pseudo_lines: pseudo,
+            summary: String::new(),
+            preview_lines: preview,
+        }
+    }
+
+    fn approval_fx(approval_id: &str, command: String) -> ApprovalPreviewFixture {
+        ApprovalPreviewFixture {
+            approval_id: approval_id.to_owned(),
+            command,
+            tool_label: String::new(),
+            branch: String::new(),
+            warning: String::new(),
+            source: String::new(),
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn retention_prunes_targets_for_dropped_rows_and_keeps_retained_targets() {
+        let mut turns = Vec::with_capacity(520);
+        let mut rows = Vec::with_capacity(523);
+        let t_row = |id, tag| {
+            row_fx(
+                id,
+                RowKindFixture::ToolCard,
+                Some(tool_fx(
+                    vec![format!("demo-{tag}")],
+                    vec![format!("out-{tag}")],
+                )),
+                None,
+            )
+        };
+        let a_row = |id, tag| {
+            row_fx(
+                id,
+                RowKindFixture::ApprovalGate,
+                None,
+                Some(approval_fx(&format!("pa-{tag}"), format!("noop-{tag}"))),
+            )
+        };
+
+        // 第 1 轮（未钉住，将被裁剪）带工具与审批目标；第 2 轮 needs_input 保留；第 3 轮 pin 保留。
+        turns.push(turn_fx(1, 0, 0, false));
+        rows.extend([t_row(1, "drop-t"), a_row(2, "drop-a")]);
+        turns.push(turn_fx(2, 1, rows.len(), true));
+        rows.push(a_row(3, "keep-input"));
+        turns.push(turn_fx(3, 2, rows.len(), false));
+        rows.push(t_row(4, "keep-pin"));
+        let mut next_id = 5u64;
+        for index in 3..519usize {
+            turns.push(turn_fx(index as u64 + 1, index, rows.len(), false));
+            rows.push(row_fx(next_id, RowKindFixture::UserMessage, None, None));
+            next_id += 1;
+        }
+        turns.push(turn_fx(520, 519, rows.len(), false));
+        let (last_tool, last_approval) = (next_id, next_id + 1);
+        rows.extend([t_row(last_tool, "last-t"), a_row(last_approval, "last-a")]);
+
+        let snapshot = build_snapshot(FixtureFile {
+            version: FIXTURE_VERSION,
+            turns,
+            rows,
+            live_steps: None,
+            pins: PinsFixture {
+                live_turn: None,
+                selected_turn: Some(3),
+            },
+        })
+        .expect("超轮次上限的带类型化目标夹具应构建成功");
+
+        assert!(snapshot.dropped_turns() > 0 && snapshot.retained_turns() <= 500);
+        assert_eq!(snapshot.dropped_turns() + snapshot.retained_turns(), 520);
+        let retained_ids: HashSet<RowId> = snapshot.rows().iter().map(|r| r.id).collect();
+        for dropped in [1u64, 2u64] {
+            assert!(!retained_ids.contains(&dropped));
+            assert!(
+                snapshot.target(dropped).is_none(),
+                "已裁剪行 {dropped} 不得残留 target"
+            );
+        }
+        assert!(matches!(
+            snapshot.target(3),
+            Some(TimelineRowTarget::Approval(_))
+        ));
+        assert!(matches!(
+            snapshot.target(4),
+            Some(TimelineRowTarget::Tool(_))
+        ));
+        assert!(matches!(
+            snapshot.target(last_tool),
+            Some(TimelineRowTarget::Tool(_))
+        ));
+        assert!(matches!(
+            snapshot.target(last_approval),
+            Some(TimelineRowTarget::Approval(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_preview_targets_exceeding_explicit_budget_without_overflow() {
+        let over = "x".repeat(MAX_PREVIEW_TARGET_TEXT_BYTES + 1);
+        let half = MAX_PREVIEW_TARGET_TEXT_BYTES / 2;
+        let t = |id, p, q| row_fx(id, RowKindFixture::ToolCard, Some(tool_fx(p, q)), None);
+        let a = |id, aid, c| {
+            row_fx(
+                id,
+                RowKindFixture::ApprovalGate,
+                None,
+                Some(approval_fx(aid, c)),
+            )
+        };
+        for rows in [
+            vec![t(1, vec![over.clone()], vec![])],
+            vec![t(1, vec![], vec![over.clone()])],
+            vec![a(1, "budget-a1", over)],
+            vec![
+                t(1, vec!["p".repeat(half + 1)], vec![]),
+                a(2, "budget-a2", "c".repeat(half + 1)),
+            ],
+        ] {
+            let err = build_snapshot(FixtureFile {
+                version: FIXTURE_VERSION,
+                turns: vec![turn_fx(1, 0, 0, false)],
+                rows,
+                live_steps: None,
+                pins: PinsFixture::default(),
+            })
+            .expect_err("超预算类型化展示文本必须返回夹具错误");
+            assert!(
+                err.contains("preview target text exceeds budget"),
+                "意外错误：{err}"
+            );
+        }
+
+        // 恰好触及上限的合成展示文本应通过，且不会触发普通行/结构校验错误。
+        let aid = "budget-exact";
+        build_snapshot(FixtureFile {
+            version: FIXTURE_VERSION,
+            turns: vec![turn_fx(1, 0, 0, false)],
+            rows: vec![
+                t(1, vec!["p".repeat(half)], vec![]),
+                a(
+                    2,
+                    aid,
+                    "c".repeat(MAX_PREVIEW_TARGET_TEXT_BYTES - half - aid.len()),
+                ),
+            ],
+            live_steps: None,
+            pins: PinsFixture::default(),
+        })
+        .expect("恰好等于类型化目标预算上限时应允许通过");
+
+        let mut total = usize::MAX;
+        let overflow = accumulate_target_bytes(&mut total, 1, MAX_PREVIEW_TARGET_TEXT_BYTES, 9)
+            .expect_err("usize::MAX + 1 必须安全报溢出错误");
+        assert!(overflow.contains("overflow"), "意外溢出错误：{overflow}");
     }
 }
