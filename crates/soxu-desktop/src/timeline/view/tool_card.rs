@@ -11,7 +11,12 @@ use crate::timeline::model::{RowId, TimelineRow, ToolTarget};
 use crate::timeline::text;
 
 use super::TimelineView;
+use super::resolved_code_family;
 use super::widgets::{activate, card_button, tool_icon, tool_tile};
+#[cfg(test)]
+use super::{
+    CARD_FONT_SURFACE_TOOL_PREVIEW, CARD_FONT_SURFACE_TOOL_PSEUDO, record_card_code_family,
+};
 
 impl TimelineView {
     /// 五类结构化工具卡（折叠态单行 `34px`，展开走 `Collapsible` 动效）。
@@ -161,7 +166,15 @@ impl TimelineView {
             );
         }
 
+        let code_family = resolved_code_family(cx);
         if !target.pseudo_lines.is_empty() {
+            #[cfg(test)]
+            record_card_code_family(
+                cx.entity_id(),
+                row_id,
+                CARD_FONT_SURFACE_TOOL_PSEUDO,
+                &code_family,
+            );
             let mut lines = div()
                 .flex()
                 .flex_col()
@@ -169,7 +182,7 @@ impl TimelineView {
                 .p(px(spacing::SPACE_2_PX))
                 .rounded(px(radius::RADIUS_XS_PX))
                 .bg(output_surface(palette, target))
-                .font_family(crate::font::FontConfig::default().effective_code_family())
+                .font_family(code_family.clone())
                 .text_size(px(crate::timeline::geometry::TEXT_CAPTION_PX))
                 .text_color(palette.text_primary);
             for line in &target.pseudo_lines {
@@ -188,6 +201,13 @@ impl TimelineView {
         }
 
         if !target.preview_lines.is_empty() {
+            #[cfg(test)]
+            record_card_code_family(
+                cx.entity_id(),
+                row_id,
+                CARD_FONT_SURFACE_TOOL_PREVIEW,
+                &code_family,
+            );
             details = details.child(
                 div()
                     .flex()
@@ -207,12 +227,9 @@ impl TimelineView {
                                 .p(px(spacing::SPACE_2_PX))
                                 .rounded(px(radius::RADIUS_XS_PX))
                                 .bg(output_surface(palette, target))
-                                .font_family(
-                                    crate::font::FontConfig::default().effective_code_family(),
-                                )
                                 .text_size(px(crate::timeline::geometry::TEXT_CAPTION_PX))
                                 .text_color(palette.text_primary)
-                                .child(CodeView::new(
+                                .child(CodeView::new_with_family(
                                     ("tool-output-code", row_id as usize),
                                     target
                                         .preview_lines
@@ -221,6 +238,7 @@ impl TimelineView {
                                             vec![CodeSpan::new(line.clone(), CodeRole::Plain)]
                                         })
                                         .collect(),
+                                    code_family.clone(),
                                 )),
                         )
                         .max_height(px(crate::timeline::model::TOOL_DETAIL_MAX_HEIGHT_PX)),
@@ -253,7 +271,6 @@ impl TimelineView {
                     .child(text::tool_no_payload()),
             );
         }
-        let _ = cx;
         details
     }
 }

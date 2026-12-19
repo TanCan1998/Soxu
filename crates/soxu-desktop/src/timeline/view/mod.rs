@@ -226,10 +226,15 @@ impl TimelineView {
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
 
-fn markdown_families(cx: &gpui::App) -> (gpui::SharedString, gpui::SharedString) {
+fn rendered_families(cx: &gpui::App) -> (gpui::SharedString, gpui::SharedString) {
     let typography = soxu_ui::theme::typography::current(cx);
     let code = typography.effective_code_family();
     (typography.ui_family, code)
+}
+
+/// 工具卡伪命令行/输出预览与审批命令块共用的已解析有效代码字体族。
+fn resolved_code_family(cx: &gpui::App) -> gpui::SharedString {
+    soxu_ui::theme::typography::current(cx).effective_code_family()
 }
 
 impl TimelineView {
@@ -244,10 +249,11 @@ impl TimelineView {
         let snapshot_rows_len = snapshot.rows().len();
         cx.observe_global::<crate::theme::theme_state::ThemeState>(|_, cx| cx.notify())
             .detach();
-        // Markdown 自行绘制正文和行内代码，两个有效族都要使缓存的时间线重绘。
-        let mut families = markdown_families(cx);
+        // Markdown 正文/行内代码与工具卡伪命令行、输出预览、审批命令块都读取这两个
+        // 有效族；只有它们真的变化才使缓存的时间线重绘。
+        let mut families = rendered_families(cx);
         cx.observe_global::<soxu_ui::TypographyConfig>(move |_, cx| {
-            let next = markdown_families(cx);
+            let next = rendered_families(cx);
             if next != families {
                 families = next;
                 cx.notify();
@@ -561,6 +567,46 @@ pub(crate) fn assistant_layout(row_id: RowId) -> Option<AssistantLayout> {
     ASSISTANT_LAYOUTS.with_borrow(|rows| rows.get(&row_id).copied())
 }
 
+#[cfg(test)]
+pub(super) const CARD_FONT_SURFACE_TOOL_PSEUDO: &str = "tool-pseudo";
+#[cfg(test)]
+pub(super) const CARD_FONT_SURFACE_TOOL_PREVIEW: &str = "tool-preview";
+#[cfg(test)]
+pub(super) const CARD_FONT_SURFACE_APPROVAL_COMMAND: &str = "approval-command";
+
+#[cfg(test)]
+thread_local! {
+    /// 测试辅助：记录工具卡/审批卡各代码表面在真实渲染路径里实际采用的字体族。
+    static CARD_CODE_FAMILIES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), String>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn record_card_code_family(
+    view: gpui::EntityId,
+    row_id: RowId,
+    surface: &'static str,
+    family: &gpui::SharedString,
+) {
+    CARD_CODE_FAMILIES.with_borrow_mut(|families| {
+        families.insert((view, row_id, surface), family.to_string());
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn rendered_card_code_family(
+    view: gpui::EntityId,
+    row_id: RowId,
+    surface: &'static str,
+) -> Option<String> {
+    CARD_CODE_FAMILIES.with_borrow(|families| families.get(&(view, row_id, surface)).cloned())
+}
+
+#[cfg(test)]
+pub(crate) fn clear_card_code_families() {
+    CARD_CODE_FAMILIES.with_borrow_mut(BTreeMap::clear);
+}
+
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         self.render_frame(window, cx)
@@ -589,7 +635,7 @@ fn markdown_font_changes_invalidate_timeline_only_when_rendered_families_change(
     cx.update(|app| {
         typography::set(fonts.clone(), app);
         assert_eq!(
-            markdown_families(app),
+            rendered_families(app),
             ("Noto Sans SC".into(), "Maple Mono".into())
         );
     });
