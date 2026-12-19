@@ -13,7 +13,10 @@ use crate::timeline::text;
 
 use super::TimelineView;
 use super::focus_guard::schedule_high_risk_focus;
+use super::resolved_code_family;
 use super::widgets::{activate, card_button, tab_focus};
+#[cfg(test)]
+use super::{CARD_FONT_SURFACE_APPROVAL_COMMAND, record_card_code_family};
 impl TimelineView {
     /// 审批卡：常规琥珀 / 高危绯红，**四边等宽 `1px` 细描边**（禁止左侧加宽色带）。
     #[allow(clippy::too_many_arguments)]
@@ -105,6 +108,14 @@ impl TimelineView {
             );
         }
 
+        let code_family = resolved_code_family(cx);
+        #[cfg(test)]
+        record_card_code_family(
+            cx.entity_id(),
+            row_id,
+            CARD_FONT_SURFACE_APPROVAL_COMMAND,
+            &code_family,
+        );
         card = card
             .child(
                 soxu_ui::scrollbar::ScrollArea::new(
@@ -114,7 +125,7 @@ impl TimelineView {
                         .p(px(spacing::SPACE_2_PX))
                         .rounded(px(radius::RADIUS_XS_PX))
                         .bg(palette.surface_canvas)
-                        .font_family(crate::font::FontConfig::default().effective_code_family())
+                        .font_family(code_family)
                         .text_size(px(crate::timeline::geometry::TEXT_LABEL_PX))
                         .text_color(palette.text_primary)
                         .child(target.command.clone()),

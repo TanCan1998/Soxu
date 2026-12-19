@@ -90,15 +90,48 @@ impl CodeSpan {
     }
 }
 
-fn styled_line(spans: &[CodeSpan], palette: &Palette) -> (StyledText, SharedString) {
-    let family = tokens::typography::FONT_MONO;
+#[cfg(test)]
+thread_local! {
+    /// 测试辅助：记录真实渲染路径里根节点与各 `TextRun` 实际使用的字体族。
+    static RENDERED_CODE_FAMILIES: std::cell::RefCell<(Vec<SharedString>, Vec<SharedString>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+#[cfg(test)]
+fn clear_rendered_code_families() {
+    RENDERED_CODE_FAMILIES.with_borrow_mut(|(roots, runs)| {
+        roots.clear();
+        runs.clear();
+    });
+}
+
+#[cfg(test)]
+fn rendered_code_families() -> (Vec<String>, Vec<String>) {
+    RENDERED_CODE_FAMILIES.with_borrow(|(roots, runs)| {
+        (
+            roots.iter().map(ToString::to_string).collect(),
+            runs.iter().map(ToString::to_string).collect(),
+        )
+    })
+}
+
+fn styled_line(
+    spans: &[CodeSpan],
+    palette: &Palette,
+    family: &SharedString,
+) -> (StyledText, SharedString) {
     let mut text = String::new();
     let mut runs = Vec::with_capacity(spans.len());
     for span in spans.iter().filter(|span| !span.text.is_empty()) {
         text.push_str(&span.text);
+        let run_font = font(family.clone());
+        #[cfg(test)]
+        RENDERED_CODE_FAMILIES.with_borrow_mut(|(_, rendered)| {
+            rendered.push(run_font.family.clone());
+        });
         runs.push(TextRun {
             len: span.text.len(),
-            font: font(family),
+            font: run_font,
             color: if span.role.is_diff() {
                 CodeRole::Plain
             } else {
@@ -119,13 +152,29 @@ fn styled_line(spans: &[CodeSpan], palette: &Palette) -> (StyledText, SharedStri
 pub struct CodeView {
     id: gpui::ElementId,
     lines: Vec<Vec<CodeSpan>>,
+    font_family: Option<SharedString>,
 }
 
 impl CodeView {
+    /// 沿用历史 `FONT_MONO` 默认；不读取全局排版配置，调用方行为不变。
     pub fn new(id: impl Into<gpui::ElementId>, lines: Vec<Vec<CodeSpan>>) -> Self {
         Self {
             id: id.into(),
             lines,
+            font_family: None,
+        }
+    }
+
+    /// opt-in 显式字体族：同一族同时作用于根节点与每个 `TextRun`。
+    pub fn new_with_family(
+        id: impl Into<gpui::ElementId>,
+        lines: Vec<Vec<CodeSpan>>,
+        family: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            lines,
+            font_family: Some(family.into()),
         }
     }
 }
@@ -133,19 +182,28 @@ impl CodeView {
 impl RenderOnce for CodeView {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
+        let CodeView {
+            id,
+            lines,
+            font_family,
+        } = self;
+        let family =
+            font_family.unwrap_or_else(|| SharedString::from(tokens::typography::FONT_MONO));
+        #[cfg(test)]
+        RENDERED_CODE_FAMILIES.with_borrow_mut(|(roots, _)| roots.push(family.clone()));
         div()
-            .id(self.id)
+            .id(id)
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .font_family(tokens::typography::FONT_MONO)
+            .font_family(family.clone())
             .text_size(px(tokens::typography::FONT_CODE_SIZE_PX))
             .line_height(px(tokens::typography::FONT_CODE_SIZE_PX * 1.55))
             .whitespace_normal()
-            .children(self.lines.iter().enumerate().map(|(index, spans)| {
-                let (line, text) = styled_line(spans, &palette);
+            .children(lines.iter().enumerate().map(|(index, spans)| {
+                let (line, text) = styled_line(spans, &palette, &family);
                 div()
                     .id(("code-logical-line", index))
                     .role(Role::Label)
@@ -172,7 +230,8 @@ mod tests {
                 CodeSpan::new(prefix.clone(), CodeRole::Plain),
                 CodeSpan::new("可读末尾", CodeRole::Keyword),
             ];
-            let (line, _) = styled_line(&spans, &state::current(cx).palette());
+            let mono = SharedString::from(tokens::typography::FONT_MONO);
+            let (line, _) = styled_line(&spans, &state::current(cx).palette(), &mono);
             let layout = line.layout().clone();
             let result = self.0.clone();
             div()
@@ -200,5 +259,74 @@ mod tests {
         let (_, window) = cx.add_window_view(|_, _| Fixture(wrapped.clone()));
         window.run_until_parked();
         assert!(wrapped.get());
+    }
+
+    struct CodeHost {
+        explicit_family: Option<&'static str>,
+    }
+
+    impl Render for CodeHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let lines = vec![vec![
+                CodeSpan::new("默认等宽", CodeRole::Plain),
+                CodeSpan::new("显式覆盖", CodeRole::Keyword),
+            ]];
+            let view = match self.explicit_family {
+                Some(family) => CodeView::new_with_family("code-view-family", lines, family),
+                None => CodeView::new("code-view-family", lines),
+            };
+            div().w(px(400.0)).child(view)
+        }
+    }
+
+    #[gpui::test]
+    fn default_code_view_keeps_legacy_mono_even_with_installed_typography(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::theme::typography::{self, TypographyConfig};
+
+        clear_rendered_code_families();
+        cx.update(|cx| {
+            typography::set(
+                TypographyConfig {
+                    code_family: "Maple Mono".into(),
+                    code_follows_ui: false,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let (_, window) = cx.add_window_view(|_, _| CodeHost {
+            explicit_family: None,
+        });
+        window.run_until_parked();
+        let (roots, runs) = rendered_code_families();
+        let expected = tokens::typography::FONT_MONO;
+        assert!(
+            !roots.is_empty() && roots.iter().all(|family| family == expected),
+            "省略字体族时根节点必须沿用历史 FONT_MONO，实际：{roots:?}"
+        );
+        assert!(
+            !runs.is_empty() && runs.iter().all(|family| family == expected),
+            "省略字体族时每个 TextRun 必须沿用历史 FONT_MONO，实际：{runs:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn explicit_code_view_family_applies_to_root_and_text_runs(cx: &mut gpui::TestAppContext) {
+        clear_rendered_code_families();
+        let (_, window) = cx.add_window_view(|_, _| CodeHost {
+            explicit_family: Some("Maple Mono"),
+        });
+        window.run_until_parked();
+        let (roots, runs) = rendered_code_families();
+        assert!(
+            !roots.is_empty() && roots.iter().all(|family| family == "Maple Mono"),
+            "显式字体族必须作用于 CodeView 根节点，实际：{roots:?}"
+        );
+        assert!(
+            runs.len() >= 2 && runs.iter().all(|family| family == "Maple Mono"),
+            "显式字体族必须同时写入每个 StyledText TextRun，实际：{runs:?}"
+        );
     }
 }
