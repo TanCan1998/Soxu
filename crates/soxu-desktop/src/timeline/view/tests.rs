@@ -17,10 +17,12 @@ use soxu_protocol::{
 use super::*;
 use crate::timeline::cadence::DeltaKind;
 use crate::timeline::model::{
-    RESOLVE_COLLAPSE_MS, TURN_GAP_PX, TimelineRowKind, TimelineRowTarget, TurnSnapshot,
+    ApprovalTarget, RESOLVE_COLLAPSE_MS, TURN_GAP_PX, TimelineRowKind, TimelineRowTarget, ToolKind,
+    ToolTarget, TurnSnapshot,
 };
 use crate::timeline::rail;
 use crate::ui::session_runtime::SessionRuntime;
+use soxu_ui::theme::typography::TypographyConfig;
 
 fn view_with(rows: Vec<TimelineRow>, turns: Vec<TurnSnapshot>) -> TimelineView {
     // 测试不需要 GPUI 上下文：直接构造结构体字段（同模块可见）。
@@ -1166,4 +1168,189 @@ fn card_placeholder_overlay_tracks_input_without_parent_redraw(cx: &mut TestAppC
         Some(ask_tw)
     );
     set_runtime_locale("zh-CN");
+}
+
+// ── 工具卡 / 审批卡代码字体族接通回归 ───────────────────────────────────────
+
+const TOOL_FONT_ROW: RowId = 11;
+const APPROVAL_FONT_ROW: RowId = 12;
+const CARD_FONT_SURFACES: [&str; 3] = [
+    CARD_FONT_SURFACE_TOOL_PSEUDO,
+    CARD_FONT_SURFACE_TOOL_PREVIEW,
+    CARD_FONT_SURFACE_APPROVAL_COMMAND,
+];
+
+fn card_font_snapshot() -> TimelineSnapshot {
+    let mut targets = BTreeMap::new();
+    targets.insert(
+        TOOL_FONT_ROW,
+        TimelineRowTarget::Tool(ToolTarget {
+            kind: ToolKind::Terminal,
+            intent: "运行测试".to_owned(),
+            pseudo_lines: vec!["cargo test --workspace".to_owned()],
+            summary: "全部通过".to_owned(),
+            preview_lines: vec!["ok 1 passed".to_owned()],
+            ..ToolTarget::default()
+        }),
+    );
+    targets.insert(
+        APPROVAL_FONT_ROW,
+        TimelineRowTarget::Approval(ApprovalTarget {
+            approval_id: "a-font".to_owned(),
+            tool_label: "shell".to_owned(),
+            branch: "main".to_owned(),
+            command: "git status --short".to_owned(),
+            source: "codex".to_owned(),
+            ..ApprovalTarget::default()
+        }),
+    );
+    let rows = vec![
+        TimelineRow::new(TOOL_FONT_ROW, TimelineRowKind::ToolCard, "终端", 1).expanded(true),
+        TimelineRow::new(
+            APPROVAL_FONT_ROW,
+            TimelineRowKind::ApprovalGate,
+            "需要人工授权",
+            0,
+        )
+        .expanded(true),
+    ];
+    TimelineSnapshot::new_with_targets(
+        vec![TurnSnapshot::new(1, 0, "字体轮次", 0)],
+        rows,
+        None,
+        targets,
+    )
+}
+
+fn card_fonts(ui_family: &str, code_family: &str, code_follows_ui: bool) -> TypographyConfig {
+    TypographyConfig {
+        ui_family: ui_family.into(),
+        code_family: code_family.into(),
+        code_follows_ui,
+        ..Default::default()
+    }
+}
+
+fn assert_card_font_surfaces(entity: gpui::EntityId, expected: &str) {
+    for surface in CARD_FONT_SURFACES {
+        let row_id = if surface == CARD_FONT_SURFACE_APPROVAL_COMMAND {
+            APPROVAL_FONT_ROW
+        } else {
+            TOOL_FONT_ROW
+        };
+        assert_eq!(
+            rendered_card_code_family(entity, row_id, surface).as_deref(),
+            Some(expected),
+            "卡片代码表面 {surface} 必须实际采用 {expected}"
+        );
+    }
+}
+
+/// 已安装 TypographyConfig 的独立字体、跟随界面与已挂载切换：卡片即时刷新、焦点与虚拟列表保留，
+/// 跟随态下改动未使用代码族不触发重绘。
+#[gpui::test]
+fn card_code_fonts_follow_resolved_typography_and_refresh_mounted_cards(cx: &mut TestAppContext) {
+    use soxu_ui::theme::typography;
+
+    clear_card_code_families();
+    cx.update(|app| {
+        typography::set(card_fonts("IBM Plex Sans", "Maple Mono", false), app);
+    });
+    let (window, entity) = open_timeline(cx, card_font_snapshot(), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    assert_card_font_surfaces(entity, "Maple Mono");
+
+    let once_focus = window
+        .update(cx, |view, _, _| {
+            view.focus_handle_for_key("approval-once:a-font")
+        })
+        .expect("时间线可读")
+        .expect("审批卡应渲染允许一次按钮");
+    visual.update(|window, cx| window.focus(&once_focus, cx));
+    visual.run_until_parked();
+    assert!(
+        window
+            .update(cx, |_, window, _| once_focus.is_focused(window))
+            .expect("窗口可读"),
+        "切换字体前审批按钮应获得焦点"
+    );
+
+    clear_card_code_families();
+    cx.update(|app| {
+        typography::set(card_fonts("IBM Plex Sans", "Maple Mono", true), app);
+    });
+    settle(visual);
+    assert_card_font_surfaces(entity, "IBM Plex Sans");
+    assert!(
+        window
+            .update(cx, |_, window, _| once_focus.is_focused(window))
+            .expect("窗口可读"),
+        "已挂载卡片切换字体后必须保留焦点"
+    );
+    assert!(
+        visual.debug_bounds("timeline-row:0").is_some()
+            && visual.debug_bounds("timeline-row:1").is_some(),
+        "虚拟列表与两行卡片应继续挂载"
+    );
+
+    let rendered_before = soxu_ui::redraw::renders(entity);
+    clear_card_code_families();
+    cx.update(|app| {
+        typography::set(card_fonts("IBM Plex Sans", "Fira Code", true), app);
+    });
+    settle(visual);
+    assert_eq!(
+        soxu_ui::redraw::renders(entity),
+        rendered_before,
+        "跟随界面时未使用的代码族变化不得触发时间线重绘"
+    );
+    assert_eq!(
+        rendered_card_code_family(entity, TOOL_FONT_ROW, CARD_FONT_SURFACE_TOOL_PREVIEW),
+        None,
+        "未重绘时不应产生新的卡片字体捕获"
+    );
+
+    clear_card_code_families();
+    cx.update(|app| {
+        typography::set(card_fonts("IBM Plex Sans", "Fira Code", false), app);
+    });
+    settle(visual);
+    assert_card_font_surfaces(entity, "Fira Code");
+    assert!(
+        window
+            .update(cx, |_, window, _| once_focus.is_focused(window))
+            .expect("窗口可读"),
+        "独立字体切换后同样保留焦点"
+    );
+}
+
+/// 未安装偏好配置时走 TypographyConfig 默认回退；平台缺已知等宽族时使用偏好解析出的系统 UI 族。
+#[gpui::test]
+fn card_code_fonts_use_typography_default_and_missing_font_fallback(cx: &mut TestAppContext) {
+    use soxu_ui::theme::typography::{self, TypographyConfig};
+
+    clear_card_code_families();
+    let (window, entity) = open_timeline(cx, card_font_snapshot(), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    let default_family = TypographyConfig::default().effective_code_family();
+    assert_eq!(
+        default_family.as_ref(),
+        crate::tokens::typography::FONT_MONO
+    );
+    assert_card_font_surfaces(entity, default_family.as_ref());
+
+    clear_card_code_families();
+    cx.update(|app| {
+        typography::set(
+            TypographyConfig {
+                code_family: ".SystemUIFont".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    settle(visual);
+    assert_card_font_surfaces(entity, ".SystemUIFont");
 }
