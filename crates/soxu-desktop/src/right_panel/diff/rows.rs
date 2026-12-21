@@ -66,18 +66,35 @@ fn code_line(line: &DiffLine, palette: &Palette, cx: &App) -> gpui::Stateful<Div
 }
 
 /// 行号槽、增删标记和代码文本。
+///
+/// 补丁区跑在等高 `uniform_list` 中，行高固定为 [`DIFF_ROW_HEIGHT_PX`]；字号与行号
+/// 显隐读取当前 `TypographyConfig`，换行保持关闭以免破坏等高虚拟化前提。
 fn line_cell(line: &DiffLine, side: Option<DiffSide>, palette: &Palette, cx: &App) -> Div {
+    let typography = font::current(cx);
+    let code_size = px(typography.code_size_px);
+    let show_line_numbers = typography.show_line_numbers;
     let (_, gutter_color) = row_style(line, palette);
     let numbers = match side {
         None => vec![line.old_gutter(), line.new_gutter()],
         Some(side) => vec![format_gutter(line.line_on(side))],
     };
-    div()
-        .flex()
-        .items_center()
-        .flex_1()
-        .min_w_0()
-        .child(
+    #[cfg(test)]
+    RENDERED_DIFF_GUTTERS.with_borrow_mut(|gutters| {
+        gutters.push(RenderedDiffGutter {
+            show_line_numbers,
+            numbers: if show_line_numbers {
+                numbers.clone()
+            } else {
+                Vec::new()
+            },
+            gutter_size_px: typography.code_size_px,
+            marker_size_px: typography.code_size_px,
+            code_size_px: typography.code_size_px,
+        });
+    });
+    let mut cell = div().flex().items_center().flex_1().min_w_0();
+    if show_line_numbers {
+        cell = cell.child(
             div()
                 .flex()
                 .flex_none()
@@ -87,19 +104,20 @@ fn line_cell(line: &DiffLine, side: Option<DiffSide>, palette: &Palette, cx: &Ap
                 .px(px(spacing::SPACE_1_PX))
                 .border_r_1()
                 .border_color(palette.border_hairline)
-                .text_size(px(typography::TEXT_CODE_PX))
+                .text_size(code_size)
                 .text_color(gutter_color)
                 .children(numbers),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(spacing::SPACE_3_PX))
-                .text_size(px(typography::TEXT_CODE_PX))
-                .text_color(gutter_color)
-                .child(line.kind.marker()),
-        )
-        .child(code_line(line, palette, cx))
+        );
+    }
+    cell.child(
+        div()
+            .flex_none()
+            .w(px(spacing::SPACE_3_PX))
+            .text_size(code_size)
+            .text_color(gutter_color)
+            .child(line.kind.marker()),
+    )
+    .child(code_line(line, palette, cx))
 }
 
 fn annotation_badge(key: AnnotationKey, palette: &Palette, click: RowClick) -> impl IntoElement {
@@ -449,39 +467,31 @@ pub(crate) fn split_narrow_hint(palette: &Palette) -> Div {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gpui::test]
-    fn code_line_uses_current_typography_with_fixed_single_line_height(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            let palette = Palette::light();
-            let line = DiffLine {
-                kind: DiffLineKind::Addition,
-                old_line: None,
-                new_line: Some(1),
-                text: "很长的代码正文 ".repeat(64),
-            };
-            let mut typography = font::TypographyConfig::default().with_code_size_px(17.0);
-            typography.code_family = "Fira Code".into();
-            typography.ui_family = "Inter".into();
-            for (follows_ui, expected_family) in [(false, "Fira Code"), (true, "Inter")] {
-                typography.code_follows_ui = follows_ui;
-                font::set(typography.clone(), cx);
-                let mut element = code_line(&line, &palette, cx);
-                let style = element.style();
-                assert_eq!(style.text.font_family.as_deref(), Some(expected_family));
-                assert_eq!(style.text.font_size, Some(px(17.0).into()));
-                assert_eq!(style.text.line_height, Some(px(18.0).into()));
-                assert_eq!(style.text.color, Some(palette.text_primary));
-                assert_eq!(style.text.white_space, Some(gpui::WhiteSpace::Nowrap));
-                assert!(matches!(
-                    style.text.text_overflow,
-                    Some(gpui::TextOverflow::Truncate(_))
-                ));
-            }
-        });
-    }
+#[derive(Clone, Debug, PartialEq)]
+struct RenderedDiffGutter {
+    show_line_numbers: bool,
+    numbers: Vec<String>,
+    gutter_size_px: f32,
+    marker_size_px: f32,
+    code_size_px: f32,
 }
+
+#[cfg(test)]
+thread_local! {
+    static RENDERED_DIFF_GUTTERS: std::cell::RefCell<Vec<RenderedDiffGutter>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn clear_rendered_diff_gutters() {
+    RENDERED_DIFF_GUTTERS.with_borrow_mut(Vec::clear);
+}
+
+#[cfg(test)]
+fn rendered_diff_gutters() -> Vec<RenderedDiffGutter> {
+    RENDERED_DIFF_GUTTERS.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+#[path = "rows_tests.rs"]
+mod tests;

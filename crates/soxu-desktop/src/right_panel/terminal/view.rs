@@ -12,7 +12,7 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
-/// 终端行最小高度（`13px` 代码字号的单行盒）。
+/// 终端行最小高度（基准 `13px` 代码字号的单行盒，随 `code_size_px` 等比缩放）。
 const TERM_LINE_MIN_HEIGHT_PX: f32 = 16.0;
 
 /// 终端文案走三语真相源强类型键（缺失时回落 key 本身，保证界面不空白）。
@@ -131,6 +131,7 @@ fn term_color(color: TermColor, palette: &Palette) -> Hsla {
 pub(crate) type TerminalTextLayout = (
     String,
     String,
+    f32,
     gpui::Bounds<gpui::Pixels>,
     gpui::Bounds<gpui::Pixels>,
 );
@@ -172,9 +173,15 @@ pub(crate) fn terminal_body<V: PanelHost>(
 
     // 终端表面跟随当前主题令牌（`surface_terminal` 在深浅主题各自由令牌定义），
     // 禁止硬编码深色背景。
-    let code_family = soxu_ui::theme::typography::current(cx).effective_code_family();
+    let fonts = soxu_ui::theme::typography::current(cx);
+    let code_family = fonts.effective_code_family();
+    let code_size = px(fonts.code_size_px);
+    let line_min_height =
+        px(fonts.code_size_px * TERM_LINE_MIN_HEIGHT_PX / typography::TEXT_CODE_PX);
     #[cfg(test)]
     let code_family_for_test = code_family.clone();
+    #[cfg(test)]
+    let code_size_for_test = fonts.code_size_px;
     let mut body = div()
         .flex()
         .flex_col()
@@ -268,14 +275,14 @@ pub(crate) fn terminal_body<V: PanelHost>(
             .aria_label(text)
             .flex()
             .flex_row()
-            .min_h(px(TERM_LINE_MIN_HEIGHT_PX))
+            .min_h(line_min_height)
             .w_full();
         for span in line {
             let glyphs = gpui::StyledText::new(span.text);
             #[cfg(test)]
             let layout = glyphs.layout().clone();
             let text = div()
-                .text_size(px(typography::TEXT_CODE_PX))
+                .text_size(code_size)
                 .text_color(term_color(span.color, palette))
                 .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
                 .child(glyphs);
@@ -288,6 +295,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
                     spans.push((
                         layout.text(),
                         family.to_string(),
+                        code_size_for_test,
                         bounds,
                         window.content_mask().bounds,
                     ));

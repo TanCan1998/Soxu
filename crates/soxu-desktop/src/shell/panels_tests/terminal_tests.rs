@@ -252,9 +252,9 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .debug_bounds("terminal-line:受控终端回显")
         .expect("回显节点已绘制并具有可访问名称");
     assert!(echo.top() >= output.top() && echo.bottom() <= output.bottom());
-    let (text, _, glyphs, mask) = crate::right_panel::terminal_text_layouts()
+    let (text, _, _, glyphs, mask) = crate::right_panel::terminal_text_layouts()
         .into_iter()
-        .find(|(text, _, _, _)| text == "受控终端回显")
+        .find(|(text, _, _, _, _)| text == "受控终端回显")
         .expect("实际文本元素必须在终端输出区完成预绘制");
     assert_eq!(text, "受控终端回显");
     assert!(glyphs.size.width > px(0.0) && glyphs.size.height > px(0.0));
@@ -538,16 +538,30 @@ fn terminal_font_family_follows_effective_typography(cx: &mut TestAppContext) {
     let rendered_family = || {
         crate::right_panel::terminal_text_layouts()
             .into_iter()
-            .find(|(text, _, _, _)| text == "字体终端回显")
-            .map(|(_, family, _, _)| family)
+            .find(|(text, _, _, _, _)| text == "字体终端回显")
+            .map(|(_, family, _, _, _)| family)
+    };
+    let rendered_size = || {
+        crate::right_panel::terminal_text_layouts()
+            .into_iter()
+            .find(|(text, _, _, _, _)| text == "字体终端回显")
+            .map(|(_, _, size, _, _)| size)
     };
     let default_family = cx
         .update(|app| typography_config::current(app))
         .effective_code_family();
+    let default_size = cx
+        .update(|app| typography_config::current(app))
+        .code_size_px;
     assert_eq!(
         rendered_family().as_deref(),
         Some(default_family.as_ref()),
         "默认态终端必须采用当前生效的 effective_code_family"
+    );
+    assert_eq!(
+        rendered_size(),
+        Some(default_size),
+        "默认态终端字号必须采用当前生效的 code_size_px"
     );
 
     let mut config = cx.update(|app| typography_config::current(app));
@@ -562,11 +576,29 @@ fn terminal_font_family_follows_effective_typography(cx: &mut TestAppContext) {
 
     config.ui_family = "IBM Plex Sans".into();
     config.code_follows_ui = true;
-    cx.update(|app| typography_config::set(config, app));
+    cx.update(|app| typography_config::set(config.clone(), app));
     visual.run_until_parked();
     assert_eq!(
         rendered_family().as_deref(),
         Some("IBM Plex Sans"),
         "code_follows_ui 开启后终端必须采用 ui_family"
+    );
+
+    config.code_size_px = 18.0;
+    cx.update(|app| typography_config::set(config, app));
+    visual.run_until_parked();
+    assert_eq!(
+        rendered_size(),
+        Some(18.0),
+        "变更 code_size_px 后终端必须即时采用新字号"
+    );
+    let Some(row) = visual.debug_bounds("terminal-line:字体终端回显") else {
+        panic!("终端回显行必须保持挂载");
+    };
+    let expected_min_height = 18.0 * 16.0 / 13.0;
+    assert!(
+        row.size.height.as_f32() >= expected_min_height,
+        "终端行最小高度必须随 code_size_px 等比放大：实际 {} < {expected_min_height}",
+        row.size.height.as_f32()
     );
 }

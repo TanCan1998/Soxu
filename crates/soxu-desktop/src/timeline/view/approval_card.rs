@@ -13,7 +13,7 @@ use crate::timeline::text;
 
 use super::TimelineView;
 use super::focus_guard::schedule_high_risk_focus;
-use super::resolved_code_family;
+use super::resolved_code;
 use super::widgets::{activate, card_button, tab_focus};
 #[cfg(test)]
 use super::{CARD_FONT_SURFACE_APPROVAL_COMMAND, record_card_code_family};
@@ -108,13 +108,14 @@ impl TimelineView {
             );
         }
 
-        let code_family = resolved_code_family(cx);
+        let (code_family, code_size) = resolved_code(cx);
         #[cfg(test)]
         record_card_code_family(
             cx.entity_id(),
             row_id,
             CARD_FONT_SURFACE_APPROVAL_COMMAND,
             &code_family,
+            code_size,
         );
         card = card
             .child(
@@ -126,7 +127,7 @@ impl TimelineView {
                         .rounded(px(radius::RADIUS_XS_PX))
                         .bg(palette.surface_canvas)
                         .font_family(code_family)
-                        .text_size(px(crate::timeline::geometry::TEXT_LABEL_PX))
+                        .text_size(px(code_size))
                         .text_color(palette.text_primary)
                         .child(target.command.clone()),
                 )

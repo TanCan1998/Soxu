@@ -197,3 +197,53 @@ fn theme_switch_reshapes_markdown_text_with_light_palette(cx: &mut gpui::TestApp
         "浅色主题正文必须改用浅色色板前景"
     );
 }
+
+/// 正文行距三档必须真实改变段落行高，并保持紧凑 < 标准 < 舒展的单调关系。
+#[gpui::test]
+fn paragraph_row_height_follows_three_ui_line_height_modes(cx: &mut gpui::TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window, div, px};
+
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(480.0))
+                .child(MarkdownView::from_markdown("md-line-height", "单行正文"))
+        }
+    }
+
+    let mut heights = Vec::new();
+    for factor in [1.35_f32, 1.45, 1.6] {
+        cx.update(|cx| {
+            crate::theme::typography::set(
+                crate::TypographyConfig {
+                    ui_line_height: factor,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let (host, visual) = cx.add_window_view(|_, _| Host);
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+        let Some(bounds) = visual.debug_bounds("markdown-block-0") else {
+            panic!("段落必须完成布局并具备可测高度");
+        };
+        let actual = bounds.size.height.as_f32();
+        let expected = tokens::typography::TEXT_BODY_PX * factor;
+        assert!(
+            (actual - expected).abs() <= 1.0,
+            "行距 {factor} 下单行段落高度应约为 {expected}，实际 {actual}"
+        );
+        heights.push(actual);
+        drop(host);
+    }
+    assert!(
+        heights[0] < heights[1] && heights[1] < heights[2],
+        "三档行距必须产生递增的真实段落高度：{heights:?}"
+    );
+}

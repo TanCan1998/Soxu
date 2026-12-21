@@ -3037,8 +3037,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_rescan");
     pub(crate) const PERSISTENCE_ONLY: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.persistence_only");
-    pub(crate) const FONT_PREVIEW_ONLY: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.font_preview_only");
     pub(crate) const COMPRESSION_HINT: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.compression_hint");
     pub(crate) const COMPRESSION_READ_ONLY: crate::i18n::LocalizedStr =
@@ -3097,6 +3095,16 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.follow");
     pub(crate) const CODE_FOLLOW_DISABLED_HINT: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.code_follow_disabled_hint");
+    pub(crate) const LINE_HEIGHT_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.line_height_hint");
+    pub(crate) const CODE_SIZE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.code_size_hint");
+    pub(crate) const TAB_SIZE_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.tab_size_hint");
+    pub(crate) const LINE_NUMBERS_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.line_numbers_hint");
+    pub(crate) const WRAP_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("legacy.e2.wrap_hint");
     pub(crate) const FONT_PREVIEW_UI: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.font_preview_ui");
     pub(crate) const FONT_PREVIEW_CODE: crate::i18n::LocalizedStr =

@@ -1,5 +1,4 @@
 //! 右栏的呈现投影和跨页签的窗口资源。实际动作仍由工作台归约。
-
 use gpui::{
     Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, Subscription, WeakEntity,
     Window, div, prelude::*, px,
@@ -8,9 +7,7 @@ use soxu_ui::{
     a11y::A11yExt,
     text_input::{TextField, TextInputEvent},
 };
-
 mod commands;
-
 use super::{WorkbenchHost, WorkbenchShell};
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::{
@@ -19,21 +16,38 @@ use crate::right_panel::{
 };
 use crate::theme::gpui_colors::Palette;
 use crate::ui::state::{PanelId, WorkbenchAction};
-
 const CANVAS_MIN_PX: f32 = 380.0;
 const SPLITTER_LINE_PX: f32 = 1.0;
-
-fn rendered_families(cx: &gpui::App) -> (gpui::SharedString, gpui::SharedString) {
+/// 右栏渲染消费的排版签名：界面族、有效代码族、正文行距、代码字号、Tab 宽度、
+/// 自动换行与行号显隐；未消费的 `ui_size_px` 与 `code_ligatures` 不参与比较。
+fn rendered_signature(
+    cx: &gpui::App,
+) -> (
+    gpui::SharedString,
+    gpui::SharedString,
+    f32,
+    f32,
+    u8,
+    bool,
+    bool,
+) {
     let typography = soxu_ui::theme::typography::current(cx);
-    let ui_family = typography.ui_family.clone();
-    (ui_family, typography.effective_code_family())
+    let code_family = typography.effective_code_family();
+    (
+        typography.ui_family,
+        code_family,
+        typography.ui_line_height,
+        typography.code_size_px,
+        typography.tab_size,
+        typography.code_word_wrap,
+        typography.show_line_numbers,
+    )
 }
 pub(super) struct PanelDrag {
     panel: PanelId,
     x: f32,
     width: f32,
 }
-
 impl WorkbenchShell {
     pub(super) fn docked_widths(&self, viewport: f32, left: bool, right: bool) -> (f32, f32) {
         // 全宽审阅模式（`pages/01` §8.3）：右栏吃掉中栏，画布不再保留最小宽度。
@@ -71,7 +85,6 @@ impl WorkbenchShell {
         };
         (left_width, right_width)
     }
-
     fn resize_panel(
         &mut self,
         panel: PanelId,
@@ -102,7 +115,6 @@ impl WorkbenchShell {
             self.dispatch_workbench(WorkbenchAction::SetPanelWidth { panel, width }, window, cx);
         }
     }
-
     pub(super) fn splitter(
         &self,
         panel: PanelId,
@@ -198,7 +210,6 @@ impl WorkbenchShell {
         gpui::deferred(splitter).with_priority(1)
     }
 }
-
 #[derive(Default)]
 struct PanelScrolls {
     diff_list: ListScroll,
@@ -207,7 +218,6 @@ struct PanelScrolls {
     scripts: PanelScroll,
     terminal: PanelScroll,
 }
-
 pub(super) struct RightPanelView {
     shell: WeakEntity<WorkbenchShell>,
     focus: FocusHandle,
@@ -224,7 +234,6 @@ pub(super) struct RightPanelView {
     annotation_target: Option<crate::right_panel::AnnotationTarget>,
     drawer: bool,
 }
-
 impl RightPanelView {
     pub(super) fn new(
         shell: WeakEntity<WorkbenchShell>,
@@ -233,12 +242,12 @@ impl RightPanelView {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Self {
-        // 仅有效字体族签名变化时才使右栏缓存视图重绘。
-        let mut families = rendered_families(cx);
+        // 仅有效排版签名变化时才使右栏缓存视图重绘。
+        let mut signature = rendered_signature(cx);
         cx.observe_global::<soxu_ui::TypographyConfig>(move |_, cx| {
-            let next = rendered_families(cx);
-            if next != families {
-                families = next;
+            let next = rendered_signature(cx);
+            if next != signature {
+                signature = next;
                 cx.notify();
             }
         })
@@ -259,27 +268,22 @@ impl RightPanelView {
             drawer: false,
         }
     }
-
     #[cfg(test)]
     pub(super) fn files_scroll(&self) -> gpui::ScrollHandle {
         self.scrolls[usize::from(self.drawer)].files.base_handle()
     }
-
     /// 测试专用：右栏视图持有的状态副本（用于断言同步是否真的到达视图）。
     #[cfg(test)]
     pub(super) fn snapshot(&self) -> &RightPanelState {
         &self.state
     }
-
     #[cfg(test)]
     pub(super) fn annotation_field(&self) -> Entity<TextField> {
         self.annotation_field.clone()
     }
-
     pub(super) fn terminal_focus(&self) -> &FocusHandle {
         &self.terminal_focus
     }
-
     pub(super) fn sync_state(
         &mut self,
         state: &RightPanelState,
@@ -289,7 +293,6 @@ impl RightPanelView {
     ) {
         self.sync(state, gate, self.width, self.drawer, palette, cx);
     }
-
     pub(super) fn sync(
         &mut self,
         state: &RightPanelState,
@@ -347,7 +350,6 @@ impl RightPanelView {
         cx.notify();
     }
 }
-
 impl PanelHost for RightPanelView {
     fn dispatch_panel(
         &mut self,
@@ -360,7 +362,6 @@ impl PanelHost for RightPanelView {
             let _ = shell.update(cx, |shell, cx| shell.dispatch_workbench(action, window, cx));
         });
     }
-
     fn send_panel_command(
         &mut self,
         command: RightPanelCommand,
@@ -402,7 +403,6 @@ impl PanelHost for RightPanelView {
             });
         });
     }
-
     fn measure_terminal(
         &mut self,
         width: f32,
@@ -418,7 +418,6 @@ impl PanelHost for RightPanelView {
         });
     }
 }
-
 impl Render for RightPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.annotation_subscription.get_or_insert_with(|| {

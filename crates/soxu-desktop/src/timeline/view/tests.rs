@@ -1354,3 +1354,138 @@ fn card_code_fonts_use_typography_default_and_missing_font_fallback(cx: &mut Tes
     settle(visual);
     assert_card_font_surfaces(entity, ".SystemUIFont");
 }
+
+fn assert_card_code_sizes(entity: gpui::EntityId, expected: f32) {
+    for surface in CARD_FONT_SURFACES {
+        let row_id = if surface == CARD_FONT_SURFACE_APPROVAL_COMMAND {
+            APPROVAL_FONT_ROW
+        } else {
+            TOOL_FONT_ROW
+        };
+        assert_eq!(
+            rendered_card_code_size(entity, row_id, surface),
+            Some(expected),
+            "卡片代码表面 {surface} 必须实际采用字号 {expected}"
+        );
+    }
+}
+
+#[gpui::test]
+fn card_code_size_follows_typography_and_refreshes_mounted_cards(cx: &mut TestAppContext) {
+    use soxu_ui::theme::typography;
+
+    clear_card_code_families();
+    let mut fonts = card_fonts("IBM Plex Sans", "Maple Mono", false);
+    fonts.code_size_px = 13.0;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    let (window, entity) = open_timeline(cx, card_font_snapshot(), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    assert_card_code_sizes(entity, 13.0);
+
+    clear_card_code_families();
+    fonts.code_size_px = 16.0;
+    cx.update(|app| typography::set(fonts, app));
+    settle(visual);
+    assert_card_code_sizes(entity, 16.0);
+    assert!(
+        visual.debug_bounds("timeline-row:0").is_some()
+            && visual.debug_bounds("timeline-row:1").is_some(),
+        "字号切换后已挂载卡片必须继续保留"
+    );
+}
+
+#[gpui::test]
+fn typography_changes_invalidate_timeline_only_for_consumed_fields(cx: &mut TestAppContext) {
+    use soxu_ui::theme::typography::{self, TypographyConfig};
+
+    let mut fonts = TypographyConfig {
+        ui_family: "Inter".into(),
+        code_family: "Maple Mono".into(),
+        ..Default::default()
+    };
+    cx.update(|app| typography::set(fonts.clone(), app));
+    let timeline = cx.new(TimelineView::new);
+    let redraws = Rc::new(std::cell::Cell::new(0usize));
+    let count = redraws.clone();
+    let _observe = cx.update(|app| app.observe(&timeline, move |_, _| count.set(count.get() + 1)));
+    let mut expected = 0usize;
+
+    let same = fonts.clone();
+    cx.update(|app| typography::set(same, app));
+    assert_eq!(redraws.get(), expected, "同值回填不得触发时间线重绘");
+
+    fonts.ui_size_px = 17.0;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "未消费的 ui_size_px 变化不得触发时间线重绘"
+    );
+    fonts.code_ligatures = false;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "未消费的 code_ligatures 变化不得触发时间线重绘"
+    );
+
+    fonts.ui_line_height = 1.6;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "ui_line_height 变化必须使时间线重绘"
+    );
+
+    fonts.code_size_px = 16.0;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(redraws.get(), expected, "code_size_px 变化必须使时间线重绘");
+
+    fonts.tab_size = 2;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(redraws.get(), expected, "tab_size 变化必须使时间线重绘");
+
+    fonts.show_line_numbers = true;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "show_line_numbers 变化必须使时间线重绘"
+    );
+
+    fonts.code_word_wrap = false;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "code_word_wrap 变化必须使时间线重绘"
+    );
+
+    fonts.ui_family = "Noto Sans SC".into();
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(redraws.get(), expected, "ui_family 变化必须使时间线重绘");
+
+    fonts.code_follows_ui = true;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "code_follows_ui 变化必须使时间线重绘"
+    );
+
+    fonts.code_family = "Fira Code".into();
+    cx.update(|app| typography::set(fonts, app));
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "跟随态的未使用代码族不得触发时间线重绘"
+    );
+}

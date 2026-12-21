@@ -71,8 +71,9 @@ impl RenderOnce for MarkdownView {
             palette,
             code_family: fonts.effective_code_family(),
             ui_family: fonts.ui_family,
+            line_height: fonts.ui_line_height,
             body: px(tokens::typography::TEXT_BODY_PX),
-            row: px(tokens::typography::TEXT_BODY_PX * 1.6),
+            row: px(tokens::typography::TEXT_BODY_PX * fonts.ui_line_height),
             on_link: self.on_link_click.clone(),
             selection: None,
             on_selection: self.on_selection_change.clone(),
@@ -161,6 +162,7 @@ struct BlockContext {
     palette: Palette,
     ui_family: SharedString,
     code_family: SharedString,
+    line_height: f32,
     body: Pixels,
     row: Pixels,
     on_link: Option<LinkHandler>,
@@ -200,7 +202,7 @@ fn block_element(
                     ctx,
                     style,
                     px(size),
-                    px(size * 1.6),
+                    px(size * ctx.line_height),
                 ))
                 .into_any_element()
         }
