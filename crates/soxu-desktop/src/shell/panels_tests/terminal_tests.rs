@@ -252,9 +252,9 @@ fn terminal_tab_explains_missing_requirements_and_renders_pty_echo(cx: &mut Test
         .debug_bounds("terminal-line:受控终端回显")
         .expect("回显节点已绘制并具有可访问名称");
     assert!(echo.top() >= output.top() && echo.bottom() <= output.bottom());
-    let (text, glyphs, mask) = crate::right_panel::terminal_text_layouts()
+    let (text, _, glyphs, mask) = crate::right_panel::terminal_text_layouts()
         .into_iter()
-        .find(|(text, _, _)| text == "受控终端回显")
+        .find(|(text, _, _, _)| text == "受控终端回显")
         .expect("实际文本元素必须在终端输出区完成预绘制");
     assert_eq!(text, "受控终端回显");
     assert!(glyphs.size.width > px(0.0) && glyphs.size.height > px(0.0));
@@ -436,4 +436,137 @@ fn terminal_escape_yields_to_modal_priority(cx: &mut TestAppContext) {
             );
         })
         .expect("设置弹窗状态可读");
+}
+
+/// 终端渲染字体族必须跟随 `TypographyConfig.effective_code_family()`（含跟随界面切换）。
+#[gpui::test]
+fn terminal_font_family_follows_effective_typography(cx: &mut TestAppContext) {
+    use soxu_ui::theme::typography::{self as typography_config};
+
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let (connection, mut request) = DaemonConnection::recording();
+    assert!(
+        window
+            .update(cx, |shell, _, _| shell.connection = Some(connection))
+            .is_ok(),
+        "隔离记录连接"
+    );
+    visual.run_until_parked();
+    click(visual, "right-tab:4");
+    assert!(
+        window
+            .update(cx, |shell, window, cx| {
+                shell.apply_daemon_update(
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(pty_workspace(true, false, "workspace-font")),
+                        status: online_pty(),
+                    },
+                    window,
+                    cx,
+                );
+                shell.dispatch_workbench(
+                    WorkbenchAction::RevealWorkspace {
+                        project_id: "project-fixture".into(),
+                        workspace_id: "workspace-font".into(),
+                    },
+                    window,
+                    cx,
+                );
+                shell.apply_daemon_update(DaemonUpdate::Status(online_pty()), window, cx);
+            })
+            .is_ok(),
+        "准备可用终端工作区"
+    );
+    visual.run_until_parked();
+    let Some(opening) = request() else {
+        panic!("终端打开请求");
+    };
+    let Ok(pty_id) = PtySessionId::try_from("pty-font-fixture".to_owned()) else {
+        panic!("合法 PTY ID");
+    };
+    let Ok(pty_size) = PtySize::new(80, 24) else {
+        panic!("合法尺寸");
+    };
+    assert!(
+        window
+            .update(cx, |shell, window, cx| {
+                shell.apply_daemon_update(
+                    DaemonUpdate::Response {
+                        request_id: opening.request_id,
+                        outcome: RequestOutcome::Ok(Box::new(RpcResultData::ControlledPty(
+                            PtyCommandResult::Opened(OpenPtyResponse {
+                                session: PtySessionSnapshot {
+                                    pty_id: pty_id.clone(),
+                                    workspace_id: "workspace-font".into(),
+                                    size: pty_size,
+                                    state: PtySessionState::Running,
+                                    exit: None,
+                                    created_at: Utc::now(),
+                                    updated_at: Utc::now(),
+                                },
+                            }),
+                        ))),
+                    },
+                    window,
+                    cx,
+                );
+                let echo = PtyOutputChunk::split_output(&pty_id, 0, "字体终端回显");
+                shell.apply_daemon_update(
+                    DaemonUpdate::Events {
+                        events: echo
+                            .into_iter()
+                            .map(|chunk| {
+                                EventEnvelope::new(
+                                    1,
+                                    DaemonEvent::PtyActivity(PtyEvent::Output(chunk)),
+                                )
+                            })
+                            .collect(),
+                        status: online_pty(),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .is_ok(),
+        "终端回包与回显进入真实窗口"
+    );
+    visual.run_until_parked();
+
+    let rendered_family = || {
+        crate::right_panel::terminal_text_layouts()
+            .into_iter()
+            .find(|(text, _, _, _)| text == "字体终端回显")
+            .map(|(_, family, _, _)| family)
+    };
+    let default_family = cx
+        .update(|app| typography_config::current(app))
+        .effective_code_family();
+    assert_eq!(
+        rendered_family().as_deref(),
+        Some(default_family.as_ref()),
+        "默认态终端必须采用当前生效的 effective_code_family"
+    );
+
+    let mut config = cx.update(|app| typography_config::current(app));
+    config.code_family = "Maple Mono".into();
+    cx.update(|app| typography_config::set(config.clone(), app));
+    visual.run_until_parked();
+    assert_eq!(
+        rendered_family().as_deref(),
+        Some("Maple Mono"),
+        "自定义 code_family 后终端必须即时采用新族"
+    );
+
+    config.ui_family = "IBM Plex Sans".into();
+    config.code_follows_ui = true;
+    cx.update(|app| typography_config::set(config, app));
+    visual.run_until_parked();
+    assert_eq!(
+        rendered_family().as_deref(),
+        Some("IBM Plex Sans"),
+        "code_follows_ui 开启后终端必须采用 ui_family"
+    );
 }

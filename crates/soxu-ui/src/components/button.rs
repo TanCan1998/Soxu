@@ -114,6 +114,8 @@ fn variant_colors(palette: &Palette, variant: ButtonVariant) -> (Hsla, Hsla, Hsl
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
+        let ui_family = crate::theme::typography::current(cx).ui_family;
+        record_button_family(&ui_family);
         let state = control_state_with_focus(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let (bg, fg, hover_bg) = variant_colors(&palette, self.variant);
@@ -150,7 +152,7 @@ impl RenderOnce for Button {
                 fg
             })
             .text_size(px(tokens::typography::TEXT_BODY_PX))
-            .font_family(tokens::typography::FONT_SANS)
+            .font_family(ui_family)
             .track_focus(&focus.clone().tab_stop(!disabled))
             .debug_selector(|| focused_control_selector(&focus, window))
             .a11y_button(label.clone());
@@ -185,5 +187,36 @@ impl RenderOnce for Button {
             );
         }
         button
+    }
+}
+
+fn record_button_family(family: &SharedString) {
+    #[cfg(test)]
+    test_hooks::record(family);
+    #[cfg(not(test))]
+    let _ = family;
+}
+
+#[cfg(test)]
+pub(super) fn last_rendered_button_family() -> Option<String> {
+    test_hooks::last_rendered_family()
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    use gpui::SharedString;
+
+    thread_local! {
+        static RENDERED_BUTTON_FAMILY: RefCell<Option<SharedString>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(family: &SharedString) {
+        RENDERED_BUTTON_FAMILY.with_borrow_mut(|slot| *slot = Some(family.clone()));
+    }
+
+    pub(super) fn last_rendered_family() -> Option<String> {
+        RENDERED_BUTTON_FAMILY.with_borrow(|slot| slot.as_ref().map(ToString::to_string))
     }
 }

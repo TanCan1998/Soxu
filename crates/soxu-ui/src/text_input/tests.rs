@@ -284,3 +284,62 @@ fn shift_selection_extends_from_anchor() {
     model.move_caret(MoveDir::Left, false, false);
     assert_eq!(model.selection(), 0..0);
 }
+
+#[gpui::test]
+fn shaped_line_font_family_follows_global_ui_family(cx: &mut gpui::TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use crate::theme::typography::{self as typography_config, TypographyConfig};
+    use gpui::AppContext as _;
+
+    struct Host(gpui::Entity<TextField>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(360.0)).child(self.0.clone())
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        Host(cx.new(|cx| {
+            let mut field = TextField::new("占位", cx);
+            field.model.set_text("字体整形");
+            field
+        }))
+    });
+    let field = host.read_with(cx, |host, _| host.0.clone());
+    cx.run_until_parked();
+    assert_eq!(
+        field
+            .read_with(cx, |field, _| {
+                field
+                    .shaped
+                    .as_ref()
+                    .map(|(_, family, _)| family.to_string())
+            })
+            .as_deref(),
+        Some(FONT_SANS),
+        "默认态单行输入 ShapedLine 必须使用 FONT_SANS 整形"
+    );
+
+    cx.update(|_, app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        field
+            .read_with(cx, |field, _| {
+                field
+                    .shaped
+                    .as_ref()
+                    .map(|(_, family, _)| family.to_string())
+            })
+            .as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后 ShapedLine 缓存键必须失效并采用新的 ui_family"
+    );
+}

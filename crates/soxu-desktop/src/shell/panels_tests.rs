@@ -30,6 +30,7 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 
 mod drawer_tests;
 mod focus_tests;
+mod font_tests;
 mod g1a_shell_tests;
 mod layout_tests;
 mod overlay_order_tests;

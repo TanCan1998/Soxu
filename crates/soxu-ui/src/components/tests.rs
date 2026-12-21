@@ -99,6 +99,94 @@ fn dialog_focuses_on_open_and_dismisses_only_for_escape_or_scrim(cx: &mut gpui::
     assert_eq!(host.read_with(cx, |host, _| host.dismissed), 2);
 }
 
+#[gpui::test]
+fn button_font_family_follows_global_ui_family(cx: &mut gpui::TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use crate::theme::typography::{self as typography_config, TypographyConfig};
+
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().child(super::Button::new("font-button", "按钮"))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    cx.run_until_parked();
+    assert_eq!(
+        super::button::last_rendered_button_family().as_deref(),
+        Some(FONT_SANS),
+        "默认态按钮字体族必须保持 FONT_SANS"
+    );
+
+    cx.update(|_, app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        super::button::last_rendered_button_family().as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后按钮必须采用新的 ui_family"
+    );
+}
+
+#[gpui::test]
+fn popover_font_family_follows_global_ui_family(cx: &mut gpui::TestAppContext) {
+    use crate::popup::{PopupState, PopupSurface};
+    use crate::theme::tokens::typography::FONT_SANS;
+    use crate::theme::typography::{self as typography_config, TypographyConfig};
+    use gpui::AppContext as _;
+
+    struct Host {
+        state: gpui::Entity<PopupState>,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(PopupSurface::new(
+                "font-popup",
+                self.state.clone(),
+                point(px(24.0), px(24.0)),
+                gpui::size(px(160.0), px(120.0)),
+                |_, _| div().size(px(120.0)).into_any_element(),
+            ))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        let state = cx.new(PopupState::new);
+        state.update(cx, |state, cx| state.open_at(None, None, cx));
+        Host { state }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        PopupSurface::last_rendered_family().as_deref(),
+        Some(FONT_SANS),
+        "默认态浮层字体族必须保持 FONT_SANS"
+    );
+
+    cx.update(|_, app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        PopupSurface::last_rendered_family().as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后浮层必须采用新的 ui_family"
+    );
+}
+
 #[test]
 fn switch_only_emits_on_a_real_state_change() {
     assert!(should_toggle(None, true));

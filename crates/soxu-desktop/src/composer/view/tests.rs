@@ -1848,3 +1848,38 @@ fn plus_menu_disabled_reasons_wrap_fully_inside_320px_surface(cx: &mut TestAppCo
         assert_eq!(view.draft_text(cx), "");
     });
 }
+
+/// 输入舱占位文本字体族必须跟随全局 `TypographyConfig.ui_family`。
+#[gpui::test]
+fn composer_placeholder_font_family_follows_global_ui_family(cx: &mut TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use soxu_ui::theme::typography::{self as typography_config, TypographyConfig};
+
+    let handle = open_composer(cx);
+    cx.run_until_parked();
+    assert_eq!(
+        super::render::last_rendered_placeholder_family().as_deref(),
+        Some(FONT_SANS),
+        "默认态输入舱占位文本必须保持 FONT_SANS"
+    );
+
+    cx.update(|app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    assert!(
+        handle.update(cx, |_, _, cx| cx.notify()).is_ok(),
+        "输入舱窗口必须可更新"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        super::render::last_rendered_placeholder_family().as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后输入舱占位文本必须采用新的 ui_family"
+    );
+}

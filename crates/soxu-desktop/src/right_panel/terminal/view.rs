@@ -130,6 +130,7 @@ fn term_color(color: TermColor, palette: &Palette) -> Hsla {
 #[cfg(test)]
 pub(crate) type TerminalTextLayout = (
     String,
+    String,
     gpui::Bounds<gpui::Pixels>,
     gpui::Bounds<gpui::Pixels>,
 );
@@ -171,6 +172,9 @@ pub(crate) fn terminal_body<V: PanelHost>(
 
     // 终端表面跟随当前主题令牌（`surface_terminal` 在深浅主题各自由令牌定义），
     // 禁止硬编码深色背景。
+    let code_family = soxu_ui::theme::typography::current(cx).effective_code_family();
+    #[cfg(test)]
+    let code_family_for_test = code_family.clone();
     let mut body = div()
         .flex()
         .flex_col()
@@ -180,7 +184,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
         .bg(palette.surface_terminal)
         .px(px(spacing::SPACE_2_PX))
         .py(px(spacing::SPACE_1_5_PX))
-        .font_family(crate::font::FontConfig::default().effective_code_family());
+        .font_family(code_family);
 
     if view.is_running() {
         body = body.child(
@@ -276,10 +280,17 @@ pub(crate) fn terminal_body<V: PanelHost>(
                 .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
                 .child(glyphs);
             #[cfg(test)]
+            let family = code_family_for_test.clone();
+            #[cfg(test)]
             let text = text.child(PrepaintMeasure::new(move |_, window, _| {
                 let bounds = layout.bounds();
                 TERMINAL_TEXT_LAYOUTS.with_borrow_mut(|spans| {
-                    spans.push((layout.text(), bounds, window.content_mask().bounds));
+                    spans.push((
+                        layout.text(),
+                        family.to_string(),
+                        bounds,
+                        window.content_mask().bounds,
+                    ));
                 });
             }));
             row = row.child(text);

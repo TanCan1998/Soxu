@@ -19,7 +19,9 @@ pub(super) fn render(
     palette: &Palette,
     hooks: &Hooks,
     viewport: gpui::Size<gpui::Pixels>,
+    cx: &gpui::App,
 ) -> Div {
+    let ui_family = soxu_ui::theme::typography::current(cx).ui_family;
     let mut column = div()
         .flex()
         .flex_col()
@@ -59,13 +61,14 @@ pub(super) fn render(
             .relative()
             .w_full()
             .when_some(body_placeholder, |container, placeholder| {
+                record_commit_placeholder_family(&ui_family);
                 container.child(
                     div()
                         .absolute()
                         .top_0()
                         .left_0()
                         .right_0()
-                        .font_family(crate::theme::tokens::typography::FONT_SANS)
+                        .font_family(ui_family.clone())
                         .text_size(px(typography::TEXT_BODY_PX))
                         .line_height(px(typography::TEXT_BODY_PX * 1.5))
                         .text_color(palette.text_tertiary)
@@ -363,4 +366,37 @@ fn render_footer(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
                     ),
             ),
     )
+}
+
+fn record_commit_placeholder_family(family: &SharedString) {
+    #[cfg(test)]
+    test_hooks::record(family);
+    #[cfg(not(test))]
+    let _ = family;
+}
+
+#[cfg(test)]
+pub(super) fn last_rendered_commit_placeholder_family() -> Option<String> {
+    test_hooks::last_rendered_family()
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    use gpui::SharedString;
+
+    thread_local! {
+        static RENDERED_COMMIT_PLACEHOLDER_FAMILY: RefCell<Option<SharedString>> =
+            const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(family: &SharedString) {
+        RENDERED_COMMIT_PLACEHOLDER_FAMILY.with_borrow_mut(|slot| *slot = Some(family.clone()));
+    }
+
+    pub(super) fn last_rendered_family() -> Option<String> {
+        RENDERED_COMMIT_PLACEHOLDER_FAMILY
+            .with_borrow(|slot| slot.as_ref().map(ToString::to_string))
+    }
 }

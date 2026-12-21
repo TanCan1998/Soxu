@@ -727,3 +727,79 @@ fn typing_commit_summary_sends_preview_and_edit_discards_old_response(cx: &mut T
         })
         .expect("旧请求失败不能覆盖已编辑的草稿");
 }
+
+/// 提交正文占位文本字体族必须跟随全局 `TypographyConfig.ui_family`。
+#[gpui::test]
+fn commit_placeholder_font_family_follows_global_ui_family(cx: &mut TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use soxu_ui::theme::typography::{self as typography_config, TypographyConfig};
+
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Windows,
+        target: gpui::PlatformTarget::Native,
+    });
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_reduce_motion(true);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let handle = cx.open_window(
+        gpui::size(px(1280.), px(720.)),
+        super::super::WorkbenchShell::new,
+    );
+    let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+    assert!(
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.overlay_host.update(cx, |host, cx| {
+                    host.layers.push(Layer::Modal(ModalKind::Commit, None));
+                    host.commit
+                        .prepare("workbench", vec![CommitFile::new("src/lib.rs", 2, 1)]);
+                    cx.notify();
+                });
+            })
+            .is_ok(),
+        "提交弹窗必须可挂载"
+    );
+    draw_modal(visual);
+    assert_eq!(
+        super::commit::last_rendered_commit_placeholder_family().as_deref(),
+        Some(FONT_SANS),
+        "默认态提交正文占位文本必须保持 FONT_SANS"
+    );
+    assert_eq!(
+        crate::ui::input_refresh::last_rendered_placeholder_family().as_deref(),
+        Some(FONT_SANS),
+        "默认态 input_refresh 占位层必须保持 FONT_SANS"
+    );
+
+    cx.update(|app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    assert!(
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.overlay_host.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            })
+            .is_ok(),
+        "提交弹窗必须可刷新"
+    );
+    draw_modal(visual);
+    assert_eq!(
+        super::commit::last_rendered_commit_placeholder_family().as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后提交正文占位文本必须采用新的 ui_family"
+    );
+    assert_eq!(
+        crate::ui::input_refresh::last_rendered_placeholder_family().as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后 input_refresh 占位层必须采用新的 ui_family"
+    );
+}

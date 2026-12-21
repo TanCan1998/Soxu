@@ -9,6 +9,7 @@ use crate::theme::tokens::typography;
 
 pub(crate) struct Layout {
     pub text: SharedString,
+    pub(super) family: SharedString,
     pub width: Pixels,
     pub color: Hsla,
     lines: Vec<WrappedLine>,
@@ -21,11 +22,12 @@ impl Layout {
         width: Pixels,
         color: Hsla,
         row: Pixels,
+        family: SharedString,
         window: &Window,
     ) -> Self {
         let run = TextRun {
             len: text.len(),
-            font: font("Inter"),
+            font: font(family.clone()),
             color,
             background_color: None,
             underline: None,
@@ -44,6 +46,7 @@ impl Layout {
             .unwrap_or_default();
         Self {
             text,
+            family,
             width,
             color,
             lines,

@@ -86,9 +86,14 @@ impl Render for OverlayHost {
                             &palette,
                             &hooks,
                         ),
-                        ModalKind::Commit => {
-                            commit::render(&self.commit, &self.fields, &palette, &hooks, viewport)
-                        }
+                        ModalKind::Commit => commit::render(
+                            &self.commit,
+                            &self.fields,
+                            &palette,
+                            &hooks,
+                            viewport,
+                            cx,
+                        ),
                         ModalKind::Rewind => rewind::render(
                             &self.rewind,
                             &self.fields.rewind_safety,

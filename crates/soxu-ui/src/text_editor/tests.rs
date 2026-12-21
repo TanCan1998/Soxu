@@ -137,6 +137,163 @@ fn editor_reports_the_active_end_and_adjusted_surrogate_range(cx: &mut gpui::Tes
     });
 }
 
+#[gpui::test]
+fn editor_layout_font_family_follows_global_ui_family(cx: &mut gpui::TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use crate::theme::typography::{self as typography_config, TypographyConfig};
+
+    let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        editor: cx.new(|cx| TextEditorState::new(window, cx).placeholder("提示文案")),
+        events: Vec::new(),
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    cx.run_until_parked();
+    assert_eq!(
+        editor
+            .read_with(cx, |editor, _| {
+                editor
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.family.to_string())
+            })
+            .as_deref(),
+        Some(FONT_SANS),
+        "默认态编辑器 Layout 必须使用 FONT_SANS 整形"
+    );
+
+    cx.update(|_, app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        editor
+            .read_with(cx, |editor, _| {
+                editor
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.family.to_string())
+            })
+            .as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后编辑器 Layout 缓存必须重建并采用新的 ui_family"
+    );
+}
+
+#[gpui::test]
+fn editor_keeps_caret_visible_when_font_family_rebuilds_layout(cx: &mut gpui::TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use crate::theme::typography::{self as typography_config, TypographyConfig};
+
+    const INITIAL: &str = "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8";
+    const EXPANDED: &str = "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9\nL10\nL11\nL12\nL13\nL14";
+
+    let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        editor: cx.new(|cx| TextEditorState::new(window, cx).auto_grow(1, 5)),
+        events: Vec::new(),
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    cx.run_until_parked();
+
+    editor.update_in(cx, |editor, window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+        editor.insert_text(INITIAL, window, cx);
+    });
+    cx.run_until_parked();
+
+    let old_geometry = editor.read_with(cx, |editor, _| {
+        let layout = editor.layout.as_ref()?;
+        let row = editor.row_height();
+        let editor_height = layout
+            .height()
+            .clamp(row * editor.min_rows, row * editor.max_rows);
+        let offset_y = editor.scroll.offset().y;
+        Some((
+            layout.family.to_string(),
+            layout.height(),
+            editor_height,
+            -offset_y,
+            offset_y,
+        ))
+    });
+    let Some((old_family, old_height, old_editor_height, old_top, old_offset_y)) = old_geometry
+    else {
+        panic!("初始多行长草稿必须建立 Layout");
+    };
+    assert_eq!(old_family, FONT_SANS, "初始 Layout 必须使用默认界面字体");
+    assert!(
+        old_height > old_editor_height,
+        "初始 8 行草稿必须真实超出 auto_grow 最大可视高度：height={old_height:?} viewport={old_editor_height:?}"
+    );
+    assert!(
+        old_top > px(1.0),
+        "初始长草稿必须真实滚动到底部而非负零：old_top={old_top:?} old_offset_y={old_offset_y:?}"
+    );
+
+    cx.update(|_, app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "Wide Editor Font".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    // GPUI 测试文本系统对所有字体返回同一度量；用同帧扩展为 14 行模拟更宽字体
+    // 造成的换行增长，覆盖“旧 Layout 存在且 family 变化时揭示光标”的分支。
+    editor.update_in(cx, |editor, _, cx| {
+        editor.model.set_text(EXPANDED);
+        assert!(!editor.reveal_caret, "前置渲染应已消费初始 reveal_caret");
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let rebuilt = editor.read_with(cx, |editor, _| {
+        let layout = editor.layout.as_ref()?;
+        let caret_y = layout
+            .position(crate::text_input::byte_index_of_utf16(
+                editor.value(),
+                editor.model.caret(),
+            ))
+            .y;
+        let row = editor.row_height();
+        let editor_height = layout
+            .height()
+            .clamp(row * editor.min_rows, row * editor.max_rows);
+        let offset_y = editor.scroll.offset().y;
+        Some((
+            layout.family.to_string(),
+            layout.height(),
+            caret_y,
+            row,
+            editor_height,
+            -offset_y,
+        ))
+    });
+    let Some((family, height, caret_y, row, editor_height, new_top)) = rebuilt else {
+        panic!("切换字体后必须重建 Layout");
+    };
+    assert_eq!(family, "Wide Editor Font", "Layout 必须采用新的 ui_family");
+    assert!(
+        height > old_height,
+        "扩展后的换行高度必须大于旧布局：old={old_height:?} new={height:?}"
+    );
+    assert!(
+        new_top > old_top + px(1.0),
+        "family_changed 重绘必须向下滚动追随末尾光标：old_top={old_top:?} new_top={new_top:?}"
+    );
+    assert!(
+        caret_y >= new_top && caret_y + row <= new_top + editor_height,
+        "重建 Layout 后末尾光标必须仍位于滚动视口内：caret={caret_y:?} row={row:?} new_top={new_top:?} viewport={editor_height:?}"
+    );
+}
+
 #[test]
 fn composition_state_blocks_enter_and_escape() {
     let mut model = TextModel::new();
