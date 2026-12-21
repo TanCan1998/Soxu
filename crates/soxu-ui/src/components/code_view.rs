@@ -1,14 +1,19 @@
 //! 代码视图：保留语法令牌，交给 GPUI 按真实宽度整形与换行。
 
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div, font,
-    prelude::FluentBuilder, px,
+    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div,
+    font, prelude::FluentBuilder, px,
 };
 
 use crate::scrollbar::{ScrollbarState, horizontal};
 use crate::theme::typography;
 use crate::theme::{Palette, state, tokens};
+
+/// 等宽数字字宽与代码字号的比例（用于行号槽宽度估算）。
+const MONO_CHAR_WIDTH_RATIO: f32 = 0.6;
+/// 行号槽最小位数保底。
+const MIN_GUTTER_DIGITS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeRole {
@@ -108,6 +113,7 @@ struct CodeViewStyle {
     wrap: bool,
     show_line_numbers: bool,
     tab_width: usize,
+    gutter_width_px: f32,
     line_numbers: Vec<String>,
 }
 
@@ -115,16 +121,24 @@ struct CodeViewStyle {
 thread_local! {
     static RENDERED_CODE_STYLES: std::cell::RefCell<Vec<CodeViewStyle>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static RENDERED_SCROLL_HANDLES: std::cell::RefCell<Vec<ScrollHandle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
 fn clear_rendered_code_styles() {
     RENDERED_CODE_STYLES.with_borrow_mut(Vec::clear);
+    RENDERED_SCROLL_HANDLES.with_borrow_mut(Vec::clear);
 }
 
 #[cfg(test)]
 fn rendered_code_styles() -> Vec<CodeViewStyle> {
     RENDERED_CODE_STYLES.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+fn last_rendered_scroll_handle() -> Option<ScrollHandle> {
+    RENDERED_SCROLL_HANDLES.with_borrow(|handles| handles.last().cloned())
 }
 
 #[cfg(test)]
@@ -255,20 +269,41 @@ impl CodeView {
     }
 }
 
+/// 行号槽位数：按总行数位数并保留最小保底。
+fn gutter_digits(line_count: usize) -> usize {
+    line_count.max(1).to_string().len().max(MIN_GUTTER_DIGITS)
+}
+
+/// 行号槽宽度：按当前字号、最大位数与左右内边距动态计算。
+fn gutter_width(size_px: f32, line_count: usize) -> gpui::Pixels {
+    px(
+        size_px.max(1.0) * MONO_CHAR_WIDTH_RATIO * gutter_digits(line_count) as f32
+            + tokens::spacing::SPACE_2_PX,
+    )
+}
+
 fn line_number_gutter(
     index: usize,
     label: &str,
-    gutter_width: gpui::Pixels,
+    width: gpui::Pixels,
+    line_height: gpui::Pixels,
     palette: &Palette,
-) -> impl IntoElement {
+    fill_column: bool,
+) -> Stateful<Div> {
     div()
         .id(("code-view-gutter", index))
         .debug_selector(move || format!("code-view-gutter:{index}"))
         .flex_none()
         .flex()
         .justify_end()
-        .w(gutter_width)
-        .pr(px(tokens::spacing::SPACE_1_PX))
+        .items_start()
+        .when(fill_column, |gutter| gutter.w_full())
+        .when(!fill_column, |gutter| gutter.w(width))
+        .h(line_height)
+        .line_height(line_height)
+        .px(px(tokens::spacing::SPACE_1_PX))
+        .overflow_hidden()
+        .whitespace_nowrap()
         .text_color(palette.text_tertiary)
         .child(label.to_owned())
 }
@@ -289,6 +324,7 @@ impl RenderOnce for CodeView {
         let show_numbers = typography.show_line_numbers;
         let tab_width = typography.tab_width();
         let numbers: Vec<String> = (1..=lines.len()).map(|index| index.to_string()).collect();
+        let gutter_width = gutter_width(size_px, lines.len());
         #[cfg(test)]
         {
             let line_numbers = if show_numbers {
@@ -303,38 +339,13 @@ impl RenderOnce for CodeView {
                     wrap,
                     show_line_numbers: show_numbers,
                     tab_width,
+                    gutter_width_px: gutter_width.as_f32(),
                     line_numbers,
                 });
             });
         }
         #[cfg(test)]
         RENDERED_CODE_FAMILIES.with_borrow_mut(|(roots, _)| roots.push(family.clone()));
-        let gutter_width = px(size_px * 2.6);
-        let rows = lines.iter().enumerate().map(|(index, spans)| {
-            let (line, text) = styled_line(spans, &palette, &family, tab_width);
-            let row = div()
-                .id(("code-logical-line", index))
-                .debug_selector(move || format!("code-view-line:{index}"))
-                .role(Role::Label)
-                .aria_label(text)
-                .flex()
-                .flex_row()
-                .items_start()
-                .when(wrap, |row| row.w_full())
-                .min_w_0();
-            let row = if show_numbers {
-                let label = numbers.get(index).map(String::as_str).unwrap_or_default();
-                row.child(line_number_gutter(index, label, gutter_width, &palette))
-            } else {
-                row
-            };
-            row.child(
-                div()
-                    .when(wrap, |cell| cell.flex_1().min_w_0())
-                    .when(!wrap, |cell| cell.flex_none())
-                    .child(line),
-            )
-        });
         let root = div()
             .id(id.clone())
             .debug_selector(|| "code-view-root".to_owned())
@@ -349,6 +360,33 @@ impl RenderOnce for CodeView {
             .when(wrap, |root| root.whitespace_normal())
             .when(!wrap, |root| root.whitespace_nowrap());
         if wrap {
+            let rows = lines.iter().enumerate().map(|(index, spans)| {
+                let (line, text) = styled_line(spans, &palette, &family, tab_width);
+                let row = div()
+                    .id(("code-logical-line", index))
+                    .debug_selector(move || format!("code-view-line:{index}"))
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .w_full()
+                    .min_w_0();
+                let row = if show_numbers {
+                    let label = numbers.get(index).map(String::as_str).unwrap_or_default();
+                    row.child(line_number_gutter(
+                        index,
+                        label,
+                        gutter_width,
+                        line_height,
+                        &palette,
+                        false,
+                    ))
+                } else {
+                    row
+                };
+                row.child(div().flex_1().min_w_0().child(line))
+            });
             root.child(
                 div()
                     .flex()
@@ -364,27 +402,71 @@ impl RenderOnce for CodeView {
                 (ScrollHandle::new(), ScrollbarState::new())
             });
             let (handle, bar_state) = saved.read(cx).clone();
-            let content = div()
+            #[cfg(test)]
+            RENDERED_SCROLL_HANDLES.with_borrow_mut(|handles| handles.push(handle.clone()));
+            let rows = lines.iter().enumerate().map(|(index, spans)| {
+                let (line, text) = styled_line(spans, &palette, &family, tab_width);
+                div()
+                    .id(("code-logical-line", index))
+                    .debug_selector(move || format!("code-view-line:{index}"))
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .flex_none()
+                    .h(line_height)
+                    .line_height(line_height)
+                    .min_w_0()
+                    .child(div().flex_none().child(line))
+            });
+            let scroll = div()
                 .id(format!("code-view-scroll:{id:?}"))
+                .debug_selector(|| "code-view-horizontal-scroll".to_owned())
                 .flex()
                 .flex_col()
+                .items_start()
                 .w_full()
                 .min_w_0()
                 .whitespace_nowrap()
                 .overflow_x_scroll()
                 .track_scroll(&handle)
                 .children(rows);
-            root.child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_w_0()
+            let scroller = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(scroll)
+                .child(
+                    div()
+                        .id("code-view-horizontal-bar")
+                        .debug_selector(|| "code-view-horizontal-bar".to_owned())
+                        .relative()
+                        .w_full()
+                        .child(horizontal(&handle, &bar_state)),
+                );
+            let body = div().flex().flex_row().items_start().w_full().min_w_0();
+            let body = if show_numbers {
+                let gutter = div()
+                    .id("code-view-gutter-column")
+                    .debug_selector(|| "code-view-gutter-column".to_owned())
+                    .flex_none()
                     .flex()
                     .flex_col()
-                    .child(content)
-                    .child(horizontal(&handle, &bar_state)),
-            )
-            .into_any_element()
+                    .w(gutter_width)
+                    .bg(palette.surface_terminal)
+                    .overflow_hidden()
+                    .children((0..lines.len()).map(|index| {
+                        let label = numbers.get(index).map(String::as_str).unwrap_or_default();
+                        line_number_gutter(index, label, gutter_width, line_height, &palette, true)
+                    }));
+                body.child(gutter).child(scroller)
+            } else {
+                body.child(scroller)
+            };
+            root.child(body).into_any_element()
         }
     }
 }

@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, Div, WeakEntity, div, prelude::*, px, uniform_li
 
 use super::annotations::{AnnotationKey, AnnotationTarget};
 use super::model::{DiffBase, DiffViewMode};
-use super::parse::{DiffLine, DiffSide};
+use super::parse::{DiffLine, DiffSide, gutter_digits_for_lines};
 use super::rows::{RowActions, SplitCell, patch_row, split_row};
 use super::{SplitRow, split_rows};
 use crate::right_panel::{PanelHost, RightPanelCommand, RightPanelState, ScrollSet, weak_cmd};
@@ -68,6 +68,7 @@ pub(super) fn patch_list<V: PanelHost>(
     let split = (diff.effective_mode(panel_width) == DiffViewMode::Split)
         .then(|| split_rows(&diff.parsed.lines));
     let lines = diff.parsed.lines.clone();
+    let gutter_digits = gutter_digits_for_lines(&lines);
     let count = split.as_ref().map_or(lines.len(), Vec::len);
     let annotations = PatchAnnotations {
         path: diff.selected_path().map(str::to_owned),
@@ -100,17 +101,26 @@ pub(super) fn patch_list<V: PanelHost>(
                 .filter_map(
                     |index| match split.as_ref().and_then(|rows| rows.get(index)) {
                         Some(SplitRow::Span(line)) => lines.get(*line).map(|line| {
-                            patch_row(index, line, &palette, RowActions::default(), true, cx)
+                            patch_row(
+                                index,
+                                line,
+                                &palette,
+                                RowActions::default(),
+                                true,
+                                gutter_digits,
+                                cx,
+                            )
                         }),
                         Some(SplitRow::Pair { left, right }) => Some(split_row(
                             index,
                             [cell(*left, DiffSide::Old), cell(*right, DiffSide::New)],
                             &palette,
+                            gutter_digits,
                             cx,
                         )),
                         None => lines.get(index).map(|line| {
                             let actions = annotations.actions(index, line, None, &weak);
-                            patch_row(index, line, &palette, actions, false, cx)
+                            patch_row(index, line, &palette, actions, false, gutter_digits, cx)
                         }),
                     },
                 )

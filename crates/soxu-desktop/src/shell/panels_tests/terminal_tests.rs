@@ -584,21 +584,55 @@ fn terminal_font_family_follows_effective_typography(cx: &mut TestAppContext) {
         "code_follows_ui 开启后终端必须采用 ui_family"
     );
 
-    config.code_size_px = 18.0;
+    while request().is_some() {
+        // 清空打开/首帧测量产生的旧尺寸请求，隔离字号变更后的新派发。
+    }
+    let measured_before = crate::right_panel::terminal::view::terminal_measured_areas();
+    assert!(
+        measured_before
+            .last()
+            .is_some_and(|(_, _, font)| *font == default_size),
+        "默认字号下必须完成真实测量"
+    );
+
+    config.code_size_px = 17.0;
     cx.update(|app| typography_config::set(config, app));
     visual.run_until_parked();
     assert_eq!(
         rendered_size(),
-        Some(18.0),
+        Some(17.0),
         "变更 code_size_px 后终端必须即时采用新字号"
     );
     let Some(row) = visual.debug_bounds("terminal-line:字体终端回显") else {
         panic!("终端回显行必须保持挂载");
     };
-    let expected_min_height = 18.0 * 16.0 / 13.0;
+    let expected_min_height = 17.0 * 16.0 / 13.0;
     assert!(
         row.size.height.as_f32() >= expected_min_height,
         "终端行最小高度必须随 code_size_px 等比放大：实际 {} < {expected_min_height}",
         row.size.height.as_f32()
+    );
+    let areas = crate::right_panel::terminal::view::terminal_measured_areas();
+    let Some((width, height, measured_font)) = areas.last().copied() else {
+        panic!("字号变更后必须重新测量终端区域");
+    };
+    assert_eq!(measured_font, 17.0, "重新测量必须读取当前 code_size_px");
+    let expected = crate::right_panel::terminal::size_for_area_with_font(width, height, 17.0);
+    let old = crate::right_panel::terminal::size_for_area_with_font(width, height, 13.0);
+    assert_ne!(
+        expected, old,
+        "固定像素区域下 13px→17px 必须产生不同的列×行：{old:?} vs {expected:?}"
+    );
+    let mut resized = Vec::new();
+    while let Some(outgoing) = request() {
+        if let WorkerRequest::Rpc(command) = outgoing.operation
+            && let RpcCommand::ResizePty(args) = command.as_ref()
+        {
+            resized.push((args.size.columns, args.size.rows));
+        }
+    }
+    assert!(
+        resized.contains(&expected),
+        "字号变化触发重绘与重新测量后必须派发新 TerminalResize {expected:?}，实际 {resized:?}"
     );
 }

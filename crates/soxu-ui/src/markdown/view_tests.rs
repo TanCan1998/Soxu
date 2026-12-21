@@ -247,3 +247,54 @@ fn paragraph_row_height_follows_three_ui_line_height_modes(cx: &mut gpui::TestAp
         "三档行距必须产生递增的真实段落高度：{heights:?}"
     );
 }
+
+/// 列表项 marker（项目符号）必须同步三档 `ui_line_height`，与首行正文基线对齐。
+#[gpui::test]
+fn list_marker_height_follows_three_ui_line_height_modes(cx: &mut gpui::TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window, div, px};
+
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(480.0)).child(MarkdownView::from_markdown(
+                "md-list-height",
+                "- 列表项正文",
+            ))
+        }
+    }
+
+    let mut heights = Vec::new();
+    for factor in [1.35_f32, 1.45, 1.6] {
+        cx.update(|cx| {
+            crate::theme::typography::set(
+                crate::TypographyConfig {
+                    ui_line_height: factor,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let (host, visual) = cx.add_window_view(|_, _| Host);
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+        let Some(marker) = visual.debug_bounds("markdown-list-marker") else {
+            panic!("列表 marker 必须渲染并可测量");
+        };
+        let actual = marker.size.height.as_f32();
+        let expected = tokens::typography::TEXT_BODY_PX * factor;
+        assert!(
+            (actual - expected).abs() <= 1.0,
+            "行距 {factor} 下列表 marker 高度应约为 {expected}，实际 {actual}"
+        );
+        heights.push(actual);
+        drop(host);
+    }
+    assert!(
+        heights[0] < heights[1] && heights[1] < heights[2],
+        "三档行距下列表 marker 高度必须递增：{heights:?}"
+    );
+}

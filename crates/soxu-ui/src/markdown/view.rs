@@ -232,6 +232,7 @@ fn block_element(
                     "•".to_string()
                 };
                 let item_id = SharedString::from(format!("{id:?}-i{index}"));
+                let marker_id = SharedString::from(format!("{id:?}-li-marker-{index}"));
                 let mut column = div().flex().flex_col().gap(px(4.0)).min_w_0();
                 for (block_index, inner) in item.into_iter().enumerate() {
                     column = column.child(block_element(
@@ -249,8 +250,11 @@ fn block_element(
                         .min_w_0()
                         .child(
                             div()
+                                .id(marker_id)
+                                .debug_selector(|| "markdown-list-marker".to_owned())
                                 .w(px(20.0))
                                 .flex_shrink_0()
+                                .line_height(ctx.row)
                                 .text_color(palette.text_tertiary)
                                 .child(marker),
                         )

@@ -12,9 +12,6 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
-/// 终端行最小高度（基准 `13px` 代码字号的单行盒，随 `code_size_px` 等比缩放）。
-const TERM_LINE_MIN_HEIGHT_PX: f32 = 16.0;
-
 /// 终端文案走三语真相源强类型键（缺失时回落 key 本身，保证界面不空白）。
 fn terminal_msg(key: MsgKey) -> SharedString {
     SharedString::from(crate::i18n::tr(key.as_str()))
@@ -139,11 +136,17 @@ pub(crate) type TerminalTextLayout = (
 #[cfg(test)]
 thread_local! {
     static TERMINAL_TEXT_LAYOUTS: std::cell::RefCell<Vec<TerminalTextLayout>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TERMINAL_MEASURED_AREAS: std::cell::RefCell<Vec<(f32, f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
 pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
     TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_measured_areas() -> Vec<(f32, f32, f32)> {
+    TERMINAL_MEASURED_AREAS.with_borrow(Clone::clone)
 }
 
 /// Terminal 页签内容区：等宽主题令牌表面 + 追加输出（单窗格）。
@@ -176,8 +179,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
     let fonts = soxu_ui::theme::typography::current(cx);
     let code_family = fonts.effective_code_family();
     let code_size = px(fonts.code_size_px);
-    let line_min_height =
-        px(fonts.code_size_px * TERM_LINE_MIN_HEIGHT_PX / typography::TEXT_CODE_PX);
+    let line_min_height = px(fonts.code_size_px * super::LINE_HEIGHT_RATIO);
     #[cfg(test)]
     let code_family_for_test = code_family.clone();
     #[cfg(test)]
@@ -265,6 +267,8 @@ pub(crate) fn terminal_body<V: PanelHost>(
         });
     #[cfg(test)]
     TERMINAL_TEXT_LAYOUTS.with_borrow_mut(Vec::clear);
+    #[cfg(test)]
+    TERMINAL_MEASURED_AREAS.with_borrow_mut(Vec::clear);
     for (index, line) in vt::render_lines(view.buffer.text()).into_iter().enumerate() {
         let text: String = line.iter().map(|span| span.text.as_str()).collect();
         let selector = format!("terminal-line:{text}");
@@ -314,6 +318,9 @@ pub(crate) fn terminal_body<V: PanelHost>(
             if width <= 0.0 || height <= 0.0 {
                 return;
             }
+            #[cfg(test)]
+            TERMINAL_MEASURED_AREAS
+                .with_borrow_mut(|areas| areas.push((width, height, code_size_for_test)));
             let _ = weak.update(cx, |this, cx| {
                 this.measure_terminal(width, height, window, cx);
             });

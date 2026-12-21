@@ -1482,10 +1482,27 @@ fn typography_changes_invalidate_timeline_only_for_consumed_fields(cx: &mut Test
     );
 
     fonts.code_family = "Fira Code".into();
-    cx.update(|app| typography::set(fonts, app));
+    cx.update(|app| typography::set(fonts.clone(), app));
     assert_eq!(
         redraws.get(),
         expected,
         "跟随态的未使用代码族不得触发时间线重绘"
+    );
+
+    fonts.code_follows_ui = false;
+    cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "退出跟随后生效代码族变化必须触发时间线重绘"
+    );
+    fonts.code_family = "Maple Mono".into();
+    cx.update(|app| typography::set(fonts, app));
+    expected += 1;
+    assert_eq!(
+        redraws.get(),
+        expected,
+        "code_follows_ui = false 时修改 code_family 必须触发时间线重绘"
     );
 }

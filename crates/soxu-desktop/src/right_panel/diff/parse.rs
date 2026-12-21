@@ -143,6 +143,32 @@ pub fn format_gutter(number: Option<u32>) -> String {
     }
 }
 
+/// 把 Diff 行文本中的 Tab 按停靠位展开为空格（单行等高前提下保持对齐）。
+///
+/// 列号按 Unicode 标量逐列累计，与 `CodeView` 的 Tab 列语义一致。
+pub fn expand_diff_tabs(text: &str, tab_width: usize) -> String {
+    let width = tab_width.max(1);
+    let mut column = 0usize;
+    let mut expanded = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\t' {
+            let spaces = width - (column % width);
+            for _ in 0..spaces {
+                expanded.push(' ');
+            }
+            column += spaces;
+        } else {
+            expanded.push(ch);
+            column = if ch == '\n' {
+                0
+            } else {
+                column.saturating_add(1)
+            };
+        }
+    }
+    expanded
+}
+
 /// 解析区段头，返回 `(old_start, new_start)`；非法区段头返回 `None`。
 pub fn parse_hunk_header(header: &str) -> Option<(u32, u32)> {
     let body = header.strip_prefix("@@")?;
@@ -255,6 +281,33 @@ fn trim_trailing_blank_context(lines: &mut Vec<DiffLine>) {
 /// 行号槽单侧像素宽度（供渲染取 `sizing::DIFF_GUTTER_WIDTH_PX` 的一半）。
 pub const fn gutter_side_width_px() -> f32 {
     sizing::DIFF_GUTTER_WIDTH_PX / 2.0
+}
+
+/// 等宽数字字宽与代码字号的比例（与 CodeView / Terminal 保持同一估算基准）。
+const MONO_CHAR_WIDTH_RATIO: f32 = 0.6;
+/// Diff 行号槽最小位数保底。
+const MIN_GUTTER_DIGITS: usize = 3;
+
+/// 补丁内最大行号位数：覆盖固定右对齐槽宽（[`GUTTER_DIGITS`]）与最小保底。
+pub fn gutter_digits_for_lines(lines: &[DiffLine]) -> usize {
+    let max_line = lines
+        .iter()
+        .filter_map(|line| line.old_line.max(line.new_line))
+        .max()
+        .unwrap_or(0);
+    max_line
+        .to_string()
+        .len()
+        .max(GUTTER_DIGITS)
+        .max(MIN_GUTTER_DIGITS)
+}
+
+/// 按字号、最大位数与槽列数计算行号槽宽度（含列间距、左右内边距与描边余量）。
+pub fn gutter_width_px(gutter_digits: usize, code_size_px: f32, columns: usize) -> f32 {
+    let digits = gutter_digits.max(MIN_GUTTER_DIGITS) as f32;
+    let columns = columns.max(1) as f32;
+    let char_width = code_size_px.max(1.0) * MONO_CHAR_WIDTH_RATIO;
+    columns * digits * char_width + (columns - 1.0) * 4.0 + 12.0
 }
 
 /// 一次 Diff 列表请求的代号（#308 陈旧响应防护）。

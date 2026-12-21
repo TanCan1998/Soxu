@@ -9,7 +9,7 @@ use soxu_protocol::{PtyOutputChunk, PtySessionSnapshot};
 use crate::right_panel::terminal::buffer::{
     AppendOutcome, TERMINAL_BUFFER_MAX_BYTES, TerminalBuffer,
 };
-use crate::right_panel::terminal::keys::{self, size_for_area};
+use crate::right_panel::terminal::keys::{self, size_for_area, size_for_area_with_font};
 use crate::right_panel::terminal::state::{PtyState, TerminalState};
 use crate::right_panel::terminal::vt::{TermColor, parse_document};
 
@@ -255,6 +255,38 @@ fn size_for_area_derives_columns_from_width() {
     assert_eq!(wide, soxu_protocol::pty::PTY_MAX_COLUMNS, "超宽夹紧到上限");
     let (narrow, _) = size_for_area(0.0, 0.0);
     assert_eq!(narrow, 1, "零宽度必须夹紧到 1 列");
+}
+
+/// 固定像素区域内字号越大列×行越少，且行高比例与渲染侧统一。
+#[test]
+fn size_for_area_with_font_scales_monotonically_with_code_size() {
+    let (c11, r11) = size_for_area_with_font(600.0, 480.0, 11.0);
+    let (c13, r13) = size_for_area_with_font(600.0, 480.0, 13.0);
+    let (c17, r17) = size_for_area_with_font(600.0, 480.0, 17.0);
+    assert!(
+        c11 > c13 && c13 > c17,
+        "列数必须随字号递减：{c11},{c13},{c17}"
+    );
+    assert!(
+        r11 > r13 && r13 > r17,
+        "行数必须随字号递减：{r11},{r13},{r17}"
+    );
+    assert!(
+        (keys::LINE_HEIGHT_RATIO - 16.0 / 13.0).abs() < 1.0e-6,
+        "终端行高比例必须统一为渲染侧 16/13 基准，实际 {}",
+        keys::LINE_HEIGHT_RATIO
+    );
+    let expected_rows = |font: f32| {
+        u16::try_from((480.0_f32 / (font * keys::LINE_HEIGHT_RATIO)).floor() as i64)
+            .unwrap_or_default()
+    };
+    assert_eq!(r13, expected_rows(13.0), "13px 行数必须与统一行高比例一致");
+    assert_eq!(r13, 30, "480px / 16px 行盒 = 30 行");
+    assert_eq!(
+        size_for_area(600.0, 480.0),
+        size_for_area_with_font(600.0, 480.0, crate::tokens::typography::TEXT_CODE_PX),
+        "兼容入口必须委托默认 13px 字号"
+    );
 }
 
 /// 陈旧 resize 响应被 `request_id` 丢弃；只有当前在途请求能改尺寸。

@@ -291,3 +291,169 @@ fn show_line_numbers_toggles_rendered_gutter(cx: &mut gpui::TestAppContext) {
         }
     }
 }
+
+/// P1-1 / P2-1：关闭换行时滚动容器直接子项按 max-content 撑开，横滚可达行尾，
+/// 且行号槽脱离滚动内容固定在视口左侧。
+#[gpui::test]
+fn code_word_wrap_off_enables_horizontal_scroll_with_sticky_gutter(cx: &mut gpui::TestAppContext) {
+    clear_rendered_code_styles();
+    cx.update(|cx| {
+        typography::set(
+            TypographyConfig {
+                code_word_wrap: false,
+                show_line_numbers: true,
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    let long_line = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(12);
+    let (host, visual) = cx.add_window_view(|_, _| WrapHost {
+        lines: vec![long_line.clone(), "second".to_owned()],
+    });
+    visual.run_until_parked();
+    let Some(handle) = last_rendered_scroll_handle() else {
+        panic!("关闭换行必须挂载横向滚动句柄");
+    };
+    let max_x = handle.max_offset().x;
+    assert!(max_x > px(0.0), "横向滚动最大偏移必须 > 0，实际 {max_x:?}");
+    let Some(bar) = visual.debug_bounds("code-view-horizontal-bar") else {
+        panic!("关闭换行必须渲染底部横向滚动条");
+    };
+    assert_eq!(bar.size.height, px(0.0), "叠加滚动条不挤占行布局高度");
+    let Some(viewport) = visual.debug_bounds("code-view-horizontal-scroll") else {
+        panic!("必须渲染横向滚动视口");
+    };
+    let Some(gutter_before) = visual.debug_bounds("code-view-gutter:0") else {
+        panic!("必须渲染行号槽");
+    };
+    let Some(row_before) = visual.debug_bounds("code-view-line:0") else {
+        panic!("必须渲染代码行");
+    };
+    assert!(
+        row_before.size.width > viewport.size.width,
+        "关闭换行时代码行必须按 max-content 撑开并超出视口：{} <= {}",
+        row_before.size.width.as_f32(),
+        viewport.size.width.as_f32()
+    );
+    assert!(
+        visual.debug_bounds("code-view-gutter-column").is_some(),
+        "行号槽必须是独立固定列"
+    );
+
+    handle.set_offset(gpui::point(-max_x, px(0.0)));
+    visual.update(|_, cx| {
+        host.update(cx, |_, cx| cx.notify());
+    });
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+    assert_eq!(handle.offset().x, -max_x, "必须可滚动到最大横向偏移");
+    let Some(gutter_after) = visual.debug_bounds("code-view-gutter:0") else {
+        panic!("滚动后行号槽必须仍可见");
+    };
+    assert_eq!(
+        gutter_after.origin.x, gutter_before.origin.x,
+        "横向滚动时行号槽必须固定在视口左侧"
+    );
+    let Some(row_after) = visual.debug_bounds("code-view-line:0") else {
+        panic!("滚动后代码行必须仍可测量");
+    };
+    let Some(viewport_after) = visual.debug_bounds("code-view-horizontal-scroll") else {
+        panic!("滚动后视口必须仍可测量");
+    };
+    assert!(
+        row_after.left() < row_before.left(),
+        "滚动后代码行必须随内容向左移动"
+    );
+    assert!(
+        row_after.right() <= viewport_after.right() + px(1.0),
+        "滚到最大偏移后行尾必须进入视口：row.right={} viewport.right={}",
+        row_after.right().as_f32(),
+        viewport_after.right().as_f32()
+    );
+    assert!(
+        row_after.right() > viewport_after.right() - px(2.0),
+        "滚到最大偏移后行尾应贴近视口右缘"
+    );
+}
+
+/// wrap=true 时仅逐行折行，不创建横向滚动面。
+#[gpui::test]
+fn code_word_wrap_on_has_no_horizontal_scroll_surface(cx: &mut gpui::TestAppContext) {
+    clear_rendered_code_styles();
+    cx.update(|cx| {
+        typography::set(
+            TypographyConfig {
+                code_word_wrap: true,
+                show_line_numbers: true,
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    let (_, visual) = cx.add_window_view(|_, _| WrapHost {
+        lines: vec!["ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(8)],
+    });
+    visual.run_until_parked();
+    assert!(
+        last_rendered_scroll_handle().is_none(),
+        "开启折行不应挂载横向滚动句柄"
+    );
+    assert!(visual.debug_bounds("code-view-horizontal-scroll").is_none());
+    assert!(visual.debug_bounds("code-view-horizontal-bar").is_none());
+    assert!(visual.debug_bounds("code-view-gutter:0").is_some());
+}
+
+/// P2-2：17px + ≥1000 行（4 位行号）时行号槽宽度必须随位数与字号扩容。
+#[gpui::test]
+fn gutter_width_grows_with_line_digits_at_large_font(cx: &mut gpui::TestAppContext) {
+    let mut widths = Vec::new();
+    for count in [10usize, 1000] {
+        clear_rendered_code_styles();
+        cx.update(|cx| {
+            typography::set(
+                TypographyConfig {
+                    code_size_px: 17.0,
+                    show_line_numbers: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let lines: Vec<String> = (1..=count).map(|index| format!("line {index}")).collect();
+        let (_, visual) = cx.add_window_view(move |_, _| WrapHost { lines });
+        visual.run_until_parked();
+        let styles = rendered_code_styles();
+        let Some(style) = styles.last() else {
+            panic!("CodeView 必须真实渲染");
+        };
+        assert_eq!(style.line_numbers.len(), count);
+        let Some(last_number) = style.line_numbers.last() else {
+            panic!("行号列表不得为空");
+        };
+        assert_eq!(last_number, &count.to_string());
+        let Some(gutter) = visual.debug_bounds("code-view-gutter:0") else {
+            panic!("必须渲染行号槽");
+        };
+        assert!(
+            gutter.size.width.as_f32() + 0.5 >= style.gutter_width_px,
+            "渲染行号槽宽度必须与动态槽宽一致：{} < {}",
+            gutter.size.width.as_f32(),
+            style.gutter_width_px
+        );
+        widths.push(style.gutter_width_px);
+    }
+    let min_four_digits = 17.0 * 0.6 * 4.0 + 8.0;
+    assert!(
+        widths[1] >= min_four_digits,
+        "17px 下 4 位行号槽必须覆盖数字宽度与内边距：{} < {min_four_digits}",
+        widths[1]
+    );
+    assert!(
+        widths[1] > widths[0],
+        "1000 行（4 位）行号槽必须宽于 10 行（3 位）：{widths:?}"
+    );
+}
