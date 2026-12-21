@@ -473,6 +473,8 @@ impl RenderOnce for PopupSurface {
             window.request_animation_frame();
         }
         let palette = theme_state::current(cx).palette();
+        let ui_family = crate::theme::typography::current(cx).ui_family;
+        record_popup_family(&ui_family);
         let work_area = Bounds::new(Point::default(), window.viewport_size());
         let placed = place(self.anchor, self.size, work_area, px(self.gap));
         let leaving = matches!(phase, PopupPhase::Leaving(_));
@@ -513,7 +515,7 @@ impl RenderOnce for PopupSurface {
             .rounded(px(tokens::radius::RADIUS_LG_PX))
             .text_color(palette.text_primary)
             .text_size(px(tokens::typography::TEXT_BODY_PX))
-            .font_family(tokens::typography::FONT_SANS)
+            .font_family(ui_family)
             .opacity(phase.opacity())
             .track_focus(&focus)
             .key_context("SoxuMenu")
@@ -568,20 +570,20 @@ impl RenderOnce for PopupSurface {
     }
 }
 
+#[rustfmt::skip]
+fn record_popup_family(family: &SharedString) { #[cfg(test)] tests::record_rendered_family(family); #[cfg(not(test))] let _ = family; }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{AppContext as _, size};
     use std::time::Duration;
-
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(gpui::point(px(10.0), px(10.0)), size(px(40.0), px(24.0)))
     }
-
     fn state(cx: &mut gpui::TestAppContext) -> Entity<PopupState> {
         cx.new(PopupState::new)
     }
-
     #[gpui::test]
     fn trigger_click_toggles_once_and_never_reopens_while_leaving(cx: &mut gpui::TestAppContext) {
         let state = state(cx);
@@ -613,7 +615,6 @@ mod tests {
         );
         assert!(!cx.update(|app| state.read(app).is_open()));
     }
-
     #[gpui::test]
     fn outside_click_is_exempt_inside_the_trigger_rect(cx: &mut gpui::TestAppContext) {
         let state = state(cx);
@@ -630,7 +631,6 @@ mod tests {
             DismissOutcome::Dismissed
         );
     }
-
     #[gpui::test]
     fn ime_composition_swallows_enter_and_escape(cx: &mut gpui::TestAppContext) {
         let state = state(cx);
@@ -650,7 +650,6 @@ mod tests {
         );
         assert!(cx.update(|app| state.read(app).is_open()));
     }
-
     #[gpui::test]
     fn escape_is_two_stage_when_a_search_field_is_present(cx: &mut gpui::TestAppContext) {
         let state = state(cx);
@@ -669,7 +668,6 @@ mod tests {
             KeyOutcome::Dismissed
         );
     }
-
     #[gpui::test]
     fn reduced_motion_unmounts_on_the_first_frame(cx: &mut gpui::TestAppContext) {
         let state = state(cx);
@@ -685,7 +683,6 @@ mod tests {
             PopupPhase::Closed
         );
     }
-
     #[gpui::test]
     fn leaving_frames_ignore_keys_until_settled(cx: &mut gpui::TestAppContext) {
         let state = state(cx);
@@ -711,7 +708,6 @@ mod tests {
             PopupPhase::Closed
         );
     }
-
     #[gpui::test]
     fn active_popover_slot_closes_the_previous_panel_but_keeps_submenus(
         cx: &mut gpui::TestAppContext,
@@ -744,4 +740,11 @@ mod tests {
             "合法父子 Submenu 不得被单活互斥关掉"
         );
     }
+    #[rustfmt::skip]
+    thread_local! { static RENDERED_POPUP_FAMILY: std::cell::RefCell<Option<SharedString>> = const { std::cell::RefCell::new(None) }; }
+    #[rustfmt::skip]
+    pub(super) fn record_rendered_family(family: &SharedString) { RENDERED_POPUP_FAMILY.with_borrow_mut(|slot| *slot = Some(family.clone())); }
+
+    #[rustfmt::skip]
+    impl PopupSurface { pub(crate) fn last_rendered_family() -> Option<String> { RENDERED_POPUP_FAMILY.with_borrow(|slot| slot.as_ref().map(ToString::to_string)) } }
 }

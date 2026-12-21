@@ -23,6 +23,11 @@ use crate::ui::state::{PanelId, WorkbenchAction};
 const CANVAS_MIN_PX: f32 = 380.0;
 const SPLITTER_LINE_PX: f32 = 1.0;
 
+fn rendered_families(cx: &gpui::App) -> (gpui::SharedString, gpui::SharedString) {
+    let typography = soxu_ui::theme::typography::current(cx);
+    let ui_family = typography.ui_family.clone();
+    (ui_family, typography.effective_code_family())
+}
 pub(super) struct PanelDrag {
     panel: PanelId,
     x: f32,
@@ -228,6 +233,16 @@ impl RightPanelView {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Self {
+        // 仅有效字体族签名变化时才使右栏缓存视图重绘。
+        let mut families = rendered_families(cx);
+        cx.observe_global::<soxu_ui::TypographyConfig>(move |_, cx| {
+            let next = rendered_families(cx);
+            if next != families {
+                families = next;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             shell,
             focus,

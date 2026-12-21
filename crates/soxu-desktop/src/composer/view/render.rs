@@ -82,6 +82,8 @@ impl Render for ComposerView {
         soxu_ui::redraw::drawing(cx.entity_id());
 
         let palette = theme_state::current(cx).palette();
+        let ui_family = soxu_ui::theme::typography::current(cx).ui_family;
+        record_composer_placeholder_family(&ui_family);
         let viewport = window.viewport_size();
         let width = viewport.width.as_f32();
         let geometry = self
@@ -223,7 +225,7 @@ impl Render for ComposerView {
                                 .top(px(spacing::SPACE_2_PX))
                                 .left(px(spacing::SPACE_3_PX))
                                 .right(px(spacing::SPACE_3_PX))
-                                .font_family(crate::theme::tokens::typography::FONT_SANS)
+                                .font_family(ui_family)
                                 .text_size(px(typography::TEXT_BODY_PX))
                                 .line_height(px(typography::TEXT_BODY_PX * 1.5))
                                 .text_color(palette.text_tertiary)
@@ -317,5 +319,35 @@ impl ComposerView {
             .iter()
             .map(|item| item.text.clone())
             .collect()
+    }
+}
+
+fn record_composer_placeholder_family(family: &gpui::SharedString) {
+    #[cfg(test)]
+    test_hooks::record(family);
+    #[cfg(not(test))]
+    let _ = family;
+}
+
+#[cfg(test)]
+pub(super) fn last_rendered_placeholder_family() -> Option<String> {
+    test_hooks::last_rendered_placeholder_family()
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static RENDERED_PLACEHOLDER_FAMILY: RefCell<Option<gpui::SharedString>> =
+            const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(family: &gpui::SharedString) {
+        RENDERED_PLACEHOLDER_FAMILY.with_borrow_mut(|slot| *slot = Some(family.clone()));
+    }
+
+    pub(super) fn last_rendered_placeholder_family() -> Option<String> {
+        RENDERED_PLACEHOLDER_FAMILY.with_borrow(|slot| slot.as_ref().map(ToString::to_string))
     }
 }

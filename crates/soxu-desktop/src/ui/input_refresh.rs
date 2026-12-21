@@ -72,6 +72,7 @@ impl Render for PlaceholderLayer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.field.read(cx).is_empty();
         let palette = theme_state::current(cx).palette();
+        let ui_family = soxu_ui::theme::typography::current(cx).ui_family;
         let placeholder = self.placeholder;
         #[cfg(test)]
         RENDERED_PLACEHOLDERS.with_borrow_mut(|map| {
@@ -81,6 +82,7 @@ impl Render for PlaceholderLayer {
             );
         });
         div().when(empty, |layer| {
+            record_placeholder_family(&ui_family);
             layer
                 .debug_selector(move || format!("input-placeholder:{}", placeholder.key()))
                 .absolute()
@@ -88,7 +90,7 @@ impl Render for PlaceholderLayer {
                 .left(px(0.0))
                 .right(px(0.0))
                 .h(px(20.0))
-                .font_family(typography::FONT_SANS)
+                .font_family(ui_family.clone())
                 .text_size(px(typography::TEXT_BODY_PX))
                 .line_height(px(20.0))
                 .text_color(placeholder_color(&palette))
@@ -155,5 +157,35 @@ impl RenderOnce for PlaceholderInput {
             .overflow_hidden()
             .child(layer)
             .child(field)
+    }
+}
+
+fn record_placeholder_family(family: &SharedString) {
+    #[cfg(test)]
+    test_hooks::record(family);
+    #[cfg(not(test))]
+    let _ = family;
+}
+
+#[cfg(test)]
+pub(crate) fn last_rendered_placeholder_family() -> Option<String> {
+    test_hooks::last_rendered_family()
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static RENDERED_PLACEHOLDER_FAMILY: RefCell<Option<gpui::SharedString>> =
+            const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(family: &gpui::SharedString) {
+        RENDERED_PLACEHOLDER_FAMILY.with_borrow_mut(|slot| *slot = Some(family.clone()));
+    }
+
+    pub(super) fn last_rendered_family() -> Option<String> {
+        RENDERED_PLACEHOLDER_FAMILY.with_borrow(|slot| slot.as_ref().map(ToString::to_string))
     }
 }

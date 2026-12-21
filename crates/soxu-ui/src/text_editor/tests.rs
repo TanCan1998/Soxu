@@ -137,6 +137,55 @@ fn editor_reports_the_active_end_and_adjusted_surrogate_range(cx: &mut gpui::Tes
     });
 }
 
+#[gpui::test]
+fn editor_layout_font_family_follows_global_ui_family(cx: &mut gpui::TestAppContext) {
+    use crate::theme::tokens::typography::FONT_SANS;
+    use crate::theme::typography::{self as typography_config, TypographyConfig};
+
+    let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        editor: cx.new(|cx| TextEditorState::new(window, cx).placeholder("提示文案")),
+        events: Vec::new(),
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    cx.run_until_parked();
+    assert_eq!(
+        editor
+            .read_with(cx, |editor, _| {
+                editor
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.family.to_string())
+            })
+            .as_deref(),
+        Some(FONT_SANS),
+        "默认态编辑器 Layout 必须使用 FONT_SANS 整形"
+    );
+
+    cx.update(|_, app| {
+        typography_config::set(
+            TypographyConfig {
+                ui_family: "IBM Plex Sans".into(),
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        editor
+            .read_with(cx, |editor, _| {
+                editor
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.family.to_string())
+            })
+            .as_deref(),
+        Some("IBM Plex Sans"),
+        "切换全局界面字体后编辑器 Layout 缓存必须重建并采用新的 ui_family"
+    );
+}
+
 #[test]
 fn composition_state_blocks_enter_and_escape() {
     let mut model = TextModel::new();

@@ -52,7 +52,7 @@ pub struct TextField {
     placeholder: SharedString,
     focus: FocusHandle,
     font_size: f32,
-    shaped: Option<(Hsla, ShapedLine)>,
+    shaped: Option<(Hsla, SharedString, ShapedLine)>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     scroll_x: Rc<Cell<Pixels>>,
 }
@@ -280,7 +280,7 @@ impl EntityInputHandler for TextField {
         let x = self
             .shaped
             .as_ref()
-            .map_or(px(0.0), |(_, line)| line.x_for_index(byte));
+            .map_or(px(0.0), |(_, _, line)| line.x_for_index(byte));
         let width = px(1.0).min(bounds.size.width);
         let visible_x = (x - self.scroll_x.get()).clamp(px(0.0), bounds.size.width - width);
         Some(Bounds::new(
@@ -296,7 +296,7 @@ impl EntityInputHandler for TextField {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let bounds = self.bounds.get()?;
-        let (_, line) = self.shaped.as_ref()?;
+        let (_, _, line) = self.shaped.as_ref()?;
         let index = line.closest_index_for_x(position.x - bounds.origin.x + self.scroll_x.get());
         Some(utf16_index_of_byte(self.model.text(), index))
     }
@@ -305,6 +305,7 @@ impl EntityInputHandler for TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = state::current(cx).palette();
+        let ui_family = crate::theme::typography::current(cx).ui_family;
         let focused = self.focus.is_focused(window);
         let font_size = px(self.font_size);
         let (display, color) = if self.model.is_empty() {
@@ -317,11 +318,13 @@ impl Render for TextField {
         if self
             .shaped
             .as_ref()
-            .is_none_or(|(cached_color, line)| *cached_color != color || line.text != display)
+            .is_none_or(|(cached_color, cached_family, line)| {
+                *cached_color != color || cached_family != &ui_family || line.text != display
+            })
         {
             let run = TextRun {
                 len: display.len(),
-                font: font("Inter"),
+                font: font(ui_family.clone()),
                 color,
                 background_color: None,
                 underline: None,
@@ -330,9 +333,9 @@ impl Render for TextField {
             let line = window
                 .text_system()
                 .shape_line(display, font_size, &[run], None);
-            self.shaped = Some((color, line));
+            self.shaped = Some((color, ui_family, line));
         }
-        let shaped = self.shaped.as_ref().map(|(_, line)| line.clone());
+        let shaped = self.shaped.as_ref().map(|(_, _, line)| line.clone());
         let text = self.model.text();
         let selection = self.model.selection();
         let selection =

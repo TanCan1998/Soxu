@@ -47,16 +47,26 @@ impl Render for TextEditorState {
         } else {
             palette.text_primary
         };
-        let layout =
-            if let Some(cached) = self.layout.as_ref().filter(|cached| {
-                cached.width == width && cached.text == text && cached.color == color
-            }) {
-                Rc::clone(cached)
-            } else {
-                let layout = Rc::new(Layout::new(text, width, color, row, window));
-                self.layout = Some(layout.clone());
-                layout
-            };
+        let ui_family = crate::theme::typography::current(cx).ui_family;
+        let layout = if let Some(cached) = self.layout.as_ref().filter(|cached| {
+            cached.width == width
+                && cached.text == text
+                && cached.color == color
+                && cached.family == ui_family
+        }) {
+            Rc::clone(cached)
+        } else {
+            let layout = Rc::new(Layout::new(
+                text,
+                width,
+                color,
+                row,
+                ui_family.clone(),
+                window,
+            ));
+            self.layout = Some(layout.clone());
+            layout
+        };
         let height = if empty { row } else { layout.height() };
         let editor_height = height.clamp(row * self.min_rows, row * self.max_rows);
         let entity = cx.entity().clone();
@@ -90,7 +100,7 @@ impl Render for TextEditorState {
             .role(gpui::Role::MultilineTextInput)
             .aria_label(crate::labels::current(cx).editor_aria_label.clone())
             .cursor_text()
-            .font_family(crate::theme::tokens::typography::FONT_SANS)
+            .font_family(ui_family)
             .text_size(px(crate::theme::tokens::typography::TEXT_BODY_PX))
             .line_height(row)
             .on_mouse_down(

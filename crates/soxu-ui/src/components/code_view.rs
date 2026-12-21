@@ -156,7 +156,7 @@ pub struct CodeView {
 }
 
 impl CodeView {
-    /// 沿用历史 `FONT_MONO` 默认；不读取全局排版配置，调用方行为不变。
+    /// 省略字体族时采用当前全局排版配置的有效代码字体族；未安装全局配置时回落到默认等宽字体。
     pub fn new(id: impl Into<gpui::ElementId>, lines: Vec<Vec<CodeSpan>>) -> Self {
         Self {
             id: id.into(),
@@ -187,8 +187,8 @@ impl RenderOnce for CodeView {
             lines,
             font_family,
         } = self;
-        let family =
-            font_family.unwrap_or_else(|| SharedString::from(tokens::typography::FONT_MONO));
+        let family = font_family
+            .unwrap_or_else(|| crate::theme::typography::current(cx).effective_code_family());
         #[cfg(test)]
         RENDERED_CODE_FAMILIES.with_borrow_mut(|(roots, _)| roots.push(family.clone()));
         div()
@@ -280,22 +280,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn default_code_view_keeps_legacy_mono_even_with_installed_typography(
+    fn default_code_view_uses_default_mono_without_global_typography(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::theme::typography::{self, TypographyConfig};
-
         clear_rendered_code_families();
-        cx.update(|cx| {
-            typography::set(
-                TypographyConfig {
-                    code_family: "Maple Mono".into(),
-                    code_follows_ui: false,
-                    ..Default::default()
-                },
-                cx,
-            );
-        });
         let (_, window) = cx.add_window_view(|_, _| CodeHost {
             explicit_family: None,
         });
@@ -304,12 +292,47 @@ mod tests {
         let expected = tokens::typography::FONT_MONO;
         assert!(
             !roots.is_empty() && roots.iter().all(|family| family == expected),
-            "省略字体族时根节点必须沿用历史 FONT_MONO，实际：{roots:?}"
+            "未安装全局配置时根节点必须沿用 FONT_MONO，实际：{roots:?}"
         );
         assert!(
             !runs.is_empty() && runs.iter().all(|family| family == expected),
-            "省略字体族时每个 TextRun 必须沿用历史 FONT_MONO，实际：{runs:?}"
+            "未安装全局配置时每个 TextRun 必须沿用 FONT_MONO，实际：{runs:?}"
         );
+    }
+
+    #[gpui::test]
+    fn default_code_view_follows_global_code_family_and_follow_ui(cx: &mut gpui::TestAppContext) {
+        use crate::theme::typography::{self, TypographyConfig};
+
+        let mut config = TypographyConfig {
+            ui_family: "IBM Plex Sans".into(),
+            code_family: "Maple Mono".into(),
+            code_follows_ui: false,
+            ..Default::default()
+        };
+        for expected in ["Maple Mono", "IBM Plex Sans", "Fira Code"] {
+            if expected == "IBM Plex Sans" {
+                config.code_follows_ui = true;
+            } else if expected == "Fira Code" {
+                config.code_follows_ui = false;
+                config.code_family = "Fira Code".into();
+            }
+            clear_rendered_code_families();
+            cx.update(|cx| typography::set(config.clone(), cx));
+            let (_, window) = cx.add_window_view(|_, _| CodeHost {
+                explicit_family: None,
+            });
+            window.run_until_parked();
+            let (roots, runs) = rendered_code_families();
+            assert!(
+                !roots.is_empty() && roots.iter().all(|family| family == expected),
+                "默认 CodeView 根节点必须采用 {expected}，实际：{roots:?}"
+            );
+            assert!(
+                !runs.is_empty() && runs.iter().all(|family| family == expected),
+                "默认 CodeView 每个 TextRun 必须采用 {expected}，实际：{runs:?}"
+            );
+        }
     }
 
     #[gpui::test]
