@@ -1,10 +1,16 @@
 //! 将有序、未被刷新覆盖的领域事件折叠到壳层快照。
+//!
+//! [`apply`] 是生产壳层与端到端测试共用的唯一折叠入口：测试不得在侧旁复制一份
+//! 折叠逻辑，否则生产漏折叠会被副本掩盖。
 
 use std::sync::Arc;
 
 use soxu_protocol::{DaemonEvent, StateSnapshot};
 
-pub(super) fn apply(snapshot: &mut Arc<StateSnapshot>, event: &DaemonEvent) -> bool {
+/// 将一条领域事件折叠进当前投影快照；返回是否改变了快照内容。
+///
+/// 仅处理影响 `StateSnapshot` 字段的事件：未知或纯时间线/运行态事件返回 `false`。
+pub fn apply(snapshot: &mut Arc<StateSnapshot>, event: &DaemonEvent) -> bool {
     if let DaemonEvent::SnapshotSynced(current) = event {
         *snapshot = Arc::new(current.clone());
         return true;
@@ -51,6 +57,11 @@ pub(super) fn apply(snapshot: &mut Arc<StateSnapshot>, event: &DaemonEvent) -> b
                 &item.subagent_id
             })
         }
+        DaemonEvent::PairingDeviceUpdated(device) => insert(
+            &mut Arc::make_mut(snapshot).paired_devices,
+            device,
+            |item| &item.device_id,
+        ),
         DaemonEvent::PreferencesChanged(preferences) => {
             Arc::make_mut(snapshot).preferences = preferences.clone()
         }

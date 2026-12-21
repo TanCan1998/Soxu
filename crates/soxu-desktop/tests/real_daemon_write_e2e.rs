@@ -36,10 +36,10 @@ use soxu_protocol::{
 };
 use support::{
     CleanupGuard, DesktopClient, LONG_SCRIPT_HELPER, PTY_TOKEN, SCRIPT_MARKER_FILE, SCRIPT_TOKEN,
-    SHORT_SCRIPT_HELPER, TEST_BUDGET, TestDaemon, assert_snapshots_equal, close_pty_command,
-    init_git_repo, inspect_script_command, list_scripts_command, must_ok, must_some, open_store,
-    outcome_error, outcome_result, run_script_command, script_entry, stop_script_command,
-    write_script_manifest,
+    SHORT_SCRIPT_HELPER, StubProgramGuard, TEST_BUDGET, TestDaemon, assert_snapshots_equal,
+    close_pty_command, init_git_repo, inspect_script_command, list_scripts_command, must_ok,
+    must_some, open_store, outcome_error, outcome_result, run_script_command, script_entry,
+    stop_script_command, write_script_manifest,
 };
 use tempfile::TempDir;
 
@@ -1265,7 +1265,81 @@ async fn approval_and_user_input_round_trip() {
         "duplicate user input must not emit events"
     );
 
-    // 桌面投影与服务端权威快照一致（均无待审批/待回答）。
+    // 配对设备事件同样必须由生产 snapshot_events::apply 折叠进 StateSnapshot：真实守护进程
+    // 配对认领/吊销覆盖 paired_devices 的插入与更新，并与服务端权威快照逐字段核对。
+    let (_, offer_result) = client
+        .rpc_ok(
+            soxu_protocol::RpcCommand::CreatePairingOffer {
+                transport: soxu_protocol::PairingTransportMode::LanDirect,
+            },
+            "create pairing offer",
+        )
+        .await;
+    let pairing_offer = match offer_result {
+        soxu_protocol::RpcResultData::PairingOfferCreated { offer, .. } => offer,
+        other => panic!("expected pairing_offer_created, got {other:?}"),
+    };
+    let claim_mark = client.event_mark();
+    let (_, claim_result) = client
+        .rpc_ok(
+            soxu_protocol::RpcCommand::ClaimPairing(soxu_protocol::ClaimPairingRequest {
+                device_name: "G3A 远端设备".to_owned(),
+                platform: "windows".to_owned(),
+                credential: soxu_protocol::PairingCredentialInput::OfferToken(
+                    pairing_offer.one_time_token,
+                ),
+            }),
+            "claim pairing",
+        )
+        .await;
+    let claimed_device_id = match claim_result {
+        soxu_protocol::RpcResultData::PairingClaimed(response) => response.device_id,
+        other => panic!("expected pairing_claimed, got {other:?}"),
+    };
+    client
+        .wait_event_after(claim_mark, "PairingDeviceUpdated claimed", |event| {
+            matches!(event, soxu_protocol::DaemonEvent::PairingDeviceUpdated(device)
+                if device.device_id == claimed_device_id && !device.revoked)
+        })
+        .await;
+    assert!(
+        client
+            .snapshot()
+            .paired_devices
+            .iter()
+            .any(|device| device.device_id == claimed_device_id && !device.revoked),
+        "production snapshot fold must project claimed paired device"
+    );
+
+    let revoke_mark = client.event_mark();
+    block_on_ok(
+        client
+            .rpc_ok(
+                soxu_protocol::RpcCommand::RevokePairedDevice {
+                    device_id: claimed_device_id.clone(),
+                },
+                "revoke paired device",
+            )
+            .await
+            .1,
+        "revoke paired device",
+    );
+    client
+        .wait_event_after(revoke_mark, "PairingDeviceUpdated revoked", |event| {
+            matches!(event, soxu_protocol::DaemonEvent::PairingDeviceUpdated(device)
+                if device.device_id == claimed_device_id && device.revoked)
+        })
+        .await;
+    assert!(
+        client
+            .snapshot()
+            .paired_devices
+            .iter()
+            .any(|device| device.device_id == claimed_device_id && device.revoked),
+        "production snapshot fold must overwrite paired device on revoke"
+    );
+
+    // 桌面投影与服务端权威快照一致（含 paired_devices 折叠结果）。
     let remote = must_ok(daemon.state().snapshot(), "authoritative daemon snapshot");
     assert_snapshots_equal(client.snapshot(), &remote, "chain3 core projection");
 }
@@ -1426,6 +1500,7 @@ fn shell_gpui_real_daemon_converges_and_rolls_back_conflict() {
         .env("XDG_DATA_HOME", app_root_path.join("xdg"))
         .env("TEMP", app_root_path.join("tmp"))
         .env("TMP", app_root_path.join("tmp"))
+        .env("TMPDIR", app_root_path.join("tmp"))
         .env_remove("SOXU_DAEMON_FEATURES")
         .env_remove("SOXU_PTY_SHELL")
         .stdout(Stdio::piped())
@@ -1540,13 +1615,15 @@ fn shell_gpui_real_daemon_converges_and_rolls_back_conflict() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn managed_scripts_real_child_round_trip() {
+    // 独占临时目录守卫先于仓库/守护进程声明，确保兜底清理发生在任一子进程退出之后。
+    let stub = StubProgramGuard::new();
     let repo_dir = must_ok(TempDir::new(), "create script repo dir");
     let repo = init_git_repo(&repo_dir);
     write_script_manifest(
         &repo,
         &[
-            script_entry("g3a-short", "G3A 短脚本", SHORT_SCRIPT_HELPER),
-            script_entry("g3a-long", "G3A 长脚本", LONG_SCRIPT_HELPER),
+            script_entry(&stub, "g3a-short", "G3A 短脚本", SHORT_SCRIPT_HELPER),
+            script_entry(&stub, "g3a-long", "G3A 长脚本", LONG_SCRIPT_HELPER),
         ],
     );
     let daemon = TestDaemon::start(vec![
@@ -1563,6 +1640,7 @@ async fn managed_scripts_real_child_round_trip() {
     );
     let workspace_id = workspace.workspace_id.clone();
     let mut guard = CleanupGuard::new(Arc::clone(daemon.state()));
+    guard.hold_stub(stub);
 
     // ListScripts → ScriptsState 清单回填。
     let mut scripts = ScriptsState::default();
@@ -1830,8 +1908,16 @@ async fn controlled_pty_real_shell_round_trip() {
     let view = must_some(terminal.view(session_key), "terminal view after resize");
     assert_eq!((view.columns, view.rows), (new_columns, new_rows));
 
-    // WritePty 回显：真实 shell 执行 echo，桌面 TerminalState 缓冲收到 token。
-    let echo_input = format!("echo {PTY_TOKEN}\r");
+    // WritePty 回显：真实 shell 执行命令后输出拼接 token，输入回显本身不得含完整 token。
+    let echo_input = if cfg!(windows) {
+        "Write-Output ('SOXUG3' + 'PTYOK')\r".to_owned()
+    } else {
+        "printf '%s%s\\n' SOXUG3 PTYOK\r".to_owned()
+    };
+    assert!(
+        !echo_input.contains(PTY_TOKEN),
+        "sent pty command must not contain full token (would allow echo false-pass): {echo_input:?}"
+    );
     let write_command = match inspector::write_pty_command(&pty_id, &echo_input) {
         Some(command) => command,
         None => panic!("write_pty_command rejected echo payload"),

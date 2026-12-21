@@ -357,7 +357,11 @@ impl DesktopClient {
                     self.runtime
                         .apply_sequenced_event(event.seq, &event.payload);
                     self.projection.apply_event(&event.payload);
-                    apply_event_to_snapshot(&mut self.snapshot, &event.payload);
+                    // 使用生产壳层唯一真实折叠入口，绝不在测试侧复制一份折叠副本。
+                    let _ = soxu_desktop::shell::snapshot_events::apply(
+                        &mut self.snapshot,
+                        &event.payload,
+                    );
                     self.event_log.push(event);
                 }
             }
@@ -449,75 +453,6 @@ impl DesktopClient {
         let events = self.event_log[start..].to_vec();
         self.drained_events = self.event_log.len();
         events
-    }
-}
-
-/// 与壳层 `snapshot_events::apply` 同源的纯内存快照折叠。
-fn apply_event_to_snapshot(snapshot: &mut Arc<StateSnapshot>, event: &DaemonEvent) {
-    if let DaemonEvent::SnapshotSynced(current) = event {
-        *snapshot = Arc::new(current.clone());
-        return;
-    }
-    match event {
-        DaemonEvent::ProjectUpdated(project) => {
-            upsert_by(&mut Arc::make_mut(snapshot).projects, project, |item| {
-                &item.project_id
-            });
-        }
-        DaemonEvent::WorkspaceUpdated(workspace) => {
-            upsert_by(&mut Arc::make_mut(snapshot).workspaces, workspace, |item| {
-                &item.workspace_id
-            });
-        }
-        DaemonEvent::QuickChatUpdated(chat) => {
-            upsert_by(&mut Arc::make_mut(snapshot).quick_chats, chat, |item| {
-                &item.chat_id
-            });
-        }
-        DaemonEvent::SessionUpdated(session) => {
-            upsert_by(&mut Arc::make_mut(snapshot).sessions, session, |item| {
-                &item.session_id
-            });
-        }
-        DaemonEvent::ApprovalRequested(approval) => {
-            upsert_by(
-                &mut Arc::make_mut(snapshot).pending_approvals,
-                approval,
-                |item| &item.approval_id,
-            );
-        }
-        DaemonEvent::ApprovalResolved { approval_id, .. } => {
-            Arc::make_mut(snapshot)
-                .pending_approvals
-                .retain(|item| item.approval_id != *approval_id);
-        }
-        DaemonEvent::UserInputRequested(input) => {
-            upsert_by(&mut Arc::make_mut(snapshot).pending_inputs, input, |item| {
-                &item.request_id
-            });
-        }
-        DaemonEvent::UserInputSubmitted(answer) => {
-            Arc::make_mut(snapshot)
-                .pending_inputs
-                .retain(|item| item.request_id != answer.request_id);
-        }
-        DaemonEvent::SubagentUpdated(subagent) => {
-            upsert_by(&mut Arc::make_mut(snapshot).subagents, subagent, |item| {
-                &item.subagent_id
-            });
-        }
-        DaemonEvent::PreferencesChanged(preferences) => {
-            Arc::make_mut(snapshot).preferences = preferences.clone();
-        }
-        _ => {}
-    }
-}
-
-fn upsert_by<T: Clone>(items: &mut Vec<T>, value: &T, id: impl Fn(&T) -> &str) {
-    if let Some(current) = items.iter_mut().find(|item| id(item) == id(value)) {
-        current.clone_from(value);
-    } else {
-        items.push(value.clone());
     }
 }
 
@@ -656,43 +591,118 @@ pub fn git_ok(root: &Path, args: &[&str]) {
 // 受管脚本夹具
 // ---------------------------------------------------------------------------
 
-/// 当前测试二进制路径（满足 `ScriptProgram` 约束；不满足时复制到临时无空白路径）。
-pub fn stub_program() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let current = must_ok(std::env::current_exe(), "current test executable");
-    let current_text = current.to_string_lossy().into_owned();
-    if soxu_protocol::ScriptProgram::try_from(current_text.clone()).is_ok() {
-        return current_text;
+/// 承载受控脚本可执行副本的独占临时目录守卫（无空格/禁用字符，随用例结束清理）。
+pub struct StubProgramGuard {
+    program: String,
+    _directory: Option<TempDir>,
+}
+
+impl StubProgramGuard {
+    /// 当前测试二进制路径；若路径不满足 `ScriptProgram` 约束则复制到测试独占临时目录。
+    pub fn new() -> Self {
+        let current = must_ok(std::env::current_exe(), "current test executable");
+        let current_text = current.to_string_lossy().into_owned();
+        if soxu_protocol::ScriptProgram::try_from(current_text.clone()).is_ok() {
+            return Self {
+                program: current_text,
+                _directory: None,
+            };
+        }
+        let mut failures = Vec::new();
+        for root in stub_fallback_roots() {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("soxu-g3a-stub-");
+            let directory = match root.as_deref() {
+                Some(root) => builder.tempdir_in(root),
+                None => builder.tempdir(),
+            };
+            let directory = match directory {
+                Ok(directory) => directory,
+                Err(error) => {
+                    failures.push(format!("create exclusive temp dir: {error}"));
+                    continue;
+                }
+            };
+            let file_name = if cfg!(windows) {
+                "soxu-g3a-stub.exe"
+            } else {
+                "soxu-g3a-stub"
+            };
+            let target = directory.path().join(file_name);
+            let target_text = target.to_string_lossy().into_owned();
+            if soxu_protocol::ScriptProgram::try_from(target_text.clone()).is_err() {
+                failures.push(format!(
+                    "exclusive temp dir path rejected by ScriptProgram: {}",
+                    directory.path().display()
+                ));
+                continue;
+            }
+            match std::fs::copy(&current, &target) {
+                Ok(_) => {
+                    return Self {
+                        program: target_text,
+                        _directory: Some(directory),
+                    };
+                }
+                Err(error) => {
+                    failures.push(format!("copy test binary into exclusive dir: {error}"))
+                }
+            }
+        }
+        panic!(
+            "failed to stage test binary in an exclusive no-space temp dir: {}",
+            failures.join("; ")
+        );
     }
-    let fallback_dir = std::env::temp_dir().join("soxu-g3a-stub");
-    must_ok(
-        std::fs::create_dir_all(&fallback_dir),
-        "create stub fallback dir",
-    );
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let target = fallback_dir.join(format!(
-        "soxu-g3a-stub-{}-{seq}{}",
-        std::process::id(),
-        if cfg!(windows) { ".exe" } else { "" }
-    ));
-    must_ok(
-        std::fs::copy(&current, &target),
-        "copy current test binary to stub path",
-    );
-    let target_text = target.to_string_lossy().into_owned();
-    assert!(
-        soxu_protocol::ScriptProgram::try_from(target_text.clone()).is_ok(),
-        "stub path still violates ScriptProgram rules: {target_text}"
-    );
-    target_text
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+}
+
+/// 独占临时目录的候选根：优先系统临时目录；若其路径含空格/禁用字符，再退回无空白安全根。
+fn stub_fallback_roots() -> Vec<Option<PathBuf>> {
+    let mut roots = vec![None];
+    #[cfg(windows)]
+    {
+        for key in ["PUBLIC", "ProgramData"] {
+            if let Some(value) = std::env::var_os(key) {
+                let path = PathBuf::from(value);
+                if path.is_absolute() && path.is_dir() {
+                    roots.push(Some(path));
+                }
+            }
+        }
+        if let Some(drive) = std::env::var_os("SystemDrive") {
+            let path = PathBuf::from(drive).join("Temp");
+            if path.is_dir() {
+                roots.push(Some(path));
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        for candidate in ["/tmp", "/var/tmp"] {
+            let path = PathBuf::from(candidate);
+            if path.is_dir() {
+                roots.push(Some(path));
+            }
+        }
+    }
+    roots
 }
 
 /// 受管脚本条目（JSON 形态，便于覆盖短/长脚本 helper）。
-pub fn script_entry(script_id: &str, display_name: &str, helper: &str) -> Value {
+pub fn script_entry(
+    stub: &StubProgramGuard,
+    script_id: &str,
+    display_name: &str,
+    helper: &str,
+) -> Value {
     json!({
         "script_id": script_id,
         "display_name": display_name,
-        "program": stub_program(),
+        "program": stub.program(),
         "argument_policy": {
             "fixed_arguments": ["--exact", helper, "--ignored", "--nocapture"],
             "accepts_user_arguments": false,
@@ -771,6 +781,7 @@ pub struct CleanupGuard {
     state: Arc<DaemonState>,
     pty_ids: Vec<String>,
     run_ids: Vec<String>,
+    stub_program: Option<StubProgramGuard>,
 }
 
 impl CleanupGuard {
@@ -779,6 +790,7 @@ impl CleanupGuard {
             state,
             pty_ids: Vec::new(),
             run_ids: Vec::new(),
+            stub_program: None,
         }
     }
 
@@ -788,6 +800,11 @@ impl CleanupGuard {
 
     pub fn track_run(&mut self, run_id: String) {
         self.run_ids.push(run_id);
+    }
+
+    /// 托管脚本可执行副本的独占临时目录：先停脚本/关终端，再清理副本目录。
+    pub fn hold_stub(&mut self, stub: StubProgramGuard) {
+        self.stub_program = Some(stub);
     }
 }
 
@@ -827,6 +844,8 @@ impl Drop for CleanupGuard {
                 command: close_pty_command(pty_id),
             });
         }
+        // 子进程已收口后再回收独占副本目录。
+        drop(self.stub_program.take());
     }
 }
 
