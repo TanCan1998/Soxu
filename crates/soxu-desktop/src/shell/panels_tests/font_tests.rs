@@ -89,10 +89,28 @@ fn right_panel_redraws_only_when_effective_font_signature_changes(cx: &mut TestA
     );
 
     config.ui_family = "IBM Plex Sans".into();
+    cx.update(|app| typography_config::set(config.clone(), app));
+    visual.run_until_parked();
+    let after_ui_only = soxu_ui::redraw::renders(right);
+    assert!(
+        after_ui_only > after_follow,
+        "仅切换界面字体也必须触发右栏重绘"
+    );
+
+    config.code_follows_ui = false;
+    cx.update(|app| typography_config::set(config.clone(), app));
+    visual.run_until_parked();
+    let after_independent = soxu_ui::redraw::renders(right);
+    assert!(
+        after_independent > after_ui_only,
+        "切换回独立代码字体必须触发右栏重绘"
+    );
+
+    config.ui_family = "Noto Sans SC".into();
     cx.update(|app| typography_config::set(config, app));
     visual.run_until_parked();
     assert!(
-        soxu_ui::redraw::renders(right) > after_follow,
-        "仅切换界面字体也必须触发右栏重绘"
+        soxu_ui::redraw::renders(right) > after_independent,
+        "code_follows_ui = false 时仅修改 ui_family 也必须触发右栏重绘"
     );
 }

@@ -48,6 +48,10 @@ impl Render for TextEditorState {
             palette.text_primary
         };
         let ui_family = crate::theme::typography::current(cx).ui_family;
+        let family_changed = self
+            .layout
+            .as_ref()
+            .is_some_and(|cached| cached.family != ui_family);
         let layout = if let Some(cached) = self.layout.as_ref().filter(|cached| {
             cached.width == width
                 && cached.text == text
@@ -56,6 +60,10 @@ impl Render for TextEditorState {
         }) {
             Rc::clone(cached)
         } else {
+            if family_changed {
+                // 字体族变化可能改变换行与总高度；复用旧滚动位置前先揭示光标。
+                self.reveal_caret = true;
+            }
             let layout = Rc::new(Layout::new(
                 text,
                 width,
