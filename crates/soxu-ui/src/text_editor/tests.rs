@@ -191,6 +191,9 @@ fn editor_keeps_caret_visible_when_font_family_rebuilds_layout(cx: &mut gpui::Te
     use crate::theme::tokens::typography::FONT_SANS;
     use crate::theme::typography::{self as typography_config, TypographyConfig};
 
+    const INITIAL: &str = "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8";
+    const EXPANDED: &str = "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9\nL10\nL11\nL12\nL13\nL14";
+
     let (view, cx) = cx.add_window_view(|window, cx| Harness {
         editor: cx.new(|cx| TextEditorState::new(window, cx).auto_grow(1, 5)),
         events: Vec::new(),
@@ -200,22 +203,38 @@ fn editor_keeps_caret_visible_when_font_family_rebuilds_layout(cx: &mut gpui::Te
 
     editor.update_in(cx, |editor, window, cx| {
         editor.focus_handle(cx).focus(window, cx);
-        editor.insert_text(&"W".repeat(160), window, cx);
+        editor.insert_text(INITIAL, window, cx);
     });
     cx.run_until_parked();
 
-    let old_layout = editor.read_with(cx, |editor, _| {
-        editor
-            .layout
-            .as_ref()
-            .map(|layout| (layout.family.to_string(), layout.height()))
+    let old_geometry = editor.read_with(cx, |editor, _| {
+        let layout = editor.layout.as_ref()?;
+        let row = editor.row_height();
+        let editor_height = layout
+            .height()
+            .clamp(row * editor.min_rows, row * editor.max_rows);
+        let offset_y = editor.scroll.offset().y;
+        Some((
+            layout.family.to_string(),
+            layout.height(),
+            editor_height,
+            -offset_y,
+            offset_y,
+        ))
     });
-    let Some((old_family, old_height)) = old_layout else {
-        panic!("初始长草稿必须建立 Layout");
+    let Some((old_family, old_height, old_editor_height, old_top, old_offset_y)) = old_geometry
+    else {
+        panic!("初始多行长草稿必须建立 Layout");
     };
     assert_eq!(old_family, FONT_SANS, "初始 Layout 必须使用默认界面字体");
-    let old_offset = editor.read_with(cx, |editor, _| editor.scroll.offset().y);
-    assert!(old_offset < px(0.0), "初始长草稿应滚动到底部以露出末尾光标");
+    assert!(
+        old_height > old_editor_height,
+        "初始 8 行草稿必须真实超出 auto_grow 最大可视高度：height={old_height:?} viewport={old_editor_height:?}"
+    );
+    assert!(
+        old_top > px(1.0),
+        "初始长草稿必须真实滚动到底部而非负零：old_top={old_top:?} old_offset_y={old_offset_y:?}"
+    );
 
     cx.update(|_, app| {
         typography_config::set(
@@ -226,10 +245,10 @@ fn editor_keeps_caret_visible_when_font_family_rebuilds_layout(cx: &mut gpui::Te
             app,
         );
     });
-    // GPUI 测试文本系统对所有字体返回同一度量；用同帧扩展草稿模拟更宽字体
+    // GPUI 测试文本系统对所有字体返回同一度量；用同帧扩展为 14 行模拟更宽字体
     // 造成的换行增长，覆盖“旧 Layout 存在且 family 变化时揭示光标”的分支。
     editor.update_in(cx, |editor, _, cx| {
-        editor.model.set_text(&"W".repeat(320));
+        editor.model.set_text(EXPANDED);
         assert!(!editor.reveal_caret, "前置渲染应已消费初始 reveal_caret");
         cx.notify();
     });
@@ -247,28 +266,31 @@ fn editor_keeps_caret_visible_when_font_family_rebuilds_layout(cx: &mut gpui::Te
         let editor_height = layout
             .height()
             .clamp(row * editor.min_rows, row * editor.max_rows);
-        let offset = editor.scroll.offset().y;
-        let top = (-offset).clamp(px(0.0), (layout.height() - editor_height).max(px(0.0)));
+        let offset_y = editor.scroll.offset().y;
         Some((
             layout.family.to_string(),
             layout.height(),
             caret_y,
             row,
             editor_height,
-            top,
+            -offset_y,
         ))
     });
-    let Some((family, height, caret_y, row, editor_height, top)) = rebuilt else {
+    let Some((family, height, caret_y, row, editor_height, new_top)) = rebuilt else {
         panic!("切换字体后必须重建 Layout");
     };
     assert_eq!(family, "Wide Editor Font", "Layout 必须采用新的 ui_family");
     assert!(
         height > old_height,
-        "模拟宽字体后的换行高度必须大于旧布局：old={old_height:?} new={height:?}"
+        "扩展后的换行高度必须大于旧布局：old={old_height:?} new={height:?}"
     );
     assert!(
-        caret_y >= top && caret_y + row <= top + editor_height + px(0.5),
-        "重建 Layout 后末尾光标必须仍位于滚动视口内：caret={caret_y:?} row={row:?} top={top:?} viewport={editor_height:?}"
+        new_top > old_top + px(1.0),
+        "family_changed 重绘必须向下滚动追随末尾光标：old_top={old_top:?} new_top={new_top:?}"
+    );
+    assert!(
+        caret_y >= new_top && caret_y + row <= new_top + editor_height,
+        "重建 Layout 后末尾光标必须仍位于滚动视口内：caret={caret_y:?} row={row:?} new_top={new_top:?} viewport={editor_height:?}"
     );
 }
 
