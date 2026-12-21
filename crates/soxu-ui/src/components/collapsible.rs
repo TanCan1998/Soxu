@@ -1,9 +1,6 @@
 //! 折叠面板：受控 / 非受控展开、200ms 入 / 150ms 出高度过渡与减弱动效降级。
 
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Instant};
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -33,23 +30,20 @@ enum Phase {
 /// 折叠面板跨帧状态：目标开关、计时、已测内容高度。
 pub struct CollapsibleState {
     open: bool,
-    since: Instant,
+    since: Option<Instant>,
     measured: Pixels,
 }
 
 impl CollapsibleState {
     /// 创建收起状态。
     ///
-    /// 以静止的 [`Phase::Closed`] 起步：将计时起点前移一个收起时长，避免首帧
-    /// 误入 [`Phase::Closing`] 而挂出退场遮罩、正文与无效动画帧请求
-    /// （与 `PresenceClock::new` 的收起态同义）。
+    /// 以尚未计时的静止 [`Phase::Closed`] 起步：没有开合过渡，就不会挂出退场
+    /// 遮罩、正文或无效动画帧请求；过渡计时只在开关翻转时由渲染层注入
+    /// `cx.background_executor().now()`（虚拟时钟可确定性推进）。
     pub fn new() -> Self {
-        let now = Instant::now();
         Self {
             open: false,
-            since: now
-                .checked_sub(Duration::from_millis(COLLAPSIBLE_CLOSE_MS))
-                .unwrap_or(now),
+            since: None,
             measured: px(0.0),
         }
     }
@@ -76,15 +70,22 @@ fn phase(state: &CollapsibleState, now: Instant, reduced: bool) -> Phase {
             Phase::Closed
         };
     }
+    let Some(since) = state.since else {
+        return if state.open {
+            Phase::Open
+        } else {
+            Phase::Closed
+        };
+    };
     if state.open {
-        let progress = elapsed(state.since, now, COLLAPSIBLE_OPEN_MS);
+        let progress = elapsed(since, now, COLLAPSIBLE_OPEN_MS);
         if progress >= 1.0 {
             Phase::Open
         } else {
             Phase::Opening(progress)
         }
     } else {
-        let progress = elapsed(state.since, now, COLLAPSIBLE_CLOSE_MS);
+        let progress = elapsed(since, now, COLLAPSIBLE_CLOSE_MS);
         if progress >= 1.0 {
             Phase::Closed
         } else {
@@ -160,13 +161,13 @@ impl RenderOnce for Collapsible {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
         let reduced = cx.reduce_motion();
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         if let Some(target) = self.controlled
             && self.state.read(cx).open != target
         {
             self.state.update(cx, |state, cx| {
                 state.open = target;
-                state.since = Instant::now();
+                state.since = Some(now);
                 cx.notify();
             });
         }
@@ -230,7 +231,7 @@ impl RenderOnce for Collapsible {
                         let next = !open;
                         state.update(cx, |state, cx| {
                             state.open = next;
-                            state.since = Instant::now();
+                            state.since = Some(cx.background_executor().now());
                             cx.notify();
                         });
                         if let Some(handler) = on_toggle.clone() {

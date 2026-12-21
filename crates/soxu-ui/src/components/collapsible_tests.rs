@@ -116,6 +116,16 @@ fn geometry(samples: &Samples) -> Geometry {
     }
 }
 
+fn phase_at(cx: &mut TestAppContext, state: &Entity<CollapsibleState>) -> (Phase, Pixels) {
+    cx.read(|app| {
+        let state = state.read(app);
+        (
+            phase(state, app.background_executor().now(), app.reduce_motion()),
+            state.measured,
+        )
+    })
+}
+
 #[gpui::test]
 fn controlled_open_visibility_probe(cx: &mut TestAppContext) {
     let viewport = size(px(320.0), px(240.0));
@@ -167,15 +177,10 @@ fn controlled_open_visibility_probe(cx: &mut TestAppContext) {
         assert!(initial_measured > CONTENT, "首帧测量应包含正文和内边距");
         if reduced {
             assert_eq!(initial.visible, CONTENT, "减弱动效首帧无需历史测量");
-        }
-
-        if !reduced {
-            // 组件使用 std::time::Instant；虚拟执行器时钟无法推进它。
-            // 仅回拨本测试实体的计时起点，随后验证真实 render 已进入 Open。
-            state.update(cx, |state, cx| {
-                state.since = Instant::now() - Duration::from_millis(COLLAPSIBLE_OPEN_MS + 1);
-                cx.notify();
-            });
+        } else {
+            // 通过虚拟执行器时钟推进展开过渡，不触碰组件内部计时字段。
+            cx.executor()
+                .advance_clock(Duration::from_millis(COLLAPSIBLE_OPEN_MS + 1));
         }
         cx.run_until_parked();
         let mut callbacks = [0; 4];
@@ -193,18 +198,26 @@ fn controlled_open_visibility_probe(cx: &mut TestAppContext) {
         assert!(window.update(cx, |_, _, cx| cx.notify()).is_ok());
         cx.run_until_parked();
         let g = geometry(&samples);
-        let (phase, measured) = cx.read(|app| {
-            let state = state.read(app);
-            (
-                phase(state, Instant::now(), app.reduce_motion()),
-                state.measured,
-            )
-        });
+        let (phase, measured) = phase_at(cx, &state);
         eprintln!(
             "product reduced={reduced} settled: {before_geometry:?} -> {g:?}, phase={phase:?}, measured={measured:?}, callbacks={callbacks:?}, paints={before}->{}",
             samples.paints.get(),
         );
         assert_eq!(phase, Phase::Open);
+        if reduced {
+            assert_eq!(callbacks, [0; 4], "减弱动效不应请求补帧");
+        } else {
+            assert_eq!(
+                callbacks,
+                [1, 0, 0, 0],
+                "展开过渡仅首帧请求一次补帧，进入稳定 Open 后停止续帧"
+            );
+        }
+        let frames = window.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        let Ok(frames) = frames else {
+            panic!("虚拟窗口帧驱动失败")
+        };
+        assert_eq!(frames, 0, "稳定 Open 不应继续请求动画帧");
         assert!(samples.paints.get() > before, "宿主通知后须完成新一轮绘制");
         assert_eq!(g.layout, CONTENT);
         settled.push((reduced, g.visible));
@@ -307,32 +320,32 @@ fn fresh_collapsed_panel_stays_static_under_normal_motion(cx: &mut TestAppContex
     });
     cx.run_until_parked();
 
-    let (settled, now_phase, measured) = cx.read(|app| {
+    let (since_unset, now_phase, measured) = cx.read(|app| {
         let state = state.read(app);
-        let now = Instant::now();
         (
-            phase(
-                state,
-                state.since + Duration::from_millis(COLLAPSIBLE_CLOSE_MS),
-                false,
-            ),
-            phase(state, now, app.reduce_motion()),
+            state.since.is_none(),
+            phase(state, app.background_executor().now(), app.reduce_motion()),
             state.measured,
         )
     });
-    assert_eq!(
-        settled,
-        Phase::Closed,
-        "新建收起状态在首帧前也须保持 Closed"
-    );
+    assert!(since_unset, "初始收起态不应捕获计时起点");
     assert_eq!(now_phase, Phase::Closed, "新建收起首帧不得误入 Closing");
     assert_eq!(phase_opacity(now_phase), 0.0);
     assert_eq!(measured, px(0.0), "静止收起不应挂载正文测量");
     assert_eq!(samples.paints.get(), 0, "静止收起不应绘制正文");
-    let frames = window
-        .update(cx, |_, window, cx| window.simulate_next_frame(cx))
-        .expect("虚拟窗口帧驱动失败");
+    let frames = window.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    let Ok(frames) = frames else {
+        panic!("虚拟窗口帧驱动失败")
+    };
     assert_eq!(frames, 0, "静止收起不应请求动画帧");
+
+    // 推进虚拟时钟仍保持静止 Closed，不产生退场过渡。
+    cx.executor()
+        .advance_clock(Duration::from_millis(COLLAPSIBLE_CLOSE_MS + 1));
+    cx.run_until_parked();
+    let (later, _) = phase_at(cx, &state);
+    assert_eq!(later, Phase::Closed, "静止收起推进时间后仍为 Closed");
+    assert_eq!(samples.paints.get(), 0, "静止收起全程不绘制正文");
 }
 
 #[gpui::test]
@@ -352,34 +365,29 @@ fn normal_motion_opening_and_closing_match_height_and_opacity(cx: &mut TestAppCo
         samples: samples.clone(),
     });
     cx.run_until_parked();
-    let (initial_phase, initial_measured) = cx.read(|app| {
-        let state = state.read(app);
-        (
-            phase(state, Instant::now(), app.reduce_motion()),
-            state.measured,
-        )
-    });
+    let (initial_phase, initial_measured) = phase_at(cx, &state);
     assert!(
-        matches!(initial_phase, Phase::Opening(_)),
-        "展开首帧应进入 Opening，实际 {initial_phase:?}"
+        matches!(initial_phase, Phase::Opening(t) if t.abs() < 1e-6),
+        "展开首帧应处于 Opening(0)，实际 {initial_phase:?}"
     );
     assert!(initial_measured > CONTENT, "展开首帧应完成正文测高");
 
-    // 展开中段：高度按 ease_out_expo 裁切，不透明度随进度渐显。
-    state.update(cx, |state, cx| {
-        state.since = Instant::now() - Duration::from_millis(COLLAPSIBLE_OPEN_MS / 4);
-        cx.notify();
-    });
+    // 展开中段：仅推进虚拟时钟，高度按 ease_out_expo 裁切，不透明度随进度渐显。
+    let open_quarter = COLLAPSIBLE_OPEN_MS / 4;
+    cx.executor()
+        .advance_clock(Duration::from_millis(open_quarter));
+    state.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
-    let (opening, opening_opacity, measured) = cx.read(|app| {
-        let state = state.read(app);
-        let phase = phase(state, Instant::now(), app.reduce_motion());
-        (phase, phase_opacity(phase), state.measured)
-    });
+    let (opening, measured) = phase_at(cx, &state);
     let Phase::Opening(t) = opening else {
         panic!("展开中段应处于 Opening，实际 {opening:?}");
     };
-    assert!((0.15..0.45).contains(&t), "展开中段进度异常: {t}");
+    let expected_t = open_quarter as f32 / COLLAPSIBLE_OPEN_MS as f32;
+    assert!(
+        (t - expected_t).abs() < 1e-4,
+        "展开中段进度应等于虚拟时钟推进比例: 期望 {expected_t}，实际 {t}"
+    );
+    let opening_opacity = phase_opacity(opening);
     assert!(
         (opening_opacity - t).abs() < 1e-6,
         "展开不透明度应等于进度: {opening_opacity} vs {t}"
@@ -388,17 +396,17 @@ fn normal_motion_opening_and_closing_match_height_and_opacity(cx: &mut TestAppCo
     let expected_open_clip = measured_f32 * ease_out_expo(t);
     let visible_f32: f32 = geometry(&samples).visible.into();
     assert!(
-        (visible_f32 - expected_open_clip).abs() < 3.0,
+        (visible_f32 - expected_open_clip).abs() < 0.5,
         "展开裁切高度应遵循 ease_out_expo: 期望 {expected_open_clip}，实际 {visible_f32}"
     );
 
     // 展开完成：稳定展开由自然高度撑开，正文可点击。
-    state.update(cx, |state, cx| {
-        state.since = Instant::now() - Duration::from_millis(COLLAPSIBLE_OPEN_MS + 1);
-        cx.notify();
-    });
+    cx.executor().advance_clock(Duration::from_millis(
+        COLLAPSIBLE_OPEN_MS - open_quarter + 1,
+    ));
+    state.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
-    let settled = cx.read(|app| phase(state.read(app), Instant::now(), app.reduce_motion()));
+    let (settled, _) = phase_at(cx, &state);
     assert_eq!(settled, Phase::Open);
     assert_eq!(geometry(&samples).visible, CONTENT);
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
@@ -409,26 +417,27 @@ fn normal_motion_opening_and_closing_match_height_and_opacity(cx: &mut TestAppCo
     assert_eq!(samples.content_clicks.get(), 1, "展开正文是有效命中对照");
 
     // 开始收起：不透明度应从 1 渐隐且 inert 仍阻断正文点击。
-    window
-        .update(visual, |host, _, cx| {
-            if let Mode::Product { open, .. } = &mut host.mode {
-                *open = false;
-                cx.notify();
-            }
-        })
-        .expect("虚拟窗口更新失败");
+    assert!(
+        window
+            .update(visual, |host, _, cx| {
+                if let Mode::Product { open, .. } = &mut host.mode {
+                    *open = false;
+                    cx.notify();
+                }
+            })
+            .is_ok(),
+        "虚拟窗口更新失败"
+    );
     visual.run_until_parked();
-    let (closing_start, start_opacity) = cx.read(|app| {
-        let phase = phase(state.read(app), Instant::now(), app.reduce_motion());
-        (phase, phase_opacity(phase))
-    });
+    let (closing_start, _) = phase_at(cx, &state);
     let Phase::Closing(t_start) = closing_start else {
         panic!("收起首帧应处于 Closing，实际 {closing_start:?}");
     };
-    assert!(t_start < 0.5, "收起首帧进度应接近 0: {t_start}");
+    assert!(t_start.abs() < 1e-6, "收起首帧进度应为 0，实际 {t_start}");
+    let start_opacity = phase_opacity(closing_start);
     assert!(
-        start_opacity > 0.75,
-        "收起开始时应保持接近满不透明，实际 {start_opacity}"
+        (start_opacity - 1.0).abs() < 1e-6,
+        "收起开始时应保持满不透明，实际 {start_opacity}"
     );
     visual.simulate_click(content_center, Modifiers::none());
     assert_eq!(
@@ -438,20 +447,21 @@ fn normal_motion_opening_and_closing_match_height_and_opacity(cx: &mut TestAppCo
     );
 
     // 收起中段：高度与不透明度都从满值线性收向 0。
-    state.update(visual, |state, cx| {
-        state.since = Instant::now() - Duration::from_millis(COLLAPSIBLE_CLOSE_MS / 4);
-        cx.notify();
-    });
+    let close_quarter = COLLAPSIBLE_CLOSE_MS / 4;
+    cx.executor()
+        .advance_clock(Duration::from_millis(close_quarter));
+    state.update(visual, |_, cx| cx.notify());
     visual.run_until_parked();
-    let (mid, mid_opacity, measured) = cx.read(|app| {
-        let state = state.read(app);
-        let phase = phase(state, Instant::now(), app.reduce_motion());
-        (phase, phase_opacity(phase), state.measured)
-    });
+    let (mid, measured) = phase_at(cx, &state);
     let Phase::Closing(t) = mid else {
         panic!("收起中段应处于 Closing，实际 {mid:?}");
     };
-    assert!((0.15..0.4).contains(&t), "收起中段进度异常: {t}");
+    let expected_close_t = close_quarter as f32 / COLLAPSIBLE_CLOSE_MS as f32;
+    assert!(
+        (t - expected_close_t).abs() < 1e-4,
+        "收起中段进度应等于虚拟时钟推进比例: 期望 {expected_close_t}，实际 {t}"
+    );
+    let mid_opacity = phase_opacity(mid);
     assert!(
         (mid_opacity - (1.0 - t)).abs() < 1e-6,
         "收起不透明度应为 1 - t: {mid_opacity} vs {}",
@@ -461,33 +471,32 @@ fn normal_motion_opening_and_closing_match_height_and_opacity(cx: &mut TestAppCo
     let expected_close_clip = measured_f32 * (1.0 - t);
     let visible_f32: f32 = geometry(&samples).visible.into();
     assert!(
-        (visible_f32 - expected_close_clip).abs() < 3.0,
+        (visible_f32 - expected_close_clip).abs() < 0.5,
         "收起裁切高度应线性收拢: 期望 {expected_close_clip}，实际 {visible_f32}"
     );
     visual.simulate_click(content_center, Modifiers::none());
     assert_eq!(samples.content_clicks.get(), 1, "收起中段仍应阻断正文点击");
 
     // 收起完成：回到静止 Closed，卸载正文且不再请求动画帧。
-    state.update(visual, |state, cx| {
-        state.since = Instant::now() - Duration::from_millis(COLLAPSIBLE_CLOSE_MS + 1);
-        cx.notify();
-    });
+    cx.executor()
+        .advance_clock(Duration::from_millis(COLLAPSIBLE_CLOSE_MS));
+    state.update(visual, |_, cx| cx.notify());
     visual.run_until_parked();
-    let closed = cx.read(|app| {
-        let phase = phase(state.read(app), Instant::now(), app.reduce_motion());
-        (phase, phase_opacity(phase))
-    });
-    assert_eq!(closed, (Phase::Closed, 0.0));
+    let (closed, _) = phase_at(cx, &state);
+    assert_eq!(closed, Phase::Closed);
+    assert_eq!(phase_opacity(closed), 0.0);
     // 先排空动画期间各过渡帧排入的下一帧回调，再确认静止 Closed 不再续帧。
-    let pending = window
-        .update(visual, |_, window, cx| window.simulate_next_frame(cx))
-        .expect("虚拟窗口帧驱动失败");
+    let pending = window.update(visual, |_, window, cx| window.simulate_next_frame(cx));
+    let Ok(pending) = pending else {
+        panic!("虚拟窗口帧驱动失败")
+    };
     assert!(pending > 0, "过渡期间应排入过下一帧回调");
     visual.run_until_parked();
     let paints = samples.paints.get();
-    let frames = window
-        .update(visual, |_, window, cx| window.simulate_next_frame(cx))
-        .expect("虚拟窗口帧驱动失败");
+    let frames = window.update(visual, |_, window, cx| window.simulate_next_frame(cx));
+    let Ok(frames) = frames else {
+        panic!("虚拟窗口帧驱动失败")
+    };
     assert_eq!(frames, 0, "收起完成后不应继续请求动画帧");
     visual.run_until_parked();
     assert_eq!(samples.paints.get(), paints, "收起完成后正文应卸载");
