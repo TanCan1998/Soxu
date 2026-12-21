@@ -226,15 +226,36 @@ impl TimelineView {
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
 
-fn rendered_families(cx: &gpui::App) -> (gpui::SharedString, gpui::SharedString) {
-    let typography = soxu_ui::theme::typography::current(cx);
-    let code = typography.effective_code_family();
-    (typography.ui_family, code)
+/// 时间线渲染消费的排版签名字段；未消费字段（如 `ui_size_px`、`code_ligatures`）不参与比较。
+#[derive(PartialEq)]
+struct RenderedTypography {
+    ui_family: gpui::SharedString,
+    code_family: gpui::SharedString,
+    ui_line_height: f32,
+    code_size_px: f32,
+    tab_size: u8,
+    code_word_wrap: bool,
+    show_line_numbers: bool,
 }
 
-/// 工具卡伪命令行/输出预览与审批命令块共用的已解析有效代码字体族。
-fn resolved_code_family(cx: &gpui::App) -> gpui::SharedString {
-    soxu_ui::theme::typography::current(cx).effective_code_family()
+fn rendered_typography(cx: &gpui::App) -> RenderedTypography {
+    let typography = soxu_ui::theme::typography::current(cx);
+    let code_family = typography.effective_code_family();
+    RenderedTypography {
+        ui_family: typography.ui_family,
+        code_family,
+        ui_line_height: typography.ui_line_height,
+        code_size_px: typography.code_size_px,
+        tab_size: typography.tab_size,
+        code_word_wrap: typography.code_word_wrap,
+        show_line_numbers: typography.show_line_numbers,
+    }
+}
+
+/// 工具卡伪命令行/输出预览与审批命令块共用的已解析代码字体族与字号。
+fn resolved_code(cx: &gpui::App) -> (gpui::SharedString, f32) {
+    let typography = soxu_ui::theme::typography::current(cx);
+    (typography.effective_code_family(), typography.code_size_px)
 }
 
 impl TimelineView {
@@ -249,13 +270,13 @@ impl TimelineView {
         let snapshot_rows_len = snapshot.rows().len();
         cx.observe_global::<crate::theme::theme_state::ThemeState>(|_, cx| cx.notify())
             .detach();
-        // Markdown 正文/行内代码与工具卡伪命令行、输出预览、审批命令块都读取这两个
-        // 有效族；只有它们真的变化才使缓存的时间线重绘。
-        let mut families = rendered_families(cx);
+        // Markdown 正文/行内代码/代码块与工具卡、审批卡都读取这些排版字段；
+        // 只有消费字段真的变化才使缓存的时间线重绘。
+        let mut signature = rendered_typography(cx);
         cx.observe_global::<soxu_ui::TypographyConfig>(move |_, cx| {
-            let next = rendered_families(cx);
-            if next != families {
-                families = next;
+            let next = rendered_typography(cx);
+            if next != signature {
+                signature = next;
                 cx.notify();
             }
         })
@@ -576,8 +597,10 @@ pub(super) const CARD_FONT_SURFACE_APPROVAL_COMMAND: &str = "approval-command";
 
 #[cfg(test)]
 thread_local! {
-    /// 测试辅助：记录工具卡/审批卡各代码表面在真实渲染路径里实际采用的字体族。
+    /// 测试辅助：记录工具卡/审批卡各代码表面在真实渲染路径里实际采用的字体族与字号。
     static CARD_CODE_FAMILIES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), String>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+    static CARD_CODE_SIZES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), f32>> =
         const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
@@ -587,9 +610,13 @@ pub(super) fn record_card_code_family(
     row_id: RowId,
     surface: &'static str,
     family: &gpui::SharedString,
+    size_px: f32,
 ) {
     CARD_CODE_FAMILIES.with_borrow_mut(|families| {
         families.insert((view, row_id, surface), family.to_string());
+    });
+    CARD_CODE_SIZES.with_borrow_mut(|sizes| {
+        sizes.insert((view, row_id, surface), size_px);
     });
 }
 
@@ -603,49 +630,22 @@ pub(crate) fn rendered_card_code_family(
 }
 
 #[cfg(test)]
+pub(crate) fn rendered_card_code_size(
+    view: gpui::EntityId,
+    row_id: RowId,
+    surface: &'static str,
+) -> Option<f32> {
+    CARD_CODE_SIZES.with_borrow(|sizes| sizes.get(&(view, row_id, surface)).copied())
+}
+
+#[cfg(test)]
 pub(crate) fn clear_card_code_families() {
     CARD_CODE_FAMILIES.with_borrow_mut(BTreeMap::clear);
+    CARD_CODE_SIZES.with_borrow_mut(BTreeMap::clear);
 }
 
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         self.render_frame(window, cx)
     }
-}
-
-#[cfg(test)]
-#[gpui::test]
-fn markdown_font_changes_invalidate_timeline_only_when_rendered_families_change(
-    cx: &mut gpui::TestAppContext,
-) {
-    use soxu_ui::theme::typography::{self, TypographyConfig};
-
-    let mut fonts = TypographyConfig {
-        ui_family: "Inter".into(),
-        code_family: "Maple Mono".into(),
-        ..Default::default()
-    };
-    cx.update(|app| typography::set(fonts.clone(), app));
-    let timeline = cx.new(TimelineView::new);
-    let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
-    let count = redraws.clone();
-    let _observe = cx.update(|app| app.observe(&timeline, move |_, _| count.set(count.get() + 1)));
-
-    fonts.ui_family = "Noto Sans SC".into();
-    cx.update(|app| {
-        typography::set(fonts.clone(), app);
-        assert_eq!(
-            rendered_families(app),
-            ("Noto Sans SC".into(), "Maple Mono".into())
-        );
-    });
-    assert_eq!(redraws.get(), 1, "仅改正文族也必须使缓存失效");
-
-    fonts.code_follows_ui = true;
-    cx.update(|app| typography::set(fonts.clone(), app));
-    assert_eq!(redraws.get(), 2, "行内代码改为跟随时也使缓存失效");
-
-    fonts.code_family = "Fira Code".into();
-    cx.update(|app| typography::set(fonts, app));
-    assert_eq!(redraws.get(), 2, "跟随态的未使用代码族不影响渲染");
 }

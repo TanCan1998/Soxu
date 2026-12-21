@@ -19,7 +19,10 @@ pub mod vt;
 pub use buffer::{
     AppendOutcome, TERMINAL_BUFFER_MAX_BYTES, TERMINAL_RENDER_MAX_LINES, TerminalBuffer,
 };
-pub use keys::{CHAR_WIDTH_RATIO, LINE_HEIGHT_RATIO, size_for_area, size_of};
+pub use keys::{
+    CHAR_WIDTH_RATIO, LINE_HEIGHT_RATIO, TERMINAL_LINE_MIN_HEIGHT_PX, size_for_area,
+    size_for_area_with_font, size_of,
+};
 pub use state::{PtySessionView, PtyState, TerminalState, close_reason_label};
 pub(crate) use view::TerminalGate;
 pub use vt::{TermCell, TermColor, TermLine, TermSpan, parse_document, render_lines};

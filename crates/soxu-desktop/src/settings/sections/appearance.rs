@@ -137,7 +137,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_LINE_HEIGHT,
         e2::SETTING_LINE_HEIGHT,
-        Some(e2::FONT_PREVIEW_ONLY),
+        Some(e2::LINE_HEIGHT_HINT),
         &LINE_HEIGHT_LABELS,
         selected,
         52.0,

@@ -204,7 +204,9 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let measured = crate::right_panel::terminal::size_for_area(width, height);
+        let font_px = soxu_ui::theme::typography::current(cx).code_size_px;
+        let measured =
+            crate::right_panel::terminal::size_for_area_with_font(width, height, font_px);
         // 缓存命中没有第二次预绘制；只对新尺寸派发，近似尺寸由 reducer 死区滤除。
         if !self.state.right_panel.terminal.accepts_input()
             || !self.state.overlay.right_drawer_open() && !self.state.inspector.visible

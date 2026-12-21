@@ -686,6 +686,11 @@ pub enum MsgKey {
     LegacyE2CodeIndependent,
     LegacyE2Follow,
     LegacyE2CodeFollowDisabledHint,
+    LegacyE2LineHeightHint,
+    LegacyE2CodeSizeHint,
+    LegacyE2TabSizeHint,
+    LegacyE2LineNumbersHint,
+    LegacyE2WrapHint,
     LegacyE2FontPreviewUi,
     LegacyE2FontPreviewCode,
     LegacyE2Minutes5,
@@ -1501,7 +1506,7 @@ pub enum MsgKey {
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1488] = [
+    pub const ALL: [MsgKey; 1493] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -2179,6 +2184,11 @@ impl MsgKey {
         MsgKey::LegacyE2CodeIndependent,
         MsgKey::LegacyE2Follow,
         MsgKey::LegacyE2CodeFollowDisabledHint,
+        MsgKey::LegacyE2LineHeightHint,
+        MsgKey::LegacyE2CodeSizeHint,
+        MsgKey::LegacyE2TabSizeHint,
+        MsgKey::LegacyE2LineNumbersHint,
+        MsgKey::LegacyE2WrapHint,
         MsgKey::LegacyE2FontPreviewUi,
         MsgKey::LegacyE2FontPreviewCode,
         MsgKey::LegacyE2Minutes5,
@@ -3732,6 +3742,11 @@ impl MsgKey {
             MsgKey::LegacyE2CodeIndependent => "legacy.e2.code_independent",
             MsgKey::LegacyE2Follow => "legacy.e2.follow",
             MsgKey::LegacyE2CodeFollowDisabledHint => "legacy.e2.code_follow_disabled_hint",
+            MsgKey::LegacyE2LineHeightHint => "legacy.e2.line_height_hint",
+            MsgKey::LegacyE2CodeSizeHint => "legacy.e2.code_size_hint",
+            MsgKey::LegacyE2TabSizeHint => "legacy.e2.tab_size_hint",
+            MsgKey::LegacyE2LineNumbersHint => "legacy.e2.line_numbers_hint",
+            MsgKey::LegacyE2WrapHint => "legacy.e2.wrap_hint",
             MsgKey::LegacyE2FontPreviewUi => "legacy.e2.font_preview_ui",
             MsgKey::LegacyE2FontPreviewCode => "legacy.e2.font_preview_code",
             MsgKey::LegacyE2Minutes5 => "legacy.e2.minutes_5",
@@ -4643,7 +4658,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1493] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -5709,6 +5724,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
         "legacy.e2.code_independent",
         MsgKey::LegacyE2CodeIndependent,
     ),
+    ("legacy.e2.code_size_hint", MsgKey::LegacyE2CodeSizeHint),
     (
         "legacy.e2.commit_body_placeholder",
         MsgKey::LegacyE2CommitBodyPlaceholder,
@@ -6168,6 +6184,11 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
     (
         "legacy.e2.lan_address_redacted",
         MsgKey::LegacyE2LanAddressRedacted,
+    ),
+    ("legacy.e2.line_height_hint", MsgKey::LegacyE2LineHeightHint),
+    (
+        "legacy.e2.line_numbers_hint",
+        MsgKey::LegacyE2LineNumbersHint,
     ),
     ("legacy.e2.locale_hint", MsgKey::LegacyE2LocaleHint),
     ("legacy.e2.minutes_15", MsgKey::LegacyE2Minutes15),
@@ -6826,6 +6847,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
         MsgKey::LegacyE2SurfaceTerminal,
     ),
     ("legacy.e2.tab_four_spaces", MsgKey::LegacyE2TabFourSpaces),
+    ("legacy.e2.tab_size_hint", MsgKey::LegacyE2TabSizeHint),
     ("legacy.e2.tab_two_spaces", MsgKey::LegacyE2TabTwoSpaces),
     (
         "legacy.e2.terminal_input_sent",
@@ -6911,6 +6933,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
         "legacy.e2.worktree_sibling",
         MsgKey::LegacyE2WorktreeSibling,
     ),
+    ("legacy.e2.wrap_hint", MsgKey::LegacyE2WrapHint),
     ("legacy.e2.yes", MsgKey::LegacyE2Yes),
     ("legacy.modals.cache_hit", MsgKey::LegacyModalsCacheHit),
     (
@@ -9192,7 +9215,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1488] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1488] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1493] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9928,6 +9951,10 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1488] = [
         "legacy.e2.code_independent",
         "独立设置行内代码和样张字体；未安装时由系统字体替代",
     ),
+    (
+        "legacy.e2.code_size_hint",
+        "代码块、Diff、终端与卡片命令字号即时生效",
+    ),
     ("legacy.e2.commit_body_placeholder", "提交正文（可选）"),
     ("legacy.e2.commit_execute", "立即提交"),
     ("legacy.e2.commit_execute_failed", "执行提交失败"),
@@ -10206,6 +10233,14 @@ println!(\"{message}\");",
     ("legacy.e2.inbox_title", "待处理分诊"),
     ("legacy.e2.inbox_ungrouped", "未归组"),
     ("legacy.e2.lan_address_redacted", "内网地址已折叠"),
+    (
+        "legacy.e2.line_height_hint",
+        "三档行距即时作用于 Markdown 正文与标题段落",
+    ),
+    (
+        "legacy.e2.line_numbers_hint",
+        "代码块与 Diff 行号槽即时显隐",
+    ),
     (
         "legacy.e2.locale_hint",
         "可扩展语言注册表；点击切换并随偏好持久化",
@@ -10569,6 +10604,10 @@ println!(\"{message}\");",
     ("legacy.e2.surface_sidebar", "侧栏/导航轨"),
     ("legacy.e2.surface_terminal", "终端与命令输出"),
     ("legacy.e2.tab_four_spaces", "4 空格"),
+    (
+        "legacy.e2.tab_size_hint",
+        "代码块、Diff 与工具卡输出按制表符停靠位展开 Tab",
+    ),
     ("legacy.e2.tab_two_spaces", "2 空格"),
     ("legacy.e2.terminal_input_sent", "终端输入已投递"),
     ("legacy.e2.terminal_open_failed", "打开终端失败"),
@@ -10615,6 +10654,10 @@ println!(\"{message}\");",
     ),
     ("legacy.e2.worktree_central", "集中管理"),
     ("legacy.e2.worktree_sibling", "同级目录"),
+    (
+        "legacy.e2.wrap_hint",
+        "代码块开启时自动折行，关闭时由底部横滚条承接",
+    ),
     ("legacy.e2.yes", "是"),
     ("legacy.modals.cache_hit", "共享构建缓存命中"),
     (
@@ -12128,7 +12171,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1488] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1493] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12876,6 +12919,10 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1488] = [
         "legacy.e2.code_independent",
         "獨立設定行內程式碼和樣張字型；未安裝時由系統字型替代",
     ),
+    (
+        "legacy.e2.code_size_hint",
+        "程式碼區塊、Diff、終端與卡片命令字級即時生效",
+    ),
     ("legacy.e2.commit_body_placeholder", "提交正文（選填）"),
     ("legacy.e2.commit_execute", "立即提交"),
     ("legacy.e2.commit_execute_failed", "執行提交失敗"),
@@ -13154,6 +13201,14 @@ println!(\"{message}\");",
     ("legacy.e2.inbox_title", "待處理分診"),
     ("legacy.e2.inbox_ungrouped", "未歸組"),
     ("legacy.e2.lan_address_redacted", "內網位址已摺疊"),
+    (
+        "legacy.e2.line_height_hint",
+        "三檔行距即時作用於 Markdown 正文與標題段落",
+    ),
+    (
+        "legacy.e2.line_numbers_hint",
+        "程式碼區塊與 Diff 行號槽即時顯示或隱藏",
+    ),
     (
         "legacy.e2.locale_hint",
         "可擴充語言登錄表；點擊切換並隨偏好持久化",
@@ -13526,6 +13581,10 @@ println!(\"{message}\");",
     ("legacy.e2.surface_sidebar", "側欄/導覽軌"),
     ("legacy.e2.surface_terminal", "終端機與命令輸出"),
     ("legacy.e2.tab_four_spaces", "4 空格"),
+    (
+        "legacy.e2.tab_size_hint",
+        "程式碼區塊、Diff 與工具卡輸出依定位字元停駐位展開 Tab",
+    ),
     ("legacy.e2.tab_two_spaces", "2 空格"),
     ("legacy.e2.terminal_input_sent", "終端機輸入已投遞"),
     ("legacy.e2.terminal_open_failed", "開啟終端機失敗"),
@@ -13575,6 +13634,10 @@ println!(\"{message}\");",
     ),
     ("legacy.e2.worktree_central", "集中管理"),
     ("legacy.e2.worktree_sibling", "同級目錄"),
+    (
+        "legacy.e2.wrap_hint",
+        "程式碼區塊開啟時自動折行，關閉時由底部橫向捲軸承接",
+    ),
     ("legacy.e2.yes", "是"),
     ("legacy.modals.cache_hit", "共用建置快取命中"),
     (
@@ -15124,7 +15187,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1488] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1493] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -15996,6 +16059,10 @@ pub const EN_US_MESSAGES: [(&str, &str); 1488] = [
         "Choose a font for inline code and the sample. Missing fonts use a system fallback",
     ),
     (
+        "legacy.e2.code_size_hint",
+        "Code block, Diff, terminal and card command font sizes update immediately",
+    ),
+    (
         "legacy.e2.commit_body_placeholder",
         "Commit body (optional)",
     ),
@@ -16345,6 +16412,14 @@ println!(\"{message}\");",
     ("legacy.e2.inbox_title", "Pending triage"),
     ("legacy.e2.inbox_ungrouped", "Ungrouped"),
     ("legacy.e2.lan_address_redacted", "LAN addresses redacted"),
+    (
+        "legacy.e2.line_height_hint",
+        "All three line-height modes apply immediately to Markdown body and heading paragraphs",
+    ),
+    (
+        "legacy.e2.line_numbers_hint",
+        "Code block and Diff line-number gutters show or hide immediately",
+    ),
     (
         "legacy.e2.locale_hint",
         "Extensible locale registry; click to switch and persist with preferences",
@@ -16861,6 +16936,10 @@ println!(\"{message}\");",
     ("legacy.e2.surface_sidebar", "Sidebar / nav rail"),
     ("legacy.e2.surface_terminal", "Terminal & command output"),
     ("legacy.e2.tab_four_spaces", "4 spaces"),
+    (
+        "legacy.e2.tab_size_hint",
+        "Code blocks, Diff and tool-card output expand tabs to tab stops",
+    ),
     ("legacy.e2.tab_two_spaces", "2 spaces"),
     ("legacy.e2.terminal_input_sent", "Terminal input delivered"),
     ("legacy.e2.terminal_open_failed", "Failed to open terminal"),
@@ -16928,6 +17007,10 @@ println!(\"{message}\");",
     ),
     ("legacy.e2.worktree_central", "Centralized"),
     ("legacy.e2.worktree_sibling", "Sibling directory"),
+    (
+        "legacy.e2.wrap_hint",
+        "Code blocks wrap automatically when enabled; the bottom horizontal scrollbar takes over when disabled",
+    ),
     ("legacy.e2.yes", "Yes"),
     ("legacy.modals.cache_hit", "Shared build cache hit"),
     (

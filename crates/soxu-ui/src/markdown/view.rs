@@ -71,8 +71,9 @@ impl RenderOnce for MarkdownView {
             palette,
             code_family: fonts.effective_code_family(),
             ui_family: fonts.ui_family,
+            line_height: fonts.ui_line_height,
             body: px(tokens::typography::TEXT_BODY_PX),
-            row: px(tokens::typography::TEXT_BODY_PX * 1.6),
+            row: px(tokens::typography::TEXT_BODY_PX * fonts.ui_line_height),
             on_link: self.on_link_click.clone(),
             selection: None,
             on_selection: self.on_selection_change.clone(),
@@ -161,6 +162,7 @@ struct BlockContext {
     palette: Palette,
     ui_family: SharedString,
     code_family: SharedString,
+    line_height: f32,
     body: Pixels,
     row: Pixels,
     on_link: Option<LinkHandler>,
@@ -200,7 +202,7 @@ fn block_element(
                     ctx,
                     style,
                     px(size),
-                    px(size * 1.6),
+                    px(size * ctx.line_height),
                 ))
                 .into_any_element()
         }
@@ -230,6 +232,7 @@ fn block_element(
                     "•".to_string()
                 };
                 let item_id = SharedString::from(format!("{id:?}-i{index}"));
+                let marker_id = SharedString::from(format!("{id:?}-li-marker-{index}"));
                 let mut column = div().flex().flex_col().gap(px(4.0)).min_w_0();
                 for (block_index, inner) in item.into_iter().enumerate() {
                     column = column.child(block_element(
@@ -243,12 +246,16 @@ fn block_element(
                 list = list.child(
                     div()
                         .flex()
+                        .items_start()
                         .gap(px(8.0))
                         .min_w_0()
                         .child(
                             div()
+                                .id(marker_id)
+                                .debug_selector(|| "markdown-list-marker".to_owned())
                                 .w(px(20.0))
                                 .flex_shrink_0()
+                                .line_height(ctx.row)
                                 .text_color(palette.text_tertiary)
                                 .child(marker),
                         )

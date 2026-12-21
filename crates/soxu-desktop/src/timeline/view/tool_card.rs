@@ -11,7 +11,7 @@ use crate::timeline::model::{RowId, TimelineRow, ToolTarget};
 use crate::timeline::text;
 
 use super::TimelineView;
-use super::resolved_code_family;
+use super::resolved_code;
 use super::widgets::{activate, card_button, tool_icon, tool_tile};
 #[cfg(test)]
 use super::{
@@ -166,7 +166,7 @@ impl TimelineView {
             );
         }
 
-        let code_family = resolved_code_family(cx);
+        let (code_family, code_size) = resolved_code(cx);
         if !target.pseudo_lines.is_empty() {
             #[cfg(test)]
             record_card_code_family(
@@ -174,6 +174,7 @@ impl TimelineView {
                 row_id,
                 CARD_FONT_SURFACE_TOOL_PSEUDO,
                 &code_family,
+                code_size,
             );
             let mut lines = div()
                 .flex()
@@ -183,7 +184,7 @@ impl TimelineView {
                 .rounded(px(radius::RADIUS_XS_PX))
                 .bg(output_surface(palette, target))
                 .font_family(code_family.clone())
-                .text_size(px(crate::timeline::geometry::TEXT_CAPTION_PX))
+                .text_size(px(code_size))
                 .text_color(palette.text_primary);
             for line in &target.pseudo_lines {
                 lines = lines.child(line.clone());
@@ -207,6 +208,7 @@ impl TimelineView {
                 row_id,
                 CARD_FONT_SURFACE_TOOL_PREVIEW,
                 &code_family,
+                code_size,
             );
             details = details.child(
                 div()
@@ -227,7 +229,7 @@ impl TimelineView {
                                 .p(px(spacing::SPACE_2_PX))
                                 .rounded(px(radius::RADIUS_XS_PX))
                                 .bg(output_surface(palette, target))
-                                .text_size(px(crate::timeline::geometry::TEXT_CAPTION_PX))
+                                .text_size(px(code_size))
                                 .text_color(palette.text_primary)
                                 .child(CodeView::new_with_family(
                                     ("tool-output-code", row_id as usize),

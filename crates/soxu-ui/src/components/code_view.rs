@@ -1,11 +1,19 @@
 //! 代码视图：保留语法令牌，交给 GPUI 按真实宽度整形与换行。
 
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div, font, px,
+    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div,
+    font, prelude::FluentBuilder, px,
 };
 
+use crate::scrollbar::{ScrollbarState, horizontal};
+use crate::theme::typography;
 use crate::theme::{Palette, state, tokens};
+
+/// 等宽数字字宽与代码字号的比例（用于行号槽宽度估算）。
+const MONO_CHAR_WIDTH_RATIO: f32 = 0.6;
+/// 行号槽最小位数保底。
+const MIN_GUTTER_DIGITS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeRole {
@@ -98,6 +106,42 @@ thread_local! {
 }
 
 #[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+struct CodeViewStyle {
+    size_px: f32,
+    line_height_px: f32,
+    wrap: bool,
+    show_line_numbers: bool,
+    tab_width: usize,
+    gutter_width_px: f32,
+    line_numbers: Vec<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RENDERED_CODE_STYLES: std::cell::RefCell<Vec<CodeViewStyle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static RENDERED_SCROLL_HANDLES: std::cell::RefCell<Vec<ScrollHandle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn clear_rendered_code_styles() {
+    RENDERED_CODE_STYLES.with_borrow_mut(Vec::clear);
+    RENDERED_SCROLL_HANDLES.with_borrow_mut(Vec::clear);
+}
+
+#[cfg(test)]
+fn rendered_code_styles() -> Vec<CodeViewStyle> {
+    RENDERED_CODE_STYLES.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+fn last_rendered_scroll_handle() -> Option<ScrollHandle> {
+    RENDERED_SCROLL_HANDLES.with_borrow(|handles| handles.last().cloned())
+}
+
+#[cfg(test)]
 fn clear_rendered_code_families() {
     RENDERED_CODE_FAMILIES.with_borrow_mut(|(roots, runs)| {
         roots.clear();
@@ -115,36 +159,82 @@ fn rendered_code_families() -> (Vec<String>, Vec<String>) {
     })
 }
 
+/// 按 `tab_width` 把各行内 Tab 展开为空格，同时保留每个输入片段的角色边界。
+///
+/// 列号跨片段连续累计，换行符重置列号；返回的每个 run 长度为展开后该片段的
+/// UTF-8 字节数，拼接后恰好等于 `text` 的完整字节长度。
+fn expanded_runs(spans: &[CodeSpan], tab_width: usize) -> (String, Vec<(usize, CodeRole)>) {
+    let width = tab_width.max(1);
+    let mut column = 0usize;
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        let mut expanded = String::with_capacity(span.text.len());
+        let mut changed = false;
+        for ch in span.text.chars() {
+            if ch == '\t' {
+                changed = true;
+                let spaces = width - (column % width);
+                for _ in 0..spaces {
+                    expanded.push(' ');
+                }
+                column += spaces;
+            } else {
+                expanded.push(ch);
+                column = if ch == '\n' {
+                    0
+                } else {
+                    column.saturating_add(1)
+                };
+            }
+        }
+        let chunk = if changed {
+            expanded
+        } else {
+            span.text.to_string()
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        text.push_str(&chunk);
+        runs.push((chunk.len(), span.role));
+    }
+    (text, runs)
+}
+
 fn styled_line(
     spans: &[CodeSpan],
     palette: &Palette,
     family: &SharedString,
+    tab_width: usize,
 ) -> (StyledText, SharedString) {
-    let mut text = String::new();
-    let mut runs = Vec::with_capacity(spans.len());
-    for span in spans.iter().filter(|span| !span.text.is_empty()) {
-        text.push_str(&span.text);
+    let (text, runs) = expanded_runs(spans, tab_width);
+    let mut styled_runs = Vec::with_capacity(runs.len());
+    for (len, role) in runs {
         let run_font = font(family.clone());
         #[cfg(test)]
         RENDERED_CODE_FAMILIES.with_borrow_mut(|(_, rendered)| {
             rendered.push(run_font.family.clone());
         });
-        runs.push(TextRun {
-            len: span.text.len(),
+        styled_runs.push(TextRun {
+            len,
             font: run_font,
-            color: if span.role.is_diff() {
+            color: if role.is_diff() {
                 CodeRole::Plain
             } else {
-                span.role
+                role
             }
             .color(palette),
-            background_color: span.role.is_diff().then(|| span.role.color(palette)),
+            background_color: role.is_diff().then(|| role.color(palette)),
             underline: None,
             strikethrough: None,
         });
     }
     let text = SharedString::from(text);
-    (StyledText::new(text.clone()).with_runs(runs), text)
+    (StyledText::new(text.clone()).with_runs(styled_runs), text)
 }
 
 /// 只读代码表面：`lines` 的每一行由若干着色片段组成。
@@ -179,177 +269,208 @@ impl CodeView {
     }
 }
 
+/// 行号槽位数：按总行数位数并保留最小保底。
+fn gutter_digits(line_count: usize) -> usize {
+    line_count.max(1).to_string().len().max(MIN_GUTTER_DIGITS)
+}
+
+/// 行号槽宽度：按当前字号、最大位数与左右内边距动态计算。
+fn gutter_width(size_px: f32, line_count: usize) -> gpui::Pixels {
+    px(
+        size_px.max(1.0) * MONO_CHAR_WIDTH_RATIO * gutter_digits(line_count) as f32
+            + tokens::spacing::SPACE_2_PX,
+    )
+}
+
+fn line_number_gutter(
+    index: usize,
+    label: &str,
+    width: gpui::Pixels,
+    line_height: gpui::Pixels,
+    palette: &Palette,
+    fill_column: bool,
+) -> Stateful<Div> {
+    div()
+        .id(("code-view-gutter", index))
+        .debug_selector(move || format!("code-view-gutter:{index}"))
+        .flex_none()
+        .flex()
+        .justify_end()
+        .items_start()
+        .when(fill_column, |gutter| gutter.w_full())
+        .when(!fill_column, |gutter| gutter.w(width))
+        .h(line_height)
+        .line_height(line_height)
+        .px(px(tokens::spacing::SPACE_1_PX))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_color(palette.text_tertiary)
+        .child(label.to_owned())
+}
+
 impl RenderOnce for CodeView {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
+        let typography = typography::current(cx);
         let CodeView {
             id,
             lines,
             font_family,
         } = self;
-        let family = font_family
-            .unwrap_or_else(|| crate::theme::typography::current(cx).effective_code_family());
+        let family = font_family.unwrap_or_else(|| typography.effective_code_family());
+        let size_px = typography.code_size_px;
+        let line_height = typography.code_line_height();
+        let wrap = typography.code_word_wrap;
+        let show_numbers = typography.show_line_numbers;
+        let tab_width = typography.tab_width();
+        let numbers: Vec<String> = (1..=lines.len()).map(|index| index.to_string()).collect();
+        let gutter_width = gutter_width(size_px, lines.len());
+        #[cfg(test)]
+        {
+            let line_numbers = if show_numbers {
+                numbers.clone()
+            } else {
+                Vec::new()
+            };
+            RENDERED_CODE_STYLES.with_borrow_mut(|styles| {
+                styles.push(CodeViewStyle {
+                    size_px,
+                    line_height_px: line_height.as_f32(),
+                    wrap,
+                    show_line_numbers: show_numbers,
+                    tab_width,
+                    gutter_width_px: gutter_width.as_f32(),
+                    line_numbers,
+                });
+            });
+        }
         #[cfg(test)]
         RENDERED_CODE_FAMILIES.with_borrow_mut(|(roots, _)| roots.push(family.clone()));
-        div()
-            .id(id)
+        let root = div()
+            .id(id.clone())
+            .debug_selector(|| "code-view-root".to_owned())
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .font_family(family.clone())
-            .text_size(px(tokens::typography::FONT_CODE_SIZE_PX))
-            .line_height(px(tokens::typography::FONT_CODE_SIZE_PX * 1.55))
-            .whitespace_normal()
-            .children(lines.iter().enumerate().map(|(index, spans)| {
-                let (line, text) = styled_line(spans, &palette, &family);
-                div()
+            .text_size(px(size_px))
+            .line_height(line_height)
+            .when(wrap, |root| root.whitespace_normal())
+            .when(!wrap, |root| root.whitespace_nowrap());
+        if wrap {
+            let rows = lines.iter().enumerate().map(|(index, spans)| {
+                let (line, text) = styled_line(spans, &palette, &family, tab_width);
+                let row = div()
                     .id(("code-logical-line", index))
+                    .debug_selector(move || format!("code-view-line:{index}"))
                     .role(Role::Label)
                     .aria_label(text)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .w_full()
+                    .min_w_0();
+                let row = if show_numbers {
+                    let label = numbers.get(index).map(String::as_str).unwrap_or_default();
+                    row.child(line_number_gutter(
+                        index,
+                        label,
+                        gutter_width,
+                        line_height,
+                        &palette,
+                        false,
+                    ))
+                } else {
+                    row
+                };
+                row.child(div().flex_1().min_w_0().child(line))
+            });
+            root.child(
+                div()
+                    .flex()
+                    .flex_col()
                     .w_full()
                     .min_w_0()
-                    .child(line)
-            }))
+                    .whitespace_normal()
+                    .children(rows),
+            )
+            .into_any_element()
+        } else {
+            let saved = window.use_keyed_state(id.clone(), cx, |_, _| {
+                (ScrollHandle::new(), ScrollbarState::new())
+            });
+            let (handle, bar_state) = saved.read(cx).clone();
+            #[cfg(test)]
+            RENDERED_SCROLL_HANDLES.with_borrow_mut(|handles| handles.push(handle.clone()));
+            let rows = lines.iter().enumerate().map(|(index, spans)| {
+                let (line, text) = styled_line(spans, &palette, &family, tab_width);
+                div()
+                    .id(("code-logical-line", index))
+                    .debug_selector(move || format!("code-view-line:{index}"))
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .flex_none()
+                    .h(line_height)
+                    .line_height(line_height)
+                    .min_w_0()
+                    .child(div().flex_none().child(line))
+            });
+            let scroll = div()
+                .id(format!("code-view-scroll:{id:?}"))
+                .debug_selector(|| "code-view-horizontal-scroll".to_owned())
+                .flex()
+                .flex_col()
+                .items_start()
+                .w_full()
+                .min_w_0()
+                .whitespace_nowrap()
+                .overflow_x_scroll()
+                .track_scroll(&handle)
+                .children(rows);
+            let scroller = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(scroll)
+                .child(
+                    div()
+                        .id("code-view-horizontal-bar")
+                        .debug_selector(|| "code-view-horizontal-bar".to_owned())
+                        .relative()
+                        .w_full()
+                        .child(horizontal(&handle, &bar_state)),
+                );
+            let body = div().flex().flex_row().items_start().w_full().min_w_0();
+            let body = if show_numbers {
+                let gutter = div()
+                    .id("code-view-gutter-column")
+                    .debug_selector(|| "code-view-gutter-column".to_owned())
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .w(gutter_width)
+                    .bg(palette.surface_terminal)
+                    .overflow_hidden()
+                    .children((0..lines.len()).map(|index| {
+                        let label = numbers.get(index).map(String::as_str).unwrap_or_default();
+                        line_number_gutter(index, label, gutter_width, line_height, &palette, true)
+                    }));
+                body.child(gutter).child(scroller)
+            } else {
+                body.child(scroller)
+            };
+            root.child(body).into_any_element()
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{Context, Render};
-    use std::{cell::Cell, rc::Rc};
-
-    struct Fixture(Rc<Cell<bool>>);
-
-    impl Render for Fixture {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let prefix = "中英混排ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(8);
-            let spans = [
-                CodeSpan::new(prefix.clone(), CodeRole::Plain),
-                CodeSpan::new("可读末尾", CodeRole::Keyword),
-            ];
-            let mono = SharedString::from(tokens::typography::FONT_MONO);
-            let (line, _) = styled_line(&spans, &state::current(cx).palette(), &mono);
-            let layout = line.layout().clone();
-            let result = self.0.clone();
-            div()
-                .w(px(140.0))
-                .whitespace_normal()
-                .text_size(px(13.0))
-                .child(line)
-                .child(crate::measure::PrepaintMeasure::new(move |_, _, _| {
-                    if let (Some(first), Some(tail)) = (
-                        layout.position_for_index(0),
-                        layout.position_for_index(prefix.len()),
-                    ) {
-                        let bounds = layout.bounds();
-                        result.set(
-                            tail.y > first.y && tail.y < bounds.bottom() && tail.x < bounds.right(),
-                        );
-                    }
-                }))
-        }
-    }
-
-    #[gpui::test]
-    fn mixed_code_tail_wraps_inside_the_layout(cx: &mut gpui::TestAppContext) {
-        let wrapped = Rc::new(Cell::new(false));
-        let (_, window) = cx.add_window_view(|_, _| Fixture(wrapped.clone()));
-        window.run_until_parked();
-        assert!(wrapped.get());
-    }
-
-    struct CodeHost {
-        explicit_family: Option<&'static str>,
-    }
-
-    impl Render for CodeHost {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let lines = vec![vec![
-                CodeSpan::new("默认等宽", CodeRole::Plain),
-                CodeSpan::new("显式覆盖", CodeRole::Keyword),
-            ]];
-            let view = match self.explicit_family {
-                Some(family) => CodeView::new_with_family("code-view-family", lines, family),
-                None => CodeView::new("code-view-family", lines),
-            };
-            div().w(px(400.0)).child(view)
-        }
-    }
-
-    #[gpui::test]
-    fn default_code_view_uses_default_mono_without_global_typography(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        clear_rendered_code_families();
-        let (_, window) = cx.add_window_view(|_, _| CodeHost {
-            explicit_family: None,
-        });
-        window.run_until_parked();
-        let (roots, runs) = rendered_code_families();
-        let expected = tokens::typography::FONT_MONO;
-        assert!(
-            !roots.is_empty() && roots.iter().all(|family| family == expected),
-            "未安装全局配置时根节点必须沿用 FONT_MONO，实际：{roots:?}"
-        );
-        assert!(
-            !runs.is_empty() && runs.iter().all(|family| family == expected),
-            "未安装全局配置时每个 TextRun 必须沿用 FONT_MONO，实际：{runs:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn default_code_view_follows_global_code_family_and_follow_ui(cx: &mut gpui::TestAppContext) {
-        use crate::theme::typography::{self, TypographyConfig};
-
-        let mut config = TypographyConfig {
-            ui_family: "IBM Plex Sans".into(),
-            code_family: "Maple Mono".into(),
-            code_follows_ui: false,
-            ..Default::default()
-        };
-        for expected in ["Maple Mono", "IBM Plex Sans", "Fira Code"] {
-            if expected == "IBM Plex Sans" {
-                config.code_follows_ui = true;
-            } else if expected == "Fira Code" {
-                config.code_follows_ui = false;
-                config.code_family = "Fira Code".into();
-            }
-            clear_rendered_code_families();
-            cx.update(|cx| typography::set(config.clone(), cx));
-            let (_, window) = cx.add_window_view(|_, _| CodeHost {
-                explicit_family: None,
-            });
-            window.run_until_parked();
-            let (roots, runs) = rendered_code_families();
-            assert!(
-                !roots.is_empty() && roots.iter().all(|family| family == expected),
-                "默认 CodeView 根节点必须采用 {expected}，实际：{roots:?}"
-            );
-            assert!(
-                !runs.is_empty() && runs.iter().all(|family| family == expected),
-                "默认 CodeView 每个 TextRun 必须采用 {expected}，实际：{runs:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn explicit_code_view_family_applies_to_root_and_text_runs(cx: &mut gpui::TestAppContext) {
-        clear_rendered_code_families();
-        let (_, window) = cx.add_window_view(|_, _| CodeHost {
-            explicit_family: Some("Maple Mono"),
-        });
-        window.run_until_parked();
-        let (roots, runs) = rendered_code_families();
-        assert!(
-            !roots.is_empty() && roots.iter().all(|family| family == "Maple Mono"),
-            "显式字体族必须作用于 CodeView 根节点，实际：{roots:?}"
-        );
-        assert!(
-            runs.len() >= 2 && runs.iter().all(|family| family == "Maple Mono"),
-            "显式字体族必须同时写入每个 StyledText TextRun，实际：{runs:?}"
-        );
-    }
-}
+#[path = "code_view_tests.rs"]
+mod tests;

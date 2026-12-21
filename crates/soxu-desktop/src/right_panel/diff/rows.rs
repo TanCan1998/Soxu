@@ -2,10 +2,6 @@
 //!
 //! 全部行等高（[`DIFF_ROW_HEIGHT_PX`]），因为补丁区跑在 `uniform_list` 里：
 //! 等高是虚拟化正确性的前提，行内批注以徽标形式出现，输入条固定在列表上方。
-
-use gpui::{AnyElement, App, Context, Div, Entity, SharedString, div, prelude::*, px};
-use soxu_ui::{Icon, a11y::A11yExt, text_input::TextField, theme::typography as font};
-
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::PanelHost;
 use crate::right_panel::RightPanelCommand;
@@ -14,16 +10,16 @@ use crate::right_panel::diff::DIFF_ROW_HEIGHT_PX;
 use crate::right_panel::diff::annotations::{AnnotationKey, AnnotationTarget};
 use crate::right_panel::diff::model::CheckpointListState;
 use crate::right_panel::diff::parse::{
-    DiffLine, DiffLineKind, DiffSide, format_gutter, gutter_side_width_px,
+    DiffLine, DiffLineKind, DiffSide, expand_diff_tabs, format_gutter, gutter_width_px,
 };
 use crate::right_panel::widgets;
 use crate::right_panel::{RowClick, cmd, on_row_click};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
-
+use gpui::{AnyElement, App, Context, Div, Entity, SharedString, div, prelude::*, px};
+use soxu_ui::{Icon, a11y::A11yExt, text_input::TextField, theme::typography as font};
 /// 行内批注徽标尺寸。
 const ANNOTATION_ICON_PX: f32 = 10.0;
-
 /// 行底色与行号槽颜色（变更行使用语义色 10% 透明铺底）。
 fn row_style(line: &DiffLine, palette: &Palette) -> (gpui::Hsla, gpui::Hsla) {
     match line.kind {
@@ -39,10 +35,12 @@ fn row_style(line: &DiffLine, palette: &Palette) -> (gpui::Hsla, gpui::Hsla) {
         DiffLineKind::Context => (palette.surface_canvas, palette.text_tertiary),
     }
 }
-
 /// 正文采用高对比文本色，增删由行底色及正负标记区分。
 fn code_line(line: &DiffLine, palette: &Palette, cx: &App) -> gpui::Stateful<Div> {
     let typography = font::current(cx);
+    let text = expand_diff_tabs(&line.text, typography.tab_width());
+    #[cfg(test)]
+    RENDERED_DIFF_CODE_TEXTS.with_borrow_mut(|texts| texts.push(text.clone()));
     let text_color = match line.kind {
         DiffLineKind::Hunk => palette.text_secondary,
         DiffLineKind::Addition | DiffLineKind::Removal | DiffLineKind::Context => {
@@ -51,7 +49,7 @@ fn code_line(line: &DiffLine, palette: &Palette, cx: &App) -> gpui::Stateful<Div
     };
     div()
         .id("diff-code-line")
-        .a11y(gpui::Role::Label, line.text.clone())
+        .a11y(gpui::Role::Label, text.clone())
         .flex_1()
         .min_w_0()
         .h(px(DIFF_ROW_HEIGHT_PX))
@@ -62,46 +60,72 @@ fn code_line(line: &DiffLine, palette: &Palette, cx: &App) -> gpui::Stateful<Div
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
-        .child(line.text.clone())
+        .child(text)
 }
-
 /// 行号槽、增删标记和代码文本。
-fn line_cell(line: &DiffLine, side: Option<DiffSide>, palette: &Palette, cx: &App) -> Div {
+///
+/// 补丁区跑在等高 `uniform_list` 中，行高固定为 [`DIFF_ROW_HEIGHT_PX`]；字号、行号
+/// 显隐与行号槽宽读取当前 `TypographyConfig` 与补丁最大行号位数，换行保持关闭以免
+/// 破坏等高虚拟化前提。
+fn line_cell(
+    line: &DiffLine,
+    side: Option<DiffSide>,
+    palette: &Palette,
+    gutter_digits: usize,
+    cx: &App,
+) -> Div {
+    let typography = font::current(cx);
+    let code_size = px(typography.code_size_px);
+    let show_line_numbers = typography.show_line_numbers;
     let (_, gutter_color) = row_style(line, palette);
     let numbers = match side {
         None => vec![line.old_gutter(), line.new_gutter()],
         Some(side) => vec![format_gutter(line.line_on(side))],
     };
-    div()
-        .flex()
-        .items_center()
-        .flex_1()
-        .min_w_0()
-        .child(
+    let gutter_width = gutter_width_px(gutter_digits, typography.code_size_px, numbers.len());
+    #[cfg(test)]
+    RENDERED_DIFF_GUTTERS.with_borrow_mut(|gutters| {
+        gutters.push(RenderedDiffGutter {
+            show_line_numbers,
+            numbers: if show_line_numbers {
+                numbers.clone()
+            } else {
+                Vec::new()
+            },
+            gutter_size_px: typography.code_size_px,
+            code_size_px: typography.code_size_px,
+            gutter_width_px: gutter_width,
+        });
+    });
+    let mut cell = div().flex().items_center().flex_1().min_w_0();
+    if show_line_numbers {
+        cell = cell.child(
             div()
                 .flex()
                 .flex_none()
-                .w(px(gutter_side_width_px() * numbers.len() as f32))
+                .w(px(gutter_width))
                 .justify_end()
                 .gap(px(spacing::SPACE_1_PX))
                 .px(px(spacing::SPACE_1_PX))
                 .border_r_1()
                 .border_color(palette.border_hairline)
-                .text_size(px(typography::TEXT_CODE_PX))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(code_size)
                 .text_color(gutter_color)
                 .children(numbers),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(spacing::SPACE_3_PX))
-                .text_size(px(typography::TEXT_CODE_PX))
-                .text_color(gutter_color)
-                .child(line.kind.marker()),
-        )
-        .child(code_line(line, palette, cx))
+        );
+    }
+    cell.child(
+        div()
+            .flex_none()
+            .w(px(spacing::SPACE_3_PX))
+            .text_size(code_size)
+            .text_color(gutter_color)
+            .child(line.kind.marker()),
+    )
+    .child(code_line(line, palette, cx))
 }
-
 fn annotation_badge(key: AnnotationKey, palette: &Palette, click: RowClick) -> impl IntoElement {
     let name = match key.side {
         DiffSide::Old => "old",
@@ -130,14 +154,12 @@ fn annotation_badge(key: AnnotationKey, palette: &Palette, click: RowClick) -> i
             palette.text_secondary,
         ))
 }
-
 #[derive(Default)]
 pub(crate) struct RowActions {
     pub open: Option<RowClick>,
     pub removals: Vec<(AnnotationKey, RowClick)>,
     pub targeted: bool,
 }
-
 impl RowActions {
     fn render(
         self,
@@ -161,7 +183,6 @@ impl RowActions {
         )
     }
 }
-
 /// 单栏行或跨双栏的区段头。
 pub(crate) fn patch_row(
     row_index: usize,
@@ -169,6 +190,7 @@ pub(crate) fn patch_row(
     palette: &Palette,
     actions: RowActions,
     split_header: bool,
+    gutter_digits: usize,
     cx: &App,
 ) -> AnyElement {
     let id = if split_header {
@@ -184,21 +206,20 @@ pub(crate) fn patch_row(
         .w_full()
         .h(px(DIFF_ROW_HEIGHT_PX))
         .min_w_0()
-        .child(line_cell(line, None, palette, cx));
+        .child(line_cell(line, None, palette, gutter_digits, cx));
     actions.render(row, line, palette).into_any_element()
 }
-
 /// 双栏中的一格及其独立行级动作。
 pub(crate) struct SplitCell<'a> {
     pub line: &'a DiffLine,
     pub actions: RowActions,
 }
-
 /// 双栏（Split）一行：左旧右新，空位保留占位底纹。
 pub(crate) fn split_row(
     row_index: usize,
     cells: [Option<SplitCell<'_>>; 2],
     palette: &Palette,
+    gutter_digits: usize,
     cx: &App,
 ) -> AnyElement {
     div()
@@ -226,7 +247,8 @@ pub(crate) fn split_row(
                 });
             match cell {
                 Some(cell) => {
-                    let half = half.child(line_cell(cell.line, Some(side), palette, cx));
+                    let half =
+                        half.child(line_cell(cell.line, Some(side), palette, gutter_digits, cx));
                     cell.actions.render(half, cell.line, palette)
                 }
                 None => half.bg(palette.surface_sidebar),
@@ -234,7 +256,6 @@ pub(crate) fn split_row(
         }))
         .into_any_element()
 }
-
 /// 行级内联批注输入条（固定在补丁列表上方，避免破坏等高虚拟化）。
 pub(crate) fn annotation_bar<V: PanelHost>(
     target: &AnnotationTarget,
@@ -325,7 +346,6 @@ pub(crate) fn annotation_bar<V: PanelHost>(
                 )),
         )
 }
-
 /// 检查点清单状态 / 对比概览的一行提示（不打断工具栏密度）。
 ///
 /// 失败不提供无路可走的死胡同：右端始终有重试入口（清单刷新 / 重发当前对比）。
@@ -436,7 +456,6 @@ pub(crate) fn checkpoint_status_line<V: PanelHost>(
         });
     Some(line.into_any_element())
 }
-
 /// 窄面板回落单栏时的可见提示（`pages/01` §8.3 硬约束）。
 pub(crate) fn split_narrow_hint(palette: &Palette) -> Div {
     div()
@@ -447,41 +466,35 @@ pub(crate) fn split_narrow_hint(palette: &Palette) -> Div {
         .text_color(palette.text_secondary)
         .child(copy::DIFF_SPLIT_NARROW)
 }
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gpui::test]
-    fn code_line_uses_current_typography_with_fixed_single_line_height(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            let palette = Palette::light();
-            let line = DiffLine {
-                kind: DiffLineKind::Addition,
-                old_line: None,
-                new_line: Some(1),
-                text: "很长的代码正文 ".repeat(64),
-            };
-            let mut typography = font::TypographyConfig::default().with_code_size_px(17.0);
-            typography.code_family = "Fira Code".into();
-            typography.ui_family = "Inter".into();
-            for (follows_ui, expected_family) in [(false, "Fira Code"), (true, "Inter")] {
-                typography.code_follows_ui = follows_ui;
-                font::set(typography.clone(), cx);
-                let mut element = code_line(&line, &palette, cx);
-                let style = element.style();
-                assert_eq!(style.text.font_family.as_deref(), Some(expected_family));
-                assert_eq!(style.text.font_size, Some(px(17.0).into()));
-                assert_eq!(style.text.line_height, Some(px(18.0).into()));
-                assert_eq!(style.text.color, Some(palette.text_primary));
-                assert_eq!(style.text.white_space, Some(gpui::WhiteSpace::Nowrap));
-                assert!(matches!(
-                    style.text.text_overflow,
-                    Some(gpui::TextOverflow::Truncate(_))
-                ));
-            }
-        });
-    }
+#[derive(Clone, Debug, PartialEq)]
+struct RenderedDiffGutter {
+    show_line_numbers: bool,
+    numbers: Vec<String>,
+    gutter_size_px: f32,
+    code_size_px: f32,
+    gutter_width_px: f32,
 }
+#[cfg(test)]
+thread_local! {
+    static RENDERED_DIFF_GUTTERS: std::cell::RefCell<Vec<RenderedDiffGutter>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static RENDERED_DIFF_CODE_TEXTS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(test)]
+fn clear_rendered_diff_gutters() {
+    RENDERED_DIFF_GUTTERS.with_borrow_mut(Vec::clear);
+    RENDERED_DIFF_CODE_TEXTS.with_borrow_mut(Vec::clear);
+}
+#[cfg(test)]
+fn rendered_diff_gutters() -> Vec<RenderedDiffGutter> {
+    RENDERED_DIFF_GUTTERS.with_borrow(Clone::clone)
+}
+#[cfg(test)]
+fn rendered_diff_code_texts() -> Vec<String> {
+    RENDERED_DIFF_CODE_TEXTS.with_borrow(Clone::clone)
+}
+#[cfg(test)]
+#[path = "rows_tests.rs"]
+mod tests;

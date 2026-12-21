@@ -150,7 +150,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_CODE_FONT_SIZE,
         e2::SETTING_CODE_FONT_SIZE,
-        Some(e2::FONT_PREVIEW_ONLY),
+        Some(e2::CODE_SIZE_HINT),
         &["11", "12", "13", "14", "15", "16", "17"],
         selected,
         32.0,
@@ -166,7 +166,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_TAB_SIZE,
         e2::SETTING_TAB_SIZE,
-        Some(e2::PERSISTENCE_ONLY),
+        Some(e2::TAB_SIZE_HINT),
         &TAB_LABELS,
         selected,
         56.0,
@@ -180,7 +180,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_LINE_NUMBERS,
         e2::SETTING_LINE_NUMBERS,
-        e2::PERSISTENCE_ONLY,
+        e2::LINE_NUMBERS_HINT,
         preferences.show_line_numbers,
         move |_, window, cx| {
             patch_handler(&shell_line, SettingsPatch::ToggleLineNumbers)(window, cx)
@@ -191,7 +191,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_WRAP,
         e2::SETTING_WRAP,
-        e2::PERSISTENCE_ONLY,
+        e2::WRAP_HINT,
         preferences.code_word_wrap,
         move |_, window, cx| patch_handler(&shell_wrap, SettingsPatch::ToggleWordWrap)(window, cx),
     ));
