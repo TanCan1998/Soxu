@@ -79,7 +79,7 @@ mod request_results;
 mod requests_out;
 mod runtime_frame;
 mod schedules;
-mod snapshot_events;
+pub mod snapshot_events;
 mod snapshot_sync;
 mod subagents;
 mod terminal;

@@ -32,3 +32,7 @@ tracing-subscriber.workspace = true
 # 仅测试启用 test-support，以验证真实 App/Window 上下文中的输入和事件路径。
 gpui = { workspace = true, features = ["test-support"] }
 soxu-ui = { workspace = true, features = ["test-support"] }
+# G3-A 真实守护进程写链路端到端测试（仅测试目标接入，不进入生产二进制）。
+soxu-daemon = { path = "../soxu-daemon" }
+axum.workspace = true
+tempfile.workspace = true

@@ -5421,6 +5421,7 @@ name = "soxu-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "futures-util",
  "gpui-pre",
@@ -5428,8 +5429,10 @@ dependencies = [
  "serde",
  "serde_json",
  "soxu-core",
+ "soxu-daemon",
  "soxu-protocol",
  "soxu-ui",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
