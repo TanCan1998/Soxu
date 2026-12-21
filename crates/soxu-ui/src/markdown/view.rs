@@ -246,6 +246,7 @@ fn block_element(
                 list = list.child(
                     div()
                         .flex()
+                        .items_start()
                         .gap(px(8.0))
                         .min_w_0()
                         .child(

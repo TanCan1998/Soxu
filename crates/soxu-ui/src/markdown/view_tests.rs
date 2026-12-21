@@ -287,8 +287,8 @@ fn list_marker_height_follows_three_ui_line_height_modes(cx: &mut gpui::TestAppC
         let actual = marker.size.height.as_f32();
         let expected = tokens::typography::TEXT_BODY_PX * factor;
         assert!(
-            (actual - expected).abs() <= 1.0,
-            "行距 {factor} 下列表 marker 高度应约为 {expected}，实际 {actual}"
+            (actual - expected).abs() <= 0.25,
+            "行距 {factor} 下列表 marker 自身高度必须等于正文行高 {expected}，实际 {actual}"
         );
         heights.push(actual);
         drop(host);
@@ -296,5 +296,9 @@ fn list_marker_height_follows_three_ui_line_height_modes(cx: &mut gpui::TestAppC
     assert!(
         heights[0] < heights[1] && heights[1] < heights[2],
         "三档行距下列表 marker 高度必须递增：{heights:?}"
+    );
+    assert!(
+        (heights[1] - heights[0]).abs() > 1.0 && (heights[2] - heights[1]).abs() > 1.5,
+        "三档行距差值必须显著大于测量误差：{heights:?}"
     );
 }
