@@ -30,16 +30,20 @@ enum Phase {
 /// 折叠面板跨帧状态：目标开关、计时、已测内容高度。
 pub struct CollapsibleState {
     open: bool,
-    since: Instant,
+    since: Option<Instant>,
     measured: Pixels,
 }
 
 impl CollapsibleState {
     /// 创建收起状态。
+    ///
+    /// 以尚未计时的静止 [`Phase::Closed`] 起步：没有开合过渡，就不会挂出退场
+    /// 遮罩、正文或无效动画帧请求；过渡计时只在开关翻转时由渲染层注入
+    /// `cx.background_executor().now()`（虚拟时钟可确定性推进）。
     pub fn new() -> Self {
         Self {
             open: false,
-            since: Instant::now(),
+            since: None,
             measured: px(0.0),
         }
     }
@@ -66,15 +70,22 @@ fn phase(state: &CollapsibleState, now: Instant, reduced: bool) -> Phase {
             Phase::Closed
         };
     }
+    let Some(since) = state.since else {
+        return if state.open {
+            Phase::Open
+        } else {
+            Phase::Closed
+        };
+    };
     if state.open {
-        let progress = elapsed(state.since, now, COLLAPSIBLE_OPEN_MS);
+        let progress = elapsed(since, now, COLLAPSIBLE_OPEN_MS);
         if progress >= 1.0 {
             Phase::Open
         } else {
             Phase::Opening(progress)
         }
     } else {
-        let progress = elapsed(state.since, now, COLLAPSIBLE_CLOSE_MS);
+        let progress = elapsed(since, now, COLLAPSIBLE_CLOSE_MS);
         if progress >= 1.0 {
             Phase::Closed
         } else {
@@ -150,30 +161,27 @@ impl RenderOnce for Collapsible {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
         let reduced = cx.reduce_motion();
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         if let Some(target) = self.controlled
             && self.state.read(cx).open != target
         {
             self.state.update(cx, |state, cx| {
                 state.open = target;
-                state.since = Instant::now();
+                state.since = Some(now);
                 cx.notify();
             });
         }
         let phase = phase(self.state.read(cx), now, reduced);
         let measured = self.state.read(cx).measured;
-        let progress = match phase {
-            Phase::Closed => 0.0,
-            Phase::Opening(t) | Phase::Closing(t) => t,
-            Phase::Open => 1.0,
-        };
+        let opacity = phase_opacity(phase);
         let measured_px: f32 = measured.into();
-        let height = px(match phase {
-            Phase::Closed => 0.0,
-            Phase::Open => measured_px,
-            Phase::Opening(t) => measured_px * ease_out_expo(t),
-            Phase::Closing(t) => measured_px * (1.0 - t),
-        });
+        let clip_height = match phase {
+            Phase::Closed => Some(px(0.0)),
+            // 稳定展开由内容撑开，不必等预绘制回传高度（包括减弱动效的首帧）。
+            Phase::Open => None,
+            Phase::Opening(t) => Some(px(measured_px * ease_out_expo(t))),
+            Phase::Closing(t) => Some(px(measured_px * (1.0 - t))),
+        };
         if phase != Phase::Closed && phase != Phase::Open {
             window.request_animation_frame();
         }
@@ -223,7 +231,7 @@ impl RenderOnce for Collapsible {
                         let next = !open;
                         state.update(cx, |state, cx| {
                             state.open = next;
-                            state.since = Instant::now();
+                            state.since = Some(cx.background_executor().now());
                             cx.notify();
                         });
                         if let Some(handler) = on_toggle.clone() {
@@ -233,30 +241,43 @@ impl RenderOnce for Collapsible {
             )
             .child(
                 div()
-                    .h(height)
+                    .when_some(clip_height, |slot, height| slot.h(height))
                     .overflow_hidden()
                     .w_full()
                     .min_w_0()
-                    .opacity(progress.clamp(0.0, 1.0))
+                    .opacity(opacity)
                     .when(phase != Phase::Closed, |slot| {
                         slot.child(
+                            // 内层按自然高度布局；只有外层随动画裁切。
                             div()
+                                .relative()
                                 .px(px(8.0))
                                 .pb(px(6.0))
-                                .child(self.content.unwrap_or_else(|| div().into_any_element())),
+                                .child(self.content.unwrap_or_else(|| div().into_any_element()))
+                                .child(crate::measure::PrepaintMeasure::new(
+                                    move |bounds, _, cx| {
+                                        // 开合过渡本来就请求下一帧；测量缓存不额外触发重绘。
+                                        let _ = content_state.update(cx, |state, _| {
+                                            state.set_measured(bounds.size.height);
+                                        });
+                                    },
+                                )),
                         )
                     })
                     .when(matches!(phase, Phase::Closing(_)), |slot| {
                         slot.child(inert())
-                    })
-                    .child(crate::measure::PrepaintMeasure::new(
-                        move |bounds, _, cx| {
-                            let _ = content_state.update(cx, |state, _| {
-                                state.set_measured(bounds.size.height);
-                            });
-                        },
-                    )),
+                    }),
             )
+    }
+}
+
+/// 内容不透明度：展开渐显，收起从 `1` 渐隐到 `0`（与 `motion::Presence` 退场同义）。
+fn phase_opacity(phase: Phase) -> f32 {
+    match phase {
+        Phase::Closed => 0.0,
+        Phase::Opening(t) => t.clamp(0.0, 1.0),
+        Phase::Open => 1.0,
+        Phase::Closing(t) => (1.0 - t).clamp(0.0, 1.0),
     }
 }
 
@@ -268,3 +289,7 @@ fn ease_out_expo(t: f32) -> f32 {
         1.0 - 2.0_f32.powf(-10.0 * t)
     }
 }
+
+#[cfg(test)]
+#[path = "collapsible_tests.rs"]
+mod tests;
