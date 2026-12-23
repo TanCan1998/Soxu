@@ -84,15 +84,17 @@ impl ComposerView {
                     }),
             )
             .when(!telemetry_empty, |row| {
+                let text = readout.text();
                 row.child(
                     div()
+                        .debug_selector(|| format!("composer-readout:{text}"))
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(spacing::SPACE_1_PX))
                         .text_color(palette.text_tertiary)
                         .child(Icon::Clock.render(spec::INLINE_ICON_PX, palette.semantic_success))
-                        .child(SharedString::from(readout.text())),
+                        .child(SharedString::from(text)),
                 )
             })
             .when(snap.menu == ComposerMenu::Stats, |row| {

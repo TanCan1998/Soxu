@@ -1013,6 +1013,53 @@ fn composer_controls_fit_real_content_width_with_long_and_empty_models(cx: &mut 
     crate::i18n::set_runtime_locale("zh-CN");
 }
 
+/// #403：窄于 420px 时仅收起费用，三语下速率读数与快捷提示均应留在输入舱内。
+#[gpui::test]
+fn composer_footer_keeps_telemetry_at_cost_breakpoint(cx: &mut TestAppContext) {
+    const SPEED: &str = "composer-readout:94.4 tok/s";
+    const COST_AND_SPEED: &str = "composer-readout:$31.49 94.4 tok/s";
+    let telemetry = soxu_protocol::SessionTelemetryStats {
+        used_context_tokens: 172_800,
+        context_window_limit: 200_000,
+        api_cost_usd: 31.49,
+        recent_speed_tps: 94.4,
+        ..Default::default()
+    };
+    let previous_locale = crate::i18n::runtime_locale();
+    for locale in ["zh-CN", "en-US", "zh-TW"] {
+        crate::i18n::set_runtime_locale(locale);
+        for (width, expected, hidden) in [
+            (419.0, SPEED, COST_AND_SPEED),
+            (420.0, COST_AND_SPEED, SPEED),
+            (421.0, COST_AND_SPEED, SPEED),
+        ] {
+            let handle = open_composer_with_content_width(cx, width);
+            handle
+                .update(cx, |view, _, cx| {
+                    view.update_telemetry("s1", telemetry.clone(), cx);
+                })
+                .unwrap_or_else(|err| panic!("{locale} {width}px 更新遥测失败：{err}"));
+            let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+            settle_frames(visual);
+
+            let frame = composer_bounds(visual, "composer-frame");
+            let hint = composer_bounds(visual, "composer-footer-hint");
+            let stats = composer_bounds(visual, "composer-stats");
+            let readout = composer_bounds(visual, expected);
+            assert!(visual.debug_bounds(hidden).is_none(), "{locale} {width}px");
+            assert_eq!(frame.size.width, px(width));
+            assert_contained(hint, frame);
+            assert_contained(stats, frame);
+            assert_contained(readout, stats);
+            assert!(
+                hint.right() <= stats.left(),
+                "{locale} {width}px: {hint:?} 与 {stats:?} 重叠"
+            );
+        }
+    }
+    crate::i18n::set_runtime_locale(&previous_locale);
+}
+
 #[gpui::test]
 fn composer_compact_controls_keep_clicks_and_keyboard_picker_focus(cx: &mut TestAppContext) {
     let handle = open_composer_with_content_width(cx, 348.0);
