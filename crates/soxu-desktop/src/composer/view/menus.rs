@@ -3,10 +3,13 @@
 //! 权限按钮与 `@` 移交始终常驻主操控行，本文件只是它们的展开面板；协议未提供的
 //! 动作以禁用态呈现并给出中文说明，绝不渲染「点击后弹占位提示」的死按钮。
 
-use gpui::{Div, SharedString, Styled, div, prelude::*, px};
+use gpui::{Div, SharedString, Stateful, Styled, div, prelude::*, px};
 
 use super::keys::activate_control;
-use super::overlays::{agent_mark, menu_row, menu_row_with_reason, menu_shell, section_empty};
+use super::overlays::{
+    agent_mark, handoff_row, menu_row, menu_row_with_reason, menu_shell, permission_row,
+    section_empty,
+};
 use super::render::ViewSnapshot;
 use super::support;
 use super::{ComposerEvent, ComposerMenu, ComposerView};
@@ -21,16 +24,16 @@ impl ComposerView {
         snap: &ViewSnapshot,
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
+    ) -> Option<Stateful<Div>> {
         match self.menu {
-            ComposerMenu::Plus => self.plus_menu(palette, cx),
-            ComposerMenu::Permission => self.permission_menu(snap, palette, cx),
-            ComposerMenu::Handoff => self.handoff_menu(snap, palette, cx),
-            _ => div(),
+            ComposerMenu::Plus => Some(self.plus_menu(palette, cx)),
+            ComposerMenu::Permission => Some(self.permission_menu(snap, palette, cx)),
+            ComposerMenu::Handoff => Some(self.handoff_menu(snap, palette, cx)),
+            _ => None,
         }
     }
 
-    fn plus_menu(&mut self, palette: &Palette, cx: &mut gpui::Context<Self>) -> Div {
+    fn plus_menu(&mut self, palette: &Palette, cx: &mut gpui::Context<Self>) -> Stateful<Div> {
         let mut panel = menu_shell(copy::PLUS_MENU_TITLE, palette);
         for (index, item) in chips::PLUS_MENU_ITEMS.iter().enumerate() {
             let action = item.action;
@@ -81,19 +84,13 @@ impl ComposerView {
         snap: &ViewSnapshot,
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let mut panel = menu_shell(copy::PERMISSION_MENU_TITLE, palette);
         let switch_pending = snap.switch_pending;
         for (index, level) in snap.permission.available().iter().copied().enumerate() {
             let selected = level == snap.permission.current();
             let focus = self.focus_for(format!("permission-option:{level:?}"), cx);
-            let row = menu_row(
-                format!("permission-option-{level:?}"),
-                support::permission_label(level),
-                !switch_pending,
-                selected,
-                palette,
-            );
+            let row = permission_row(level, !switch_pending, selected, palette);
             panel = panel.child(activate_control(
                 row,
                 !switch_pending,
@@ -112,7 +109,7 @@ impl ComposerView {
         snap: &ViewSnapshot,
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let mut panel = menu_shell(copy::HANDOFF_MENU_TITLE, palette);
         let mut index_in_menu = 0usize;
         let mut any = false;
@@ -152,11 +149,10 @@ impl ComposerView {
                     let model_owned = model_id.clone();
                     let focus =
                         self.focus_for(format!("handoff:{agent_id}:{model_owned}:{choice:?}"), cx);
-                    let row = menu_row(
+                    let row = handoff_row(
                         format!("handoff-{agent_id}-{model_owned}-{choice:?}"),
+                        &agent.display_name,
                         &label,
-                        true,
-                        false,
                         palette,
                     );
                     panel = panel.child(activate_control(

@@ -1,7 +1,47 @@
 //! 四栏骨架渲染落图。
 
 use super::*;
+use crate::composer::ComposerGeometry;
+use crate::composer::view::ComposerMenu;
 use crate::i18n::text::shell as copy;
+
+#[cfg(test)]
+mod tests;
+
+/// GPUI 0.3.14 回放缓存时不会重建本帧的无障碍节点和动作监听器。
+/// 仅辅助技术正在读取功能菜单时，让输入舱在相同尺寸的槽内逐帧参与预绘制。
+fn mount_composer(
+    composer: &Entity<ComposerView>,
+    geometry: ComposerGeometry,
+    max_height: gpui::Pixels,
+    a11y_active: bool,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let (height, render_menu) = composer.update(cx, |view, cx| {
+        view.sync_geometry(geometry, cx);
+        // 与 render_overlay 一致，补全浮层优先于功能菜单。
+        let render_menu = a11y_active
+            && view.autocomplete.is_none()
+            && matches!(
+                view.menu,
+                ComposerMenu::Plus | ComposerMenu::Permission | ComposerMenu::Handoff
+            );
+        (view.cached_height(), render_menu)
+    });
+    let mut bounds = div()
+        .w_full()
+        .h(height.min(max_height))
+        .flex_none()
+        .min_w_0();
+    if render_menu {
+        bounds.child(composer.clone()).into_any_element()
+    } else {
+        composer
+            .clone()
+            .cached(bounds.style().clone())
+            .into_any_element()
+    }
+}
 
 impl Render for WorkbenchShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -144,25 +184,13 @@ impl Render for WorkbenchShell {
             .px(px(0.0))
             .overflow_hidden()
             .bg(palette.surface_canvas);
-        let composer_geometry = crate::composer::ComposerGeometry::new(
-            geometry.logical_width,
-            &plan,
-            left_width,
-            right_width,
+        let composer = mount_composer(
+            &self.composer,
+            ComposerGeometry::new(geometry.logical_width, &plan, left_width, right_width),
+            px(geometry.body_height),
+            soxu_ui::a11y::active(),
+            cx,
         );
-        let composer_height = self.composer.update(cx, |composer, cx| {
-            composer.sync_geometry(composer_geometry, cx);
-            composer.cached_height()
-        });
-        let mut composer_bounds = div()
-            .w_full()
-            .h(composer_height.min(px(geometry.body_height)))
-            .flex_none()
-            .min_w_0();
-        let composer = self
-            .composer
-            .clone()
-            .cached(composer_bounds.style().clone());
         let snapshot = self.timeline.read(cx).snapshot();
         let no_rows = snapshot.rows().is_empty()
             && snapshot.turns().is_empty()

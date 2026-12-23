@@ -10,6 +10,7 @@ use gpui::{
     Anchor, AnyElement, Div, ElementId, IntoElement, ParentElement, Pixels, SharedString, Styled,
     Window, anchored, deferred, div, point, prelude::*, px,
 };
+use soxu_ui::a11y::{A11yExt, toggled};
 use soxu_ui::scrollbar::ScrollArea;
 use soxu_ui::{Icon, popup};
 
@@ -57,9 +58,9 @@ impl ComposerView {
             }
         };
         let panel = match self.menu {
-            ComposerMenu::Picker => self.picker_panel(snap, palette, cx),
-            ComposerMenu::Stats => self.stats_panel(snap, palette, cx),
-            _ => self.menu_panel(snap, palette, cx),
+            ComposerMenu::Picker => self.picker_panel(snap, palette, cx).into_any_element(),
+            ComposerMenu::Stats => self.stats_panel(snap, palette, cx).into_any_element(),
+            _ => self.menu_panel(snap, palette, cx)?.into_any_element(),
         };
         Some(anchored_panel(id, placement, panel, palette, debug, cx))
     }
@@ -194,7 +195,7 @@ pub(super) fn place_overlay(
 fn anchored_panel(
     id: &'static str,
     placement: OverlayPlacement,
-    panel: Div,
+    panel: impl IntoElement,
     palette: &Palette,
     debug_selector: &'static str,
     cx: &mut gpui::Context<ComposerView>,
@@ -242,8 +243,12 @@ fn anchored_panel(
 }
 
 /// 菜单外壳：标题 + 纵向分组。
-pub(crate) fn menu_shell(title: LocalizedStr, palette: &Palette) -> Div {
+/// 菜单节点须与行同处 deferred 子树，预绘制时才会建立父子关系。
+pub(crate) fn menu_shell(title: LocalizedStr, palette: &Palette) -> gpui::Stateful<Div> {
     div()
+        .id(title.key())
+        .role(gpui::Role::Menu)
+        .aria_label(title)
         .flex()
         .flex_col()
         .gap(px(spacing::SPACE_1_PX))
@@ -346,12 +351,42 @@ pub(crate) fn menu_row(
         })
         .text_size(px(typography::TEXT_CAPTION_PX))
         .text_color(text_color)
+        .role(gpui::Role::MenuItem)
         .aria_label(label.to_owned())
+        .a11y_disabled(!enabled)
         .when(enabled, |row| {
             row.cursor_pointer()
                 .hover(|style| style.bg(palette.interaction_hover))
         })
         .child(SharedString::from(label.to_owned()))
+}
+
+/// 权限选项互斥，未选项也需要显式提供未勾选状态。
+pub(super) fn permission_row(
+    level: soxu_protocol::PermissionLevel,
+    enabled: bool,
+    selected: bool,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    menu_row(
+        format!("permission-option-{level:?}"),
+        super::support::permission_label(level),
+        enabled,
+        selected,
+        palette,
+    )
+    .role(gpui::Role::MenuItemRadio)
+    .aria_toggled(toggled(selected))
+}
+
+/// 移交行的视觉分组标题不在行内，读屏名称补齐代理以区分同名模型。
+pub(super) fn handoff_row(
+    id: String,
+    agent: &str,
+    label: &str,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    menu_row(id, label, true, false, palette).aria_label(format!("{agent} · {label}"))
 }
 
 /// 带禁用原因的多行菜单行：标签与原因分行且允许自动换行，保证原因完整可读。
@@ -385,7 +420,9 @@ pub(crate) fn menu_row_with_reason(
         .bg(crate::composer::hsla_transparent())
         .text_size(px(typography::TEXT_CAPTION_PX))
         .text_color(palette.action_disabled_fg)
+        .role(gpui::Role::MenuItem)
         .aria_label(full)
+        .a11y_disabled(true)
         .child(
             div()
                 .min_w_0()
@@ -424,3 +461,6 @@ fn sigil_icon(kind: AutocompleteKind) -> Icon {
         AutocompleteKind::HashUnavailable => Icon::Hash,
     }
 }
+
+#[cfg(test)]
+mod tests;
