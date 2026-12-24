@@ -10,12 +10,14 @@ use gpui::{
     Anchor, AnyElement, Div, ElementId, IntoElement, ParentElement, Pixels, SharedString, Styled,
     Window, anchored, deferred, div, point, prelude::*, px,
 };
+use soxu_ui::a11y::{A11yExt, toggled};
 use soxu_ui::scrollbar::ScrollArea;
 use soxu_ui::{Icon, popup};
 
 use super::keys::activate_control;
 use super::render::ViewSnapshot;
 use super::{ComposerMenu, ComposerView};
+use crate::composer::Autocomplete;
 use crate::composer::autocomplete::AutocompleteKind;
 use crate::composer::{picker, spec};
 use crate::i18n::LocalizedStr;
@@ -57,9 +59,11 @@ impl ComposerView {
             }
         };
         let panel = match self.menu {
-            ComposerMenu::Picker => self.picker_panel(snap, palette, cx),
-            ComposerMenu::Stats => self.stats_panel(snap, palette, cx),
-            _ => self.menu_panel(snap, palette, cx),
+            ComposerMenu::Picker => self.picker_panel(snap, palette, cx).into_any_element(),
+            ComposerMenu::Stats => self
+                .stats_panel(&snap.stats, palette, cx)
+                .into_any_element(),
+            _ => self.menu_panel(snap, palette, cx)?.into_any_element(),
         };
         Some(anchored_panel(id, placement, panel, palette, debug, cx))
     }
@@ -67,11 +71,11 @@ impl ComposerView {
     /// 补全弹层：最多 8 行、每行 34px，命中项高亮。
     fn autocomplete_panel(
         &mut self,
-        auto: &crate::composer::Autocomplete,
+        auto: &Autocomplete,
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let mut panel = div()
+    ) -> gpui::Stateful<Div> {
+        let mut panel = autocomplete_shell(auto)
             .flex()
             .flex_col()
             .gap(px(spacing::SPACE_HALF_PX))
@@ -83,67 +87,95 @@ impl ComposerView {
                     .text_color(palette.text_tertiary)
                     .child(SharedString::from(auto.kind.title())),
             );
-        let selectable = auto.is_selectable();
-        for (index, (value, detail)) in auto.rows.iter().take(8).enumerate() {
-            let selected = selectable && index == auto.selected;
-            let row = div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "composer-auto-{index}"
-                ))))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(spacing::SPACE_2_PX))
-                .px(px(spacing::SPACE_2_PX))
-                .h(px(spec::AUTOCOMPLETE_ROW_HEIGHT_PX))
-                .rounded(px(radius::RADIUS_SM_PX))
-                .aria_label(format!("{} {value}", copy::AUTOCOMPLETE_ARIA))
-                .bg(if selected {
-                    palette.surface_control
-                } else {
-                    crate::composer::hsla_transparent()
-                })
-                .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(if selected {
-                    palette.text_primary
-                } else {
-                    palette.text_secondary
-                })
-                .child(sigil_icon(auto.kind).render(spec::INLINE_ICON_PX, palette.text_tertiary))
-                .child(SharedString::from(value.clone()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(palette.text_tertiary)
-                        .child(SharedString::from(detail.clone())),
-                );
-            if !selectable {
-                // `#` 空态只是说明块：不可聚焦、不可确认，也不吞掉 `Enter`。
-                panel = panel.child(row);
-                continue;
-            }
-            let row = row
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.interaction_hover));
-            let focus = self.focus_for(format!("composer-autocomplete:{index}"), cx);
-            panel = panel.child(activate_control(
-                row,
-                true,
-                200 + index,
-                &focus,
-                palette,
-                cx,
-                move |this, window, cx| {
-                    if let Some(state) = this.autocomplete.as_mut() {
-                        state.selected = index;
-                    }
-                    this.apply_autocomplete(window, cx);
-                },
-            ));
+        for index in 0..auto.visible_rows() {
+            panel = panel.child(self.autocomplete_row(auto, index, palette, cx));
         }
         panel
     }
+
+    fn autocomplete_row(
+        &mut self,
+        auto: &Autocomplete,
+        index: usize,
+        palette: &Palette,
+        cx: &mut gpui::Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let (value, detail) = &auto.rows[index];
+        let selectable = auto.is_selectable();
+        let selected = selectable && index == auto.selected;
+        let row = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "composer-auto-{index}"
+            ))))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(spacing::SPACE_2_PX))
+            .px(px(spacing::SPACE_2_PX))
+            .h(px(spec::AUTOCOMPLETE_ROW_HEIGHT_PX))
+            .rounded(px(radius::RADIUS_SM_PX))
+            .bg(if selected {
+                palette.surface_control
+            } else {
+                crate::composer::hsla_transparent()
+            })
+            .text_size(px(typography::TEXT_CAPTION_PX))
+            .text_color(if selected {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            })
+            .child(sigil_icon(auto.kind).render(spec::INLINE_ICON_PX, palette.text_tertiary))
+            .child(SharedString::from(value.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(palette.text_tertiary)
+                    .child(SharedString::from(detail.clone())),
+            );
+        if !selectable {
+            // `#` 空态只是说明块：不可聚焦、不可确认，也不吞掉 `Enter`。
+            return row.role(gpui::Role::Label).aria_value(format!(
+                "{} · {}",
+                copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
+                copy::AUTOCOMPLETE_HASH_HINT
+            ));
+        }
+
+        let row = row
+            .role(gpui::Role::ListBoxOption)
+            .aria_label(value.clone())
+            .aria_description(detail.clone())
+            .aria_selected(selected)
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.interaction_hover));
+        let focus = self.focus_for(format!("composer-autocomplete:{index}"), cx);
+        activate_control(
+            row,
+            true,
+            200 + index,
+            &focus,
+            palette,
+            cx,
+            move |this, window, cx| {
+                if let Some(state) = this.autocomplete.as_mut() {
+                    state.selected = index;
+                }
+                this.apply_autocomplete(window, cx);
+            },
+        )
+    }
+}
+
+fn autocomplete_shell(auto: &Autocomplete) -> gpui::Stateful<Div> {
+    div()
+        .id("composer-autocomplete-content")
+        .when(auto.is_selectable(), |panel| {
+            panel
+                .role(gpui::Role::ListBox)
+                .aria_label(auto.kind.title())
+        })
 }
 
 /// 输入舱锚定浮层的窗口内几何：底边锚在输入舱上沿上方，高度受安全顶边约束。
@@ -194,7 +226,7 @@ pub(super) fn place_overlay(
 fn anchored_panel(
     id: &'static str,
     placement: OverlayPlacement,
-    panel: Div,
+    panel: impl IntoElement,
     palette: &Palette,
     debug_selector: &'static str,
     cx: &mut gpui::Context<ComposerView>,
@@ -242,8 +274,12 @@ fn anchored_panel(
 }
 
 /// 菜单外壳：标题 + 纵向分组。
-pub(crate) fn menu_shell(title: LocalizedStr, palette: &Palette) -> Div {
+/// 菜单节点须与行同处 deferred 子树，预绘制时才会建立父子关系。
+pub(crate) fn menu_shell(title: LocalizedStr, palette: &Palette) -> gpui::Stateful<Div> {
     div()
+        .id(title.key())
+        .role(gpui::Role::Menu)
+        .aria_label(title)
         .flex()
         .flex_col()
         .gap(px(spacing::SPACE_1_PX))
@@ -256,14 +292,34 @@ pub(crate) fn menu_shell(title: LocalizedStr, palette: &Palette) -> Div {
         )
 }
 
+/// 每一组独立声明单选关系，同时保留原有的行间距。
+pub(super) fn picker_group(title: LocalizedStr, palette: &Palette) -> gpui::Stateful<Div> {
+    div()
+        .id(title.key())
+        .role(gpui::Role::RadioGroup)
+        .aria_label(title)
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_1_PX))
+        .child(section_header(title, palette))
+}
+
 /// 面板分组标题。
-pub(crate) fn section_header(title: LocalizedStr, palette: &Palette) -> Div {
+fn section_header(title: LocalizedStr, palette: &Palette) -> Div {
     div()
         .px(px(spacing::SPACE_1_PX))
         .pt(px(spacing::SPACE_1_PX))
         .text_size(px(typography::TEXT_MICRO_PX))
         .text_color(palette.text_tertiary)
         .child(SharedString::from(title))
+}
+
+/// 选择器空态只提供说明，不占用焦点或提供激活动作。
+pub(super) fn picker_empty(text: LocalizedStr, palette: &Palette) -> gpui::Stateful<Div> {
+    section_empty(text, palette)
+        .id(text.key())
+        .role(gpui::Role::Label)
+        .aria_value(text)
 }
 
 /// 面板空态说明（警示色 + 明确文案，不隐藏入口）。
@@ -305,7 +361,9 @@ pub(crate) fn picker_row(
         } else {
             palette.text_secondary
         })
+        .role(gpui::Role::RadioButton)
         .aria_label(label.to_owned())
+        .aria_toggled(toggled(selected))
         .hover(|style| style.bg(palette.interaction_hover))
         .child(if selected {
             Icon::Check.render(spec::INLINE_ICON_PX, palette.semantic_success)
@@ -346,12 +404,42 @@ pub(crate) fn menu_row(
         })
         .text_size(px(typography::TEXT_CAPTION_PX))
         .text_color(text_color)
+        .role(gpui::Role::MenuItem)
         .aria_label(label.to_owned())
+        .a11y_disabled(!enabled)
         .when(enabled, |row| {
             row.cursor_pointer()
                 .hover(|style| style.bg(palette.interaction_hover))
         })
         .child(SharedString::from(label.to_owned()))
+}
+
+/// 权限选项互斥，未选项也需要显式提供未勾选状态。
+pub(super) fn permission_row(
+    level: soxu_protocol::PermissionLevel,
+    enabled: bool,
+    selected: bool,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    menu_row(
+        format!("permission-option-{level:?}"),
+        super::support::permission_label(level),
+        enabled,
+        selected,
+        palette,
+    )
+    .role(gpui::Role::MenuItemRadio)
+    .aria_toggled(toggled(selected))
+}
+
+/// 移交行的视觉分组标题不在行内，读屏名称补齐代理以区分同名模型。
+pub(super) fn handoff_row(
+    id: String,
+    agent: &str,
+    label: &str,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    menu_row(id, label, true, false, palette).aria_label(format!("{agent} · {label}"))
 }
 
 /// 带禁用原因的多行菜单行：标签与原因分行且允许自动换行，保证原因完整可读。
@@ -385,7 +473,9 @@ pub(crate) fn menu_row_with_reason(
         .bg(crate::composer::hsla_transparent())
         .text_size(px(typography::TEXT_CAPTION_PX))
         .text_color(palette.action_disabled_fg)
+        .role(gpui::Role::MenuItem)
         .aria_label(full)
+        .a11y_disabled(true)
         .child(
             div()
                 .min_w_0()
@@ -424,3 +514,6 @@ fn sigil_icon(kind: AutocompleteKind) -> Icon {
         AutocompleteKind::HashUnavailable => Icon::Hash,
     }
 }
+
+#[cfg(test)]
+mod tests;

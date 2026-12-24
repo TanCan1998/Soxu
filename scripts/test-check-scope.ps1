@@ -160,9 +160,14 @@ try {
     @($unclassifiedScript.fallbackReasons | Where-Object { $_ -eq "unattributed_path:scripts/unclassified-tool.ps1" }).Count -eq 1
   ) "未知 scripts/** 脚本仍保守回退全量并保留 unattributed_path"
 
-  # 2. 单改 soxu-git 应展开反向依赖闭包至 soxu-daemon，且不触发 PWA
+  # 2. soxu-daemon 依赖 soxu-git，soxu-desktop 通过开发依赖继续纳入闭包。
   $git = Invoke-Detect @("crates/soxu-git/src/diff.rs")
-  Assert-Condition ($git.rust -and $git.rustScope -eq "crates" -and ($git.rustPackages -contains "soxu-git") -and ($git.rustPackages -contains "soxu-daemon") -and (-not $git.mobileWeb) -and ($git.rustPackageArgs -eq "-p soxu-daemon -p soxu-git")) "soxu-git 变更自动覆盖反向依赖 soxu-daemon 且跳过 PWA"
+  Assert-Condition (
+    $git.rust -and $git.rustScope -eq "crates" -and
+    ($git.rustPackages -join ',') -eq "soxu-daemon,soxu-desktop,soxu-git" -and
+    $git.rustPackageArgs -eq "-p soxu-daemon -p soxu-desktop -p soxu-git" -and
+    (-not $git.mobileWeb)
+  ) "soxu-git 变更精确覆盖自身、soxu-daemon 与 soxu-desktop，并跳过 PWA"
 
   # 3. 仅改顶层二进制/守护进程 soxu-daemon 不回扫底层 soxu-git
   $daemon = Invoke-Detect @("crates/soxu-daemon/src/main.rs")

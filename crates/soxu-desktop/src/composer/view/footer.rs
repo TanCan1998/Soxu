@@ -3,8 +3,10 @@
 //! `1px` hairline 分隔；左侧快捷投递提示（窄屏收拢模式组），右侧三色 `ProgressRing`、
 //! 时钟速率读数与 `SessionStatsPopover` 触发器。主键按四态语义决定停止或提交。
 
-use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*, px};
-use soxu_protocol::{ActiveTurnBehavior, TurnLifecycleState};
+use gpui::{
+    Div, ElementId, ParentElement, Role, SharedString, Stateful, Styled, div, prelude::*, px,
+};
+use soxu_protocol::{ActiveTurnBehavior, SessionTelemetryStats, TurnLifecycleState};
 use soxu_ui::Icon;
 
 use super::keys::activate_control;
@@ -25,11 +27,6 @@ impl ComposerView {
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let ring = UsageRing::from_stats(&snap.stats);
-        let telemetry_empty = stats::telemetry_view(&snap.stats).is_empty();
-        let readout = FooterReadout::from_stats(&snap.stats, snap.geometry.content_width < 420.0);
-        let ring_color = stats::ring::ring_color(ring, palette);
-
         // 宽窄布局共用同一入口：投递方式只有主操控行右侧的可操作分组，
         // 脚条不再渲染重复（且不可操作）的模式图标组。
         let left = div()
@@ -52,6 +49,49 @@ impl ComposerView {
                     .child(SharedString::from(copy::FOOTER_HINT)),
             );
 
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(spacing::SPACE_2_PX))
+            .px(px(spacing::SPACE_3_PX))
+            .py(px(spacing::SPACE_1_5_PX))
+            .border_t_1()
+            .border_color(palette.border_hairline)
+            .text_size(px(typography::TEXT_MICRO_PX))
+            .text_color(palette.text_tertiary)
+            .child(left)
+            .child(self.stats_control(
+                &snap.stats,
+                snap.geometry.content_width < 420.0,
+                palette,
+                cx,
+            ))
+    }
+
+    pub(super) fn stats_control(
+        &mut self,
+        telemetry: &SessionTelemetryStats,
+        compact: bool,
+        palette: &Palette,
+        cx: &mut gpui::Context<Self>,
+    ) -> Stateful<Div> {
+        let ring = UsageRing::from_stats(telemetry);
+        let telemetry_empty = stats::is_empty_stats(telemetry);
+        let ring_color = stats::ring::ring_color(ring, palette);
+        let ring_label = if telemetry_empty {
+            copy::STATS_EMPTY.text().to_owned()
+        } else {
+            ring.label()
+        };
+        let readout = FooterReadout::from_stats(telemetry, compact).text();
+        let action_label = copy::STATS_ARIA.text();
+        let name = if telemetry_empty {
+            format!("{action_label}, {ring_label}")
+        } else {
+            format!("{action_label}, {ring_label} {readout}")
+        };
         let stats_focus = self.focus_for("composer-stats", cx);
         let stats_control = div()
             .id(ElementId::Name(SharedString::from("composer-stats")))
@@ -67,7 +107,9 @@ impl ComposerView {
             .border_1()
             .border_color(crate::composer::hsla_transparent())
             .cursor_pointer()
-            .aria_label(copy::STATS_ARIA)
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_expanded(self.menu == ComposerMenu::Stats && self.autocomplete.is_none())
             .hover(|style| style.bg(palette.interaction_hover))
             .child(stats::progress_ring(ring, palette))
             .child(
@@ -77,50 +119,34 @@ impl ComposerView {
                     } else {
                         ring_color
                     })
-                    .child(if telemetry_empty {
-                        SharedString::from(copy::STATS_EMPTY)
-                    } else {
-                        SharedString::from(ring.label())
-                    }),
+                    .child(SharedString::from(ring_label)),
             )
             .when(!telemetry_empty, |row| {
                 row.child(
                     div()
+                        .debug_selector(|| format!("composer-readout:{readout}"))
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(spacing::SPACE_1_PX))
                         .text_color(palette.text_tertiary)
                         .child(Icon::Clock.render(spec::INLINE_ICON_PX, palette.semantic_success))
-                        .child(SharedString::from(readout.text())),
+                        .child(SharedString::from(readout)),
                 )
             })
-            .when(snap.menu == ComposerMenu::Stats, |row| {
+            .when(self.menu == ComposerMenu::Stats, |row| {
                 row.bg(palette.interaction_selected)
             });
 
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(spacing::SPACE_2_PX))
-            .px(px(spacing::SPACE_3_PX))
-            .py(px(spacing::SPACE_1_5_PX))
-            .border_t_1()
-            .border_color(palette.border_hairline)
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_tertiary)
-            .child(left)
-            .child(activate_control(
-                stats_control,
-                true,
-                307,
-                &stats_focus,
-                palette,
-                cx,
-                |this, _window, cx| this.toggle_menu(ComposerMenu::Stats, cx),
-            ))
+        activate_control(
+            stats_control,
+            true,
+            307,
+            &stats_focus,
+            palette,
+            cx,
+            |this, _window, cx| this.toggle_menu(ComposerMenu::Stats, cx),
+        )
     }
 
     /// 主键行为：运行中空草稿 → 停止；否则按当前投递模式提交。

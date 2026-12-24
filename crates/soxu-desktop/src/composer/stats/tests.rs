@@ -181,3 +181,53 @@ fn footer_readout_joins_with_spaces_only() {
     assert!(narrow.cost.is_none());
     assert!(!wide.text().contains('·'));
 }
+
+#[test]
+fn stats_rows_and_empty_copy_expose_localized_read_only_nodes() {
+    use gpui::{AccessibleAction, Element, Role, accesskit::Node};
+
+    use crate::theme::gpui_colors::Palette;
+    use crate::tokens::typography;
+
+    let palette = Palette::dark();
+    let previous = crate::i18n::runtime_locale();
+    for locale in ["zh-CN", "zh-TW", "en-US"] {
+        crate::i18n::set_runtime_locale(locale);
+        let check_label = |element: &gpui::Stateful<gpui::Div>, id: &'static str, value: &str| {
+            assert_eq!(element.id(), Some(gpui::ElementId::from(id)));
+            assert_eq!(element.a11y_role(), Some(Role::Label));
+            let mut node = Node::new(Role::Label);
+            element.write_a11y_info(&mut node);
+            assert_eq!(node.value(), Some(value));
+            assert!(!node.supports_action(AccessibleAction::Click));
+            assert!(!node.supports_action(AccessibleAction::Focus));
+        };
+
+        let view = telemetry_view(&sample_stats());
+        let (primary, more) = view.split();
+        assert_eq!(primary.len(), 8);
+        assert_eq!(more.len(), 3);
+        for row in primary.into_iter().chain(more) {
+            let element = popover::telemetry_line(row, &palette);
+            let value = format!("{} {}", row.label.text(), row.value);
+            check_label(&element, row.label.key(), &value);
+        }
+
+        for (text, size, color) in [
+            (
+                copy::STATS_EMPTY,
+                typography::TEXT_CAPTION_PX,
+                palette.text_secondary,
+            ),
+            (
+                copy::STATS_EMPTY_HINT,
+                typography::TEXT_MICRO_PX,
+                palette.text_tertiary,
+            ),
+        ] {
+            let element = popover::empty_line(text, size, color);
+            check_label(&element, text.key(), text.text());
+        }
+    }
+    crate::i18n::set_runtime_locale(&previous);
+}
