@@ -60,7 +60,9 @@ impl ComposerView {
         };
         let panel = match self.menu {
             ComposerMenu::Picker => self.picker_panel(snap, palette, cx).into_any_element(),
-            ComposerMenu::Stats => self.stats_panel(snap, palette, cx).into_any_element(),
+            ComposerMenu::Stats => self
+                .stats_panel(&snap.stats, palette, cx)
+                .into_any_element(),
             _ => self.menu_panel(snap, palette, cx)?.into_any_element(),
         };
         Some(anchored_panel(id, placement, panel, palette, debug, cx))

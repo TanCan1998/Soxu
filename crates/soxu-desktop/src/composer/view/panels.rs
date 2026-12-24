@@ -1,6 +1,9 @@
 //! 一体化 `Agent · 模型 · 思考` 选择器与 `SessionStatsPopover` 详单浮层。
 
-use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    Div, ElementId, ParentElement, Role, SharedString, Stateful, Styled, div, prelude::*, px,
+};
+use soxu_protocol::SessionTelemetryStats;
 use soxu_ui::Icon;
 
 use super::ComposerView;
@@ -156,14 +159,33 @@ impl ComposerView {
     /// 会话统计详单：主表 + 可折叠「更多统计」。
     pub(crate) fn stats_panel(
         &mut self,
-        snap: &ViewSnapshot,
+        telemetry: &SessionTelemetryStats,
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let view = crate::composer::telemetry_view(&snap.stats);
-        let more_open = self.stats_more;
-        let body = stats::stats_panel(&view, more_open, palette);
+    ) -> Stateful<Div> {
+        let view = stats::telemetry_view(telemetry);
+        let body = stats::stats_panel(&view, self.stats_more, palette);
         let (_, more) = view.split();
+        div()
+            .id("composer-stats-content")
+            .role(Role::Group)
+            .aria_label(copy::STATS_TITLE)
+            .flex()
+            .flex_col()
+            .gap(px(spacing::SPACE_1_PX))
+            .p(px(spacing::SPACE_2_PX))
+            .child(body)
+            .when(!more.is_empty(), |panel| {
+                panel.child(self.stats_more_control(palette, cx))
+            })
+    }
+
+    pub(super) fn stats_more_control(
+        &mut self,
+        palette: &Palette,
+        cx: &mut gpui::Context<Self>,
+    ) -> Stateful<Div> {
+        let more_open = self.stats_more;
         let focus = self.focus_for("composer-stats-more", cx);
         let toggle = button_base(
             ElementId::Name(SharedString::from("composer-stats-more")),
@@ -175,6 +197,7 @@ impl ComposerView {
             true,
             palette,
         )
+        .aria_expanded(more_open)
         .justify_start()
         .w_full()
         .child(stats::stats_toggle_row(more_open, palette))
@@ -186,23 +209,14 @@ impl ComposerView {
             }
             .render(spec::INLINE_ICON_PX, palette.text_tertiary),
         );
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(spacing::SPACE_1_PX))
-            .p(px(spacing::SPACE_2_PX))
-            .child(body);
-        if !more.is_empty() {
-            panel = panel.child(activate_control(
-                toggle,
-                true,
-                660,
-                &focus,
-                palette,
-                cx,
-                |this, _window, cx| this.toggle_stats_more(cx),
-            ));
-        }
-        panel
+        activate_control(
+            toggle,
+            true,
+            660,
+            &focus,
+            palette,
+            cx,
+            |this, _window, cx| this.toggle_stats_more(cx),
+        )
     }
 }
