@@ -6,7 +6,7 @@ use soxu_ui::Icon;
 use super::ComposerView;
 use super::controls::button_base;
 use super::keys::activate_control;
-use super::overlays::{agent_mark, picker_row, section_empty, section_header};
+use super::overlays::{agent_mark, picker_empty, picker_group, picker_row};
 use super::render::ViewSnapshot;
 use crate::composer::{picker, spec, stats};
 use crate::i18n::composer_text as copy;
@@ -21,13 +21,13 @@ impl ComposerView {
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let mut panel = div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap(px(spacing::SPACE_1_PX))
             .p(px(spacing::SPACE_2_PX));
 
-        panel = panel.child(section_header(copy::PICKER_AGENT_SECTION, palette));
+        let mut agents = picker_group(copy::PICKER_AGENT_SECTION, palette);
         let mut installed = snap
             .agents
             .iter()
@@ -35,7 +35,7 @@ impl ComposerView {
             .collect::<Vec<_>>();
         installed.sort_by(|left, right| left.agent_id.cmp(&right.agent_id));
         if installed.is_empty() {
-            panel = panel.child(section_empty(copy::PICKER_NO_AGENTS, palette));
+            agents = agents.child(picker_empty(copy::PICKER_NO_AGENTS, palette));
         }
         for (index, agent) in installed.iter().enumerate() {
             let selected = agent.agent_id == snap.agent_id;
@@ -48,7 +48,7 @@ impl ComposerView {
                 palette,
             )
             .child(agent_mark(&agent_id, palette));
-            panel = panel.child(activate_control(
+            agents = agents.child(activate_control(
                 row,
                 true,
                 600 + index,
@@ -66,7 +66,7 @@ impl ComposerView {
             ));
         }
 
-        panel = panel.child(section_header(copy::PICKER_MODEL_SECTION, palette));
+        let mut model_options = picker_group(copy::PICKER_MODEL_SECTION, palette);
         let models = snap
             .agents
             .iter()
@@ -74,7 +74,7 @@ impl ComposerView {
             .map(|agent| agent.supported_models.clone())
             .unwrap_or_default();
         if models.is_empty() {
-            panel = panel.child(section_empty(copy::PICKER_NO_MODELS, palette));
+            model_options = model_options.child(picker_empty(copy::PICKER_NO_MODELS, palette));
         }
         for (index, model_id) in models.iter().enumerate() {
             let selected = model_id == &snap.model_id;
@@ -87,7 +87,7 @@ impl ComposerView {
                 &label,
                 palette,
             );
-            panel = panel.child(activate_control(
+            model_options = model_options.child(activate_control(
                 row,
                 true,
                 620 + index,
@@ -105,7 +105,7 @@ impl ComposerView {
             ));
         }
 
-        panel = panel.child(section_header(copy::PICKER_THINKING_SECTION, palette));
+        let mut thinking_options = picker_group(copy::PICKER_THINKING_SECTION, palette);
         let supports_thinking = snap
             .agents
             .iter()
@@ -130,7 +130,7 @@ impl ComposerView {
                 label,
                 palette,
             );
-            panel = panel.child(activate_control(
+            thinking_options = thinking_options.child(activate_control(
                 row,
                 true,
                 640 + index,
@@ -148,6 +148,9 @@ impl ComposerView {
             ));
         }
         panel
+            .child(agents)
+            .child(model_options)
+            .child(thinking_options)
     }
 
     /// 会话统计详单：主表 + 可折叠「更多统计」。

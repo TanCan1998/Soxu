@@ -30,7 +30,7 @@ impl Render for Host {
 }
 
 #[gpui::test]
-fn composer_only_bypasses_cache_for_active_accessible_menus(cx: &mut gpui::TestAppContext) {
+fn composer_only_bypasses_cache_for_active_accessible_overlays(cx: &mut gpui::TestAppContext) {
     cx.update(soxu_ui::init);
     let (host, cx) = cx.add_window_view(|window, cx| {
         let owner = cx.entity_id();
@@ -51,10 +51,14 @@ fn composer_only_bypasses_cache_for_active_accessible_menus(cx: &mut gpui::TestA
         (ComposerMenu::Plus, false, false, false, true),
         (ComposerMenu::Permission, true, false, true, true),
         (ComposerMenu::Handoff, true, false, true, true),
-        (ComposerMenu::Plus, true, true, false, false),
+        (ComposerMenu::Plus, true, true, true, false),
+        (ComposerMenu::None, true, true, true, false),
+        (ComposerMenu::None, false, true, false, false),
         (ComposerMenu::None, true, false, false, false),
         (ComposerMenu::Stats, true, false, false, false),
-        (ComposerMenu::Picker, true, false, false, false),
+        (ComposerMenu::Picker, true, false, true, false),
+        (ComposerMenu::Picker, false, false, false, false),
+        (ComposerMenu::Picker, true, true, true, false),
     ] {
         host.update(cx, |host, cx| {
             host.a11y_active = active;
@@ -86,6 +90,11 @@ fn composer_only_bypasses_cache_for_active_accessible_menus(cx: &mut gpui::TestA
         assert_eq!(
             cx.debug_bounds("composer-menu-surface").is_some(),
             surface,
+            "{menu:?} active={active} autocomplete={autocomplete}"
+        );
+        assert_eq!(
+            cx.debug_bounds("composer-picker-surface").is_some(),
+            menu == ComposerMenu::Picker && !autocomplete,
             "{menu:?} active={active} autocomplete={autocomplete}"
         );
         assert_eq!(

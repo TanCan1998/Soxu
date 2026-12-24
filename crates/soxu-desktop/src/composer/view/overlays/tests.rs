@@ -6,7 +6,7 @@ use gpui::{AccessibleAction, Element, Role, accesskit::Node};
 use super::*;
 use crate::composer::{chips, text};
 
-fn menu_node(element: &impl Element, role: Role) -> Node {
+fn element_node(element: &impl Element, role: Role) -> Node {
     assert_eq!(element.a11y_role(), Some(role), "缺少无障碍角色");
     assert!(element.id().is_some(), "缺少稳定元素标识");
     let mut node = Node::new(role);
@@ -27,7 +27,7 @@ fn menu_containers_expose_localized_titles_and_stable_ids() {
         for locale in ["zh-CN", "zh-TW", "en-US"] {
             crate::i18n::set_runtime_locale(locale);
             let panel = menu_shell(title, &palette);
-            let node = menu_node(&panel, Role::Menu);
+            let node = element_node(&panel, Role::Menu);
             assert_eq!(node.label(), Some(title.text()));
             assert_eq!(Element::id(&panel), id);
         }
@@ -67,7 +67,7 @@ fn plus_menu_exposes_labels_reasons_and_only_enabled_clicks(cx: &mut gpui::TestA
                 cx,
                 |_, _, _| {},
             );
-            let node = menu_node(&row, Role::MenuItem);
+            let node = element_node(&row, Role::MenuItem);
             assert_eq!(node.label(), Some(label.as_str()), "{key}");
             assert_eq!(
                 node.supports_action(AccessibleAction::Click),
@@ -86,7 +86,7 @@ fn permission_options_expose_exclusive_checked_state() {
     for current in [Ask, ReadOnly] {
         for level in [Ask, ReadOnly] {
             let row = permission_row(level, true, level == current, &palette);
-            let node = menu_node(&row, Role::MenuItemRadio);
+            let node = element_node(&row, Role::MenuItemRadio);
             assert_eq!(
                 node.label(),
                 Some(super::super::support::permission_label(level).text())
@@ -102,8 +102,130 @@ fn handoff_items_with_the_same_model_identify_their_agent() {
     let label = format!("Model · {}", copy::HANDOFF_DEFAULT_THINKING);
     for agent in ["Claude", "Codex"] {
         let row = handoff_row(format!("handoff-{agent}"), agent, &label, &palette);
-        let node = menu_node(&row, Role::MenuItem);
+        let node = element_node(&row, Role::MenuItem);
         let expected = format!("{agent} · {label}");
         assert_eq!(node.label(), Some(expected.as_str()));
     }
+}
+
+#[gpui::test]
+fn autocomplete_exposes_localized_lists_and_only_selectable_rows_have_actions(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(soxu_ui::init);
+    let (composer, visual) = cx.add_window_view(ComposerView::new);
+    composer.update(visual, |view, cx| {
+        let palette = Palette::dark();
+        let previous = crate::i18n::runtime_locale();
+        for locale in ["zh-CN", "zh-TW", "en-US"] {
+            crate::i18n::set_runtime_locale(locale);
+            for kind in [AutocompleteKind::Slash, AutocompleteKind::Agent] {
+                let mut auto = Autocomplete {
+                    kind,
+                    query: String::new(),
+                    selected: 0,
+                    rows: vec![
+                        ("first".into(), "First detail".into()),
+                        ("second".into(), "Second detail".into()),
+                    ],
+                };
+                let panel = view.autocomplete_panel(&auto, &palette, cx);
+                assert_eq!(
+                    element_node(&panel, Role::ListBox).label(),
+                    Some(kind.title().text())
+                );
+                for selected in 0..auto.rows.len() {
+                    auto.selected = selected;
+                    for (index, (value, detail)) in auto.rows.iter().enumerate() {
+                        let row = view.autocomplete_row(&auto, index, &palette, cx);
+                        let node = element_node(&row, Role::ListBoxOption);
+                        assert_eq!(node.label(), Some(value.as_str()));
+                        assert_eq!(node.description(), Some(detail.as_str()));
+                        assert_eq!(node.is_selected(), Some(index == selected));
+                        assert!(node.supports_action(AccessibleAction::Click));
+                        assert!(node.supports_action(AccessibleAction::Focus));
+                    }
+                }
+            }
+            let Some(auto) = crate::composer::autocomplete::compute("#", &[]) else {
+                panic!("# 应生成只读说明浮层");
+            };
+            let panel = view.autocomplete_panel(&auto, &palette, cx);
+            assert_eq!(panel.a11y_role(), None);
+            let row = view.autocomplete_row(&auto, 0, &palette, cx);
+            let node = element_node(&row, Role::Label);
+            let expected = format!(
+                "{} · {}",
+                copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
+                copy::AUTOCOMPLETE_HASH_HINT
+            );
+            assert_eq!(node.value(), Some(expected.as_str()));
+            assert_eq!(node.is_selected(), None);
+            assert!(!node.supports_action(AccessibleAction::Click));
+            assert!(!node.supports_action(AccessibleAction::Focus));
+        }
+        crate::i18n::set_runtime_locale(&previous);
+    });
+}
+
+#[gpui::test]
+fn picker_groups_are_distinct_and_expose_checked_rows_and_read_only_empty_states(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(soxu_ui::init);
+    let (composer, visual) = cx.add_window_view(ComposerView::new);
+    composer.update(visual, |view, cx| {
+        let palette = Palette::light();
+        let previous = crate::i18n::runtime_locale();
+        for locale in ["zh-CN", "zh-TW", "en-US"] {
+            crate::i18n::set_runtime_locale(locale);
+            let groups = [
+                copy::PICKER_AGENT_SECTION,
+                copy::PICKER_MODEL_SECTION,
+                copy::PICKER_THINKING_SECTION,
+            ];
+            let mut ids = Vec::new();
+            for title in groups {
+                let group = picker_group(title, &palette);
+                assert_eq!(
+                    element_node(&group, Role::RadioGroup).label(),
+                    Some(title.text())
+                );
+                let Some(id) = Element::id(&group) else {
+                    panic!("选择器分组缺少稳定元素标识");
+                };
+                assert!(!ids.contains(&id));
+                ids.push(id);
+            }
+            for text in [copy::PICKER_NO_AGENTS, copy::PICKER_NO_MODELS] {
+                let empty = picker_empty(text, &palette);
+                let node = element_node(&empty, Role::Label);
+                assert_eq!(node.value(), Some(text.text()));
+                assert!(!node.supports_action(AccessibleAction::Click));
+                assert!(!node.supports_action(AccessibleAction::Focus));
+            }
+            let focus = view.focus_for("picker-thinking:None", cx);
+            for selected in [true, false] {
+                let row = activate_control(
+                    picker_row(
+                        "picker-thinking-None".into(),
+                        selected,
+                        copy::PICKER_DEFAULT_THINKING,
+                        &palette,
+                    ),
+                    true,
+                    640,
+                    &focus,
+                    &palette,
+                    cx,
+                    |_, _, _| {},
+                );
+                let node = element_node(&row, Role::RadioButton);
+                assert_eq!(node.label(), Some(copy::PICKER_DEFAULT_THINKING.text()));
+                assert_eq!(node.toggled(), Some(gpui::Toggled::from(selected)));
+                assert!(node.supports_action(AccessibleAction::Click));
+            }
+        }
+        crate::i18n::set_runtime_locale(&previous);
+    });
 }

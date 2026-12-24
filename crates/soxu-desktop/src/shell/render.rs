@@ -9,7 +9,7 @@ use crate::i18n::text::shell as copy;
 mod tests;
 
 /// GPUI 0.3.14 回放缓存时不会重建本帧的无障碍节点和动作监听器。
-/// 仅辅助技术正在读取功能菜单时，让输入舱在相同尺寸的槽内逐帧参与预绘制。
+/// 仅辅助技术正在读取菜单、选择器或补全浮层时，让输入舱在相同尺寸的槽内逐帧参与预绘制。
 fn mount_composer(
     composer: &Entity<ComposerView>,
     geometry: ComposerGeometry,
@@ -17,23 +17,26 @@ fn mount_composer(
     a11y_active: bool,
     cx: &mut App,
 ) -> gpui::AnyElement {
-    let (height, render_menu) = composer.update(cx, |view, cx| {
+    let (height, render_accessible_overlay) = composer.update(cx, |view, cx| {
         view.sync_geometry(geometry, cx);
         // 与 render_overlay 一致，补全浮层优先于功能菜单。
-        let render_menu = a11y_active
-            && view.autocomplete.is_none()
-            && matches!(
-                view.menu,
-                ComposerMenu::Plus | ComposerMenu::Permission | ComposerMenu::Handoff
-            );
-        (view.cached_height(), render_menu)
+        let render_accessible_overlay = a11y_active
+            && (view.autocomplete.is_some()
+                || matches!(
+                    view.menu,
+                    ComposerMenu::Plus
+                        | ComposerMenu::Permission
+                        | ComposerMenu::Handoff
+                        | ComposerMenu::Picker
+                ));
+        (view.cached_height(), render_accessible_overlay)
     });
     let mut bounds = div()
         .w_full()
         .h(height.min(max_height))
         .flex_none()
         .min_w_0();
-    if render_menu {
+    if render_accessible_overlay {
         bounds.child(composer.clone()).into_any_element()
     } else {
         composer
