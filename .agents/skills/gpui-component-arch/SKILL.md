@@ -11,8 +11,10 @@ description: "Soxu 自定义 GPUI 组件库架构与 API 设计规范。设计�
 
 ## 1. Crate 分层与单向依赖边界（MUST）
 
+模块边界以组件库局部指令为准。
+
 - **MUST** 保持 `crates/soxu-ui` **零业务依赖**：
-  - 允许依赖：`gpui`（`gpui-pre =0.3.14`）、`accesskit = "=0.24.1"` 及轻量通用基础工具 crate（需先用 `cargo info` 核实最新稳定版）。
+  - 允许依赖：`gpui`、`accesskit` 及轻量通用基础工具 crate（需先用 `cargo info` 核实最新稳定版）。
   - 严禁依赖：`soxu-core`、`soxu-protocol`、`soxu-daemon`、`soxu-git`、`soxu-drivers`、`tokio` 或任何会话/消息领域结构。
 - **MUST** 由 `crates/soxu-desktop` 单向依赖 `soxu-ui` 并负责：
   - Daemon WebSocket 订阅、分域业务 Store、工作区/会话/面板编排与快捷键动作派发；

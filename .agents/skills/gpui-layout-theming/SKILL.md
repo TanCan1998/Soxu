@@ -11,6 +11,8 @@ description: "Soxu GPUI 主题令牌、Taffy Flexbox 布局、浮层（Overlay�
 
 ## 1. 主题系统与 Design Token 单源约束（MUST）
 
+静态和兄弟活动期分别测掩码与焦点环对重绘的影响。终端颜色随主题同步切换，默认文字对比度至少 7:1，非灰阶 ANSI 至少 4.5:1。
+
 - **MUST** 坚持单一设计令牌事实源链路：
   1. 编辑源：`design-system/soxu/tokens.json`（及 `design-system/soxu/MASTER.md`）；
   2. 同步命令：`node scripts/sync-design-tokens.mjs` → 自动生成 `crates/soxu-ui/src/theme/tokens.rs`；

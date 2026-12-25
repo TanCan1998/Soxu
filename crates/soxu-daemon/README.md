@@ -50,7 +50,7 @@ cargo run -p soxu-daemon
 
 `crates/soxu-daemon/src/scripts/**`，消费 `soxu-protocol::scripts` 契约：
 
-- **清单**：只读解析工作区根的 `paseo.json`，`scripts` 必须是 `ManagedScriptEntry` 数组；
+- **清单**：只读解析工作区根的[脚本清单](src/scripts/manifest.rs)，`scripts` 必须是 `ManagedScriptEntry` 数组；
   历史形态 `scripts: { 名称: { command: "..." } }`（shell 字符串）一律整份拒绝，
   不做「按空白切分再执行」的降级。文件 >256 KiB、非 UTF-8、条目 >64 条、`script_id` 重复均拒绝。
 - **派生**：`program + 参数数组` 直接 `spawn`，全程不经 shell；带路径分隔符的程序必须是已存在的绝对路径，

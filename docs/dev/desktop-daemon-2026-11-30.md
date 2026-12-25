@@ -213,9 +213,8 @@ Connecting ──握手+快照──> Online ──缺口/断线/裁剪/溢出�
 | t3code `packages/client-runtime/src/connection/supervisor.ts` | `RETRY_BASE_DELAY_MS=1000`、`RETRY_MAX_DELAY_MS=300000`、`BACKOFF_RESET_AFTER_MS=30000` | `RetryPolicy::default()` | 未采用 `ceiling/2 + ceiling/2*random` 抖动：本机单客户端无惊群，确定性序列才可被单测精确断言 |
 | padu `crates/padu-client/src/client.rs` | 握手独立读超时（5s）；未应用事件队列硬上限、溢出丢最旧 | `HANDSHAKE_TIMEOUT`、`EventBuffer`（1024） | 差异：本层溢出不静默继续，而是升级为重连重取快照 |
 | padu `apps/desktop/src/app.rs` | 后台线程 → 有界 wake 通道 → `cx.spawn` 排空并 `cx.notify()`，渲染线程不做扫描 | `shell.rs::start_daemon` + `runtime.rs` 有界 mpsc | 用 `tokio::sync::mpsc`（本 crate 已有 tokio）而非 `crossbeam + smol::channel` 双通道 |
-| paseo `aoci.txt`（`packages/client/src/connection/*`） | 连接生命周期由客户端单一 owner 管理；句柄释放统一释放订阅 | `DaemonConnection` + `Drop` 发 shutdown | 未实现其多主机/中继路由与订阅 ID 协议（超出只读连接层） |
 
-参考索引使用情况：`paseo`、`padu` 复用其既有 `aoci.txt` / `.codegraph` 只读查询；
+参考索引使用情况：`padu` 复用其既有 `aoci.txt` / `.codegraph` 只读查询；
 `t3code` 无 AOCI，仅按任务书指定的 `docs/internals/09_connection-runtime.md` 与
 `packages/client-runtime/src/connection/supervisor.ts` 做定向 `rg`/阅读，**未**做全量索引、
 未复制/重建/同步任何参考索引。

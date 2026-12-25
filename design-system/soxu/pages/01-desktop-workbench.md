@@ -1,8 +1,8 @@
 # 01 · GPUI 桌面四栏工作台与键盘导航规范 (`soxu-desktop`)
 
-> **继承主规范**：[`../MASTER.md`](../MASTER.md)  
+> 本页继承设计主规范，列出本场景的局部要求。
 > **目标模块**：`crates/soxu-desktop`（M4–M6 里程碑实现）  
-> **参考对标**：`padu`（GPUI 焦点栈、面板极值与零 I/O 渲染） + `paseo`（项目/Worktree 树与状态桶排序） + `codeg`（会话标签页与右侧审阅抽屉）
+> **参考对标**：`padu`（GPUI 焦点栈、面板极值与零 I/O 渲染） + `codeg`（会话标签页与右侧审阅抽屉）
 
 ---
 
@@ -17,7 +17,7 @@
 │ 快速对话与项目树   │ [● M1 协议 ×] [● 驱动 ×]          │ [+]  │ [变更对比] [文件树] [脚本]│ 40px Tab Header
 │ (#0D0D0D，可拖拽) ├────────────────────────────────────────────┤ (#0D0D0D，可拖拽调宽)   │
 │ ▾ 快速对话 (无项目)│ ↳ 子代理轨: [agy 索引校验 ✓] [pi 单测 ⟳]    │                         │ 32px Subagent Bar
-│   ● 架构灵感头脑风暴├────────────────────────────────────────────┤ crates/soxu-core/lib.rs │
+│   ● 架构灵感头脑风暴├────────────────────────────────────────────┤ crates/soxu-core/src/lib.rs │
 │ ▾ Soxu (项目文件夹)│                                            │ 22 + pub struct Id      │
 │   ● main (主目录)  │        主对话画布 (#000000 Pure Black)      │                         │
 │   ⏳ feat/m1-rpc   │          内容与输入框同步同宽 (≤760px)      │ ─────────────────────── │
@@ -44,7 +44,7 @@
 
 ### 1.2 窗口 chrome：控制簇、拖拽区与三区居中
 
-> 规范来源：Issue #316 的 D1–D5。令牌见 `tokens.json` 的 `sizing.windowControl*` 与 `color.<mode>.interaction.windowClose*`；主规范例外条款见 [`MASTER.md` §3.3](../MASTER.md) 与 §6.1。
+> 规范来源：Issue #316 的 D1–D5。令牌见 `tokens.json` 的 `sizing.windowControl*` 与 `color.<mode>.interaction.windowClose*`；主规范例外条款见 主规范 §3.3 与 §6.1。
 > 当前实现现状：`crates/soxu-desktop` 以 `TitlebarOptions { appears_transparent: true }` 启动主窗口，在 gpui-pre 的 Windows 后端该选项令 `WM_NCCALCSIZE` 把整个窗口变为客户区、系统不再绘制标题栏与三键；因此**本节的控件簇不是可选项**，缺失即用户只能靠 `Alt + F4` 或任务栏菜单关窗。
 
 #### 1.2.1 控制簇几何（D1）
@@ -177,7 +177,7 @@
    - 支持一键打开 **Git 提交模态窗**：自动调用选定的轻量模型（如 `deepseek-v4.1-flash`）按仓库 `<emoji> <type>(<scope>): <中文描述>` 规范生成 Commit Message 草稿，并在提交前实时显示 `.githooks` 门禁预检状态。
 2. **`Files`（零阻塞工作区文件树）**：
    - 目录遍历严格在后台线程执行，按 `token + workspace_path` 双重校验回填快照；点击转录区中的文件链接（如 `crates/soxu-protocol/src/lib.rs:42`）采用纯词法路径归一化（防止越界逃逸），自动展开右栏并高亮目标行。
-3. **`Scripts`（`paseo.json` / 工作区受管脚本面板）**：
+3. **`Scripts`（工作区受管脚本面板）**：
    - 列出 `daemon-dev`、`desktop-dev`、`mobile-dev`、`check-all` 等配置脚本，展示生命周期状态（`Running` / `Stopped` / `Exited(1)`）、监听端口徽章（如 `:7698`、`:5173` 一键打开预览）及启停控制键。
 4. **`Terminal`（受控多窗格 PTY 终端）**：
    - 底色 `#050505`，支持水平/垂直分屏；Windows/Linux 下 `Ctrl+Shift+C` 复制、`Ctrl+C` 保留给进程 `SIGINT` 中断信号；支持断线后 `live / visible-snapshot` 恢复。
@@ -246,7 +246,7 @@ ModalDialog (延迟 2 帧安全聚焦)
 - **GPUI 性能约束**：导航轨快照只通过 `Rc::ptr_eq(&self.turns, &other.turns)` 做 `O(1)` 指针相等性比较，禁止每帧深度遍历消息切片。
 
 ### 7.2 工作区彩色语义标签（Workspace Labels）与异常恢复卡
-- **彩色标签**：对齐 `paseo` 工作区标签契约，左栏支持为 Worktree 附加精简语义小胶囊（如 `[契约先行]`、`[阻塞]`、`[待合并]`），圆点 `6px` + `11px` 文字，配色复用品牌/语义柔色底。
+- **彩色标签**：左栏支持为 Worktree 附加精简语义小胶囊（如 `[契约先行]`、`[阻塞]`、`[待合并]`），圆点 `6px` + `11px` 文字，配色复用品牌/语义柔色底。
 - **工作区恢复卡（Workspace Recovery）**：当用户在外部手动删除了 Worktree 目录导致 `path` 不存在或 `.git` 元数据损坏时，不在后台静默崩溃，而是在中栏顶部展示可执行恢复卡：提供 **`[从主仓重建 Worktree]`**（保留原历史聊天时间线，重新挂载对应分支）或 **`[仅以只读归档保留历史]`**。
 
 ---

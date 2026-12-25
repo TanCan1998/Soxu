@@ -172,7 +172,7 @@ pnpm --dir apps/mobile-web build
 
 全量 `scripts/check-all.ps1 -Full` 延后到合并后由主控统一运行，避免与 #210 的 `cargo test --workspace` 并发造成内存压力。本任务继续执行了前端 build、Node 语法检查、真实/Mock 浏览器验收及负向回归。尚未覆盖：有真实项目/会话数据时的页面列表形态、模型 CLI 会话、审批与工具调用、LAN/中继、浏览器离线字体、Firefox/Safari 与 GPUI 桌面端。
 
-设计系统遵循依据：Soxu `MASTER.md`、`tokens.json` 与移动 PWA 页面定义的 Pure Black、实时视口响应和零水平溢出目标。paseo 的既有 AOCI/CodeGraph 用于参考工作台层级与面板交互；CodeGraph 结果受解析漂移/缺口限制。t3code 目录不是独立 Git/AOCI 仓库且 CodeGraph 未就绪，因此只窄读其具体侧栏源码，借鉴会话/任务分组的层级呈现，没有把它标成索引校验结果。
+设计系统遵循依据：Soxu `MASTER.md`、`tokens.json` 与移动 PWA 页面定义的 Pure Black、实时视口响应和零水平溢出目标。t3code 目录不是独立 Git/AOCI 仓库且 CodeGraph 未就绪，因此只窄读其具体侧栏源码，借鉴会话/任务分组的层级呈现，没有把它标成索引校验结果。
 
 ## 回退
 

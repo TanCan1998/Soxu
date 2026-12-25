@@ -212,7 +212,6 @@ debug 数值高于 release，不能直接当发布版占用；同口径前后对
 | 来源 | 采用点 | 边界 |
 | :--- | :--- | :--- |
 | **t3code** `OrchestrationEventStore.ts:47`、`apps/server/src/orchestration-v2/EventStore.ts` | 双游标 `H`/`P`、越界重取快照、分批删行 | 其 1 天留存是产品参数，不直接复用 |
-| **paseo** `packages/server/src/terminal/terminal-restore.ts`、`terminal-session-controller.ts`、`chunked-transport.ts` | 快照成功才替换待发数据、按能力分块、背压 | 终端输出可被快照覆盖，审批/生命周期事件不可 |
 | **padu** `apps/desktop/src/app/runtime.rs`（约 L2721） | 释放运行时前证明空闲（无 turn、无后台、Idle/Failed） | 其 provider 生命周期不等同 PTY/daemon 关停 |
 | SQLite | `wal_checkpoint` 模式、`freelist_count`、`VACUUM` 代价 | PASSIVE 不缩 WAL；VACUUM 需双倍空间 |
 | Tokio | `Lagged` 语义、`kill_on_drop` 边界、`JoinHandle` detach | 广播层不负责游标；drop 不保证子孙树 |

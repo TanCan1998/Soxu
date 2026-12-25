@@ -111,7 +111,7 @@ node apps/mobile-web/scripts/real-preview-verify.mjs `
   --out "$env:TEMP\soxu-preview-4183-20261130" `
   --cdp-port 9242 -p 4183 --daemon-port 7702 `
   --root apps/mobile-web/dist `
-  --daemon "F:\workplace\Paseo\work\Soxu\target\debug\soxu-daemon.exe" `
+  --daemon "target\debug\soxu-daemon.exe" `
   --viewports 1440x900,1024x768,390x844
 ```
 

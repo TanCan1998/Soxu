@@ -81,7 +81,6 @@ release 在 DPI 144 / scale 1.5、`1138×640` 逻辑客户区下重新取证：`
 ## 参考索引与采用范围
 
 - **padu**（HEAD `fbe97a38e0a1fea8a9a386bda5f969f1f0bc6d02`）：显式绑定根读取 AOCI Meta 与布局/最小宽度条目；AOCI 状态为 1086 Entries。CodeGraph 显式绑定该根查询 GPUI desktop panel allocation，发现侧栏、右栏在可见时保留各自最小宽度并优先从右栏回收超额宽度，再保护主栏最小宽度。参考采用点是先定义可用几何预算、保护主工作区，再布局固定面板；其具体 panel 类型与拖拽状态没有移植到 Soxu。
-- **paseo**（HEAD `7bcd598f09315334b8ae72a7da927b43ba70d809`）：显式绑定根读取 Legacy AOCI Header（202 Entries）。CodeGraph 显式绑定根查询 workspace pane、terminal resize 与 flex 布局；索引报告解析缺口，查询结果以 React Native/TypeScript 终端和侧栏实现为主。对本任务的 GPUI 空态根因没有直接实现可复用；按仓库源码 `rg` 回退核对 `flex:1`、`minHeight:0`、`flexShrink:0` 约束，仅采用“内容区可 shrink、固定壳层不 shrink”的概念，并按 GPUI/Rust 自己的布局树实现。
 - 参考仓库索引只读复用；没有复制、重建、同步或维护参考索引。目标 Soxu AOCI 收尾另行执行。
 
 目标 Soxu 本次完整 AOCI 正文交付 309/309 条，Challenge 为 8/10，Attestation `partial`；本记录不声称完整系统认知可靠。布局判断绑定于本 Issue 源码、gpui-pre-windows 0.3.14 的尺寸转换源码、上述运行时同帧读数及实机截图。
@@ -106,4 +105,4 @@ release 在 DPI 144 / scale 1.5、`1138×640` 逻辑客户区下重新取证：`
 
 仍未闭合：`800×600` 修复后夹具截图与至少 5 分钟非空会话资源采样未取得（Anode 独立桌面启动仍因 Windows 登录 `disconnect reason 2055` 失败）。上述数值与截图只属于当前 release 二进制，不得用旧二进制（`E129DCA5…`）的截图或采样冒充。测试证明的是夹具解析、保留模型与布局纯逻辑，不代表 800×600 真实窗口或长时资源结论。后续采集使用 `scripts/collect-runtime-metrics.ps1 -ProcessId <PID> -SampleCount 31 -IntervalMilliseconds 10000 -IncludeDescendants -Json` 采样约 5 分钟；截图与日志仅保存在系统临时目录或 `target/`。
 
-AOCI 状态：目标 Soxu 完整 Overview 首块被宿主截断，已按任务书停止认知链；未读取溢出内容或以旁路补答。收尾 Maintain 发现仓库既有全局漂移并签发 15 个候选，响应同样被宿主截断，未提交候选、未声称治理对齐。当前 AOCI 认知未验证，维护批次待输出链可完整传输后由主控续办。参考索引状态只证明 padu 与 paseo 的索引资产可用；padu CodeGraph 查询支持“活跃轮次/后台工作阻止回收”这一参考原则，t3code CodeGraph 查询限定在 contracts/client-runtime；没有把参考索引状态表述为完整认知校验。
+AOCI 状态：目标 Soxu 完整 Overview 首块被宿主截断，已按任务书停止认知链；未读取溢出内容或以旁路补答。收尾 Maintain 发现仓库既有全局漂移并签发 15 个候选，响应同样被宿主截断，未提交候选、未声称治理对齐。当前 AOCI 认知未验证，维护批次待输出链可完整传输后由主控续办。参考索引状态只证明 padu 的索引资产可用；padu CodeGraph 查询支持“活跃轮次/后台工作阻止回收”这一参考原则，t3code CodeGraph 查询限定在 contracts/client-runtime；没有把参考索引状态表述为完整认知校验。

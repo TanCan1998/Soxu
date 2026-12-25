@@ -232,7 +232,7 @@ Soxu Daemon v0.1.0 (protocol v1, magpie=true)
 | 2 | picker 文本框键盘输入并点击「选择工作区目录」 | 左栏出现 `registry-demo-repo` 项目/工作区，计数 project=1、workspace=1 |
 | 3 | 点击 Diff | 显示 `README.md` 变更 |
 | 4 | 点击 Files | 显示 `README.md` 文件树 |
-| 5 | 点击 Scripts | 显示 `paseo.json` 且提示未声明受管脚本 |
+| 5 | 点击 Scripts | 显示清单文件名且提示未声明受管脚本 |
 | 6 | 点击 Terminal | 显示未连接并提示先选择会话 |
 
 ### 7.1 桌面实机截图（`scripts/verify-evidence.ps1 -FailOnMissingSidecar -RequireInteractionChain`）

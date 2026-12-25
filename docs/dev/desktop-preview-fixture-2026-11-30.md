@@ -22,7 +22,7 @@
 | 用途 | 路径 | 字节 | SHA-256 | 来源 |
 |---|---|---|---|---|
 | **当前（修复后）** 空态 + 非空夹具 | `feat-210-gpui-session-fixture\target\release\soxu-desktop.exe`，取证时复制到 `%TEMP%\soxu-preview-210\soxu-desktop-fixed-1fb60be0.exe` 并从副本启动 | 11,517,440 | `1FB60BE0E9C0473DB7AEC885DCE5D8EDB69E9A0FD06B6AC8F9873D350A0AE7F3` | 分支 `feat/210-gpui-session-fixture`，源码 HEAD `e4d5f68 💄 ui(desktop): 钳制时间线阅读列到实际中栏宽度（#210）` |
-| 空态主程序版（`main`，仅作对照） | `F:\workplace\Paseo\work\Soxu\target\release\soxu-desktop.exe` | 11,443,200 | `80C6BAD3E09C0C924D7352156A4C9555722F1909AC2A435034107F3C291E69B1` | 主检出 `main` |
+| 空态主程序版（`main`，仅作对照） | `target\release\soxu-desktop.exe` | 11,443,200 | `80C6BAD3E09C0C924D7352156A4C9555722F1909AC2A435034107F3C291E69B1` | 主检出 `main` |
 | 历史（v1，已 superseded） | 同夹具工作树旧产物 | 11,517,440 | `E129DCA5D0E814678432F122F60C27373DCAABDB0267D58FEC7FC003B1EEC7E8` | `bb82a36`（修复前，见 §3.4） |
 | 夹具 JSON | `feat-210-gpui-session-fixture\crates\soxu-desktop\tests\fixtures\session-preview.json` → `%TEMP%\soxu-preview-210\session-preview.json` | 2,192 | `67B742927D1AB0FE614B3128C0B874BFBC30A4EA872D788130B18FBFDF25E648` | 同上工作树 |
 
@@ -202,12 +202,11 @@
 
 ## 6. 参考项目使用
 
-参考仓库位于主检出根 `F:\workplace\Paseo\work\Soxu\.refs\`（本工作树 `.refs/` 被 `.gitignore` 忽略、不存在；经主控裁决允许只读访问）。**只读复用，未复制/初始化/重建/同步任何参考索引。**
+参考仓库位于主检出根 `.refs\`（本工作树 `.refs/` 被 `.gitignore` 忽略、不存在；经主控裁决允许只读访问）。**只读复用，未复制/初始化/重建/同步任何参考索引。**
 
 | 参考 | 索引身份 | 实际查询入口 | 采用点 |
 |---|---|---|---|
 | padu | `aoci.txt`（Volumes v1：`meta` + `code` 卷，1,315 条 code 条目）、`.codegraph` 既有索引 | 读 `aoci.code.txt` 条目 + `codegraph explore "calculate_transcript_content_width panel width min width" -p <padu 根>` | padu 的内容宽度契约为 `clamp(viewport − sidebar − right_dock − gutter, 1, CONTENT_MAX_WIDTH)`：先扣并排栏宽、再钳阅读上限。修复后 Soxu 在 Docked 下的表现与之一致（内容宽度按实际中栏列宽收敛），因此 §3.3 的「无裁切」判定按该契约理解。**仅作对照解释，未据此改任何代码** |
-| paseo | `aoci.txt`（Legacy 单文件，314 行） | 读 `packages/desktop/src/` 段条目 | 确认「桌面端承载壳层与桥接、布局语义在渲染层」的分层，佐证本任务只对 GPUI 客户端做像素级取证、不涉及协议/守护进程；其索引未覆盖窗格最小宽度常量，未据此下布局结论 |
 | t3code | **未使用 AOCI/CodeGraph** | 未查询 | 按主控裁决：该仓库体量大、无完整 `.git`、索引漂移风险高，本任务为证据复核，不需要全量符号图 |
 
 ## 7. 限制与未验证项

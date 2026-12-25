@@ -39,7 +39,7 @@
 2. **检出。** 后续写入阶段只接受已复核的 Soxu 请求及其固定提交。重新核对目录身份、HEAD、注册与待检出前置状态，目标仅含预期 Git 标记且没有用户文件。候选路径是对新工作树执行 `read-tree <OID>`，再以 `checkout-index --all` 填充，不传 `--force`。上线前须验证目标树、index 一致性、路径冲突、子模块、符号链接、过滤器及属性来源、稀疏/工作树专属配置、缺失对象和平台行为。存在无法约束的 smudge/process、gitlink、路径风险或外部配置来源时首版拒绝。仅检查 `post-checkout` 不能约束检出时的属性过滤。失败后保留阶段与影响范围，禁止借重试覆盖已产生或用户新增的文件。
 3. **接入。** 验证目标 index 与固定提交的树条目相符，工作文件按已验证的检出语义可用，并重新确认 Git 身份。宿主随后登记可用工作区。按 ADR-003，仅对已验证的工作区准备目录敏感的 `direct` MCP 上下文。路由失败单独报告，可在重新验证工作区后单独重试；保留既有 Git 结果。`StandaloneNative` 按原生独立模式开放已检出的工作区，无须全局配置改动。仓库提供的 setup 脚本不随裸 Git 注册自动执行。
 
-相关官方文档：[git-read-tree](https://git-scm.com/docs/git-read-tree)、[git-checkout-index](https://git-scm.com/docs/git-checkout-index)、[gitattributes](https://git-scm.com/docs/gitattributes)；[ADR-003](../ops/DECISIONS.md#adr-003magpie-深度自动发现与原生独立降级)。
+相关官方文档：[git-read-tree](https://git-scm.com/docs/git-read-tree)、[git-checkout-index](https://git-scm.com/docs/git-checkout-index)、[gitattributes](https://git-scm.com/docs/gitattributes)；[ADR-003](../ops/decisions/architecture.md#adr-003)。
 
 ## 只读诊断与修复授权
 

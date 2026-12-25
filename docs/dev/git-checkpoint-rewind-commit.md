@@ -267,7 +267,6 @@ A/C/D/E 若并行，`lib.rs` 与现有 `diff.rs` 由一个集成人持有；其�
 | --- | --- | --- | --- |
 | Soxu `63882d1` | `soxu-git/src/{lib,probe,project,status,diff,worktree_lifecycle,worktree_checkout}.rs`；`docs/dev/{git-readonly-diff,git-worktree-lifecycle,architecture}.md` | 保留摘要、身份绑定、四基准语义和失败留痕 | 新写入能力不能冒充现有实现 |
 | Padu `fbe97a3` | `crates/padu-core/src/checkpoint.rs`、`daemon.rs` 的 rewind safety 流程；`git_commit.rs`；`crates/padu-protocol/src/checkpoint.rs` | 私有 index 捕获、轮次 ref、先 Safety 后 Rewind | 不移植 restore_ref 的 clean/reset 路径、成功后删除 safety、硬编码 SHA-1 空树或无完整边界的 add -A |
-| Paseo `7bcd598` | `packages/server/src/server/diff/git.ts`、`utils/checkout-git.ts`、`server/agent/rewind/rewind.ts`、`plugin-provider.ts` | 私有 index 端点、固定 revision 解析；区分文件与对话/provider Rewind | 不把 provider 能力分派当作 Git Safety；图存在 18 个解析错误，ready=false，定位结果已用源码核对 |
 | Codeg `028d30e` | `src-tauri/src/work_task/git.rs`、`commands/worktree_convergence.rs` | 提交前文件清单、私有 index 进程入口与任务交付边界 | commit_all 的全量 add 不满足选中集隔离；不能自动复用其重置/合并策略 |
 
 只读盘点确认三参考声明的 AOCI 资产摘要一致；CodeGraph 均通过显式参考根查询，Codeg/Padu 当时无待处理变更和解析错误。摘要一致或图可查询不等于 AOCI 新鲜度、Whole-Index 认知或端到端安全证明。目标 Soxu 的认知维护与参考项目只读调查分开处理。

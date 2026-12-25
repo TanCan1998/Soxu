@@ -1,8 +1,8 @@
 # 03 · 虚拟化对话流、结构化工具卡、权限审批与 Git 轮次检查点规范
 
-> **继承主规范**：[`../MASTER.md`](../MASTER.md)  
+> 本页继承设计主规范，列出本场景的局部要求。
 > **目标模块**：`crates/soxu-desktop`、`apps/mobile-web`、`crates/soxu-git`（`CheckpointSummary`）  
-> **参考对标**：ChatGPT 纯黑对话排版 + `padu`（虚拟转录流、400 行活动 Diff 截断） + `paseo`（工具呈现与权限通知） + `codeg`（轮次耗时与文件归因）
+> **参考对标**：ChatGPT 纯黑对话排版 + `padu`（虚拟转录流、400 行活动 Diff 截断） + `codeg`（轮次耗时与文件归因）
 
 ---
 

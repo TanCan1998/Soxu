@@ -4,7 +4,7 @@
 产物（`apps/mobile-web/dist`），页面里的一切连接状态、事件游标、会话与增量事件都来自
 守护进程。
 
-它与 [`desktop-preview.md`](desktop-preview.md) 的静态预览是**两件事**，不可互相冒名：
+它与 `desktop-preview.md` 的静态预览是**两件事**，不可互相冒名：
 
 | | `preview:desktop`（#242 静态预览） | `preview:real`（#264 真实预览） |
 | :--- | :--- | :--- |
@@ -98,11 +98,9 @@ PWA 产物；本工作树的 `dist/` 是刚构建的，二者资源哈希不同�
 
 参考取舍（复用参考项目既有认知，未重建其索引）：
 
-- paseo `docs/ad-hoc-daemon-testing.md`：临时 home + 回环监听 + 显式 close/清理的 ad-hoc
   守护进程实验形态 → 本实现采「临时数据目录 + 回环 + 显式 teardown + 端口释放复核」；
   其 `listen: 127.0.0.1:0`（系统选端口）适用于自动化测试，**不适用**于给人反复打开的
   预览入口（需要稳定 URL），故改为固定端口 + 启动前探测 + 占用即失败。
-- paseo `SECURITY.md` / `docs/architecture.md`：默认只监听回环、本机可达进程即可控 →
   本实现不提供任何对外暴露开关，恒绑 `127.0.0.1`。
 - 参考项目 codeg（桌面/会话预览）与 padu（GPUI 预览与窗口结构）的界面层认知本次**未套用**：
   `apps/mobile-web/src/**` 在本任务中冻结，界面不受影响，故不引入其类型体系或布局做法。
@@ -261,4 +259,4 @@ pnpm --dir apps/mobile-web run preview:desktop    # http://127.0.0.1:4176/deskto
 ```
 
 两者可同时运行（4176 / 4177 互不影响）。静态预览的证据口径、L-024 与可用性巡检结论见
-[`desktop-preview.md`](desktop-preview.md)。
+`desktop-preview.md`。

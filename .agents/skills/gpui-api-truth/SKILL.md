@@ -1,35 +1,26 @@
 ---
 name: gpui-api-truth
-description: "Soxu GPUI（gpui-pre 0.3.14）防幻觉事实源与 API 签名速查。编写、修改或排查 crates/soxu-ui 与 crates/soxu-desktop 任何 GPUI 代码前必须读取并遵守。"
+description: "Soxu GPUI防幻觉事实源与 API 签名速查。编写、修改或排查 crates/soxu-ui 与 crates/soxu-desktop 任何 GPUI 代码前必须读取并遵守。"
 ---
 
 # GPUI API 事实源与防幻觉规约
 
-> 本技能记录 Soxu 锁定版本 `gpui-pre =0.3.14` 的本地源码实证签名与安全红线。**禁止凭记忆编写或猜测任何 GPUI API。**
+> 本技能记录 Soxu 锁定的 `gpui-pre` 的本地源码实证签名与安全红线。**禁止凭记忆编写或猜测任何 GPUI API。**
 
 ---
 
 ## 1. 锁定版本与本地源码定位（MUST）
-
-- **MUST** 严格以根 `Cargo.toml`、`Cargo.lock` 与 `crates/soxu-ui/Cargo.toml` 锁定版本为准：
-  - `gpui = { package = "gpui-pre", version = "=0.3.14" }`（禁用旧版 `gpui 0.2.2` 与 `gpui-component`）
-  - `gpui-pre-platform = "=0.3.14"`（`Application::with_platform` / `gpui_platform::application()` 宿主入口）
-  - `accesskit = "=0.24.1"`（`gpui-pre 0.3.14` 节点回调不接受 `0.25` 类型）
-- **MUST** 遵循「先查本地 Cargo 源码再写代码」工作流；严禁硬编码个人用户名路径，统一使用 `$env:CARGO_HOME` 动态检索：
+- 以[工作区清单](../../../Cargo.toml)、[锁文件](../../../Cargo.lock)及 [UI](../../../crates/soxu-ui/Cargo.toml)、[桌面](../../../crates/soxu-desktop/Cargo.toml)依赖为准。查本地源码后再写代码，禁照搬私有补丁。
+- 在工作树根按锁文件定位 Cargo 注册表里的确切版本。对同名多版本先核对依赖来源。
 
 ```powershell
-$gpuiSrc = Get-ChildItem "$env:CARGO_HOME/registry/src/*/gpui-pre-0.3.14/src" -Directory |
-  Select-Object -First 1 -ExpandProperty FullName
-$schedSrc = Get-ChildItem "$env:CARGO_HOME/registry/src/*/gpui-pre-scheduler-0.3.14/src" -Directory |
-  Select-Object -First 1 -ExpandProperty FullName
-
-# 示例：精确检索 Trait / 方法定义
-rg -n "pub trait (Render|RenderOnce|Element|IntoElement)" "$gpuiSrc/element.rs"
-rg -n "pub fn (observe|subscribe|spawn|notify|listener)" "$gpuiSrc/app/context.rs"
-rg -n "pub struct Task<|pub fn detach\(" $schedSrc
+$metadata = cargo metadata --locked --offline --format-version 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "请先核实本地依赖完整性" }
+$metadata.packages | Where-Object name -in 'gpui-pre','gpui-pre-scheduler','gpui-pre-platform','accesskit' |
+    Select-Object name, version, manifest_path
 ```
 
----
+从对应 manifest_path 旁的 `src` 目录用 `rg` 查 `Render`、`EntityInputHandler`、`KeyBinding` 等具体定义。事件驱动的变更在绘制期外提交并通知，避免缓存复用旧帧。
 
 ## 2. 核心渲染与元素 Trait 真实签名（`src/element.rs` / `src/styled.rs`）
 
@@ -164,4 +155,4 @@ self._task = cx.spawn(async move |weak, cx| {
 1. **MUST** 保持 `render()`、`request_layout()`、`prepaint()`、`paint()` 纯净：严禁同步文件 I/O、阻塞网络、睡眠或 `println!` / `dbg!`。
 2. **MUST** 确保每次修改组件源码后，所有引用的 `gpui::*` 与 `accesskit::*` 符号均经本地源码或 `cargo check` 证实，不猜写 API。
 3. **SHOULD** 优先用 `FluentBuilder`（`.when` / `.when_some`）组合可选样式与子节点。
-4. **SHOULD** 遇编译器 Trait/生命周期报错时先检索本地 `gpui-pre-0.3.14/src`，连续两轮定位无果立即上报 `[BLOCKED / NEED-DECISION]`。
+4. **SHOULD** 遇编译器 Trait/生命周期报错时先检索上文定位的本地 `gpui-pre` 源码，连续两轮定位无果立即上报 `[BLOCKED / NEED-DECISION]`。

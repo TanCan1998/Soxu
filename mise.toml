@@ -9,7 +9,7 @@ node = "26.13.1"
 pnpm = "12.21.0"
 
 [env]
-# 跨主工作区与多 Agent Worktree 复用同一构建缓存目录（避免硬编码个人盘符路径且节省数十 GB 空间）
+# 每个工作树使用独立构建目录
 CARGO_TARGET_DIR = "{{ config_root }}/target"
 # 统一使用 mise 锁定的 pnpm 版本，禁止按 packageManager 字段自动下载旧版
 PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS = "false"
@@ -23,7 +23,7 @@ description = "初始化 Git Hooks 并信任当前工作树的 mise 配置"
 run = "pwsh -NoProfile -File scripts/setup-worktree.ps1"
 
 [tasks.check-all]
-description = "运行全工作区 7 项门禁检查"
+description = "按改动范围运行工程检查"
 run = "pwsh -NoProfile -File scripts/check-all.ps1"
 
 [tasks.fmt]

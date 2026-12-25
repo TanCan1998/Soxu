@@ -77,7 +77,6 @@
 
 | 来源 | 实际入口与定位 | 采用点 | 限制或回退 |
 |---|---|---|---|
-| paseo `7bcd598` | CodeGraph `retryUnconfirmedTerminalCleanup` → `packages/server/src/terminal/terminal-worker-reaper.ts:114`；源码 `utils/tree-kill.ts:19` | 关闭超时和未确认单列；tree-kill 失败可降为直杀 child | AOCI 未收录目标 reaper。任务书提示图有漂移，`codegraph status` 显示 148292 节点且部分文件缺符号；上述路径与行号已在参考根复核。Node 进程退出无法证明 Win32 读完成 |
 | padu `fbe97a3` | AOCI `command_env.rs[RG8L]`；CodeGraph `init_job_object_for_process_tree` → `crates/padu-core/src/command_env.rs:143` | Job 句柄保活与关闭责任归属于顶层生命周期 | 当前进程入 Job 提供整体兜底；不复制其 `unsafe` Win32 调用，不用 Job 取消某个线程 |
 | codeg `028d30e` | CodeGraph `finish_terminal_reader` → `src-tauri/src/terminal/manager.rs:1071`；同文件 `:537`、`:983`、`:1028` | 校验完成的是同一代 reader，防止迟到收尾摘掉新会话 | AOCI 未收录该文件。该实现也为同步读，kill/wait 忽略错误；不能作为取消或成功回收的证据 |
 | t3code 源码快照 | 仅 `rg`，`apps/server/src/process/ProcessLauncher.ts:137`、`agentScope.ts:151`、`SpawnWorker.ts:505` | 进程组信号、`cgroup.events` 的 `populated` 和 Windows `taskkill /T /F` 各自对应不同证据，直杀 child 是有限降级 | 无 Git/AOCI；未使用可能误绑父仓的 CodeGraph。上述机制均不取消 daemon 的读 |

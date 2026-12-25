@@ -1,6 +1,6 @@
 # Soxu 工程编码、测试、审查与发版标准 (CODE STANDARDS)
 
-> 融合高并发多 Agent 实战经验（借鉴 `yetone/magpie` 与本仓实战），作为 `AGENTS.md` 与 `docs/ops/LESSONS.md` 晋升条款的执行准则。所有实现、测试、PR 审查与合入必须逐条对照核验。
+实施、测试、审查与合入按相应章节核验。
 
 ---
 
@@ -18,13 +18,15 @@
 ## 二、测试与双平台验证纪律（Tests & Verification）
 
 1. **修复必带「回退即 FAIL」回归测试**：新修复在还原旧代码后必须能稳定复现失败 `FAIL`（不能靠跳过或仅编译测试充数）。
-2. **测试零外网、零宿主污染**：单元与集成测试一律使用临时目录（`tempfile`）或本地夹具，严禁访问真实外网或读写真实用户主配置（如 `~/.config/magpie`、`~/.codex`、`~/.claude`）。
+2. 使用 `tempfile` 或本地夹具，遵守根指令的测试隔离规则。
 3. **测试启动的资源结束必回收**：测试内派生的子进程、守护线程或监听句柄必须在返回前等待退出并释放文件锁，防止污染下个用例或触发 Windows 文件占用锁。
 4. **拒绝脆弱墙钟等待**：并发或超时验证应通过明确状态信号、同步屏障或显式条件轮询实现，留足高负载 Runner 的时间余量。
 5. **主线红灯即当前 P0 缺陷**：严禁以「`main` 上原本就这样」或「只在全量运行才失败」为由绕过红灯继续合入；遇到冻结模块历史缺陷立即走 `[BLOCKED / NEED-DECISION]` 并拆独立热修复 PR 先行治本。
-6. **多路并行构建错峰隔离**：每个并行 Worktree 必须使用独立 `CARGO_TARGET_DIR`（Windows 禁用 `mise run`，WSL 前置真实工具链目录绕开 `mise` shims），避免多路抢锁或污染共享缓存。
+6. 按[贡献指南](../dev/contributing.md)执行并行构建隔离。
 
 ---
+
+涉及条件编译、文件系统、工作树或进程语义时，合入前以 WSL 全工作区 Clippy 和目标集成测试复验。平台代码与测试辅助项使用同一 cfg，交叉检查须单列排除范围和剩余真机验证。
 
 ## 三、审查、合入与联动发版铁律（Review, Merge & Release）
 
@@ -36,7 +38,29 @@
 
 ---
 
-## 四、Git Emoji、隐私与密钥门禁
+## 四、提交与 PR 标题
+
+1. **Commit Message 与 PR 标题格式**：
+   ```text
+   <emoji> <type>(<scope>): <中文简明描述（4~72 字）>
+   ```
+   标准映射表：
+   - `🎉 init`: 仓库初始化
+   - `✨ feat`: 新增功能
+   - `🐛 fix`: 修复缺陷
+   - `♻️ refactor`: 代码重构（外部行为不变）
+   - `⚡ perf`: 性能优化
+   - `💄 ui`: UI 布局、交互或设计令牌调整
+   - `🎨 style`: 代码格式化或纯样式清理
+   - `📝 docs`: 文档与运维记录更新
+   - `✅ test`: 新增或完善测试
+   - `🔧 chore`: 构建脚本、依赖升级、`.gitignore` 维护
+   - `👷 ci`: GitHub Actions 与 Git Hooks 调整
+   - `🔒️ security`: 安全加固与防隐私泄露规则
+
+标题语义、中文与类型配对逐项审查。自动检查能力见[提交校验脚本](../../scripts/verify-commits-and-privacy.ps1)。追加提交后按最终 diff 更新 PR 范围、证据与已知边界，合入前用 `gh pr diff --name-only` 核对。
+
+## 五、标题范围与隐私检查
 
 - PR：必须校验 PR 标题及事件 `base.sha..head.sha` 中每个新增提交的标题。即使 base 与 head 在共同祖先处分叉，也不把基线独有历史或 GitHub 合成合并提交算作 PR 新增提交。
 - `main` push：只校验事件 `before..after` 中的全部新增标题，拒绝非快进。手动 CI 校验固定事件 checkout，以当次检出的 `refs/remotes/origin/main` 为增量基线。

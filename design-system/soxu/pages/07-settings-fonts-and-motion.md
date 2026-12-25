@@ -1,7 +1,7 @@
 # 07 · 极简悬停交互、独立设置界面、开源双字体与 GPUI 动效规范
 
-> **继承主规范**：[`../MASTER.md`](../MASTER.md)  
-> **目标模块**：`crates/soxu-desktop`（GPUI + `gpui-component`） & `apps/mobile-web`（React 19 + `shadcn/ui` + Tailwind CSS v4 + `lucide-react`）  
+> 本页继承设计主规范，列出本场景的局部要求。
+> **目标模块**：`crates/soxu-desktop`（GPUI + `soxu-ui`） & `apps/mobile-web`（React 19 + `shadcn/ui` + Tailwind CSS v4 + `lucide-react`）
 > **核心原则**：克制收敛（默认隐藏低频噪音）、按需展开（Hover/Focus 流畅揭示）、动效有源（每帧 CSS 动效均提供 1:1 GPUI Rust 对照算法）
 
 ---
@@ -87,7 +87,7 @@
 
 为保证 M4 阶段 Rust GPUI 开发能毫无阻力地复现原型动效，原型禁用任何依赖 CSS 复杂 `backdrop`/`box-shadow` 魔法、或难以在 GPUI 布局引擎落地的动画，统一锁定如下对照矩阵：
 
-| 交互场景 | Web / `shadcn/ui` 实现 | 耗时 & 缓动曲线 | GPUI (`gpui-component` / `gpui::Animation`) 1:1 映射 |
+| 交互场景 | Web / `shadcn/ui` 实现 | 耗时 & 缓动曲线 | GPUI (`soxu-ui` / `gpui::Animation`) 1:1 映射 |
 | :--- | :--- | :--- | :--- |
 | **主题径向 / 全局色阶过渡** | View Transition 扩圆 / `220ms` 颜色过渡 | `340ms` / `220ms` `ease_out_expo` | `Theme::blend(old, new, delta)` + `with_animation(220ms)` |
 | **Sun ↔ Moon 图标切换** | `rotate` + `scale` + `opacity` | `280ms` `ease_out_expo` | `svg().with_transformation(Transformation::rotate(...))` |
@@ -101,7 +101,7 @@
 
 ---
 
-## 六、开源图标统一纪律（`lucide-react` ↔ `gpui-component` SVG）
+## 六、开源图标统一纪律（`lucide-react` ↔ `soxu-ui` SVG）
 
 1. **Web / 原型侧**：全量使用 **`lucide-react`**，统一 `strokeWidth={1.75}`，三档规范尺寸：**`14px`**（内联芯片/树微标）、**`16px`**（标题栏/工具栏/按钮图标）、**`20px`**（移动底栏与空状态图标）；严禁混用手搓 `<svg>`、位图 PNG 或 Emoji。
 2. **Rust GPUI 侧**：从同源 **Lucide ISC SVG 图标集**打包内嵌至桌面 `Assets`（按 `icons/<kebab-name>.svg` 映射，保持与 Web 端 **100% 相同的图标语义命名与 `1.75px` 线性风格**）。

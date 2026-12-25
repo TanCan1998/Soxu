@@ -3,7 +3,7 @@
 > 日期：2026-11-29
 > 证据基线：Soxu `main` = `06a34a92dc289076726678c92f8c314a79b39560`（本次全部 Soxu 行号以此提交的工作树为准，工作树内未做任何代码改动）。
 > t3code 形态：`.refs/t3code` 是**源码快照**，无 `.git`、无 `aoci.txt`/`.aoci`，无法核对提交身份与分支；本文所有 t3code 证据均为该快照的 `file:line` 源码事实，**不声称任何 AOCI 校验通过**。
-> 索引形态：`.refs/t3code/.codegraph/codegraph.db` 约 2.2 GB，仅做窄查询；`.refs/paseo`、`.refs/padu` 复用各自既有 `aoci.txt`/`.aoci` 与 `.codegraph`，未重建、未复制、未同步。
+> 索引形态：`.refs/t3code/.codegraph/codegraph.db` 约 2.2 GB，仅做窄查询；`.refs/padu` 复用各自既有 `aoci.txt`/`.aoci` 与 `.codegraph`，未重建、未复制、未同步。
 > 环境：`mise` 按项目 `mise.toml` 注入（Rust 1.99.1 / Node 26.13.1 / pnpm 12.21.0）。本轮为只读调研，未编译 Rust、未执行 `pnpm install`、未运行门禁。
 > 范围：逐维度列出**尚未被既有文档覆盖**的增量结论。已由 [`process-tree-convergence-plan.md`](process-tree-convergence-plan.md) 与 [`resource-lifecycle-and-retention.md`](resource-lifecycle-and-retention.md) 处置过的同一议题，本文只做交叉引用，不重复论证、不推翻其结论。
 
@@ -19,7 +19,7 @@
 | A4 | 恢复判定谓词单一来源 | WS resume 与 HTTP `resumeFrom` 共用 `canResumeShellFrom` | 判定分散在服务端与客户端两处，无共享谓词 | 采纳 | P1 |
 | B1 | 出站信用窗口（ACK 回流） | 8 片 / 64 KiB 窗口，按流类型选字节窗或计数窗 | 无任何回压窗口，写成功即发下一条 | **采纳** | **P1** |
 | B2 | 输出合批与溢出重同步 | 2 ms 合批窗口；队列超 8 MiB 时重订阅快照而非丢帧 | 每个 PTY `read` 立即 `emit` 一片，无合批、无溢出策略 | 采纳 | P1 |
-| B3 | 应用层大消息分块（paseo 参考） | paseo 用 `0x31` 分块帧 + 逐片排空 | 无分块；PTY 已按 16 KiB 业务分片 | 不采纳（当前阶段） | — |
+| B3 | 应用层大消息分块 | 候选分块帧 + 逐片排空 | 无分块；PTY 已按 16 KiB 业务分片 | 不采纳（当前阶段） | — |
 | B4 | 连接级能力协商 | 协议版本精确匹配 + 客户端 capability CSV，未知令牌忽略 | `ClientHello` 无能力字段；能力位由守护进程环境变量决定 | 采纳 | P1 |
 | B5 | 服务端主动心跳 | 每 20 s 写心跳帧，对抗 60 s 代理空闲断连 | 只被动回 `Pong`，不主动 `Ping` | **采纳** | **P0** |
 | C1 | Linux cgroup v2 自带租约（E3 证据） | 子组租约 + execve 归属校验 + `cgroup.kill` + `populated` 轮询 | 无 cgroup；证据链止于 E0，E3 明确未产出 | 采纳 | P2 |
@@ -113,10 +113,9 @@
 
 | 项 | 内容 |
 | :--- | :--- |
-| 参考证据 | `.refs/paseo/packages/protocol/src/chunked-transport.ts:8-24`（`OPCODE=0x31`、4 字节头、连接级有序分帧）；`:32-40`（仅当启用、底层支持排空、且超过帧预算才分块）；`:86-104`（逐片 `waitForDrain=true`，同一消息的分片不得与其他帧交错）；`:108-122`（逻辑消息上限 `MAX_WEBSOCKET_MESSAGE_BYTES`，排队字节超限即失败关连接）；`:186-218`（入站重组，`start/end` 标志与 kind 一致性校验，畸形帧关闭连接） |
 | Soxu 现状 | `crates/soxu-daemon/src/server.rs:176,202` 使用 `WebSocketUpgrade`，全仓无 `WebSocketConfig`/`max_message_size` 设置（`rg` 空结果），即沿用 axum 缺省；PTY 正文已在业务层 16 KiB 分片（`crates/soxu-protocol/src/pty.rs:15`） |
-| 不采纳理由 | ① 当前无「单条消息必须超过帧预算」的载体：回合正文经 `TurnMessageUpserted` 增量下发，PTY 已分片，快照是列表而非大文本；② 引入分块要改线缆（新增帧类型 + 与 JSON envelope 的边界），成本高于当前收益；③ 与 `unsafe_code = "forbid"` 无关，纯属产品时序不匹配，不是安全冲突；④ 待出现「大 diff / 附件内联」时重评，届时优先复用 paseo 的 `0x31` 帧设计而不是自创 |
-| 保留备选前提 | 若将来必须一次性下发 >16 MiB 单条载荷，则直接采用 paseo 的「启用 + 支持排空 + 超预算」三条件分块，并保留「未启用仍能接收入站分片」的兼容性 |
+| 不采纳理由 | ① 当前无「单条消息必须超过帧预算」的载体：回合正文经 `TurnMessageUpserted` 增量下发，PTY 已分片，快照是列表而非大文本；② 引入分块要改线缆（新增帧类型 + 与 JSON envelope 的边界），成本高于当前收益；③ 与 `unsafe_code = "forbid"` 无关，纯属产品时序不匹配，不是安全冲突；④ 待出现「大 diff / 附件内联」时重评，届时复核分帧开销与兼容性 |
+| 保留备选前提 | 若将来必须一次性下发 >16 MiB 单条载荷，则评估「启用 + 支持排空 + 超预算」三条件分块，并保留「未启用仍能接收入站分片」的兼容性 |
 
 ### B4 连接级能力协商
 
@@ -289,7 +288,7 @@
 
 | 编号 | 被否方案 | 理由分类 | 具体说明 |
 | :--- | :--- | :--- | :--- |
-| N1 | paseo 式应用层分块帧（`0x31`） | 产品语义 / 依赖成本 | 当前无 >帧预算 的单条消息载体；PTY 已在业务层 16 KiB 分片；引入需改线缆并新增帧类型，收益低于成本。见 B3 |
+| N1 | 应用层分块帧 | 产品语义 / 依赖成本 | 当前无 >帧预算 的单条消息载体；PTY 已在业务层 16 KiB 分片；引入需改线缆并新增帧类型，收益低于成本。见 B3 |
 | N2 | `systemd-run --user --scope` 作为进程容器唯一载体 | 运行时不同 | 依赖 `XDG_RUNTIME_DIR` 与 systemd 用户管理器；Windows/macOS 与容器内不可用。改取「Linux cgroup v2 文件 I/O + Windows Job Object」双路径。见 C2 |
 | N3 | `OOMPolicy=stop` 的逐会话 OOM 精确归因 | 产品语义不匹配 | 需要 systemd ≥ 253；且 Soxu 是「每轮派生一个原生 CLI 进程」，没有参考实现那种长驻 provider 进程，归因价值低 |
 | N4 | Node 式 worker 线程池 + `SharedArrayBuffer` 自旋锁承载 spawn | 运行时不同 | 自旋锁解决的是 Node 子进程 stdio 句柄继承竞态，Rust `Command` 无此语义；只需把阻塞 spawn 移出 reactor（`spawn_blocking`），不引入池化。见 C5 |
@@ -347,7 +346,6 @@
 | # | 命令（相对 `.refs` 所在仓库根） | 结果 | 命中文件 |
 | :--- | :--- | :--- | :--- |
 | 1 | `codegraph explore "AcpLinuxCgroupLease cgroup kill populated" --path .refs/t3code --max-files 5` | 52 symbols / 3 files | `.refs/t3code/packages/provider-acp/src/server/AcpSessionRuntime.ts:222`、`apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts` |
-| 2 | `codegraph explore "terminateWithTreeKill terminal worker reaper" --path .refs/paseo --max-files 5` | 84 symbols / 5 files | `.refs/paseo/packages/server/src/terminal/terminal-worker-reaper.ts:182`、`.refs/paseo/packages/server/src/terminal/terminal.ts:112,1297` |
 | 3 | `codegraph explore "session_is_reapable process group kill tree" --path .refs/padu --max-files 5` | 79 symbols / 5 files | `.refs/padu/apps/desktop/src/app.rs:469` |
 
 三条查询均在 `--max-files 5` 内返回，无超限、无空结果，未触发回退。
@@ -365,7 +363,6 @@
 ### 9.3 索引身份与边界声明
 
 - `.refs/t3code`：`Test-Path .git` 为 `False`；顶层无 `aoci.txt`、无 `.aoci`；`.codegraph/codegraph.db` 为 2,214,531,072 字节（实测）。**本文不声称 t3code 存在 AOCI 索引或校验通过。**
-- `.refs/paseo`：存在 `aoci.txt` 与 `.aoci`。仅以 `rg` 只读引用其 `chunked-transport.ts[IF8M]`（`aoci.txt:125`）与 `chunked-transport.test.ts[TF5L]`（`aoci.txt:124`）两条既有条目；未重建、未同步、未复制到目标工作树。
 - `.refs/padu`：存在 `aoci.txt` 与 `aoci.code.txt`。本轮只用到 CodeGraph 定位 `session_is_reapable`，未引用其 AOCI 条目。
 - 参考索引根均绑定各自参考仓库根（以 `--path .refs/<name>` 指定），未对目标工作树初始化任何索引，未执行 `codegraph init` / `aoci scan`。
 - 本次未对 Soxu 仓库自身发起任何 AOCI 调用（按主控裁决豁免）。

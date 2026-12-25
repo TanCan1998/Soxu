@@ -111,7 +111,6 @@
 
 | 参考 | 源码与可借鉴点 |
 | --- | --- |
-| Paseo `7bcd598` | `packages/server/src/utils/worktree.ts` 的 `listGitWorktrees` 与创建流程展示从原生清单建立工作区视图。可借鉴原生清单作为诊断证据，其 best-effort prune 不适用于 Soxu 的二次授权。参考清单标记 `ready: false`，以源码核对定位为准。 |
 | CodeG `028d30e` | `src-tauri/src/commands/folders.rs` 的 `git_init` 与 `clone_repository_core` 提供显式独立入口和克隆错误归类的参照。Soxu 首版不继承其凭据使用方式。 |
 | Padu `fbe97a3` | `crates/padu-core/src/worktree.rs` 的 `create` / `create_in` 与 `crates/padu-core/src/workspace.rs` 体现 Git 工作树创建与宿主工作区编排的接口边界。Soxu 另要求持久化写入意图、身份复核和独立恢复授权。 |
 

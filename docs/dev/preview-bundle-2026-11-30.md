@@ -8,9 +8,9 @@
 
 | 文档 | 覆盖 |
 | :--- | :--- |
-| [`real-preview.md`](real-preview.md) | `#264` 真实预览的使用说明、架构（同源代理）、失败行为、负向回归 |
+| `real-preview.md` | `#264` 真实预览的使用说明、架构（同源代理）、失败行为、负向回归 |
 | 本文 | `#269` 验收包：构建产物口径、独立端口、真实会话数据准备、三视口与资源数值、遥测伪造缺陷修复 |
-| [`desktop-preview.md`](desktop-preview.md) | `#242` 单文件静态设计稿预览（Mock 数据，**不是**真实预览） |
+| `desktop-preview.md` | `#242` 单文件静态设计稿预览（Mock 数据，**不是**真实预览） |
 
 > 证据（`evidence.json` + 6 张 PNG）只写仓库外临时目录，**不入库**。本文用 `%TEMP%` 指代系统临时目录
 > （本机为 `C:\Users\<用户名>\AppData\Local\Temp`），不提交个人目录路径。
@@ -271,11 +271,10 @@ foreach ($port in 4181, 7699, 9234) {
 
 | 参考 | 采用点 | 未采用 / 回退原因 |
 | :--- | :--- | :--- |
-| paseo（`F:\workplace\Paseo\work\Soxu\.refs\paseo`，HEAD `7bcd598`） | `docs/ad-hoc-daemon-testing.md` 的临时 home + 回环 + 显式 teardown + 端口释放复核 → 本包「固定数据目录 + 独立端口 + 停栈复核」；`SECURITY.md` 默认只监听回环 → 恒绑 `127.0.0.1` | 其 `listen: 127.0.0.1:0`（系统选端口）只适合自动化测试，不适合需要稳定 URL 的人工预览 |
 | codeg（`.refs\codeg`，HEAD `028d30e`） | 桌面/会话预览中「连接状态、错误态、空态」的表达取舍 → 本包把「零会话引导态」与「有会话工作台」都作为一等验收态，并区分 `regionMode` | 其类型体系与布局组件未引入：`apps/mobile-web` 设计令牌由 `design-system/soxu` 单源约束 |
 | t3code（`.refs\t3code`，无 `.git`） | 仅选择性源码阅读，吸收「预览页信息密度与空态/错误态」的可迁移做法 | 按任务书不做全量 AOCI/CodeGraph 初始化或重建；无 `aoci.txt`/`.aoci`，检索回退 `rg` + 直接读文件 |
 
-索引可用性说明：paseo / codeg 的 `aoci.txt`、`.aoci/`、`.codegraph/` 均存在并可只读查询（AOCI 经
+索引可用性说明：codeg 的 `aoci.txt`、`.aoci/`、`.codegraph/` 均存在并可只读查询（AOCI 经
 `aoci.exe --repo <参考根> mcp` 的 stdio 会话，先 `aoci_rules` 再分块 `aoci_overview`；CodeGraph 经
 `codegraph explore --path <参考根> <查询>`）。读取参考索引文件不等于完成其完整认知校验，本包不声称
 「参考索引已校验通过」。

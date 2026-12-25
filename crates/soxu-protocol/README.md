@@ -27,7 +27,7 @@ Soxu 跨端（GPUI 桌面端、移动端 PWA 与 CLI）统一版本化通信协�
 
 | 类型 | 作用 |
 | :--- | :--- |
-| `ManagedScriptEntry` | `paseo.json` 单条脚本声明：标识、展示名、风险等级、服务型标记、一次性超时 |
+| `ManagedScriptEntry` | 工作区清单中的单条脚本声明：标识、展示名、风险等级、服务型标记、一次性超时 |
 | `ScriptProgram` | 受控程序字段：拒绝空白/控制字符/shell 元字符与 `sh`、`pwsh`、`cmd` 等解释器 |
 | `ScriptArgument` / `ScriptFixedArguments` / `ScriptUserArguments` | 固定参数（≤32）与透传参数（≤16），单条 ≤4096 字节且禁止 NUL 与换行 |
 | `ScriptArgumentPolicy` | 固定参数 + 是否接受透传 + 透传条数/字节上限（不接受时上限必须为 0） |

@@ -1,11 +1,11 @@
 # Soxu r4 本地程序预览交付
 
-本地预览证据，不是正式发布资产。包内 Windows x64 桌面程序来自 `56935eb607b7be90257a38daa1f30c28c8f6e501`，与 [真机验收](desktop-preview-qa-r4-2026-12-05.md) 使用的临时运行副本 SHA-256 一致。
+本地预览证据，不是正式发布资产。包内 Windows x64 桌面程序来自 `56935eb607b7be90257a38daa1f30c28c8f6e501`，与 真机验收 使用的临时运行副本 SHA-256 一致。
 
 | 交付项 | 共享本地路径 | 字节 |
 | --- | --- | ---: |
-| 预览目录 | `F:/workplace/Paseo/work/Soxu/target/preview-evidence/package-20261205-r4/` | `13` 项清单文件及 `manifest.json` |
-| 一键预览 ZIP | `F:/workplace/Paseo/work/Soxu/target/preview-evidence/soxu-gpui-preview-20261205-r4.zip` | 7,523,386 |
+| 预览目录 | `target/preview-evidence/package-20261205-r4/` | `13` 项清单文件及 `manifest.json` |
+| 一键预览 ZIP | `target/preview-evidence/soxu-gpui-preview-20261205-r4.zip` | 7,523,386 |
 
 ZIP 的 SHA-256 为 `BD5F06879FCE9D9C894E479C7238BF30D061FA13DE5A70E4E5624F36DA38CC2E`。交付目录和 ZIP 均保存在共享本地证据目录。
 

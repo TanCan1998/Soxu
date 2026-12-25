@@ -20,7 +20,7 @@
 | 进程口径 | `WorkingSet64` / `PeakWorkingSet64` / `PrivateMemorySize64` / 句柄数 / 线程数；进程树合计只累加可读成员 |
 | 数据口径 | 文件长度 + `page_size` / `page_count` / `freelist_count` + `event_log` 行数与 `payload_json` 字节（`LENGTH(CAST(payload_json AS BLOB))`） |
 
-负载全部经真实 RPC（`POST /api/rpc`）驱动：PTY 用 `open_pty`/`write_pty`/`close_pty`，脚本用 `run_script`/`stop_script`，事件由 PTY 真实输出写入 `event_log`。工作区在场景的临时数据目录里登记（`projects`/`workspaces` 行），脚本清单来自工作区根的 `paseo.json`——与产品同一条解析路径。**没有**直接向 `event_log` 插行造数据。
+负载全部经真实 RPC（`POST /api/rpc`）驱动：PTY 用 `open_pty`/`write_pty`/`close_pty`，脚本用 `run_script`/`stop_script`，事件由 PTY 真实输出写入 `event_log`。工作区在场景的临时数据目录里登记（`projects`/`workspaces` 行），脚本清单来自工作区根的脚本清单——与产品同一条解析路径。**没有**直接向 `event_log` 插行造数据。
 
 debug 构建的内存与体积普遍高于 release，下列数值不能直接当作发布版占用；同口径前后对比仍然有效。
 
@@ -119,7 +119,7 @@ pwsh -NoProfile -File scripts/fixed-load-baseline.ps1 -Scenario events-10k -Keep
   baseline.json                     # 聚合结果：环境、二进制、七场景 metrics（min/max/mean/delta）
   scenarios/<id>/sample-1..3.json   # 每次采样的完整采集脚本报告（原始 JSON）
   scenarios/<id>/daemon.log(.err)   # 该场景守护进程日志
-  template-data/ workspace/         # 工作区登记模板与 paseo.json 夹具
+  template-data/ workspace/         # 工作区登记模板与 脚本清单夹具
 ```
 
 ## 7. 参考口径的采用与边界
@@ -127,7 +127,7 @@ pwsh -NoProfile -File scripts/fixed-load-baseline.ps1 -Scenario events-10k -Keep
 | 来源 | 本轮采用点 | 未采用 / 边界 |
 | :--- | :--- | :--- |
 | 仓库内既有调研（`docs/dev/resource-lifecycle-and-retention.md` §7、`memory-safety-plan-2026-11-29.md` §7）对 t3code `H`/`P` 双序号的结论 | 事件「行数 + payload 字节 + 双序号」三项分开报告，不用行数代替字节 | 不复刻裁剪算法，也不触发留存 |
-| 同一调研对 paseo 终端快照/分块/背压的结论 | 终端占用按「daemon 进程 + 进程树成员合计」两列分列，PTY 输出分片按 16 KiB 口径解释 | 不驱动终端快照重放与背压路径 |
+| 终端快照/分块/背压的结论 | 终端占用按「daemon 进程 + 进程树成员合计」两列分列，PTY 输出分片按 16 KiB 口径解释 | 不驱动终端快照重放与背压路径 |
 | `scripts/collect-runtime-metrics.ps1` v3（进程/进程树/摘要） | 采样全部复用该脚本，未新增字段 | 本轮没有需要新增的采集字段 |
 
 本轮没有初始化、扫描或同步任何参考仓库的 AOCI / CodeGraph 索引，也没有复制参考项目的代码；参考认知来自本仓库已提交的调研文档。
