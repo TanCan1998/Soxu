@@ -11,6 +11,8 @@ description: "Soxu GPUI 焦点管理、键盘导航、快捷键、中文 IME 输
 
 ## 1. 焦点管理、Tab 序与 AccessKit 无障碍（MUST / SHOULD）
 
+焦点以实际 FocusHandle 为准。卸载子控件时同步归还焦点。Action 先于按键事件时仍需核对 IME 组合状态。
+
 - **MUST** 为每个可聚焦视图或交互控件提供跨帧唯一稳定的 `FocusHandle`：
   - `impl Render` 视图在初始化时创建 `focus_handle: cx.focus_handle()` 并实现 `Focusable`：
     ```rust
@@ -23,7 +25,7 @@ description: "Soxu GPUI 焦点管理、键盘导航、快捷键、中文 IME 输
   - `RenderOnce` 轻量控件使用 `window.use_keyed_state(id.clone(), cx, |_, cx| ...)` 持有稳定 `FocusHandle`，严禁在 `render()` 内每次新建句柄导致焦点丢失。
 - **MUST** 在容器元素上显式绑定 `.track_focus(&focus_handle)` 与 `.focus_visible(|s| ...)`，使鼠标点击与键盘 Tab 导航有清晰视觉区分（键盘 Tab 出现高对比焦点环，鼠标点击不残余黑框）。
 - **SHOULD** 按语义配置 `.tab_stop(bool)`、`.tab_index(isize)` 与 `.tab_group()`，使复合面板、列表与模态对话框内的 Tab 顺序符合预期。
-- **MUST** 遵循 `accesskit = "=0.24.1"` 约束设置无障碍属性：
+- **MUST** 遵循组件库锁定的 `accesskit` 版本约束设置无障碍属性：
   - 使用 `StatefulInteractiveElement::role(accesskit::Role::Button / Switch / Tab / TextInput / ...)`；
   - **MUST NOT** 传入 `accesskit::Role::GenericContainer`（GPUI `elements/div.rs:1358` 在 debug 下会直接触发 `debug_assert!` panic）；
   - 通过 `window.is_a11y_active()` 检测读屏是否激活，并统一走 `crates/soxu-ui/src/a11y.rs`（`a11y::sync`、`A11yExt`）同步选中、展开与禁用状态。

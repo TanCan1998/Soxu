@@ -94,7 +94,7 @@
 
 ### 3.1 参考根与索引身份（读取边界如实声明）
 
-- 参考根：`F:\workplace\Paseo\work\Soxu\.refs\padu`，HEAD `fbe97a3`（2026-11-17，`fix(release): retry create-dmg on interstitial mount race`）。**不是** `F:\workplace\padu`。
+- 参考根：`.refs\padu`，HEAD `fbe97a3`（2026-11-17，`fix(release): retry create-dmg on interstitial mount race`）。**不是** `F:\workplace\padu`。
 - AOCI 参考索引：`.refs/padu/aoci.code.txt`，本次实测 **1086 条 Entry**、1315 行、`sha256 = 10c0fa3aeab6714959cf48108ed8b9fcc887abb4698e1362024ce7f6885cdec4`。
   - **只做定向 Entry 读取**：`window_chrome.rs[AU7L]`（渲染自绘窗口装饰）与 `apps/desktop/src/app.rs` 相关 Entry（`background_work.rs` / `branches.rs` / `browse.rs` 等引用条目）。
   - **未做**参考仓库的全量 `aoci_overview` / Attestation，本文件**不声称**「已完成参考认知校验」。

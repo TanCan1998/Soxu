@@ -18,7 +18,7 @@
 | **F1** | Daemon 重连成功后，输入舱上方红色「守护进程未连接」告警滞留不清除 | 提示态缓存在子组件局部字段中，未从全局 `DaemonStatus` 单一事实源派生 |
 | **F2** | 宽断点（1280×720 / 1120×720）下时间线文本左缘被左栏边界裁切 | 壳层统一拼装四栏几何与内容测量滞后，阅读列宽度与内边距依赖局部 `on_prepaint` 补丁 |
 | **F3** | 设置弹窗「外观与主题」键值行错行，控件与相邻标签重叠 | 缺少标准化 `SettingRow`（弹性左侧标签 + 固定右侧控件）与 `label_scope` 无障碍作用域 |
-| **F4** | 「脚本」页签过滤框在未选中工作区、未连接 Daemon 时预填 `paseo.json` | 过滤框混用了静态提示文本与编辑缓冲区初始值，缺少严格隔离的 `TextInput` 控件 |
+| **F4** | 「脚本」页签过滤框在未选中工作区、未连接 Daemon 时预填清单文件名 | 过滤框混用了静态提示文本与编辑缓冲区初始值，缺少严格隔离的 `TextInput` 控件 |
 | **F5** | 「终端」页签点击两次无响应，既不切换也不显示禁用态反馈 | 页签栏无统一的 `disabled` + `aria-disabled` + 原因 Tooltip 契约，拦截点击后静默失败 |
 | **F6** | 未连接状态下点击右栏「刷新」无 loading、无 Toast、无任何可见反馈 | 动作缺少统一的用户反馈闭环（Toast / 内联状态），交互点各自散落 |
 
@@ -208,7 +208,7 @@ crates/soxu-ui/
 
 ## 8. 三波次实施路线与同步清单
 
-### Wave 1（Issue `#338`，当前待派发）：`crates/soxu-ui` 底座 + 彻底移除 `gpui-component`
+### Wave 1（Issue `#338`）：`crates/soxu-ui` 底座 + 彻底移除 `gpui-component`
 - 新建 `crates/soxu-ui` 并加入根 `Cargo.toml` members 与 `[workspace.dependencies]`；
 - 从根 `Cargo.toml` 与 `crates/soxu-desktop/Cargo.toml` 删除 `gpui-component`；
 - 实现 `soxu-ui` 全量模块（`theme`、`assets`、`a11y`、`keynav`、`press`、`motion`、`frame_probe`、`redraw`、`measure`、`scrollbar`、`splitter`、`popup`、`text_input`、`text_editor` 及 `components/*` 含 `HoverExpandDock` 与 `CodeView` 槽位）与配套单测；
@@ -229,9 +229,9 @@ crates/soxu-ui/
 
 ### 8.1 低主控上下文的多角色调度与 F 盘随时清理纪律
 
-- **模型与构建盘约束**：全波统一使用 Pi 模型 **`magpie/group/coding-high`**（编码/审核 `high`，监督巡检 `medium`）；所有 Worktree 的 `CARGO_TARGET_DIR` 固定落于 **F 盘本工作树内 `target/`**（禁止使用 D 盘）。
+- **构建隔离**：各工作树的 `CARGO_TARGET_DIR` 指向本工作树内的 `target/`。
 - **三角色低上下文分工**：
-  1. **角色 A · Wave 实施工程师（`high`）**：在独立 F 盘 Worktree 专职实现、单测与提交 PR，遇阻即发 `[BLOCKED / NEED-DECISION]` 停手等主控裁决。
-  2. **角色 B · 轻量监督与构建清理官（`medium` + 自动巡检心跳）**：承担高频巡检（代理卡死/异常、CPU > 85% 或 `cargo/rustc > 4` 时发 `steer` 降并发）、在无活动构建进程时运行 `scripts/clean-targets.ps1 -RemoveStale` 随时清理闲置缓存；无异常只输出 1 行摘要、PR 就绪或阻断才输出 ≤ 5 行浓缩简报，极大压缩主控上下文开销。
-  3. **角色 C · 独立只读审核员（`high`）**：**延迟至 PR 创建后按需派发**（零提前空耗），严格按 `REVIEW-TEMPLATE.md` 六段与不变量表独立复核并给出结构化 verdict。
+  1. **角色 A · Wave 实施工程师**：在独立 F 盘 Worktree 专职实现、单测与提交 PR，遇阻即发 `[BLOCKED / NEED-DECISION]` 停手等主控裁决。
+  2. **角色 B · 轻量监督与构建清理官**：承担高频巡检（代理卡死/异常、CPU > 85% 或 `cargo/rustc > 4` 时通知降低并发）、经授权且确认无活动构建进程后运行 `scripts/clean-targets.ps1 -RemoveStale` 随时清理闲置缓存；无异常只输出 1 行摘要、PR 就绪或阻断才输出 ≤ 5 行浓缩简报，极大压缩主控上下文开销。
+  3. **角色 C · 独立只读审核员**：**延迟至 PR 创建后按需派发**（零提前空耗），严格按 `REVIEW-TEMPLATE.md` 六段与不变量表独立复核并给出结构化 verdict。
 - **主控边界**：主控不轮询原始长编译日志、不直接改业务代码，只负责拍板阻塞、按需启动审核员及锁定 SHA 合入收口。

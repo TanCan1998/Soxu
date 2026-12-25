@@ -1,8 +1,8 @@
 # 资源生命周期与事件留存治理方案
 
 > 范围：Soxu daemon 进程内存/句柄、SQLite 事件日志与磁盘、受控 PTY/脚本子进程、桌面与 PWA 会话模型。
-> 依据：2026-11-28 主控源码审计 + 两路只读调研（Paseo `jev-adaptive` 子代理）+ 参考项目既有索引 + 一手官方文档。
-> 状态：§5 阶段 0–4 已于 `#158`–`#176` 实施完毕；**2026-11-29 复核发现本文 §3 多数结论已过时**，现行状态与剩余风险以 [`memory-safety-plan-2026-11-29.md`](memory-safety-plan-2026-11-29.md) 为准。未实施部分不得声称已修复。
+> 依据：2026-11-28 主控源码审计 + 两路只读调研 +  参考项目既有索引 + 一手官方文档。
+> 状态：§5 阶段 0–4 已于 `#158`–`#176` 实施完毕；**2026-11-29 复核发现本文 §3 多数结论已过时**，现行状态与剩余风险以 `memory-safety-plan-2026-11-29.md` 为准。未实施部分不得声称已修复。
 
 ## 1. 结论摘要
 
@@ -85,7 +85,6 @@
 | 来源 | 采用点 | 不采用/边界 |
 | :--- | :--- | :--- |
 | **t3code** `OrchestrationEventStore.ts:38`、`ProjectionMaintenance.ts:133/549`、`ShellStream.ts:54` | 双序号 `H`（日志头）/`P`（已裁剪到）；`prunedThroughSequence` 判定 `after < P` 必须重取快照；到期标记与投影检查点取小；先发布边界再分批删行；固定头分页、回放后复查边界 | 其 1 天留存与 shell 回放预算是产品参数；Soxu 还要覆盖内存域、审批审计与 PTY 历史，需自证恢复来源 |
-| **Paseo** `packages/server/src/terminal/terminal-restore.ts` | 观察实际传输积压；快照成功才替代待发数据；按能力分块恢复 | 其终端可恢复屏幕，Soxu 的全局事件还含审批等不可合并操作，不能照搬丢帧规则 |
 | **Padu** `apps/desktop/src/app/runtime.rs:2721` | idle provider runtime 守卫：无活动 turn、无后台工作、会话 Idle/Failed 才关闭 | 其 Web 转录仍从完整消息建项，虚拟化不等于历史上限 |
 | **SQLite WAL** <https://sqlite.org/wal.html> · <https://sqlite.org/c3ref/wal_checkpoint_v2.html> | 读者固定快照；checkpoint 受长读者限制；PASSIVE/TRUNCATE 与帧计数区别 | 未给出 Soxu 负载下的合适周期，需夹具实测 |
 | **SQLite Pragma/VACUUM** <https://www.sqlite.org/pragma.html> · <https://sqlite.org/lang_vacuum.html> | `page_count`/`freelist_count` 估算可复用空间；`INCREMENTAL` 前提；`VACUUM` 可能需约两倍库空间 | 已有 `auto_vacuum=NONE` 库切换需重建，必须备份与维护窗口 |

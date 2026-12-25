@@ -1,6 +1,6 @@
 # Soxu 桌面端 GUI 设计还原与工程防返工完整实施规划（2026-12-06）
 
-> **状态**：已拍板（关联 [`ADR-016`](../ops/DECISIONS.md#adr-016gui-设计还原与工程防返工总重规划2026-12-06) / 父史诗 `#305` / 验收追踪 `#309`）  
+> **状态**：已拍板（关联 [`ADR-016`](../ops/decisions/architecture.md#adr-016) / 父史诗 `#305` / 验收追踪 `#309`）
 > **适用范围**：`crates/soxu-ui`、`crates/soxu-desktop`、`crates/soxu-protocol`、`crates/soxu-daemon`、`design-system/soxu/i18n/`、`scripts/`  
 > **唯一设计真相源**：[`design-system/soxu/MASTER.md`](../../design-system/soxu/MASTER.md)、[`tokens.json`](../../design-system/soxu/tokens.json) 与 `design-system/soxu/pages/01`–`07`  
 > **基线起点**：`main` = `c6428b5`（已合入 Wave 1–3 与 `r4` 本地预览包）
@@ -32,7 +32,6 @@ Wave 1–3（`#338`/`#342`/`#345`/`#340`）已建成零业务依赖的 `crates/s
 | **同源 Web 原型** | `apps/mobile-web/src/components/AgentIcon.tsx`、`lib/i18n.ts`、`components/*`、`desktop/DesktopWorkbench.tsx` | 1:1 迁出 7 大 CLI 官方原版品牌 SVG 与 Soxu 双几何徽标；复用三语词典结构、输入舱布局、Oryn 工具卡解剖、7 分区设置项 | 不照搬 CSS `backdrop`/`box-shadow` 魔法 |
 | **`padu`** | `.refs/padu/apps/desktop/src/ui/{menu,motion,scrollbar}.rs`、`app/settings/*`、`app/right_panel/*`、`md/*` | ① 按分区拆小文件（每文件 200–400L）；② `Menu`/`MenuItem` 触发器左键豁免、`SoxuMenu > TextInput` 键位优先级与 2-frame 取焦；③ `WidthTween` + `PulseClock` 租约停表；④ `md/` Markdown 与 `SelectableText` + 400 行 Diff 截断；⑤ 窗口 bounds 钳制 | 不照搬非 `gpui-pre 0.3.14` 私有 API；坚持 Soxu Pure Black 色阶 |
 | **`pideck`** | `.refs/pideck/DESIGN.md` | 「制图台」克制哲学：紧凑四档字号各司其职、绝不堆砌高饱和色框、仅底部输入舱浮起其余表面靠亮度阶差 + `1px` 细线贴合、动效严格服务于空间/状态因果 | 保留 Soxu Pure Black 默认深色体系 |
-| **`paseo`** | `.refs/paseo` | 注意力状态桶排序（`needs_input > failed > running > attention > done`）、`lost-controls` 模型切换微提示、Schedules vs Heartbeats 双引擎、扫码配对语义 | 不引入 Paseo Electron/Web 运行时 |
 | **`codeg`** | `.refs/codeg` | 会话页签弹性缩窄 + 自隐式横滚条 + 固定 `+`、Diff 多文件过滤与基准切换、未读失败角标归属 | 不照搬 Next.js/Tauri 前端层 |
 
 ---
@@ -40,7 +39,7 @@ Wave 1–3（`#338`/`#342`/`#345`/`#340`）已建成零业务依赖的 `crates/s
 ## 三、工程化与防返工优化（E1–E5）
 
 1. **E1 · 门禁闭环与视觉卫生机检**：修正 `scripts/check-all.ps1`，使变更 `crates/soxu-ui` 或 `crates/soxu-desktop` 时必跑 `sync-design-tokens.mjs --check`、`verify-design-system.mjs`、`sync-i18n.mjs --check` 与新建 `scripts/verify-gui-hygiene.ps1`（自动拦截业务文案 `text_ghost`、Unicode 图标占位、`#307/#308` 临时文案、旧 `ui::widgets`/`ui::text_field`、裸 `rgb/rgba`、未登记 `px()`、渲染期裸中文字符串及 >500 行体量预警）。
-2. **E2 · 统一波次派发包装器**：新增 `scripts/paseo-launch-wave.ps1`，封装工作树唯一性检查、F 盘目标目录检查、`coding-high` 档位校验（`L-040`）、任务书投递与全文 SHA-256 核验。
+2. **E2 · 任务书核验**：核对工作树唯一性、独立构建目录与接收端任务书全文。
 3. **E3 · 构建槽位 30 秒死槽回收**：优化 `scripts/cargo-slot.ps1`，当占位 `pid` 与 `slot_pid` 均已退出且年龄 > 30 秒时立即安全回收，保留 40 分钟兜底。
 4. **E4 · 低上下文巡检采集器**：新增 `scripts/wave-health-check.ps1`，单次输出活跃代理、CPU/`cargo`/`rustc` 进程数、构建槽位与 F 盘可用空间 JSON，压低 Role B 巡检上下文开销。
 5. **E5 · 规范与审核前置化**：新增 `.agents/skills/soxu-gui-visual-spec/SKILL.md` 固化组件像素与浮窗规格速查表；升级 `docs/ops/REVIEW-TEMPLATE.md` 增加单文件体量与「UI 控件 ↔ 协议能力接线账本」核查项，严禁交付点击后弹「尚未接入」的死按钮。
@@ -122,6 +121,6 @@ Wave A1 (#353 工程防呆/三语i18n/门禁) ∥ Wave A2 (#354 soxu-ui 组件/�
 
 ## 八、执行纪律与防返工红线
 
-- **并发与构建**：同波最多并行 **2 路** Rust Worktree，均走 Pi `magpie/group/coding-high`（`thinking=high`），构建缓存留在各自工作树内 `target/`（禁写 D 盘），所有 `cargo` 命令经 `scripts/cargo-slot.ps1` 控制并发，随时用 `scripts/clean-targets.ps1` 清理陈旧构建。
+- **并发与构建**：同波最多并行 **2 路** Rust Worktree，构建缓存留在各自工作树内 `target/`（禁写 D 盘），所有 `cargo` 命令经 `scripts/cargo-slot.ps1` 控制并发，经授权后用 `scripts/clean-targets.ps1` 清理陈旧构建。
 - **代码体量与卫生**：新增/重构渲染文件软上限 **500 行**（超 700 行需说明或拆分）；零 `.unwrap()` / `.expect()` / `unsafe`；零占位 Toast、零字符图标、零 `text_ghost` 业务文案。
 - **动效与重绘门禁**：所有 T1/T2 动效必须带虚拟时钟与 `reduce_motion` 单测；所有独立区域必须维持 `.cached()` 与 `redraw` 兄弟零波及断言；一条阻断 = 一个独立可回退提交（`L-037`）。

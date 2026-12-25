@@ -223,6 +223,7 @@ impl ComposerView {
         let mut trigger = div()
             .id(ElementId::Name(SharedString::from("composer-picker")))
             .role(gpui::Role::Button)
+            .aria_expanded(snap.menu == ComposerMenu::Picker && self.autocomplete.is_none())
             .debug_selector(|| "composer-picker".into())
             .flex()
             .flex_row()

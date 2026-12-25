@@ -3,7 +3,7 @@
 ## 1. 证据基线与方法
 
 > 证据基线：`design/227-process-tree-convergence` = `98810f1`（`origin/main`）。Soxu 侧所有事实均在本检出实测（`rg`/`read`，行号按当前文件计）。
-> 方法：**实测**（本机源码、`cargo info`、Cargo.lock、portable-pty 0.9.0 本地 registry 源码）／**参考索引**（paseo、padu 既有 AOCI 与 CodeGraph；t3code 既有 CodeGraph + 指定源码）／**官方文档**（Microsoft Learn、man-pages、Linux kernel docs、crates.io/docs.rs）三类分开标注。未实测的运行行为一律写「未实测」，不把源码推断当作运行证据。
+> 方法：**实测**（本机源码、`cargo info`、Cargo.lock、portable-pty 0.9.0 本地 registry 源码）／**参考索引**（padu 既有 AOCI 与 CodeGraph；t3code 既有 CodeGraph + 指定源码）／**官方文档**（Microsoft Learn、man-pages、Linux kernel docs、crates.io/docs.rs）三类分开标注。未实测的运行行为一律写「未实测」，不把源码推断当作运行证据。
 > 环境：`mise.toml` 锁定 Rust `1.99.1`、Node `26.13.1`、pnpm `12.21.0`，`CARGO_TARGET_DIR=target/`。本文档为纯设计，无编译、无运行验证。
 > AOCI 限制记录：本任务授权的 Soxu `aoci_rules` + `aoci_overview` 已执行，但 Overview 分块（285 条 / 9 块）在首块即被宿主截断，认知链按合同停止且不再重试，主控裁决本次设计豁免 Soxu AOCI 启动。因此**本文不含任何来自 Soxu AOCI 索引的语义**，Soxu 结论一律来自源码实测。参考项目索引复用情况见 §5 与 §15。
 
@@ -93,12 +93,12 @@
 
 ## 5. 参考项目对照
 
-| 维度 | paseo | padu | t3code（源码快照，无 Git/无 AOCI） |
-| :--- | :--- | :--- | :--- |
-| 做法 | `terminateWithTreeKill`：SIGTERM → 有界等待 → SIGKILL，结果枚举 `already-exited/terminated/killed/kill-timeout`（`packages/server/src/utils/tree-kill.ts:32-62`）；终端 worker 统一回收器（同 package `terminal/terminal-worker-reaper.ts`）：读**进程表快照**、按**出生时间**判身份、用 `PASEO_TERMINAL_ID` 环境标记证明会话成员，未确认则写 `closing` 记录并抛 `TerminalCleanupNotConfirmedError`；入口 `reapTerminalWorkers` / `collectCandidates` / `proveTerminalMember`，注释与异常类见 `:30-58`、`:73` | `ensure_job_object_for_process_tree`：`CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `AssignProcessToJobObject(当前进程)`，句柄**故意保活**到进程结束，`OnceLock` 缓存失败结果（`crates/padu-core/src/command_env.rs:96-190`）；Unix `kill(child)` 后再 `kill(-child)`（`crates/padu-core/src/terminal.rs:170-190`） | Linux：cgroup v2 租约 + `cgroup.kill` + `cgroup.events` 的 `populated`（`packages/provider-acp/src/server/AcpSessionRuntime.ts:222-440`）；Windows：`taskkill /PID /T /F` 且注释明确「leader 消失不能证明继承的后代退出」（`:1043-1085`）；`detached` 在 win32 关闭（`:1525-1560`）；`signalProcessGroup` 带 `pid <= 1` 防护（`packages/provider-core/src/server/processGroup.ts:1-8`） |
-| 可直接借鉴 | ① 「未确认」必须抛错并持久化记录、下次重试；② 成员身份 = `(pid, 出生时间)`；③ 环境标记证明会话归属；④ 上限窗口 + 轮询而非无限等待 | ① `KILL_ON_JOB_CLOSE` + 句柄保活的生命周期设计；② 初始化失败**缓存**并对每次 spawn 报错的 fail-fast 哲学 | ① `cgroup.kill` + `populated 0` 是真正的内核级成员证明；② Windows 侧「不得由 leader 消失推断后代消失」的显式否定；③ `pid <= 1` 防护 |
-| 不可照搬 | Node 的 `tree-kill` 库与 worker socket 鉴权模型；paseo 依赖 worker 协议做优雅关停，Soxu 无等价控制通道 | `unsafe` 直接调 `windows_sys`/`libc`（Soxu `Cargo.toml:55` `unsafe_code = "forbid"`）；**绑定的是当前进程**，只能整体收敛、无法按会话选择性终止（Soxu 需要每会话粒度） | TS/Node 运行时语义，且其 cgroup 方案假定可写 cgroupfs（Soxu 普通用户默认无委派） |
-| 索引复用实况 | CodeGraph `explore "terminateWithTreeKill signalProcessTree" -p <paseo>` 命中 `tree-kill.ts:32`、`:56`，与源码一致；`aoci.txt` 中无该文件条目（Legacy 索引未覆盖），未据此声称 AOCI 校验 | CodeGraph `explore "ensure_job_object_for_process_tree ..."` 命中 `command_env.rs:96`；AOCI `aoci.code.txt:930` 条目 `command_env.rs[RG8L]` 明确记载 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`、`OnceLock` 仅一次、失败缓存不重试，与源码一致 | CodeGraph `explore "AcpLinuxCgroupLease cgroup kill populated"` 命中 `AcpSessionRuntime.ts:222` 及 `terminateLinuxCgroupLease` 调用关系；**无 `aoci.txt`/`.aoci`**，只作源码快照证据 |
+| 维度 | padu | t3code（源码快照，无 Git/无 AOCI） |
+| :--- | :--- | :--- |
+| 做法 | `ensure_job_object_for_process_tree`：`CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `AssignProcessToJobObject(当前进程)`，句柄**故意保活**到进程结束，`OnceLock` 缓存失败结果（`crates/padu-core/src/command_env.rs:96-190`）；Unix `kill(child)` 后再 `kill(-child)`（`crates/padu-core/src/terminal.rs:170-190`） | Linux：cgroup v2 租约 + `cgroup.kill` + `cgroup.events` 的 `populated`（`packages/provider-acp/src/server/AcpSessionRuntime.ts:222-440`）；Windows：`taskkill /PID /T /F` 且注释明确「leader 消失不能证明继承的后代退出」（`:1043-1085`）；`detached` 在 win32 关闭（`:1525-1560`）；`signalProcessGroup` 带 `pid <= 1` 防护（`packages/provider-core/src/server/processGroup.ts:1-8`） |
+| 可直接借鉴 | ① `KILL_ON_JOB_CLOSE` + 句柄保活的生命周期设计；② 初始化失败**缓存**并对每次 spawn 报错的 fail-fast 哲学 | ① `cgroup.kill` + `populated 0` 是真正的内核级成员证明；② Windows 侧「不得由 leader 消失推断后代消失」的显式否定；③ `pid <= 1` 防护 |
+| 不可照搬 | `unsafe` 直接调 `windows_sys`/`libc`（Soxu `Cargo.toml:55` `unsafe_code = "forbid"`）；**绑定的是当前进程**，只能整体收敛、无法按会话选择性终止（Soxu 需要每会话粒度） | TS/Node 运行时语义，且其 cgroup 方案假定可写 cgroupfs（Soxu 普通用户默认无委派） |
+| 索引复用实况 | CodeGraph `explore "ensure_job_object_for_process_tree ..."` 命中 `command_env.rs:96`；AOCI `aoci.code.txt:930` 条目 `command_env.rs[RG8L]` 明确记载 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`、`OnceLock` 仅一次、失败缓存不重试，与源码一致 | CodeGraph `explore "AcpLinuxCgroupLease cgroup kill populated"` 命中 `AcpSessionRuntime.ts:222` 及 `terminateLinuxCgroupLease` 调用关系；**无 `aoci.txt`/`.aoci`**，只作源码快照证据 |
 
 ---
 
@@ -288,7 +288,7 @@ P2c 在 `#237` 的双判据上补齐驱动域与 daemon 自身的容器覆盖。
    - 会话维度：`sysinfo::Process::session_id()`（内部 `getsid(pid)`，Linux/macOS 可用）。
    - 进程组维度：Linux 直读 `/proc/<pid>/stat` 第 5 字段 `pgrp`（纯文件 I/O，无 `unsafe`）；以**最后一个** `)` 为界切分，`comm` 含空格或括号时不会被误导。macOS 的 `sysinfo` 同样不公开 `pgrp`，改用一条只读 `/bin/ps -axo pid=,pgid=` 全表查询；若不可用则字段留空，成员归属显式降级为 `not_group_leader`，不得伪造。
    - 成员 =（`session_id == root_pid`）∨（`pgrp == root_pid`），排除 root 自身；`Z` 状态已终止、不计存活；`D` 状态单列为不可中断。
-   - 逃逸识别（仅 Linux）：读取 `/proc/<pid>/environ`（同用户可读）中 daemon 注入的 `SOXU_PTY_ID=<pty_id>`；有标记但 `sid` 不匹配 → `escape`（成员已 `setsid`），无标记 → `unknown`（不臆判归属，参照 paseo `proveTerminalMember` 的三值判定）。
+   - 逃逸识别（仅 Linux）：读取 `/proc/<pid>/environ`（同用户可读）中 daemon 注入的 `SOXU_PTY_ID=<pty_id>`；有标记但 `sid` 不匹配 → `escape`（成员已 `setsid`），无标记 → `unknown`（不臆判归属）。
 3. **身份与 PID 复用**：成员身份 = `(pid, start_time)`（`sysinfo::Process::start_time()`）。签名前复核身份，不匹配则视为「旧成员已消失、PID 已复用」，不对其发信号。
 4. **非组长场景**：驱动/脚本路径已用 `process_group(0)`（`crates/soxu-drivers/src/process.rs:233`、`crates/soxu-daemon/src/scripts/runner.rs:1052-1070`）建立自有组，可直接 `-pgid`；若未知 pgid（外部代管），**不再静默降级为「杀直接子进程并报成功」**，而是 `mechanism = direct_child_only` + `proof_kind = leader_exited` 并标记 `degraded_reason = not_group_leader`。
 5. **不可杀成员**：`D` 状态（不可中断睡眠）下 `SIGKILL` 不会立即生效；僵尸（`Z`）已经终止、只需父进程 `wait`。判定规则：`Z` → 视为已消失（E2 成立，注释说明「僵尸不计存活」）；`D`/存活 → `residual_pids` 记录并 `unverified`。
@@ -338,7 +338,7 @@ P2c 在 `#237` 的双判据上补齐驱动域与 daemon 自身的容器覆盖。
 | `D` 状态不可杀 | Unix | 快照状态 `D` | 有界等待后放弃 | `unverified` / `uninterruptible` |
 | 僵尸 | Unix | 状态 `Z` | 视为已终止（需父进程 wait） | `members_observed_gone` / `zombie_only` |
 | PID 复用 | 三平台 | `(pid, start_time)` 不匹配 / Job 成员身份不匹配 | 不对该 PID 发信号 | `members_observed_gone` / `pid_reused` |
-| 进程表不可读 | Unix | `sysinfo`/`/proc` 读取失败 | **不发送信号**（避免失去后续可达性），记录未确认 | `unverified` / `process_table_unreadable`（与 paseo「table 不可读则一律不信号」一致） |
+| 进程表不可读 | Unix | `sysinfo`/`/proc` 读取失败 | **不发送信号**（避免失去后续可达性），记录未确认 | `unverified` / `process_table_unreadable` |
 | 无权限读 `/proc/<pid>/environ` | Linux | `PermissionDenied` | 该成员标 `unknown`，不臆判归属 | `unverified` / `member_unidentified` |
 
 判定顺序（必须实现为显式状态机）：`leader_exited` 且成员枚举为空 → E2；Job/cgroup 证据成立 → E3；两者皆无 → `unverified` + 原因；**任何路径都不得把 E0 升级为 E1/E2**。
@@ -476,8 +476,6 @@ CI 原则（沿用 `docs/dev/ci-and-testing-architecture.md` 的分平台矩阵�
 
 | 事实 | 入口与位置 |
 | :--- | :--- |
-| `terminateWithTreeKill` 四态与信号升级 | CodeGraph `explore` 命中 `paseo/packages/server/src/utils/tree-kill.ts:32`、`:56`；源码 `:32-62` |
-| 进程表快照 + 出生时间 + 环境标记 + `closing` 记录重试 | 源码 `paseo/packages/server/src/terminal/terminal-worker-reaper.ts:30-58`（注释）、`:73`（异常类）、`proveTerminalMember`（环境标记三值判定） |
 | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + 当前进程指派 + `OnceLock` 缓存 | CodeGraph 命中 `padu/crates/padu-core/src/command_env.rs:96`；源码 `:96-190`；AOCI 条目 `padu/aoci.code.txt:930`（`command_env.rs[RG8L]`） |
 | Unix 先 `kill(pid)` 再 `kill(-pid)` | 源码 `padu/crates/padu-core/src/terminal.rs:170-190` |
 | cgroup v2 租约 / `cgroup.kill` / `populated` | CodeGraph 命中 `t3code/packages/provider-acp/src/server/AcpSessionRuntime.ts:222`（`terminateLinuxCgroupLease` 调用链）；源码 `:222-440` |

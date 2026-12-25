@@ -52,31 +52,13 @@ description: "Soxu GPUI 组件从实现到验收的标准交付闭环与故障�
 
 ## 3. 规定环境与固定验证命令（MUST）
 
-- **MUST** 遵守 `AGENTS.md` 工具链与磁盘隔离纪律：
-  - **禁止 `mise run ...`**（会重读 `mise.toml` 覆盖进程内 `CARGO_TARGET_DIR`）；
-  - **禁止在 D 盘建立构建目录**（如 `D:/soxu-build`），所有 `target/` 必须留在当前工作树内（F 盘）；
-  - 所有 `cargo check` / `cargo clippy` / `cargo test` **必须**经 `scripts/cargo-slot.ps1 --jobs 2` 运行以保护本机 CPU；
-  - 闲置或波次结束后通过 `scripts/clean-targets.ps1` 及时回收过期构建缓存。
+按[贡献指南](../../../docs/dev/contributing.md)准备环境并绑定独立缓存。用以下命令完成最小验证，示例测试单独执行。
 
 ```powershell
-# 第一步：新 PowerShell 7 会话内一次性注入锁定工具链（Rust 1.99.1 / Node 26.13.1 / pnpm 12.21.0）
-$env:MISE_DISABLE_TOOLS = "java,maven"
-$env:PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS = "false"
-$env:PYTHONUTF8 = "1"; $env:PYTHONIOENCODING = "utf-8"
-$miseOut = mise env --json 2>&1
-if ($LASTEXITCODE -ne 0) { throw "mise env --json 执行失败" }
-$miseJson = ($miseOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) | Out-String
-$miseEnv = $miseJson | ConvertFrom-Json -ErrorAction Stop
-foreach ($entry in $miseEnv.PSObject.Properties) {
-  [Environment]::SetEnvironmentVariable($entry.Name, [string]$entry.Value, "Process")
-}
-$env:CARGO_TARGET_DIR = Join-Path $PWD.Path "target"
-pwsh -NoProfile -File scripts/mise-doctor.ps1
-
-# 第二步：设计令牌同步校验（改动令牌或样式后必跑）
 node scripts/verify-design-system.mjs
-
-# 第三步：受影响 crate 快速增量验收（--jobs 2 控并发）
+node scripts/sync-i18n.mjs --check
+pwsh -NoProfile -File scripts/verify-gui-hygiene.ps1
+pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo test -p soxu-ui --examples --locked --jobs 2"
 cargo fmt --check
 pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo check -p soxu-ui -p soxu-desktop --all-targets --jobs 2"
 pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo clippy -p soxu-ui -p soxu-desktop --all-targets --jobs 2 -- -D warnings"
@@ -93,7 +75,7 @@ pwsh -NoProfile -File scripts/check-all.ps1
 遇到编译器报 Trait 未实现、borrow 冲突或未知字段/方法时，**禁止瞎改签名或连续盲试超过两轮**，严格执行以下三步：
 
 1. **查本地锁定源码定义（第 1 步）**：
-   - 在 `$env:CARGO_HOME/registry/src/*/gpui-pre-0.3.14/src` 用 `rg` 核实目标 Trait/方法真实签名与约束（例如 `StatefulInteractiveElement` 必须前置 `.id(...)` 才解锁 `.role()` / `.hover()` / `.focus_visible()`）。
+   - 在[定位到的本地依赖源码](../gpui-api-truth/SKILL.md)中用 `rg` 核实目标 Trait/方法真实签名与约束（例如 `StatefulInteractiveElement` 必须前置 `.id(...)` 才解锁 `.role()` / `.hover()` / `.focus_visible()`）。
 2. **核查常见跨模块边界（第 2 步）**：
    - 参数顺序是否为 `(window: &mut Window, cx: &mut Context<Self>)` 或 `(window: &mut Window, cx: &mut App)`；
    - 是否误把 `cx.reduce_motion()` 写在了 `window` 上；
@@ -148,4 +130,8 @@ fn cached_panel_skips_redraw_on_sibling_update(cx: &mut gpui::TestAppContext) {
 - [ ] `git status -sb` 无脏文件，无个人绝对路径，无 D 盘构建残余，F 盘过期 `target/` 已按需清理。
 - [ ] PR 正文同步写明新增或修改的组件契约、参考来源采纳与回归测试证据。
 - [ ] **禁止越权改动**：工作树严格受限于 Issue `Owned Paths`，不修改根 `soxu-protocol` 或其他并行分支正在修改的 crate；遇阻立即按 `[BLOCKED / NEED-DECISION]` 停手报批，不留到交付阶段才集中爆发。
-- [ ] **实时桥接通知**：当里程碑完成、遇阻塞或创建 PR 后，及时触发上行通知脚本回报主控并交接验证证据。
+- [ ] **及时通知**：当里程碑完成、遇阻塞或创建 PR 后，及时向主导者回报并交接验证证据。
+
+## 实机取证
+
+从临时副本启动 Windows 采样，避免锁定工作树产物。按用户授权使用隔离后台座席，保持前台焦点与鼠标位置，结束关闭自有窗口并归还租约。按 [L-031](../../../docs/ops/LESSONS-DETAILS.md#l-031) 核对 DPI、客户区、非空夹具、裁切和句柄。

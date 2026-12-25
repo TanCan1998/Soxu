@@ -14,11 +14,11 @@ body:
   - type: dropdown
     id: complexity
     attributes:
-      label: 建议难度与模型档位
+      label: 任务难度
       options:
-        - "L1 · 轻量脚手架/文档 (deepseek-v4.1-flash / gemini-4-hydrogen)"
-        - "L2 · 核心模块/UI 实现 (gpt-6.2-sol / claude-sonnet-5.5 / gemini-4-hydrogen)"
-        - "L3 · 架构/高难并发攻坚 (gpt-6.2-astra / claude-opus-5.5 / gemini-4-carbon)"
+        - "L1 · 轻量脚手架/文档"
+        - "L2 · 核心模块/UI 实现"
+        - "L3 · 架构/高难并发攻坚"
     validations:
       required: true
   - type: textarea

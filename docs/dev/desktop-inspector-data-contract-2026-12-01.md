@@ -242,7 +242,7 @@ WorkspaceFileTreeResult {
 
 | 能力 | 理由 |
 | :--- | :--- |
-| Diff 订阅 / 退订与二进制帧（paseo 路线） | 需要 slot 生命周期、断线重放与限流；与 Soxu「单次 RPC + 事件游标」模型不同源，且会放大 §3.1 的同步阻塞 |
+| Diff 订阅 / 退订与二进制帧 | 需要 slot 生命周期、断线重放与限流；与 Soxu「单次 RPC + 事件游标」模型不同源，且会放大 §3.1 的同步阻塞 |
 | 桌面进程内遍历工作树（padu 路线） | 远程工作区不可行，且需在客户端复制符号链接/保留名防线，与 Daemon 的 index 快照不一致 |
 | 绝对路径 / 跟随符号链接 / 无预算枚举（codeg 路线） | 违反只返回仓库相对路径与有界输出红线 |
 | 第二套 Diff 解析器 | 客户端继续使用既有 `right_panel/diff.rs`（`#308`） |
@@ -250,13 +250,12 @@ WorkspaceFileTreeResult {
 
 ---
 
-## 7. 参考实现映射（padu / paseo / codeg）
+## 7. 参考实现映射（padu / codeg）
 
 | 参考 | 文件 / 符号 | Soxu 采用点 | 不采用边界 |
 | :--- | :--- | :--- | :--- |
 | padu | `apps/desktop/src/review_diff.rs`（daemon 返回 Git 输出、桌面只解析；`MAX_RENDERED_DIFF_LINES = 50_000` + `truncated`） | 两层预算分离：服务端 1 MiB **字节**上限、客户端 50 000 **行**渲染上限 | 不采用其 `Snapshot`/`expand_gap` 折叠算法；Soxu 已有 `parse_unified_diff`，不引入第二套解析器 |
 | padu | `apps/desktop/src/app/right_panel/files.rs`（`is_ignored` 置 `opacity(0.55)`、`8 + depth*16` 缩进） | "被忽略项可显示但置灰" 的语义 → 协议里 `ignored: true` 而非隐藏 | 不采用「桌面进程内刷新工作树」，枚举必须在 Daemon 侧经 Git 索引完成 |
-| paseo | `packages/protocol/src/messages.ts`（`DiffEndpoint` 判别联合与 `REF_NOT_FOUND` / `INVALID_COMPARE` 错误分类） | 判别联合的端点表达 → `WorkspaceDiffBase`；错误分类 → `MissingBaseRef = NotFound`、非法 ref/比较 = `ValidationFailed` | 不采用订阅生命周期，因此不需要 `TOO_MANY_SUBSCRIPTIONS` |
 | codeg | `src-tauri/src/commands/folders.rs`（`DirectoryItem` 的单层 + 惰性展开） | 惰性展开的**交互形状** → `directory_prefix` 参数；单次请求只覆盖一个层级/前缀 | 不采用 `has_children`（见 §2.4：对文件恒为 false）与绝对路径 `path`、跟随符号链接、无预算枚举 |
 
 索引使用与回退记录见 PR 正文；参考仓索引缺失或漂移时按源码直读回退，不声称为索引校验成功。

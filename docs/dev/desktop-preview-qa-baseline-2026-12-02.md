@@ -18,7 +18,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 工作树 | `F:/AI/paseo/worktrees/19r49pwc/qa-309` |
+| 工作树 | 隔离验收检出（qa-309） |
 | 分支 / HEAD | `qa/309-evidence` / `e3af5b8d0e7860d93aca51fc7c6f64f68fc944f1`（工作区干净） |
 | 工具链 | mise 锁定：rust 1.99.1、node 26.13.1、pnpm 12.21.0；`MISE_DISABLE_TOOLS=java,maven` |
 | 构建缓存 | `D:/soxu-build/qa-309-e3af5b8`（2.24 GiB，复用既有产物，未写回 F 盘） |
@@ -86,7 +86,7 @@ daemon 日志 `Soxu daemon started address=127.0.0.1:18699`。
 ## 5. 证据表（`verify-evidence.ps1` 原始输出）
 
 ```text
-pwsh -NoProfile -File F:/workplace/Paseo/work/Soxu/scripts/verify-evidence.ps1 `
+pwsh -NoProfile -File scripts/verify-evidence.ps1 `
   -EvidenceDir "$env:TEMP/soxu-qa-309" -FailOnMissingSidecar
 → EXIT=0，33 张全部有 sidecar，SHA 现场重算
 ```
@@ -122,7 +122,7 @@ pwsh -NoProfile -File F:/workplace/Paseo/work/Soxu/scripts/verify-evidence.ps1 `
 | `r6-settings-reduce-on-1280x720.png` | 41993 | `D91C9462F3096409B68B6364E1BA3F7515B180E96670A74C1412D71CA1E35115` | method=seat 点击「减弱动效」胶囊(screen 746,440)+BitBlt-client / request_id=n/a / behavior=减弱动效 由「已关闭」变为「已开启」，同帧其余控件不变 / result=pass |
 | `r6-tab-cycle-ctrlpgdn-1280x720.png` | 39160 | `998B50EE7917CDE0BF545EFF87AF83FC78B669248B91B3969A12B988EC83114B` | method=seat 键盘 ctrl+pagedown+BitBlt-client / request_id=n/a / behavior=Ctrl+PageDown 未切换右栏页签，右栏整体获得焦点环（焦点进入检查栏） / result=pass |
 | `r6-tab-filestree-1280x720.png` | 39153 | `473C1630A1F9ADEEF03630B0063BBF93E8D303A35CB1816DDD7D998A015CE4C6` | method=seat 点击「文件树」页签(screen 1031,67)+BitBlt-client / request_id=n/a / behavior=切到文件树：工具栏「0 项 / 过滤路径」+刷新；空态「守护进程未开启文件清单 / 尚未选中工作区 / 在左栏选中一个工作区后重试；快速对话没有工作区」 / result=pass |
-| `r6-tab-scripts-1280x720.png` | 38709 | `AEF0391FE6291594602C228AF80FD78BAF6DA5560E1977200EB8D88A5982B428` | method=seat 点击右栏「脚本」页签(screen 1087,67)+BitBlt-client / request_id=n/a / behavior=切到脚本页签：工具栏过滤框显示 paseo.json、右侧「刷新」；空态「守护进程未开启脚本能力 / 尚未选中工作区 / 在左栏选中工作区后重试；脚本按工作区隔离」+「重试」 / result=pass |
+| `r6-tab-scripts-1280x720.png` | 38709 | `AEF0391FE6291594602C228AF80FD78BAF6DA5560E1977200EB8D88A5982B428` | method=seat 点击右栏「脚本」页签(screen 1087,67)+BitBlt-client / request_id=n/a / behavior=切到脚本页签：工具栏过滤框显示清单文件名、右侧「刷新」；空态「守护进程未开启脚本能力 / 尚未选中工作区 / 在左栏选中工作区后重试；脚本按工作区隔离」+「重试」 / result=pass |
 | `r6-tab-terminal-1280x720.png` | 39127 | `28DE5A415B3C13228E2165BD8E270B41559F35F6EE7FE2C8BEF70F37B5F2D09D` | method=seat 点击「终端」页签两次(screen 1158,69 与 1150,69)+BitBlt-client / request_id=n/a / behavior=两次点击均未切换页签（仍停在文件树），两帧逐字节相同（SHA 28DE5A41…） → 无 Daemon/未选中工作区时终端页签点击无响应且无禁用态提示（findings F5） / result=pass-with-finding |
 | `r7-refresh-t0-1280x720.png` | 39331 | `F742D8452097040592A7B57C136AC960A8592C8A0B8B3F612443992BF137B72B` | method=seat 点击右栏「刷新」(screen 1253,110)+fastshot 立即采集 / request_id=n/a（未连 daemon，请求不发出） / behavior=点击后 ≈0.2s：无 loading 指示、无 Toast、状态栏计数不变 / result=pass-baseline |
 | `r7-refresh-t1-1280x720.png` | 39331 | `F742D8452097040592A7B57C136AC960A8592C8A0B8B3F612443992BF137B72B` | method=同一点击后 ≈1.1s 再采 / request_id=n/a / behavior=与 t0 逐字节相同（SHA F742D845…） → 刷新在未连接状态无可见反馈（findings F6） / result=pass-with-finding |
@@ -134,7 +134,7 @@ pwsh -NoProfile -File F:/workplace/Paseo/work/Soxu/scripts/verify-evidence.ps1 `
 | F1 | 守护进程恢复连接后，输入舱上方红色「守护进程未连接」提示**未清除**，状态栏已显示已连接 | 停 daemon → 4 s 后截 `r2-reconnect-down` → 重启 daemon → 3 s 后截 `r2-reconnect-up-1280x720`；再等 8 s 重采 `r2-reconnect-up-late` 与前者**逐字节相同**（`F3DAE012…`），排除瞬时帧 | `27A6D33A3B09` / `F3DAE012D813` |
 | F2 | 宽断点（1280/1120）时间线行文本左缘被左栏边界裁切，字形从中间截断；800 断点无此现象 | `r3-fixture-1280x720`；切到 800×480 再切回 1280 重采 `r3-fixture-1280x720-recheck` 与首帧**逐字节相同**（`BBEB112A…`），确认为确定性布局结果而非拉伸瞬态 | `BBEB112AE34F` / `D123F71CC952` |
 | F3 | 设置弹窗「外观与主题」键值行错行：标签堆叠在左侧窄列，控件行与「时间戳显示风格」「侧栏宽度重置」重叠 | `r6-settings-open-1280x720`（Ctrl+,） | `0D4EA9057569` |
-| F4 | 「脚本」页签工具栏过滤框内出现 `paseo.json`（未选中工作区、未连接 daemon） | 点击右栏「脚本」页签 | `AEF0391FE629` |
+| F4 | 「脚本」页签工具栏过滤框内出现清单文件名（未选中工作区、未连接 daemon） | 点击右栏「脚本」页签 | `AEF0391FE629` |
 | F5 | 「终端」页签点击无响应：两次点击（screen 1158,69 与 1150,69）后仍停在文件树，两帧逐字节相同，且无禁用态提示 | `r6-tab-terminal-1280x720`（`28DE5A415B3C`） | `28DE5A415B3C` |
 | F6 | 未连接状态下点击右栏「刷新」无任何可见反馈（无 loading、无 Toast、状态栏计数不变） | 点击 screen 1253,110 后 0.2 s / 1.1 s 两帧逐字节相同（`F742D845…`） | `F742D8452097` |
 
@@ -176,10 +176,10 @@ pwsh -NoProfile -File F:/workplace/Paseo/work/Soxu/scripts/verify-evidence.ps1 `
 ```powershell
 # 1) 环境 + 构建（D 盘缓存，单 profile）
 $env:MISE_DISABLE_TOOLS='java,maven'; $env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'
-$miseEnv = (mise -C F:/AI/paseo/worktrees/19r49pwc/qa-309 env --json | Out-String) | ConvertFrom-Json
+$miseEnv = (mise env --json | Out-String) | ConvertFrom-Json
 foreach ($e in $miseEnv.PSObject.Properties) { [Environment]::SetEnvironmentVariable($e.Name, [string]$e.Value, 'Process') }
-$env:CARGO_TARGET_DIR='D:/soxu-build/qa-309-e3af5b8'
-pwsh -NoProfile -File F:/AI/paseo/worktrees/19r49pwc/qa-309/scripts/cargo-slot.ps1 -Command "cargo build --release --jobs 2 -p soxu-desktop -p soxu-daemon"
+$env:CARGO_TARGET_DIR = Join-Path $PWD.Path "target"
+pwsh -NoProfile -File scripts/cargo-slot.ps1 -Command "cargo build --release --jobs 2 -p soxu-desktop -p soxu-daemon"
 
 # 2) 隔离 daemon（显式端口 + 启动后复核；7698 出现监听即停手）
 pwsh -NoProfile -File "$env:TEMP/soxu-qa-309/daemon-guard.ps1"
@@ -188,7 +188,7 @@ pwsh -NoProfile -File "$env:TEMP/soxu-qa-309/daemon-guard.ps1"
 #    见 %TEMP%/soxu-qa-309/{launch-daemon.cmd,launch-fixture.cmd,capture.ps1,shoot.ps1,fastshot.ps1}
 
 # 4) 证据核对（主检出脚本，绝对路径）
-pwsh -NoProfile -File F:/workplace/Paseo/work/Soxu/scripts/verify-evidence.ps1 `
+pwsh -NoProfile -File scripts/verify-evidence.ps1 `
   -EvidenceDir "$env:TEMP/soxu-qa-309" -FailOnMissingSidecar
 
 # 5) 收尾

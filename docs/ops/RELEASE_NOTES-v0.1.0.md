@@ -342,7 +342,6 @@ gh attestation verify soxu-windows-amd64.zip -R TanCan1998/soxu-releases
 | 参考 | 入口 | 实际采用 | 不适用/回退 |
 | :--- | :--- | :--- | :--- |
 | `padu`（HEAD `fbe97a3`） | `RELEASING.md`、`CHANGELOG.md` | 「发布说明面向最终用户，不写开发史」；首个 `## [<version>]` 段即发布正文；一次性密钥表 + 校验命令（`sha256sum -c` / `attestation verify`）；「每个发布两个产物、归档名必须稳定」的资产口径 | padu 用 Sparkle/EdDSA/R2 自更新链，Soxu 无自更新且走 GitHub 双仓联动，故只取其文档结构与边界写法 |
-| `paseo`（HEAD `7bcd598`） | `docs/release.md`、`CHANGELOG.md` | 状态语义：「tag 推送即 in progress，完成清单全过才算 shipped」；「不要用改版本号修构建失败」；`workflow_dispatch` 检出 tag ref 而 workflow 文件取自默认分支的坑位；发布完成清单形态 | paseo 有 beta/stable 双通道、npm、EAS、rollout 灰度与自更新；Soxu 首发只有单一通道，故简化取舍 |
 | `t3code`（部分工作树，非独立 Git 根） | `docs/operations/03_release.md`、`packaging/` | 「Critical release invariants」（发布顺序不可颠倒）；「没有 dry-run tag 路径」的显式警告；撤回/拉回失败发布的处置范式 | t3code 的 nightly/preview 通道、Vercel、EAS、Azure 签名均不适用；其 AOCI 无可用资产、CodeGraph 无法完成仓库身份校验，仅用 `rg`/源码取证 |
 
 ---

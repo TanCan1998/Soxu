@@ -90,7 +90,7 @@
   「立即终止整个进程树、可能丢失未落盘输出」后再发 `force = true`；
 - **事件覆盖乐观态**：`ScriptLifecycleChanged` 到达即写回 `ScriptRunSnapshot`，
   并清掉该脚本的动作代号；`Started`/`Exited`/`Failed`/`Stopped` 相位与运行态一一对应；
-- **四种空态**：无工作区（提示在左栏选工作区）、无脚本（说明在 `paseo.json` 的 scripts 声明）、
+- **四种空态**：无工作区（提示在左栏选工作区）、无脚本（说明在工作区脚本清单的 `scripts` 字段声明）、
   离线（错误卡片 + 「重连」入口，`WorkbenchAction::ReconnectDaemon`）、权限不足
   （`PolicyDenied` / `Unauthorized` → `Denied` 态，说明需要的权限档位）。
 
@@ -350,7 +350,7 @@ shell 于是阻塞等待，既不打印提示符也不处理后续输入——�
 
 ### 12.7 运行环境与收尾计数
 
-- seed 环境：`%TEMP%\soxu-308\repo`（含 `paseo.json` 两条脚本：`git status --short` 低风险、
+- seed 环境：`%TEMP%\soxu-308\repo`（脚本清单中有两项：`git status --short` 低风险、
   `git clean -fd` 高风险仅用于验证确认）+ `%TEMP%\soxu-308\data`（1 project / 1 workspace）；
   校验 `soxu --addr 127.0.0.1:18698 status` → `项目: 1 | 工作区: 1 | 活跃会话: 1`；
 - **7698 监听数**：取证前 **0**、取证后 **0**（仅自起 18698，取证结束已停止）；

@@ -18,7 +18,7 @@
 | F1 断线告警 | 对已连接的同一客户端停止并重启隔离 daemon。断线帧显示输入舱红色告警；重连帧恢复绿点与 `守护进程已连接`，告警自动消失。 | `f1-down`、`f1-up` |
 | F2 左缘与左抽屉 | 1280×720、1120×720 的中栏左边界为客户区 x=260，助手文本和工具卡从 x=276 起，保留 16px；抽屉切换后回宽屏复核。800×600、800×480 分别实测 `Ctrl+B` 和左栏按钮打开，`Esc` 或点击遮罩关闭；宽度回到 1120px 时成为并排栏。1000px 左栏并排、右栏为抽屉由 GPUI 窗口测试覆盖。 | `matrix-fixture-*`、`f2-left-*`、`f2-escape-*`、`f2-scrim-*`、`f2-widen-*` |
 | F3 设置 | `Ctrl+,` 打开设置，外观标签与控件分列。设置「快捷键与关于」中触发 `ShortcutRecorder`，键入 `Ctrl+Shift+K` 后显示 `ctrl-shift-k`，启用「恢复默认」；点击恢复后显示 `Ctrl+K`。录制保存范围为当前进程。 | `f3-appearance`、`f3-settings-shortcuts-*`、`f3-shortcut-recording-*`、`f3-shortcut-recorded-*`、`f3-shortcut-reset-*` |
-| F4 过滤 | 变更对比、文件树和脚本页签首次进入时均为空值，淡色提示可见，脚本框无 `paseo.json` 预填。三框均实输 `src/中文`。第一次 `Esc` 清空并保留输入焦点，第二次 `Esc` 把焦点送回「工作区检视器」。使用 Anode 的 Unicode 文本注入，未覆盖中文 IME 候选窗。 | `f4-{diff,files,scripts}-{default,typing,clear,focus-return}` 与 `logs/uia-filter-*.json` |
+| F4 过滤 | 变更对比、文件树和脚本页签首次进入时均为空值，淡色提示可见，脚本框无清单文件名预填。三框均实输 `src/中文`。第一次 `Esc` 清空并保留输入焦点，第二次 `Esc` 把焦点送回「工作区检视器」。使用 Anode 的 Unicode 文本注入，未覆盖中文 IME 候选窗。 | `f4-{diff,files,scripts}-{default,typing,clear,focus-return}` 与 `logs/uia-filter-*.json` |
 | F5 受控终端 | 无工作区选择时终端展示「请在左栏选中工作区」。经原生选择器登记隔离 Git 工作区，选中 `main` 后进入终端页签，启动产品自选的 Windows PowerShell 5.1 ConPTY。按校准后的 UIA 正文中心坐标 `seat(1098,420)` 点击，用 Anode 逐键扫描码键入 `echo r4` 并按回车，看到 `r4` 和新提示符。`get-chi` + `Tab` 补全 `Get-ChildItem`，`Ctrl+L` 清空本地缓冲，`Esc` 还焦右栏。 | `live-picker-result`、`f5-guide`、`f5-open`、`f5-command`、`f5-tab`、`f5-clear`、`f5-escape` |
 | F6 刷新 | 无 daemon 时点击右栏刷新，出现带重连指引的警告 Toast。在线时短暂暂停本次隔离 daemon 共 1161 ms，为待处理的真实请求保留取帧窗口。点击刷新后显示「正在读取变更」，状态栏在途 1；恢复守护进程后真实 Diff 返回，在途回 0。 | `f6-offline-after`、`f6-online-before`、`f6-online-loading`、`f6-online-settled` |
 

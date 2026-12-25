@@ -1013,6 +1013,53 @@ fn composer_controls_fit_real_content_width_with_long_and_empty_models(cx: &mut 
     crate::i18n::set_runtime_locale("zh-CN");
 }
 
+/// #403：窄于 420px 时仅收起费用，三语下速率读数与快捷提示均应留在输入舱内。
+#[gpui::test]
+fn composer_footer_keeps_telemetry_at_cost_breakpoint(cx: &mut TestAppContext) {
+    const SPEED: &str = "composer-readout:94.4 tok/s";
+    const COST_AND_SPEED: &str = "composer-readout:$31.49 94.4 tok/s";
+    let telemetry = soxu_protocol::SessionTelemetryStats {
+        used_context_tokens: 172_800,
+        context_window_limit: 200_000,
+        api_cost_usd: 31.49,
+        recent_speed_tps: 94.4,
+        ..Default::default()
+    };
+    let previous_locale = crate::i18n::runtime_locale();
+    for locale in ["zh-CN", "en-US", "zh-TW"] {
+        crate::i18n::set_runtime_locale(locale);
+        for (width, expected, hidden) in [
+            (419.0, SPEED, COST_AND_SPEED),
+            (420.0, COST_AND_SPEED, SPEED),
+            (421.0, COST_AND_SPEED, SPEED),
+        ] {
+            let handle = open_composer_with_content_width(cx, width);
+            handle
+                .update(cx, |view, _, cx| {
+                    view.update_telemetry("s1", telemetry.clone(), cx);
+                })
+                .unwrap_or_else(|err| panic!("{locale} {width}px 更新遥测失败：{err}"));
+            let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+            settle_frames(visual);
+
+            let frame = composer_bounds(visual, "composer-frame");
+            let hint = composer_bounds(visual, "composer-footer-hint");
+            let stats = composer_bounds(visual, "composer-stats");
+            let readout = composer_bounds(visual, expected);
+            assert!(visual.debug_bounds(hidden).is_none(), "{locale} {width}px");
+            assert_eq!(frame.size.width, px(width));
+            assert_contained(hint, frame);
+            assert_contained(stats, frame);
+            assert_contained(readout, stats);
+            assert!(
+                hint.right() <= stats.left(),
+                "{locale} {width}px: {hint:?} 与 {stats:?} 重叠"
+            );
+        }
+    }
+    crate::i18n::set_runtime_locale(&previous_locale);
+}
+
 #[gpui::test]
 fn composer_compact_controls_keep_clicks_and_keyboard_picker_focus(cx: &mut TestAppContext) {
     let handle = open_composer_with_content_width(cx, 348.0);
@@ -1882,4 +1929,83 @@ fn composer_placeholder_font_family_follows_global_ui_family(cx: &mut TestAppCon
         Some("IBM Plex Sans"),
         "切换全局界面字体后输入舱占位文本必须采用新的 ui_family"
     );
+}
+
+#[gpui::test]
+fn stats_controls_expose_localized_summary_and_expansion(cx: &mut TestAppContext) {
+    use gpui::{AccessibleAction, Element, Role, accesskit::Node};
+    use soxu_protocol::SessionTelemetryStats;
+
+    use crate::theme::gpui_colors::Palette;
+
+    init_test_app(cx);
+    let (composer, visual) = cx.add_window_view(ComposerView::new);
+    composer.update(visual, |view, cx| {
+        let previous = crate::i18n::runtime_locale();
+        let palette = Palette::dark();
+        let empty = SessionTelemetryStats::default();
+        let stats = SessionTelemetryStats {
+            used_context_tokens: 864,
+            context_window_limit: 1000,
+            recent_speed_tps: 94.4,
+            api_cost_usd: 31.49,
+            ..SessionTelemetryStats::default()
+        };
+        let button_node = |element: &gpui::Stateful<gpui::Div>, id: &'static str| {
+            assert_eq!(element.id(), Some(gpui::ElementId::from(id)));
+            assert_eq!(element.a11y_role(), Some(Role::Button));
+            let mut node = Node::new(Role::Button);
+            element.write_a11y_info(&mut node);
+            assert!(node.supports_action(AccessibleAction::Click));
+            assert!(node.supports_action(AccessibleAction::Focus));
+            node
+        };
+
+        for locale in ["zh-CN", "zh-TW", "en-US"] {
+            crate::i18n::set_runtime_locale(locale);
+            let action = copy::STATS_ARIA.text();
+            for (telemetry, compact, summary) in [
+                (&empty, false, copy::STATS_EMPTY.text()),
+                (&stats, false, "86.4% $31.49 94.4 tok/s"),
+                (&stats, true, "86.4% 94.4 tok/s"),
+            ] {
+                for (menu, autocomplete, expanded) in [
+                    (ComposerMenu::None, false, false),
+                    (ComposerMenu::Stats, false, true),
+                    (ComposerMenu::Stats, true, false),
+                ] {
+                    view.menu = menu;
+                    view.autocomplete = autocomplete
+                        .then(|| crate::composer::autocomplete::compute("#", &[]))
+                        .flatten();
+                    let trigger = view.stats_control(telemetry, compact, &palette, cx);
+                    let node = button_node(&trigger, "composer-stats");
+                    let expected = format!("{action}, {summary}");
+                    assert_eq!(node.label(), Some(expected.as_str()));
+                    assert_eq!(node.is_expanded(), Some(expanded));
+                }
+            }
+
+            let panel = view.stats_panel(&stats, &palette, cx);
+            assert_eq!(
+                gpui::Element::id(&panel),
+                Some(gpui::ElementId::from("composer-stats-content"))
+            );
+            assert_eq!(panel.a11y_role(), Some(Role::Group));
+            let mut node = Node::new(Role::Group);
+            panel.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some(copy::STATS_TITLE.text()));
+            assert!(!node.supports_action(AccessibleAction::Click));
+            assert!(!node.supports_action(AccessibleAction::Focus));
+
+            for (expanded, label) in [(false, copy::STATS_MORE), (true, copy::STATS_LESS)] {
+                view.stats_more = expanded;
+                let toggle = view.stats_more_control(&palette, cx);
+                let node = button_node(&toggle, "composer-stats-more");
+                assert_eq!(node.label(), Some(label.text()));
+                assert_eq!(node.is_expanded(), Some(expanded));
+            }
+        }
+        crate::i18n::set_runtime_locale(&previous);
+    });
 }

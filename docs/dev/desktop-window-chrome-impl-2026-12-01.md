@@ -239,7 +239,7 @@ Add-Type -Namespace Seat -Name Native3 -MemberDefinition '[DllImport("user32.dll
 
 ## 10. 参考项目（padu `fbe97a3`）采用与不采用
 
-复用其既有 AOCI（`F:\workplace\Paseo\work\Soxu\.refs\padu\aoci.code.txt`，定向读取窗口 chrome 相关 Entry）与 `.codegraph`（只读，未复制、未重建）。
+复用其既有 AOCI（`.refs\padu\aoci.code.txt`，定向读取窗口 chrome 相关 Entry）与 `.codegraph`（只读，未复制、未重建）。
 
 | 项 | 结论 |
 | :--- | :--- |
@@ -250,4 +250,3 @@ Add-Type -Namespace Seat -Name Native3 -MemberDefinition '[DllImport("user32.dll
 | `tab_stop(true)` on Windows | **不采用**（与系统 chrome 一致，Windows 三键不进入 Tab 序列） |
 | 26px 圆键 / `danger_soft` | **不采用**（改用 46×48 平台度量 + `#C42B1C`） |
 | CSD 10px 边框与自绘阴影 | **不采用**（不在 #316 范围，保持现有窗口装饰） |
-

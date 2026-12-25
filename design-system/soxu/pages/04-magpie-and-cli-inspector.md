@@ -1,6 +1,6 @@
 # 04 · Magpie 双态路由诊断中心与原生 CLI 驱动检视器规范
 
-> **继承主规范**：[`../MASTER.md`](../MASTER.md)  
+> 本页继承设计主规范，列出本场景的局部要求。
 > **目标模块**：`crates/soxu-magpie`、`crates/soxu-drivers`、`crates/soxu-desktop`、`apps/mobile-web`  
 > **架构决策依据**：ADR-002（100% 原生 CLI 复用，不走 ACP） + ADR-003（Magpie 自动协同与零依赖原生降级）
 
@@ -74,7 +74,7 @@
 ### 5.2 Worktree 启动环境变量透视器（Launch Env Inspector）
 为消除多 Worktree 并发或 Magpie `Direct` MCP 挂载黑盒感，驱动卡片详情提供 **「启动环境透视（只读）」** 折叠面板：
 1. **自动展示项**：
-   - `CARGO_TARGET_DIR = ../.cargo-target/soxu`（标记 `[共享构建缓存命中]`）；
+   - `CARGO_TARGET_DIR`（脱敏展示当前工作树的独立构建目录）；
    - `MAGPIE_GATEWAY = http://127.0.0.1:3425/v1`（`StandaloneNative` 下显示 `未启用，使用 CLI 原生凭据`）；
    - `SOXU_MCP_DIRECT = aoci, codegraph`（标示已按当前 Worktree 目录绑定索引根）；
    - `RuntimeExtensionHook` 槽位挂载列表（当前为空时显示 `NoopExtensionHost · 预留扩展点未激活`）。

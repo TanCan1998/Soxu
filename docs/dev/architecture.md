@@ -5,7 +5,7 @@
 Soxu 遵循**“瘦客户端 + 强守护进程 + 纯原生生态复用”**的三层解耦架构：
 
 1. **客户端表现层（Stateless Presentation）**：
-   - `soxu-desktop`：基于 GPUI 与 `gpui-component` 构建的高帧率桌面主工作台，负责多栏工作区布局、结构化工具调用卡片渲染、内联/并排代码 Diff、快捷键编排与移动端配对引导。
+   - `soxu-desktop`：基于 GPUI 与 自研 `soxu-ui` 构建的高帧率桌面主工作台，负责多栏工作区布局、结构化工具调用卡片渲染、内联/并排代码 Diff、快捷键编排与移动端配对引导。
    - `apps/mobile-web`：编译为极小体积静态资源并通过 `rust-embed` 打包进 `soxu-daemon` 的响应式 PWA，面向外出移动场景提供会话状态流、高危命令/工具权限一键审批、中途 `Steer` / `Queue` 指令注入与变更概览。
    - `soxu-cli`：命令行运维与脚本接入端。
 2. **协议契约层（`soxu-protocol`）**：

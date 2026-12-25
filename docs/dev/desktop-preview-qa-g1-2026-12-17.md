@@ -146,7 +146,7 @@
 
 - 复验结束已终止本轮启动的全部 `soxu-desktop.exe`/`soxu-daemon.exe` 进程；`127.0.0.1:18699` 无监听；Anode 租约已释放，座席保持 `viewerVisible=false`、`viewOnly=true`、`1280×720@100%`。
 - 工作树仅新增本文件（及忽略目录 `target/preview-evidence/g1-qa-20261217/**`）；未修改业务源码、测试、脚本、`docs/ops` 或 AOCI 托管资产。
-- 证据已同步复制到主检出 `F:\workplace\Paseo\work\Soxu\target\preview-evidence\g1-qa-20261217\`（忽略目录）。
+- 证据已同步复制到主检出 `target\preview-evidence\g1-qa-20261217\`（忽略目录）。
 - 交付分支：`test/392-g1-anode-qa`，PR base `main`，`Closes #392`、`Part of #305`；不关闭 `#305`/`#309`。
 
 ---
@@ -216,5 +216,5 @@
 - 结论：`#396` 两项（P2-1 远端消解静置不重绘、P2-2 320px `+` 菜单禁用原因截断）在 `f084994` 新构建下均实机闭环，未发现新 P0/P1；既有审批焦点/键盘/鼠标允许与浮层开关不回归。
 - 未验证边界（不冒称通过）：物理键盘原生中文 IME 候选窗与真实 composition 事件、读屏软件实际播报、物理 90Hz+ 真屏帧率/持续高刷（Anode 座席为软件渲染且无物理高刷屏）、真实手机多设备配对网络链路（本轮远端设备身份为回环 `POST /api/rpc` 的 `resolved_by=iphone-qa-remote`，非实体手机）、macOS/Linux 真机、本轮未重测原生文件夹/文件选择器对话框（沿用既有 c490ff7 证据，不在本次快速复验范围）。
 - 清理：已终止本轮启动的全部 `soxu-desktop.exe`、`soxu-daemon.exe` 与随行终端进程；`127.0.0.1:18699` 与 `7698` 无监听；Anode 座席已恢复 `1280×720@100%`、`viewerVisible=false`、`viewOnly=true`，租约已释放；未修改业务源码/测试/脚本/`docs/ops`/AOCI，仅追加本 QA 报告与忽略证据目录。
-- 证据同步：已复制到主检出 `F:\workplace\Paseo\work\Soxu\target\preview-evidence\g1-qa-20261217-addendum\`（忽略目录）；清单与逐文件 SHA 见 `manifest.md`。
-- 门禁记录：`scripts/check-all.ps1`（Auto，仅 docs 1 文件变更，rust/mobileWeb/paseo 跳过）在 `[1/7]` 退出 1，唯一命中为既有主干历史提交 `Refine GitHub language statistics` 不符合 Git Emoji 规范（与 #396 验收第 4 条「既有主干 Emoji 历史问题按既有口径记录」一致，非本次引入）；`verify-evidence.ps1`（含 `-Manifest`）退出 0；本次提交信息自身遵循 Git Emoji 规范。
+- 证据同步：已复制到主检出 `target\preview-evidence\g1-qa-20261217-addendum\`（忽略目录）；清单与逐文件 SHA 见 `manifest.md`。
+- 门禁记录：`scripts/check-all.ps1`（Auto，仅 docs 1 文件变更，rust/mobileWeb 跳过）在 `[1/7]` 退出 1，唯一命中为既有主干历史提交 `Refine GitHub language statistics` 不符合 Git Emoji 规范（与 #396 验收第 4 条「既有主干 Emoji 历史问题按既有口径记录」一致，非本次引入）；`verify-evidence.ps1`（含 `-Manifest`）退出 0；本次提交信息自身遵循 Git Emoji 规范。

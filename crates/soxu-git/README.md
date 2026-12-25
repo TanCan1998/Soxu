@@ -73,7 +73,7 @@ M3f 提供 Worktree 恢复审批预览、受控解锁、无残留结论与重启
 - `GitProbe::diagnose_registration(state_root, request_id, source_root)` 默认只读源身份、完整注册清单、ref/locked/prunable 和意图留痕，`TargetState::NotExamined` 表示未触碰目标。`diagnose_registration_with_target(..., target_authorization)` 只在目标与持久意图和授权工作区精确绑定后才读取单个目标。未知请求返回 `None`；源根不匹配、状态域漂移、意图损坏、Git 失败或身份漂移失败关闭。诊断不写意图、不扫描未授权外部路径、不执行修复。
 - 状态文件读取上限 64 KiB，意图文件与累计字节另有上限。Windows 注册仍返回 `UnsupportedFilesystem`。启用前需要从持有的 NTFS 目录句柄取得卷及文件 ID，核验 DACL、祖先及子项写权限，并由宿主持有可撤销的持续授权。平台封装的依赖及宿主接入范围由主控另行协调。临时夹具留在测试临时根。
 - 本轮 Windows 在 Rust/Cargo 1.99.1、Node 26.13.1、pnpm 12.21.0 的 `mise exec` 环境执行专项与七项门禁，缓存隔离为 `target/soxu-49-pi`。生命周期集成仅运行 Windows fail-closed 用例；执行器另用原生测试二进制实测成功、spawn 失败、退出码、输出超限和超时回收，不证明 Windows 目录授权、合法创建或 DACL 可用。Unix 注册、崩溃和重放用例本轮未执行：本机 WSL 启动报 `ERROR_BAD_EXE_FORMAT`，须由可用 Unix 环境补验。
-- 参考固定 HEAD：paseo `7bcd598f` 的 `validateWorktreePath` 与创建后注册回读、codeg `028d30ed` 的 `check_name` 和占用拒绝、padu `fbe97a38` 的 `create_in` 专用根及平铺目标。Soxu 保留严格新目标、固定 OID、失败留痕与待检出语义，不采用自动清理或宽松已有路径。参考 AOCI 仅执行 `aoci status` 与读取参考索引文件 + 源码核实，未做参考仓完整认知校验；CodeGraph 精确 `node --path` 查询用于导航，paseo 图仍有已知漂移/解析缺口。
+- 参考固定 HEAD：codeg `028d30ed` 的 `check_name` 和占用拒绝、padu `fbe97a38` 的 `create_in` 专用根及平铺目标。Soxu 保留严格新目标、固定 OID、失败留痕与待检出语义，不采用自动清理或宽松已有路径。参考 AOCI 仅执行 `aoci status` 与读取参考索引文件 + 源码核实，未做参考仓完整认知校验；CodeGraph 精确 `node --path` 查询用于导航。
 - 注册入口先检查请求 ID、目标目录名和分支引用的格式。Windows 在打开协调能力时即拒绝，且不会创建锁、意图或目标。Unix 专项可运行 `cargo test --locked -p soxu-git --test worktree_lifecycle`，其中独立测试进程覆盖同仓跨父目录串行、跨仓目标冲突、注册所有者终止后的持久预约及只读重放。宿主接入须在启用前验证部署所用文件系统与统一域边界。
 
 ## Worktree 受控检出

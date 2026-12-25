@@ -8,7 +8,7 @@
 
 ## 核心特性定位
 
-- **极致轻量与流畅（Rust + GPUI）**：告别臃肿套壳，桌面端采用 GPUI 与 `gpui-component` 原生 GPU 渲染，轻松承载多项目、多 Agent 高频流式输出与实时 Diff 审阅。
+- **极致轻量与流畅（Rust + GPUI）**：告别臃肿套壳，桌面端采用 GPUI 与 `soxu-ui` 原生 GPU 渲染，轻松承载多项目、多 Agent 高频流式输出与实时 Diff 审阅。
 - **纯原生 CLI 零侵入复用**：直接聚合调度本机已安装认证的 `claude`、`codex`、`pi`、`opencode`、`agy`、`copilot`、`qwen` 等原生 CLI（含本地历史会话检索导入，无需 ACP 转换层）。
 - **Magpie 智能感知 + 独立可用**：
   - **已装 Magpie**：自动发现模型网关路由组、Skill Router（`routed`/`direct`）与 MCP Router（`shared`/`direct`），新建 Worktree 自动承接目录敏感型 MCP；
@@ -22,11 +22,10 @@
 
 ```text
 Soxu/
-├── AGENTS.md                 # AI Agent 协同研发宪法与安全红线（最高优先级）
+├── AGENTS.md                 # 跨宿主协作指令与按需路由
 ├── Cargo.toml                # Rust 2024 Workspace 根配置
-├── mise.toml                 # 工具链版本锁定与跨 Worktree 共享构建缓存
-├── paseo.json                # Paseo 托管工作区脚本定义
-├── design-system/soxu/       # 全端统一 UI/UX 设计系统与 DTCG 令牌 (M0.5)
+├── mise.toml                 # 工具链版本锁定与工作树独立构建目录
+├── design-system/soxu/       # 全端统一 UI/UX 设计系统与 DTCG 令牌
 ├── crates/
 │   ├── soxu-protocol/        # 版本化 RPC 与增量事件流契约
 │   ├── soxu-core/            # 领域状态机、编排原语与插件扩展预留槽位
@@ -34,7 +33,8 @@ Soxu/
 │   ├── soxu-drivers/         # 本机原生 Agent CLI 流式进程驱动层
 │   ├── soxu-git/             # Git Worktree 池、Checkpoint/Rewind 与实时 Diff
 │   ├── soxu-daemon/          # 独立守护进程（含内嵌移动端 PWA 静态伺服）
-│   ├── soxu-desktop/         # GPUI + gpui-component 桌面端工作台
+│   ├── soxu-ui/              # 自研 GPUI 组件与原语
+│   ├── soxu-desktop/         # GPUI + soxu-ui 桌面端工作台
 │   └── soxu-cli/             # soxu 命令行控制与环境诊断工具
 ├── apps/
 │   └── mobile-web/           # 响应式移动端 Web/PWA 遥控端 (React 19 + shadcn/ui + TS + Tailwind v4)
@@ -48,6 +48,8 @@ Soxu/
 ---
 
 ## 文档导航
+
+支持 `AGENTS.md` 的工具从仓库根进入，Claude Code 使用同目录导入。其他宿主请手动加载根指令，再按修改路径读取局部规则。
 
 - **研发与 AI 协作入口**：[AGENTS.md](./AGENTS.md) · [研发进度看板](./docs/ops/PROGRESS.md) · [架构决策记录](./docs/ops/DECISIONS.md)
 - **开发者文档**：[系统架构设计](./docs/dev/architecture.md) · [本地构建与并行贡献指南](./docs/dev/contributing.md)

@@ -27,7 +27,7 @@
 - 单行输入：`crate::ui::text_field::TextField` 仍是唯一原语（搜索、设置、审批拒绝指引、提问自定义补充）。
 - 归约：输入舱只发 `ComposerEvent`，壳层仍由 `WorkbenchState`/`ActionBus` 归约；`ui/session_runtime.rs` 是纯投影，不接收 UI 动作。
 
-## 3. 投递语义（与 paseo 对齐的边界）
+## 3. 投递语义
 
 - 裸 `Enter`：空闲 → `NewTurn`；运行中 → `Queue`。
 - `Ctrl/Cmd+Enter`：运行中 → `Steer`（捕获层识别，输入器的 `PressEnter(secondary=true)` 会被丢弃，避免双发）。

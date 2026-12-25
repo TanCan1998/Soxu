@@ -230,12 +230,11 @@ pwsh -NoProfile -File scripts/experiments/conpty-cancel/run-conpty-worker.ps1 `
 
 | 来源 | 实际入口 | 采用点 | 限制 |
 | :--- | :--- | :--- | :--- |
-| paseo `7bcd598` | AOCI `aoci_rules` + `aoci_get_entries(paths=[...])` 返回**未收录**；CodeGraph `query retryUnconfirmedTerminalCleanup --path .../.refs/paseo` → `packages/server/src/terminal/terminal-worker-reaper.ts:114`；源码核对 `utils/tree-kill.ts:19` | "关闭超时 / 未确认"单列，`kill-timeout` 是独立终态，不并入成功 | 目标文件未被 AOCI 收录；CodeGraph 状态提示有漂移，行号已在源码复核。Node 进程退出不能证明 Win32 读完成 |
 | padu `fbe97a3` | AOCI `aoci_get_entries` 命中 `command_env.rs[RG8L]`；CodeGraph `query init_job_object_for_process_tree --path .../.refs/padu` → `crates/padu-core/src/command_env.rs:143` | "顶层生命周期持有内核句柄、关闭即回收"的责任归属 | 不复制其 `unsafe` Win32 调用；Job 不能取消某个线程的读 |
 | codeg `028d30e` | CodeGraph `query finish_terminal_reader --path .../.refs/codeg` → `src-tauri/src/terminal/manager.rs:1071`；源码核对 `:537`、`:983`、`:1028` | 同一代 reader 的迟到收尾防护（`Arc::ptr_eq` 比对 scrollback） | AOCI 未收录该文件；该实现仍是同步读，不能作为取消证据 |
 | t3code 源码快照 | 仅在该参考根 `rg`：`ProcessLauncher.ts:137`（`process.kill(-pid)`）、`agentScope.ts`（`cgroup.events` 的 `populated`）、`SpawnWorker.ts:505`（`taskkill /T /F`） | 进程组 / cgroup / 直杀各自对应不同证据边界，直杀 child 只是有限降级 | 无 Git、无 AOCI；**未**使用可能误绑父仓的 CodeGraph。这些机制都不取消 daemon 的同步读 |
 
-**回退记录**：paseo 与 codeg 的目标文件在 AOCI 中未收录，按任务书回退为源码 + CodeGraph 行号核对；t3code 按约束只做窄范围 `rg`。本轮没有把读取 `aoci.txt` 冒充完整认知验证。
+**回退记录**：codeg 的目标文件在 AOCI 中未收录，按任务书回退为源码 + CodeGraph 行号核对；t3code 按约束只做窄范围 `rg`。本轮没有把读取 `aoci.txt` 冒充完整认知验证。
 
 ## 11. AOCI 交接说明
 

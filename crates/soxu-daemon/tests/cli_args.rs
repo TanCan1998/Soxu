@@ -23,6 +23,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 /// 与 `crates/soxu-daemon/src/main.rs` 的 `LISTEN_REPORT_PREFIX` 保持一致：这是
 /// 「实际绑定地址」的唯一 stdout 契约，脚本与桌面端都按它解析。
@@ -31,6 +32,9 @@ const LISTEN_REPORT_PREFIX: &str = "soxu-daemon listening on ";
 const STARTUP_DEADLINE: Duration = Duration::from_secs(90);
 /// 应当「打印后立即退出」的命令（`--help` / `--version` / 用法错误）的退出上限。
 const EXIT_DEADLINE: Duration = Duration::from_secs(30);
+
+// 在本测试组内独占「选临时端口、释放预留、派生守护进程」的时间窗。
+static CLI_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // ---------------------------------------------------------------------------
 // 夹具
@@ -53,17 +57,27 @@ fn arguments(items: &[&str]) -> Vec<OsString> {
 /// 被测守护进程句柄：标准输出与标准错误都按行汇入共享缓冲，便于在失败时原样回报。
 struct Spawned {
     child: Child,
-    stdout: Arc<Mutex<String>>,
-    stderr: Arc<Mutex<String>>,
+    stdout: CapturedOutput,
+    stderr: CapturedOutput,
 }
 
 impl Spawned {
     fn stdout_text(&self) -> String {
-        self.stdout.lock().expect("标准输出锁").clone()
+        self.stdout.text.lock().expect("标准输出锁").clone()
     }
 
     fn stderr_text(&self) -> String {
-        self.stderr.lock().expect("标准错误锁").clone()
+        self.stderr.text.lock().expect("标准错误锁").clone()
+    }
+
+    async fn finish_output(&mut self) {
+        let (stdout, stderr) = tokio::time::timeout(EXIT_DEADLINE, async {
+            tokio::join!(&mut self.stdout.task, &mut self.stderr.task)
+        })
+        .await
+        .expect("退出后等待标准输出和标准错误读到 EOF 超时");
+        stdout.expect("标准输出采集任务异常").expect("读取标准输出");
+        stderr.expect("标准错误采集任务异常").expect("读取标准错误");
     }
 
     /// 有界等待「实际监听地址」行并解析出地址。
@@ -91,12 +105,39 @@ impl Spawned {
         }
     }
 
+    /// 实际地址在绑定时就报告，数据目录锁会在下一阶段创建。
+    async fn wait_data_lock(&mut self, data_dir: &Path) {
+        let lock_path = data_dir.join("daemon.lock");
+        let deadline = Instant::now() + STARTUP_DEADLINE;
+        loop {
+            assert!(
+                self.child.try_wait().expect("查询子进程状态").is_none(),
+                "守护进程在数据目录就绪前已退出：\n[stdout]\n{}\n[stderr]\n{}",
+                self.stdout_text(),
+                self.stderr_text()
+            );
+            if lock_path.is_file() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "守护进程未在 {}s 内创建数据目录锁：{lock_path:?}\n[stdout]\n{}\n[stderr]\n{}",
+                STARTUP_DEADLINE.as_secs(),
+                self.stdout_text(),
+                self.stderr_text()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// 有界等待退出，并在存活期间持续探测 `probe` 端口：
     /// 任何一次连通都说明它又「静默监听」了，这是本任务要消灭的行为。
     async fn wait_exit_without_listening(&mut self, probe: u16) -> ExitStatus {
         let deadline = Instant::now() + EXIT_DEADLINE;
         loop {
             if let Some(status) = self.child.try_wait().expect("查询子进程状态") {
+                // 回收子进程只证明退出，异步读取任务仍可能在转发管道中的字节。
+                self.finish_output().await;
                 return status;
             }
             assert!(
@@ -120,6 +161,7 @@ impl Spawned {
     async fn shutdown(&mut self) {
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
+        self.finish_output().await;
     }
 }
 
@@ -157,22 +199,28 @@ where
     }
 }
 
-/// 把一条流按行汇入共享缓冲：失败诊断必须同时包含 stdout 与 stderr。
-fn collect<R>(stream: R) -> Arc<Mutex<String>>
+struct CapturedOutput {
+    text: Arc<Mutex<String>>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+/// 把一条流按行汇入共享缓冲：运行时可读取当前输出，退出后等待任务读完。
+fn collect<R>(stream: R) -> CapturedOutput
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
-    let sink = Arc::new(Mutex::new(String::new()));
-    let writer = Arc::clone(&sink);
-    tokio::spawn(async move {
+    let text = Arc::new(Mutex::new(String::new()));
+    let writer = Arc::clone(&text);
+    let task = tokio::spawn(async move {
         let mut lines = BufReader::new(stream).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        while let Some(line) = lines.next_line().await? {
             let mut guard = writer.lock().expect("输出采集锁");
             guard.push_str(&line);
             guard.push('\n');
         }
+        Ok(())
     });
-    sink
+    CapturedOutput { text, task }
 }
 
 /// 从 stdout 里解析 `soxu-daemon listening on http://<地址>` 行。
@@ -194,6 +242,7 @@ fn entry_count(dir: &Path) -> usize {
 
 #[tokio::test]
 async fn help_prints_usage_exits_zero_and_never_listens() {
+    let _guard = CLI_TESTS.lock().await;
     let data_dir = TempDir::new().expect("临时数据目录");
     let probe = free_port();
     let mut daemon = spawn(&arguments(&["--help"]), probe, data_dir.path());
@@ -238,6 +287,7 @@ async fn help_prints_usage_exits_zero_and_never_listens() {
 
 #[tokio::test]
 async fn unknown_argument_prints_usage_and_exits_nonzero() {
+    let _guard = CLI_TESTS.lock().await;
     let data_dir = TempDir::new().expect("临时数据目录");
     let probe = free_port();
     let mut daemon = spawn(&arguments(&["--bogus"]), probe, data_dir.path());
@@ -266,9 +316,12 @@ async fn unknown_argument_prints_usage_and_exits_nonzero() {
 
 #[tokio::test]
 async fn random_port_reports_actual_address_and_cli_data_dir_wins() {
+    let _guard = CLI_TESTS.lock().await;
     let cli_data_dir = TempDir::new().expect("命令行临时数据目录");
     let env_data_dir = TempDir::new().expect("环境变量临时数据目录");
-    let env_port = free_port();
+    // 保留环境变量端口，防止 `--listen ...:0` 又从系统分配到同一个端口。
+    let env_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("预留环境变量端口");
+    let env_port = env_listener.local_addr().expect("读取环境变量端口").port();
     let mut cli_args = arguments(&["--listen", "127.0.0.1:0", "--data-dir"]);
     cli_args.push(cli_data_dir.path().as_os_str().to_owned());
 
@@ -285,14 +338,7 @@ async fn random_port_reports_actual_address_and_cli_data_dir_wins() {
         TcpStream::connect(addr).await.is_ok(),
         "报告的实际地址必须可连接：{addr}"
     );
-    assert!(
-        cli_data_dir.path().join("daemon.lock").is_file(),
-        "`--data-dir` 必须生效，实际目录内容：{:?}",
-        std::fs::read_dir(cli_data_dir.path())
-            .expect("读取命令行数据目录")
-            .map(|entry| entry.expect("目录项").file_name())
-            .collect::<Vec<_>>()
-    );
+    daemon.wait_data_lock(cli_data_dir.path()).await;
     assert_eq!(
         entry_count(env_data_dir.path()),
         0,
@@ -308,6 +354,7 @@ async fn random_port_reports_actual_address_and_cli_data_dir_wins() {
 
 #[tokio::test]
 async fn occupied_port_reports_actionable_error() {
+    let _guard = CLI_TESTS.lock().await;
     let data_dir = TempDir::new().expect("临时数据目录");
     // 用例自己占住一个临时端口（与用户 7698 无关），再让守护进程去抢它。
     let squatter = std::net::TcpListener::bind("127.0.0.1:0").expect("占位端口");
@@ -358,6 +405,7 @@ async fn occupied_port_reports_actionable_error() {
 
 #[tokio::test]
 async fn environment_variables_still_configure_listen_and_data_dir() {
+    let _guard = CLI_TESTS.lock().await;
     let data_dir = TempDir::new().expect("临时数据目录");
     let port = free_port();
     let mut daemon = spawn::<OsString>(&[], port, data_dir.path());
@@ -368,10 +416,7 @@ async fn environment_variables_still_configure_listen_and_data_dir() {
         port,
         "无参数时必须沿用 `SOXU_LISTEN`（旧行为回归）：{addr}"
     );
-    assert!(
-        data_dir.path().join("daemon.lock").is_file(),
-        "无参数时必须沿用 `SOXU_DATA_DIR`"
-    );
+    daemon.wait_data_lock(data_dir.path()).await;
     assert!(
         TcpStream::connect(addr).await.is_ok(),
         "必须真的在监听：{addr}"
@@ -386,6 +431,7 @@ async fn environment_variables_still_configure_listen_and_data_dir() {
 
 #[tokio::test]
 async fn version_prints_single_line_and_exits_zero() {
+    let _guard = CLI_TESTS.lock().await;
     let data_dir = TempDir::new().expect("临时数据目录");
     let probe = free_port();
     let mut daemon = spawn(&arguments(&["--version"]), probe, data_dir.path());

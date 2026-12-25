@@ -1,5 +1,7 @@
 # GPUI 测试路线与 Desktop 发布蓝图（CI-E/F）
 
+> 历史验收方案。下述版本和实验结论以采集日为准，当前依赖见[工作区清单](../../Cargo.toml)。
+>
 > 本文为 M4（GPUI 工作台）与 M6（Desktop 发布）的验收方案基线，对应 Issue [#93](https://github.com/TanCan1998/Soxu/issues/93)。
 > 本文是**纯文档交付**：不引入 GPUI 或其他产品依赖、不修改 CI 工作流、不修改产品 Crate 与发布契约。
 > 所有 GPUI 能力结论均标注证据等级；参考项目的成功运行**不替代**本项目实测。
@@ -465,6 +467,8 @@ soxu-desktop-<version>-darwin-amd64.dmg
 
 实测门禁计划（`Detect Check Scope` 日志原文，`checkoutSha = e7df525`）：
 
+以下仅摘录相关字段，完整结构以脚本输出为准。
+
 ```json
 {"version":"ci-gate-plan/v1","pathContract":"repo-relative/v1","detector":"detect-changes","gate":"ci-gate",
  "jobs":[{"id":"governance-and-privacy","required":true},
@@ -473,7 +477,7 @@ soxu-desktop-<version>-darwin-amd64.dmg
          {"id":"mobile-web-check","required":false,"depends_on":"mobile_web"}],
  "selfTest":false,"releaseContract":false,
  "scope":{"schemaVersion":1,"full":false,"rust":false,"rustScope":"none","mobileWeb":false,
-          "paseoOrchestration":false,"checkScopeSelfTest":false,"platforms":[],
+          "checkScopeSelfTest":false,"platforms":[],
           "changedFiles":[".aoci/baseline.json","aoci.code.txt","docs/dev/ci-and-testing-architecture.md"]}}
 ```
 
@@ -491,7 +495,7 @@ soxu-desktop-<version>-darwin-amd64.dmg
 结论：
 
 1. 纯文档变更在现有 `ci-gate-plan/v1` 下**不需要**任何 Rust/PWA 算力，`CI Gate` 仍按「计划内跳过必须显式 `skipped`」逐实例核对，未被空跑放行。
-2. 本地 `scripts/check-all.ps1` 的范围结论（`rust=跳过`、`mobileWeb=False`、`paseo=False`）与远端检测器完全一致：本地跳过的阶段在远端同样是 `skipping`，不存在「本地跳过、远端空跑」的偏差。
+2. 本地 `scripts/check-all.ps1` 的范围结论（`rust=跳过`、`mobileWeb=False`）与远端检测器完全一致：本地跳过的阶段在远端同样是 `skipping`，不存在「本地跳过、远端空跑」的偏差。
 3. `CI Gate` 校验的不是聚合字符串，而是从原始 jobs 派生的逐实例状态；本次 `Rust` 矩阵实例数为 0，因此不会产生「矩阵漏跑但无人发现」的缺口。
 
 ### 7.4 M4 引入 GPUI 后需要演进的点（本 PR 不做）

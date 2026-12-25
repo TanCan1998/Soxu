@@ -1,6 +1,6 @@
 # Soxu #309 四视口与交互证据矩阵
 
-首次全量验收证据来自 `3d8c80cd34d0447295133b48ee7f187e0e457cab`，R1 增量截图的源码身份另列。两轮均使用 Anode Session 4、96 DPI。截图与 sidecar 在 `%TEMP%/soxu-qa-309-r4/shots/`。目录内的工作区及 ConPTY 帧保存在本机，报告仅引用文件名和哈希。完整验收口径见 [r4 真机验收](desktop-preview-qa-r4-2026-12-05.md)。
+首次全量验收证据来自 `3d8c80cd34d0447295133b48ee7f187e0e457cab`，R1 增量截图的源码身份另列。两轮均使用 Anode Session 4、96 DPI。截图与 sidecar 在 `%TEMP%/soxu-qa-309-r4/shots/`。目录内的工作区及 ConPTY 帧保存在本机，报告仅引用文件名和哈希。完整验收口径见 r4 真机验收。
 
 ## 四视口 × 四模式
 

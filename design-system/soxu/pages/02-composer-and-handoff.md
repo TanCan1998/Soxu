@@ -1,8 +1,8 @@
 # 02 · 三态输入舱、模型路由胶囊与 `@agent` 移交规范
 
-> **继承主规范**：[`../MASTER.md`](../MASTER.md)  
+> 本页继承设计主规范，列出本场景的局部要求。
 > **目标模块**：`crates/soxu-desktop` & `apps/mobile-web` & `crates/soxu-protocol`（`ActiveTurnBehavior`）  
-> **参考对标**：`paseo`（`queue / steer / interrupt` 活跃轮次投递契约） + `padu`（`composer.rs`、`autocomplete.rs`、`drafts.rs`）
+> **参考对标**：`padu`（`composer.rs`、`autocomplete.rs`、`drafts.rs`）
 
 ---
 
@@ -97,7 +97,7 @@
 - **图片/截屏附件缩略卡**：高 `44px`、宽最大 `160px`、圆角 `10px`，左侧 `34×34px` 圆角 `6px` 缩略图（点击放大预览）+ 文件名与字节大小 + 右上移除按钮。
 - **草稿持久化守则**：所有输入文本与附件列表均按 `(workspaceId, sessionId)` 做 `250ms` 防抖异步落盘并附单调 `generation` 版本号；切换会话时恢复草稿 **禁止同步执行 `fs::stat`**，若发送时发现文件已不存在再弹出友好提示。
 
-### 5.2 模型切换失效参数回退提示（`lost-controls` Recovery，对齐 `paseo`）
+### 5.2 模型切换失效参数回退提示（`lost-controls` Recovery）
 - 当用户在已有设置（例如 `Codex + gpt-6.2-astra + thinking: xhigh + fast_mode: true`）下切换到另一个模型或 CLI（例如 `Pi + deepseek-v4.1-flash`）时，后者可能不支持 `xhigh` 或 `fast_mode`：
   - 系统自动保留新模型支持的控制项，将失效参数回退至新模型默认值，同时在输入舱左下胶囊栏上方轻轻浮现一条高 `24px` 的非阻塞自消退提示条：`ⓘ 已因切换至 deepseek-v4.1-flash 自动调整不支持的思考档位 (xhigh → medium)`（持续 `3.5s`）。
 
