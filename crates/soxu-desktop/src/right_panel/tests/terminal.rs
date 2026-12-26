@@ -175,6 +175,96 @@ fn unknown_erase_display_modes_keep_text() {
 }
 
 #[test]
+fn invalid_erase_display_parameters_keep_text() {
+    assert_eq!(
+        parse_document("abc\u{1b}[+2Jd"),
+        parse_document("abcd"),
+        "带正号的清屏参数不得擦除原文本"
+    );
+    let prefix = "above\nabcdef\nbelow\u{1b}[2;3H";
+    let expected = parse_document(&format!("{prefix}X"));
+    for params in [
+        "+0", "+1", "+2", "+3", "-2", " 2", "2+", "２", "2:0", "2;+0",
+    ] {
+        let document = parse_document(&format!("{prefix}\u{1b}[{params}JX"));
+        assert_eq!(document, expected, "非法清屏参数不得改变行模型：{params:?}");
+    }
+    assert!(
+        parse_document("\u{1b}[+2J").is_empty(),
+        "非法清屏序列不得创建空行"
+    );
+}
+
+#[test]
+fn invalid_erase_line_parameters_keep_text() {
+    let expected = parse_document("abcdef\u{1b}[3GX");
+    for params in [
+        "+0",
+        "+1",
+        "+2",
+        "-2",
+        " 2",
+        "2+",
+        "２",
+        "2:0",
+        "1;+2",
+        "4294967296",
+        "9",
+    ] {
+        let document = parse_document(&format!("abcdef\u{1b}[3G\u{1b}[{params}KX"));
+        assert_eq!(
+            document, expected,
+            "非法或未知擦行参数不得改变行模型：{params:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_cursor_parameters_keep_text_and_position() {
+    let prefix = "above\nabcdef\nbelow\u{1b}[2;3H";
+    let expected = parse_document(&format!("{prefix}X"));
+    for sequence in [
+        "+1G",
+        "-1A",
+        "+1B",
+        "+2C",
+        "-1D",
+        "+3d",
+        "+1;2H",
+        "1;+2f",
+        "2:1G",
+        "4294967296G",
+    ] {
+        let document = parse_document(&format!("{prefix}\u{1b}[{sequence}X"));
+        assert_eq!(
+            document, expected,
+            "非法光标参数不得改变行列位置：{sequence:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_sgr_parameters_keep_text_and_style() {
+    let expected = parse_document("\u{1b}[1;32mabcd");
+    for params in [
+        "+0",
+        "+31",
+        "-1",
+        " 0",
+        "０",
+        "31:0",
+        "31;+22",
+        "4294967296",
+    ] {
+        let document = parse_document(&format!("\u{1b}[1;32mabc\u{1b}[{params}md"));
+        assert_eq!(
+            document, expected,
+            "非法样式参数不得改变文本或样式：{params:?}"
+        );
+    }
+}
+
+#[test]
 fn tabs_advance_to_next_eight_column_stop() {
     for (input, expected) in [
         ("\tb", "        b"),

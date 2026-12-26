@@ -1,7 +1,7 @@
 //! 极简 VT 解析（`pages/01` §4 `Terminal`）：SGR 颜色、回车覆写、清屏 `ESC[J`、
 //! `ESC[0J`/`1J`/`2J`/`3J` 与 8 列制表位（`\t`）。
 //!
-//! 只服务「线性输出 + 行内重绘」，不是完整终端模拟器：未知 CSI 只被消费，
+//! 只服务「线性输出 + 行内重绘」，不是完整终端模拟器：未知或非法 CSI 只被消费，
 //! 绝不吞掉同批普通文本。仍未支持滚动区 `ESC[r]`、全屏 TUI、背景色与下划线。
 
 use crate::right_panel::terminal::buffer::TERMINAL_RENDER_MAX_LINES;
@@ -58,16 +58,9 @@ pub struct TermSpan {
 }
 
 /// 把一个 SGR 参数列表应用到样式。
-fn apply_sgr(color: &mut TermColor, bold: &mut bool, params: &str) {
-    let mut codes: Vec<u32> = params
-        .split(';')
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u32>().ok())
-        .collect();
-    if codes.is_empty() {
-        codes.push(0);
-    }
-    for code in codes {
+fn apply_sgr(color: &mut TermColor, bold: &mut bool, codes: &[u32]) {
+    let codes = if codes.is_empty() { &[0] } else { codes };
+    for &code in codes {
         match code {
             0 => {
                 *color = TermColor::Default;
@@ -214,7 +207,8 @@ impl VtState {
                     };
                 }
             }
-            _ => line.cells.clear(),
+            2 => line.cells.clear(),
+            _ => {}
         }
     }
 
@@ -241,15 +235,19 @@ impl VtState {
     }
 
     fn csi(&mut self, params: &str, final_byte: char) {
-        // 私有序列（`?25l`、`?9001h` 等）一律消费掉，不影响同批普通文本。
-        if params.starts_with('?') || params.starts_with('>') || params.starts_with('<') {
-            return;
-        }
-        let numbers: Vec<u32> = params
+        let Some(numbers) = params
             .split(';')
-            .map(|part| part.trim_start_matches(|c: char| !c.is_ascii_digit()))
-            .filter_map(|part| part.parse::<u32>().ok())
-            .collect();
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                part.parse::<u32>().ok()
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
         let get = |index: usize, default: u32| -> u32 {
             numbers
                 .get(index)
@@ -262,15 +260,11 @@ impl VtState {
         match final_byte {
             'm' => {
                 let Self { color, bold, .. } = self;
-                apply_sgr(color, bold, params);
+                apply_sgr(color, bold, &numbers);
             }
             'K' => self.erase_in_line(numbers.first().copied().unwrap_or(0)),
-            'J' => {
-                if params.is_empty() {
-                    self.erase_in_display(0);
-                } else if let Ok(mode) = params.parse() {
-                    self.erase_in_display(mode);
-                }
+            'J' if !params.contains(';') => {
+                self.erase_in_display(numbers.first().copied().unwrap_or(0));
             }
             'G' => {
                 let target = get(0, 1);
@@ -324,6 +318,7 @@ impl VtState {
 /// - `ESC[J` / `0J` / `1J` / `2J` / `3J`（清屏，不移动光标；线性行模型没有独立滚动缓冲，
 ///   因此 `2J` 与 `3J` 等效，清除所有现有行内容并重建到光标行）；
 /// - SGR 颜色/加粗（30–37 / 90–97 / 1 / 22 / 0 / 39）。
+/// - CSI 非空参数段只接受 ASCII 数字，非法或数值溢出的序列整体忽略。
 ///
 /// **仍未支持**（诚实声明）：滚动区 `ESC[r]`、
 /// 全屏程序的绝对重绘（`vim`/`top` 画面不能正确复现）、背景色与下划线样式。
