@@ -1833,8 +1833,122 @@ async fn managed_scripts_real_child_round_trip() {
 // 链路 4（受控 PTY）：真实平台 PTY 打开/尺寸/输入/回显/关闭/终态冲突
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug)]
+enum WindowsPtyShell {
+    PowerShell,
+    Cmd,
+}
+
+#[cfg(windows)]
+impl WindowsPtyShell {
+    fn discover() -> Self {
+        let backend = must_ok(
+            soxu_daemon::pty::PortablePtyBackend::discover(),
+            "discover controlled Windows shell",
+        );
+        let name = must_some(backend.shell().file_name(), "controlled shell filename");
+        match name.to_string_lossy().to_ascii_lowercase().as_str() {
+            "powershell.exe" | "pwsh.exe" => Self::PowerShell,
+            "cmd.exe" => Self::Cmd,
+            _ => panic!("unsupported controlled Windows shell for PTY round trip"),
+        }
+    }
+
+    fn prompt_ready(self, text: &str) -> bool {
+        match self {
+            Self::PowerShell => text.lines().any(|line| {
+                line.split_once("PS ")
+                    .is_some_and(|(_, prompt)| prompt.contains('>'))
+            }),
+            Self::Cmd => text.to_ascii_lowercase().contains("\\repo>"),
+        }
+    }
+
+    fn echo_input(self) -> &'static str {
+        match self {
+            Self::PowerShell => "Write-Output ('SOXUG3' + 'PTYOK')\r",
+            Self::Cmd => "echo SOXUG3^PTYOK\r",
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pty_readiness_requires_complete_shell_prompt() {
+    let powershell = WindowsPtyShell::PowerShell;
+    let cmd = WindowsPtyShell::Cmd;
+    for shell in [powershell, cmd] {
+        assert!(!shell.prompt_ready("\x1b[6n"));
+        assert!(!shell.prompt_ready("\x1b[6n\r\nstartup banner\r\n"));
+        assert!(!shell.echo_input().contains(PTY_TOKEN));
+    }
+    assert!(!powershell.prompt_ready("PS C:\\fixture\\repo"));
+    assert!(powershell.prompt_ready("\x1b[6n\r\nPS C:\\fixture\\repo> "));
+    assert!(!cmd.prompt_ready("C:\\fixture\\repo"));
+    assert!(cmd.prompt_ready("\x1b[6n\r\nC:\\fixture\\repo>"));
+}
+
+fn pty_output_preview(text: &str, repo: &std::path::Path) -> String {
+    let mut redacted = text.replace(repo.to_string_lossy().as_ref(), "<fixture-repo>");
+    for key in ["USERPROFILE", "HOME", "TEMP", "TMP", "TMPDIR"] {
+        if let Ok(path) = std::env::var(key)
+            && !path.is_empty()
+        {
+            redacted = redacted.replace(&path, "<redacted-path>");
+        }
+    }
+    const PREVIEW_CHARS: usize = 512;
+    let start = redacted.chars().count().saturating_sub(PREVIEW_CHARS);
+    let tail: String = redacted.chars().skip(start).collect();
+    if start == 0 {
+        tail
+    } else {
+        format!("…{tail}")
+    }
+}
+
+async fn wait_pty_output(
+    client: &mut DesktopClient,
+    terminal: &mut TerminalState,
+    session_key: &str,
+    repo: &std::path::Path,
+    deadline: Instant,
+    label: &str,
+    ready: impl Fn(&str) -> bool,
+) {
+    loop {
+        for envelope in client.drain_new_events() {
+            if let soxu_protocol::DaemonEvent::PtyActivity(event) = envelope.payload {
+                terminal.apply_event(&event);
+            }
+        }
+        let view = must_some(
+            terminal.view(session_key),
+            "terminal view while waiting for output",
+        );
+        if view.state.accepts_input() && ready(view.buffer.text()) {
+            return;
+        }
+        if !view.state.accepts_input() || !client.try_wait_next_update_until(deadline).await {
+            panic!(
+                "pty {label} not reached: state={:?}, connection={:?}, bytes={}, dropped_bytes={}, last_sequence={:?}, gap={}, preview={:?}",
+                view.state,
+                client.status.state,
+                view.buffer.len(),
+                view.buffer.dropped_bytes,
+                view.buffer.last_sequence,
+                view.buffer.gap,
+                pty_output_preview(view.buffer.text(), repo),
+            );
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn controlled_pty_real_shell_round_trip() {
+    #[cfg(windows)]
+    let shell = WindowsPtyShell::discover();
     let repo_dir = must_ok(TempDir::new(), "create pty repo dir");
     let repo = init_git_repo(&repo_dir);
     let daemon = TestDaemon::start(vec![
@@ -1884,6 +1998,18 @@ async fn controlled_pty_real_shell_round_trip() {
         "opened terminal view must accept input"
     );
 
+    #[cfg(windows)]
+    wait_pty_output(
+        &mut client,
+        &mut terminal,
+        session_key,
+        &repo,
+        Instant::now() + TEST_BUDGET,
+        "shell prompt before resize and write",
+        |text| shell.prompt_ready(text),
+    )
+    .await;
+
     // ResizePty：尺寸来自 size_for_area_with_font，经服务端快照与桌面状态双向确认。
     let (new_columns, new_rows) = size_for_area_with_font(860.0, 520.0, TEXT_CODE_PX);
     assert_ne!((new_columns, new_rows), (columns, rows));
@@ -1909,16 +2035,15 @@ async fn controlled_pty_real_shell_round_trip() {
     assert_eq!((view.columns, view.rows), (new_columns, new_rows));
 
     // WritePty 回显：真实 shell 执行命令后输出拼接 token，输入回显本身不得含完整 token。
-    let echo_input = if cfg!(windows) {
-        "Write-Output ('SOXUG3' + 'PTYOK')\r".to_owned()
-    } else {
-        "printf '%s%s\\n' SOXUG3 PTYOK\r".to_owned()
-    };
+    #[cfg(windows)]
+    let echo_input = shell.echo_input();
+    #[cfg(not(windows))]
+    let echo_input = "printf '%s%s\\n' SOXUG3 PTYOK\r";
     assert!(
         !echo_input.contains(PTY_TOKEN),
         "sent pty command must not contain full token (would allow echo false-pass): {echo_input:?}"
     );
-    let write_command = match inspector::write_pty_command(&pty_id, &echo_input) {
+    let write_command = match inspector::write_pty_command(&pty_id, echo_input) {
         Some(command) => command,
         None => panic!("write_pty_command rejected echo payload"),
     };
@@ -1933,24 +2058,16 @@ async fn controlled_pty_real_shell_round_trip() {
         other => panic!("expected pty written, got {other:?}"),
     }
     let output_deadline = Instant::now() + TEST_BUDGET;
-    loop {
-        for envelope in client.drain_new_events() {
-            if let soxu_protocol::DaemonEvent::PtyActivity(event) = envelope.payload {
-                terminal.apply_event(&event);
-            }
-        }
-        let text = match terminal.view(session_key) {
-            Some(view) => view.buffer.text().to_owned(),
-            None => panic!("terminal view missing while waiting for echo output"),
-        };
-        if text.contains(PTY_TOKEN) {
-            break;
-        }
-        if Instant::now() >= output_deadline {
-            panic!("pty output never echoed token: {text:?}");
-        }
-        client.wait_next_update("pty echo output").await;
-    }
+    wait_pty_output(
+        &mut client,
+        &mut terminal,
+        session_key,
+        &repo,
+        output_deadline,
+        "echo output",
+        |text| text.contains(PTY_TOKEN),
+    )
+    .await;
 
     // ClosePty：响应 Closed + PtyActivity::Closed 事件 + 桌面状态终态。
     let close_mark = client.event_mark();
