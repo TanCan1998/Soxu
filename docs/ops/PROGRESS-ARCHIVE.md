@@ -701,3 +701,18 @@ pwsh -NoProfile -File scripts/clean-targets.ps1 -RemoveStale -StaleMinutes 60
 结果：`git worktree list` 仅主检出；F 盘可用 40.8 → 62.1 GiB。
 
 **仍占用**：`feat-240-driver-job`、`307-composer` 两个 0 文件空目录被进程句柄占用，`Remove-Item` 报 `Access denied`；无内容、不影响构建，下次同路径复用即可覆盖。
+
+## 2026-12-26
+
+PR `#419`–`#422` 按下列顺序合入 `main`。四项均有本地独立只读复审 `APPROVE`（GitHub PR 无平台 Review 记录）；PR CI 状态均为 `completed/success`。
+
+| PR | 合入 SHA | 锁定 SHA | PR CI run | main push CI run | 交付 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `#421` | `5bb59ee6472920a72949e73ac039cce794ef4e90` | `21359fd8fdf5d642b49f086fae8e2d476cf6b4ea` | `51943027095` | `51943572631`，`completed/success` | 受控 PTY 真壳往返先等提示符再回显，修复 Windows `windows-2025-vs2026` 竞态与 PowerShell 5.1 cmdlet 冷加载超时 |
+| `#419` | `aeae20c4caeca94c765406374671170e0bce78e3` | `d67fb3327489b38364fab6a171175b4c81be6230` | `51943616749` | `51944323986`，`completed/success` | `#307`：五类菜单与自动补全使用 `ComposerOverlay` 键位上下文，Esc 关闭后还焦；11 项回归 |
+| `#420` | `490f6042518da0f2084b4e84e1cde765677d3729` | `ac5c9ad702735a8ce9466ae5c1c32215d40cf011` | `51943628641` | `51944332801`，`completed/success` | `#308`：`ESC[J` 覆盖 `0J`/`1J`/`2J`/`3J`，补 8 列制表位，CSI 数值参数仅接受 ASCII 数字；12 项新回归 |
+| `#422` | `b8ebf16b825f594b609345210ce4bf849c85b275` | `56ce77fe5c5624d785fa3f08feabefc70535e9c8` | `51943636083` | `51944890970`，`completed/success`（2026-12-26 20:08:26 UTC+8） | `#305` G2-B：`TypographyConfig::code_font_features()` 接入 CodeView、Markdown、Diff、终端、时间线工具/审批卡与设置字体预览，纳入相关缓存签名；`code_ligatures` 移出 `PERSISTENCE_ONLY` |
+
+`#417` 已于当日合入 `76d9168`，收口 `#416` 的认知欠账。本波未完成全仓 Overview/Attestation（[L-004](LESSONS-DETAILS.md#l-004) 宿主截断），收口仅限 AOCI 机器治理与正式增量条目维护，不作为完整系统认知认证。
+
+`#305`、`#307`、`#308`、`#309` 仍开放。CI 和自动回归不替代 Windows 原生 UIA、物理 90Hz+、读屏、原生中文 IME、物理字形连字或跨平台人工实机；终端滚动区/全屏 TUI、背景色/下划线与滚动保位实机证据仍缺。仅 `timestamp_format` 仍为持久化占位；本波不含发版或 M3 写入口授权。
