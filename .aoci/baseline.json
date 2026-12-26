@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-26T01:29:25Z",
+  "updated_at": "2026-12-26T12:17:11Z",
   "files": {
     ".agents/skills/agent-coordination/SKILL.md": {
       "role": "index",
@@ -155,9 +155,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "060cf362782576b2661600fe311738a01e5591194cbcbb5a8ae4388015f45b3d",
-      "size": 491995,
-      "normalized_sha256": "060cf362782576b2661600fe311738a01e5591194cbcbb5a8ae4388015f45b3d"
+      "sha256": "eaaa2b434fc28c3bb177c8e3d276fef0698c0d9c41bb57c9a5466c58ca155ee4",
+      "size": 488551,
+      "normalized_sha256": "eaaa2b434fc28c3bb177c8e3d276fef0698c0d9c41bb57c9a5466c58ca155ee4"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1403,15 +1403,15 @@
     },
     "crates/soxu-desktop/src/right_panel/diff/patch_view.rs": {
       "role": "index",
-      "sha256": "422c473dff7ae0a3552fc82bd1f152b1f42d74613dcfbcc26b33e3654f8bb87c",
-      "size": 6009,
-      "normalized_sha256": "422c473dff7ae0a3552fc82bd1f152b1f42d74613dcfbcc26b33e3654f8bb87c"
+      "sha256": "bfb39e89974d9ce06d43f7efcde662e958e8cd2af36dc12a5b332da0cf2d1d42",
+      "size": 6062,
+      "normalized_sha256": "bfb39e89974d9ce06d43f7efcde662e958e8cd2af36dc12a5b332da0cf2d1d42"
     },
     "crates/soxu-desktop/src/right_panel/diff/rows.rs": {
       "role": "index",
-      "sha256": "6ed844b015af597532f0aceb83eb02a3a4ea364d7cf4c77d4842f049088ffc5a",
-      "size": 17650,
-      "normalized_sha256": "6ed844b015af597532f0aceb83eb02a3a4ea364d7cf4c77d4842f049088ffc5a"
+      "sha256": "2f6ad886aa7e0f696f6205b0ead4f8b2e531abaa13b6acbf1ecfa0c7bc4d63c7",
+      "size": 18809,
+      "normalized_sha256": "2f6ad886aa7e0f696f6205b0ead4f8b2e531abaa13b6acbf1ecfa0c7bc4d63c7"
     },
     "crates/soxu-desktop/src/right_panel/diff/rows_tests.rs": {
       "role": "index",
@@ -1529,15 +1529,15 @@
     },
     "crates/soxu-desktop/src/right_panel/terminal/view.rs": {
       "role": "index",
-      "sha256": "1d62e9f615df02797794bff0f5fd0ed4a3f7d313504ad619b895f2961560181f",
-      "size": 17862,
-      "normalized_sha256": "1d62e9f615df02797794bff0f5fd0ed4a3f7d313504ad619b895f2961560181f"
+      "sha256": "262551c946fbd9fa67b3e6cc2259432035a4d0e88e0e6059f7462538408cf678",
+      "size": 18440,
+      "normalized_sha256": "262551c946fbd9fa67b3e6cc2259432035a4d0e88e0e6059f7462538408cf678"
     },
     "crates/soxu-desktop/src/right_panel/terminal/vt.rs": {
       "role": "index",
-      "sha256": "fe96e94ae06e7555986033c26f627ba0064978737091344284d45c17482e6157",
-      "size": 12358,
-      "normalized_sha256": "fe96e94ae06e7555986033c26f627ba0064978737091344284d45c17482e6157"
+      "sha256": "722c38adca95214064a0ef8f0c44587460a5c663082b3b6f371f0b7dbfe1f874",
+      "size": 13620,
+      "normalized_sha256": "722c38adca95214064a0ef8f0c44587460a5c663082b3b6f371f0b7dbfe1f874"
     },
     "crates/soxu-desktop/src/right_panel/tests/diff_parse.rs": {
       "role": "observe",
@@ -1565,9 +1565,9 @@
     },
     "crates/soxu-desktop/src/right_panel/tests/terminal.rs": {
       "role": "observe",
-      "sha256": "7394f789c7c60c2ca165705f7aec7fbdcdcc3ecc1b5bc820742f199d49f4fa68",
-      "size": 18741,
-      "normalized_sha256": "7394f789c7c60c2ca165705f7aec7fbdcdcc3ecc1b5bc820742f199d49f4fa68"
+      "sha256": "91f7d882f5e4849e1a7f434e031cb8c8be992d983a391d63cdfa0c4fb5d18c50",
+      "size": 26482,
+      "normalized_sha256": "91f7d882f5e4849e1a7f434e031cb8c8be992d983a391d63cdfa0c4fb5d18c50"
     },
     "crates/soxu-desktop/src/right_panel/tests/wave_e1.rs": {
       "role": "observe",
@@ -1685,9 +1685,9 @@
     },
     "crates/soxu-desktop/src/settings/sections/fonts.rs": {
       "role": "index",
-      "sha256": "5e11bd8e7a0a4b1c042faa87ae263ee7df87b3ab1f9ecb9d928d5e39678f8e36",
-      "size": 7907,
-      "normalized_sha256": "5e11bd8e7a0a4b1c042faa87ae263ee7df87b3ab1f9ecb9d928d5e39678f8e36"
+      "sha256": "87335a5313dc1c8c1536f9d54e3d8db70111eee8d358fee2896ae62a38ea965e",
+      "size": 8362,
+      "normalized_sha256": "87335a5313dc1c8c1536f9d54e3d8db70111eee8d358fee2896ae62a38ea965e"
     },
     "crates/soxu-desktop/src/settings/sections/mod.rs": {
       "role": "index",
@@ -1727,9 +1727,9 @@
     },
     "crates/soxu-desktop/src/settings/tests.rs": {
       "role": "index",
-      "sha256": "bd3f6a35f63163661eff42a99bb72c72fa7caa7aed24c2014477fd7a6b0cecc7",
-      "size": 11694,
-      "normalized_sha256": "bd3f6a35f63163661eff42a99bb72c72fa7caa7aed24c2014477fd7a6b0cecc7"
+      "sha256": "1576b8564096be19acd2049c8ea7c6a6fac9106659db0e35515f86f6212f5232",
+      "size": 14085,
+      "normalized_sha256": "1576b8564096be19acd2049c8ea7c6a6fac9106659db0e35515f86f6212f5232"
     },
     "crates/soxu-desktop/src/settings/view.rs": {
       "role": "index",
@@ -1961,9 +1961,9 @@
     },
     "crates/soxu-desktop/src/shell/panels.rs": {
       "role": "index",
-      "sha256": "afe1110fe77e2ad063430c4f359395ad449979a889613c296a5277e76c2c3855",
-      "size": 18039,
-      "normalized_sha256": "afe1110fe77e2ad063430c4f359395ad449979a889613c296a5277e76c2c3855"
+      "sha256": "e205a760689c3bc435680aba8580019154e5db8715aae4890e4e7b9fc0f75976",
+      "size": 18072,
+      "normalized_sha256": "e205a760689c3bc435680aba8580019154e5db8715aae4890e4e7b9fc0f75976"
     },
     "crates/soxu-desktop/src/shell/panels/commands.rs": {
       "role": "index",
@@ -1991,9 +1991,9 @@
     },
     "crates/soxu-desktop/src/shell/panels_tests/font_tests.rs": {
       "role": "index",
-      "sha256": "0a946280b70272d786648e008f5deec605c7b491375e9de4dd24798493e6537a",
-      "size": 3890,
-      "normalized_sha256": "0a946280b70272d786648e008f5deec605c7b491375e9de4dd24798493e6537a"
+      "sha256": "a2582718059de6f285743ded830718279079fad37edfbc41146e06af06bd09d9",
+      "size": 4030,
+      "normalized_sha256": "a2582718059de6f285743ded830718279079fad37edfbc41146e06af06bd09d9"
     },
     "crates/soxu-desktop/src/shell/panels_tests/g1a_shell_tests.rs": {
       "role": "index",
@@ -2021,9 +2021,9 @@
     },
     "crates/soxu-desktop/src/shell/panels_tests/terminal_tests.rs": {
       "role": "index",
-      "sha256": "854427de9bb2cf4a2926b4fa85516c3e9384fcef125750005a89abbf062aaf44",
-      "size": 26089,
-      "normalized_sha256": "854427de9bb2cf4a2926b4fa85516c3e9384fcef125750005a89abbf062aaf44"
+      "sha256": "de7576273f78e5f96d54ab9572b8984ee5e211c5dd39a720cba8bf3ac47a825e",
+      "size": 26722,
+      "normalized_sha256": "de7576273f78e5f96d54ab9572b8984ee5e211c5dd39a720cba8bf3ac47a825e"
     },
     "crates/soxu-desktop/src/shell/panels_tests/wave_e1_tests.rs": {
       "role": "index",
@@ -2381,9 +2381,9 @@
     },
     "crates/soxu-desktop/src/timeline/view/approval_card.rs": {
       "role": "index",
-      "sha256": "5ff67853b59ffc0d41d36b80951b0363cf9be3390ec8cb52174560c0d783ae93",
-      "size": 17346,
-      "normalized_sha256": "5ff67853b59ffc0d41d36b80951b0363cf9be3390ec8cb52174560c0d783ae93"
+      "sha256": "c808b9c8d071c877bd847470150566f4d9fce0f4718d32b4f466c63625217d44",
+      "size": 17562,
+      "normalized_sha256": "c808b9c8d071c877bd847470150566f4d9fce0f4718d32b4f466c63625217d44"
     },
     "crates/soxu-desktop/src/timeline/view/artifact_card.rs": {
       "role": "index",
@@ -2429,9 +2429,9 @@
     },
     "crates/soxu-desktop/src/timeline/view/mod.rs": {
       "role": "index",
-      "sha256": "e3c2d5bc171100b177a50702b0c475fe2b6f3e8c50da1825c0f27a7691885491",
-      "size": 23394,
-      "normalized_sha256": "e3c2d5bc171100b177a50702b0c475fe2b6f3e8c50da1825c0f27a7691885491"
+      "sha256": "d67b3cdd91feee9b4314124dab1ec2c07eb530dcc41d77b412dc5ac95e8fcda2",
+      "size": 24159,
+      "normalized_sha256": "d67b3cdd91feee9b4314124dab1ec2c07eb530dcc41d77b412dc5ac95e8fcda2"
     },
     "crates/soxu-desktop/src/timeline/view/quote_popover.rs": {
       "role": "index",
@@ -2465,15 +2465,15 @@
     },
     "crates/soxu-desktop/src/timeline/view/tests.rs": {
       "role": "index",
-      "sha256": "3c0031ace87602e0479e3c08e790048fa275dba018082ee1bf7325dd29dcb15b",
-      "size": 55536,
-      "normalized_sha256": "3c0031ace87602e0479e3c08e790048fa275dba018082ee1bf7325dd29dcb15b"
+      "sha256": "868f5a9d6c891adf5d8d3ba69d8f65ff6e19a23ec04271754b0b00e522248768",
+      "size": 57053,
+      "normalized_sha256": "868f5a9d6c891adf5d8d3ba69d8f65ff6e19a23ec04271754b0b00e522248768"
     },
     "crates/soxu-desktop/src/timeline/view/tool_card.rs": {
       "role": "index",
-      "sha256": "05380c013b38236e6e5747966a827e605c541bf451d508d0bfc757a83e609c16",
-      "size": 10475,
-      "normalized_sha256": "05380c013b38236e6e5747966a827e605c541bf451d508d0bfc757a83e609c16"
+      "sha256": "ed3583179510aa05360c607fa7c65dec42274fee70fbc3657255d78c849a49ea",
+      "size": 10775,
+      "normalized_sha256": "ed3583179510aa05360c607fa7c65dec42274fee70fbc3657255d78c849a49ea"
     },
     "crates/soxu-desktop/src/timeline/view/widgets.rs": {
       "role": "index",
@@ -2765,9 +2765,9 @@
     },
     "crates/soxu-desktop/tests/real_daemon_write_e2e.rs": {
       "role": "observe",
-      "sha256": "91eb343da2c99a52547743f681a90cda777cfb9e70309b689157c540df7111ec",
-      "size": 86662,
-      "normalized_sha256": "91eb343da2c99a52547743f681a90cda777cfb9e70309b689157c540df7111ec"
+      "sha256": "875b8e23c1f0c0470b10eff8fffce88f92b93e1c39cb42321bdb59432a46dd09",
+      "size": 97613,
+      "normalized_sha256": "875b8e23c1f0c0470b10eff8fffce88f92b93e1c39cb42321bdb59432a46dd09"
     },
     "crates/soxu-desktop/tests/real_daemon_write_e2e/proxy.rs": {
       "role": "observe",
@@ -2783,9 +2783,9 @@
     },
     "crates/soxu-desktop/tests/real_daemon_write_e2e/support.rs": {
       "role": "observe",
-      "sha256": "cdadb60cfa373ef7cba52512715541758c15c2ae9b025892de91acf0ebb37226",
-      "size": 31082,
-      "normalized_sha256": "cdadb60cfa373ef7cba52512715541758c15c2ae9b025892de91acf0ebb37226"
+      "sha256": "3e305dafe833721729f6d2976f55850eaecab846bd1e1403a5bc97d56a73a7e1",
+      "size": 32075,
+      "normalized_sha256": "3e305dafe833721729f6d2976f55850eaecab846bd1e1403a5bc97d56a73a7e1"
     },
     "crates/soxu-desktop/tests/scripts_pty.rs": {
       "role": "observe",
@@ -3935,9 +3935,9 @@
     },
     "crates/soxu-ui/src/components/code_view.rs": {
       "role": "index",
-      "sha256": "fc08b41ac3d7c203bcdfa7c6b174892219749c5afd68d9fb88aca009bfd870b1",
-      "size": 16370,
-      "normalized_sha256": "fc08b41ac3d7c203bcdfa7c6b174892219749c5afd68d9fb88aca009bfd870b1"
+      "sha256": "f4ab9bea88e8235728fc57849da100f038d8ea2abff0ae5c2b08e22d4d5e7d80",
+      "size": 19089,
+      "normalized_sha256": "f4ab9bea88e8235728fc57849da100f038d8ea2abff0ae5c2b08e22d4d5e7d80"
     },
     "crates/soxu-ui/src/components/code_view_tests.rs": {
       "role": "index",
@@ -4145,15 +4145,15 @@
     },
     "crates/soxu-ui/src/markdown/view.rs": {
       "role": "index",
-      "sha256": "f76695fd53f635f813fbcc1cbf275f2a185835f4aab77898136ed4fed2e98b2b",
-      "size": 13850,
-      "normalized_sha256": "f76695fd53f635f813fbcc1cbf275f2a185835f4aab77898136ed4fed2e98b2b"
+      "sha256": "e3dc58c2addad16330e3962b775368866b4cdbfca86b6a1e409d401c59ab8c18",
+      "size": 14354,
+      "normalized_sha256": "e3dc58c2addad16330e3962b775368866b4cdbfca86b6a1e409d401c59ab8c18"
     },
     "crates/soxu-ui/src/markdown/view_tests.rs": {
       "role": "index",
-      "sha256": "b3992271c99b006ee40d7987f9f75915bcd235a30c2d725fb392fdee42b6cc27",
-      "size": 11171,
-      "normalized_sha256": "b3992271c99b006ee40d7987f9f75915bcd235a30c2d725fb392fdee42b6cc27"
+      "sha256": "128e1a943ae22eb46a2a2aa1fdcdac9393e242b380b93fc19a307ad34fb8a191",
+      "size": 14379,
+      "normalized_sha256": "128e1a943ae22eb46a2a2aa1fdcdac9393e242b380b93fc19a307ad34fb8a191"
     },
     "crates/soxu-ui/src/measure.rs": {
       "role": "index",
@@ -4337,9 +4337,9 @@
     },
     "crates/soxu-ui/src/theme/typography.rs": {
       "role": "index",
-      "sha256": "966cbf58807934d891d07c16b9c4590c7a0a1112d3ecea441d9d91ab46c97053",
-      "size": 6524,
-      "normalized_sha256": "966cbf58807934d891d07c16b9c4590c7a0a1112d3ecea441d9d91ab46c97053"
+      "sha256": "f267349d45c56316d09c293fb7d3a304d9103958343b1e8cf16a0dcf747e448f",
+      "size": 7852,
+      "normalized_sha256": "f267349d45c56316d09c293fb7d3a304d9103958343b1e8cf16a0dcf747e448f"
     },
     "design-system/soxu/MASTER.md": {
       "role": "index",
@@ -4811,15 +4811,15 @@
     },
     "docs/ops/PROGRESS-ARCHIVE.md": {
       "role": "index",
-      "sha256": "142c3cfc903009df77046013c0973fc94be47d299af2aa8626967e5f280511a8",
-      "size": 188058,
-      "normalized_sha256": "142c3cfc903009df77046013c0973fc94be47d299af2aa8626967e5f280511a8"
+      "sha256": "5a7fa9f7eb5508689b2f0eb2aa48ba8670652e195d4b37ee2cf62f5879938a09",
+      "size": 190247,
+      "normalized_sha256": "5a7fa9f7eb5508689b2f0eb2aa48ba8670652e195d4b37ee2cf62f5879938a09"
     },
     "docs/ops/PROGRESS.md": {
       "role": "index",
-      "sha256": "abe540cf365e8057e166f413323f6ae2b13b69f3371004d42865c0516cebc2c6",
-      "size": 3827,
-      "normalized_sha256": "abe540cf365e8057e166f413323f6ae2b13b69f3371004d42865c0516cebc2c6"
+      "sha256": "15d6974f91f5e279d4d19a89163ecc2e5915e224d231c4e50c7a96132457f7d6",
+      "size": 3840,
+      "normalized_sha256": "15d6974f91f5e279d4d19a89163ecc2e5915e224d231c4e50c7a96132457f7d6"
     },
     "docs/ops/RELEASE_NOTES-v0.1.0.md": {
       "role": "index",
