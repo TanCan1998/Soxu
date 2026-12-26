@@ -38,17 +38,31 @@ fn snapshot(id: &str, state: PtySessionState) -> PtySessionSnapshot {
     }
 }
 
-/// SGR 颜色被保留；OSC 标题与清屏序列只消费，不影响同批普通文本。
+/// SGR 样式跨清屏保留；OSC 标题与未知 CSI 不影响同批普通文本。
 #[test]
 fn parse_keeps_sgr_and_drops_other_escapes() {
-    let document =
-        parse_document("\u{1b}[32mgreen\u{1b}[0m plain\r\n\u{1b}[2J\u{1b}]0;title\u{7}tail");
-    // 文本是 `green plain` + CRLF + 清屏序列 + tail：
-    // 首行保留 "green plain"；`ESC[2J` 只消费不清屏，tail 落在第二行。
+    let document = parse_document(
+        "\u{1b}[1;32mgreen\r\n\u{1b}[2J\u{1b}]0;title\u{7}\u{1b}[?25l\u{1b}[r tail\u{1b}[0m plain",
+    );
     assert_eq!(document.len(), 2, "换行必须产生两行：{document:?}");
-    assert_eq!(document[0].text(), "green plain");
-    assert_eq!(document[1].text(), "tail");
-    assert_eq!(document[0].cells[0].color, TermColor::Green);
+    assert!(document[0].cells.is_empty(), "清屏必须移除旧文本单元");
+    assert_eq!(
+        document[1].text(),
+        " tail plain",
+        "OSC 与未知 CSI 不得吞文本"
+    );
+    assert_eq!(
+        document[1].cells[1].color,
+        TermColor::Green,
+        "清屏不重置前景色"
+    );
+    assert!(document[1].cells[1].bold, "清屏不重置加粗样式");
+    assert_eq!(
+        document[1].cells[6].color,
+        TermColor::Default,
+        "SGR 0 恢复默认色"
+    );
+    assert!(!document[1].cells[6].bold, "SGR 0 恢复默认字重");
 }
 
 /// 亮色与加粗都能映射；背景色不制造假样式。
@@ -99,6 +113,230 @@ fn erase_to_end_of_line() {
     assert_eq!(document[0].text(), "ab", "定位到第 3 列后擦到行尾");
     let document = parse_document("abcdef\u{1b}[2K");
     assert_eq!(document[0].text(), "", "2K 清整行");
+}
+
+/// 缺省与显式 0J 从光标处清到缓冲尾部，并保留光标之前的内容。
+#[test]
+fn erase_display_to_end_preserves_prefix_and_cursor() {
+    for erase in ["\u{1b}[J", "\u{1b}[0J"] {
+        let document = parse_document(&format!("above\nabcdef\nbelow\u{1b}[2;3H{erase}"));
+        assert_eq!(document.len(), 2, "清屏必须移除当前行之后的行：{erase:?}");
+        assert_eq!(document[0].text(), "above", "当前行之前的内容必须保留");
+        assert_eq!(document[1].text(), "ab", "必须擦除当前列及其之后的字符");
+
+        let document = parse_document(&format!("above\nabcdef\nbelow\u{1b}[2;3H{erase}X"));
+        assert_eq!(document[1].text(), "abX", "清屏后应在原光标列写入");
+    }
+}
+
+/// 1J 擦除光标及其之前的内容，不得使右侧单元左移。
+#[test]
+fn erase_display_to_start_preserves_suffix_and_cursor() {
+    let input = "above\nabcdef\nbelow\u{1b}[2;3H\u{1b}[1J";
+    let document = parse_document(input);
+    assert_eq!(document.len(), 3, "清屏不得移动现有行位置");
+    assert!(document[0].cells.is_empty(), "上方行必须清空");
+    assert_eq!(document[1].text(), "   def", "当前列也必须用空格覆写");
+    assert_eq!(document[1].cells.len(), 6, "右侧单元不得左移");
+    assert_eq!(document[2].text(), "below", "下方行必须保留");
+
+    let document = parse_document(&format!("{input}X"));
+    assert_eq!(document[1].text(), "  Xdef", "写入必须发生在原光标列");
+}
+
+/// 线性行模型无独立滚动缓冲，2J 与 3J 均清除所有现有行并重建到光标行。
+#[test]
+fn erase_display_all_rebuilds_lines_at_cursor() {
+    for erase in ["\u{1b}[2J", "\u{1b}[3J"] {
+        let input = format!("history\nabcdef\nbelow\u{1b}[2;3H{erase}");
+        let document = parse_document(&input);
+        assert_eq!(document.len(), 2, "必须重建到原光标行：{erase:?}");
+        assert!(
+            document.iter().all(|line| line.cells.is_empty()),
+            "所有旧行单元必须清空"
+        );
+
+        let document = parse_document(&format!("{input}X\nnext"));
+        assert_eq!(document.len(), 3, "清屏后换行仍应正常生效");
+        assert_eq!(document[1].text(), "  X", "清屏不得改变光标列");
+        assert_eq!(document[2].text(), "next", "不得残留原下方行内容");
+    }
+}
+
+#[test]
+fn unknown_erase_display_modes_keep_text() {
+    let document = parse_document("abc\u{1b}[4Jd\u{1b}[4294967296Je\u{1b}[?2Jf");
+    assert_eq!(document.len(), 1, "未知清屏参数不得改变行数");
+    assert_eq!(
+        document[0].text(),
+        "abcdef",
+        "未知或溢出的参数不得擦除或吞掉文本"
+    );
+}
+
+#[test]
+fn invalid_erase_display_parameters_keep_text() {
+    assert_eq!(
+        parse_document("abc\u{1b}[+2Jd"),
+        parse_document("abcd"),
+        "带正号的清屏参数不得擦除原文本"
+    );
+    let prefix = "above\nabcdef\nbelow\u{1b}[2;3H";
+    let expected = parse_document(&format!("{prefix}X"));
+    for params in [
+        "+0", "+1", "+2", "+3", "-2", " 2", "2+", "２", "2:0", "2;+0",
+    ] {
+        let document = parse_document(&format!("{prefix}\u{1b}[{params}JX"));
+        assert_eq!(document, expected, "非法清屏参数不得改变行模型：{params:?}");
+    }
+    assert!(
+        parse_document("\u{1b}[+2J").is_empty(),
+        "非法清屏序列不得创建空行"
+    );
+}
+
+#[test]
+fn invalid_erase_line_parameters_keep_text() {
+    let expected = parse_document("abcdef\u{1b}[3GX");
+    for params in [
+        "+0",
+        "+1",
+        "+2",
+        "-2",
+        " 2",
+        "2+",
+        "２",
+        "2:0",
+        "1;+2",
+        "4294967296",
+        "9",
+    ] {
+        let document = parse_document(&format!("abcdef\u{1b}[3G\u{1b}[{params}KX"));
+        assert_eq!(
+            document, expected,
+            "非法或未知擦行参数不得改变行模型：{params:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_cursor_parameters_keep_text_and_position() {
+    let prefix = "above\nabcdef\nbelow\u{1b}[2;3H";
+    let expected = parse_document(&format!("{prefix}X"));
+    for sequence in [
+        "+1G",
+        "-1A",
+        "+1B",
+        "+2C",
+        "-1D",
+        "+3d",
+        "+1;2H",
+        "1;+2f",
+        "2:1G",
+        "4294967296G",
+    ] {
+        let document = parse_document(&format!("{prefix}\u{1b}[{sequence}X"));
+        assert_eq!(
+            document, expected,
+            "非法光标参数不得改变行列位置：{sequence:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_sgr_parameters_keep_text_and_style() {
+    let expected = parse_document("\u{1b}[1;32mabcd");
+    for params in [
+        "+0",
+        "+31",
+        "-1",
+        " 0",
+        "０",
+        "31:0",
+        "31;+22",
+        "4294967296",
+    ] {
+        let document = parse_document(&format!("\u{1b}[1;32mabc\u{1b}[{params}md"));
+        assert_eq!(
+            document, expected,
+            "非法样式参数不得改变文本或样式：{params:?}"
+        );
+    }
+}
+
+#[test]
+fn tabs_advance_to_next_eight_column_stop() {
+    for (input, expected) in [
+        ("\tb", "        b"),
+        ("a\tb", "a       b"),
+        ("12345678\tb", "12345678        b"),
+        ("\t\tb", "                b"),
+    ] {
+        let document = parse_document(input);
+        assert_eq!(document.len(), 1, "制表位不得换行：{input:?}");
+        assert_eq!(
+            document[0].text(),
+            expected,
+            "必须推进至下一 8 列边界：{input:?}"
+        );
+        assert_eq!(
+            document[0].cells.len(),
+            expected.len(),
+            "空缺列必须补齐为单元"
+        );
+    }
+}
+
+#[test]
+fn tab_after_carriage_return_preserves_existing_cells() {
+    let document = parse_document("abcdefghijk\r\tX");
+    assert_eq!(
+        document[0].text(),
+        "abcdefghXjk",
+        "制表位只移动光标，不擦除已存在的文本"
+    );
+    assert_eq!(document[0].cells.len(), 11, "不得插入单元或截断右侧文本");
+}
+
+#[test]
+fn tabs_and_erase_display_respect_column_limit() {
+    let document = parse_document("old\u{1b}[4096G\t\tX\u{8}Y");
+    assert_eq!(document[0].cells.len(), 4096, "制表位不得超过列上限");
+    assert_eq!(
+        document[0].cells[4095].ch, 'Y',
+        "达到上限后丢弃 X，回退一列写入 Y"
+    );
+
+    for erase in ["\u{1b}[J", "\u{1b}[1J", "\u{1b}[2J", "\u{1b}[3J"] {
+        let document = parse_document(&format!("old\u{1b}[4097G{erase}\tX\u{8}Y"));
+        assert_eq!(
+            document[0].cells.len(),
+            4096,
+            "清屏及制表位不得突破列上限：{erase:?}"
+        );
+        assert_eq!(
+            document[0].cells[4095].ch, 'Y',
+            "清屏不得改变夹紧后的光标列：{erase:?}"
+        );
+    }
+}
+
+#[test]
+fn type_does_not_duplicate_on_repaint_after_erase_display_and_tab() {
+    let mut stream = String::from("history\nold prompt\r\u{1b}[2J");
+    let typed = "dir";
+    for index in 1..=typed.len() {
+        stream.push_str("\r\u{1b}[KPS>\t");
+        stream.push_str(&typed[..index]);
+    }
+    let document = parse_document(&stream);
+    assert_eq!(document.len(), 2, "逐键重绘不得新增行");
+    assert!(document[0].cells.is_empty(), "旧历史必须已清空");
+    assert_eq!(
+        document[1].text(),
+        "PS>     dir",
+        "制表位后的逐键重绘不得重复累积"
+    );
 }
 
 /// 光标定位越界必须夹紧，不 panic、不撑爆内存。
