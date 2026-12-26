@@ -1,7 +1,8 @@
-//! 极简 VT 解析（`pages/01` §4 `Terminal`）：SGR 颜色、回车覆写与行模型。
+//! 极简 VT 解析（`pages/01` §4 `Terminal`）：SGR 颜色、回车覆写、清屏 `ESC[J`、
+//! `ESC[0J`/`1J`/`2J`/`3J` 与 8 列制表位（`\t`）。
 //!
 //! 只服务「线性输出 + 行内重绘」，不是完整终端模拟器：未知 CSI 只被消费，
-//! 绝不吞掉同批普通文本。
+//! 绝不吞掉同批普通文本。仍未支持滚动区 `ESC[r]`、全屏 TUI、背景色与下划线。
 
 use crate::right_panel::terminal::buffer::TERMINAL_RENDER_MAX_LINES;
 
@@ -129,9 +130,10 @@ impl TermLine {
 
 /// 极简 VT 状态机：**只服务「线性输出 + 行内重绘」**，不是完整终端模拟器。
 ///
-/// 支持范围（与 [`parse_document`] 注释一致）：SGR 颜色、`\r`、`\b`/DEL、
-/// `ESC[K`/`1K`/`2K`、`ESC[<n>G`、`ESC[<n>;<m>H`/`f`、`ESC[<n>A`/`B`/`C`/`D`。
-/// 未知 CSI（含私有 `?` 序列、滚动区、清屏等）只被消费，**不吞同批普通文本**。
+/// 支持范围（与 [`parse_document`] 注释一致）：SGR 颜色、`\r`、`\b`/DEL、`\t`、
+/// `ESC[K`/`1K`/`2K`、`ESC[J`/`0J`/`1J`/`2J`/`3J`、`ESC[<n>G`、
+/// `ESC[<n>;<m>H`/`f`、`ESC[<n>A`/`B`/`C`/`D`/`d`。
+/// 未知 CSI（含私有 `?` 序列、滚动区等）只被消费，**不吞同批普通文本**。
 #[derive(Clone, Debug, Default)]
 struct VtState {
     lines: Vec<TermLine>,
@@ -191,6 +193,11 @@ impl VtState {
         self.col = self.col.saturating_sub(1);
     }
 
+    fn tab(&mut self) {
+        self.ensure_line(self.row);
+        self.col = ((self.col / 8 + 1) * 8).min(VT_MAX_COLUMNS);
+    }
+
     fn erase_in_line(&mut self, mode: u32) {
         let row = self.row;
         self.ensure_line(row);
@@ -208,6 +215,28 @@ impl VtState {
                 }
             }
             _ => line.cells.clear(),
+        }
+    }
+
+    fn erase_in_display(&mut self, mode: u32) {
+        self.ensure_line(self.row);
+        match mode {
+            0 => {
+                self.erase_in_line(0);
+                self.lines.truncate(self.row + 1);
+            }
+            1 => {
+                for line in &mut self.lines[..self.row] {
+                    line.cells.clear();
+                }
+                self.erase_in_line(1);
+            }
+            // 线性行模型没有独立滚动缓冲，2J 与 3J 等效；只重建到当前光标行。
+            2 | 3 => {
+                self.lines.clear();
+                self.ensure_line(self.row);
+            }
+            _ => {}
         }
     }
 
@@ -236,6 +265,13 @@ impl VtState {
                 apply_sgr(color, bold, params);
             }
             'K' => self.erase_in_line(numbers.first().copied().unwrap_or(0)),
+            'J' => {
+                if params.is_empty() {
+                    self.erase_in_display(0);
+                } else if let Ok(mode) = params.parse() {
+                    self.erase_in_display(mode);
+                }
+            }
             'G' => {
                 let target = get(0, 1);
                 self.col = usize::try_from(target.saturating_sub(1))
@@ -272,7 +308,7 @@ impl VtState {
                 self.row = target_row.min(VT_MAX_COLUMNS);
                 self.ensure_line(self.row);
             }
-            // 清屏（`J`）、滚动区（`r`）、制表等：只消费序列，不破坏行内容。
+            // 滚动区（`r`）等未知 CSI：只消费序列，不破坏行内容。
             _ => {}
         }
     }
@@ -282,12 +318,14 @@ impl VtState {
 ///
 /// **VT 子集范围**（够用即止，不做完整模拟器）：
 /// - 行模型：按列覆写 + 光标推进（这是 PSReadLine 逐键重绘能正确显示的关键）；
-/// - `\r` 回列首、`\n` 换行、`\b`/DEL 回退一列；
+/// - `\r` 回列首、`\n` 换行、`\b`/DEL 回退一列、`\t` 跳到下一 8 列制表位（不覆写单元）；
 /// - `ESC[K` / `1K` / `2K`（擦行）、`ESC[<n>G`（定列）、`ESC[<n>;<m>H`/`f`（定位）、
 ///   `ESC[<n>A`/`B`/`C`/`D`（上下左右移）、`ESC[<n>d`（定行）；
+/// - `ESC[J` / `0J` / `1J` / `2J` / `3J`（清屏，不移动光标；线性行模型没有独立滚动缓冲，
+///   因此 `2J` 与 `3J` 等效，清除所有现有行内容并重建到光标行）；
 /// - SGR 颜色/加粗（30–37 / 90–97 / 1 / 22 / 0 / 39）。
 ///
-/// **仍未支持**（诚实声明）：清屏 `ESC[J` 只消费不清屏、滚动区 `ESC[r`、制表位、
+/// **仍未支持**（诚实声明）：滚动区 `ESC[r]`、
 /// 全屏程序的绝对重绘（`vim`/`top` 画面不能正确复现）、背景色与下划线样式。
 pub fn parse_document(input: &str) -> Vec<TermLine> {
     let mut state = VtState::default();
@@ -327,6 +365,7 @@ pub fn parse_document(input: &str) -> Vec<TermLine> {
             '\r' => state.carriage_return(),
             '\n' => state.new_line(),
             '\u{8}' | '\u{7f}' => state.backspace(),
+            '\t' => state.tab(),
             other if other.is_control() => {}
             other => state.write_char(other),
         }
