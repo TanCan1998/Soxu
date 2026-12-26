@@ -24,6 +24,7 @@ use proxy::ProxyHandle;
 use serde_json::Value;
 use soxu_desktop::daemon::{ConnectionState, DaemonEndpoint, inspector};
 use soxu_desktop::right_panel::terminal::size_for_area_with_font;
+use soxu_desktop::right_panel::terminal::vt::{TermLine, parse_document};
 use soxu_desktop::right_panel::{
     PtyState, ScriptsLoadState, ScriptsState, StartDecision, StopDecision, TerminalState,
 };
@@ -1855,14 +1856,24 @@ impl WindowsPtyShell {
         }
     }
 
-    fn prompt_ready(self, text: &str) -> bool {
-        match self {
-            Self::PowerShell => text.lines().any(|line| {
-                line.split_once("PS ")
-                    .is_some_and(|(_, prompt)| prompt.contains('>'))
-            }),
-            Self::Cmd => text.to_ascii_lowercase().contains("\\repo>"),
-        }
+    fn prompt_ready(self, lines: &[TermLine], workspace_name: &str) -> bool {
+        lines.iter().any(|line| {
+            let text = line.text();
+            let Some(path) = text.trim().strip_suffix('>') else {
+                return false;
+            };
+            let path = match self {
+                Self::PowerShell => match path.strip_prefix("PS ") {
+                    Some(path) => path,
+                    None => return false,
+                },
+                Self::Cmd => path,
+            };
+            std::path::Path::new(path).is_absolute()
+                && path
+                    .rsplit_once(['\\', '/'])
+                    .is_some_and(|(_, name)| name.eq_ignore_ascii_case(workspace_name))
+        })
     }
 
     fn echo_input(self) -> &'static str {
@@ -1876,46 +1887,59 @@ impl WindowsPtyShell {
 #[cfg(windows)]
 #[test]
 fn windows_pty_readiness_requires_complete_shell_prompt() {
+    use soxu_desktop::right_panel::terminal::TerminalBuffer;
+
     let powershell = WindowsPtyShell::PowerShell;
     let cmd = WindowsPtyShell::Cmd;
     for shell in [powershell, cmd] {
-        assert!(!shell.prompt_ready("\x1b[6n"));
-        assert!(!shell.prompt_ready("\x1b[6n\r\nstartup banner\r\n"));
+        assert!(!shell.prompt_ready(&pty_visible_lines("\x1b[6n"), "repo"));
         assert!(!shell.echo_input().contains(PTY_TOKEN));
     }
-    assert!(!powershell.prompt_ready("PS C:\\fixture\\repo"));
-    assert!(powershell.prompt_ready("\x1b[6n\r\nPS C:\\fixture\\repo> "));
-    assert!(!cmd.prompt_ready("C:\\fixture\\repo"));
-    assert!(cmd.prompt_ready("\x1b[6n\r\nC:\\fixture\\repo>"));
+    for banner in [
+        "startup banner: PS C:\\tmp\\repo>",
+        "PS C:\\tmp\\repo> followed by ordinary text",
+        "PS Starting in repo >",
+        "PS C:\\tmp\\another-repo>",
+        "\x1b]0;PS C:\\tmp\\repo>\x07",
+        "\x1b]0;PS C:\\tmp\\repo>\x1b\\",
+        "PS C:\\tmp\\\r\nrepo>",
+    ] {
+        assert!(!powershell.prompt_ready(&pty_visible_lines(banner), "repo"));
+    }
+    let mut buffer = TerminalBuffer::default();
+    buffer.append(0, "startup\r\ninitializing\r\x1b[2K\x1b[32mPS \x1b[0");
+    assert!(!powershell.prompt_ready(&pty_visible_lines(buffer.text()), "repo"));
+    buffer.append(1, "mC:\\tmp\\REPO\x1b]0;hidden title\x1b\\\x1b[1m");
+    assert!(!powershell.prompt_ready(&pty_visible_lines(buffer.text()), "repo"));
+    buffer.append(2, "\x1b[1D\x1b[1C> \x1b[0m");
+    assert!(powershell.prompt_ready(&pty_visible_lines(buffer.text()), "repo"));
+    assert!(!cmd.prompt_ready(&pty_visible_lines("C:\\tmp\\repo"), "repo"));
+    assert!(!cmd.prompt_ready(&pty_visible_lines("banner C:\\tmp\\repo>"), "repo"));
+    assert!(!cmd.prompt_ready(&pty_visible_lines("C:\\tmp\\another-repo>"), "repo"));
+    assert!(cmd.prompt_ready(
+        &pty_visible_lines("banner\r\nC:/tmp\\\x1b[33mRePo\x1b[0m>"),
+        "repo",
+    ));
 }
 
-fn pty_output_preview(text: &str, repo: &std::path::Path) -> String {
-    let mut redacted = text.replace(repo.to_string_lossy().as_ref(), "<fixture-repo>");
-    for key in ["USERPROFILE", "HOME", "TEMP", "TMP", "TMPDIR"] {
-        if let Ok(path) = std::env::var(key)
-            && !path.is_empty()
-        {
-            redacted = redacted.replace(&path, "<redacted-path>");
-        }
-    }
-    const PREVIEW_CHARS: usize = 512;
-    let start = redacted.chars().count().saturating_sub(PREVIEW_CHARS);
-    let tail: String = redacted.chars().skip(start).collect();
-    if start == 0 {
-        tail
-    } else {
-        format!("…{tail}")
-    }
+fn pty_visible_lines(text: &str) -> Vec<TermLine> {
+    parse_document(&text.replace("\x1b\\", "\x07"))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PtyOutputPhase {
+    #[cfg(windows)]
+    ShellPrompt,
+    EchoOutput,
 }
 
 async fn wait_pty_output(
     client: &mut DesktopClient,
     terminal: &mut TerminalState,
     session_key: &str,
-    repo: &std::path::Path,
     deadline: Instant,
-    label: &str,
-    ready: impl Fn(&str) -> bool,
+    phase: PtyOutputPhase,
+    prompt_matches: impl Fn(&[TermLine]) -> Option<bool>,
 ) {
     loop {
         for envelope in client.drain_new_events() {
@@ -1927,19 +1951,34 @@ async fn wait_pty_output(
             terminal.view(session_key),
             "terminal view while waiting for output",
         );
-        if view.state.accepts_input() && ready(view.buffer.text()) {
+        let contains_token = view.buffer.text().contains(PTY_TOKEN);
+        let mut visible_lines = None;
+        let reached = match phase {
+            #[cfg(windows)]
+            PtyOutputPhase::ShellPrompt => {
+                prompt_matches(visible_lines.insert(pty_visible_lines(view.buffer.text())))
+                    == Some(true)
+            }
+            PtyOutputPhase::EchoOutput => contains_token,
+        };
+        if view.state.accepts_input() && reached {
             return;
         }
         if !view.state.accepts_input() || !client.try_wait_next_update_until(deadline).await {
+            let lines = visible_lines.get_or_insert_with(|| pty_visible_lines(view.buffer.text()));
+            let prompt_ready = prompt_matches(lines);
+            let visible_lines = lines
+                .iter()
+                .filter(|line| !line.text().trim().is_empty())
+                .count();
             panic!(
-                "pty {label} not reached: state={:?}, connection={:?}, bytes={}, dropped_bytes={}, last_sequence={:?}, gap={}, preview={:?}",
-                view.state,
+                "pty phase={phase:?} not reached: pty_state={:?}, connection={:?}, buffer_bytes={}, visible_lines={visible_lines}, last_sequence={:?}, truncated={}, gap={}, prompt_ready={prompt_ready:?}, contains_token={contains_token}",
+                view.state.label().text(),
                 client.status.state,
                 view.buffer.len(),
-                view.buffer.dropped_bytes,
                 view.buffer.last_sequence,
+                view.buffer.truncated,
                 view.buffer.gap,
-                pty_output_preview(view.buffer.text(), repo),
             );
         }
     }
@@ -1951,6 +1990,15 @@ async fn controlled_pty_real_shell_round_trip() {
     let shell = WindowsPtyShell::discover();
     let repo_dir = must_ok(TempDir::new(), "create pty repo dir");
     let repo = init_git_repo(&repo_dir);
+    #[cfg(windows)]
+    let workspace_name = must_some(
+        repo.file_name().and_then(|name| name.to_str()),
+        "UTF-8 PTY workspace name",
+    );
+    #[cfg(windows)]
+    let prompt_matches = |lines: &[TermLine]| Some(shell.prompt_ready(lines, workspace_name));
+    #[cfg(not(windows))]
+    let prompt_matches = |_: &[TermLine]| None;
     let daemon = TestDaemon::start(vec![
         soxu_protocol::DaemonFeature::WorkspaceRegistry,
         soxu_protocol::DaemonFeature::ControlledPty,
@@ -1971,6 +2019,14 @@ async fn controlled_pty_real_shell_round_trip() {
 
     // 初始尺寸来自真实像素换算（size_for_area_with_font）。
     let (columns, rows) = size_for_area_with_font(720.0, 480.0, TEXT_CODE_PX);
+    #[cfg(windows)]
+    {
+        let prompt_columns = repo.to_string_lossy().len() + "PS > ".len();
+        assert!(
+            prompt_columns < usize::from(columns),
+            "PTY fixture prompt must fit on one line: prompt_columns={prompt_columns}, columns={columns}"
+        );
+    }
     let open_command = match inspector::open_pty_command(&workspace_id, columns, rows) {
         Some(command) => command,
         None => panic!("open_pty_command rejected computed size {columns}x{rows}"),
@@ -2003,10 +2059,9 @@ async fn controlled_pty_real_shell_round_trip() {
         &mut client,
         &mut terminal,
         session_key,
-        &repo,
         Instant::now() + TEST_BUDGET,
-        "shell prompt before resize and write",
-        |text| shell.prompt_ready(text),
+        PtyOutputPhase::ShellPrompt,
+        prompt_matches,
     )
     .await;
 
@@ -2062,10 +2117,9 @@ async fn controlled_pty_real_shell_round_trip() {
         &mut client,
         &mut terminal,
         session_key,
-        &repo,
         output_deadline,
-        "echo output",
-        |text| text.contains(PTY_TOKEN),
+        PtyOutputPhase::EchoOutput,
+        prompt_matches,
     )
     .await;
 
