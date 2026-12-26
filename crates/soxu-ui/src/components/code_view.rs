@@ -1,9 +1,9 @@
 //! 代码视图：保留语法令牌，交给 GPUI 按真实宽度整形与换行。
 
 use gpui::{
-    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div,
-    font, prelude::FluentBuilder, px,
+    App, Div, Font, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextRun,
+    Window, div, font, prelude::FluentBuilder, px,
 };
 
 use crate::scrollbar::{ScrollbarState, horizontal};
@@ -103,6 +103,8 @@ thread_local! {
     /// 测试辅助：记录真实渲染路径里根节点与各 `TextRun` 实际使用的字体族。
     static RENDERED_CODE_FAMILIES: std::cell::RefCell<(Vec<SharedString>, Vec<SharedString>)> =
         const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    static RENDERED_CODE_FEATURES: std::cell::RefCell<Vec<gpui::FontFeatures>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -205,20 +207,24 @@ fn expanded_runs(spans: &[CodeSpan], tab_width: usize) -> (String, Vec<(usize, C
     (text, runs)
 }
 
-fn styled_line(
+fn styled_line_with_font(
     spans: &[CodeSpan],
     palette: &Palette,
-    family: &SharedString,
+    typeface: &Font,
     tab_width: usize,
 ) -> (StyledText, SharedString) {
     let (text, runs) = expanded_runs(spans, tab_width);
     let mut styled_runs = Vec::with_capacity(runs.len());
     for (len, role) in runs {
-        let run_font = font(family.clone());
+        let run_font = typeface.clone();
         #[cfg(test)]
-        RENDERED_CODE_FAMILIES.with_borrow_mut(|(_, rendered)| {
-            rendered.push(run_font.family.clone());
-        });
+        {
+            RENDERED_CODE_FAMILIES.with_borrow_mut(|(_, rendered)| {
+                rendered.push(run_font.family.clone());
+            });
+            RENDERED_CODE_FEATURES
+                .with_borrow_mut(|features| features.push(run_font.features.clone()));
+        }
         styled_runs.push(TextRun {
             len,
             font: run_font,
@@ -235,6 +241,16 @@ fn styled_line(
     }
     let text = SharedString::from(text);
     (StyledText::new(text.clone()).with_runs(styled_runs), text)
+}
+
+#[cfg(test)]
+fn styled_line(
+    spans: &[CodeSpan],
+    palette: &Palette,
+    family: &SharedString,
+    tab_width: usize,
+) -> (StyledText, SharedString) {
+    styled_line_with_font(spans, palette, &font(family.clone()), tab_width)
 }
 
 /// 只读代码表面：`lines` 的每一行由若干着色片段组成。
@@ -318,6 +334,8 @@ impl RenderOnce for CodeView {
             font_family,
         } = self;
         let family = font_family.unwrap_or_else(|| typography.effective_code_family());
+        let mut typeface = font(family.clone());
+        typeface.features = typography.code_font_features();
         let size_px = typography.code_size_px;
         let line_height = typography.code_line_height();
         let wrap = typography.code_word_wrap;
@@ -355,13 +373,22 @@ impl RenderOnce for CodeView {
             .flex_col()
             .flex_shrink_0()
             .font_family(family.clone())
+            .font_features(typeface.features.clone())
             .text_size(px(size_px))
             .line_height(line_height)
             .when(wrap, |root| root.whitespace_normal())
             .when(!wrap, |root| root.whitespace_nowrap());
+        #[cfg(test)]
+        let root = {
+            let mut root = root;
+            RENDERED_CODE_FEATURES.with_borrow_mut(|features| {
+                features.push(root.style().text.font_features.clone().unwrap_or_default());
+            });
+            root
+        };
         if wrap {
             let rows = lines.iter().enumerate().map(|(index, spans)| {
-                let (line, text) = styled_line(spans, &palette, &family, tab_width);
+                let (line, text) = styled_line_with_font(spans, &palette, &typeface, tab_width);
                 let row = div()
                     .id(("code-logical-line", index))
                     .debug_selector(move || format!("code-view-line:{index}"))
@@ -405,7 +432,7 @@ impl RenderOnce for CodeView {
             #[cfg(test)]
             RENDERED_SCROLL_HANDLES.with_borrow_mut(|handles| handles.push(handle.clone()));
             let rows = lines.iter().enumerate().map(|(index, spans)| {
-                let (line, text) = styled_line(spans, &palette, &family, tab_width);
+                let (line, text) = styled_line_with_font(spans, &palette, &typeface, tab_width);
                 div()
                     .id(("code-logical-line", index))
                     .debug_selector(move || format!("code-view-line:{index}"))
@@ -467,6 +494,54 @@ impl RenderOnce for CodeView {
                 body.child(scroller)
             };
             root.child(body).into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn code_view_applies_ligatures_to_root_and_explicit_runs(cx: &mut gpui::TestAppContext) {
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            CodeView::new_with_family(
+                "ligature-code",
+                vec![vec![
+                    CodeSpan::new("==", CodeRole::Operator),
+                    CodeSpan::new(" =>", CodeRole::Plain),
+                ]],
+                "Fira Code",
+            )
+        }
+    }
+    let (host, visual) = cx.add_window_view(|_, _| Host);
+    for wrap in [true, false] {
+        for enabled in [true, false] {
+            RENDERED_CODE_FEATURES.with_borrow_mut(Vec::clear);
+            visual.update(|_, cx| {
+                typography::set(
+                    typography::TypographyConfig {
+                        code_ligatures: enabled,
+                        code_word_wrap: wrap,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                host.update(cx, |_, cx| cx.notify());
+            });
+            visual.run_until_parked();
+            let expected = [
+                ("calt".to_owned(), u32::from(enabled)),
+                ("liga".to_owned(), u32::from(enabled)),
+            ];
+            RENDERED_CODE_FEATURES.with_borrow(|features| {
+                assert!(features.len() >= 3, "根节点与两个文本运行必须实际渲染");
+                assert!(
+                    features
+                        .iter()
+                        .all(|feature| feature.tag_value_list() == expected)
+                );
+            });
         }
     }
 }

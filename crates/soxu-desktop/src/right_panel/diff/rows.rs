@@ -54,6 +54,7 @@ fn code_line(line: &DiffLine, palette: &Palette, cx: &App) -> gpui::Stateful<Div
         .min_w_0()
         .h(px(DIFF_ROW_HEIGHT_PX))
         .font_family(typography.effective_code_family())
+        .font_features(typography.code_font_features())
         .text_size(px(typography.code_size_px))
         .text_color(text_color)
         .line_height(px(DIFF_ROW_HEIGHT_PX))
@@ -495,6 +496,43 @@ fn rendered_diff_gutters() -> Vec<RenderedDiffGutter> {
 fn rendered_diff_code_texts() -> Vec<String> {
     RENDERED_DIFF_CODE_TEXTS.with_borrow(Clone::clone)
 }
+#[cfg(test)]
+#[gpui::test]
+fn diff_code_line_applies_ligature_features(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let palette = Palette::dark();
+        let line = DiffLine {
+            kind: DiffLineKind::Context,
+            old_line: Some(1),
+            new_line: Some(1),
+            text: "a == b => c".into(),
+        };
+        for enabled in [true, false] {
+            font::set(
+                font::TypographyConfig {
+                    code_ligatures: enabled,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let mut element = code_line(&line, &palette, cx);
+            let features = element
+                .style()
+                .text
+                .font_features
+                .as_ref()
+                .expect("Diff 必须设置连字样式");
+            assert_eq!(
+                features.tag_value_list(),
+                &[
+                    ("calt".into(), u32::from(enabled)),
+                    ("liga".into(), u32::from(enabled))
+                ]
+            );
+        }
+    });
+}
+
 #[cfg(test)]
 #[path = "rows_tests.rs"]
 mod tests;

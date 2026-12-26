@@ -16,7 +16,9 @@ use super::focus_guard::schedule_high_risk_focus;
 use super::resolved_code;
 use super::widgets::{activate, card_button, tab_focus};
 #[cfg(test)]
-use super::{CARD_FONT_SURFACE_APPROVAL_COMMAND, record_card_code_family};
+use super::{
+    CARD_FONT_SURFACE_APPROVAL_COMMAND, card_code_features_probe, record_card_code_family,
+};
 impl TimelineView {
     /// 审批卡：常规琥珀 / 高危绯红，**四边等宽 `1px` 细描边**（禁止左侧加宽色带）。
     #[allow(clippy::too_many_arguments)]
@@ -108,7 +110,7 @@ impl TimelineView {
             );
         }
 
-        let (code_family, code_size) = resolved_code(cx);
+        let (code_family, code_size, code_features) = resolved_code(cx);
         #[cfg(test)]
         record_card_code_family(
             cx.entity_id(),
@@ -117,19 +119,27 @@ impl TimelineView {
             &code_family,
             code_size,
         );
+        let command = div()
+            .id("approval-command-content")
+            .p(px(spacing::SPACE_2_PX))
+            .rounded(px(radius::RADIUS_XS_PX))
+            .bg(palette.surface_canvas)
+            .font_family(code_family)
+            .font_features(code_features)
+            .text_size(px(code_size))
+            .text_color(palette.text_primary)
+            .child(target.command.clone());
+        #[cfg(test)]
+        let command = command.child(card_code_features_probe(
+            cx.entity_id(),
+            row_id,
+            CARD_FONT_SURFACE_APPROVAL_COMMAND,
+        ));
         card = card
             .child(
                 soxu_ui::scrollbar::ScrollArea::new(
                     ("approval-command-area", row_id as usize),
-                    div()
-                        .id("approval-command-content")
-                        .p(px(spacing::SPACE_2_PX))
-                        .rounded(px(radius::RADIUS_XS_PX))
-                        .bg(palette.surface_canvas)
-                        .font_family(code_family)
-                        .text_size(px(code_size))
-                        .text_color(palette.text_primary)
-                        .child(target.command.clone()),
+                    command,
                 )
                 .max_height(px(gate::DETAIL_MAX_HEIGHT_PX)),
             )

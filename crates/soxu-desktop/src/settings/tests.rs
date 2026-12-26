@@ -151,6 +151,74 @@ fn code_font_follows_ui_toggle() {
     assert_eq!(dialog.effective_code_family(), "Inter");
 }
 
+#[gpui::test]
+fn ligatures_row_has_no_persistence_only_description(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::wave_e2_text as e2;
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Styled, Window, div, px};
+    use soxu_ui::components::Switch;
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(700.0))
+                .flex()
+                .flex_col()
+                .child(super::sections::fonts::ligatures_row(true, |_, _, _| {}))
+                .child(super::model::field_row(
+                    "reference-ligatures",
+                    e2::SETTING_LIGATURES,
+                    Some(e2::PERSISTENCE_ONLY),
+                    Switch::new(
+                        "reference-ligatures-switch",
+                        e2::SETTING_LIGATURES.to_string(),
+                        true,
+                    ),
+                ))
+        }
+    }
+    let (_, visual) = cx.add_window_view(|_, _| Host);
+    visual.run_until_parked();
+    let actual = visual
+        .debug_bounds("setting-row-label:连字")
+        .expect("连字设置行必须渲染");
+    let reference = visual
+        .debug_bounds("setting-row-label:reference-ligatures")
+        .expect("仅持久化参考行必须渲染");
+    assert!(
+        actual.size.height < reference.size.height,
+        "连字设置不应保留仅持久化说明"
+    );
+}
+
+#[gpui::test]
+fn code_preview_applies_ligatures_to_the_rendered_style(cx: &mut gpui::TestAppContext) {
+    use gpui::Styled;
+    cx.update(|cx| {
+        for enabled in [true, false] {
+            let fonts = soxu_ui::TypographyConfig {
+                code_ligatures: enabled,
+                ..Default::default()
+            };
+            soxu_ui::theme::typography::set(fonts, cx);
+            let mut preview = super::sections::fonts::code_preview(cx);
+            let features = preview
+                .style()
+                .text
+                .font_features
+                .as_ref()
+                .expect("代码样张必须设置连字");
+            assert_eq!(
+                features.tag_value_list(),
+                &[
+                    ("calt".into(), u32::from(enabled)),
+                    ("liga".into(), u32::from(enabled))
+                ]
+            );
+        }
+    });
+}
+
 #[test]
 fn font_pickers_are_exclusive_and_following_preserves_the_independent_choice() {
     use super::state::FontPicker;

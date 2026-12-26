@@ -15,7 +15,8 @@ use super::resolved_code;
 use super::widgets::{activate, card_button, tool_icon, tool_tile};
 #[cfg(test)]
 use super::{
-    CARD_FONT_SURFACE_TOOL_PREVIEW, CARD_FONT_SURFACE_TOOL_PSEUDO, record_card_code_family,
+    CARD_FONT_SURFACE_TOOL_PREVIEW, CARD_FONT_SURFACE_TOOL_PSEUDO, card_code_features_probe,
+    record_card_code_family,
 };
 
 impl TimelineView {
@@ -166,7 +167,7 @@ impl TimelineView {
             );
         }
 
-        let (code_family, code_size) = resolved_code(cx);
+        let (code_family, code_size, code_features) = resolved_code(cx);
         if !target.pseudo_lines.is_empty() {
             #[cfg(test)]
             record_card_code_family(
@@ -176,7 +177,7 @@ impl TimelineView {
                 &code_family,
                 code_size,
             );
-            let mut lines = div()
+            let lines = div()
                 .flex()
                 .flex_col()
                 .gap(px(spacing::SPACE_1_PX))
@@ -184,8 +185,16 @@ impl TimelineView {
                 .rounded(px(radius::RADIUS_XS_PX))
                 .bg(output_surface(palette, target))
                 .font_family(code_family.clone())
+                .font_features(code_features.clone())
                 .text_size(px(code_size))
                 .text_color(palette.text_primary);
+            #[cfg(test)]
+            let lines = lines.child(card_code_features_probe(
+                cx.entity_id(),
+                row_id,
+                CARD_FONT_SURFACE_TOOL_PSEUDO,
+            ));
+            let mut lines = lines;
             for line in &target.pseudo_lines {
                 lines = lines.child(line.clone());
             }
@@ -210,6 +219,29 @@ impl TimelineView {
                 &code_family,
                 code_size,
             );
+            let preview = div()
+                .id("tool-output-content")
+                .p(px(spacing::SPACE_2_PX))
+                .rounded(px(radius::RADIUS_XS_PX))
+                .bg(output_surface(palette, target))
+                .font_features(code_features)
+                .text_size(px(code_size))
+                .text_color(palette.text_primary)
+                .child(CodeView::new_with_family(
+                    ("tool-output-code", row_id as usize),
+                    target
+                        .preview_lines
+                        .iter()
+                        .map(|line| vec![CodeSpan::new(line.clone(), CodeRole::Plain)])
+                        .collect(),
+                    code_family.clone(),
+                ));
+            #[cfg(test)]
+            let preview = preview.child(card_code_features_probe(
+                cx.entity_id(),
+                row_id,
+                CARD_FONT_SURFACE_TOOL_PREVIEW,
+            ));
             details = details.child(
                 div()
                     .flex()
@@ -224,24 +256,7 @@ impl TimelineView {
                     .child(
                         soxu_ui::scrollbar::ScrollArea::new(
                             ("tool-output-area", row_id as usize),
-                            div()
-                                .id("tool-output-content")
-                                .p(px(spacing::SPACE_2_PX))
-                                .rounded(px(radius::RADIUS_XS_PX))
-                                .bg(output_surface(palette, target))
-                                .text_size(px(code_size))
-                                .text_color(palette.text_primary)
-                                .child(CodeView::new_with_family(
-                                    ("tool-output-code", row_id as usize),
-                                    target
-                                        .preview_lines
-                                        .iter()
-                                        .map(|line| {
-                                            vec![CodeSpan::new(line.clone(), CodeRole::Plain)]
-                                        })
-                                        .collect(),
-                                    code_family.clone(),
-                                )),
+                            preview,
                         )
                         .max_height(px(crate::timeline::model::TOOL_DETAIL_MAX_HEIGHT_PX)),
                     ),

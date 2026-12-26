@@ -9,7 +9,8 @@
 //! 常量完全一致（`FONT_SANS` / `FONT_UI_SIZE_PX` / `FONT_MONO` / `13px`），因此既有
 //! 单测与宿主行为不变。
 
-use gpui::{App, Global, Pixels, Rems, SharedString, px, rems};
+use gpui::{App, FontFeatures, Global, Pixels, Rems, SharedString, px, rems};
+use std::sync::{Arc, LazyLock};
 
 use super::tokens;
 
@@ -80,6 +81,22 @@ impl TypographyConfig {
         }
     }
 
+    /// 代码字体的 OpenType 连字特性，适用于容器样式及显式文本运行。
+    ///
+    /// 同时控制上下文替换 `calt` 与标准连字 `liga`：开启时显式传入 1，
+    /// 关闭时显式传入 0，避免字体或平台默认开启连字。实际替换取决于字体支持。
+    pub fn code_font_features(&self) -> FontFeatures {
+        static ENABLED: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(Arc::new(vec![("calt".into(), 1), ("liga".into(), 1)])));
+        static DISABLED: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)])));
+        if self.code_ligatures {
+            ENABLED.clone()
+        } else {
+            DISABLED.clone()
+        }
+    }
+
     /// 代码行高（逻辑 px）：字号 × 1.55，与既有 `CodeView` 度量一致。
     pub fn code_line_height(&self) -> Pixels {
         px(self.code_size_px * 1.55)
@@ -128,6 +145,21 @@ pub fn set(config: TypographyConfig, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_ligatures_explicitly_enable_and_disable_both_features() {
+        for enabled in [true, false] {
+            let config = TypographyConfig {
+                code_ligatures: enabled,
+                ..Default::default()
+            };
+            let value = u32::from(enabled);
+            assert_eq!(
+                config.code_font_features().tag_value_list(),
+                &[("calt".to_owned(), value), ("liga".to_owned(), value)]
+            );
+        }
+    }
 
     #[test]
     fn defaults_match_the_existing_hardcoded_typography() {

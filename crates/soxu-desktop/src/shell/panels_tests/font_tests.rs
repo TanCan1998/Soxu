@@ -42,13 +42,12 @@ fn right_panel_redraws_only_when_consumed_typography_signature_changes(cx: &mut 
     );
 
     config.ui_size_px = 17.0;
-    config.code_ligatures = false;
     cx.update(|app| typography_config::set(config.clone(), app));
     visual.run_until_parked();
     assert_eq!(
         soxu_ui::redraw::renders(right),
         baseline,
-        "无关排版字段（ui_size_px / code_ligatures）变化不得触发右栏重绘"
+        "无关排版字段 ui_size_px 变化不得触发右栏重绘"
     );
     assert_eq!(
         siblings.map(soxu_ui::redraw::renders),
@@ -70,6 +69,10 @@ fn right_panel_redraws_only_when_consumed_typography_signature_changes(cx: &mut 
 
     config.code_family = "Maple Mono".into();
     expect_redraw!("code_family", config);
+    config.code_ligatures = !config.code_ligatures;
+    expect_redraw!("code_ligatures", config);
+    config.code_ligatures = !config.code_ligatures;
+    expect_redraw!("code_ligatures", config);
     config.code_follows_ui = true;
     expect_redraw!("code_follows_ui", config);
     config.ui_family = "IBM Plex Sans".into();
