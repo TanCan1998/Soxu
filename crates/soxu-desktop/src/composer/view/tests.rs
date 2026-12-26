@@ -1,6 +1,6 @@
 //! 输入舱视图单测：连接态、IME 门控、补全、队列、草稿落盘与选择器能力切换。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use chrono::Utc;
@@ -1477,13 +1477,17 @@ fn composer_mode_group_is_unique_across_widths(cx: &mut TestAppContext) {
 /// 输入舱贴在主体底部并通过 `with_cache_slot` 回填真实高度（#393 浮层定位回归）。
 struct ComposerHost {
     composer: Entity<ComposerView>,
+    escape_bubbles: Rc<Cell<usize>>,
 }
 
 impl ComposerHost {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let owner = cx.entity_id();
         let composer = cx.new(|cx| ComposerView::new(window, cx).with_cache_slot(owner));
-        Self { composer }
+        Self {
+            composer,
+            escape_bubbles: Rc::new(Cell::new(0)),
+        }
     }
 }
 
@@ -1503,10 +1507,16 @@ impl Render for ComposerHost {
             .composer
             .clone()
             .cached(composer_bounds.style().clone());
+        let bubbles = Rc::clone(&self.escape_bubbles);
         div()
             .flex()
             .flex_col()
             .size_full()
+            .on_key_down(move |event: &KeyDownEvent, _, _| {
+                if event.keystroke.key == "escape" {
+                    bubbles.set(bubbles.get() + 1);
+                }
+            })
             .child(
                 div()
                     .flex_none()
@@ -2009,3 +2019,6 @@ fn stats_controls_expose_localized_summary_and_expansion(cx: &mut TestAppContext
         crate::i18n::set_runtime_locale(&previous);
     });
 }
+
+#[path = "focus_tests.rs"]
+mod focus_tests;

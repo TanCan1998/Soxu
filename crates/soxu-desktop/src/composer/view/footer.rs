@@ -92,10 +92,12 @@ impl ComposerView {
         } else {
             format!("{action_label}, {ring_label} {readout}")
         };
-        let stats_focus = self.focus_for("composer-stats", cx);
+        let stats_focus = self.focus_for(ComposerMenu::STATS_TRIGGER, cx);
         let stats_control = div()
-            .id(ElementId::Name(SharedString::from("composer-stats")))
-            .debug_selector(|| "composer-stats".into())
+            .id(ElementId::Name(SharedString::from(
+                ComposerMenu::STATS_TRIGGER,
+            )))
+            .debug_selector(|| ComposerMenu::STATS_TRIGGER.into())
             .flex()
             .flex_none()
             .flex_row()

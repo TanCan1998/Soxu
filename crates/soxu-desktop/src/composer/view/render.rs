@@ -68,10 +68,7 @@ impl ComposerView {
             model_id: current.map_or_else(String::new, |session| session.model_id.clone()),
             thinking: current.and_then(|session| session.thinking),
             handoff_active: current.is_some_and(|session| session.state.handoff.is_active()),
-            switch_pending: self
-                .active_session
-                .as_ref()
-                .is_some_and(|id| self.switch_pending.contains(id)),
+            switch_pending: self.switch_pending(),
         }
     }
 }

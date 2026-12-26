@@ -347,18 +347,66 @@ impl ComposerView {
             return true;
         }
         if key == "escape" {
-            if self.menu != ComposerMenu::None {
-                self.menu = ComposerMenu::None;
-                cx.notify();
-                return true;
-            }
-            return false;
+            return self.dismiss_visible_overlay_on_escape(window, cx);
         }
         if key == "p" && event.keystroke.modifiers.alt {
             self.cycle_permission(window, cx);
             return true;
         }
         false
+    }
+
+    fn dismiss_visible_overlay_on_escape(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let focused_in_overlay = window
+            .context_stack()
+            .iter()
+            .any(|ctx| ctx.contains(super::overlays::OVERLAY_KEY_CONTEXT));
+        if self.autocomplete.is_some() {
+            self.autocomplete = None;
+            if focused_in_overlay {
+                self.restore_focus_or_blur(None, window, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        if self.menu != ComposerMenu::None {
+            let menu = self.menu;
+            self.menu = ComposerMenu::None;
+            if focused_in_overlay {
+                let trigger = (menu != ComposerMenu::Permission || !self.switch_pending())
+                    .then(|| {
+                        menu.trigger_control_id()
+                            .and_then(|id| self.control_focuses.get(id))
+                            .cloned()
+                    })
+                    .flatten();
+                self.restore_focus_or_blur(trigger.as_ref(), window, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn restore_focus_or_blur(
+        &self,
+        preferred: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor().read(cx).focus_handle(cx);
+        let target = preferred
+            .filter(|handle| handle.is_rendered(window))
+            .or_else(|| editor.is_rendered(window).then_some(&editor));
+        if let Some(target) = target {
+            soxu_ui::popup::restore_focus(Some(target), window, cx);
+        } else {
+            window.blur(cx);
+        }
     }
 
     /// 设置 `@agent` 移交目标并生成紫罗兰胶囊（替换旧移交胶囊）。
