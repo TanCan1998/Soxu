@@ -324,21 +324,26 @@ impl DesktopClient {
     }
 
     async fn recv_next(&mut self, deadline: Instant, label: &str) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            panic!("timeout waiting for {label}");
-        }
-        match tokio::time::timeout(remaining, self.updates.recv()).await {
-            Ok(Some(update)) => self.apply_update(update),
-            Ok(None) => panic!("desktop update channel closed while waiting for {label}"),
-            Err(_) => panic!("timeout waiting for {label}"),
-        }
+        assert!(
+            self.try_wait_next_update_until(deadline).await,
+            "timeout waiting for {label}"
+        );
     }
 
-    /// 等待并应用下一条后台更新（有界预算）。
-    pub async fn wait_next_update(&mut self, label: &str) {
-        let deadline = Instant::now() + TEST_BUDGET;
-        self.recv_next(deadline, label).await;
+    /// 复用调用方的绝对截止时间；超时由调用方结合现场诊断处理。
+    pub async fn try_wait_next_update_until(&mut self, deadline: Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        match tokio::time::timeout(remaining, self.updates.recv()).await {
+            Ok(Some(update)) => {
+                self.apply_update(update);
+                true
+            }
+            Ok(None) => panic!("desktop update channel closed while waiting for next update"),
+            Err(_) => false,
+        }
     }
 
     fn apply_update(&mut self, update: DaemonUpdate) {
@@ -454,6 +459,37 @@ impl DesktopClient {
         self.drained_events = self.event_log.len();
         events
     }
+}
+
+#[tokio::test]
+async fn desktop_update_wait_respects_caller_deadline() {
+    let daemon = TestDaemon::start(Vec::new());
+    let mut client = DesktopClient::connect(daemon.endpoint()).await;
+    let (sender, receiver) = mpsc::channel(1);
+    client.updates = receiver;
+
+    let deadline = Instant::now() + Duration::from_millis(10);
+    assert!(!must_ok(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            client.try_wait_next_update_until(deadline),
+        )
+        .await,
+        "update wait exceeded caller budget",
+    ));
+
+    must_ok(
+        sender
+            .send(DaemonUpdate::Status(client.status.clone()))
+            .await,
+        "queue an update after deadline",
+    );
+    assert!(!client.try_wait_next_update_until(deadline).await);
+    assert!(
+        client
+            .try_wait_next_update_until(Instant::now() + TEST_BUDGET)
+            .await
+    );
 }
 
 /// 对本地投影与服务端权威快照做字段级 100% 比对。
