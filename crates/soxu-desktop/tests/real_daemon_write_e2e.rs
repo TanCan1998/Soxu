@@ -1878,7 +1878,7 @@ impl WindowsPtyShell {
 
     fn echo_input(self) -> &'static str {
         match self {
-            Self::PowerShell => "Write-Output ('SOXUG3' + 'PTYOK')\r",
+            Self::PowerShell => "[Console]::WriteLine('SOXUG3' + 'PTYOK')\r",
             Self::Cmd => "echo SOXUG3^PTYOK\r",
         }
     }
@@ -1986,6 +1986,8 @@ async fn wait_pty_output(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn controlled_pty_real_shell_round_trip() {
+    const PTY_SHELL_BUDGET: Duration = Duration::from_secs(45);
+
     #[cfg(windows)]
     let shell = WindowsPtyShell::discover();
     let repo_dir = must_ok(TempDir::new(), "create pty repo dir");
@@ -2059,7 +2061,7 @@ async fn controlled_pty_real_shell_round_trip() {
         &mut client,
         &mut terminal,
         session_key,
-        Instant::now() + TEST_BUDGET,
+        Instant::now() + PTY_SHELL_BUDGET,
         PtyOutputPhase::ShellPrompt,
         prompt_matches,
     )
@@ -2112,7 +2114,7 @@ async fn controlled_pty_real_shell_round_trip() {
         }
         other => panic!("expected pty written, got {other:?}"),
     }
-    let output_deadline = Instant::now() + TEST_BUDGET;
+    let output_deadline = Instant::now() + PTY_SHELL_BUDGET;
     wait_pty_output(
         &mut client,
         &mut terminal,
