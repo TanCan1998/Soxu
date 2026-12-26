@@ -1951,6 +1951,44 @@ fn windows_pty_readiness_requires_complete_shell_prompt() {
 }
 
 #[cfg(windows)]
+#[test]
+fn windows_pty_readiness_matches_canonical_workspace_path() {
+    let canonical_path = r"\\?\C:\Users\runneradmin\AppData\Local\Temp\.tmpSoxu\repo";
+    let short_path = r"C:\Users\RUNNER~1\AppData\Local\Temp\.tmpSoxu\repo";
+    for (shell, prompt) in [
+        (
+            WindowsPtyShell::PowerShell,
+            r"PS C:\Users\runneradmin\AppData\Local\Temp\.tmpSoxu\repo>",
+        ),
+        (
+            WindowsPtyShell::Cmd,
+            r"C:\Users\runneradmin\AppData\Local\Temp\.tmpSoxu\repo>",
+        ),
+    ] {
+        let lines = pty_visible_lines(prompt);
+        assert!(shell.prompt_ready(&lines, canonical_path));
+        assert!(!shell.prompt_ready(&lines, short_path));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pty_readiness_ignores_prompts_before_full_clear() {
+    let shell = WindowsPtyShell::PowerShell;
+    let path = r"C:\tmp\repo";
+    let history = "banner\r\nPS C:\\tmp\\repo>\r\n";
+    assert!(shell.prompt_ready(&pty_visible_lines(history), path));
+    for (first, last) in [("\x1b[2J", "\x1b[3J"), ("\x1b[3J", "\x1b[2J")] {
+        let loading = format!("{history}{last}\x1b[Hloading");
+        assert!(!shell.prompt_ready(&pty_visible_lines(&loading), path));
+        let cleared = format!("{history}{first}\x1b[H{history}{last}");
+        assert!(!shell.prompt_ready(&pty_visible_lines(&cleared), path));
+        let redrawn = format!("{cleared}\x1b[HPS {path}> ");
+        assert!(shell.prompt_ready(&pty_visible_lines(&redrawn), path));
+    }
+}
+
+#[cfg(windows)]
 async fn run_after_windows_prompt_ready<State>(
     mut state: State,
     wait_for_prompt: impl AsyncFnOnce(&mut State),
@@ -1999,6 +2037,11 @@ fn windows_pty_prompt_gates_resize_and_write() {
 }
 
 fn pty_visible_lines(text: &str) -> Vec<TermLine> {
+    let text = ["\x1b[2J", "\x1b[3J"]
+        .into_iter()
+        .filter_map(|clear| text.rfind(clear).map(|index| index + clear.len()))
+        .max()
+        .map_or(text, |start| &text[start..]);
     parse_document(&text.replace("\x1b\\", "\x07"))
 }
 
@@ -2069,7 +2112,9 @@ async fn controlled_pty_real_shell_round_trip() {
     let repo_dir = must_ok(TempDir::new(), "create pty repo dir");
     let repo = init_git_repo(&repo_dir);
     #[cfg(windows)]
-    let workspace_path = must_some(repo.to_str(), "UTF-8 PTY workspace path");
+    let canonical_repo = must_ok(std::fs::canonicalize(&repo), "resolve PTY workspace root");
+    #[cfg(windows)]
+    let workspace_path = must_some(canonical_repo.to_str(), "UTF-8 PTY workspace path");
     #[cfg(windows)]
     let prompt_matches = |lines: &[TermLine]| Some(shell.prompt_ready(lines, workspace_path));
     #[cfg(not(windows))]
@@ -2096,7 +2141,7 @@ async fn controlled_pty_real_shell_round_trip() {
     let (columns, rows) = size_for_area_with_font(720.0, 480.0, TEXT_CODE_PX);
     #[cfg(windows)]
     {
-        let prompt_columns = repo.to_string_lossy().len() + "PS > ".len();
+        let prompt_columns = normalize_windows_pty_path(workspace_path).len() + "PS > ".len();
         assert!(
             prompt_columns < usize::from(columns),
             "PTY fixture prompt must fit on one line: prompt_columns={prompt_columns}, columns={columns}"
