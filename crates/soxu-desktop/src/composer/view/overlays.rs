@@ -25,6 +25,8 @@ use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 
+pub(super) const OVERLAY_KEY_CONTEXT: &str = "ComposerOverlay";
+
 impl ComposerView {
     /// 打开中的浮层统一出口：`None` 表示没有浮层。
     pub(crate) fn render_overlay(
@@ -240,6 +242,7 @@ fn anchored_panel(
         .w_full()
         .child(panel);
     let surface = div()
+        .key_context(OVERLAY_KEY_CONTEXT)
         .occlude()
         .flex()
         .flex_col()

@@ -152,6 +152,25 @@ pub(crate) enum ComposerMenu {
     Picker,
 }
 
+impl ComposerMenu {
+    pub(crate) const PLUS_TRIGGER: &'static str = "composer-plus";
+    pub(crate) const PERMISSION_TRIGGER: &'static str = "composer-permission";
+    pub(crate) const HANDOFF_TRIGGER: &'static str = "composer-handoff";
+    pub(crate) const STATS_TRIGGER: &'static str = "composer-stats";
+    pub(crate) const PICKER_TRIGGER: &'static str = "composer-picker";
+
+    pub(crate) const fn trigger_control_id(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Plus => Some(Self::PLUS_TRIGGER),
+            Self::Permission => Some(Self::PERMISSION_TRIGGER),
+            Self::Handoff => Some(Self::HANDOFF_TRIGGER),
+            Self::Stats => Some(Self::STATS_TRIGGER),
+            Self::Picker => Some(Self::PICKER_TRIGGER),
+        }
+    }
+}
+
 /// 单会话输入舱状态。
 pub(crate) struct SessionComposer {
     pub(crate) state: ComposerState,
@@ -348,6 +367,12 @@ impl ComposerView {
 
     pub(crate) fn connected(&self) -> bool {
         self.connected
+    }
+
+    pub(crate) fn switch_pending(&self) -> bool {
+        self.active_session
+            .as_ref()
+            .is_some_and(|id| self.switch_pending.contains(id))
     }
 
     /// 启用空态首条消息提交。常规会话继续走原有发送路径。

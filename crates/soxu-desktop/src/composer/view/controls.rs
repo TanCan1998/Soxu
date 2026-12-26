@@ -58,16 +58,16 @@ impl ComposerView {
             .flex_none();
 
         // `+` 附件与命令入口：透明热区圆钮 + SVG 图标。
-        let plus_focus = self.focus_for("composer-plus", cx);
+        let plus_focus = self.focus_for(ComposerMenu::PLUS_TRIGGER, cx);
         left = left.child(activate_control(
             icon_button(
-                "composer-plus",
+                ComposerMenu::PLUS_TRIGGER,
                 Icon::Plus,
                 copy::PLUS_ARIA,
                 palette.text_secondary,
                 palette,
             )
-            .debug_selector(|| "composer-plus".into()),
+            .debug_selector(|| ComposerMenu::PLUS_TRIGGER.into()),
             true,
             300,
             &plus_focus,
@@ -78,11 +78,13 @@ impl ComposerView {
 
         // 常驻执行权限按钮：绝不折叠进「更多」，色调随风险档位变化。
         let permission_color = tone_color(snap.permission.meta().tone, palette);
-        let permission_focus = self.focus_for("composer-permission", cx);
+        let permission_focus = self.focus_for(ComposerMenu::PERMISSION_TRIGGER, cx);
         let permission_enabled = !snap.switch_pending;
         let show_permission_label = snap.permission.show_label(&snap.geometry);
         let permission_button = div()
-            .id(ElementId::Name(SharedString::from("composer-permission")))
+            .id(ElementId::Name(SharedString::from(
+                ComposerMenu::PERMISSION_TRIGGER,
+            )))
             .role(gpui::Role::Button)
             .flex()
             .flex_row()
@@ -104,7 +106,7 @@ impl ComposerView {
             // 按输入舱宽度收掉文字，热区不参与挤压。
             .flex_none()
             .whitespace_nowrap()
-            .debug_selector(|| "composer-permission".into())
+            .debug_selector(|| ComposerMenu::PERMISSION_TRIGGER.into())
             .opacity(if permission_enabled { 1.0 } else { 0.55 })
             .aria_label(snap.permission.aria_label())
             .child(
@@ -134,11 +136,7 @@ impl ComposerView {
             palette,
             cx,
             |this, window, cx| {
-                if !this
-                    .active_session
-                    .as_ref()
-                    .is_some_and(|id| this.switch_pending.contains(id))
-                {
+                if !this.switch_pending() {
                     if this.menu == ComposerMenu::Permission {
                         this.cycle_permission(window, cx);
                     } else {
@@ -149,7 +147,7 @@ impl ComposerView {
         ));
 
         // `@` 移交：收拢只省略可见文字，选中态、图标及辅助名称不变。
-        let handoff_focus = self.focus_for("composer-handoff", cx);
+        let handoff_focus = self.focus_for(ComposerMenu::HANDOFF_TRIGGER, cx);
         let handoff_color = if snap.handoff_active {
             palette.semantic_handoff
         } else {
@@ -157,7 +155,7 @@ impl ComposerView {
         };
         let show_handoff_label = snap.geometry.show_handoff_label();
         let handoff_button = button_shell(
-            ElementId::Name(SharedString::from("composer-handoff")),
+            ElementId::Name(SharedString::from(ComposerMenu::HANDOFF_TRIGGER)),
             copy::HANDOFF_ARIA,
             true,
             palette,
@@ -167,7 +165,7 @@ impl ComposerView {
         .px(px(spacing::SPACE_1_5_PX))
         .whitespace_nowrap()
         .text_color(handoff_color)
-        .debug_selector(|| "composer-handoff".into())
+        .debug_selector(|| ComposerMenu::HANDOFF_TRIGGER.into())
         .child(Icon::AtSign.render(spec::CONTROL_ICON_PX, handoff_color))
         .when(!show_handoff_label, icon_only)
         .when(show_handoff_label, |button| {
@@ -212,7 +210,7 @@ impl ComposerView {
             .justify_end();
 
         // 仅选择器文字与左栏之间的空白可以收缩，图标、尾箭头和其他按钮保留尺寸。
-        let picker_focus = self.focus_for("composer-picker", cx);
+        let picker_focus = self.focus_for(ComposerMenu::PICKER_TRIGGER, cx);
         let full_label = picker::trigger_label(&snap.model_id, &snap.models, snap.thinking);
         let aria_label = format!("{}: {full_label}", copy::PICKER_TRIGGER_ARIA);
         let label = if snap.model_id.is_empty() {
@@ -221,10 +219,12 @@ impl ComposerView {
             full_label
         };
         let mut trigger = div()
-            .id(ElementId::Name(SharedString::from("composer-picker")))
+            .id(ElementId::Name(SharedString::from(
+                ComposerMenu::PICKER_TRIGGER,
+            )))
             .role(gpui::Role::Button)
             .aria_expanded(snap.menu == ComposerMenu::Picker && self.autocomplete.is_none())
-            .debug_selector(|| "composer-picker".into())
+            .debug_selector(|| ComposerMenu::PICKER_TRIGGER.into())
             .flex()
             .flex_row()
             .min_w_0()
