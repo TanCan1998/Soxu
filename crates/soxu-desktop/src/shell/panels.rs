@@ -19,7 +19,7 @@ use crate::ui::state::{PanelId, WorkbenchAction};
 const CANVAS_MIN_PX: f32 = 380.0;
 const SPLITTER_LINE_PX: f32 = 1.0;
 /// 右栏渲染消费的排版签名：界面族、有效代码族、正文行距、代码字号、Tab 宽度、
-/// 自动换行与行号显隐；未消费的 `ui_size_px` 与 `code_ligatures` 不参与比较。
+/// 自动换行、行号显隐与连字；未消费的 `ui_size_px` 不参与比较。
 fn rendered_signature(
     cx: &gpui::App,
 ) -> (
@@ -28,6 +28,7 @@ fn rendered_signature(
     f32,
     f32,
     u8,
+    bool,
     bool,
     bool,
 ) {
@@ -41,6 +42,7 @@ fn rendered_signature(
         typography.tab_size,
         typography.code_word_wrap,
         typography.show_line_numbers,
+        typography.code_ligatures,
     )
 }
 pub(super) struct PanelDrag {

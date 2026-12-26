@@ -565,6 +565,23 @@ fn terminal_font_family_follows_effective_typography(cx: &mut TestAppContext) {
     );
 
     let mut config = cx.update(|app| typography_config::current(app));
+    for enabled in [false, true] {
+        config.code_ligatures = enabled;
+        cx.update(|app| typography_config::set(config.clone(), app));
+        visual.run_until_parked();
+        let features = crate::right_panel::terminal::view::terminal_text_features()
+            .into_iter()
+            .find(|(text, _)| text == "字体终端回显")
+            .expect("终端回显必须完成预绘制")
+            .1;
+        assert_eq!(
+            features.tag_value_list(),
+            &[
+                ("calt".into(), u32::from(enabled)),
+                ("liga".into(), u32::from(enabled))
+            ]
+        );
+    }
     config.code_family = "Maple Mono".into();
     cx.update(|app| typography_config::set(config.clone(), app));
     visual.run_until_parked();

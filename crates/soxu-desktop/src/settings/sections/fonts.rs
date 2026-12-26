@@ -1,7 +1,7 @@
 //! 分区 2：字体与排版。
 
-use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
+use crate::i18n::{LocalizedStr, UiTextId};
 use gpui::{
     AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px,
 };
@@ -197,10 +197,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     ));
 
     let shell_lig = shell.clone();
-    rows.push(switch_row(
-        e2::SETTING_LIGATURES,
-        e2::SETTING_LIGATURES,
-        e2::PERSISTENCE_ONLY,
+    rows.push(ligatures_row(
         preferences.code_ligatures,
         move |_, window, cx| patch_handler(&shell_lig, SettingsPatch::ToggleLigatures)(window, cx),
     ));
@@ -209,6 +206,20 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         FontPreview(ctx.palette.surface_card_muted, ctx.palette.text_primary).into_any_element(),
     );
     rows
+}
+
+pub(in crate::settings) fn ligatures_row(
+    enabled: bool,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let title = e2::SETTING_LIGATURES;
+    field_row(
+        title,
+        title,
+        None,
+        soxu_ui::components::Switch::new(title.ui_id(), title.to_string(), enabled)
+            .on_toggle(on_toggle),
+    )
 }
 
 /// 样张与工作台共用已经解析过的排版配置；不直接把预设名交给平台字体系统。
@@ -235,11 +246,15 @@ impl RenderOnce for FontPreview {
                     .line_height(fonts.ui_line_height_px())
                     .child(e2::FONT_PREVIEW_UI),
             )
-            .child(
-                div()
-                    .font_family(fonts.effective_code_family())
-                    .text_size(px(fonts.code_size_px))
-                    .child(e2::FONT_PREVIEW_CODE),
-            )
+            .child(code_preview(cx))
     }
+}
+
+pub(in crate::settings) fn code_preview(cx: &App) -> gpui::Div {
+    let fonts = soxu_ui::theme::typography::current(cx);
+    div()
+        .font_family(fonts.effective_code_family())
+        .font_features(fonts.code_font_features())
+        .text_size(px(fonts.code_size_px))
+        .child(format!("{}\n== != => -> <= >=", e2::FONT_PREVIEW_CODE))
 }

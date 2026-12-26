@@ -86,7 +86,7 @@ pub(super) fn patch_list<V: PanelHost>(
     };
     let palette = *palette;
     let weak = cx.weak_entity();
-    let font = soxu_ui::theme::typography::current(cx).effective_code_family();
+    let fonts = soxu_ui::theme::typography::current(cx);
     let list = uniform_list(
         "diff-patch-list",
         count,
@@ -140,7 +140,8 @@ pub(super) fn patch_list<V: PanelHost>(
         .min_h_0()
         .w_full()
         .bg(palette.surface_canvas)
-        .font_family(font)
+        .font_family(fonts.effective_code_family())
+        .font_features(fonts.code_font_features())
         .child(
             div()
                 .relative()

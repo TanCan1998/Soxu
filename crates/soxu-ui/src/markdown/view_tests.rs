@@ -63,6 +63,100 @@ fn prose_and_nested_code_use_their_effective_families() {
     }
 }
 
+#[gpui::test]
+fn inline_code_ligatures_rebuild_mounted_markdown_layout(cx: &mut gpui::TestAppContext) {
+    use super::super::text_view::layout_probe;
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window, div, px};
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(480.0)).child(MarkdownView::from_markdown(
+                "md-ligatures",
+                "text **`a == b => c`**\n\n```rust\na == b\n```",
+            ))
+        }
+    }
+
+    let mut fonts = crate::TypographyConfig {
+        code_follows_ui: true,
+        code_ligatures: true,
+        ..Default::default()
+    };
+    cx.update(|cx| crate::theme::typography::set(fonts.clone(), cx));
+    let (host, visual) = cx.add_window_view(|_, _| Host);
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+    for enabled in [false, true] {
+        layout_probe::reset();
+        fonts.code_ligatures = enabled;
+        visual.update(|_, cx| {
+            crate::theme::typography::set(fonts.clone(), cx);
+            host.update(cx, |_, cx| cx.notify());
+        });
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        visual.run_until_parked();
+        assert!(
+            layout_probe::shaped_count() > 0,
+            "切换连字必须重新整形行内代码"
+        );
+        assert!(visual.debug_bounds("code-view-root").is_some());
+    }
+}
+
+#[test]
+fn inline_code_features_do_not_leak_to_prose_when_families_match() {
+    let palette = Palette::dark();
+    let blocks = super::super::parser::parse("text **`a == b`**");
+    let [Block::Paragraph(content)] = blocks.as_slice() else {
+        panic!("必须为段落");
+    };
+    for enabled in [true, false] {
+        let fonts = crate::TypographyConfig {
+            code_follows_ui: true,
+            code_ligatures: enabled,
+            ..Default::default()
+        };
+        let ctx = BlockContext {
+            palette,
+            code_family: fonts.effective_code_family(),
+            code_features: fonts.code_font_features(),
+            ui_family: fonts.ui_family,
+            line_height: fonts.ui_line_height,
+            body: px(14.0),
+            row: px(20.0),
+            on_link: None,
+            selection: None,
+            on_selection: None,
+        };
+        let (mut text, mut runs, mut links) = (String::new(), Vec::new(), Vec::new());
+        flatten(
+            content,
+            &palette,
+            &ctx.code_family,
+            RunStyle::body_with_family(&palette, &ctx.ui_family),
+            &mut text,
+            &mut runs,
+            &mut links,
+        );
+        apply_inline_code_features(&mut runs, &ctx);
+        assert_eq!(runs[0].font.features, gpui::FontFeatures::default());
+        assert_eq!(
+            runs[1].font.features.tag_value_list(),
+            &[
+                ("calt".into(), u32::from(enabled)),
+                ("liga".into(), u32::from(enabled))
+            ]
+        );
+    }
+}
+
 #[test]
 fn markdown_plain_text_drops_inline_markup() {
     let blocks = super::super::parser::parse("# 标题\n\n正文**加粗**。\n");

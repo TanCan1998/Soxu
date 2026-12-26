@@ -226,7 +226,7 @@ impl TimelineView {
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
 
-/// 时间线渲染消费的排版签名字段；未消费字段（如 `ui_size_px`、`code_ligatures`）不参与比较。
+/// 时间线渲染消费的排版签名字段；未消费字段（如 `ui_size_px`）不参与比较。
 #[derive(PartialEq)]
 struct RenderedTypography {
     ui_family: gpui::SharedString,
@@ -236,6 +236,7 @@ struct RenderedTypography {
     tab_size: u8,
     code_word_wrap: bool,
     show_line_numbers: bool,
+    code_ligatures: bool,
 }
 
 fn rendered_typography(cx: &gpui::App) -> RenderedTypography {
@@ -249,13 +250,18 @@ fn rendered_typography(cx: &gpui::App) -> RenderedTypography {
         tab_size: typography.tab_size,
         code_word_wrap: typography.code_word_wrap,
         show_line_numbers: typography.show_line_numbers,
+        code_ligatures: typography.code_ligatures,
     }
 }
 
-/// 工具卡伪命令行/输出预览与审批命令块共用的已解析代码字体族与字号。
-fn resolved_code(cx: &gpui::App) -> (gpui::SharedString, f32) {
+/// 工具卡伪命令行/输出预览与审批命令块共用的已解析代码字体族、字号及连字。
+fn resolved_code(cx: &gpui::App) -> (gpui::SharedString, f32, gpui::FontFeatures) {
     let typography = soxu_ui::theme::typography::current(cx);
-    (typography.effective_code_family(), typography.code_size_px)
+    (
+        typography.effective_code_family(),
+        typography.code_size_px,
+        typography.code_font_features(),
+    )
 }
 
 impl TimelineView {
@@ -602,6 +608,21 @@ thread_local! {
         const { std::cell::RefCell::new(BTreeMap::new()) };
     static CARD_CODE_SIZES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), f32>> =
         const { std::cell::RefCell::new(BTreeMap::new()) };
+    static CARD_CODE_FEATURES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), gpui::FontFeatures>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+#[cfg(test)]
+fn card_code_features_probe(
+    view: gpui::EntityId,
+    row_id: RowId,
+    surface: &'static str,
+) -> impl gpui::IntoElement {
+    soxu_ui::measure::PrepaintMeasure::new(move |_, window, _| {
+        CARD_CODE_FEATURES.with_borrow_mut(|features| {
+            features.insert((view, row_id, surface), window.text_style().font_features);
+        });
+    })
 }
 
 #[cfg(test)]
@@ -642,6 +663,7 @@ pub(crate) fn rendered_card_code_size(
 pub(crate) fn clear_card_code_families() {
     CARD_CODE_FAMILIES.with_borrow_mut(BTreeMap::clear);
     CARD_CODE_SIZES.with_borrow_mut(BTreeMap::clear);
+    CARD_CODE_FEATURES.with_borrow_mut(BTreeMap::clear);
 }
 
 impl Render for TimelineView {

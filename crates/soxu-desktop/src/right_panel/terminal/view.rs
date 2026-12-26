@@ -137,6 +137,12 @@ pub(crate) type TerminalTextLayout = (
 thread_local! {
     static TERMINAL_TEXT_LAYOUTS: std::cell::RefCell<Vec<TerminalTextLayout>> = const { std::cell::RefCell::new(Vec::new()) };
     static TERMINAL_MEASURED_AREAS: std::cell::RefCell<Vec<(f32, f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TERMINAL_TEXT_FEATURES: std::cell::RefCell<Vec<(String, gpui::FontFeatures)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_text_features() -> Vec<(String, gpui::FontFeatures)> {
+    TERMINAL_TEXT_FEATURES.with_borrow(Clone::clone)
 }
 
 #[cfg(test)]
@@ -193,7 +199,8 @@ pub(crate) fn terminal_body<V: PanelHost>(
         .bg(palette.surface_terminal)
         .px(px(spacing::SPACE_2_PX))
         .py(px(spacing::SPACE_1_5_PX))
-        .font_family(code_family);
+        .font_family(code_family)
+        .font_features(fonts.code_font_features());
 
     if view.is_running() {
         body = body.child(
@@ -268,6 +275,8 @@ pub(crate) fn terminal_body<V: PanelHost>(
     #[cfg(test)]
     TERMINAL_TEXT_LAYOUTS.with_borrow_mut(Vec::clear);
     #[cfg(test)]
+    TERMINAL_TEXT_FEATURES.with_borrow_mut(Vec::clear);
+    #[cfg(test)]
     TERMINAL_MEASURED_AREAS.with_borrow_mut(Vec::clear);
     for (index, line) in vt::render_lines(view.buffer.text()).into_iter().enumerate() {
         let text: String = line.iter().map(|span| span.text.as_str()).collect();
@@ -295,6 +304,9 @@ pub(crate) fn terminal_body<V: PanelHost>(
             #[cfg(test)]
             let text = text.child(PrepaintMeasure::new(move |_, window, _| {
                 let bounds = layout.bounds();
+                TERMINAL_TEXT_FEATURES.with_borrow_mut(|spans| {
+                    spans.push((layout.text(), window.text_style().font_features));
+                });
                 TERMINAL_TEXT_LAYOUTS.with_borrow_mut(|spans| {
                     spans.push((
                         layout.text(),

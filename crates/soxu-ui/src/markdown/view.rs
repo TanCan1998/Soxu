@@ -70,6 +70,7 @@ impl RenderOnce for MarkdownView {
         let ctx = BlockContext {
             palette,
             code_family: fonts.effective_code_family(),
+            code_features: fonts.code_font_features(),
             ui_family: fonts.ui_family,
             line_height: fonts.ui_line_height,
             body: px(tokens::typography::TEXT_BODY_PX),
@@ -162,6 +163,7 @@ struct BlockContext {
     palette: Palette,
     ui_family: SharedString,
     code_family: SharedString,
+    code_features: gpui::FontFeatures,
     line_height: f32,
     body: Pixels,
     row: Pixels,
@@ -366,6 +368,7 @@ fn inline_element(
         &mut runs,
         &mut links,
     );
+    apply_inline_code_features(&mut runs, ctx);
     let mut view = SelectableText::new(id, text, runs, font_size, row, style.color).links(links);
     if let Some(handler) = ctx.on_link.clone() {
         view = view.on_link_click(move |target, window, cx| handler(target, window, cx));
@@ -377,6 +380,15 @@ fn inline_element(
         view = view.on_selection_change(move |text, window, cx| handler(text, window, cx));
     }
     view.into_any_element()
+}
+
+/// `flatten` 仅对行内代码赋予代码背景语义色；即使跟随界面字体也能区分正文。
+fn apply_inline_code_features(runs: &mut [gpui::TextRun], ctx: &BlockContext) {
+    for run in runs {
+        if run.background_color == Some(ctx.palette.semantic_code_wash) {
+            run.font.features = ctx.code_features.clone();
+        }
+    }
 }
 
 fn table_cell(id: SharedString, cell: &[Inline], ctx: &BlockContext, head: bool) -> AnyElement {

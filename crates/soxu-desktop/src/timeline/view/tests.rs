@@ -1396,6 +1396,44 @@ fn card_code_size_follows_typography_and_refreshes_mounted_cards(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn card_code_ligatures_refresh_mounted_code_surfaces(cx: &mut TestAppContext) {
+    use soxu_ui::theme::typography;
+    let mut fonts = card_fonts("IBM Plex Sans", "Fira Code", false);
+    cx.update(|app| typography::set(fonts.clone(), app));
+    let (window, entity) = open_timeline(cx, card_font_snapshot(), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    for enabled in [false, true] {
+        clear_card_code_families();
+        let before = soxu_ui::redraw::renders(entity);
+        fonts.code_ligatures = enabled;
+        cx.update(|app| typography::set(fonts.clone(), app));
+        settle(visual);
+        assert!(soxu_ui::redraw::renders(entity) > before);
+        for surface in CARD_FONT_SURFACES {
+            let row_id = if surface == CARD_FONT_SURFACE_APPROVAL_COMMAND {
+                APPROVAL_FONT_ROW
+            } else {
+                TOOL_FONT_ROW
+            };
+            CARD_CODE_FEATURES.with_borrow(|features| {
+                let actual = features
+                    .get(&(entity, row_id, surface))
+                    .expect("代码表面必须完成预绘制");
+                assert_eq!(
+                    actual.tag_value_list(),
+                    &[
+                        ("calt".into(), u32::from(enabled)),
+                        ("liga".into(), u32::from(enabled))
+                    ],
+                    "{surface}"
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn typography_changes_invalidate_timeline_only_for_consumed_fields(cx: &mut TestAppContext) {
     use soxu_ui::theme::typography::{self, TypographyConfig};
 
@@ -1422,12 +1460,13 @@ fn typography_changes_invalidate_timeline_only_for_consumed_fields(cx: &mut Test
         expected,
         "未消费的 ui_size_px 变化不得触发时间线重绘"
     );
-    fonts.code_ligatures = false;
+    fonts.code_ligatures = !fonts.code_ligatures;
     cx.update(|app| typography::set(fonts.clone(), app));
+    expected += 1;
     assert_eq!(
         redraws.get(),
         expected,
-        "未消费的 code_ligatures 变化不得触发时间线重绘"
+        "code_ligatures 变化必须触发时间线重绘"
     );
 
     fonts.ui_line_height = 1.6;
