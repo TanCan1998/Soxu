@@ -226,19 +226,23 @@ impl VtState {
     fn erase_in_line(&mut self, mode: u32) {
         let row = self.row;
         self.ensure_line(row);
-        let blank = self.styled_cell(' ');
-        let line = &mut self.lines[row];
         match mode {
-            0 => line.cells.truncate(self.col),
-            1 => {
-                let upper = self.col.min(line.cells.len().saturating_sub(1));
-                for cell in line.cells.iter_mut().take(upper + 1) {
-                    *cell = blank;
-                }
-            }
-            2 => line.cells.clear(),
+            0 => self.lines[row].cells.truncate(self.col),
+            1 => self.erase_to_line_start(true),
+            2 => self.lines[row].cells.clear(),
             _ => {}
         }
+    }
+
+    fn erase_to_line_start(&mut self, fill_empty_columns: bool) {
+        let blank = self.styled_cell(' ');
+        let cells = &mut self.lines[self.row].cells;
+        let end = self.col.min(VT_MAX_COLUMNS - 1) + 1;
+        if fill_empty_columns && end > cells.len() {
+            cells.resize(end, blank);
+        }
+        let existing_end = end.min(cells.len());
+        cells[..existing_end].fill(blank);
     }
 
     fn erase_in_display(&mut self, mode: u32) {
@@ -252,7 +256,7 @@ impl VtState {
                 for line in &mut self.lines[..self.row] {
                     line.cells.clear();
                 }
-                self.erase_in_line(1);
+                self.erase_to_line_start(false);
             }
             // 线性行模型没有独立滚动缓冲，2J 与 3J 等效；只重建到当前光标行。
             2 | 3 => {
@@ -347,7 +351,8 @@ impl VtState {
 /// **VT 子集范围**（够用即止，不做完整模拟器）：
 /// - 行模型：按列覆写 + 光标推进（这是 PSReadLine 逐键重绘能正确显示的关键）；
 /// - `\r` 回列首、`\n` 换行、`\b`/DEL 回退一列、`\t` 跳到下一 8 列制表位（不覆写单元）；
-/// - `ESC[K` / `1K` / `2K`（擦行）、`ESC[<n>G`（定列）、`ESC[<n>;<m>H`/`f`（定位）、
+/// - `ESC[K` / `0K` 截断行尾，`1K` 按当前样式填到光标列，`2K` 清空整行；
+///   `ESC[<n>G`（定列）、`ESC[<n>;<m>H`/`f`（定位）、
 ///   `ESC[<n>A`/`B`/`C`/`D`（上下左右移）、`ESC[<n>d`（定行）；
 /// - `ESC[J` / `0J` / `1J` / `2J` / `3J`（清屏，不移动光标；线性行模型没有独立滚动缓冲，
 ///   因此 `2J` 与 `3J` 等效，清除所有现有行内容并重建到光标行）；
@@ -602,6 +607,32 @@ mod tests {
         assert!(lines[1][0].underline);
         assert_eq!(lines[1][1].text, "c");
         assert_eq!(lines[1][1].bg, None);
+    }
+
+    #[test]
+    fn erase_to_start_fills_only_through_capped_cursor_column() {
+        for prefix in ["A", ""] {
+            let lines = render_lines(&format!("{prefix}\x1b[4;44m\x1b[5G\x1b[1K"));
+            assert_eq!(lines[0].len(), 1);
+            let span = &lines[0][0];
+            assert_eq!(span.text, "     ");
+            assert_eq!(span.bg, Some(TermColor::Blue));
+            assert!(span.underline);
+        }
+        let capped = render_lines(&format!("\x1b[44m\x1b[{}G\x1b[1K", VT_MAX_COLUMNS + 2));
+        assert_eq!(capped[0][0].text, " ".repeat(VT_MAX_COLUMNS));
+    }
+
+    #[test]
+    fn other_erase_modes_do_not_fill_new_columns() {
+        for (mode, expected) in [("0K", "A"), ("2K", ""), ("1J", "\x1b[44m ")] {
+            let expected = render_lines(&format!("{expected}\x1b[0m"));
+            assert_eq!(
+                render_lines(&format!("A\x1b[44m\x1b[5G\x1b[{mode}")),
+                expected,
+                "CSI {mode}"
+            );
+        }
     }
 
     #[test]
