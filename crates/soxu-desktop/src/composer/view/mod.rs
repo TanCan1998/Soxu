@@ -228,7 +228,9 @@ pub struct ComposerView {
     pub(crate) control_focuses: BTreeMap<String, FocusHandle>,
     cache_slot: Option<CacheSlot>,
     panel_geometry: Option<ComposerGeometry>,
-    pub(crate) lost_controls: Option<LostControlsHint>,
+    lost_controls: Option<LostControlsHint>,
+    lost_controls_task: Option<Task<()>>,
+    lost_controls_generation: u64,
     pub(crate) stats_more: bool,
     pub(crate) draft: DraftDebounce,
     pub(crate) draft_task: Option<Task<()>>,
@@ -277,6 +279,8 @@ impl ComposerView {
             cache_slot: None,
             panel_geometry: None,
             lost_controls: None,
+            lost_controls_task: None,
+            lost_controls_generation: 0,
             stats_more: false,
             draft: DraftDebounce::new(),
             draft_task: None,
@@ -472,7 +476,7 @@ impl ComposerView {
         });
         self.autocomplete = None;
         self.menu = ComposerMenu::None;
-        self.lost_controls = None;
+        self.clear_lost_controls();
         self.draft.cancel();
         cx.notify();
     }
