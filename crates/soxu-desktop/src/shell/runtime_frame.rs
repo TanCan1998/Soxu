@@ -131,7 +131,11 @@ impl WorkbenchShell {
                     timeline.apply_snapshot(snapshot, cx);
                 });
             }
-            None if !preview_mode => {
+            _ if !preview_mode
+                || active
+                    .as_deref()
+                    .is_some_and(|session_id| self.runtime.is_archived(session_id)) =>
+            {
                 self.timeline.update(cx, |timeline, cx| {
                     timeline.apply_snapshot(TimelineSnapshot::default(), cx);
                 });
