@@ -716,3 +716,17 @@ PR `#419`–`#422` 按下列顺序合入 `main`。四项均有本地独立只读
 `#417` 已于当日合入 `76d9168`，收口 `#416` 的认知欠账。本波未完成全仓 Overview/Attestation（[L-004](LESSONS-DETAILS.md#l-004) 宿主截断），收口仅限 AOCI 机器治理与正式增量条目维护，不作为完整系统认知认证。
 
 `#305`、`#307`、`#308`、`#309` 仍开放。CI 和自动回归不替代 Windows 原生 UIA、物理 90Hz+、读屏、原生中文 IME、物理字形连字或跨平台人工实机；终端滚动区/全屏 TUI、背景色/下划线与滚动保位实机证据仍缺。仅 `timestamp_format` 仍为持久化占位；本波不含发版或 M3 写入口授权。
+
+## 2026-12-27
+
+PR `#424`–`#426` 按下列顺序合入 `main`。三项均有本地独立只读复审 R3 `APPROVE`（GitHub PR 无平台 Review 记录）；PR CI 状态均为 `completed/success`（7/7）。
+
+| PR | 合入 SHA | 锁定 SHA | PR CI run | main push CI run | 交付 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `#424` | `a70fbc5dced2dab8a9578d878eba66446c0a0b50` | `08042b977e658a806d726534533427d3884a8a59` | `52098533418`（7/7 success） | `52099102420`，`completed/success` | `#307`：输入舱 `lost-controls` 3.5s 到期自动重绘定时器与代次取消守卫、提交/迟到回执补全状态同步（查询不变时保留方向键高亮与 Esc 关闭态）、快速对话宿主受理后清补全、`#` 不可选提示不吞 Enter 与离线横幅渲染回归；独立审查 R3 `[APPROVE]`（`P0=0/P1=0/P2=0`） |
+| `#425` | `85efbe25646618c5832dc5b34fb347f2d819f230` | `35ecd06972041d38bda82aa017de511429d2f2b1` | `52098650545`（7/7 success） | `52099380568`，`completed/success` | `#308`：终端 VT 补齐 SGR 背景色（40–47/100–107/49）与下划线（4/24）、`0` 全重置、复合 SGR 空槽按 `0`、`1K` 擦行补齐空列、2,000 行截断窗口前缀 SGR 回放与 OSC `BEL`/`ST`（含连续 ESC）兼容、深浅主题 ANSI 令牌渲染与默认前景对比度保护，拆出 `view_tests.rs` 与 `vt_tests.rs`；独立审查 R3 `[APPROVE]`（`P0=0/P1=0/P2=0/P3=0`） |
+| `#426` | `46201f1d3f5602e8e030f14776b3ddf2b7c9cbcc` | `77535627ff234ee69406d1d0795c6537baabc4f9` | `52104694691`（7/7 success） | `52105423962`，`completed/success`（2026-12-27 20:06:25 UTC+8） | `#155` / `#210`：`SessionRuntime` 长会话内存上限收敛（默认 500 轮 / 8 MiB、已结算审批/提问上限 256、检查点上限 512、保护未决审批/提问与最新轮次）、动态审计归属与折叠同步清理、`AwaitingLookup::Discarded`、`MAX_FOLDED_RANGES = 128` + `folded_floor` 有界元数据、远端 `QuickChatUpdated`/`WorkspaceUpdated` 归档清理同步释放壳层旧时间线、`TimelineSnapshot` 前置折叠摘要零重复合并及不可见行 `targets` 释放；独立审查 R3 `[APPROVE]` |
+
+本波未执行全仓 43 块 Overview/Attestation（按 [L-004](LESSONS-DETAILS.md#l-004) 规避宿主截断），收口仅限 AOCI 机器治理与正式增量条目维护，不作为完整系统认知认证。
+
+`#305`、`#307`、`#308`、`#309`、`#155`、`#210` 保持开放。自动化与三平台 CI 不替代物理 90Hz+、读屏、原生中文 IME、Windows 原生 UIA、物理字形连字、真机 PTY 滚动保位与跨平台人工实机；终端滚动区/全屏 TUI、256 色与真彩色仍未支持；`timestamp_format` 仍为持久化占位；PWA 长时观测与 SQLite `VACUUM` 策略仍待后续专项与用户裁决；`#295` 发版授权、M3 `Execute*` 写授权与 `#245` 上游 ConPTY 接口均不在本波范围。
