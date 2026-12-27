@@ -156,6 +156,7 @@ impl ComposerView {
         let handoff = session.state.handoff.selection().cloned();
         let handoff_scope = handoff.as_ref().map(|_| session.state.handoff.scope());
         let lifecycle = session.lifecycle;
+        self.autocomplete = None;
         self.set_inline_status_source(
             true,
             crate::i18n::LocalizedSource::from_localized(copy::STATUS_WAITING_ACK),
