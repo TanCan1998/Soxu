@@ -139,8 +139,7 @@ const VT_MAX_COLUMNS: usize = 4096;
 
 impl VtState {
     /// 应用 SGR 样式；扩展色参数组不支持，也不能把色值误当作独立样式。
-    fn apply_sgr(&mut self, codes: &[u32]) {
-        let mut codes = if codes.is_empty() { &[0] } else { codes };
+    fn apply_sgr(&mut self, mut codes: &[u32]) {
         while let Some((&code, remaining)) = codes.split_first() {
             codes = remaining;
             match code {
@@ -270,12 +269,15 @@ impl VtState {
         }
         let Some(numbers) = params
             .split(';')
-            .filter(|part| !part.is_empty())
+            .filter(|part| final_byte == 'm' || !part.is_empty())
             .map(|part| {
-                if !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
+                if part.is_empty() {
+                    Some(0)
+                } else if part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    part.parse::<u32>().ok()
+                } else {
+                    None
                 }
-                part.parse::<u32>().ok()
             })
             .collect::<Option<Vec<_>>>()
         else {
@@ -350,7 +352,7 @@ impl VtState {
 /// - `ESC[J` / `0J` / `1J` / `2J` / `3J`（清屏，不移动光标；线性行模型没有独立滚动缓冲，
 ///   因此 `2J` 与 `3J` 等效，清除所有现有行内容并重建到光标行）；
 /// - SGR 前景（30–37 / 90–97 / 39）、背景（40–47 / 100–107 / 49）、
-///   加粗（1 / 22）、下划线（4 / 24）与全重置（0）。
+///   加粗（1 / 22）、下划线（4 / 24）与全重置（0，含省略的参数槽）。
 /// - CSI 非空参数段只接受 ASCII 数字，非法或数值溢出的序列整体忽略。
 ///
 /// **仍未支持**（诚实声明）：滚动区 `ESC[r]`、
@@ -535,6 +537,28 @@ mod tests {
                 (TermColor::Default, Some(TermColor::Blue), false, true),
                 default,
             ]
+        );
+    }
+
+    #[test]
+    fn sgr_defaults_empty_slots_to_zero_without_changing_cursor_csi() {
+        let styled = "\x1b[1;4;44mA";
+        for (params, expected) in [
+            (";31", "\x1b[0;31m"),
+            ("31;", "\x1b[31;0m"),
+            (";31;４", ""),
+            (";31;4294967296", ""),
+        ] {
+            assert_eq!(
+                parse_document(&format!("{styled}\x1b[{params}mB")),
+                parse_document(&format!("{styled}{expected}B")),
+                "SGR {params}"
+            );
+        }
+        assert_eq!(
+            parse_document("A\nB\x1b[;2HX"),
+            parse_document("A\nB\x1b[2HX"),
+            "非 SGR 的空槽保持原解析行为"
         );
     }
 
