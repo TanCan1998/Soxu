@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use soxu_protocol::{
     ApprovalAuditRecord, ApprovalItemSnapshot, PendingUserInputAnswer, PendingUserInputRequest,
-    SessionSummary, SessionTelemetryStats, TurnMessageSnapshot,
+    SessionSummary, SessionTarget, SessionTelemetryStats, TurnMessageSnapshot,
 };
 
 use crate::timeline::model::{RetentionPolicy, RetentionSummary, TimelineSnapshot, TurnSnapshot};
@@ -114,6 +114,9 @@ pub struct SessionRuntime {
     pub(crate) sessions: BTreeMap<String, SessionTimeline>,
     pub(crate) snapshot_floor_seq: Option<u64>,
     archived_sessions: BTreeSet<String>,
+    session_targets: BTreeMap<String, SessionTarget>,
+    archived_chats: BTreeSet<String>,
+    archived_workspaces: BTreeSet<String>,
     retention: RetentionPolicy,
 }
 

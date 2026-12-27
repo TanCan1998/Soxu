@@ -841,3 +841,124 @@ fn retention_folded_turn_does_not_reparent_settled_audits() {
         assert!(runtime.sessions["s1"].inputs.is_empty());
     }
 }
+
+#[test]
+fn retention_archived_targets_clear_only_matching_sessions() {
+    for workspace in [false, true] {
+        for route in 0..3 {
+            let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+            let mut archived_session = session("s1");
+            if workspace {
+                archived_session.target = SessionTarget::Workspace {
+                    workspace_id: "q1".into(),
+                };
+            }
+            let mut active = session("active");
+            active.target = if workspace {
+                SessionTarget::QuickChat {
+                    chat_id: "q1".into(),
+                }
+            } else {
+                SessionTarget::Workspace {
+                    workspace_id: "q1".into(),
+                }
+            };
+            let mut approval = pending_approval("active-approval", 0);
+            approval.session_id = active.session_id.clone();
+            approval.target = active.target.clone();
+            let mut input = pending_question("active-input", 0);
+            input.session_id = active.session_id.clone();
+            let mut archived_approval = pending_approval("archived-approval", 1);
+            archived_approval.target = archived_session.target.clone();
+            let mut state = StateSnapshot {
+                sessions: vec![archived_session.clone(), active],
+                pending_approvals: vec![approval, archived_approval],
+                pending_inputs: vec![input, pending_question("archived-input", 1)],
+                ..StateSnapshot::default()
+            };
+            runtime.apply_snapshot(&StateSnapshot {
+                sessions: state.sessions.clone(),
+                ..StateSnapshot::default()
+            });
+            for index in 0..2 {
+                runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+                runtime.apply_event(&recorded_checkpoint(format!("checkpoint-{index}"), index));
+            }
+            runtime.reconcile_snapshot(&state, 10);
+            assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 1);
+            let event = if workspace {
+                let summary = soxu_protocol::WorkspaceSummary {
+                    workspace_id: "q1".into(),
+                    project_id: "p1".into(),
+                    project_name: "fixture".into(),
+                    display_path: "fixture".into(),
+                    branch: "main".into(),
+                    isolation: soxu_protocol::WorkspaceIsolation::Local,
+                    agent_id: "pi".into(),
+                    model_id: "gpt".into(),
+                    bucket: WorkspaceBucket::Done,
+                    summary: String::new(),
+                    diff_stat: String::new(),
+                    label: None,
+                    archived: true,
+                    needs_recovery: false,
+                    recovery_reason: None,
+                    updated_at: turn_time(2),
+                };
+                state.workspaces.push(summary.clone());
+                DaemonEvent::WorkspaceUpdated(summary)
+            } else {
+                let summary = soxu_protocol::QuickChatSummary {
+                    chat_id: "q1".into(),
+                    title: "fixture".into(),
+                    agent_id: "pi".into(),
+                    model_id: "gpt".into(),
+                    bucket: WorkspaceBucket::Done,
+                    archived: true,
+                    updated_at: turn_time(2),
+                };
+                state.quick_chats.push(summary.clone());
+                DaemonEvent::QuickChatUpdated(summary)
+            };
+            match route {
+                0 => {
+                    runtime.apply_event(&event);
+                }
+                1 => runtime.apply_snapshot(&state),
+                _ => runtime.reconcile_snapshot(&state, 20),
+            }
+            assert!(
+                !runtime.has_session("s1"),
+                "归档目标未清理：workspace={workspace}, route={route}"
+            );
+            assert!(!runtime.apply_event(&DaemonEvent::SessionUpdated(archived_session.clone())));
+            assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(2))));
+            assert!(
+                runtime
+                    .timeline_snapshot("s1")
+                    .retention_summary()
+                    .is_none()
+            );
+            assert!(runtime.pending_approval("archived-approval").is_none());
+            assert!(runtime.pending_input("archived-input").is_none());
+            assert!(runtime.pending_approval("active-approval").is_some());
+            assert!(runtime.pending_input("active-input").is_some());
+            let unarchive = match event {
+                DaemonEvent::QuickChatUpdated(mut summary) => {
+                    summary.archived = false;
+                    DaemonEvent::QuickChatUpdated(summary)
+                }
+                DaemonEvent::WorkspaceUpdated(mut summary) => {
+                    summary.archived = false;
+                    DaemonEvent::WorkspaceUpdated(summary)
+                }
+                _ => unreachable!("归档夹具仅产生两种目标更新"),
+            };
+            runtime.apply_event(&unarchive);
+            assert!(runtime.apply_event(&DaemonEvent::SessionUpdated(archived_session)));
+            assert!(runtime.sessions["s1"].messages.is_empty());
+            assert!(runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(2))));
+            assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 0);
+        }
+    }
+}

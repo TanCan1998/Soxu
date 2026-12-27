@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use soxu_protocol::{DaemonEvent, StateSnapshot, TurnMessageRole};
+use soxu_protocol::{DaemonEvent, SessionTarget, StateSnapshot, TurnMessageRole};
 
 use super::build::runtime_checkpoint;
 use super::{
@@ -63,6 +63,23 @@ impl SessionRuntime {
     }
 
     fn replace_snapshot(&mut self, snapshot: &StateSnapshot, keep_history: bool) {
+        self.archived_chats = snapshot
+            .quick_chats
+            .iter()
+            .filter(|chat| chat.archived)
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+        self.archived_workspaces = snapshot
+            .workspaces
+            .iter()
+            .filter(|workspace| workspace.archived)
+            .map(|workspace| workspace.workspace_id.clone())
+            .collect();
+        self.session_targets = snapshot
+            .sessions
+            .iter()
+            .map(|session| (session.session_id.clone(), session.target.clone()))
+            .collect();
         self.archived_sessions = snapshot
             .sessions
             .iter()
@@ -72,7 +89,7 @@ impl SessionRuntime {
         let live: BTreeSet<&str> = snapshot
             .sessions
             .iter()
-            .filter(|session| !session.archived)
+            .filter(|session| !self.is_archived(&session.session_id))
             .map(|session| session.session_id.as_str())
             .collect();
         self.sessions
@@ -88,7 +105,11 @@ impl SessionRuntime {
             .iter()
             .map(|input| (input.session_id.as_str(), input.request_id.as_str()))
             .collect();
-        for summary in snapshot.sessions.iter().filter(|session| !session.archived) {
+        for summary in snapshot
+            .sessions
+            .iter()
+            .filter(|session| live.contains(session.session_id.as_str()))
+        {
             let entry = self.sessions.entry(summary.session_id.clone()).or_default();
             if entry.summary.as_ref() != Some(summary) {
                 entry.generation = entry.generation.saturating_add(1);
@@ -161,8 +182,37 @@ impl SessionRuntime {
         }
     }
 
+    fn is_archived(&self, session_id: &str) -> bool {
+        self.archived_sessions.contains(session_id)
+            || match self.session_targets.get(session_id) {
+                Some(SessionTarget::QuickChat { chat_id }) => self.archived_chats.contains(chat_id),
+                Some(SessionTarget::Workspace { workspace_id }) => {
+                    self.archived_workspaces.contains(workspace_id)
+                }
+                None => false,
+            }
+    }
+
+    fn update_target_archive(&mut self, target: SessionTarget, archived: bool) -> bool {
+        let (ids, id) = match &target {
+            SessionTarget::QuickChat { chat_id } => (&mut self.archived_chats, chat_id),
+            SessionTarget::Workspace { workspace_id } => {
+                (&mut self.archived_workspaces, workspace_id)
+            }
+        };
+        if !archived {
+            ids.remove(id);
+            return false;
+        }
+        ids.insert(id.clone());
+        let previous_len = self.sessions.len();
+        self.sessions
+            .retain(|session_id, _| self.session_targets.get(session_id) != Some(&target));
+        self.sessions.len() != previous_len
+    }
+
     fn live_entry(&mut self, session_id: &str) -> Option<&mut SessionTimeline> {
-        if self.archived_sessions.contains(session_id) {
+        if self.is_archived(session_id) {
             return None;
         }
         Some(self.sessions.entry(session_id.to_owned()).or_default())
@@ -180,11 +230,16 @@ impl SessionRuntime {
                 true
             }
             DaemonEvent::SessionUpdated(summary) => {
+                self.session_targets
+                    .insert(summary.session_id.clone(), summary.target.clone());
                 if summary.archived {
                     let removed = self.sessions.remove(&summary.session_id).is_some();
                     return self.archived_sessions.insert(summary.session_id.clone()) || removed;
                 }
                 self.archived_sessions.remove(&summary.session_id);
+                if self.is_archived(&summary.session_id) {
+                    return self.sessions.remove(&summary.session_id).is_some();
+                }
                 let entry = self.sessions.entry(summary.session_id.clone()).or_default();
                 if entry.summary.as_ref() == Some(summary) {
                     return false;
@@ -193,6 +248,18 @@ impl SessionRuntime {
                 entry.generation = entry.generation.saturating_add(1);
                 true
             }
+            DaemonEvent::QuickChatUpdated(chat) => self.update_target_archive(
+                SessionTarget::QuickChat {
+                    chat_id: chat.chat_id.clone(),
+                },
+                chat.archived,
+            ),
+            DaemonEvent::WorkspaceUpdated(workspace) => self.update_target_archive(
+                SessionTarget::Workspace {
+                    workspace_id: workspace.workspace_id.clone(),
+                },
+                workspace.archived,
+            ),
             DaemonEvent::TurnMessageUpserted(message) => {
                 let Some(entry) = self.live_entry(&message.session_id) else {
                     return false;
