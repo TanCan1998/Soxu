@@ -1,4 +1,4 @@
-//! `Terminal` 页签渲染：工具栏、等宽黑底输出区与门控空态。
+//! `Terminal` 页签渲染：工具栏、等宽输出区与门控空态。
 
 use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px};
 use soxu_ui::{a11y::A11yExt, measure::PrepaintMeasure, scrollbar::ScrollArea};
@@ -8,7 +8,8 @@ use crate::i18n::right_panel_text as copy;
 use crate::right_panel::terminal::state::PtySessionView;
 use crate::right_panel::terminal::vt::{self, TermColor};
 use crate::right_panel::{PanelHost, RightPanelEmpty, RightPanelState, ScrollSet, widgets};
-use crate::theme::gpui_colors::Palette;
+use crate::theme::gpui_colors::{Palette, solid_hsla};
+use crate::theme::tokens::color::{dark, light};
 use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
@@ -95,11 +96,10 @@ pub(crate) fn terminal_toolbar<V: PanelHost>(
     ))
 }
 
-/// ANSI 基础色 → 当前主题色板（默认前景使用 `text_code`，ANSI 16 色使用深浅主题令牌）。
-fn term_color(color: TermColor, palette: &Palette) -> Hsla {
-    use crate::theme::tokens::color::{dark, light};
+/// ANSI 16 色使用当前主题的令牌，默认色由前景和背景分别处理。
+fn term_ansi_color(color: TermColor, palette: &Palette) -> Option<Hsla> {
     let (dark_token, light_token) = match color {
-        TermColor::Default => return palette.text_code,
+        TermColor::Default => return None,
         TermColor::Black => (dark::ANSI_BLACK, light::ANSI_BLACK),
         TermColor::Red => (dark::ANSI_RED, light::ANSI_RED),
         TermColor::Green => (dark::ANSI_GREEN, light::ANSI_GREEN),
@@ -117,11 +117,54 @@ fn term_color(color: TermColor, palette: &Palette) -> Hsla {
         TermColor::BrightCyan => (dark::ANSI_BRIGHT_CYAN, light::ANSI_BRIGHT_CYAN),
         TermColor::BrightWhite => (dark::ANSI_BRIGHT_WHITE, light::ANSI_BRIGHT_WHITE),
     };
-    crate::theme::gpui_colors::solid_hsla(if palette.is_dark {
+    Some(solid_hsla(if palette.is_dark {
         dark_token
     } else {
         light_token
-    })
+    }))
+}
+
+fn term_bg_color(color: TermColor, palette: &Palette) -> Hsla {
+    term_ansi_color(color, palette).unwrap_or(palette.surface_terminal)
+}
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let channel = |value: f32| {
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+}
+
+fn contrast_ratio(left: f32, right: f32) -> f32 {
+    (left.max(right) + 0.05) / (left.min(right) + 0.05)
+}
+
+/// 只对显式底色上的默认前景做对比度修正，不改写应用指定的 ANSI 前景色。
+fn term_color(color: TermColor, background: Option<Hsla>, palette: &Palette) -> Hsla {
+    if let Some(color) = term_ansi_color(color, palette) {
+        return color;
+    }
+    let Some(background) = background else {
+        return palette.text_code;
+    };
+    let background = relative_luminance(background);
+    if contrast_ratio(relative_luminance(palette.text_code), background) >= 4.5 {
+        return palette.text_code;
+    }
+    let dark_text = solid_hsla(dark::SURFACE_TERMINAL);
+    let light_text = solid_hsla(dark::ANSI_BRIGHT_WHITE);
+    if contrast_ratio(relative_luminance(dark_text), background)
+        >= contrast_ratio(relative_luminance(light_text), background)
+    {
+        dark_text
+    } else {
+        light_text
+    }
 }
 
 #[cfg(test)]
@@ -291,12 +334,15 @@ pub(crate) fn terminal_body<V: PanelHost>(
             .min_h(line_min_height)
             .w_full();
         for span in line {
+            let background = span.bg.map(|color| term_bg_color(color, palette));
             let glyphs = gpui::StyledText::new(span.text);
             #[cfg(test)]
             let layout = glyphs.layout().clone();
             let text = div()
                 .text_size(code_size)
-                .text_color(term_color(span.color, palette))
+                .text_color(term_color(span.color, background, palette))
+                .when_some(background, |text, color| text.bg(color))
+                .when(span.underline, |text| text.underline())
                 .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
                 .child(glyphs);
             #[cfg(test)]
@@ -380,32 +426,17 @@ impl TerminalGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::gpui_colors::solid_hsla;
-    use crate::theme::tokens::color::{dark, light};
-
-    fn luminance(color: Hsla) -> f32 {
-        let rgb = color.to_rgb();
-        let channel = |value: f32| {
-            if value <= 0.039_28 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
-    }
+    use crate::right_panel::{ListScroll, PanelScroll, RightPanelCommand};
 
     fn contrast(left: Hsla, right: Hsla) -> f32 {
-        let l1 = luminance(left);
-        let l2 = luminance(right);
-        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+        contrast_ratio(relative_luminance(left), relative_luminance(right))
     }
 
     #[test]
     fn terminal_colors_follow_theme_tokens_and_stay_readable() {
         for palette in [Palette::dark(), Palette::light()] {
             let background = palette.surface_terminal;
-            let default = term_color(TermColor::Default, &palette);
+            let default = term_color(TermColor::Default, None, &palette);
             assert_eq!(default, palette.text_code, "默认前景必须跟随主题 text_code");
             assert!(
                 contrast(default, background) >= 7.0,
@@ -485,8 +516,18 @@ mod tests {
                 } else {
                     light_token
                 });
-                let actual = term_color(color, &palette);
+                let actual = term_color(color, None, &palette);
                 assert_eq!(actual, expected, "{color:?} 必须映射到当前主题令牌");
+                assert_eq!(term_bg_color(color, &palette), expected);
+                assert_eq!(term_color(color, Some(expected), &palette), expected);
+                let on_background = term_color(TermColor::Default, Some(expected), &palette);
+                assert!(
+                    contrast(on_background, expected) >= 4.5,
+                    "{color:?} 背景上的默认前景对比度不足：{palette:?}"
+                );
+                if contrast(default, expected) >= 4.5 {
+                    assert_eq!(on_background, default);
+                }
                 if require_readable {
                     let ratio = contrast(actual, background);
                     assert!(
@@ -496,6 +537,105 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    struct TerminalFixture {
+        state: RightPanelState,
+        palette: Palette,
+        focus: gpui::FocusHandle,
+        list: ListScroll,
+        scroll: PanelScroll,
+    }
+
+    impl Render for TerminalFixture {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let scrolls = ScrollSet {
+                diff_list: &self.list,
+                diff_patch: &self.list,
+                files: &self.list,
+                scripts: &self.scroll,
+                terminal: &self.scroll,
+            };
+            terminal_body(&self.state, &self.palette, &scrolls, &self.focus, cx).size_full()
+        }
+    }
+
+    impl PanelHost for TerminalFixture {
+        fn dispatch_panel(
+            &mut self,
+            _: WorkbenchAction,
+            _: &mut gpui::Window,
+            _: &mut Context<Self>,
+        ) {
+        }
+
+        fn measure_terminal(
+            &mut self,
+            _: f32,
+            _: f32,
+            _: &mut gpui::Window,
+            _: &mut Context<Self>,
+        ) {
+        }
+
+        fn send_panel_command(
+            &mut self,
+            _: RightPanelCommand,
+            _: &mut gpui::Window,
+            _: &mut Context<Self>,
+        ) {
+        }
+    }
+
+    #[gpui::test]
+    fn terminal_sgr_paints_backgrounds_and_underline_in_both_themes(cx: &mut gpui::TestAppContext) {
+        let mut state = RightPanelState::default();
+        state.terminal.activate("sgr-fixture");
+        state
+            .terminal
+            .active_mut()
+            .expect("活动终端")
+            .buffer
+            .append(0, "\x1b[4;44mUnder\x1b[24mStill\x1b[49mPlain\x1b[107m  ");
+        let window = cx.open_window(gpui::size(px(480.0), px(200.0)), |_, cx| TerminalFixture {
+            state,
+            palette: Palette::dark(),
+            focus: cx.focus_handle(),
+            list: ListScroll::default(),
+            scroll: PanelScroll::default(),
+        });
+        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+
+        for (palette, blue, white) in [
+            (Palette::dark(), dark::ANSI_BLUE, dark::ANSI_BRIGHT_WHITE),
+            (Palette::light(), light::ANSI_BLUE, light::ANSI_BRIGHT_WHITE),
+        ] {
+            window
+                .update(cx, |fixture, _, cx| {
+                    fixture.palette = palette;
+                    cx.notify();
+                })
+                .expect("切换测试窗口的终端色板");
+            visual.run_until_parked();
+            visual.update(|window, _| {
+                let quads = window.painted_quads();
+                let blue = gpui::solid_background(solid_hsla(blue));
+                let white = gpui::solid_background(solid_hsla(white));
+                assert_eq!(
+                    quads.iter().filter(|quad| quad.background == blue).count(),
+                    2
+                );
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.background == white && quad.bounds.size.width > gpui::ScaledPixels(0.0)
+                    }),
+                    "仅空格组成的行尾色块也必须绘制"
+                );
+                let underlines = window.painted_underlines();
+                assert_eq!(underlines.len(), 1, "SGR 24 后不再绘制下划线");
+                assert!(underlines[0].bounds.size.width > gpui::ScaledPixels(0.0));
+            });
         }
     }
 }
