@@ -12,6 +12,7 @@ use soxu_protocol::{
 
 use super::support;
 use super::{ComposerEvent, ComposerMenu, ComposerView, PermissionState};
+use crate::composer::autocomplete as autocomplete_model;
 use crate::composer::draft::DRAFT_DEBOUNCE;
 use crate::composer::picker::{self, LOST_CONTROLS_HINT, LostControlsHint};
 
@@ -115,7 +116,7 @@ impl ComposerView {
         }
     }
 
-    /// 发送成功：仅当输入未被后续编辑改变时清空，避免覆盖用户新输入。
+    /// 发送成功：仅移除已发送前缀，保留后续输入及其补全。
     pub fn submit_succeeded(
         &mut self,
         session_id: &str,
@@ -130,11 +131,11 @@ impl ComposerView {
         let current = self.editor().read(cx).value().to_string();
         let next = support::strip_submitted_prefix(&current, submitted);
         if next != current {
-            self.autocomplete = None;
+            self.autocomplete = autocomplete_model::compute(&next, &self.agents);
+            self.editor().update(cx, |editor, cx| {
+                editor.set_value(next.clone(), window, cx);
+            });
         }
-        self.editor().update(cx, |editor, cx| {
-            editor.set_value(next.clone(), window, cx);
-        });
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.state.set_draft(next);
             for chip in submitted_chips {
@@ -159,10 +160,8 @@ impl ComposerView {
             self.sessionless_draft.clone()
         };
         let remaining = support::strip_submitted_prefix(&current, submitted);
-        if self.active_session.is_none() {
-            if remaining != current {
-                self.autocomplete = None;
-            }
+        if self.active_session.is_none() && remaining != current {
+            self.autocomplete = autocomplete_model::compute(&remaining, &self.agents);
             self.editor().update(cx, |editor, cx| {
                 editor.set_value(remaining.clone(), window, cx);
             });

@@ -1038,6 +1038,66 @@ fn submit_ack_clears_autocomplete_with_submitted_draft(cx: &mut TestAppContext) 
     }
 }
 
+fn exercise_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext, quick_chat: bool) {
+    let handle = open_composer(cx);
+    let events = capture_events(&handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            if quick_chat {
+                view.set_active_session(None, window, cx);
+                view.set_allow_quick_chat_submit(true, cx);
+            }
+            view.focus_editor(window, cx);
+        })
+        .expect("聚焦输入舱");
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    visual.run_until_parked();
+    visual.simulate_input("旧稿");
+    visual.simulate_keystrokes("enter");
+    assert!(matches!(
+        (quick_chat, events.borrow().as_slice()),
+        (false, [ComposerEvent::Submit { text, .. }])
+            | (true, [ComposerEvent::SubmitQuickChat { text, .. }]) if text == "旧稿"
+    ));
+    visual.simulate_input("\n/pl");
+    composer_bounds(visual, "composer-autocomplete-surface");
+    handle
+        .update(visual, |view, window, cx| {
+            assert_eq!(view.draft_text(cx), "旧稿\n/pl");
+            if quick_chat {
+                view.quick_chat_submit_succeeded("旧稿", &[], window, cx);
+            } else {
+                view.submit_succeeded("s1", "旧稿", &[], window, cx);
+            }
+            assert_eq!(view.draft_text(cx), "\n/pl");
+            assert_eq!(
+                view.autocomplete.as_ref().map(|auto| auto.query.as_str()),
+                Some("/pl"),
+                "迟到回执不得清除新补全"
+            );
+        })
+        .expect("处理迟到回执");
+    visual.run_until_parked();
+    composer_bounds(visual, "composer-autocomplete-surface");
+    visual.simulate_keystrokes("enter");
+    handle
+        .read_with(visual, |view, cx| {
+            assert_eq!(view.draft_text(cx), "\n/plan ")
+        })
+        .expect("回车确认候选");
+    assert_eq!(events.borrow().len(), 1, "确认候选不得再次发送");
+}
+
+#[gpui::test]
+fn session_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext) {
+    exercise_late_ack_preserves_new_autocomplete(cx, false);
+}
+
+#[gpui::test]
+fn quick_chat_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext) {
+    exercise_late_ack_preserves_new_autocomplete(cx, true);
+}
+
 /// 把窗口推进到几何稳定的一帧：文本块与控件需要完成宽度测量。
 fn settle_frames(visual: &mut VisualTestContext) {
     for _ in 0..3 {
