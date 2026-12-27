@@ -1024,23 +1024,33 @@ fn submit_ack_clears_autocomplete_with_submitted_draft(cx: &mut TestAppContext) 
                 if quick_chat {
                     view.set_active_session(None, window, cx);
                 }
-                for (submitted, remaining) in [("#旧稿", "#文"), ("#文", "")] {
-                    seed_submit_draft(view, "#文", window, cx);
-                    assert!(view.autocomplete.is_some());
+                for (current, submitted, remaining, query) in [
+                    ("#文", "#旧稿", "#文", Some("#文")),
+                    ("#文", "#文", "", None),
+                    ("#文", "#", "文", None),
+                    ("旧稿/pl", "旧稿", "/pl", Some("/pl")),
+                ] {
+                    seed_submit_draft(view, current, window, cx);
                     if quick_chat {
                         view.quick_chat_submit_succeeded(submitted, &[], window, cx);
                     } else {
                         view.submit_succeeded("s1", submitted, &[], window, cx);
                     }
                     assert_eq!(view.draft_text(cx), remaining);
-                    assert_eq!(view.autocomplete.is_some(), !remaining.is_empty());
+                    assert_eq!(
+                        view.autocomplete.as_ref().map(|auto| auto.query.as_str()),
+                        query
+                    );
                 }
             })
             .expect("提交成功回执应清理已发送草稿及其补全");
     }
 }
 
-fn exercise_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext, quick_chat: bool) {
+fn open_composer_with_submission_in_flight(
+    cx: &mut TestAppContext,
+    quick_chat: bool,
+) -> (WindowHandle<ComposerView>, EventLog) {
     let handle = open_composer(cx);
     let events = capture_events(&handle, cx);
     handle
@@ -1049,6 +1059,9 @@ fn exercise_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext, quick_c
                 view.set_active_session(None, window, cx);
                 view.set_allow_quick_chat_submit(true, cx);
             }
+            let mut unavailable = agent("pi", true, false);
+            unavailable.supported_models.clear();
+            view.agents = vec![unavailable, agent("codex", true, false)];
             view.focus_editor(window, cx);
         })
         .expect("聚焦输入舱");
@@ -1061,25 +1074,44 @@ fn exercise_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext, quick_c
         (false, [ComposerEvent::Submit { text, .. }])
             | (true, [ComposerEvent::SubmitQuickChat { text, .. }]) if text == "旧稿"
     ));
-    visual.simulate_input("\n/pl");
-    composer_bounds(visual, "composer-autocomplete-surface");
+    (handle, events)
+}
+
+fn acknowledge_old_draft(
+    handle: WindowHandle<ComposerView>,
+    visual: &mut VisualTestContext,
+    quick_chat: bool,
+    remaining: &str,
+) {
     handle
         .update(visual, |view, window, cx| {
-            assert_eq!(view.draft_text(cx), "旧稿\n/pl");
+            assert_eq!(view.draft_text(cx), format!("旧稿{remaining}"));
             if quick_chat {
                 view.quick_chat_submit_succeeded("旧稿", &[], window, cx);
             } else {
                 view.submit_succeeded("s1", "旧稿", &[], window, cx);
             }
-            assert_eq!(view.draft_text(cx), "\n/pl");
+            assert_eq!(view.draft_text(cx), remaining);
+        })
+        .expect("处理迟到回执");
+    visual.run_until_parked();
+}
+
+fn exercise_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext, quick_chat: bool) {
+    let (handle, events) = open_composer_with_submission_in_flight(cx, quick_chat);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    visual.simulate_input("\n/pl");
+    composer_bounds(visual, "composer-autocomplete-surface");
+    acknowledge_old_draft(handle, visual, quick_chat, "\n/pl");
+    handle
+        .read_with(visual, |view, _| {
             assert_eq!(
                 view.autocomplete.as_ref().map(|auto| auto.query.as_str()),
                 Some("/pl"),
                 "迟到回执不得清除新补全"
             );
         })
-        .expect("处理迟到回执");
-    visual.run_until_parked();
+        .expect("读取剩余草稿的补全");
     composer_bounds(visual, "composer-autocomplete-surface");
     visual.simulate_keystrokes("enter");
     handle
@@ -1098,6 +1130,89 @@ fn session_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext) {
 #[gpui::test]
 fn quick_chat_late_ack_preserves_new_autocomplete(cx: &mut TestAppContext) {
     exercise_late_ack_preserves_new_autocomplete(cx, true);
+}
+
+#[gpui::test]
+fn late_ack_preserves_autocomplete_selection(cx: &mut TestAppContext) {
+    let confirmed_candidates = [false, true].map(|quick_chat| {
+        let (handle, events) = open_composer_with_submission_in_flight(cx, quick_chat);
+        let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+        visual.simulate_input("\n@");
+        composer_bounds(visual, "composer-autocomplete-surface");
+        visual.simulate_keystrokes("down");
+        handle
+            .read_with(visual, |view, _| {
+                assert_eq!(
+                    view.autocomplete
+                        .as_ref()
+                        .and_then(Autocomplete::selected_value),
+                    Some("codex")
+                );
+            })
+            .expect("方向键选中第二项");
+        acknowledge_old_draft(handle, visual, quick_chat, "\n@");
+        composer_bounds(visual, "composer-autocomplete-surface");
+        let selected = handle
+            .read_with(visual, |view, _| {
+                view.autocomplete
+                    .as_ref()
+                    .and_then(Autocomplete::selected_value)
+                    .map(str::to_owned)
+            })
+            .expect("读取回执后的高亮项");
+        visual.simulate_keystrokes("enter");
+        assert_eq!(events.borrow().len(), 1, "确认候选不得再次发送");
+        let (draft, handoff) = handle
+            .read_with(visual, |view, cx| {
+                let handoff = view.current_session().and_then(|session| {
+                    session
+                        .state
+                        .handoff
+                        .selection()
+                        .map(|selection| selection.target_agent.clone())
+                });
+                (view.draft_text(cx), handoff)
+            })
+            .expect("读取确认候选后的草稿和移交目标");
+        (selected, draft, handoff)
+    });
+    assert_eq!(
+        confirmed_candidates,
+        [
+            (
+                Some("codex".to_owned()),
+                "\n".to_owned(),
+                Some("codex".to_owned())
+            ),
+            (Some("codex".to_owned()), "\n".to_owned(), None),
+        ],
+        "普通会话和快速对话都应确认有可用模型的第二项，而非保留未替换的 @"
+    );
+}
+
+#[gpui::test]
+fn late_ack_preserves_autocomplete_dismissal(cx: &mut TestAppContext) {
+    let stays_closed = [false, true].map(|quick_chat| {
+        let (handle, _events) = open_composer_with_submission_in_flight(cx, quick_chat);
+        let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+        visual.simulate_input("\n@");
+        composer_bounds(visual, "composer-autocomplete-surface");
+        visual.simulate_keystrokes("escape");
+        assert!(
+            visual
+                .debug_bounds("composer-autocomplete-surface")
+                .is_none()
+        );
+        acknowledge_old_draft(handle, visual, quick_chat, "\n@");
+        let autocomplete_cleared = handle
+            .read_with(visual, |view, _| view.autocomplete.is_none())
+            .expect("读取 Esc 关闭后的补全状态");
+        autocomplete_cleared
+            && visual
+                .debug_bounds("composer-autocomplete-surface")
+                .is_none()
+    });
+    assert_eq!(stays_closed, [true, true], "迟到回执不得重开已关闭的浮层");
 }
 
 /// 把窗口推进到几何稳定的一帧：文本块与控件需要完成宽度测量。

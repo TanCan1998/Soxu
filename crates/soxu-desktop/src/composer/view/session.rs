@@ -131,7 +131,7 @@ impl ComposerView {
         let current = self.editor().read(cx).value().to_string();
         let next = support::strip_submitted_prefix(&current, submitted);
         if next != current {
-            self.autocomplete = autocomplete_model::compute(&next, &self.agents);
+            self.sync_autocomplete_after_ack(&current, &next);
             self.editor().update(cx, |editor, cx| {
                 editor.set_value(next.clone(), window, cx);
             });
@@ -161,7 +161,7 @@ impl ComposerView {
         };
         let remaining = support::strip_submitted_prefix(&current, submitted);
         if self.active_session.is_none() && remaining != current {
-            self.autocomplete = autocomplete_model::compute(&remaining, &self.agents);
+            self.sync_autocomplete_after_ack(&current, &remaining);
             self.editor().update(cx, |editor, cx| {
                 editor.set_value(remaining.clone(), window, cx);
             });
@@ -171,6 +171,13 @@ impl ComposerView {
             self.sessionless_chips.remove(&chip.id);
         }
         cx.notify();
+    }
+
+    fn sync_autocomplete_after_ack(&mut self, current: &str, remaining: &str) {
+        let next = autocomplete_model::compute(remaining, &self.agents);
+        if remaining.is_empty() || next != autocomplete_model::compute(current, &self.agents) {
+            self.autocomplete = next;
+        }
     }
 
     /// 发送失败（原始外部文本）：草稿原样保留，只更新内联状态。
