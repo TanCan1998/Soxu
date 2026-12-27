@@ -393,3 +393,29 @@ fn retention_merges_prior_and_new_drops_into_one_row() {
     assert_eq!(snapshot.turns()[1].first_row, 3);
     assert_eq!(snapshot.turn_tops()[1], snapshot.metrics().top_of(3));
 }
+
+#[test]
+fn retention_discards_interaction_targets_for_folded_rows() {
+    let (turns, rows) = fixture(3, 8);
+    let targets = (0..3)
+        .map(|id| {
+            (
+                id,
+                TimelineRowTarget::Checkpoint {
+                    checkpoint_id: id.to_string(),
+                },
+            )
+        })
+        .collect();
+    let snapshot = TimelineSnapshot::new_with_retention(
+        turns,
+        rows,
+        None,
+        targets,
+        RetentionPolicy::new(1, usize::MAX),
+        TurnPins::default(),
+    );
+    assert!(snapshot.target(0).is_none());
+    assert!(snapshot.target(1).is_none());
+    assert!(snapshot.target(2).is_some());
+}

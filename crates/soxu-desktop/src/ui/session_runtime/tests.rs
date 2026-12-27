@@ -660,6 +660,7 @@ fn retention_pins_pending_turns_until_settlement() {
     );
 
     runtime.apply_event(&resolved_approval("approval"));
+    assert!(!runtime.sessions["s1"].messages.contains_key("turn-0"));
     runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(4)));
     assert!(
         runtime.sessions["s1"]
@@ -669,6 +670,7 @@ fn retention_pins_pending_turns_until_settlement() {
     );
     assert!(runtime.sessions["s1"].messages.contains_key("turn-1"));
     runtime.apply_event(&submitted_question("question"));
+    assert_eq!(runtime.sessions["s1"].messages.len(), 1);
     runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(5)));
     let snapshot = runtime.timeline_snapshot("s1");
     assert_eq!(runtime.sessions["s1"].messages.len(), 1);
@@ -840,6 +842,28 @@ fn retention_folded_turn_does_not_reparent_settled_audits() {
         assert!(runtime.sessions["s1"].submitted_inputs.is_empty());
         assert!(runtime.sessions["s1"].inputs.is_empty());
     }
+}
+
+#[test]
+fn retention_reconcile_releases_pins_without_more_messages() {
+    let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+    runtime.apply_event(&DaemonEvent::SessionUpdated(session("s1")));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(0)));
+    runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval("old", 0)));
+    runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question("old", 0)));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(1)));
+    assert_eq!(runtime.sessions["s1"].messages.len(), 2);
+    runtime.reconcile_snapshot(
+        &StateSnapshot {
+            sessions: vec![session("s1")],
+            ..StateSnapshot::default()
+        },
+        10,
+    );
+    assert_eq!(runtime.sessions["s1"].messages.len(), 1);
+    runtime.apply_event(&resolved_approval("old"));
+    runtime.apply_event(&submitted_question("old"));
+    assert_eq!(runtime.timeline_snapshot("s1").rows().len(), 2);
 }
 
 #[test]

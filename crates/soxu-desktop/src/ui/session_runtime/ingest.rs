@@ -180,6 +180,9 @@ impl SessionRuntime {
                 entry.inputs.insert(input.request_id.clone(), input.clone());
             }
         }
+        for entry in self.sessions.values_mut() {
+            entry.prune_turns(self.retention);
+        }
     }
 
     fn is_archived(&self, session_id: &str) -> bool {
@@ -386,6 +389,7 @@ impl SessionRuntime {
                     changed = true;
                 }
                 entry.trim_approvals();
+                entry.prune_turns(policy);
                 changed
             }
             DaemonEvent::UserInputRequested(input) => {
@@ -428,6 +432,7 @@ impl SessionRuntime {
                             .submitted_inputs
                             .insert(answer.request_id.clone(), answer.clone());
                         entry.trim_inputs();
+                        entry.prune_turns(policy);
                         return true;
                     }
                     if entry.submitted_inputs.get(&answer.request_id) == Some(answer) {

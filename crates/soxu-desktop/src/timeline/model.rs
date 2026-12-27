@@ -20,7 +20,7 @@
 //!
 //! 本模块保留快照本身，并把上述类型原样再导出，保证既有 `model::*` 路径不漂移。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::timeline::retention::apply_retention;
@@ -146,10 +146,14 @@ impl TimelineSnapshot {
         turns: Vec<TurnSnapshot>,
         rows: Vec<TimelineRow>,
         live_steps: Option<String>,
-        targets: BTreeMap<RowId, TimelineRowTarget>,
+        mut targets: BTreeMap<RowId, TimelineRowTarget>,
         retention: RetentionStats,
         retention_summary: Option<RetentionSummary>,
     ) -> Self {
+        if !targets.is_empty() {
+            let retained_ids: BTreeSet<_> = rows.iter().map(|row| row.id).collect();
+            targets.retain(|id, _| retained_ids.contains(id));
+        }
         let metrics =
             RowMetrics::from_heights(rows.iter().map(TimelineRow::estimated_height_px).collect());
         let turn_tops = turns
