@@ -460,6 +460,7 @@ impl SessionRuntime {
                     .checkpoints
                     .insert(runtime.checkpoint_id.clone(), runtime);
                 entry.trim_checkpoints();
+                entry.prune_turns(policy);
                 true
             }
             DaemonEvent::ErrorRaised { session_id, error } => {

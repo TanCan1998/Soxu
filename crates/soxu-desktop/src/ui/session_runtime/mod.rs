@@ -235,17 +235,8 @@ impl SessionTimeline {
             .sum()
     }
 
-    fn prune_turns(&mut self, policy: RetentionPolicy) {
-        let mut turns = self.turn_usage.len();
-        let mut bytes = self.estimated_message_bytes();
-        if turns <= policy.max_turns && bytes <= policy.max_bytes {
-            return;
-        }
-        let Some((&latest, _)) = self.turn_usage.last_key_value() else {
-            return;
-        };
-        let pinned: BTreeSet<_> = self
-            .approvals
+    fn pending_turns(&self) -> BTreeSet<u32> {
+        self.approvals
             .values()
             .map(|approval| approval.created_at)
             .chain(
@@ -254,17 +245,46 @@ impl SessionTimeline {
                     .filter(|(id, _)| !self.submitted_inputs.contains_key(*id))
                     .map(|(_, input)| input.created_at),
             )
-            .map(|created_at| turn_for(self.messages.values(), latest, created_at))
+            .map(|created_at| self.request_turn(created_at))
+            .collect()
+    }
+
+    fn prune_turns(&mut self, policy: RetentionPolicy) {
+        let mut costs: BTreeMap<_, _> = self
+            .turn_usage
+            .iter()
+            .map(|(&index, usage)| (index, usage.bytes + size_of::<TurnSnapshot>()))
             .collect();
+        let mut bytes = self.estimated_message_bytes();
+        for checkpoint in self.checkpoints.values() {
+            let cost = size_of::<RuntimeCheckpoint>()
+                + checkpoint.checkpoint_id.capacity() * 2
+                + checkpoint.commit_oid.capacity()
+                + checkpoint.coverage_note.capacity();
+            let turn_cost = costs.entry(checkpoint.turn_index).or_insert_with(|| {
+                bytes += size_of::<TurnSnapshot>();
+                size_of::<TurnSnapshot>()
+            });
+            *turn_cost += cost;
+            bytes += cost;
+        }
+        let mut turns = costs.len();
+        if turns <= policy.max_turns && bytes <= policy.max_bytes {
+            return;
+        }
+        let Some((&latest, _)) = costs.last_key_value() else {
+            return;
+        };
+        let pinned = self.pending_turns();
         let mut folded = BTreeSet::new();
-        for (&turn_index, usage) in self.turn_usage.range(..latest) {
+        for (&turn_index, &cost) in costs.range(..latest) {
             if turns <= policy.max_turns && bytes <= policy.max_bytes {
                 break;
             }
             if !pinned.contains(&turn_index) {
                 folded.insert(turn_index);
                 turns -= 1;
-                bytes -= usage.bytes + size_of::<TurnSnapshot>();
+                bytes -= cost;
             }
         }
         if folded.is_empty() {
@@ -342,14 +362,39 @@ impl SessionTimeline {
     }
 
     fn trim_checkpoints(&mut self) {
-        if self.checkpoints.len() > MAX_CHECKPOINTS
-            && let Some((id, _)) = self
-                .checkpoints
-                .iter()
-                .min_by_key(|(id, checkpoint)| (checkpoint.turn_index, *id))
+        if self.checkpoints.len() <= MAX_CHECKPOINTS {
+            return;
+        }
+        let pinned = self.pending_turns();
+        let mut counts = BTreeMap::<u32, usize>::new();
+        for checkpoint in self.checkpoints.values() {
+            *counts.entry(checkpoint.turn_index).or_default() += 1;
+        }
+        let latest = counts
+            .last_key_value()
+            .map(|(index, _)| *index)
+            .into_iter()
+            .chain(self.turn_usage.last_key_value().map(|(index, _)| *index))
+            .max();
+        if let Some((id, checkpoint)) = self
+            .checkpoints
+            .iter()
+            .filter(|(_, checkpoint)| {
+                let index = checkpoint.turn_index;
+                self.turn_usage.contains_key(&index) || counts[&index] > 1 || latest != Some(index)
+            })
+            .min_by_key(|(id, checkpoint)| (checkpoint.turn_index, *id))
         {
             let id = id.clone();
-            self.checkpoints.remove(&id);
+            let index = checkpoint.turn_index;
+            if !self.turn_usage.contains_key(&index)
+                && counts[&index] == 1
+                && !pinned.contains(&index)
+            {
+                self.fold_turns(&BTreeSet::from([index]));
+            } else {
+                self.checkpoints.remove(&id);
+            }
         }
     }
 }

@@ -843,6 +843,44 @@ fn retention_folded_turn_does_not_reparent_settled_audits() {
 }
 
 #[test]
+fn retention_counts_independent_checkpoint_turns_once() {
+    for mixed in [true, false] {
+        let mut runtime = SessionRuntime::new();
+        for index in 0..1200 {
+            if mixed && index % 100 == 0 {
+                runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+                runtime.apply_event(&recorded_checkpoint(format!("extra-{index}"), index));
+            }
+            runtime.apply_event(&recorded_checkpoint(format!("checkpoint-{index}"), index));
+        }
+        let snapshot = runtime.timeline_snapshot("s1");
+        assert_eq!(snapshot.dropped_turns(), 700);
+        assert_eq!(snapshot.retained_turns(), 500);
+        assert_eq!(snapshot.turns()[0].index, 700);
+        assert_eq!(
+            snapshot.retention_summary(),
+            Some(&RetentionSummary {
+                dropped_turns: 700,
+                first_dropped_index: 0,
+                last_dropped_index: 699,
+            })
+        );
+        assert!(!runtime.apply_event(&recorded_checkpoint("late".into(), 100)));
+        assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(101))));
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 700);
+    }
+
+    let mut runtime = SessionRuntime::with_retention(RetentionPolicy::unlimited());
+    for index in 0..600 {
+        runtime.apply_event(&recorded_checkpoint(format!("checkpoint-{index}"), index));
+    }
+    let snapshot = runtime.timeline_snapshot("s1");
+    assert_eq!(runtime.sessions["s1"].checkpoints.len(), MAX_CHECKPOINTS);
+    assert_eq!(snapshot.dropped_turns(), 600 - MAX_CHECKPOINTS);
+    assert_eq!(snapshot.retained_turns(), MAX_CHECKPOINTS);
+}
+
+#[test]
 fn retention_archived_targets_clear_only_matching_sessions() {
     for workspace in [false, true] {
         for route in 0..3 {
