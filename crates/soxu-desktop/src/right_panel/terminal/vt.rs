@@ -264,7 +264,10 @@ impl VtState {
         }
     }
 
-    fn csi(&mut self, params: &str, final_byte: char) {
+    fn csi(&mut self, params: &str, final_byte: char, visible: bool) {
+        if !visible && final_byte != 'm' {
+            return;
+        }
         let Some(numbers) = params
             .split(';')
             .filter(|part| !part.is_empty())
@@ -286,7 +289,9 @@ impl VtState {
                 .unwrap_or(default)
         };
         let row = self.row;
-        self.ensure_line(row);
+        if visible {
+            self.ensure_line(row);
+        }
         match final_byte {
             'm' => self.apply_sgr(&numbers),
             'K' => self.erase_in_line(numbers.first().copied().unwrap_or(0)),
@@ -351,16 +356,21 @@ impl VtState {
 /// **仍未支持**（诚实声明）：滚动区 `ESC[r]`、
 /// 全屏程序的绝对重绘（`vim`/`top` 画面不能正确复现）、256 色和真彩色。
 pub fn parse_document(input: &str) -> Vec<TermLine> {
+    parse_chars(input.chars().map(|ch| (true, ch)))
+}
+
+/// 共用转义扫描，窗口之前只推进 SGR，不创建行或移动窗口内的光标。
+fn parse_chars(input: impl Iterator<Item = (bool, char)>) -> Vec<TermLine> {
     let mut state = VtState::default();
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
+    let mut chars = input.peekable();
+    while let Some((visible, ch)) = chars.next() {
         match ch {
             '\u{1b}' => match chars.peek() {
-                Some('[') => {
+                Some((_, '[')) => {
                     chars.next();
                     let mut body = String::new();
                     let mut final_byte = None;
-                    for next in chars.by_ref() {
+                    for (_, next) in chars.by_ref() {
                         let code = u32::from(next);
                         if (0x40..=0x7e).contains(&code) {
                             final_byte = Some(next);
@@ -369,12 +379,12 @@ pub fn parse_document(input: &str) -> Vec<TermLine> {
                         body.push(next);
                     }
                     if let Some(final_byte) = final_byte {
-                        state.csi(&body, final_byte);
+                        state.csi(&body, final_byte, visible);
                     }
                 }
-                Some(']') => {
+                Some((_, ']')) => {
                     chars.next();
-                    for next in chars.by_ref() {
+                    for (_, next) in chars.by_ref() {
                         if next == '\u{7}' {
                             break;
                         }
@@ -385,6 +395,7 @@ pub fn parse_document(input: &str) -> Vec<TermLine> {
                 }
                 None => {}
             },
+            _ if !visible => {}
             '\r' => state.carriage_return(),
             '\n' => state.new_line(),
             '\u{8}' | '\u{7f}' => state.backspace(),
@@ -396,14 +407,22 @@ pub fn parse_document(input: &str) -> Vec<TermLine> {
     state.lines
 }
 
-/// 渲染窗口：只取最后 [`TERMINAL_RENDER_MAX_LINES`] 行再解析（避免每帧全量解析）。
+/// 渲染窗口：只为最后 [`TERMINAL_RENDER_MAX_LINES`] 个输入行构建单元。
 ///
+/// 先前行只回放 SGR；同一个扫描器消费跨裁切边界的转义序列。
 /// 裁掉行尾没有背景和下划线的空白；带背景或下划线的空格仍占列并绘制。
 pub fn render_lines(buffer: &str) -> Vec<Vec<TermSpan>> {
-    let lines: Vec<&str> = buffer.lines().collect();
-    let start = lines.len().saturating_sub(TERMINAL_RENDER_MAX_LINES);
-    let slice = lines[start..].join("\n");
-    let document = parse_document(&slice);
+    let start = buffer
+        .lines()
+        .count()
+        .saturating_sub(TERMINAL_RENDER_MAX_LINES);
+    let chars = buffer.lines().enumerate().flat_map(|(row, line)| {
+        (row > 0)
+            .then_some((row > start, '\n'))
+            .into_iter()
+            .chain(line.chars().map(move |ch| (row >= start, ch)))
+    });
+    let document = parse_chars(chars);
     document
         .iter()
         .map(|line| {
@@ -440,6 +459,33 @@ pub fn render_lines(buffer: &str) -> Vec<Vec<TermSpan>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_window_carries_sgr_without_materializing_prefix() {
+        let visible = "visible\n".repeat(TERMINAL_RENDER_MAX_LINES - 1);
+        let buffer = format!("\x1b[1;4;31;44mhead\x1b[4096;4096H\r\n{visible}\x1b[0mend\r\n");
+        let lines = render_lines(&buffer);
+        assert_eq!(lines.len(), TERMINAL_RENDER_MAX_LINES);
+        for line in &lines[..TERMINAL_RENDER_MAX_LINES - 1] {
+            let [span] = line.as_slice() else {
+                panic!("窗口内应只有一个样式段：{line:?}");
+            };
+            assert_eq!(span.text, "visible");
+            assert_eq!(span.color, TermColor::Red);
+            assert_eq!(span.bg, Some(TermColor::Blue));
+            assert!(span.bold && span.underline);
+        }
+        assert_eq!(lines.last(), render_lines("end").first());
+    }
+
+    #[test]
+    fn render_window_ignores_fake_sgr_in_osc_crossing_cutoff() {
+        let visible = "tail\n".repeat(TERMINAL_RENDER_MAX_LINES - 1);
+        let buffer = format!("\x1b[44mhead\x1b]0;title\n\x1b[4;41m\x07first\n{visible}");
+        let lines = render_lines(&buffer);
+        assert_eq!(lines.len(), TERMINAL_RENDER_MAX_LINES);
+        assert_eq!(lines.first(), render_lines("\x1b[44mfirst").first());
+    }
 
     #[test]
     fn sgr_maps_all_background_codes() {
