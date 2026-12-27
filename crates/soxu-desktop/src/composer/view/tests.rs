@@ -983,7 +983,7 @@ fn seed_submit_draft(
 }
 
 #[gpui::test]
-fn send_button_clears_visible_autocomplete_in_both_composer_modes(cx: &mut TestAppContext) {
+fn send_button_clears_autocomplete_only_when_composer_owns_submission(cx: &mut TestAppContext) {
     for quick_chat in [false, true] {
         let handle = open_composer(cx);
         let events = capture_events(&handle, cx);
@@ -1005,10 +1005,12 @@ fn send_button_clears_visible_autocomplete_in_both_composer_modes(cx: &mut TestA
             (false, [ComposerEvent::Submit { text, .. }])
                 | (true, [ComposerEvent::SubmitQuickChat { text, .. }]) if text == "/plan"
         ));
-        assert!(
+        assert_eq!(
             visual
                 .debug_bounds("composer-autocomplete-surface")
-                .is_none()
+                .is_some(),
+            quick_chat,
+            "快速对话补全应等宿主受理后才关闭"
         );
     }
 }

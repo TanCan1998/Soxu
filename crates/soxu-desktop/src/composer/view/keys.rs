@@ -107,15 +107,12 @@ impl ComposerView {
         self.active_session.is_none() && self.allow_quick_chat_submit
     }
 
-    pub(crate) fn emit_quick_chat_submit(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn emit_quick_chat_submit(&self, text: String, cx: &mut Context<Self>) {
         if text.trim().is_empty() || self.editor().read(cx).marked_text_range(cx).is_some() {
             return;
         }
         if !Self::can_send_connected(self.connected(), cx) {
             return;
-        }
-        if self.autocomplete.take().is_some() {
-            cx.notify();
         }
         cx.emit(ComposerEvent::SubmitQuickChat {
             text,
