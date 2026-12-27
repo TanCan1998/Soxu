@@ -21,7 +21,7 @@ mod ingest;
 #[cfg(test)]
 mod tests;
 
-use build::{build_snapshot, turn_for};
+use build::build_snapshot;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RuntimeCheckpoint {
@@ -30,6 +30,7 @@ pub(crate) struct RuntimeCheckpoint {
     commit_oid: String,
     changed_files: u32,
     coverage_note: String,
+    created_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// 单会话仅保留最近移出待办或迟到的 64 条未结算原载荷。
@@ -37,6 +38,7 @@ const MAX_AWAITING_SETTLEMENT: usize = 64;
 const MAX_SETTLED_APPROVALS: usize = 256;
 const MAX_SETTLED_INPUTS: usize = 256;
 const MAX_CHECKPOINTS: usize = 512;
+const MAX_FOLDED_RANGES: usize = 128;
 
 #[derive(Debug)]
 pub(crate) enum AwaitingSettlement {
@@ -50,6 +52,32 @@ impl AwaitingSettlement {
             Self::Approval(approval) => (true, &approval.approval_id),
             Self::Input(input) => (false, &input.request_id),
         }
+    }
+
+    fn created_at(&self) -> chrono::DateTime<chrono::Utc> {
+        match self {
+            Self::Approval(approval) => approval.created_at,
+            Self::Input(input) => input.created_at,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum AwaitingLookup {
+    Found(Box<AwaitingSettlement>),
+    Discarded,
+    Missing,
+}
+
+#[derive(Debug)]
+struct AwaitingRequest {
+    request: AwaitingSettlement,
+    covered: bool,
+}
+
+impl AwaitingRequest {
+    fn key(&self) -> (bool, &str) {
+        self.request.key()
     }
 }
 
@@ -66,14 +94,13 @@ pub(crate) struct SessionTimeline {
     turn_usage: BTreeMap<u32, TurnUsage>,
     pruned_summary: Option<RetentionSummary>,
     folded_ranges: BTreeMap<u32, u32>,
+    folded_floor: Option<u32>,
     pub(crate) approvals: BTreeMap<String, ApprovalItemSnapshot>,
-    pub(crate) awaiting_settlement: VecDeque<AwaitingSettlement>,
+    awaiting_settlement: VecDeque<AwaitingRequest>,
     pub(crate) resolved_approvals: BTreeMap<String, ApprovalItemSnapshot>,
     pub(crate) approval_audits: BTreeMap<String, ApprovalAuditRecord>,
-    settled_approval_turns: BTreeMap<String, u32>,
     pub(crate) inputs: BTreeMap<String, PendingUserInputRequest>,
     pub(crate) submitted_inputs: BTreeMap<String, PendingUserInputAnswer>,
-    submitted_input_turns: BTreeMap<String, u32>,
     pub(crate) checkpoints: BTreeMap<String, RuntimeCheckpoint>,
     pub(crate) telemetry: SessionTelemetryStats,
     pub(crate) last_error: Option<String>,
@@ -81,7 +108,7 @@ pub(crate) struct SessionTimeline {
 }
 
 impl SessionTimeline {
-    pub(crate) fn remember(&mut self, request: AwaitingSettlement) {
+    fn remember(&mut self, request: AwaitingSettlement, covered: bool) {
         if self
             .awaiting_settlement
             .iter()
@@ -92,19 +119,28 @@ impl SessionTimeline {
         if self.awaiting_settlement.len() == MAX_AWAITING_SETTLEMENT {
             self.awaiting_settlement.pop_front();
         }
-        self.awaiting_settlement.push_back(request);
+        self.awaiting_settlement
+            .push_back(AwaitingRequest { request, covered });
     }
 
-    pub(crate) fn take_awaiting(
-        &mut self,
-        is_approval: bool,
-        id: &str,
-    ) -> Option<AwaitingSettlement> {
-        let index = self
+    pub(crate) fn take_awaiting(&mut self, is_approval: bool, id: &str) -> AwaitingLookup {
+        let Some(index) = self
             .awaiting_settlement
             .iter()
-            .position(|item| item.key() == (is_approval, id))?;
-        self.awaiting_settlement.remove(index)
+            .position(|item| item.key() == (is_approval, id))
+        else {
+            return AwaitingLookup::Missing;
+        };
+        let Some(item) = self.awaiting_settlement.remove(index) else {
+            return AwaitingLookup::Missing;
+        };
+        if item.covered
+            && self.pruned_summary.is_some()
+            && self.turn_for_time(item.request.created_at()).is_none()
+        {
+            return AwaitingLookup::Discarded;
+        }
+        AwaitingLookup::Found(Box::new(item.request))
     }
 }
 
@@ -188,26 +224,48 @@ impl SessionTimeline {
             .range(..=turn_index)
             .next_back()
             .is_some_and(|(_, end)| turn_index <= *end)
+            || (self.folded_floor.is_some_and(|floor| turn_index <= floor)
+                && !self.turn_usage.contains_key(&turn_index)
+                && !self
+                    .checkpoints
+                    .values()
+                    .any(|checkpoint| checkpoint.turn_index == turn_index))
     }
 
     fn record_folded(&mut self, turn_index: u32) {
         if self.is_folded(turn_index) {
             return;
         }
-        let mut start = turn_index;
-        let mut end = turn_index;
-        if let Some((&previous, &previous_end)) = self.folded_ranges.range(..turn_index).next_back()
-            && previous_end.checked_add(1) == Some(turn_index)
-        {
-            start = previous;
-            self.folded_ranges.remove(&previous);
+        if self.folded_floor.is_none_or(|floor| turn_index > floor) {
+            let mut start = turn_index;
+            let mut end = turn_index;
+            if let Some((&previous, &previous_end)) =
+                self.folded_ranges.range(..turn_index).next_back()
+                && previous_end.checked_add(1) == Some(turn_index)
+            {
+                start = previous;
+                self.folded_ranges.remove(&previous);
+            }
+            if let Some(next) = turn_index.checked_add(1)
+                && let Some(next_end) = self.folded_ranges.remove(&next)
+            {
+                end = next_end;
+            }
+            self.folded_ranges.insert(start, end);
+            let limit = if self.folded_floor.is_some() {
+                MAX_FOLDED_RANGES - 1
+            } else {
+                MAX_FOLDED_RANGES
+            };
+            if self.folded_ranges.len() > limit {
+                while self.folded_ranges.len() >= MAX_FOLDED_RANGES {
+                    if let Some((_, end)) = self.folded_ranges.pop_first() {
+                        self.folded_floor =
+                            Some(self.folded_floor.map_or(end, |floor| floor.max(end)));
+                    }
+                }
+            }
         }
-        if let Some(next) = turn_index.checked_add(1)
-            && let Some(next_end) = self.folded_ranges.remove(&next)
-        {
-            end = next_end;
-        }
-        self.folded_ranges.insert(start, end);
         let summary = RetentionSummary {
             dropped_turns: 1,
             first_dropped_index: turn_index as usize,
@@ -220,12 +278,26 @@ impl SessionTimeline {
         }
     }
 
-    fn request_turn(&self, created_at: chrono::DateTime<chrono::Utc>) -> u32 {
-        let latest = self
-            .turn_usage
+    fn latest_turn(&self) -> Option<u32> {
+        self.turn_usage
             .last_key_value()
-            .map_or(0, |(index, _)| *index);
-        turn_for(self.messages.values(), latest, created_at)
+            .map(|(&index, _)| index)
+            .into_iter()
+            .chain(
+                self.checkpoints
+                    .values()
+                    .map(|checkpoint| checkpoint.turn_index),
+            )
+            .max()
+    }
+
+    fn turn_for_time(&self, created_at: chrono::DateTime<chrono::Utc>) -> Option<u32> {
+        turn_for_time(&self.messages, &self.checkpoints, created_at)
+    }
+
+    pub(super) fn request_turn(&self, created_at: chrono::DateTime<chrono::Utc>) -> u32 {
+        turn_for_messages(&self.messages, created_at)
+            .unwrap_or_else(|| self.latest_turn().unwrap_or(0))
     }
 
     fn estimated_message_bytes(&self) -> usize {
@@ -249,7 +321,7 @@ impl SessionTimeline {
             .collect()
     }
 
-    fn prune_turns(&mut self, policy: RetentionPolicy) {
+    fn prune_turns(&mut self, policy: RetentionPolicy, previous_latest: Option<u32>) {
         let mut costs: BTreeMap<_, _> = self
             .turn_usage
             .iter()
@@ -290,39 +362,43 @@ impl SessionTimeline {
         if folded.is_empty() {
             return;
         }
-        self.fold_turns(&folded);
+        self.fold_turns(&folded, previous_latest);
     }
 
-    fn fold_turns(&mut self, folded: &BTreeSet<u32>) {
-        self.settled_approval_turns.retain(|id, index| {
-            if folded.contains(index) {
-                self.resolved_approvals.remove(id);
-                self.approval_audits.remove(id);
-                false
-            } else {
-                true
-            }
-        });
-        self.submitted_input_turns.retain(|id, index| {
-            if folded.contains(index) {
-                self.inputs.remove(id);
-                self.submitted_inputs.remove(id);
-                false
-            } else {
-                true
-            }
-        });
-        let latest = self
-            .turn_usage
-            .last_key_value()
-            .map_or(0, |(index, _)| *index);
-        self.awaiting_settlement.retain(|item| {
-            let created_at = match item {
-                AwaitingSettlement::Approval(approval) => approval.created_at,
-                AwaitingSettlement::Input(input) => input.created_at,
-            };
-            !folded.contains(&turn_for(self.messages.values(), latest, created_at))
-        });
+    fn fold_turns(&mut self, folded: &BTreeSet<u32>, previous_latest: Option<u32>) {
+        let fallback = previous_latest
+            .filter(|index| folded.contains(index))
+            .or_else(|| self.latest_turn())
+            .unwrap_or(0);
+        let messages = &self.messages;
+        let belongs_to_fold = |created_at| {
+            folded.contains(&turn_for_messages(messages, created_at).unwrap_or(fallback))
+        };
+        let approvals: Vec<_> = self
+            .resolved_approvals
+            .values()
+            .filter(|approval| belongs_to_fold(approval.created_at))
+            .map(|approval| approval.approval_id.clone())
+            .collect();
+        for id in approvals {
+            self.resolved_approvals.remove(&id);
+            self.approval_audits.remove(&id);
+        }
+        let inputs: Vec<_> = self
+            .inputs
+            .values()
+            .filter(|input| {
+                self.submitted_inputs.contains_key(&input.request_id)
+                    && belongs_to_fold(input.created_at)
+            })
+            .map(|input| input.request_id.clone())
+            .collect();
+        for id in inputs {
+            self.inputs.remove(&id);
+            self.submitted_inputs.remove(&id);
+        }
+        self.awaiting_settlement
+            .retain(|item| !belongs_to_fold(item.request.created_at()));
         for &index in folded {
             self.record_folded(index);
         }
@@ -343,7 +419,6 @@ impl SessionTimeline {
             let id = id.clone();
             self.approval_audits.remove(&id);
             self.resolved_approvals.remove(&id);
-            self.settled_approval_turns.remove(&id);
         }
     }
 
@@ -357,11 +432,10 @@ impl SessionTimeline {
             let id = id.clone();
             self.submitted_inputs.remove(&id);
             self.inputs.remove(&id);
-            self.submitted_input_turns.remove(&id);
         }
     }
 
-    fn trim_checkpoints(&mut self) {
+    fn trim_checkpoints(&mut self, previous_latest: Option<u32>) {
         if self.checkpoints.len() <= MAX_CHECKPOINTS {
             return;
         }
@@ -381,7 +455,9 @@ impl SessionTimeline {
             .iter()
             .filter(|(_, checkpoint)| {
                 let index = checkpoint.turn_index;
-                self.turn_usage.contains_key(&index) || counts[&index] > 1 || latest != Some(index)
+                self.turn_usage.contains_key(&index)
+                    || counts[&index] > 1
+                    || (latest != Some(index) && !pinned.contains(&index))
             })
             .min_by_key(|(id, checkpoint)| (checkpoint.turn_index, *id))
         {
@@ -391,12 +467,39 @@ impl SessionTimeline {
                 && counts[&index] == 1
                 && !pinned.contains(&index)
             {
-                self.fold_turns(&BTreeSet::from([index]));
+                self.fold_turns(&BTreeSet::from([index]), previous_latest);
             } else {
                 self.checkpoints.remove(&id);
             }
         }
     }
+}
+
+fn turn_for_messages(
+    messages: &BTreeMap<String, TurnMessageSnapshot>,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> Option<u32> {
+    messages
+        .values()
+        .filter(|message| message.created_at <= created_at)
+        .map(|message| message.turn_index)
+        .max()
+}
+
+fn turn_for_time(
+    messages: &BTreeMap<String, TurnMessageSnapshot>,
+    checkpoints: &BTreeMap<String, RuntimeCheckpoint>,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> Option<u32> {
+    turn_for_messages(messages, created_at)
+        .into_iter()
+        .chain(
+            checkpoints
+                .values()
+                .filter(|checkpoint| checkpoint.created_at <= created_at)
+                .map(|checkpoint| checkpoint.turn_index),
+        )
+        .max()
 }
 
 fn message_bytes(message: &TurnMessageSnapshot) -> usize {

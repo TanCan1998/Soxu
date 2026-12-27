@@ -164,10 +164,7 @@ fn settlement_cache_evicts_oldest_and_is_cleared_by_full_snapshot() {
     }
     let cache = &runtime.sessions["s1"].awaiting_settlement;
     assert_eq!(cache.len(), MAX_AWAITING_SETTLEMENT);
-    assert_eq!(
-        cache.front().map(AwaitingSettlement::key),
-        Some((false, "1"))
-    );
+    assert_eq!(cache.front().map(|item| item.key()), Some((false, "1")));
     runtime.apply_snapshot(&snapshot);
     assert!(runtime.sessions["s1"].awaiting_settlement.is_empty());
 }
@@ -1022,5 +1019,167 @@ fn retention_archived_targets_clear_only_matching_sessions() {
             assert!(runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(2))));
             assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 0);
         }
+    }
+}
+
+#[test]
+fn retention_r3_late_message_reparents_retained_settled_audits() {
+    let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(3, usize::MAX));
+    for index in [0, 2] {
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+    }
+    runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval("late", 1)));
+    runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question(
+        "late", 1,
+    )));
+    runtime.apply_event(&resolved_approval("late"));
+    runtime.apply_event(&submitted_question("late"));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(1)));
+    let snapshot = runtime.timeline_snapshot("s1");
+    let turn = &snapshot.turns()[1];
+    assert_eq!(turn.index, 1);
+    let rows = &snapshot.rows()[turn.first_row..snapshot.turns()[2].first_row];
+    assert!(rows.iter().any(|row| matches!(snapshot.target(row.id),
+        Some(TimelineRowTarget::Approval(target)) if target.approval_id == "late" && target.audit.is_some())));
+    assert!(rows.iter().any(|row| matches!(snapshot.target(row.id),
+        Some(TimelineRowTarget::Ask(target)) if target.request_id == "late" && target.submitted_at.is_some())));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(3)));
+    assert_eq!(runtime.sessions["s1"].resolved_approvals.len(), 1);
+    assert_eq!(runtime.sessions["s1"].submitted_inputs.len(), 1);
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(4)));
+    assert!(runtime.sessions["s1"].resolved_approvals.is_empty());
+    assert!(runtime.sessions["s1"].approval_audits.is_empty());
+    assert!(runtime.sessions["s1"].submitted_inputs.is_empty());
+    assert!(runtime.sessions["s1"].inputs.is_empty());
+    assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 2);
+}
+
+#[test]
+fn retention_r3_covered_settlements_do_not_resurrect_folded_history() {
+    let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+    runtime.apply_event(&DaemonEvent::SessionUpdated(session("s1")));
+    for index in 0..2 {
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+    }
+    runtime.reconcile_snapshot(
+        &StateSnapshot {
+            sessions: vec![session("s1")],
+            ..StateSnapshot::default()
+        },
+        10,
+    );
+    for (id, index) in [("folded", 0), ("retained", 1)] {
+        assert!(!runtime.apply_sequenced_event(
+            5,
+            &DaemonEvent::ApprovalRequested(pending_approval(id, index))
+        ));
+        assert!(!runtime.apply_sequenced_event(
+            6,
+            &DaemonEvent::UserInputRequested(pending_question(id, index))
+        ));
+        runtime.apply_event(&resolved_approval(id));
+        runtime.apply_event(&submitted_question(id));
+    }
+    let snapshot = runtime.timeline_snapshot("s1");
+    let targets = || {
+        snapshot
+            .rows()
+            .iter()
+            .filter_map(|row| snapshot.target(row.id))
+    };
+    assert!(!targets().any(|target| matches!(target, TimelineRowTarget::Approval(target) if target.approval_id == "folded")));
+    assert!(!targets().any(
+        |target| matches!(target, TimelineRowTarget::Ask(target) if target.request_id == "folded")
+    ));
+    assert!(targets().any(|target| matches!(target, TimelineRowTarget::Approval(target) if target.approval_id == "retained" && target.audit.is_some())));
+    assert!(targets().any(|target| matches!(target, TimelineRowTarget::Ask(target) if target.request_id == "retained" && target.submitted_at.is_some())));
+    assert_eq!(snapshot.dropped_turns(), 1);
+    assert!(runtime.pending_approval("folded").is_none());
+    assert!(runtime.pending_input("folded").is_none());
+    assert!(
+        !runtime.sessions["s1"]
+            .resolved_approvals
+            .contains_key("folded")
+    );
+    assert!(
+        !runtime.sessions["s1"]
+            .approval_audits
+            .contains_key("folded")
+    );
+    assert!(!runtime.sessions["s1"].inputs.contains_key("folded"));
+    assert!(
+        !runtime.sessions["s1"]
+            .submitted_inputs
+            .contains_key("folded")
+    );
+}
+
+#[test]
+fn retention_r3_checkpoint_only_settlement_never_counts_fold_twice() {
+    for request_turn_time in [0, 1] {
+        let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+        for index in 0..2 {
+            runtime.apply_event(&recorded_checkpoint(format!("checkpoint-{index}"), index));
+        }
+        runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval(
+            "checkpoint",
+            request_turn_time,
+        )));
+        runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question(
+            "checkpoint",
+            request_turn_time,
+        )));
+        runtime.apply_event(&resolved_approval("checkpoint"));
+        runtime.apply_event(&submitted_question("checkpoint"));
+        let snapshot = runtime.timeline_snapshot("s1");
+        assert_eq!(snapshot.dropped_turns(), 1);
+        assert_eq!(snapshot.retained_turns(), 1);
+        assert_eq!(snapshot.turns()[0].index, 1);
+        assert_eq!(snapshot.rows().len(), 4);
+        runtime.apply_event(&recorded_checkpoint("checkpoint-2".into(), 2));
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 2);
+        assert!(runtime.sessions["s1"].resolved_approvals.is_empty());
+        assert!(runtime.sessions["s1"].approval_audits.is_empty());
+        assert!(runtime.sessions["s1"].inputs.is_empty());
+        assert!(runtime.sessions["s1"].submitted_inputs.is_empty());
+    }
+}
+
+#[test]
+fn retention_r3_sparse_folds_bound_metadata_without_inflating_counts() {
+    for pinned in [false, true] {
+        let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(0)));
+        if pinned {
+            runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval(
+                "pinned", 0,
+            )));
+        }
+        for index in (2..=600).step_by(2) {
+            runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+        }
+        assert!(runtime.sessions["s1"].folded_ranges.len() < MAX_FOLDED_RANGES);
+        assert!(runtime.sessions["s1"].folded_floor.is_some());
+        let dropped = 300 - usize::from(pinned);
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), dropped);
+        assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(2))));
+        assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(3))));
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), dropped);
+        if pinned {
+            let mut updated = observed_turn(0);
+            updated.text = "受保护旧轮仍可更新".into();
+            assert!(runtime.apply_event(&DaemonEvent::TurnMessageUpserted(updated)));
+            assert_eq!(
+                runtime.sessions["s1"].messages["turn-0"].text,
+                "受保护旧轮仍可更新"
+            );
+            runtime.apply_event(&resolved_approval("pinned"));
+        }
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 300);
+        assert!(runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(599))));
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 301);
+        assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(599))));
+        assert!(runtime.sessions["s1"].folded_ranges.len() < MAX_FOLDED_RANGES);
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 301);
     }
 }

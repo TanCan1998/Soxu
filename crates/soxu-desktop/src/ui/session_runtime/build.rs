@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use soxu_protocol::{
     ApprovalAuditRecord, ApprovalItemSnapshot, CheckpointRecordSummary, PendingUserInputAnswer,
     PendingUserInputRequest, ToolCallStatus, TurnMessageRole, TurnMessageSnapshot,
@@ -23,6 +22,7 @@ pub(crate) fn runtime_checkpoint(checkpoint: &CheckpointRecordSummary) -> Runtim
         commit_oid: checkpoint.commit_oid.clone(),
         changed_files: checkpoint.changed_files,
         coverage_note: format!("{:?}", checkpoint.coverage),
+        created_at: checkpoint.created_at,
     }
 }
 
@@ -125,11 +125,7 @@ pub(crate) fn build_snapshot(
         }
     }
 
-    let latest_turn = messages
-        .iter()
-        .map(|message| message.turn_index)
-        .max()
-        .unwrap_or(0);
+    let latest_turn = session.latest_turn();
     let mut approvals: Vec<&ApprovalItemSnapshot> = session
         .approvals
         .values()
@@ -141,13 +137,7 @@ pub(crate) fn build_snapshot(
             .then_with(|| left.approval_id.cmp(&right.approval_id))
     });
     for approval in approvals {
-        let turn_index = session
-            .settled_approval_turns
-            .get(&approval.approval_id)
-            .copied()
-            .unwrap_or_else(|| {
-                turn_for(messages.iter().copied(), latest_turn, approval.created_at)
-            });
+        let turn_index = session.request_turn(approval.created_at);
         let risk = if approval.high_risk || !approval.allow_session_permitted {
             ApprovalRisk::DestructiveRedline
         } else {
@@ -213,7 +203,7 @@ pub(crate) fn build_snapshot(
             .then_with(|| left.request_id.cmp(&right.request_id))
     });
     for input in inputs {
-        let turn_index = turn_for(messages.iter().copied(), latest_turn, input.created_at);
+        let turn_index = session.request_turn(input.created_at);
         let card = ask_card(input);
         let row_id = stable_row_id("ask", &input.request_id);
         grouped
@@ -234,11 +224,7 @@ pub(crate) fn build_snapshot(
         let Some(input) = session.inputs.get(&answer.request_id) else {
             continue;
         };
-        let turn_index = session
-            .submitted_input_turns
-            .get(&input.request_id)
-            .copied()
-            .unwrap_or_else(|| turn_for(messages.iter().copied(), latest_turn, input.created_at));
+        let turn_index = session.request_turn(input.created_at);
         let row_id = stable_row_id("ask", &input.request_id);
         let audit = copy::ui::submitted_audit(answer.submitted_at);
         grouped.entry(turn_index).or_default().push(
@@ -322,7 +308,7 @@ pub(crate) fn build_snapshot(
         live_steps,
         targets,
         policy,
-        TurnPins::new(messages.last().map(|_| TurnId::from(latest_turn) + 1), None),
+        TurnPins::new(latest_turn.map(|index| TurnId::from(index) + 1), None),
         session.pruned_summary.clone(),
     )
     .with_reset_generation(session.generation)
@@ -347,18 +333,6 @@ fn ask_card(input: &PendingUserInputRequest) -> AskCard {
             })
             .collect(),
     )
-}
-
-pub(super) fn turn_for<'message>(
-    messages: impl Iterator<Item = &'message TurnMessageSnapshot>,
-    fallback: u32,
-    created_at: DateTime<Utc>,
-) -> u32 {
-    messages
-        .filter(|message| message.created_at <= created_at)
-        .map(|message| message.turn_index)
-        .max()
-        .unwrap_or(fallback)
 }
 
 fn ask_target(input: &PendingUserInputRequest, submitted_at: Option<String>) -> AskTarget {

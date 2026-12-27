@@ -6,8 +6,8 @@ use soxu_protocol::{DaemonEvent, SessionTarget, StateSnapshot, TurnMessageRole};
 
 use super::build::runtime_checkpoint;
 use super::{
-    AwaitingSettlement, RuntimeCheckpoint, SessionRuntime, SessionTimeline, message_bytes,
-    stream_bytes,
+    AwaitingLookup, AwaitingSettlement, RuntimeCheckpoint, SessionRuntime, SessionTimeline,
+    message_bytes, stream_bytes,
 };
 
 impl SessionRuntime {
@@ -43,7 +43,7 @@ impl SessionRuntime {
                         && !entry.approvals.contains_key(&approval.approval_id)
                         && !entry.approval_audits.contains_key(&approval.approval_id)
                     {
-                        entry.remember(AwaitingSettlement::Approval(approval.clone()));
+                        entry.remember(AwaitingSettlement::Approval(approval.clone()), true);
                     }
                     return false;
                 }
@@ -52,7 +52,7 @@ impl SessionRuntime {
                         && !entry.inputs.contains_key(&input.request_id)
                         && !entry.submitted_inputs.contains_key(&input.request_id)
                     {
-                        entry.remember(AwaitingSettlement::Input(input.clone()));
+                        entry.remember(AwaitingSettlement::Input(input.clone()), true);
                     }
                     return false;
                 }
@@ -141,17 +141,15 @@ impl SessionRuntime {
                     AwaitingSettlement::Input(input) => input.created_at,
                 });
                 for item in removed {
-                    entry.remember(item);
+                    entry.remember(item, false);
                 }
             } else {
                 entry.awaiting_settlement.clear();
                 entry.approvals.clear();
                 entry.resolved_approvals.clear();
                 entry.approval_audits.clear();
-                entry.settled_approval_turns.clear();
                 entry.inputs.clear();
                 entry.submitted_inputs.clear();
-                entry.submitted_input_turns.clear();
             }
         }
         for approval in &snapshot.pending_approvals {
@@ -181,11 +179,11 @@ impl SessionRuntime {
             }
         }
         for entry in self.sessions.values_mut() {
-            entry.prune_turns(self.retention);
+            entry.prune_turns(self.retention, None);
         }
     }
 
-    fn is_archived(&self, session_id: &str) -> bool {
+    pub(crate) fn is_archived(&self, session_id: &str) -> bool {
         self.archived_sessions.contains(session_id)
             || match self.session_targets.get(session_id) {
                 Some(SessionTarget::QuickChat { chat_id }) => self.archived_chats.contains(chat_id),
@@ -272,6 +270,7 @@ impl SessionRuntime {
                 {
                     return false;
                 }
+                let previous_latest = entry.latest_turn();
                 let stored = message.clone();
                 let retained_bytes = message_bytes(&stored);
                 if let Some(previous) = entry.messages.insert(message.message_id.clone(), stored) {
@@ -294,11 +293,12 @@ impl SessionRuntime {
                             commit_oid: checkpoint.commit_oid.clone(),
                             changed_files: checkpoint.changed_files,
                             coverage_note: checkpoint.diff_stat.clone(),
+                            created_at: message.created_at,
                         },
                     );
-                    entry.trim_checkpoints();
+                    entry.trim_checkpoints(previous_latest);
                 }
-                entry.prune_turns(policy);
+                entry.prune_turns(policy, previous_latest);
                 true
             }
             DaemonEvent::TurnStreamDelta {
@@ -331,7 +331,7 @@ impl SessionRuntime {
                 }
                 let usage = entry.turn_usage.entry(message.turn_index).or_default();
                 usage.bytes = usage.bytes - old_bytes + stream_bytes(message);
-                entry.prune_turns(policy);
+                entry.prune_turns(policy, None);
                 true
             }
             DaemonEvent::ApprovalRequested(approval) => {
@@ -347,7 +347,6 @@ impl SessionRuntime {
                 entry.take_awaiting(true, &approval.approval_id);
                 entry.resolved_approvals.remove(&approval.approval_id);
                 entry.approval_audits.remove(&approval.approval_id);
-                entry.settled_approval_turns.remove(&approval.approval_id);
                 entry
                     .approvals
                     .insert(approval.approval_id.clone(), approval.clone());
@@ -363,14 +362,19 @@ impl SessionRuntime {
                 };
                 let mut changed = false;
                 let covered = match entry.take_awaiting(true, approval_id) {
-                    Some(AwaitingSettlement::Approval(approval)) => Some(approval),
+                    AwaitingLookup::Found(request) => match *request {
+                        AwaitingSettlement::Approval(approval) => Some(approval),
+                        AwaitingSettlement::Input(_) => None,
+                    },
+                    AwaitingLookup::Discarded
+                        if !entry.approvals.contains_key(approval_id)
+                            && !entry.resolved_approvals.contains_key(approval_id) =>
+                    {
+                        return false;
+                    }
                     _ => None,
                 };
                 if let Some(mut approval) = entry.approvals.remove(approval_id).or(covered) {
-                    let turn_index = entry.request_turn(approval.created_at);
-                    entry
-                        .settled_approval_turns
-                        .insert(approval_id.clone(), turn_index);
                     approval.audit = Some(audit.clone());
                     entry
                         .resolved_approvals
@@ -389,7 +393,7 @@ impl SessionRuntime {
                     changed = true;
                 }
                 entry.trim_approvals();
-                entry.prune_turns(policy);
+                entry.prune_turns(policy, None);
                 changed
             }
             DaemonEvent::UserInputRequested(input) => {
@@ -403,36 +407,36 @@ impl SessionRuntime {
                 }
                 entry.take_awaiting(false, &input.request_id);
                 entry.submitted_inputs.remove(&input.request_id);
-                entry.submitted_input_turns.remove(&input.request_id);
                 entry.inputs.insert(input.request_id.clone(), input.clone());
                 true
             }
             DaemonEvent::UserInputSubmitted(answer) => {
                 for entry in self.sessions.values_mut() {
-                    if let Some(AwaitingSettlement::Input(input)) =
-                        entry.take_awaiting(false, &answer.request_id)
-                    {
-                        entry
-                            .inputs
-                            .entry(answer.request_id.clone())
-                            .or_insert(input);
+                    match entry.take_awaiting(false, &answer.request_id) {
+                        AwaitingLookup::Found(request) => {
+                            if let AwaitingSettlement::Input(input) = *request {
+                                entry
+                                    .inputs
+                                    .entry(answer.request_id.clone())
+                                    .or_insert(input);
+                            }
+                        }
+                        AwaitingLookup::Discarded
+                            if !entry.inputs.contains_key(&answer.request_id) =>
+                        {
+                            return false;
+                        }
+                        _ => {}
                     }
                     if entry.inputs.contains_key(&answer.request_id) {
                         if entry.submitted_inputs.get(&answer.request_id) == Some(answer) {
                             return false;
                         }
-                        if !entry.submitted_input_turns.contains_key(&answer.request_id) {
-                            let turn_index =
-                                entry.request_turn(entry.inputs[&answer.request_id].created_at);
-                            entry
-                                .submitted_input_turns
-                                .insert(answer.request_id.clone(), turn_index);
-                        }
                         entry
                             .submitted_inputs
                             .insert(answer.request_id.clone(), answer.clone());
                         entry.trim_inputs();
-                        entry.prune_turns(policy);
+                        entry.prune_turns(policy, None);
                         return true;
                     }
                     if entry.submitted_inputs.get(&answer.request_id) == Some(answer) {
@@ -461,11 +465,12 @@ impl SessionRuntime {
                 {
                     return false;
                 }
+                let previous_latest = entry.latest_turn();
                 entry
                     .checkpoints
                     .insert(runtime.checkpoint_id.clone(), runtime);
-                entry.trim_checkpoints();
-                entry.prune_turns(policy);
+                entry.trim_checkpoints(previous_latest);
+                entry.prune_turns(policy, previous_latest);
                 true
             }
             DaemonEvent::ErrorRaised { session_id, error } => {
