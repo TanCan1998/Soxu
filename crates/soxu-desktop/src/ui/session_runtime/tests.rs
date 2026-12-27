@@ -790,3 +790,54 @@ fn retention_discards_archived_history_on_events_and_snapshots() {
         );
     }
 }
+
+#[test]
+fn retention_accepts_unseen_turn_between_folded_turns() {
+    let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(0)));
+    runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval(
+        "approval", 0,
+    )));
+    runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question(
+        "question", 1,
+    )));
+    for index in [2, 3, 1] {
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+    }
+    assert!(runtime.sessions["s1"].messages.contains_key("turn-1"));
+    assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(2))));
+    let snapshot = runtime.timeline_snapshot("s1");
+    assert_eq!(snapshot.dropped_turns(), 1);
+    assert_eq!(
+        snapshot
+            .turns()
+            .iter()
+            .map(|turn| (turn.index, turn.needs_input))
+            .collect::<Vec<_>>(),
+        [(0, true), (1, true), (3, false)]
+    );
+}
+
+#[test]
+fn retention_folded_turn_does_not_reparent_settled_audits() {
+    for approval in [true, false] {
+        let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(0)));
+        if approval {
+            runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval("old", 0)));
+            runtime.apply_event(&resolved_approval("old"));
+        } else {
+            runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question("old", 0)));
+            runtime.apply_event(&submitted_question("old"));
+        }
+        assert_eq!(runtime.timeline_snapshot("s1").rows().len(), 2);
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(1)));
+        let snapshot = runtime.timeline_snapshot("s1");
+        assert_eq!(snapshot.dropped_turns(), 1);
+        assert_eq!(snapshot.rows().len(), 2, "折叠的审计不得移到最新轮");
+        assert!(runtime.sessions["s1"].resolved_approvals.is_empty());
+        assert!(runtime.sessions["s1"].approval_audits.is_empty());
+        assert!(runtime.sessions["s1"].submitted_inputs.is_empty());
+        assert!(runtime.sessions["s1"].inputs.is_empty());
+    }
+}

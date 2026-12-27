@@ -65,12 +65,15 @@ pub(crate) struct SessionTimeline {
     pub(crate) messages: BTreeMap<String, TurnMessageSnapshot>,
     turn_usage: BTreeMap<u32, TurnUsage>,
     pruned_summary: Option<RetentionSummary>,
+    folded_ranges: BTreeMap<u32, u32>,
     pub(crate) approvals: BTreeMap<String, ApprovalItemSnapshot>,
     pub(crate) awaiting_settlement: VecDeque<AwaitingSettlement>,
     pub(crate) resolved_approvals: BTreeMap<String, ApprovalItemSnapshot>,
     pub(crate) approval_audits: BTreeMap<String, ApprovalAuditRecord>,
+    settled_approval_turns: BTreeMap<String, u32>,
     pub(crate) inputs: BTreeMap<String, PendingUserInputRequest>,
     pub(crate) submitted_inputs: BTreeMap<String, PendingUserInputAnswer>,
+    submitted_input_turns: BTreeMap<String, u32>,
     pub(crate) checkpoints: BTreeMap<String, RuntimeCheckpoint>,
     pub(crate) telemetry: SessionTelemetryStats,
     pub(crate) last_error: Option<String>,
@@ -177,11 +180,49 @@ impl SessionTimeline {
         }
     }
 
-    fn is_folded_or_older(&self, turn_index: u32) -> bool {
-        self.pruned_summary
-            .as_ref()
-            .is_some_and(|summary| turn_index as usize <= summary.last_dropped_index)
-            && !self.turn_usage.contains_key(&turn_index)
+    fn is_folded(&self, turn_index: u32) -> bool {
+        self.folded_ranges
+            .range(..=turn_index)
+            .next_back()
+            .is_some_and(|(_, end)| turn_index <= *end)
+    }
+
+    fn record_folded(&mut self, turn_index: u32) {
+        if self.is_folded(turn_index) {
+            return;
+        }
+        let mut start = turn_index;
+        let mut end = turn_index;
+        if let Some((&previous, &previous_end)) = self.folded_ranges.range(..turn_index).next_back()
+            && previous_end.checked_add(1) == Some(turn_index)
+        {
+            start = previous;
+            self.folded_ranges.remove(&previous);
+        }
+        if let Some(next) = turn_index.checked_add(1)
+            && let Some(next_end) = self.folded_ranges.remove(&next)
+        {
+            end = next_end;
+        }
+        self.folded_ranges.insert(start, end);
+        let summary = RetentionSummary {
+            dropped_turns: 1,
+            first_dropped_index: turn_index as usize,
+            last_dropped_index: turn_index as usize,
+        };
+        if let Some(prior) = &mut self.pruned_summary {
+            prior.merge(summary);
+        } else {
+            self.pruned_summary = Some(summary);
+        }
+    }
+
+    fn request_turn(&self, created_at: chrono::DateTime<chrono::Utc>) -> u32 {
+        let latest = self
+            .turn_usage
+            .last_key_value()
+            .map_or(0, |(index, _)| *index);
+        turn_for(self.messages.values(), latest, created_at)
     }
 
     fn estimated_message_bytes(&self) -> usize {
@@ -223,18 +264,44 @@ impl SessionTimeline {
                 bytes -= usage.bytes + size_of::<TurnSnapshot>();
             }
         }
-        let (Some(first), Some(last)) = (folded.first(), folded.last()) else {
+        if folded.is_empty() {
             return;
-        };
-        let summary = RetentionSummary {
-            dropped_turns: folded.len(),
-            first_dropped_index: *first as usize,
-            last_dropped_index: *last as usize,
-        };
-        if let Some(prior) = &mut self.pruned_summary {
-            prior.merge(summary);
-        } else {
-            self.pruned_summary = Some(summary);
+        }
+        self.fold_turns(&folded);
+    }
+
+    fn fold_turns(&mut self, folded: &BTreeSet<u32>) {
+        self.settled_approval_turns.retain(|id, index| {
+            if folded.contains(index) {
+                self.resolved_approvals.remove(id);
+                self.approval_audits.remove(id);
+                false
+            } else {
+                true
+            }
+        });
+        self.submitted_input_turns.retain(|id, index| {
+            if folded.contains(index) {
+                self.inputs.remove(id);
+                self.submitted_inputs.remove(id);
+                false
+            } else {
+                true
+            }
+        });
+        let latest = self
+            .turn_usage
+            .last_key_value()
+            .map_or(0, |(index, _)| *index);
+        self.awaiting_settlement.retain(|item| {
+            let created_at = match item {
+                AwaitingSettlement::Approval(approval) => approval.created_at,
+                AwaitingSettlement::Input(input) => input.created_at,
+            };
+            !folded.contains(&turn_for(self.messages.values(), latest, created_at))
+        });
+        for &index in folded {
+            self.record_folded(index);
         }
         self.messages
             .retain(|_, message| !folded.contains(&message.turn_index));
@@ -253,6 +320,7 @@ impl SessionTimeline {
             let id = id.clone();
             self.approval_audits.remove(&id);
             self.resolved_approvals.remove(&id);
+            self.settled_approval_turns.remove(&id);
         }
     }
 
@@ -266,6 +334,7 @@ impl SessionTimeline {
             let id = id.clone();
             self.submitted_inputs.remove(&id);
             self.inputs.remove(&id);
+            self.submitted_input_turns.remove(&id);
         }
     }
 

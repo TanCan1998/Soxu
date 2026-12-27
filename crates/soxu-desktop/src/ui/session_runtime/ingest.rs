@@ -127,8 +127,10 @@ impl SessionRuntime {
                 entry.approvals.clear();
                 entry.resolved_approvals.clear();
                 entry.approval_audits.clear();
+                entry.settled_approval_turns.clear();
                 entry.inputs.clear();
                 entry.submitted_inputs.clear();
+                entry.submitted_input_turns.clear();
             }
         }
         for approval in &snapshot.pending_approvals {
@@ -195,7 +197,7 @@ impl SessionRuntime {
                 let Some(entry) = self.live_entry(&message.session_id) else {
                     return false;
                 };
-                if entry.is_folded_or_older(message.turn_index)
+                if entry.is_folded(message.turn_index)
                     || entry.messages.get(&message.message_id) == Some(message)
                 {
                     return false;
@@ -212,7 +214,7 @@ impl SessionRuntime {
                     entry.last_error = None;
                 }
                 if let Some(checkpoint) = &message.checkpoint
-                    && !entry.is_folded_or_older(checkpoint.turn_index)
+                    && !entry.is_folded(checkpoint.turn_index)
                 {
                     entry.checkpoints.insert(
                         checkpoint.checkpoint_id.clone(),
@@ -275,6 +277,7 @@ impl SessionRuntime {
                 entry.take_awaiting(true, &approval.approval_id);
                 entry.resolved_approvals.remove(&approval.approval_id);
                 entry.approval_audits.remove(&approval.approval_id);
+                entry.settled_approval_turns.remove(&approval.approval_id);
                 entry
                     .approvals
                     .insert(approval.approval_id.clone(), approval.clone());
@@ -294,6 +297,10 @@ impl SessionRuntime {
                     _ => None,
                 };
                 if let Some(mut approval) = entry.approvals.remove(approval_id).or(covered) {
+                    let turn_index = entry.request_turn(approval.created_at);
+                    entry
+                        .settled_approval_turns
+                        .insert(approval_id.clone(), turn_index);
                     approval.audit = Some(audit.clone());
                     entry
                         .resolved_approvals
@@ -325,6 +332,7 @@ impl SessionRuntime {
                 }
                 entry.take_awaiting(false, &input.request_id);
                 entry.submitted_inputs.remove(&input.request_id);
+                entry.submitted_input_turns.remove(&input.request_id);
                 entry.inputs.insert(input.request_id.clone(), input.clone());
                 true
             }
@@ -341,6 +349,13 @@ impl SessionRuntime {
                     if entry.inputs.contains_key(&answer.request_id) {
                         if entry.submitted_inputs.get(&answer.request_id) == Some(answer) {
                             return false;
+                        }
+                        if !entry.submitted_input_turns.contains_key(&answer.request_id) {
+                            let turn_index =
+                                entry.request_turn(entry.inputs[&answer.request_id].created_at);
+                            entry
+                                .submitted_input_turns
+                                .insert(answer.request_id.clone(), turn_index);
                         }
                         entry
                             .submitted_inputs
@@ -369,7 +384,7 @@ impl SessionRuntime {
                 let Some(entry) = self.live_entry(&checkpoint.session_id) else {
                     return false;
                 };
-                if entry.is_folded_or_older(runtime.turn_index)
+                if entry.is_folded(runtime.turn_index)
                     || entry.checkpoints.get(&runtime.checkpoint_id) == Some(&runtime)
                 {
                     return false;

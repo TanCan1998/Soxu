@@ -141,7 +141,13 @@ pub(crate) fn build_snapshot(
             .then_with(|| left.approval_id.cmp(&right.approval_id))
     });
     for approval in approvals {
-        let turn_index = turn_for(messages.iter().copied(), latest_turn, approval.created_at);
+        let turn_index = session
+            .settled_approval_turns
+            .get(&approval.approval_id)
+            .copied()
+            .unwrap_or_else(|| {
+                turn_for(messages.iter().copied(), latest_turn, approval.created_at)
+            });
         let risk = if approval.high_risk || !approval.allow_session_permitted {
             ApprovalRisk::DestructiveRedline
         } else {
@@ -228,7 +234,11 @@ pub(crate) fn build_snapshot(
         let Some(input) = session.inputs.get(&answer.request_id) else {
             continue;
         };
-        let turn_index = turn_for(messages.iter().copied(), latest_turn, input.created_at);
+        let turn_index = session
+            .submitted_input_turns
+            .get(&input.request_id)
+            .copied()
+            .unwrap_or_else(|| turn_for(messages.iter().copied(), latest_turn, input.created_at));
         let row_id = stable_row_id("ask", &input.request_id);
         let audit = copy::ui::submitted_audit(answer.submitted_at);
         grouped.entry(turn_index).or_default().push(
