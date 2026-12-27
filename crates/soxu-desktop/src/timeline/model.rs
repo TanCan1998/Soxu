@@ -20,7 +20,7 @@
 //!
 //! 本模块保留快照本身，并把上述类型原样再导出，保证既有 `model::*` 路径不漂移。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::timeline::retention::apply_retention;
@@ -117,8 +117,21 @@ impl TimelineSnapshot {
         policy: RetentionPolicy,
         pins: TurnPins,
     ) -> Self {
+        Self::new_with_retention_and_prior(turns, rows, live_steps, targets, policy, pins, None)
+    }
+
+    /// 在当前轮次之前透传上游已折叠的历史，合并为唯一一条摘要行。
+    pub fn new_with_retention_and_prior(
+        turns: Vec<TurnSnapshot>,
+        rows: Vec<TimelineRow>,
+        live_steps: Option<String>,
+        targets: BTreeMap<RowId, TimelineRowTarget>,
+        policy: RetentionPolicy,
+        pins: TurnPins,
+        prior_summary: Option<RetentionSummary>,
+    ) -> Self {
         let (turns, rows, retention, retention_summary) =
-            apply_retention(turns, rows, policy, pins);
+            apply_retention(turns, rows, policy, pins, prior_summary);
         Self::from_parts(
             turns,
             rows,
@@ -133,10 +146,14 @@ impl TimelineSnapshot {
         turns: Vec<TurnSnapshot>,
         rows: Vec<TimelineRow>,
         live_steps: Option<String>,
-        targets: BTreeMap<RowId, TimelineRowTarget>,
+        mut targets: BTreeMap<RowId, TimelineRowTarget>,
         retention: RetentionStats,
         retention_summary: Option<RetentionSummary>,
     ) -> Self {
+        if !targets.is_empty() {
+            let retained_ids: BTreeSet<_> = rows.iter().map(|row| row.id).collect();
+            targets.retain(|id, _| retained_ids.contains(id));
+        }
         let metrics =
             RowMetrics::from_heights(rows.iter().map(TimelineRow::estimated_height_px).collect());
         let turn_tops = turns

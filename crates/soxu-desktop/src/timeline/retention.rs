@@ -112,6 +112,12 @@ pub struct RetentionSummary {
 }
 
 impl RetentionSummary {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.dropped_turns = self.dropped_turns.saturating_add(other.dropped_turns);
+        self.first_dropped_index = self.first_dropped_index.min(other.first_dropped_index);
+        self.last_dropped_index = self.last_dropped_index.max(other.last_dropped_index);
+    }
+
     /// 摘要行文案（导航、调试面板与测试共用同一定义）。
     pub fn label(&self) -> String {
         text::retention_summary_label(
@@ -175,6 +181,7 @@ pub(crate) fn apply_retention(
     rows: Vec<TimelineRow>,
     policy: RetentionPolicy,
     pins: TurnPins,
+    prior_summary: Option<RetentionSummary>,
 ) -> (
     Vec<TurnSnapshot>,
     Vec<TimelineRow>,
@@ -185,18 +192,32 @@ pub(crate) fn apply_retention(
     let turn_bytes_total: usize = turns.iter().map(estimate_turn_bytes).sum();
     let total_bytes = row_bytes + turn_bytes_total;
     let turn_count = turns.len();
-
-    if turn_count <= policy.max_turns && total_bytes <= policy.max_bytes {
-        return (
+    let prior_row = prior_summary.as_ref().map(RetentionSummary::to_row);
+    let prior_bytes = prior_row.as_ref().map_or(0, estimate_row_bytes);
+    let keep_all = |mut turns: Vec<TurnSnapshot>, mut rows: Vec<TimelineRow>| {
+        if let Some(row) = prior_row {
+            let original_rows = rows.len();
+            rows.insert(0, row);
+            for turn in &mut turns {
+                turn.first_row = turn.first_row.min(original_rows) + 1;
+            }
+        }
+        (
             turns,
             rows,
             RetentionStats {
                 retained_turns: turn_count,
-                dropped_turns: 0,
-                estimated_bytes: total_bytes,
+                dropped_turns: prior_summary
+                    .as_ref()
+                    .map_or(0, |summary| summary.dropped_turns),
+                estimated_bytes: total_bytes + prior_bytes,
             },
-            None,
-        );
+            prior_summary.clone(),
+        )
+    };
+
+    if turn_count <= policy.max_turns && total_bytes + prior_bytes <= policy.max_bytes {
+        return keep_all(turns, rows);
     }
 
     let bounds = turn_row_bounds(&turns, rows.len());
@@ -234,23 +255,17 @@ pub(crate) fn apply_retention(
 
     let dropped: Vec<usize> = (0..turns.len()).filter(|i| !keep[*i]).collect();
     if dropped.is_empty() {
-        return (
-            turns,
-            rows,
-            RetentionStats {
-                retained_turns: turn_count,
-                dropped_turns: 0,
-                estimated_bytes: total_bytes,
-            },
-            None,
-        );
+        return keep_all(turns, rows);
     }
 
-    let summary = RetentionSummary {
+    let mut summary = RetentionSummary {
         dropped_turns: dropped.len(),
         first_dropped_index: turns[dropped[0]].index,
         last_dropped_index: turns[*dropped.last().expect("dropped is non-empty")].index,
     };
+    if let Some(prior) = prior_summary {
+        summary.merge(prior);
+    }
 
     let mut new_rows: Vec<TimelineRow> = Vec::with_capacity(rows.len());
     new_rows.push(summary.to_row());

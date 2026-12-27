@@ -189,3 +189,147 @@ fn remote_approval_resolution_repaints_without_pointer_keyboard_or_resize(
         "静置后审计行必须保持可见"
     );
 }
+
+#[gpui::test]
+fn retention_r3_remote_target_archive_releases_visible_snapshot(cx: &mut gpui::TestAppContext) {
+    use soxu_protocol::{
+        QuickChatSummary, ToolCallCategory, ToolCallStatus, ToolCardSnapshot, TurnMessageRole,
+        TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+    };
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    for (round, workspace) in [false, true].into_iter().enumerate() {
+        let base_seq = 10 + (round as u64) * 10;
+        let mut initial = refresh_fixture("active");
+        let archive = if workspace {
+            initial.sessions[0].target = SessionTarget::Workspace {
+                workspace_id: "active".into(),
+            };
+            let mut target = WorkspaceSummary {
+                workspace_id: "active".into(),
+                project_id: "active".into(),
+                project_name: "fixture".into(),
+                display_path: "~/fixture".into(),
+                branch: "main".into(),
+                isolation: WorkspaceIsolation::Local,
+                agent_id: "pi".into(),
+                model_id: "fixture".into(),
+                bucket: WorkspaceBucket::Done,
+                summary: String::new(),
+                diff_stat: String::new(),
+                label: None,
+                archived: false,
+                needs_recovery: false,
+                recovery_reason: None,
+                updated_at: Utc::now(),
+            };
+            initial.workspaces.push(target.clone());
+            target.archived = true;
+            DaemonEvent::WorkspaceUpdated(target)
+        } else {
+            let mut target = QuickChatSummary {
+                chat_id: "active".into(),
+                title: "fixture".into(),
+                agent_id: "pi".into(),
+                model_id: "fixture".into(),
+                bucket: WorkspaceBucket::Done,
+                archived: false,
+                updated_at: Utc::now(),
+            };
+            initial.quick_chats.push(target.clone());
+            target.archived = true;
+            DaemonEvent::QuickChatUpdated(target)
+        };
+        window
+            .update(cx, |shell, window, cx| {
+                let status = DaemonStatus {
+                    state: ConnectionState::Online,
+                    last_applied: Some(base_seq),
+                    ..DaemonStatus::default()
+                };
+                shell.apply_daemon_update(
+                    DaemonUpdate::Snapshot {
+                        snapshot: Arc::new(initial),
+                        status: status.clone(),
+                    },
+                    window,
+                    cx,
+                );
+                shell.apply_daemon_update(
+                    DaemonUpdate::Events {
+                        events: vec![EventEnvelope::new(
+                            base_seq + 1,
+                            DaemonEvent::TurnMessageUpserted(TurnMessageSnapshot {
+                                message_id: "old-message".into(),
+                                session_id: "active".into(),
+                                turn_index: 0,
+                                role: TurnMessageRole::Assistant,
+                                author: "pi".into(),
+                                model_id: None,
+                                thinking: None,
+                                text: "旧消息".into(),
+                                chips: Vec::new(),
+                                steer_badge: None,
+                                reasoning_duration_sec: None,
+                                reasoning_steps: Vec::new(),
+                                tools: vec![ToolCardSnapshot {
+                                    tool_call_id: "old-tool".into(),
+                                    category: ToolCallCategory::TerminalExec,
+                                    title: "旧工具".into(),
+                                    summary: "旧载荷".into(),
+                                    status: ToolCallStatus::Succeeded,
+                                    duration_ms: None,
+                                    mcp_route: None,
+                                    preview_lines: vec!["旧输出".into()],
+                                    hidden_lines_count: 0,
+                                    exit_code: None,
+                                    linked_subagent_id: None,
+                                }],
+                                handoff_anchor: None,
+                                checkpoint: None,
+                                created_at: Utc::now(),
+                            }),
+                        )],
+                        status: DaemonStatus {
+                            last_applied: Some(base_seq + 1),
+                            ..status.clone()
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                shell.tick(cx);
+                assert_eq!(shell.state.tabs.active_id(), Some("active"));
+                let snapshot = shell.timeline.read(cx).snapshot();
+                assert_eq!(snapshot.rows().len(), 2);
+                let tool_row = snapshot
+                    .rows()
+                    .iter()
+                    .find(|row| snapshot.target(row.id).is_some())
+                    .expect("旧工具载荷已进入真实时间线")
+                    .id;
+                shell.apply_daemon_update(
+                    DaemonUpdate::Events {
+                        events: vec![EventEnvelope::new(base_seq + 2, archive)],
+                        status: DaemonStatus {
+                            last_applied: Some(base_seq + 2),
+                            ..status
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                shell.tick(cx);
+                assert!(!shell.runtime.has_session("active"));
+                let snapshot = shell.timeline.read(cx).snapshot();
+                assert!(snapshot.rows().is_empty(), "归档后视图不得持有旧消息");
+                assert!(snapshot.turns().is_empty());
+                assert!(snapshot.target(tool_row).is_none());
+            })
+            .expect("真实壳层事件与节拍");
+        cx.run_until_parked();
+    }
+}

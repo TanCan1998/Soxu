@@ -11,8 +11,8 @@ use super::{RuntimeCheckpoint, SessionTimeline};
 use crate::i18n::wave_f1_text as copy;
 use crate::timeline::gate::{ApprovalRisk, AskCard, AskOption, AskQuestion, PermissionGate};
 use crate::timeline::model::{
-    ApprovalTarget, AskTarget, AskTargetOption, AskTargetQuestion, RowId, RowTone, TimelineRow,
-    TimelineRowTarget, TimelineSnapshot, TurnId, TurnSnapshot,
+    ApprovalTarget, AskTarget, AskTargetOption, AskTargetQuestion, RetentionPolicy, RowId, RowTone,
+    TimelineRow, TimelineRowTarget, TimelineSnapshot, TurnId, TurnPins, TurnSnapshot,
 };
 
 pub(crate) fn runtime_checkpoint(checkpoint: &CheckpointRecordSummary) -> RuntimeCheckpoint {
@@ -22,10 +22,14 @@ pub(crate) fn runtime_checkpoint(checkpoint: &CheckpointRecordSummary) -> Runtim
         commit_oid: checkpoint.commit_oid.clone(),
         changed_files: checkpoint.changed_files,
         coverage_note: format!("{:?}", checkpoint.coverage),
+        created_at: checkpoint.created_at,
     }
 }
 
-pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
+pub(crate) fn build_snapshot(
+    session: &SessionTimeline,
+    policy: RetentionPolicy,
+) -> TimelineSnapshot {
     let mut messages: Vec<&TurnMessageSnapshot> = session.messages.values().collect();
     messages.sort_by(|left, right| {
         left.turn_index
@@ -96,8 +100,10 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             );
         }
 
-        if let Some(checkpoint) = &message.checkpoint {
-            rendered_checkpoints.insert(checkpoint.checkpoint_id.clone());
+        if let Some(checkpoint) = &message.checkpoint
+            && session.checkpoints.contains_key(&checkpoint.checkpoint_id)
+            && rendered_checkpoints.insert(checkpoint.checkpoint_id.clone())
+        {
             let row_id = stable_row_id("checkpoint", &checkpoint.checkpoint_id);
             let summary = crate::timeline::checkpoint::CheckpointSummary::new(
                 checkpoint.turn_index + 1,
@@ -119,11 +125,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
         }
     }
 
-    let latest_turn = messages
-        .iter()
-        .map(|message| message.turn_index)
-        .max()
-        .unwrap_or(0);
+    let latest_turn = session.latest_turn();
     let mut approvals: Vec<&ApprovalItemSnapshot> = session
         .approvals
         .values()
@@ -135,9 +137,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             .then_with(|| left.approval_id.cmp(&right.approval_id))
     });
     for approval in approvals {
-        let turn_index = turn_for(&messages, latest_turn, |message| {
-            message.created_at <= approval.created_at
-        });
+        let turn_index = session.request_turn(approval.created_at);
         let risk = if approval.high_risk || !approval.allow_session_permitted {
             ApprovalRisk::DestructiveRedline
         } else {
@@ -187,7 +187,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
                 audit,
             }),
         );
-        if !resolved {
+        if session.approvals.contains_key(&approval.approval_id) {
             needs_input_turns.insert(turn_index);
         }
     }
@@ -203,9 +203,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             .then_with(|| left.request_id.cmp(&right.request_id))
     });
     for input in inputs {
-        let turn_index = turn_for(&messages, latest_turn, |message| {
-            message.created_at <= input.created_at
-        });
+        let turn_index = session.request_turn(input.created_at);
         let card = ask_card(input);
         let row_id = stable_row_id("ask", &input.request_id);
         grouped
@@ -226,9 +224,7 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
         let Some(input) = session.inputs.get(&answer.request_id) else {
             continue;
         };
-        let turn_index = turn_for(&messages, latest_turn, |message| {
-            message.created_at <= input.created_at
-        });
+        let turn_index = session.request_turn(input.created_at);
         let row_id = stable_row_id("ask", &input.request_id);
         let audit = copy::ui::submitted_audit(answer.submitted_at);
         grouped.entry(turn_index).or_default().push(
@@ -306,8 +302,16 @@ pub(crate) fn build_snapshot(session: &SessionTimeline) -> TimelineSnapshot {
             .and_then(|message| message.reasoning_steps.last())
             .cloned()
     });
-    TimelineSnapshot::new_with_targets(turns, rows, live_steps, targets)
-        .with_reset_generation(session.generation)
+    TimelineSnapshot::new_with_retention_and_prior(
+        turns,
+        rows,
+        live_steps,
+        targets,
+        policy,
+        TurnPins::new(latest_turn.map(|index| TurnId::from(index) + 1), None),
+        session.pruned_summary.clone(),
+    )
+    .with_reset_generation(session.generation)
 }
 
 fn ask_card(input: &PendingUserInputRequest) -> AskCard {
@@ -329,19 +333,6 @@ fn ask_card(input: &PendingUserInputRequest) -> AskCard {
             })
             .collect(),
     )
-}
-
-fn turn_for(
-    messages: &[&TurnMessageSnapshot],
-    fallback: u32,
-    at_or_before: impl Fn(&TurnMessageSnapshot) -> bool,
-) -> u32 {
-    messages
-        .iter()
-        .filter(|message| at_or_before(message))
-        .map(|message| message.turn_index)
-        .max()
-        .unwrap_or(fallback)
 }
 
 fn ask_target(input: &PendingUserInputRequest, submitted_at: Option<String>) -> AskTarget {
