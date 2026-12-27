@@ -315,3 +315,81 @@ fn unlimited_policy_keeps_input_storage_and_first_rows() {
         assert_eq!(turn.first_row, index);
     }
 }
+
+#[test]
+fn retention_projects_prior_summary_without_dropping_another_turn() {
+    let source = snapshot();
+    let mut turns = source.turns().to_vec();
+    turns[0].index = 9;
+    turns[1].index = 10;
+    let prior = RetentionSummary {
+        dropped_turns: 4,
+        first_dropped_index: 0,
+        last_dropped_index: 8,
+    };
+    let snapshot = TimelineSnapshot::new_with_retention_and_prior(
+        turns,
+        source.rows().to_vec(),
+        None,
+        BTreeMap::new(),
+        RetentionPolicy::unlimited(),
+        TurnPins::default(),
+        Some(prior.clone()),
+    );
+
+    assert_eq!(snapshot.retained_turns(), 2);
+    assert_eq!(snapshot.dropped_turns(), 4);
+    assert_eq!(snapshot.retention_summary(), Some(&prior));
+    assert_eq!(snapshot.rows()[0].id, RETENTION_SUMMARY_ROW_ID);
+    assert_eq!(snapshot.rows()[0].title, prior.label());
+    assert_eq!(&snapshot.rows()[1..], source.rows());
+    assert_eq!(snapshot.turns()[0].first_row, 1);
+    assert_eq!(snapshot.turns()[1].first_row, 5);
+    assert_eq!(snapshot.turn_tops()[1], snapshot.metrics().top_of(5));
+    assert_eq!(
+        snapshot.estimated_bytes(),
+        source.estimated_bytes()
+            + crate::timeline::retention::estimate_row_bytes(&snapshot.rows()[0])
+    );
+}
+
+#[test]
+fn retention_merges_prior_and_new_drops_into_one_row() {
+    let (mut turns, mut rows) = fixture(4, 8);
+    turns[0].index = 3;
+    turns[1].index = 5;
+    turns[2].index = 11;
+    turns[3].index = 12;
+    rows.insert(3, row(42, TimelineRowKind::AssistantMessage));
+    turns[3].first_row += 1;
+    let snapshot = TimelineSnapshot::new_with_retention_and_prior(
+        turns,
+        rows,
+        None,
+        BTreeMap::new(),
+        RetentionPolicy::new(2, usize::MAX),
+        TurnPins::default(),
+        Some(RetentionSummary {
+            dropped_turns: 4,
+            first_dropped_index: 4,
+            last_dropped_index: 10,
+        }),
+    );
+
+    assert_eq!(snapshot.dropped_turns(), 6);
+    assert_eq!(
+        snapshot.retention_summary(),
+        Some(&RetentionSummary {
+            dropped_turns: 6,
+            first_dropped_index: 3,
+            last_dropped_index: 10,
+        })
+    );
+    assert_eq!(
+        snapshot.rows().iter().map(|row| row.id).collect::<Vec<_>>(),
+        [RETENTION_SUMMARY_ROW_ID, 2, 42, 3]
+    );
+    assert_eq!(snapshot.turns()[0].first_row, 1);
+    assert_eq!(snapshot.turns()[1].first_row, 3);
+    assert_eq!(snapshot.turn_tops()[1], snapshot.metrics().top_of(3));
+}

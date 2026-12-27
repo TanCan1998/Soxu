@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use soxu_protocol::{DaemonEvent, StateSnapshot, TurnMessageRole};
 
 use super::build::runtime_checkpoint;
-use super::{AwaitingSettlement, RuntimeCheckpoint, SessionRuntime};
+use super::{
+    AwaitingSettlement, RuntimeCheckpoint, SessionRuntime, SessionTimeline, message_bytes,
+    stream_bytes,
+};
 
 impl SessionRuntime {
     /// 全量快照替换：清空不再存在的会话，并按会话替换审批/提问。
@@ -60,6 +63,12 @@ impl SessionRuntime {
     }
 
     fn replace_snapshot(&mut self, snapshot: &StateSnapshot, keep_history: bool) {
+        self.archived_sessions = snapshot
+            .sessions
+            .iter()
+            .filter(|session| session.archived)
+            .map(|session| session.session_id.clone())
+            .collect();
         let live: BTreeSet<&str> = snapshot
             .sessions
             .iter()
@@ -126,10 +135,9 @@ impl SessionRuntime {
             if keep_history && !live.contains(approval.session_id.as_str()) {
                 continue;
             }
-            let entry = self
-                .sessions
-                .entry(approval.session_id.clone())
-                .or_default();
+            let Some(entry) = self.live_entry(&approval.session_id) else {
+                continue;
+            };
             entry.take_awaiting(true, &approval.approval_id);
             if !entry.approval_audits.contains_key(&approval.approval_id) {
                 entry
@@ -141,7 +149,9 @@ impl SessionRuntime {
             if keep_history && !live.contains(input.session_id.as_str()) {
                 continue;
             }
-            let entry = self.sessions.entry(input.session_id.clone()).or_default();
+            let Some(entry) = self.live_entry(&input.session_id) else {
+                continue;
+            };
             entry.take_awaiting(false, &input.request_id);
             if !entry.submitted_inputs.contains_key(&input.request_id) {
                 entry.inputs.insert(input.request_id.clone(), input.clone());
@@ -149,10 +159,18 @@ impl SessionRuntime {
         }
     }
 
+    fn live_entry(&mut self, session_id: &str) -> Option<&mut SessionTimeline> {
+        if self.archived_sessions.contains(session_id) {
+            return None;
+        }
+        Some(self.sessions.entry(session_id.to_owned()).or_default())
+    }
+
     /// 应用一条已通过游标门控的事件。
     ///
     /// 返回 `true` 表示时间线模型发生变化（调用方应标记合批脏）。
     pub fn apply_event(&mut self, event: &DaemonEvent) -> bool {
+        let policy = self.retention;
         match event {
             DaemonEvent::SnapshotSynced(snapshot) => {
                 // 同一连接的广播对账保留已结算历史和仍等待结算的原始载荷。
@@ -160,36 +178,41 @@ impl SessionRuntime {
                 true
             }
             DaemonEvent::SessionUpdated(summary) => {
+                if summary.archived {
+                    let removed = self.sessions.remove(&summary.session_id).is_some();
+                    return self.archived_sessions.insert(summary.session_id.clone()) || removed;
+                }
+                self.archived_sessions.remove(&summary.session_id);
                 let entry = self.sessions.entry(summary.session_id.clone()).or_default();
                 if entry.summary.as_ref() == Some(summary) {
                     return false;
                 }
                 entry.summary = Some(summary.clone());
                 entry.generation = entry.generation.saturating_add(1);
-                if summary.archived {
-                    entry.approvals.clear();
-                    entry.resolved_approvals.clear();
-                    entry.approval_audits.clear();
-                    entry.inputs.clear();
-                    entry.submitted_inputs.clear();
-                }
                 true
             }
             DaemonEvent::TurnMessageUpserted(message) => {
-                let entry = self.sessions.entry(message.session_id.clone()).or_default();
-                if entry.messages.get(&message.message_id) == Some(message) {
+                let Some(entry) = self.live_entry(&message.session_id) else {
+                    return false;
+                };
+                if entry.is_folded_or_older(message.turn_index)
+                    || entry.messages.get(&message.message_id) == Some(message)
+                {
                     return false;
                 }
-                entry
-                    .messages
-                    .insert(message.message_id.clone(), message.clone());
+                let stored = message.clone();
+                let retained_bytes = message_bytes(&stored);
+                if let Some(previous) = entry.messages.insert(message.message_id.clone(), stored) {
+                    entry.remove_message_usage(previous.turn_index, message_bytes(&previous));
+                }
+                let usage = entry.turn_usage.entry(message.turn_index).or_default();
+                usage.messages += 1;
+                usage.bytes += retained_bytes;
                 if message.role == TurnMessageRole::User {
                     entry.last_error = None;
                 }
-                for checkpoint in entry
-                    .messages
-                    .values()
-                    .filter_map(|message| message.checkpoint.as_ref())
+                if let Some(checkpoint) = &message.checkpoint
+                    && !entry.is_folded_or_older(checkpoint.turn_index)
                 {
                     entry.checkpoints.insert(
                         checkpoint.checkpoint_id.clone(),
@@ -201,7 +224,9 @@ impl SessionRuntime {
                             coverage_note: checkpoint.diff_stat.clone(),
                         },
                     );
+                    entry.trim_checkpoints();
                 }
+                entry.prune_turns(policy);
                 true
             }
             DaemonEvent::TurnStreamDelta {
@@ -217,10 +242,13 @@ impl SessionRuntime {
                 {
                     return false;
                 }
-                let entry = self.sessions.entry(session_id.clone()).or_default();
+                let Some(entry) = self.sessions.get_mut(session_id) else {
+                    return false;
+                };
                 let Some(message) = entry.messages.get_mut(message_id) else {
                     return false;
                 };
+                let old_bytes = stream_bytes(message);
                 message.text.push_str(text_delta);
                 if let Some(delta) = reasoning_delta {
                     if let Some(step) = message.reasoning_steps.last_mut() {
@@ -229,13 +257,15 @@ impl SessionRuntime {
                         message.reasoning_steps.push(delta.clone());
                     }
                 }
+                let usage = entry.turn_usage.entry(message.turn_index).or_default();
+                usage.bytes = usage.bytes - old_bytes + stream_bytes(message);
+                entry.prune_turns(policy);
                 true
             }
             DaemonEvent::ApprovalRequested(approval) => {
-                let entry = self
-                    .sessions
-                    .entry(approval.session_id.clone())
-                    .or_default();
+                let Some(entry) = self.live_entry(&approval.session_id) else {
+                    return false;
+                };
                 let unchanged = entry.approvals.get(&approval.approval_id) == Some(approval)
                     && !entry.resolved_approvals.contains_key(&approval.approval_id)
                     && !entry.approval_audits.contains_key(&approval.approval_id);
@@ -281,10 +311,13 @@ impl SessionRuntime {
                         .insert(approval_id.clone(), audit.clone());
                     changed = true;
                 }
+                entry.trim_approvals();
                 changed
             }
             DaemonEvent::UserInputRequested(input) => {
-                let entry = self.sessions.entry(input.session_id.clone()).or_default();
+                let Some(entry) = self.live_entry(&input.session_id) else {
+                    return false;
+                };
                 if entry.inputs.get(&input.request_id) == Some(input)
                     && !entry.submitted_inputs.contains_key(&input.request_id)
                 {
@@ -312,6 +345,7 @@ impl SessionRuntime {
                         entry
                             .submitted_inputs
                             .insert(answer.request_id.clone(), answer.clone());
+                        entry.trim_inputs();
                         return true;
                     }
                     if entry.submitted_inputs.get(&answer.request_id) == Some(answer) {
@@ -321,7 +355,9 @@ impl SessionRuntime {
                 false
             }
             DaemonEvent::SessionTelemetryUpdated { session_id, stats } => {
-                let entry = self.sessions.entry(session_id.clone()).or_default();
+                let Some(entry) = self.live_entry(session_id) else {
+                    return false;
+                };
                 if entry.telemetry == *stats {
                     return false;
                 }
@@ -330,23 +366,27 @@ impl SessionRuntime {
             }
             DaemonEvent::CheckpointRecorded(checkpoint) => {
                 let runtime = runtime_checkpoint(checkpoint);
-                let entry = self
-                    .sessions
-                    .entry(checkpoint.session_id.clone())
-                    .or_default();
-                if entry.checkpoints.get(&runtime.checkpoint_id) == Some(&runtime) {
+                let Some(entry) = self.live_entry(&checkpoint.session_id) else {
+                    return false;
+                };
+                if entry.is_folded_or_older(runtime.turn_index)
+                    || entry.checkpoints.get(&runtime.checkpoint_id) == Some(&runtime)
+                {
                     return false;
                 }
                 entry
                     .checkpoints
                     .insert(runtime.checkpoint_id.clone(), runtime);
+                entry.trim_checkpoints();
                 true
             }
             DaemonEvent::ErrorRaised { session_id, error } => {
                 let Some(session_id) = session_id else {
                     return false;
                 };
-                let entry = self.sessions.entry(session_id.clone()).or_default();
+                let Some(entry) = self.live_entry(session_id) else {
+                    return false;
+                };
                 if entry.last_error.as_deref() == Some(error.summary_zh.as_str()) {
                     return false;
                 }

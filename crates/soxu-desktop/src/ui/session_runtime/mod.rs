@@ -7,21 +7,21 @@
 //! 模块边界：`ingest` 负责快照对账与事件吸收，`build` 负责把内存模型投影成时间线快照，
 //! `tests` 覆盖快照/结算/审批/检查点回归。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use soxu_protocol::{
     ApprovalAuditRecord, ApprovalItemSnapshot, PendingUserInputAnswer, PendingUserInputRequest,
     SessionSummary, SessionTelemetryStats, TurnMessageSnapshot,
 };
 
-use crate::timeline::model::TimelineSnapshot;
+use crate::timeline::model::{RetentionPolicy, RetentionSummary, TimelineSnapshot, TurnSnapshot};
 
 mod build;
 mod ingest;
 #[cfg(test)]
 mod tests;
 
-use build::build_snapshot;
+use build::{build_snapshot, turn_for};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RuntimeCheckpoint {
@@ -34,6 +34,9 @@ pub(crate) struct RuntimeCheckpoint {
 
 /// 单会话仅保留最近移出待办或迟到的 64 条未结算原载荷。
 const MAX_AWAITING_SETTLEMENT: usize = 64;
+const MAX_SETTLED_APPROVALS: usize = 256;
+const MAX_SETTLED_INPUTS: usize = 256;
+const MAX_CHECKPOINTS: usize = 512;
 
 #[derive(Debug)]
 pub(crate) enum AwaitingSettlement {
@@ -51,9 +54,17 @@ impl AwaitingSettlement {
 }
 
 #[derive(Debug, Default)]
+struct TurnUsage {
+    messages: usize,
+    bytes: usize,
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct SessionTimeline {
     pub(crate) summary: Option<SessionSummary>,
     pub(crate) messages: BTreeMap<String, TurnMessageSnapshot>,
+    turn_usage: BTreeMap<u32, TurnUsage>,
+    pruned_summary: Option<RetentionSummary>,
     pub(crate) approvals: BTreeMap<String, ApprovalItemSnapshot>,
     pub(crate) awaiting_settlement: VecDeque<AwaitingSettlement>,
     pub(crate) resolved_approvals: BTreeMap<String, ApprovalItemSnapshot>,
@@ -99,6 +110,8 @@ impl SessionTimeline {
 pub struct SessionRuntime {
     pub(crate) sessions: BTreeMap<String, SessionTimeline>,
     pub(crate) snapshot_floor_seq: Option<u64>,
+    archived_sessions: BTreeSet<String>,
+    retention: RetentionPolicy,
 }
 
 impl SessionRuntime {
@@ -107,12 +120,20 @@ impl SessionRuntime {
         Self::default()
     }
 
+    /// 使用指定的端侧轮数与估算字节预算。
+    pub fn with_retention(policy: RetentionPolicy) -> Self {
+        Self {
+            retention: policy,
+            ..Self::default()
+        }
+    }
+
     /// 构造指定会话的时间线快照。
     pub fn timeline_snapshot(&self, session_id: &str) -> TimelineSnapshot {
         let Some(session) = self.sessions.get(session_id) else {
             return TimelineSnapshot::default();
         };
-        build_snapshot(session)
+        build_snapshot(session, self.retention)
     }
 
     /// 会话遥测（无事件时为空态，不制造数值）。
@@ -143,4 +164,171 @@ impl SessionRuntime {
     pub fn has_session(&self, session_id: &str) -> bool {
         self.sessions.contains_key(session_id)
     }
+}
+
+impl SessionTimeline {
+    fn remove_message_usage(&mut self, turn_index: u32, bytes: usize) {
+        if let Some(usage) = self.turn_usage.get_mut(&turn_index) {
+            usage.messages -= 1;
+            usage.bytes -= bytes;
+            if usage.messages == 0 {
+                self.turn_usage.remove(&turn_index);
+            }
+        }
+    }
+
+    fn is_folded_or_older(&self, turn_index: u32) -> bool {
+        self.pruned_summary
+            .as_ref()
+            .is_some_and(|summary| turn_index as usize <= summary.last_dropped_index)
+            && !self.turn_usage.contains_key(&turn_index)
+    }
+
+    fn estimated_message_bytes(&self) -> usize {
+        self.turn_usage
+            .values()
+            .map(|usage| usage.bytes + size_of::<TurnSnapshot>())
+            .sum()
+    }
+
+    fn prune_turns(&mut self, policy: RetentionPolicy) {
+        let mut turns = self.turn_usage.len();
+        let mut bytes = self.estimated_message_bytes();
+        if turns <= policy.max_turns && bytes <= policy.max_bytes {
+            return;
+        }
+        let Some((&latest, _)) = self.turn_usage.last_key_value() else {
+            return;
+        };
+        let pinned: BTreeSet<_> = self
+            .approvals
+            .values()
+            .map(|approval| approval.created_at)
+            .chain(
+                self.inputs
+                    .iter()
+                    .filter(|(id, _)| !self.submitted_inputs.contains_key(*id))
+                    .map(|(_, input)| input.created_at),
+            )
+            .map(|created_at| turn_for(self.messages.values(), latest, created_at))
+            .collect();
+        let mut folded = BTreeSet::new();
+        for (&turn_index, usage) in self.turn_usage.range(..latest) {
+            if turns <= policy.max_turns && bytes <= policy.max_bytes {
+                break;
+            }
+            if !pinned.contains(&turn_index) {
+                folded.insert(turn_index);
+                turns -= 1;
+                bytes -= usage.bytes + size_of::<TurnSnapshot>();
+            }
+        }
+        let (Some(first), Some(last)) = (folded.first(), folded.last()) else {
+            return;
+        };
+        let summary = RetentionSummary {
+            dropped_turns: folded.len(),
+            first_dropped_index: *first as usize,
+            last_dropped_index: *last as usize,
+        };
+        if let Some(prior) = &mut self.pruned_summary {
+            prior.merge(summary);
+        } else {
+            self.pruned_summary = Some(summary);
+        }
+        self.messages
+            .retain(|_, message| !folded.contains(&message.turn_index));
+        self.checkpoints
+            .retain(|_, checkpoint| !folded.contains(&checkpoint.turn_index));
+        self.turn_usage.retain(|index, _| !folded.contains(index));
+    }
+
+    fn trim_approvals(&mut self) {
+        if self.approval_audits.len() > MAX_SETTLED_APPROVALS
+            && let Some((id, _)) = self
+                .approval_audits
+                .iter()
+                .min_by_key(|(id, audit)| (audit.resolved_at, *id))
+        {
+            let id = id.clone();
+            self.approval_audits.remove(&id);
+            self.resolved_approvals.remove(&id);
+        }
+    }
+
+    fn trim_inputs(&mut self) {
+        if self.submitted_inputs.len() > MAX_SETTLED_INPUTS
+            && let Some((id, _)) = self
+                .submitted_inputs
+                .iter()
+                .min_by_key(|(id, answer)| (answer.submitted_at, *id))
+        {
+            let id = id.clone();
+            self.submitted_inputs.remove(&id);
+            self.inputs.remove(&id);
+        }
+    }
+
+    fn trim_checkpoints(&mut self) {
+        if self.checkpoints.len() > MAX_CHECKPOINTS
+            && let Some((id, _)) = self
+                .checkpoints
+                .iter()
+                .min_by_key(|(id, checkpoint)| (checkpoint.turn_index, *id))
+        {
+            let id = id.clone();
+            self.checkpoints.remove(&id);
+        }
+    }
+}
+
+fn message_bytes(message: &TurnMessageSnapshot) -> usize {
+    size_of::<TurnMessageSnapshot>()
+        + size_of::<String>()
+        + message.message_id.capacity() * 2
+        + message.session_id.capacity()
+        + message.author.capacity()
+        + message.text.capacity()
+        + message.model_id.as_ref().map_or(0, String::capacity)
+        + message.steer_badge.as_ref().map_or(0, String::capacity)
+        + vec_bytes(&message.reasoning_steps, String::capacity)
+        + vec_bytes(&message.chips, |chip| {
+            chip.id.capacity()
+                + chip.label.capacity()
+                + chip.path_or_ref.as_ref().map_or(0, String::capacity)
+                + chip.target_agent.as_ref().map_or(0, String::capacity)
+                + chip.target_model.as_ref().map_or(0, String::capacity)
+        })
+        + vec_bytes(&message.tools, |tool| {
+            tool.tool_call_id.capacity()
+                + tool.title.capacity()
+                + tool.summary.capacity()
+                + tool.linked_subagent_id.as_ref().map_or(0, String::capacity)
+                + vec_bytes(&tool.preview_lines, String::capacity)
+        })
+        + message.handoff_anchor.as_ref().map_or(0, |handoff| {
+            handoff.handoff_id.capacity()
+                + handoff.source_session_id.capacity()
+                + handoff.source_agent.capacity()
+                + handoff.source_model.capacity()
+                + handoff.target_session_id.capacity()
+                + handoff.target_agent.capacity()
+                + handoff.target_model.capacity()
+                + handoff.summary_preview.capacity()
+        })
+        + message.checkpoint.as_ref().map_or(0, |checkpoint| {
+            checkpoint.checkpoint_id.capacity()
+                + checkpoint.commit_oid.capacity()
+                + checkpoint.diff_stat.capacity()
+        })
+}
+
+fn vec_bytes<Item>(items: &Vec<Item>, heap_bytes: impl Fn(&Item) -> usize) -> usize {
+    items.capacity() * size_of::<Item>() + items.iter().map(heap_bytes).sum::<usize>()
+}
+
+fn stream_bytes(message: &TurnMessageSnapshot) -> usize {
+    message.text.capacity()
+        + message.reasoning_steps.capacity() * size_of::<String>()
+        + message.reasoning_steps.last().map_or(0, String::capacity)
 }

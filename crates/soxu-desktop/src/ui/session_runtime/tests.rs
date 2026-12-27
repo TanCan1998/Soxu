@@ -8,7 +8,9 @@ use soxu_protocol::{
     WorkspaceBucket,
 };
 
-use crate::timeline::model::{RowTone, TimelineRowTarget};
+use crate::timeline::model::{
+    DEFAULT_RETENTION_MAX_TURNS, RETENTION_SUMMARY_ROW_ID, RowTone, TimelineRowTarget,
+};
 
 fn session(id: &str) -> SessionSummary {
     SessionSummary {
@@ -441,4 +443,350 @@ fn remote_resolved_approval_and_ask_keep_audit_rows_without_local_action() {
         .expect("远端提交的提问必须收敛为审计行");
     assert!(ask.submitted_at.is_some());
     assert!(runtime.pending_input("remote-q").is_none());
+}
+
+fn turn_time(index: u32) -> chrono::DateTime<Utc> {
+    chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(i64::from(index))
+}
+
+fn observed_turn(index: u32) -> TurnMessageSnapshot {
+    let mut item = message(
+        &format!("turn-{index}"),
+        index,
+        TurnMessageRole::Assistant,
+        "回答",
+    );
+    item.created_at = turn_time(index);
+    item
+}
+
+fn recorded_checkpoint(id: String, turn_index: u32) -> DaemonEvent {
+    DaemonEvent::CheckpointRecorded(CheckpointRecordSummary {
+        workspace_id: "w1".into(),
+        session_id: "s1".into(),
+        checkpoint_id: CheckpointId(id),
+        parent_oid: None,
+        worktree_tree_oid: "tree".into(),
+        commit_oid: "deadbeef".into(),
+        turn_index,
+        changed_files: 1,
+        coverage: soxu_protocol::CheckpointCoverageSummary {
+            tracked_paths: 1,
+            untracked_paths: 0,
+            omitted_paths: 0,
+            manifest_digest: None,
+        },
+        omissions: Vec::new(),
+        state: soxu_protocol::CheckpointState::Complete,
+        created_at: turn_time(turn_index),
+    })
+}
+
+fn pending_approval(id: &str, turn_index: u32) -> ApprovalItemSnapshot {
+    ApprovalItemSnapshot {
+        approval_id: id.into(),
+        session_id: "s1".into(),
+        target: session("s1").target,
+        branch_label: "main".into(),
+        agent_id: "pi".into(),
+        tool_kind: "shell".into(),
+        command_or_target: "git status".into(),
+        risk_note: String::new(),
+        high_risk: false,
+        allow_session_permitted: true,
+        diff_preview: Vec::new(),
+        audit: None,
+        created_at: turn_time(turn_index),
+    }
+}
+
+fn pending_question(id: &str, turn_index: u32) -> PendingUserInputRequest {
+    PendingUserInputRequest {
+        request_id: id.into(),
+        session_id: "s1".into(),
+        title: "确认方案".into(),
+        questions: Vec::new(),
+        created_at: turn_time(turn_index),
+    }
+}
+
+fn resolved_approval(id: &str) -> DaemonEvent {
+    DaemonEvent::ApprovalResolved {
+        approval_id: id.into(),
+        session_id: "s1".into(),
+        audit: ApprovalAuditRecord {
+            resolution: soxu_protocol::ApprovalResolutionKind::ApproveOnce,
+            resolved_by: "fixture".into(),
+            guidance_note: None,
+            resolved_at: turn_time(1),
+        },
+    }
+}
+
+fn submitted_question(id: &str) -> DaemonEvent {
+    DaemonEvent::UserInputSubmitted(PendingUserInputAnswer {
+        request_id: id.into(),
+        answers: Vec::new(),
+        submitted_at: turn_time(1),
+    })
+}
+
+#[test]
+fn retention_caps_long_sessions_before_building_the_snapshot() {
+    let mut runtime = SessionRuntime::new();
+    for index in 0..1200 {
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+        runtime.apply_event(&recorded_checkpoint(format!("checkpoint-{index}"), index));
+    }
+    let entry = &runtime.sessions["s1"];
+    assert_eq!(entry.messages.len(), DEFAULT_RETENTION_MAX_TURNS);
+    assert_eq!(entry.checkpoints.len(), DEFAULT_RETENTION_MAX_TURNS);
+    assert!(
+        entry
+            .messages
+            .values()
+            .all(|message| message.turn_index >= 700)
+    );
+    assert!(
+        entry
+            .checkpoints
+            .values()
+            .all(|item| item.turn_index >= 700)
+    );
+
+    runtime.apply_snapshot(&StateSnapshot {
+        sessions: vec![session("s1")],
+        ..StateSnapshot::default()
+    });
+    assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(100))));
+    assert!(!runtime.apply_event(&recorded_checkpoint("late-checkpoint".into(), 100)));
+    let snapshot = runtime.timeline_snapshot("s1");
+    assert_eq!(snapshot.retained_turns(), DEFAULT_RETENTION_MAX_TURNS);
+    assert_eq!(snapshot.dropped_turns(), 700);
+    assert_eq!(
+        snapshot.retention_summary(),
+        Some(&RetentionSummary {
+            dropped_turns: 700,
+            first_dropped_index: 0,
+            last_dropped_index: 699,
+        })
+    );
+    assert_eq!(snapshot.rows()[0].id, RETENTION_SUMMARY_ROW_ID);
+    assert_eq!(
+        snapshot
+            .rows()
+            .iter()
+            .filter(|row| row.id == RETENTION_SUMMARY_ROW_ID)
+            .count(),
+        1
+    );
+    assert_eq!(snapshot.turns()[0].index, 700);
+    assert_eq!(snapshot.turns()[0].first_row, 1);
+    assert_eq!(snapshot.turns()[499].first_row, 999);
+}
+
+#[test]
+fn retention_rechecks_payload_bytes_when_streaming_expands_a_message() {
+    let policy = RetentionPolicy::new(20, 12 * 1024);
+    let mut runtime = SessionRuntime::with_retention(policy);
+    let mut older = observed_turn(0);
+    older.reasoning_steps.push("r".repeat(1_300));
+    older.tools.push(ToolCardSnapshot {
+        tool_call_id: "tool-0".into(),
+        category: ToolCallCategory::TerminalExec,
+        title: "输出".into(),
+        summary: "工具摘要".into(),
+        status: ToolCallStatus::Succeeded,
+        duration_ms: None,
+        mcp_route: None,
+        preview_lines: vec!["x".repeat(4_300)],
+        hidden_lines_count: 0,
+        exit_code: None,
+        linked_subagent_id: None,
+    });
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(older));
+    let mut newest = observed_turn(1);
+    newest.text = "a".repeat(1_800);
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(newest));
+    assert_eq!(runtime.sessions["s1"].messages.len(), 2);
+    let delta = DaemonEvent::TurnStreamDelta {
+        session_id: "s1".into(),
+        message_id: "turn-1".into(),
+        text_delta: "b".repeat(5_500),
+        reasoning_delta: Some("c".repeat(800)),
+    };
+    assert!(runtime.apply_event(&delta));
+    let entry = &runtime.sessions["s1"];
+    assert_eq!(entry.messages.len(), 1);
+    assert_eq!(entry.messages["turn-1"].text.len(), 7_300);
+    assert_eq!(entry.messages["turn-1"].reasoning_steps[0].len(), 800);
+    assert!(entry.estimated_message_bytes() <= policy.max_bytes);
+    let snapshot = runtime.timeline_snapshot("s1");
+    assert_eq!(snapshot.retained_turns(), 1);
+    assert_eq!(snapshot.dropped_turns(), 1);
+    assert!(snapshot.estimated_bytes() <= policy.max_bytes);
+
+    assert!(runtime.apply_event(&delta));
+    assert_eq!(runtime.sessions["s1"].messages["turn-1"].text.len(), 12_800);
+    assert_eq!(runtime.timeline_snapshot("s1").turns()[0].index, 1);
+}
+
+#[test]
+fn retention_pins_pending_turns_until_settlement() {
+    let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(0)));
+    let mut same_turn = observed_turn(0);
+    same_turn.message_id = "another-message-in-turn-0".into();
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(same_turn));
+    runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval(
+        "approval", 0,
+    )));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(1)));
+    runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question(
+        "question", 1,
+    )));
+    for index in 2..4 {
+        runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+    }
+    let snapshot = runtime.timeline_snapshot("s1");
+    assert_eq!(runtime.sessions["s1"].messages.len(), 4);
+    assert_eq!(
+        snapshot
+            .turns()
+            .iter()
+            .map(|turn| (turn.index, turn.needs_input))
+            .collect::<Vec<_>>(),
+        [(0, true), (1, true), (3, false)]
+    );
+
+    runtime.apply_event(&resolved_approval("approval"));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(4)));
+    assert!(
+        runtime.sessions["s1"]
+            .messages
+            .values()
+            .all(|message| message.turn_index != 0)
+    );
+    assert!(runtime.sessions["s1"].messages.contains_key("turn-1"));
+    runtime.apply_event(&submitted_question("question"));
+    runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(5)));
+    let snapshot = runtime.timeline_snapshot("s1");
+    assert_eq!(runtime.sessions["s1"].messages.len(), 1);
+    assert_eq!(snapshot.turns()[0].index, 5);
+    assert_eq!(snapshot.dropped_turns(), 5);
+    assert_eq!(
+        snapshot.retention_summary(),
+        Some(&RetentionSummary {
+            dropped_turns: 5,
+            first_dropped_index: 0,
+            last_dropped_index: 4,
+        })
+    );
+}
+
+#[test]
+fn retention_bounds_settled_history_without_evicting_pending_items() {
+    let mut runtime = SessionRuntime::new();
+    runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval(
+        "pending-approval",
+        0,
+    )));
+    runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question(
+        "pending-question",
+        0,
+    )));
+    for index in (0..400).rev() {
+        let id = format!("settled-{index:03}");
+        runtime.apply_event(&DaemonEvent::ApprovalRequested(pending_approval(&id, 0)));
+        runtime.apply_event(&resolved_approval(&id));
+        runtime.apply_event(&DaemonEvent::UserInputRequested(pending_question(&id, 0)));
+        runtime.apply_event(&submitted_question(&id));
+    }
+    for index in (0..700).rev() {
+        runtime.apply_event(&recorded_checkpoint(
+            format!("checkpoint-{index:03}"),
+            index / 100,
+        ));
+    }
+    let entry = &runtime.sessions["s1"];
+    assert_eq!(entry.resolved_approvals.len(), MAX_SETTLED_APPROVALS);
+    assert!(
+        entry
+            .resolved_approvals
+            .keys()
+            .eq(entry.approval_audits.keys())
+    );
+    assert_eq!(
+        entry
+            .resolved_approvals
+            .first_key_value()
+            .map(|(id, _)| id.as_str()),
+        Some("settled-144")
+    );
+    assert_eq!(entry.submitted_inputs.len(), MAX_SETTLED_INPUTS);
+    assert_eq!(entry.inputs.len(), MAX_SETTLED_INPUTS + 1);
+    assert!(
+        entry
+            .submitted_inputs
+            .keys()
+            .all(|id| entry.inputs.contains_key(id))
+    );
+    assert_eq!(
+        entry
+            .submitted_inputs
+            .first_key_value()
+            .map(|(id, _)| id.as_str()),
+        Some("settled-144")
+    );
+    assert_eq!(entry.checkpoints.len(), MAX_CHECKPOINTS);
+    assert_eq!(
+        entry
+            .checkpoints
+            .first_key_value()
+            .map(|(id, _)| id.as_str()),
+        Some("checkpoint-188")
+    );
+    assert!(runtime.pending_input("pending-question").is_some());
+    assert!(runtime.pending_approval("pending-approval").is_some());
+}
+
+#[test]
+fn retention_discards_archived_history_on_events_and_snapshots() {
+    for via_snapshot in [false, true] {
+        let mut runtime = SessionRuntime::with_retention(RetentionPolicy::new(1, usize::MAX));
+        let active = session("s1");
+        runtime.apply_event(&DaemonEvent::SessionUpdated(active.clone()));
+        for index in 0..2 {
+            runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(index)));
+            runtime.apply_event(&recorded_checkpoint(format!("checkpoint-{index}"), index));
+        }
+        assert_eq!(runtime.timeline_snapshot("s1").dropped_turns(), 1);
+        let archived = SessionSummary {
+            archived: true,
+            ..active.clone()
+        };
+        if via_snapshot {
+            runtime.apply_snapshot(&StateSnapshot {
+                sessions: vec![archived],
+                pending_inputs: vec![pending_question("late-question", 1)],
+                ..StateSnapshot::default()
+            });
+        } else {
+            assert!(runtime.apply_event(&DaemonEvent::SessionUpdated(archived)));
+        }
+        assert!(!runtime.has_session("s1"));
+        assert!(!runtime.apply_event(&DaemonEvent::TurnMessageUpserted(observed_turn(1))));
+        assert!(!runtime.apply_event(&recorded_checkpoint("late-checkpoint".into(), 1)));
+        runtime.apply_event(&DaemonEvent::SessionUpdated(active));
+        let entry = &runtime.sessions["s1"];
+        assert!(entry.messages.is_empty());
+        assert!(entry.checkpoints.is_empty());
+        assert!(entry.inputs.is_empty());
+        assert!(
+            runtime
+                .timeline_snapshot("s1")
+                .retention_summary()
+                .is_none()
+        );
+    }
 }

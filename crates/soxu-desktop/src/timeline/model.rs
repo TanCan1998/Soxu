@@ -117,8 +117,21 @@ impl TimelineSnapshot {
         policy: RetentionPolicy,
         pins: TurnPins,
     ) -> Self {
+        Self::new_with_retention_and_prior(turns, rows, live_steps, targets, policy, pins, None)
+    }
+
+    /// 在当前轮次之前透传上游已折叠的历史，合并为唯一一条摘要行。
+    pub fn new_with_retention_and_prior(
+        turns: Vec<TurnSnapshot>,
+        rows: Vec<TimelineRow>,
+        live_steps: Option<String>,
+        targets: BTreeMap<RowId, TimelineRowTarget>,
+        policy: RetentionPolicy,
+        pins: TurnPins,
+        prior_summary: Option<RetentionSummary>,
+    ) -> Self {
         let (turns, rows, retention, retention_summary) =
-            apply_retention(turns, rows, policy, pins);
+            apply_retention(turns, rows, policy, pins, prior_summary);
         Self::from_parts(
             turns,
             rows,
