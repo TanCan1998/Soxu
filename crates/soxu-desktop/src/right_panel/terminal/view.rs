@@ -168,35 +168,7 @@ fn term_color(color: TermColor, background: Option<Hsla>, palette: &Palette) -> 
 }
 
 #[cfg(test)]
-pub(crate) type TerminalTextLayout = (
-    String,
-    String,
-    f32,
-    gpui::Bounds<gpui::Pixels>,
-    gpui::Bounds<gpui::Pixels>,
-);
-
-#[cfg(test)]
-thread_local! {
-    static TERMINAL_TEXT_LAYOUTS: std::cell::RefCell<Vec<TerminalTextLayout>> = const { std::cell::RefCell::new(Vec::new()) };
-    static TERMINAL_MEASURED_AREAS: std::cell::RefCell<Vec<(f32, f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static TERMINAL_TEXT_FEATURES: std::cell::RefCell<Vec<(String, gpui::FontFeatures)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-pub(crate) fn terminal_text_features() -> Vec<(String, gpui::FontFeatures)> {
-    TERMINAL_TEXT_FEATURES.with_borrow(Clone::clone)
-}
-
-#[cfg(test)]
-pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
-    TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
-}
-
-#[cfg(test)]
-pub(crate) fn terminal_measured_areas() -> Vec<(f32, f32, f32)> {
-    TERMINAL_MEASURED_AREAS.with_borrow(Clone::clone)
-}
+pub(crate) use tests::{terminal_measured_areas, terminal_text_features, terminal_text_layouts};
 
 /// Terminal 页签内容区：等宽主题令牌表面 + 追加输出（单窗格）。
 pub(crate) fn terminal_body<V: PanelHost>(
@@ -316,11 +288,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
             }
         });
     #[cfg(test)]
-    TERMINAL_TEXT_LAYOUTS.with_borrow_mut(Vec::clear);
-    #[cfg(test)]
-    TERMINAL_TEXT_FEATURES.with_borrow_mut(Vec::clear);
-    #[cfg(test)]
-    TERMINAL_MEASURED_AREAS.with_borrow_mut(Vec::clear);
+    tests::clear_probes();
     for (index, line) in vt::render_lines(view.buffer.text()).into_iter().enumerate() {
         let text: String = line.iter().map(|span| span.text.as_str()).collect();
         let selector = format!("terminal-line:{text}");
@@ -349,19 +317,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
             let family = code_family_for_test.clone();
             #[cfg(test)]
             let text = text.child(PrepaintMeasure::new(move |_, window, _| {
-                let bounds = layout.bounds();
-                TERMINAL_TEXT_FEATURES.with_borrow_mut(|spans| {
-                    spans.push((layout.text(), window.text_style().font_features));
-                });
-                TERMINAL_TEXT_LAYOUTS.with_borrow_mut(|spans| {
-                    spans.push((
-                        layout.text(),
-                        family.to_string(),
-                        code_size_for_test,
-                        bounds,
-                        window.content_mask().bounds,
-                    ));
-                });
+                tests::record_span(&layout, &family, code_size_for_test, window);
             }));
             row = row.child(text);
         }
@@ -377,8 +333,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
                 return;
             }
             #[cfg(test)]
-            TERMINAL_MEASURED_AREAS
-                .with_borrow_mut(|areas| areas.push((width, height, code_size_for_test)));
+            tests::record_measured_area(width, height, code_size_for_test);
             let _ = weak.update(cx, |this, cx| {
                 this.measure_terminal(width, height, window, cx);
             });
@@ -424,218 +379,5 @@ impl TerminalGate {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::right_panel::{ListScroll, PanelScroll, RightPanelCommand};
-
-    fn contrast(left: Hsla, right: Hsla) -> f32 {
-        contrast_ratio(relative_luminance(left), relative_luminance(right))
-    }
-
-    #[test]
-    fn terminal_colors_follow_theme_tokens_and_stay_readable() {
-        for palette in [Palette::dark(), Palette::light()] {
-            let background = palette.surface_terminal;
-            let default = term_color(TermColor::Default, None, &palette);
-            assert_eq!(default, palette.text_code, "默认前景必须跟随主题 text_code");
-            assert!(
-                contrast(default, background) >= 7.0,
-                "默认前景对比度不足：{palette:?}"
-            );
-            let tokens = [
-                (TermColor::Black, dark::ANSI_BLACK, light::ANSI_BLACK, false),
-                (TermColor::Red, dark::ANSI_RED, light::ANSI_RED, true),
-                (TermColor::Green, dark::ANSI_GREEN, light::ANSI_GREEN, true),
-                (
-                    TermColor::Yellow,
-                    dark::ANSI_YELLOW,
-                    light::ANSI_YELLOW,
-                    true,
-                ),
-                (TermColor::Blue, dark::ANSI_BLUE, light::ANSI_BLUE, true),
-                (
-                    TermColor::Magenta,
-                    dark::ANSI_MAGENTA,
-                    light::ANSI_MAGENTA,
-                    true,
-                ),
-                (TermColor::Cyan, dark::ANSI_CYAN, light::ANSI_CYAN, true),
-                (TermColor::White, dark::ANSI_WHITE, light::ANSI_WHITE, true),
-                (
-                    TermColor::BrightBlack,
-                    dark::ANSI_BRIGHT_BLACK,
-                    light::ANSI_BRIGHT_BLACK,
-                    false,
-                ),
-                (
-                    TermColor::BrightRed,
-                    dark::ANSI_BRIGHT_RED,
-                    light::ANSI_BRIGHT_RED,
-                    true,
-                ),
-                (
-                    TermColor::BrightGreen,
-                    dark::ANSI_BRIGHT_GREEN,
-                    light::ANSI_BRIGHT_GREEN,
-                    true,
-                ),
-                (
-                    TermColor::BrightYellow,
-                    dark::ANSI_BRIGHT_YELLOW,
-                    light::ANSI_BRIGHT_YELLOW,
-                    true,
-                ),
-                (
-                    TermColor::BrightBlue,
-                    dark::ANSI_BRIGHT_BLUE,
-                    light::ANSI_BRIGHT_BLUE,
-                    true,
-                ),
-                (
-                    TermColor::BrightMagenta,
-                    dark::ANSI_BRIGHT_MAGENTA,
-                    light::ANSI_BRIGHT_MAGENTA,
-                    true,
-                ),
-                (
-                    TermColor::BrightCyan,
-                    dark::ANSI_BRIGHT_CYAN,
-                    light::ANSI_BRIGHT_CYAN,
-                    true,
-                ),
-                (
-                    TermColor::BrightWhite,
-                    dark::ANSI_BRIGHT_WHITE,
-                    light::ANSI_BRIGHT_WHITE,
-                    true,
-                ),
-            ];
-            for (color, dark_token, light_token, require_readable) in tokens {
-                let expected = solid_hsla(if palette.is_dark {
-                    dark_token
-                } else {
-                    light_token
-                });
-                let actual = term_color(color, None, &palette);
-                assert_eq!(actual, expected, "{color:?} 必须映射到当前主题令牌");
-                assert_eq!(term_bg_color(color, &palette), expected);
-                assert_eq!(term_color(color, Some(expected), &palette), expected);
-                let on_background = term_color(TermColor::Default, Some(expected), &palette);
-                assert!(
-                    contrast(on_background, expected) >= 4.5,
-                    "{color:?} 背景上的默认前景对比度不足：{palette:?}"
-                );
-                if contrast(default, expected) >= 4.5 {
-                    assert_eq!(on_background, default);
-                }
-                if require_readable {
-                    let ratio = contrast(actual, background);
-                    assert!(
-                        ratio >= 4.5,
-                        "{color:?} 在 {} 主题对比度不足：{ratio:.2}",
-                        if palette.is_dark { "深色" } else { "浅色" }
-                    );
-                }
-            }
-        }
-    }
-
-    struct TerminalFixture {
-        state: RightPanelState,
-        palette: Palette,
-        focus: gpui::FocusHandle,
-        list: ListScroll,
-        scroll: PanelScroll,
-    }
-
-    impl Render for TerminalFixture {
-        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let scrolls = ScrollSet {
-                diff_list: &self.list,
-                diff_patch: &self.list,
-                files: &self.list,
-                scripts: &self.scroll,
-                terminal: &self.scroll,
-            };
-            terminal_body(&self.state, &self.palette, &scrolls, &self.focus, cx).size_full()
-        }
-    }
-
-    impl PanelHost for TerminalFixture {
-        fn dispatch_panel(
-            &mut self,
-            _: WorkbenchAction,
-            _: &mut gpui::Window,
-            _: &mut Context<Self>,
-        ) {
-        }
-
-        fn measure_terminal(
-            &mut self,
-            _: f32,
-            _: f32,
-            _: &mut gpui::Window,
-            _: &mut Context<Self>,
-        ) {
-        }
-
-        fn send_panel_command(
-            &mut self,
-            _: RightPanelCommand,
-            _: &mut gpui::Window,
-            _: &mut Context<Self>,
-        ) {
-        }
-    }
-
-    #[gpui::test]
-    fn terminal_sgr_paints_backgrounds_and_underline_in_both_themes(cx: &mut gpui::TestAppContext) {
-        let mut state = RightPanelState::default();
-        state.terminal.activate("sgr-fixture");
-        state
-            .terminal
-            .active_mut()
-            .expect("活动终端")
-            .buffer
-            .append(0, "\x1b[4;44mUnder\x1b[24mStill\x1b[49mPlain\x1b[107m  ");
-        let window = cx.open_window(gpui::size(px(480.0), px(200.0)), |_, cx| TerminalFixture {
-            state,
-            palette: Palette::dark(),
-            focus: cx.focus_handle(),
-            list: ListScroll::default(),
-            scroll: PanelScroll::default(),
-        });
-        let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
-
-        for (palette, blue, white) in [
-            (Palette::dark(), dark::ANSI_BLUE, dark::ANSI_BRIGHT_WHITE),
-            (Palette::light(), light::ANSI_BLUE, light::ANSI_BRIGHT_WHITE),
-        ] {
-            window
-                .update(cx, |fixture, _, cx| {
-                    fixture.palette = palette;
-                    cx.notify();
-                })
-                .expect("切换测试窗口的终端色板");
-            visual.run_until_parked();
-            visual.update(|window, _| {
-                let quads = window.painted_quads();
-                let blue = gpui::solid_background(solid_hsla(blue));
-                let white = gpui::solid_background(solid_hsla(white));
-                assert_eq!(
-                    quads.iter().filter(|quad| quad.background == blue).count(),
-                    2
-                );
-                assert!(
-                    quads.iter().any(|quad| {
-                        quad.background == white && quad.bounds.size.width > gpui::ScaledPixels(0.0)
-                    }),
-                    "仅空格组成的行尾色块也必须绘制"
-                );
-                let underlines = window.painted_underlines();
-                assert_eq!(underlines.len(), 1, "SGR 24 后不再绘制下划线");
-                assert!(underlines[0].bounds.size.width > gpui::ScaledPixels(0.0));
-            });
-        }
-    }
-}
+#[path = "view_tests.rs"]
+mod tests;
