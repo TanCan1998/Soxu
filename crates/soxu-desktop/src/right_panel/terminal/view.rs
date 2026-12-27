@@ -1,4 +1,4 @@
-//! `Terminal` 页签渲染：工具栏、等宽黑底输出区与门控空态。
+//! `Terminal` 页签渲染：工具栏、等宽输出区与门控空态。
 
 use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px};
 use soxu_ui::{a11y::A11yExt, measure::PrepaintMeasure, scrollbar::ScrollArea};
@@ -8,7 +8,8 @@ use crate::i18n::right_panel_text as copy;
 use crate::right_panel::terminal::state::PtySessionView;
 use crate::right_panel::terminal::vt::{self, TermColor};
 use crate::right_panel::{PanelHost, RightPanelEmpty, RightPanelState, ScrollSet, widgets};
-use crate::theme::gpui_colors::Palette;
+use crate::theme::gpui_colors::{Palette, solid_hsla};
+use crate::theme::tokens::color::{dark, light};
 use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
@@ -95,11 +96,10 @@ pub(crate) fn terminal_toolbar<V: PanelHost>(
     ))
 }
 
-/// ANSI 基础色 → 当前主题色板（默认前景使用 `text_code`，ANSI 16 色使用深浅主题令牌）。
-fn term_color(color: TermColor, palette: &Palette) -> Hsla {
-    use crate::theme::tokens::color::{dark, light};
+/// ANSI 16 色使用当前主题的令牌，默认色由前景和背景分别处理。
+fn term_ansi_color(color: TermColor, palette: &Palette) -> Option<Hsla> {
     let (dark_token, light_token) = match color {
-        TermColor::Default => return palette.text_code,
+        TermColor::Default => return None,
         TermColor::Black => (dark::ANSI_BLACK, light::ANSI_BLACK),
         TermColor::Red => (dark::ANSI_RED, light::ANSI_RED),
         TermColor::Green => (dark::ANSI_GREEN, light::ANSI_GREEN),
@@ -117,43 +117,58 @@ fn term_color(color: TermColor, palette: &Palette) -> Hsla {
         TermColor::BrightCyan => (dark::ANSI_BRIGHT_CYAN, light::ANSI_BRIGHT_CYAN),
         TermColor::BrightWhite => (dark::ANSI_BRIGHT_WHITE, light::ANSI_BRIGHT_WHITE),
     };
-    crate::theme::gpui_colors::solid_hsla(if palette.is_dark {
+    Some(solid_hsla(if palette.is_dark {
         dark_token
     } else {
         light_token
-    })
+    }))
+}
+
+fn term_bg_color(color: TermColor, palette: &Palette) -> Hsla {
+    term_ansi_color(color, palette).unwrap_or(palette.surface_terminal)
+}
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let channel = |value: f32| {
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+}
+
+fn contrast_ratio(left: f32, right: f32) -> f32 {
+    (left.max(right) + 0.05) / (left.min(right) + 0.05)
+}
+
+/// 只对显式底色上的默认前景做对比度修正，不改写应用指定的 ANSI 前景色。
+fn term_color(color: TermColor, background: Option<Hsla>, palette: &Palette) -> Hsla {
+    if let Some(color) = term_ansi_color(color, palette) {
+        return color;
+    }
+    let Some(background) = background else {
+        return palette.text_code;
+    };
+    let background = relative_luminance(background);
+    if contrast_ratio(relative_luminance(palette.text_code), background) >= 4.5 {
+        return palette.text_code;
+    }
+    let dark_text = solid_hsla(dark::SURFACE_TERMINAL);
+    let light_text = solid_hsla(dark::ANSI_BRIGHT_WHITE);
+    if contrast_ratio(relative_luminance(dark_text), background)
+        >= contrast_ratio(relative_luminance(light_text), background)
+    {
+        dark_text
+    } else {
+        light_text
+    }
 }
 
 #[cfg(test)]
-pub(crate) type TerminalTextLayout = (
-    String,
-    String,
-    f32,
-    gpui::Bounds<gpui::Pixels>,
-    gpui::Bounds<gpui::Pixels>,
-);
-
-#[cfg(test)]
-thread_local! {
-    static TERMINAL_TEXT_LAYOUTS: std::cell::RefCell<Vec<TerminalTextLayout>> = const { std::cell::RefCell::new(Vec::new()) };
-    static TERMINAL_MEASURED_AREAS: std::cell::RefCell<Vec<(f32, f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static TERMINAL_TEXT_FEATURES: std::cell::RefCell<Vec<(String, gpui::FontFeatures)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-pub(crate) fn terminal_text_features() -> Vec<(String, gpui::FontFeatures)> {
-    TERMINAL_TEXT_FEATURES.with_borrow(Clone::clone)
-}
-
-#[cfg(test)]
-pub(crate) fn terminal_text_layouts() -> Vec<TerminalTextLayout> {
-    TERMINAL_TEXT_LAYOUTS.with_borrow(Clone::clone)
-}
-
-#[cfg(test)]
-pub(crate) fn terminal_measured_areas() -> Vec<(f32, f32, f32)> {
-    TERMINAL_MEASURED_AREAS.with_borrow(Clone::clone)
-}
+pub(crate) use tests::{terminal_measured_areas, terminal_text_features, terminal_text_layouts};
 
 /// Terminal 页签内容区：等宽主题令牌表面 + 追加输出（单窗格）。
 pub(crate) fn terminal_body<V: PanelHost>(
@@ -273,11 +288,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
             }
         });
     #[cfg(test)]
-    TERMINAL_TEXT_LAYOUTS.with_borrow_mut(Vec::clear);
-    #[cfg(test)]
-    TERMINAL_TEXT_FEATURES.with_borrow_mut(Vec::clear);
-    #[cfg(test)]
-    TERMINAL_MEASURED_AREAS.with_borrow_mut(Vec::clear);
+    tests::clear_probes();
     for (index, line) in vt::render_lines(view.buffer.text()).into_iter().enumerate() {
         let text: String = line.iter().map(|span| span.text.as_str()).collect();
         let selector = format!("terminal-line:{text}");
@@ -291,31 +302,22 @@ pub(crate) fn terminal_body<V: PanelHost>(
             .min_h(line_min_height)
             .w_full();
         for span in line {
+            let background = span.bg.map(|color| term_bg_color(color, palette));
             let glyphs = gpui::StyledText::new(span.text);
             #[cfg(test)]
             let layout = glyphs.layout().clone();
             let text = div()
                 .text_size(code_size)
-                .text_color(term_color(span.color, palette))
+                .text_color(term_color(span.color, background, palette))
+                .when_some(background, |text, color| text.bg(color))
+                .when(span.underline, |text| text.underline())
                 .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
                 .child(glyphs);
             #[cfg(test)]
             let family = code_family_for_test.clone();
             #[cfg(test)]
             let text = text.child(PrepaintMeasure::new(move |_, window, _| {
-                let bounds = layout.bounds();
-                TERMINAL_TEXT_FEATURES.with_borrow_mut(|spans| {
-                    spans.push((layout.text(), window.text_style().font_features));
-                });
-                TERMINAL_TEXT_LAYOUTS.with_borrow_mut(|spans| {
-                    spans.push((
-                        layout.text(),
-                        family.to_string(),
-                        code_size_for_test,
-                        bounds,
-                        window.content_mask().bounds,
-                    ));
-                });
+                tests::record_span(&layout, &family, code_size_for_test, window);
             }));
             row = row.child(text);
         }
@@ -331,8 +333,7 @@ pub(crate) fn terminal_body<V: PanelHost>(
                 return;
             }
             #[cfg(test)]
-            TERMINAL_MEASURED_AREAS
-                .with_borrow_mut(|areas| areas.push((width, height, code_size_for_test)));
+            tests::record_measured_area(width, height, code_size_for_test);
             let _ = weak.update(cx, |this, cx| {
                 this.measure_terminal(width, height, window, cx);
             });
@@ -378,124 +379,5 @@ impl TerminalGate {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::gpui_colors::solid_hsla;
-    use crate::theme::tokens::color::{dark, light};
-
-    fn luminance(color: Hsla) -> f32 {
-        let rgb = color.to_rgb();
-        let channel = |value: f32| {
-            if value <= 0.039_28 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
-    }
-
-    fn contrast(left: Hsla, right: Hsla) -> f32 {
-        let l1 = luminance(left);
-        let l2 = luminance(right);
-        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
-    }
-
-    #[test]
-    fn terminal_colors_follow_theme_tokens_and_stay_readable() {
-        for palette in [Palette::dark(), Palette::light()] {
-            let background = palette.surface_terminal;
-            let default = term_color(TermColor::Default, &palette);
-            assert_eq!(default, palette.text_code, "默认前景必须跟随主题 text_code");
-            assert!(
-                contrast(default, background) >= 7.0,
-                "默认前景对比度不足：{palette:?}"
-            );
-            let tokens = [
-                (TermColor::Black, dark::ANSI_BLACK, light::ANSI_BLACK, false),
-                (TermColor::Red, dark::ANSI_RED, light::ANSI_RED, true),
-                (TermColor::Green, dark::ANSI_GREEN, light::ANSI_GREEN, true),
-                (
-                    TermColor::Yellow,
-                    dark::ANSI_YELLOW,
-                    light::ANSI_YELLOW,
-                    true,
-                ),
-                (TermColor::Blue, dark::ANSI_BLUE, light::ANSI_BLUE, true),
-                (
-                    TermColor::Magenta,
-                    dark::ANSI_MAGENTA,
-                    light::ANSI_MAGENTA,
-                    true,
-                ),
-                (TermColor::Cyan, dark::ANSI_CYAN, light::ANSI_CYAN, true),
-                (TermColor::White, dark::ANSI_WHITE, light::ANSI_WHITE, true),
-                (
-                    TermColor::BrightBlack,
-                    dark::ANSI_BRIGHT_BLACK,
-                    light::ANSI_BRIGHT_BLACK,
-                    false,
-                ),
-                (
-                    TermColor::BrightRed,
-                    dark::ANSI_BRIGHT_RED,
-                    light::ANSI_BRIGHT_RED,
-                    true,
-                ),
-                (
-                    TermColor::BrightGreen,
-                    dark::ANSI_BRIGHT_GREEN,
-                    light::ANSI_BRIGHT_GREEN,
-                    true,
-                ),
-                (
-                    TermColor::BrightYellow,
-                    dark::ANSI_BRIGHT_YELLOW,
-                    light::ANSI_BRIGHT_YELLOW,
-                    true,
-                ),
-                (
-                    TermColor::BrightBlue,
-                    dark::ANSI_BRIGHT_BLUE,
-                    light::ANSI_BRIGHT_BLUE,
-                    true,
-                ),
-                (
-                    TermColor::BrightMagenta,
-                    dark::ANSI_BRIGHT_MAGENTA,
-                    light::ANSI_BRIGHT_MAGENTA,
-                    true,
-                ),
-                (
-                    TermColor::BrightCyan,
-                    dark::ANSI_BRIGHT_CYAN,
-                    light::ANSI_BRIGHT_CYAN,
-                    true,
-                ),
-                (
-                    TermColor::BrightWhite,
-                    dark::ANSI_BRIGHT_WHITE,
-                    light::ANSI_BRIGHT_WHITE,
-                    true,
-                ),
-            ];
-            for (color, dark_token, light_token, require_readable) in tokens {
-                let expected = solid_hsla(if palette.is_dark {
-                    dark_token
-                } else {
-                    light_token
-                });
-                let actual = term_color(color, &palette);
-                assert_eq!(actual, expected, "{color:?} 必须映射到当前主题令牌");
-                if require_readable {
-                    let ratio = contrast(actual, background);
-                    assert!(
-                        ratio >= 4.5,
-                        "{color:?} 在 {} 主题对比度不足：{ratio:.2}",
-                        if palette.is_dark { "深色" } else { "浅色" }
-                    );
-                }
-            }
-        }
-    }
-}
+#[path = "view_tests.rs"]
+mod tests;

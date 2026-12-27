@@ -12,9 +12,9 @@ use soxu_protocol::{
 
 use super::support;
 use super::{ComposerEvent, ComposerMenu, ComposerView, PermissionState};
+use crate::composer::autocomplete as autocomplete_model;
 use crate::composer::draft::DRAFT_DEBOUNCE;
-use crate::composer::picker;
-use crate::composer::picker::LostControlsHint;
+use crate::composer::picker::{self, LOST_CONTROLS_HINT, LostControlsHint};
 
 impl ComposerView {
     /// 用真实快照同步会话、权限、模型、思考、生命周期、遥测与变更摘要。
@@ -116,7 +116,7 @@ impl ComposerView {
         }
     }
 
-    /// 发送成功：仅当输入未被后续编辑改变时清空，避免覆盖用户新输入。
+    /// 发送成功：仅移除已发送前缀，保留后续输入及其补全。
     pub fn submit_succeeded(
         &mut self,
         session_id: &str,
@@ -130,9 +130,12 @@ impl ComposerView {
         }
         let current = self.editor().read(cx).value().to_string();
         let next = support::strip_submitted_prefix(&current, submitted);
-        self.editor().update(cx, |editor, cx| {
-            editor.set_value(next.clone(), window, cx);
-        });
+        if next != current {
+            self.sync_autocomplete_after_ack(&current, &next);
+            self.editor().update(cx, |editor, cx| {
+                editor.set_value(next.clone(), window, cx);
+            });
+        }
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.state.set_draft(next);
             for chip in submitted_chips {
@@ -157,7 +160,8 @@ impl ComposerView {
             self.sessionless_draft.clone()
         };
         let remaining = support::strip_submitted_prefix(&current, submitted);
-        if self.active_session.is_none() {
+        if self.active_session.is_none() && remaining != current {
+            self.sync_autocomplete_after_ack(&current, &remaining);
             self.editor().update(cx, |editor, cx| {
                 editor.set_value(remaining.clone(), window, cx);
             });
@@ -167,6 +171,13 @@ impl ComposerView {
             self.sessionless_chips.remove(&chip.id);
         }
         cx.notify();
+    }
+
+    fn sync_autocomplete_after_ack(&mut self, current: &str, remaining: &str) {
+        let next = autocomplete_model::compute(remaining, &self.agents);
+        if remaining.is_empty() || next != autocomplete_model::compute(current, &self.agents) {
+            self.autocomplete = next;
+        }
     }
 
     /// 发送失败（原始外部文本）：草稿原样保留，只更新内联状态。
@@ -443,7 +454,7 @@ impl ComposerView {
                 session.state.permission.try_set(outcome.permission);
             }
         }
-        self.lost_controls = hint;
+        self.set_lost_controls(hint, cx);
         self.menu = ComposerMenu::None;
         self.switch_pending.insert(session_id.clone());
         cx.emit(ComposerEvent::SwitchPermission {
@@ -456,6 +467,28 @@ impl ComposerView {
             behavior: outcome.behavior,
         });
         cx.notify();
+    }
+
+    fn set_lost_controls(&mut self, hint: Option<LostControlsHint>, cx: &mut Context<Self>) {
+        self.clear_lost_controls();
+        let Some(hint) = hint else { return };
+        self.lost_controls = Some(hint);
+        let generation = self.lost_controls_generation;
+        self.lost_controls_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOST_CONTROLS_HINT).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.lost_controls_generation == generation {
+                    view.clear_lost_controls();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn clear_lost_controls(&mut self) {
+        self.lost_controls_generation = self.lost_controls_generation.wrapping_add(1);
+        self.lost_controls_task = None;
+        self.lost_controls = None;
     }
 
     /// 打开/关闭某个浮层（单活：新开即关掉其它）。

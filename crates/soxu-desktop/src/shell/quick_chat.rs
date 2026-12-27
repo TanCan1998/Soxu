@@ -90,6 +90,10 @@ impl WorkbenchShell {
             Some(RequestContext::QuickChatFirstMessage),
             cx,
         );
+        if self.first_message.is_some() {
+            self.composer
+                .update(cx, |composer, cx| composer.dismiss_autocomplete(cx));
+        }
     }
 
     pub(super) fn settle_first_message(
@@ -249,16 +253,22 @@ impl WorkbenchShell {
 mod tests {
     use super::*;
     use crate::daemon::{
-        ConnectionState, DaemonConnection, DaemonStatus, DaemonUpdate, RequestOutcome,
-        WorkerRequest,
+        ConnectionState, DaemonConnection, DaemonStatus, DaemonUpdate, RecordedRequest,
+        RequestOutcome, WorkerRequest,
     };
     use crate::preview::PreviewTimeline;
     use crate::timeline::model::TimelineSnapshot;
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
     use soxu_protocol::{QuickChatSummary, StateSnapshot, TurnLifecycleState, WorkspaceBucket};
     use std::sync::Arc;
 
-    fn exercise_first_message(cx: &mut TestAppContext, succeeds: bool) {
+    fn open_online_empty_shell(
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<WorkbenchShell>,
+        impl FnMut() -> Option<RecordedRequest> + use<>,
+        DaemonStatus,
+    ) {
         cx.update(|cx| {
             soxu_ui::init(cx);
             cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
@@ -267,7 +277,7 @@ mod tests {
             gpui::size(gpui::px(1280.0), gpui::px(720.0)),
             WorkbenchShell::new,
         );
-        let (connection, mut request) = DaemonConnection::recording();
+        let (connection, request) = DaemonConnection::recording();
         let online = DaemonStatus {
             state: ConnectionState::Online,
             ..DaemonStatus::default()
@@ -289,6 +299,11 @@ mod tests {
             })
             .expect("安装守护进程夹具");
         cx.run_until_parked();
+        (window, request, online)
+    }
+
+    fn exercise_first_message(cx: &mut TestAppContext, succeeds: bool) {
+        let (window, mut request, online) = open_online_empty_shell(cx);
         cx.simulate_input(*window, "first message");
         cx.simulate_keystrokes(*window, "enter");
         cx.run_until_parked();
@@ -393,5 +408,80 @@ mod tests {
     #[gpui::test]
     fn rejected_first_message_retains_empty_state_draft(cx: &mut TestAppContext) {
         exercise_first_message(cx, false);
+    }
+
+    #[gpui::test]
+    fn in_flight_first_message_preserves_new_autocomplete(cx: &mut TestAppContext) {
+        let (window, mut request, _) = open_online_empty_shell(cx);
+        let visual = VisualTestContext::from_window(*window, cx).into_mut();
+        let click_send = |visual: &mut VisualTestContext| {
+            let send = visual
+                .debug_bounds("composer-send")
+                .expect("输入舱发送按钮");
+            visual.simulate_click(send.center(), Modifiers::none());
+            visual.run_until_parked();
+        };
+        let autocomplete_visible = |visual: &mut VisualTestContext| {
+            visual
+                .debug_bounds("composer-autocomplete-surface")
+                .is_some()
+        };
+        visual.simulate_input("/pl");
+        assert!(autocomplete_visible(visual));
+        click_send(visual);
+        let first = request().expect("宿主受理首条消息并发起建聊");
+        assert!(
+            matches!(first.operation, WorkerRequest::Rpc(command) if matches!(*command, RpcCommand::CreateQuickChat { .. }))
+        );
+        assert!(!autocomplete_visible(visual));
+
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(shell.first_message.is_some());
+                assert!(shell.state.tabs.is_empty());
+                shell
+                    .composer
+                    .update(cx, |composer, cx| composer.focus_editor(window, cx));
+            })
+            .expect("建聊在途时返回空态输入舱");
+        visual.simulate_input("\n/he");
+        assert!(autocomplete_visible(visual));
+        click_send(visual);
+        assert!(request().is_none(), "在途期间不得再次发起建聊");
+        window
+            .read_with(visual, |shell, cx| {
+                assert_eq!(shell.composer.read(cx).draft_text(cx), "/pl\n/he");
+            })
+            .expect("拒绝发送时保留完整草稿");
+        assert!(autocomplete_visible(visual), "宿主拒绝时不得清除新补全");
+
+        window
+            .update(visual, |shell, window, cx| {
+                shell.apply_daemon_update(
+                    DaemonUpdate::Response {
+                        request_id: first.request_id,
+                        outcome: RequestOutcome::Failed(Box::new(crate::daemon::transport_error(
+                            "create failed",
+                            "retry",
+                        ))),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(shell.first_message.is_none());
+                shell
+                    .composer
+                    .update(cx, |composer, cx| composer.focus_editor(window, cx));
+            })
+            .expect("模拟首条消息失败");
+        visual.run_until_parked();
+        assert!(autocomplete_visible(visual));
+        visual.simulate_keystrokes("alt-enter");
+        let retry = request().expect("失败清除在途状态后允许重试");
+        assert!(
+            matches!(retry.operation, WorkerRequest::Rpc(command) if matches!(*command, RpcCommand::CreateQuickChat { .. }))
+        );
+        assert!(request().is_none(), "重试只发起一次建聊");
+        assert!(!autocomplete_visible(visual));
     }
 }

@@ -111,9 +111,11 @@ impl Render for ComposerView {
         let lost_controls = self
             .lost_controls
             .as_ref()
-            .filter(|hint| hint.is_active(std::time::Instant::now()))
             .map(|hint| hint.message().to_owned());
-        let autocomplete_open = self.autocomplete.is_some();
+        let autocomplete_selectable = self
+            .autocomplete
+            .as_ref()
+            .is_some_and(|auto| auto.is_selectable());
 
         let mut column = div()
             .flex()
@@ -127,7 +129,10 @@ impl Render for ComposerView {
             column = column.child(self.change_pill(changes, &palette, cx));
         }
         if let Some(message) = lost_controls {
-            column = column.child(self.hint_bar(message, palette.semantic_warning, &palette));
+            column = column.child(
+                self.hint_bar(message, palette.semantic_warning, &palette)
+                    .debug_selector(|| "composer-lost-controls".into()),
+            );
         }
         if let Some(session_id) = self.active_session.clone() {
             if !queue.is_empty() {
@@ -234,7 +239,7 @@ impl Render for ComposerView {
             .child(self.control_row(&snap, &palette, cx))
             .child(self.footer_row(&snap, &palette, cx));
 
-        frame = frame.when(autocomplete_open, |frame| {
+        frame = frame.when(autocomplete_selectable, |frame| {
             frame
                 .key_context("ComposerAutocomplete")
                 .on_action(cx.listener(|this, _: &SelectNextEntry, _window, cx| {
