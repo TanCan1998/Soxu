@@ -469,3 +469,27 @@ fn fifth_group_renders_icons_and_markdown_and_keeps_filters_aligned(cx: &mut Tes
         "第 5 段必须渲染 Markdown 分组"
     );
 }
+
+#[gpui::test]
+fn skeleton_primitive_is_shown_in_gallery_motion_group(cx: &mut TestAppContext) {
+    let (gallery, cx) = open(cx);
+    group(&gallery, cx, 4);
+    let sample = bounds(cx, "wave-a2-skeleton");
+    assert!(sample.size.width > px(0.0), "骨架屏示例行应真实布局");
+    let primary = bounds(cx, "gallery-skeleton-primary");
+    assert_eq!(primary.size, gpui::size(px(160.0), px(12.0)));
+    assert!(
+        primary.left() >= sample.left() && primary.right() <= sample.right(),
+        "骨架屏主条必须落在示例行内"
+    );
+    assert!(cx.debug_bounds("skeleton").is_some(), "骨架屏原语应绘制");
+    // 减弱动效下保留占位、尺寸不变且不崩溃。
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    let reduced = bounds(cx, "gallery-skeleton-primary");
+    assert_eq!(reduced.size, primary.size);
+    assert!(cx.debug_bounds("skeleton").is_some());
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "gallery-skeleton-primary").size, primary.size);
+}

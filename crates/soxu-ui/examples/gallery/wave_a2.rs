@@ -1,14 +1,14 @@
 //! Wave A2 原语展示：品牌矢量、45+ 图标、Popup 菜单、Markdown 与高刷原语。
 
 use gpui::{
-    App, AppContext as _, Div, Entity, ParentElement as _, SharedString, Styled as _, Window, div,
-    px,
+    App, AppContext as _, Div, Entity, InteractiveElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 use soxu_ui::{
     BrandIcon, Icon, Palette,
     components::{
         Badge, BadgeTone, Collapsible, CollapsibleState, EmptyState, Keycap, NoticeBanner,
-        NoticeTone, ProgressRing, Sheet, Spinner, TabItem, TreeRow, TreeTone,
+        NoticeTone, ProgressRing, Sheet, Skeleton, Spinner, TabItem, TreeRow, TreeTone,
     },
     markdown::MarkdownView,
     popup::{Menu, MenuItem, MenuState},
@@ -151,18 +151,30 @@ impl WaveA2 {
             )
             .child(Keycap::new("⌘"))
             .child(Badge::new("运行中", BadgeTone::Success));
+        let skeleton = row()
+            .debug_selector(|| "wave-a2-skeleton".into())
+            .gap(px(spacing::SPACE_3_PX))
+            .items_center()
+            .child(
+                div()
+                    .debug_selector(|| "gallery-skeleton-primary".into())
+                    .child(Skeleton::new("gallery-skeleton-primary", 160.0, 12.0)),
+            )
+            .child(Skeleton::new("gallery-skeleton-secondary", 96.0, 12.0).radius(6.0))
+            .child(Skeleton::new("gallery-skeleton-avatar", 24.0, 24.0).radius(12.0));
         let collapsible = Collapsible::new("gallery-collapsible", "高级设置", &self.collapsible)
             .open(self.expanded)
             .content(caption(palette, "折叠内容：高度 200ms 进入 / 150ms 退出。"));
         section(
             "wave-a2-motion",
-            "进度圆环、加载环、折叠与徽标",
+            "进度圆环、骨架屏、加载环、折叠与徽标",
             panel(
                 "wave-a2-motion-panel",
                 "高刷原语",
                 column(spacing::SPACE_3_PX)
                     .child(rings)
                     .child(dots)
+                    .child(skeleton)
                     .child(collapsible),
             ),
         )

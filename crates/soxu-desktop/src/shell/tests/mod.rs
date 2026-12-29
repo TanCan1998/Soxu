@@ -39,6 +39,7 @@ mod placeholder_inputs_r3;
 mod remote_repaint;
 mod replay;
 mod timeline_replay;
+mod wave_u5_matrix;
 
 #[test]
 fn shell_focus_slice_defaults_to_global() {
