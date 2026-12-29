@@ -332,21 +332,67 @@ fn configure_copilot(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
         .with_env("COPILOT_SKILLS_DIRS", None))
 }
 
-fn configure_opencode(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
-    let driver = native_driver(NativeCliKind::OpenCode)?;
-    let input = std::env::var("OPENCODE_CONFIG_CONTENT")
-        .map_err(|_| DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT"))?;
-    configure_opencode_driver(driver, config_dir, &input)
+fn supported_opencode_version(version: &str) -> bool {
+    let valid_identifiers = |value: &str, allow_numeric_leading_zero: bool| {
+        value.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (allow_numeric_leading_zero
+                    || part.len() == 1
+                    || !part.starts_with('0')
+                    || !part.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let (version, build) = version
+        .split_once('+')
+        .map_or((version, None), |(core, build)| (core, Some(build)));
+    let (core, prerelease) = version
+        .split_once('-')
+        .map_or((version, None), |(core, pre)| (core, Some(pre)));
+    if !build.is_none_or(|value| valid_identifiers(value, true))
+        || !prerelease.is_none_or(|value| valid_identifiers(value, false))
+    {
+        return false;
+    }
+    let mut numbers = core.split('.');
+    let (Some(major), Some(minor), Some(patch), None) = (
+        numbers.next(),
+        numbers.next(),
+        numbers.next(),
+        numbers.next(),
+    ) else {
+        return false;
+    };
+    let numbers = [major, minor, patch];
+    if !numbers.iter().all(|part| {
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part.len() == 1 || !part.starts_with('0'))
+    }) {
+        return false;
+    }
+    // 位数相等时按数字串比较，避免版本分量转换溢出。构建元数据不影响优先级。
+    let order = numbers
+        .map(|part| (part.len(), part))
+        .cmp(&[(1, "1"), (2, "19"), (1, "6")]);
+    order.is_gt() || (order.is_eq() && prerelease.is_none())
 }
 
 fn configure_opencode_driver(
     driver: NativeDriver,
     config_dir: PathBuf,
-    input: &str,
+    input: Option<&str>,
 ) -> Result<NativeDriver, DriverError> {
+    if !driver.version().is_some_and(supported_opencode_version) {
+        return Err(DriverError::Unsupported(
+            "OpenCode 需要可确认的 SemVer 版本且至少为 1.19.6",
+        ));
+    }
     let mut driver = driver.with_arguments(["--pure".into()]);
-    let mut config: serde_json::Map<String, serde_json::Value> = serde_json::from_str(input)
-        .map_err(|_| DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT"))?;
+    let config_error = DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT");
+    let mut config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(input.ok_or(config_error)?)
+            .map_err(|_| DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT"))?;
     config.retain(|key, _| matches!(key.as_str(), "provider" | "model"));
     if !config
         .get("model")
@@ -561,14 +607,24 @@ async fn main() -> anyhow::Result<()> {
             ),
             (
                 NativeCliKind::OpenCode,
-                configure_opencode(native_root.join("opencode")),
+                native_driver(NativeCliKind::OpenCode),
             ),
             (NativeCliKind::Antigravity, agy),
         ]
         .map(|(kind, driver)| {
-            let driver = driver.map(|driver| {
+            let driver = driver.and_then(|driver| {
                 let version = probe_version(&driver, std::env::var_os("PATH").as_deref());
-                driver.with_version(version)
+                let driver = driver.with_version(version);
+                if kind == NativeCliKind::OpenCode {
+                    let input = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+                    configure_opencode_driver(
+                        driver,
+                        native_root.join("opencode"),
+                        input.as_deref(),
+                    )
+                } else {
+                    Ok(driver)
+                }
             });
             (kind, driver)
         }),
@@ -847,24 +903,41 @@ mod tests {
     }
 
     #[test]
-    fn opencode_new_version_keeps_model_configuration_guard() {
+    fn opencode_requires_supported_semver_and_model_configuration() {
         let root = tempfile::TempDir::new().expect("配置夹具");
-        let driver = || {
-            NativeDriver::with_program(
+        let configure = |version: Option<&str>, config| {
+            let driver = NativeDriver::with_program(
                 NativeCliKind::OpenCode,
                 root.path().join("opencode.exe"),
                 [],
             )
             .expect("可信程序")
-            .with_version(Some("1.99.0".into()))
+            .with_version(version.map(str::to_owned));
+            configure_opencode_driver(driver, root.path().to_path_buf(), config)
         };
-        let configured = configure_opencode_driver(
-            driver(),
-            root.path().to_path_buf(),
-            r#"{"model":"fixture/model","permission":{"*":"allow"}}"#,
-        )
-        .expect("不拒绝新版本");
-        assert_eq!(configured.version(), Some("1.99.0"));
-        assert!(configure_opencode_driver(driver(), root.path().to_path_buf(), "{}").is_err());
+        let config = Some(r#"{"model":"fixture/model","permission":{"*":"allow"}}"#);
+        for version in ["1.19.6", "1.20.0", "1.19.6+build.01", "1.20.0-beta.1"] {
+            let driver = configure(Some(version), config).expect("支持的 SemVer");
+            assert_eq!(driver.version(), Some(version));
+        }
+        for version in [
+            None,
+            Some("1.19.5"),
+            Some("unknown"),
+            Some("1.19"),
+            Some("1.019.6"),
+            Some("1.19.6-beta"),
+            Some("1.20.0-beta.01"),
+            Some("1.20.0+"),
+        ] {
+            assert!(
+                matches!(configure(version, config), Err(DriverError::Unsupported(_))),
+                "{version:?}"
+            );
+        }
+        assert!(matches!(
+            configure(Some("1.20.0"), Some("{}")),
+            Err(DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT.model"))
+        ));
     }
 }
