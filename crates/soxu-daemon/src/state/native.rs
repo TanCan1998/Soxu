@@ -208,14 +208,7 @@ impl DaemonState {
             pi.supports_live_steer = false;
         }
         if !self.require_auth_for_all {
-            for kind in [
-                NativeCliKind::Pi,
-                NativeCliKind::ClaudeCode,
-                NativeCliKind::QwenCode,
-                NativeCliKind::Copilot,
-                NativeCliKind::OpenCode,
-                NativeCliKind::Antigravity,
-            ] {
+            for kind in NativeCliKind::ALL {
                 let (Some(driver), Some(agent)) = (
                     drivers.get(&kind),
                     agents
@@ -224,17 +217,28 @@ impl DaemonState {
                 ) else {
                     continue;
                 };
-                agent.permissions.push(PermissionOptionMeta {
-                    id: PermissionLevel::ReadOnly,
-                    label: "只读对话".to_owned(),
-                    description: if kind == NativeCliKind::Antigravity {
-                        "仅用于本机快速对话，隔离配置并拒绝原生工具"
-                    } else {
-                        "仅投递文本，禁用工具、扩展和 MCP"
-                    }
-                    .to_owned(),
-                    tone: PermissionTone::Neutral,
-                });
+                if !agent
+                    .permissions
+                    .iter()
+                    .any(|permission| permission.id == PermissionLevel::ReadOnly)
+                {
+                    agent.permissions.push(PermissionOptionMeta {
+                        id: PermissionLevel::ReadOnly,
+                        label: "只读对话".to_owned(),
+                        description: if kind == NativeCliKind::Antigravity {
+                            "仅用于本机快速对话，隔离配置并拒绝原生工具"
+                        } else {
+                            "仅投递文本，禁用工具、扩展和 MCP"
+                        }
+                        .to_owned(),
+                        tone: PermissionTone::Neutral,
+                    });
+                }
+                agent.version = driver
+                    .as_ref()
+                    .ok()
+                    .and_then(|driver| driver.version())
+                    .map(str::to_owned);
                 agent.supports_live_steer = kind == NativeCliKind::Pi && driver.is_ok();
                 agent.installed = kind != NativeCliKind::Antigravity && driver.is_ok();
             }

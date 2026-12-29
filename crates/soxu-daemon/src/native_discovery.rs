@@ -1,0 +1,436 @@
+//! 启动装配和环境诊断共用的原生入口选择及有界版本探测。
+
+use soxu_drivers::{
+    DriverError, NativeCliKind, NativeDriver, resolve_executable, resolve_executable_in_path,
+};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
+use tokio::io::AsyncReadExt;
+
+/// 宿主显式入口优先；配置不完整或无效时不回退到 PATH。
+pub fn discover_driver(
+    kind: NativeCliKind,
+    get_env: impl Fn(&str) -> Option<OsString>,
+) -> Result<NativeDriver, DriverError> {
+    let stem = match kind {
+        NativeCliKind::Codex => "SOXU_CODEX",
+        NativeCliKind::Pi => "SOXU_PI",
+        NativeCliKind::ClaudeCode => "SOXU_CLAUDE",
+        NativeCliKind::QwenCode => "SOXU_QWEN",
+        NativeCliKind::Copilot => "SOXU_COPILOT",
+        NativeCliKind::OpenCode => "SOXU_OPENCODE",
+        NativeCliKind::Antigravity => "SOXU_AGY",
+    };
+    let exe = get_env(&format!("{stem}_EXE"));
+    let node = get_env(&format!("{stem}_NODE"));
+    let entry = get_env(&format!("{stem}_ENTRY"));
+    // Pi 历史契约：SOXU_PI_EXE + SOXU_PI_ENTRY 也是合法 Node 入口组合。
+    let explicit = match (exe, node, entry) {
+        (Some(program), None, entry) if kind == NativeCliKind::Pi => Some((program, entry)),
+        (Some(program), _, _) => Some((program, None)),
+        (None, Some(program), Some(entry)) => Some((program, Some(entry))),
+        (None, None, None) => None,
+        _ => {
+            return Err(DriverError::InvalidRequest(
+                "原生 Node 与 JS 入口必须成对配置",
+            ));
+        }
+    };
+    if let Some((program, entry)) = explicit {
+        let resolved = resolve_executable(Path::new(&program))?;
+        let mut prefix = resolved.prefix().to_vec();
+        if let Some(entry) = entry {
+            let path = Path::new(&entry);
+            if !path.is_absolute()
+                || !path.is_file()
+                || !path.extension().is_some_and(|ext| {
+                    ["js", "mjs", "cjs"]
+                        .iter()
+                        .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+                })
+            {
+                return Err(DriverError::InvalidRequest("原生 JS 入口"));
+            }
+            if kind == NativeCliKind::QwenCode {
+                prefix.push("--expose-gc".into());
+            }
+            prefix.push(entry);
+        }
+        NativeDriver::with_program(kind, resolved.program().to_path_buf(), prefix)
+    } else {
+        let resolved = resolve_executable_in_path(kind.binary_name(), get_env("PATH").as_deref())?;
+        if kind == NativeCliKind::QwenCode
+            && resolved
+                .program()
+                .file_stem()
+                .is_some_and(|name| name.eq_ignore_ascii_case("node"))
+            && !resolved.prefix().is_empty()
+        {
+            let prefix = std::iter::once(OsString::from("--expose-gc"))
+                .chain(resolved.prefix().iter().cloned());
+            NativeDriver::with_program(kind, resolved.program().to_path_buf(), prefix)
+        } else {
+            NativeDriver::from_resolved(kind, resolved)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VersionKey {
+    program: PathBuf,
+    prefix: Vec<OsString>,
+    modified: Vec<SystemTime>,
+}
+
+type VersionCell = Arc<OnceLock<Option<String>>>;
+static VERSIONS: Mutex<Option<HashMap<VersionKey, VersionCell>>> = Mutex::new(None);
+const VERSION_TIMEOUT: Duration = Duration::from_millis(1500);
+const VERSION_OUTPUT_LIMIT: u64 = 4096;
+
+/// 已解包的真实入口才允许探测。缓存包含程序和 JS 入口的修改时间；失败亦缓存，避免反复派生。
+pub fn probe_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<String> {
+    let program = driver.program();
+    let prefix = driver.prefix();
+    let modified = std::iter::once(program)
+        .chain(
+            prefix
+                .iter()
+                .map(Path::new)
+                .filter(|path| path.is_absolute() && path.is_file()),
+        )
+        .map(|path| path.metadata().and_then(|metadata| metadata.modified()))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let key = VersionKey {
+        program: program.to_path_buf(),
+        prefix: prefix.to_vec(),
+        modified,
+    };
+    let cell = {
+        let mut cache = VERSIONS.lock().ok()?;
+        let cache = cache.get_or_insert_with(HashMap::new);
+        // 避免长期运行期间旧版本和安装路径持续累积。
+        if !cache.contains_key(&key) {
+            cache.retain(|old, _| old.program != key.program || old.prefix != key.prefix);
+            if cache.len() >= 128 {
+                cache.clear();
+            }
+        }
+        Arc::clone(cache.entry(key.clone()).or_default())
+    };
+    cell.get_or_init(|| {
+        // 同步库与异步 RPC 都复用此入口，独立的小运行时不嵌套调用者的 Tokio。
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .ok()?;
+                    runtime.block_on(run_version(&key, path))
+                })
+                .join()
+                .ok()
+                .flatten()
+        })
+    })
+    .clone()
+}
+
+struct ProbeHome(PathBuf);
+impl ProbeHome {
+    fn new() -> Option<Self> {
+        let dir = std::env::temp_dir().join(format!("soxu-version-{}", uuid::Uuid::new_v4()));
+        let builder = &mut std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).ok()?;
+        Some(Self(dir))
+    }
+}
+impl Drop for ProbeHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn run_version(key: &VersionKey, path: Option<&OsStr>) -> Option<String> {
+    let home = ProbeHome::new()?;
+    let mut command = tokio::process::Command::new(&key.program);
+    command
+        .args(&key.prefix)
+        .arg("--version")
+        .current_dir(&home.0)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // 版本探针不继承凭据或真实配置目录，不执行任何交互请求。
+    for name in [
+        "SystemRoot",
+        "WINDIR",
+        "SystemDrive",
+        "COMSPEC",
+        "PATHEXT",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+        "COPILOT_HOME",
+        "QWEN_HOME",
+        "OPENCODE_CONFIG_DIR",
+    ] {
+        command.env(name, &home.0);
+    }
+    command
+        .env("COPILOT_AUTO_UPDATE", "false")
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("CODEX_CLI_DISABLE_UPDATE_CHECK", "1");
+    #[cfg(windows)]
+    let job = {
+        // 探针同样需要进程树容器，避免 Node 包装器超时后留下子进程。
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        soxu_core::process_job::ProcessJob::create_with(true).into_job()?
+    };
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().ok()?;
+    #[cfg(windows)]
+    if !child
+        .raw_handle()
+        .is_some_and(|handle| job.assign(handle as isize))
+    {
+        let _ = child.kill().await;
+        return None;
+    }
+    let mut stdout = child.stdout.take()?.take(VERSION_OUTPUT_LIMIT + 1);
+    let mut bytes = Vec::new();
+    let result = tokio::time::timeout(VERSION_TIMEOUT, async {
+        stdout.read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() as u64 > VERSION_OUTPUT_LIMIT {
+            return None;
+        }
+        child.wait().await.ok()?.success().then_some(())
+    })
+    .await
+    .ok()
+    .flatten();
+    if result.is_none() {
+        #[cfg(windows)]
+        drop(job);
+        #[cfg(unix)]
+        if let Some(pid) = child.id()
+            && let Some(kill) = soxu_core::unix_kill_program()
+        {
+            let _ = tokio::process::Command::new(kill)
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status()
+                .await;
+        }
+        let _ = child.kill().await;
+        return None;
+    }
+    normalize_version(std::str::from_utf8(&bytes).ok()?)
+}
+
+/// 只公开首个非空行中形如版本号的令牌，绝不回传原始输出、路径或凭据。
+fn normalize_version(output: &str) -> Option<String> {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    line.split_ascii_whitespace().find_map(|word| {
+        let token = word.trim_matches(['(', ')', ',']);
+        let token = token.strip_prefix('v').unwrap_or(token);
+        let core = token.split(['-', '+']).next()?;
+        let mut parts = core.split('.');
+        if token.len() > 64
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            || !parts
+                .clone()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            || parts.nth(1).is_none()
+        {
+            return None;
+        }
+        Some(token.to_owned())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn node() -> PathBuf {
+        std::env::var_os("SOXU_TEST_NODE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                resolve_executable_in_path("node", std::env::var_os("PATH").as_deref())
+                    .ok()
+                    .map(|resolved| resolved.program().to_path_buf())
+            })
+            .expect("版本夹具需要真实 Node")
+    }
+
+    #[test]
+    fn version_cache_tracks_program_and_js_mtime_including_failure() {
+        let root = TempDir::new().expect("隔离目录");
+        let script = root.path().join("version.cjs");
+        let marker = root.path().join("count");
+        let source = r#"const fs = require('node:fs');
+const path = require('node:path');
+if (process.argv[2] !== '--version') process.exit(2);
+fs.appendFileSync(path.join(__dirname, 'count'), 'x');
+console.log('fixture v2.3.4-beta.1');
+console.log('private-second-line');"#;
+        std::fs::write(&script, source).expect("版本夹具");
+        let driver = NativeDriver::with_program(
+            NativeCliKind::Pi,
+            node(),
+            [script.clone().into_os_string()],
+        )
+        .expect("可信入口");
+        let probe = || probe_version(&driver, None);
+        assert_eq!(probe().as_deref(), Some("2.3.4-beta.1"));
+        assert_eq!(probe().as_deref(), Some("2.3.4-beta.1"));
+        assert_eq!(std::fs::read(&marker).expect("探针派生次数"), b"x");
+        let old = script
+            .metadata()
+            .expect("元数据")
+            .modified()
+            .expect("修改时间");
+        std::fs::write(&script, source.replace("2.3.4-beta.1", "3.4.5")).expect("更新入口");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .expect("入口文件")
+            .set_modified(old + Duration::from_secs(5))
+            .expect("稳定修改时间差");
+        assert_eq!(probe().as_deref(), Some("3.4.5"));
+        assert_eq!(std::fs::read(&marker).expect("缓存失效后派生"), b"xx");
+        std::fs::write(&script, "process.exit(1)").expect("故障入口");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .expect("入口文件")
+            .set_modified(old + Duration::from_secs(10))
+            .expect("稳定修改时间差");
+        assert!(probe().is_none());
+        assert!(probe().is_none());
+    }
+
+    #[test]
+    fn version_probe_times_out_and_does_not_accept_arbitrary_text() {
+        let root = TempDir::new().expect("隔离目录");
+        let script = root.path().join("hang.cjs");
+        std::fs::write(&script, "setInterval(() => {}, 1000)").expect("长命夹具");
+        let driver =
+            NativeDriver::with_program(NativeCliKind::Pi, node(), [script.into_os_string()])
+                .expect("可信入口");
+        assert!(probe_version(&driver, None).is_none());
+        assert!(normalize_version("private/path/2.3.4").is_none());
+        assert!(normalize_version("private\n2.3.4").is_none());
+        assert_eq!(
+            normalize_version("codex-cli 0.172.0\nextra"),
+            Some("0.172.0".into())
+        );
+    }
+
+    #[test]
+    fn explicit_driver_entries_are_prioritized_and_partial_config_fails_closed() {
+        let fixture = TempDir::new().expect("隔离目录");
+        let node = node();
+        let entry = fixture.path().join("entry.js");
+        std::fs::write(&entry, "").expect("JS 入口");
+        let driver = discover_driver(NativeCliKind::Pi, |name| match name {
+            "SOXU_PI_NODE" => Some(node.clone().into_os_string()),
+            "SOXU_PI_ENTRY" => Some(entry.clone().into_os_string()),
+            "PATH" => panic!("显式路径不得落到 PATH"),
+            _ => None,
+        })
+        .expect("显式 Node 与 JS");
+        assert_eq!(driver.prefix(), [entry.into_os_string()]);
+        assert!(matches!(
+            discover_driver(NativeCliKind::Pi, |name| match name {
+                "SOXU_PI_NODE" => Some(node.clone().into_os_string()),
+                "PATH" => panic!("部分配置不得回退"),
+                _ => None,
+            }),
+            Err(DriverError::InvalidRequest(_))
+        ));
+    }
+    #[test]
+    fn every_native_kind_uses_path_if_no_override_is_present() {
+        let fixture = TempDir::new().expect("隔离 PATH");
+        let search = std::env::join_paths([fixture.path()]).expect("PATH");
+        for kind in NativeCliKind::ALL {
+            let file = fixture.path().join(kind.binary_name());
+            #[cfg(windows)]
+            let file = file.with_extension("exe");
+            std::fs::write(&file, "fixture").expect("静态入口");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))
+                    .expect("执行位");
+            }
+            let driver = discover_driver(kind, |name| (name == "PATH").then(|| search.clone()))
+                .expect("自动发现");
+            assert_eq!(
+                driver.program().canonicalize().expect("入口"),
+                file.canonicalize().expect("夹具")
+            );
+        }
+        let driver = discover_driver(NativeCliKind::Pi, |name| match name {
+            "SOXU_PI_EXE" => Some(
+                fixture
+                    .path()
+                    .join(if cfg!(windows) { "pi.exe" } else { "pi" })
+                    .into_os_string(),
+            ),
+            "SOXU_PI_NODE" | "SOXU_PI_ENTRY" => Some("ignored-secondary-choice".into()),
+            "PATH" => panic!("显式 EXE 优先"),
+            _ => None,
+        })
+        .expect("EXE 配置优先于 Node 组合");
+        assert!(driver.prefix().is_empty());
+    }
+}

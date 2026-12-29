@@ -3,7 +3,7 @@
 use crate::NativeAssetGuard;
 use crate::native_assets::checked_directory;
 use anyhow::{Context, bail, ensure};
-use soxu_drivers::{NativeCliKind, NativeDriver};
+use soxu_drivers::{NativeCliKind, NativeDriver, resolve_executable, resolve_executable_in_path};
 #[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -57,6 +57,22 @@ pub fn configure(
     node: &Path,
 ) -> anyhow::Result<(NativeDriver, NativeAssetGuard)> {
     let program = trusted_program(program).context("Antigravity 原生入口不可用")?;
+    let driver = NativeDriver::with_program(NativeCliKind::Antigravity, program, [])?;
+    configure_driver(root, driver, node)
+}
+
+/// 已由宿主静态解包的入口仍须通过原生程序和隔离资产校验。
+pub fn configure_driver(
+    root: &Path,
+    driver: NativeDriver,
+    node: &Path,
+) -> anyhow::Result<(NativeDriver, NativeAssetGuard)> {
+    let program = trusted_program(driver.program()).context("Antigravity 原生入口不可用")?;
+    let driver = NativeDriver::with_program(
+        NativeCliKind::Antigravity,
+        program,
+        driver.prefix().iter().cloned(),
+    )?;
     let node = trusted_program(node).context("Antigravity 钩子所需的原生 Node 入口不可用")?;
     let parent = root.parent().context("Antigravity 隔离目录缺少父目录")?;
     checked_directory(parent)?;
@@ -110,12 +126,9 @@ pub fn configure(
     verify_config_layout(&guard)?;
     guard.verify_launch_directory(&root.join("quick-chats"))?;
 
-    let mut driver = NativeDriver::with_program(
-        NativeCliKind::Antigravity,
-        program,
-        ["--agent".into(), AGENT.into()],
-    )?
-    .without_inherited_env();
+    let mut driver = driver
+        .with_arguments(["--agent".into(), AGENT.into()])
+        .without_inherited_env();
     for (key, relative) in [
         ("HOME", "home"),
         ("USERPROFILE", "home"),
@@ -199,14 +212,15 @@ pub(crate) fn quick_chat_directory(
 }
 
 pub fn node_program() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SOXU_AGY_NODE_EXE") {
-        return Some(path.into());
+    let resolved = if let Some(path) = std::env::var_os("SOXU_AGY_NODE_EXE") {
+        resolve_executable(Path::new(&path)).ok()?
+    } else {
+        resolve_executable_in_path("node", std::env::var_os("PATH").as_deref()).ok()?
+    };
+    if !resolved.prefix().is_empty() {
+        return None;
     }
-    let search = std::env::var_os("PATH")?;
-    let executable = if cfg!(windows) { "node.exe" } else { "node" };
-    std::env::split_paths(&search)
-        .map(|dir| dir.join(executable))
-        .find_map(|path| trusted_program(&path).ok())
+    trusted_program(resolved.program()).ok()
 }
 
 fn trusted_program(path: &Path) -> anyhow::Result<PathBuf> {

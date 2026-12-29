@@ -271,3 +271,163 @@ async fn native_history_filters_before_truncation_without_importing_or_echoing_p
     assert_eq!(state.latest_seq().expect("读取事件头"), 0);
     assert_eq!(fs::read_to_string(pi_file).expect("核对原始会话"), pi_bytes);
 }
+
+#[tokio::test]
+async fn gateway_marker_normalizes_wildcard_and_uses_ipv4_fallback() {
+    let fixture = TempDir::new().expect("隔离网关目录");
+    let magpie = fixture.path().join(PRIVATE).join("magpie");
+    fs::create_dir_all(&magpie).expect("创建 Magpie 夹具");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("仅监听 IPv4 回环");
+    let port = listener.local_addr().expect("端口").port();
+    let gate = FeatureGate::from_features([DaemonFeature::EnvironmentDiagnostics]);
+    for address in [
+        format!("[::]:{port}"),
+        format!("0.0.0.0:{port}"),
+        format!("http://localhost:{port}"),
+    ] {
+        fs::write(
+            magpie.join("gateway.json"),
+            json!({"addr":address,"pid":1,"serves":"serve"}).to_string(),
+        )
+        .expect("网关标记");
+        let daemon = state(&fixture, gate.clone(), None);
+        let response = rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await;
+        let Some(RpcResultData::EnvironmentDiagnostics(result)) = response.result else {
+            panic!("诊断结果")
+        };
+        assert!(
+            result.gateway_checked
+                && result.gateway_reachable
+                && result.gateway_latency_ms.is_some()
+        );
+    }
+    fs::write(
+        magpie.join("gateway.json"),
+        json!({"addr":format!("192.168.0.5:{port}"),"pid":1,"serves":"serve"}).to_string(),
+    )
+    .expect("外部标记");
+    let daemon = state(&fixture, gate.clone(), None);
+    let response = rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await;
+    let Some(RpcResultData::EnvironmentDiagnostics(result)) = response.result else {
+        panic!("诊断结果")
+    };
+    assert!(!result.gateway_checked && !result.gateway_reachable);
+    // 显式有效回环地址压过标记。
+    let daemon = state(
+        &fixture,
+        gate,
+        Some(listener.local_addr().expect("回环地址")),
+    );
+    let response = rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await;
+    let Some(RpcResultData::EnvironmentDiagnostics(result)) = response.result else {
+        panic!("诊断结果")
+    };
+    assert!(result.gateway_reachable);
+}
+
+#[test]
+fn configured_catalog_synchronizes_codex_version_and_installation() {
+    use soxu_drivers::{DriverError, NativeCliKind, NativeDriver};
+    let temp = TempDir::new().expect("隔离数据目录");
+    let driver =
+        NativeDriver::with_program(NativeCliKind::Codex, temp.path().join("codex.exe"), [])
+            .expect("可信入口夹具")
+            .with_version(Some("0.172.0".to_owned()));
+    let daemon = DaemonState::open_with_environment(
+        None,
+        "http://127.0.0.1:0",
+        false,
+        soxu_magpie::EnvironmentMode::StandaloneNative,
+    )
+    .expect("夹具状态")
+    .with_native_driver_set(
+        temp.path().join("quick"),
+        [
+            (NativeCliKind::Codex, Ok(driver)),
+            (NativeCliKind::Pi, Err(DriverError::BinaryNotFound)),
+        ],
+    )
+    .expect("注册驱动");
+    let snapshot = daemon.snapshot().expect("能力目录");
+    let codex = snapshot
+        .agents
+        .iter()
+        .find(|entry| entry.agent_id == "codex")
+        .expect("Codex");
+    assert!(codex.installed);
+    assert_eq!(codex.version.as_deref(), Some("0.172.0"));
+    assert_eq!(
+        codex
+            .permissions
+            .iter()
+            .filter(|p| p.id == soxu_protocol::PermissionLevel::ReadOnly)
+            .count(),
+        1
+    );
+    assert!(
+        !snapshot
+            .agents
+            .iter()
+            .find(|entry| entry.agent_id == "pi")
+            .expect("Pi")
+            .installed
+    );
+}
+
+#[tokio::test]
+async fn diagnostics_version_probe_uses_injected_entry_and_caches_result() {
+    let fixture = TempDir::new().expect("隔离夹具");
+    let node = std::env::var_os("SOXU_TEST_NODE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            soxu_drivers::resolve_executable_in_path("node", std::env::var_os("PATH").as_deref())
+                .ok()
+                .map(|resolved| resolved.program().to_path_buf())
+        })
+        .expect("夹具所需 Node");
+    let home = fixture.path().join(PRIVATE);
+    fs::create_dir_all(&home).expect("创建隔离目录");
+    let entry = home.join("version.cjs");
+    fs::write(
+        &entry,
+        r#"const fs = require('node:fs'); const path = require('node:path');
+if (process.argv[2] !== '--version') process.exit(1);
+fs.appendFileSync(path.join(__dirname, 'probe-count'), 'x');
+console.log('fixture 2.7.1'); console.log('private-fixture-value');"#,
+    )
+    .expect("版本入口");
+    let marker = home.join("probe-count");
+    let daemon = Arc::new(
+        DaemonState::open_with_environment(
+            None,
+            "http://127.0.0.1:0",
+            false,
+            soxu_magpie::EnvironmentMode::StandaloneNative,
+        )
+        .expect("状态")
+        .with_feature_gate(FeatureGate::from_features([
+            DaemonFeature::EnvironmentDiagnostics,
+        ]))
+        .expect("门控")
+        .with_readonly_discovery_environment(None, move |name| match name {
+            "HOME" | "USERPROFILE" | "PATH" => Some(home.clone().into_os_string()),
+            "SOXU_PI_NODE" => Some(node.clone().into_os_string()),
+            "SOXU_PI_ENTRY" => Some(entry.clone().into_os_string()),
+            _ => None,
+        }),
+    );
+    for _ in 0..2 {
+        let response = rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await;
+        let Some(RpcResultData::EnvironmentDiagnostics(result)) = response.result else {
+            panic!("诊断结果")
+        };
+        let pi = result
+            .native_clis
+            .iter()
+            .find(|entry| entry.agent_id == "pi")
+            .expect("Pi");
+        assert!(pi.installed);
+        assert_eq!(pi.version.as_deref(), Some("2.7.1"));
+    }
+    assert_eq!(fs::read(marker).expect("探针派生计数"), b"x");
+}

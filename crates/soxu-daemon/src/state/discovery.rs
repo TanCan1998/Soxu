@@ -1,6 +1,7 @@
 //! 只读环境发现与原生历史的脱敏 RPC 投影。
 
 use super::DaemonState;
+use crate::native_discovery::{discover_driver, probe_version};
 use chrono::{DateTime, Utc};
 use soxu_drivers::{ControlSupport, HistoryEntry, NativeCliKind, discover_history};
 use soxu_protocol::{
@@ -12,7 +13,7 @@ use soxu_protocol::{
 use std::{
     env,
     ffi::OsString,
-    net::{SocketAddr, TcpStream},
+    net::TcpStream,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -129,7 +130,7 @@ impl DiscoverySources {
     }
 
     fn environment(&self) -> EnvironmentDiagnostics {
-        let discovery = soxu_magpie::discover_environment_with(
+        let (discovery, configured_gateway) = soxu_magpie::discover_environment_with_gateway(
             self.magpie_config_dir.as_deref(),
             &self.get_env,
         );
@@ -140,13 +141,31 @@ impl DiscoverySources {
         let gateway = (self.get_env)("MAGPIE_ADDR")
             .as_deref()
             .and_then(std::ffi::OsStr::to_str)
-            .and_then(|address| address.trim().parse::<SocketAddr>().ok())
-            .filter(|address| address.ip().is_loopback() && address.port() != 0);
-        let gateway_latency_ms = gateway.and_then(|address| {
+            .and_then(soxu_magpie::parse_loopback_gateway_addr)
+            .or(configured_gateway);
+        let gateway_latency_ms = gateway.and_then(|target| {
             let start = Instant::now();
-            TcpStream::connect_timeout(&address, GATEWAY_TIMEOUT).ok()?;
-            u64::try_from(start.elapsed().as_millis()).ok()
+            for (index, address) in std::iter::once(target.primary)
+                .chain(target.fallback)
+                .enumerate()
+            {
+                let remaining = GATEWAY_TIMEOUT.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                // 双栈通配为 IPv4 回退保留一半预算，总连接时间仍不超过 250ms。
+                let timeout = if index == 0 && target.fallback.is_some() {
+                    remaining / 2
+                } else {
+                    remaining
+                };
+                if TcpStream::connect_timeout(&address, timeout).is_ok() {
+                    return u64::try_from(start.elapsed().as_millis()).ok();
+                }
+            }
+            None
         });
+        let path = (self.get_env)("PATH");
         let mcp = discovery.magpie.mcp_config;
         let skills = discovery.magpie.skill_config;
         let presence = discovery.environment;
@@ -160,16 +179,25 @@ impl DiscoverySources {
                     .iter()
                     .find(|cli| cli.agent.command() == binary);
                 let profile = profiles.iter().find(|profile| profile.agent_id == binary);
-                let executable_status =
-                    cli.map_or(ProbeStatus::NotChecked, |cli| status(cli.executable));
+                let driver = discover_driver(kind, &self.get_env);
+                let executable_status = match &driver {
+                    Ok(_) => ProbeStatus::Available,
+                    Err(soxu_drivers::DriverError::BinaryNotFound) if path.is_none() => {
+                        ProbeStatus::NotChecked
+                    }
+                    Err(soxu_drivers::DriverError::BinaryNotFound) => ProbeStatus::Missing,
+                    Err(_) => ProbeStatus::Invalid,
+                };
+                let version = driver
+                    .ok()
+                    .and_then(|driver| probe_version(&driver, path.as_deref()));
                 let capabilities = kind.capabilities();
                 NativeCliDiagnostics {
                     agent_id: binary.to_owned(),
                     display_name: display_name(kind).to_owned(),
                     binary_name: binary.to_owned(),
                     installed: executable_status == ProbeStatus::Available,
-                    // 现有发现接口不提供已核验版本。执行任意 PATH 候选会跨越只读边界。
-                    version: None,
+                    version,
                     executable_status,
                     config_status: cli
                         .map_or(ProbeStatus::NotChecked, |cli| status(cli.config_dir)),
