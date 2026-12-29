@@ -20,6 +20,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     let rescan = shell_handler(ctx.shell, |shell, _, cx| {
         shell.load_environment_diagnostics(cx)
     });
+    let disabled = ctx
+        .diagnostics
+        .rescan_disabled_reason(ctx.connected, ctx.diagnostics_supported);
     rows.push(field_row(
         e2::SETTING_ENVIRONMENT,
         e2::SETTING_ENVIRONMENT,
@@ -29,15 +32,11 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             .child(
                 Button::new("settings-agents-rescan", e2::DIAGNOSTICS_RESCAN)
                     .variant(ButtonVariant::Secondary)
-                    .disabled(
-                        !ctx.connected
-                            || !ctx.diagnostics_supported
-                            || ctx.diagnostics.is_loading(),
-                    )
+                    .disabled(disabled.is_some())
                     .on_click(rescan),
             ),
     ));
-    rows.push(render_diagnostics(ctx).into_any_element());
+    rows.push(render_diagnostics(ctx, disabled).into_any_element());
 
     let selected = PROBE_INTERVAL_CHOICES_SECS
         .iter()
@@ -71,7 +70,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows
 }
 
-fn render_diagnostics(ctx: &SectionCtx<'_>) -> Div {
+fn render_diagnostics(ctx: &SectionCtx<'_>, disabled: Option<(&str, &str)>) -> Div {
     let block = div()
         .flex()
         .flex_col()
@@ -80,18 +79,12 @@ fn render_diagnostics(ctx: &SectionCtx<'_>) -> Div {
         .gap(px(spacing::SPACE_2_PX))
         .p(px(spacing::SPACE_3_PX))
         .text_size(px(typography::TEXT_CAPTION_PX));
-    let (state, text, danger) = match ctx.diagnostics {
-        Load::Ready(data) if ctx.connected && ctx.diagnostics_supported => {
-            return block.child(render_ready(ctx, data));
-        }
-        Load::Failed(reason) | Load::Localized { text: reason, .. } => {
+    let (state, text, danger) = match (disabled, ctx.diagnostics) {
+        (Some((state, text)), _) => (state, text, false),
+        (None, Load::Ready(data)) => return block.child(render_ready(ctx, data)),
+        (None, Load::Failed(reason) | Load::Localized { text: reason, .. }) => {
             ("failed", reason.as_str(), true)
         }
-        _ if !ctx.connected => ("offline", tr(MsgKey::DiagnosticsOffline.as_str()), false),
-        _ if !ctx.diagnostics_supported => {
-            ("unavailable", e2::DIAGNOSTICS_UNAVAILABLE.text(), false)
-        }
-        Load::Loading => ("loading", e2::DIAGNOSTICS_LOADING.text(), false),
         _ => ("idle", tr(MsgKey::DiagnosticsWaiting.as_str()), false),
     };
     let selector = format!("settings-diagnostics:{state}:{text}");

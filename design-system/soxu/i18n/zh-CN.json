@@ -1539,5 +1539,6 @@
   "diagnostics.config_status": "配置目录：{status}",
   "settings.timestamp_format_hint": "切换时间线消息的相对时间与精确时刻显示",
   "diagnostics.offline": "守护进程未连接",
+  "diagnostics.reconnect_unavailable": "请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
   "diagnostics.waiting": "等待探测本机环境"
 }

@@ -150,10 +150,54 @@ fn handshake_diagnostics_once_and_onboarding_reports_each_state(cx: &mut TestApp
     let handle = cx.open_window(gpui::size(px(1280.), px(720.)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*handle, cx).into_mut();
     assert_view(visual, "onboarding-diagnostics:offline:守护进程未连接");
+    let recovery = [
+        "onboarding-reconnect-unavailable:请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
+        "onboarding-reconnect-unavailable:Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
+        "onboarding-reconnect-unavailable:請檢查 SOXU_DAEMON_ADDR 設定，然後重新啟動 Soxu。",
+    ];
+    for (lang, selector) in LOCALES.into_iter().zip(recovery) {
+        locale(handle, cx, lang);
+        assert_view(visual, selector);
+    }
+    let reconnect = visual
+        .debug_bounds("onboarding-diagnostics-retry")
+        .expect("重连按钮");
+    visual.simulate_click(reconnect.center(), gpui::Modifiers::none());
+    handle
+        .update(cx, |shell, _, _| {
+            assert!(shell.connection.is_none());
+            assert_eq!(
+                shell.state.toasts.iter().count(),
+                0,
+                "禁用重连不能提示已发出请求"
+            );
+        })
+        .expect("确认未发出重连");
+
     let (connection, mut next) = DaemonConnection::recording();
     handle
         .update(cx, |shell, window, cx| {
             shell.connection = Some(connection);
+            handshake(
+                shell,
+                window,
+                cx,
+                DaemonStatus {
+                    capabilities: None,
+                    ..online()
+                },
+            );
+        })
+        .expect("先连接不支持诊断的守护进程");
+    locale(handle, cx, "zh-CN");
+    assert_view(
+        visual,
+        "onboarding-diagnostics:unavailable:当前守护进程未提供环境诊断能力",
+    );
+    assert!(visual.debug_bounds(recovery[0]).is_none());
+    assert!(next().is_none());
+    handle
+        .update(cx, |shell, window, cx| {
             handshake(shell, window, cx, online());
             shell.sync_chrome(cx);
         })
@@ -317,6 +361,82 @@ fn agents_section_requests_idle_once_renders_failure_and_ready_in_three_locales(
         assert!(visual.debug_bounds(cli).is_some());
     }
     assert!(next().is_none());
+    locale(handle, cx, "zh-CN");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(DaemonStatus::offline()), window, cx);
+        })
+        .expect("断连后显示禁用原因");
+    assert_view(visual, "settings-diagnostics:offline:守护进程未连接");
+    handle
+        .update(cx, |shell, window, cx| {
+            handshake(
+                shell,
+                window,
+                cx,
+                DaemonStatus {
+                    capabilities: None,
+                    ..online()
+                },
+            );
+        })
+        .expect("新连接不支持诊断");
+    assert_view(
+        visual,
+        "settings-diagnostics:unavailable:当前守护进程未提供环境诊断能力",
+    );
+    assert!(next().is_none());
+}
+
+#[gpui::test]
+fn inspector_explains_disabled_rescan(cx: &mut TestAppContext) {
+    setup(cx);
+    let handle = cx.open_window(gpui::size(px(1280.), px(720.)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    let (connection, mut next) = DaemonConnection::recording();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Inspector), window, cx);
+        })
+        .expect("离线打开透视器");
+    assert_view(visual, "inspector-diagnostics:offline:守护进程未连接");
+    assert!(next().is_none());
+    handle
+        .update(cx, |shell, window, cx| {
+            handshake(
+                shell,
+                window,
+                cx,
+                DaemonStatus {
+                    capabilities: None,
+                    ..online()
+                },
+            );
+        })
+        .expect("连接不支持诊断的守护进程");
+    assert_view(
+        visual,
+        "inspector-diagnostics:unavailable:当前守护进程未提供环境诊断能力",
+    );
+    assert!(next().is_none());
+    handle
+        .update(cx, |shell, window, cx| {
+            handshake(shell, window, cx, online())
+        })
+        .expect("连接支持诊断的守护进程");
+    assert!(matches!(
+        next().expect("发送自动探测").operation,
+        WorkerRequest::Rpc(command) if *command == RpcCommand::GetEnvironmentDiagnostics
+    ));
+    for (lang, selector) in LOCALES.into_iter().zip([
+        "inspector-diagnostics:loading:正在探测本机环境…",
+        "inspector-diagnostics:loading:Probing local environment…",
+        "inspector-diagnostics:loading:正在探測本機環境…",
+    ]) {
+        locale(handle, cx, lang);
+        assert_view(visual, selector);
+    }
 }
 
 #[gpui::test]

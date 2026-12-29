@@ -1539,5 +1539,6 @@
   "diagnostics.config_status": "設定目錄：{status}",
   "settings.timestamp_format_hint": "切換時間軸訊息的相對時間與精確時刻顯示",
   "diagnostics.offline": "守護程序未連線",
+  "diagnostics.reconnect_unavailable": "請檢查 SOXU_DAEMON_ADDR 設定，然後重新啟動 Soxu。",
   "diagnostics.waiting": "等待探測本機環境"
 }

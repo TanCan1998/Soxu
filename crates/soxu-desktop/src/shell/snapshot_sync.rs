@@ -327,6 +327,7 @@ impl WorkbenchShell {
         let diagnostics = self.environment_diagnostics_available();
         let context = overlays::data::OverlayContext {
             connected: matches!(self.daemon.status.state, ConnectionState::Online),
+            can_reconnect: self.connection.is_some(),
             diagnostics,
             native_history: self
                 .daemon

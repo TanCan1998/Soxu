@@ -112,6 +112,9 @@ fn render_diagnostics(
         .bg(palette.surface_card_muted)
         .border_1()
         .border_color(palette.border_subtle);
+    let disabled = data
+        .diagnostics
+        .rescan_disabled_reason(context.connected, context.diagnostics);
     let rescan = hooks.run(|shell, _, cx| shell.load_environment_diagnostics(cx));
     let copy = hooks.run(|shell, _, cx| shell.copy_environment_summary(cx));
     block = block.child(
@@ -135,11 +138,7 @@ fn render_diagnostics(
                         Button::new("inspector-rescan", e2::DIAGNOSTICS_RESCAN)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Md)
-                            .disabled(
-                                !context.connected
-                                    || !context.diagnostics
-                                    || data.diagnostics.is_loading(),
-                            )
+                            .disabled(disabled.is_some())
                             .on_click(rescan),
                     )
                     .child(
@@ -151,9 +150,12 @@ fn render_diagnostics(
                     ),
             ),
     );
+    if let Some((state, text)) = disabled {
+        let selector = format!("inspector-diagnostics:{state}:{text}");
+        return block.child(note_line(text, palette).debug_selector(move || selector));
+    }
     match &data.diagnostics {
-        Load::Idle => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
-        Load::Loading => block.child(note_line(e2::DIAGNOSTICS_LOADING, palette)),
+        Load::Idle | Load::Loading => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
         Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))

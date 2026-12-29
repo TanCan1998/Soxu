@@ -1549,12 +1549,13 @@ pub enum MsgKey {
     DiagnosticsConfigStatus,
     SettingsTimestampFormatHint,
     DiagnosticsOffline,
+    DiagnosticsReconnectUnavailable,
     DiagnosticsWaiting,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1541] = [
+    pub const ALL: [MsgKey; 1542] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3095,6 +3096,7 @@ impl MsgKey {
         MsgKey::DiagnosticsConfigStatus,
         MsgKey::SettingsTimestampFormatHint,
         MsgKey::DiagnosticsOffline,
+        MsgKey::DiagnosticsReconnectUnavailable,
         MsgKey::DiagnosticsWaiting,
     ];
 
@@ -4787,6 +4789,7 @@ impl MsgKey {
             MsgKey::DiagnosticsConfigStatus => "diagnostics.config_status",
             MsgKey::SettingsTimestampFormatHint => "settings.timestamp_format_hint",
             MsgKey::DiagnosticsOffline => "diagnostics.offline",
+            MsgKey::DiagnosticsReconnectUnavailable => "diagnostics.reconnect_unavailable",
             MsgKey::DiagnosticsWaiting => "diagnostics.waiting",
         }
     }
@@ -4802,7 +4805,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1541] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -5043,6 +5046,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1541] = [
     ),
     ("diagnostics.config_status", MsgKey::DiagnosticsConfigStatus),
     ("diagnostics.offline", MsgKey::DiagnosticsOffline),
+    (
+        "diagnostics.reconnect_unavailable",
+        MsgKey::DiagnosticsReconnectUnavailable,
+    ),
     ("diagnostics.waiting", MsgKey::DiagnosticsWaiting),
     ("diff.addComment", MsgKey::DiffAddComment),
     ("diff.commentPlaceholder", MsgKey::DiffCommentPlaceholder),
@@ -9461,7 +9468,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1541] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1541] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1542] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9618,6 +9625,10 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1541] = [
     ("diagnostics.available_clis", "已检出 {count} 个可用 CLI"),
     ("diagnostics.config_status", "配置目录：{status}"),
     ("diagnostics.offline", "守护进程未连接"),
+    (
+        "diagnostics.reconnect_unavailable",
+        "请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
+    ),
     ("diagnostics.waiting", "等待探测本机环境"),
     ("diff.addComment", "批注此行"),
     ("diff.commentPlaceholder", "输入评审意见，回车加入输入舱..."),
@@ -12501,7 +12512,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1541] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1542] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12658,6 +12669,10 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1541] = [
     ("diagnostics.available_clis", "已檢出 {count} 個可用 CLI"),
     ("diagnostics.config_status", "設定目錄：{status}"),
     ("diagnostics.offline", "守護程序未連線"),
+    (
+        "diagnostics.reconnect_unavailable",
+        "請檢查 SOXU_DAEMON_ADDR 設定，然後重新啟動 Soxu。",
+    ),
     ("diagnostics.waiting", "等待探測本機環境"),
     ("diff.addComment", "批註此行"),
     (
@@ -15601,7 +15616,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1541] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1542] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -15788,6 +15803,10 @@ pub const EN_US_MESSAGES: [(&str, &str); 1541] = [
     ),
     ("diagnostics.config_status", "Config directory: {status}"),
     ("diagnostics.offline", "Daemon is not connected"),
+    (
+        "diagnostics.reconnect_unavailable",
+        "Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
+    ),
     (
         "diagnostics.waiting",
         "Waiting to detect the local environment",

@@ -5,8 +5,8 @@
 //! - 失败必须可读（`Load::Failed` 保留中文原因），绝不静默降级成空列表；
 //! - 这里不持有 `Window`/`Context`，可在无 GPU 环境下完整单测。
 
-use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
+use crate::i18n::{LocalizedStr, MsgKey, tr};
 use std::collections::BTreeSet;
 
 use soxu_protocol::{
@@ -76,6 +76,25 @@ impl<T> Load<T> {
     }
 }
 
+impl Load<EnvironmentDiagnostics> {
+    /// 返回禁用原因的状态标识和当前语言文案。
+    pub(crate) fn rescan_disabled_reason(
+        &self,
+        connected: bool,
+        diagnostics_supported: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        if !connected {
+            Some(("offline", tr(MsgKey::DiagnosticsOffline.as_str())))
+        } else if !diagnostics_supported {
+            Some(("unavailable", e2::DIAGNOSTICS_UNAVAILABLE.text()))
+        } else if self.is_loading() {
+            Some(("loading", e2::DIAGNOSTICS_LOADING.text()))
+        } else {
+            None
+        }
+    }
+}
+
 /// 左栏/右栏可用的工作区选项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::shell) struct WorkspaceChoice {
@@ -139,6 +158,8 @@ pub(in crate::shell) struct InboxItem {
 pub(in crate::shell) struct OverlayContext {
     /// 守护进程是否在线。
     pub(in crate::shell) connected: bool,
+    /// 是否持有可投递重连命令的连接句柄。
+    pub(in crate::shell) can_reconnect: bool,
     /// 是否协商了环境诊断能力。
     pub(in crate::shell) diagnostics: bool,
     /// 是否协商了原生历史能力。
@@ -158,8 +179,6 @@ pub(in crate::shell) struct OverlayContext {
     /// 当前选定的配对传输模式。
     pub(in crate::shell) pairing_transport: PairingTransportMode,
 }
-
-impl OverlayContext {}
 
 /// 分诊过滤。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

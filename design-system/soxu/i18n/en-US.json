@@ -1539,5 +1539,6 @@
   "diagnostics.config_status": "Config directory: {status}",
   "settings.timestamp_format_hint": "Switch timeline messages between relative and exact timestamps",
   "diagnostics.offline": "Daemon is not connected",
+  "diagnostics.reconnect_unavailable": "Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
   "diagnostics.waiting": "Waiting to detect the local environment"
 }

@@ -1544,6 +1544,7 @@ export const ZH_CN_MESSAGES = {
   "diagnostics.config_status": "配置目录：{status}",
   "settings.timestamp_format_hint": "切换时间线消息的相对时间与精确时刻显示",
   "diagnostics.offline": "守护进程未连接",
+  "diagnostics.reconnect_unavailable": "请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
   "diagnostics.waiting": "等待探测本机环境",
 } as const;
 
@@ -3093,6 +3094,7 @@ export const I18N_KEYS: readonly GeneratedI18nKey[] = [
   "diagnostics.config_status",
   "settings.timestamp_format_hint",
   "diagnostics.offline",
+  "diagnostics.reconnect_unavailable",
   "diagnostics.waiting",
 ];
 
@@ -4637,6 +4639,7 @@ export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
   "diagnostics.config_status": "設定目錄：{status}",
   "settings.timestamp_format_hint": "切換時間軸訊息的相對時間與精確時刻顯示",
   "diagnostics.offline": "守護程序未連線",
+  "diagnostics.reconnect_unavailable": "請檢查 SOXU_DAEMON_ADDR 設定，然後重新啟動 Soxu。",
   "diagnostics.waiting": "等待探測本機環境",
 };
 
@@ -6181,5 +6184,6 @@ export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
   "diagnostics.config_status": "Config directory: {status}",
   "settings.timestamp_format_hint": "Switch timeline messages between relative and exact timestamps",
   "diagnostics.offline": "Daemon is not connected",
+  "diagnostics.reconnect_unavailable": "Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
   "diagnostics.waiting": "Waiting to detect the local environment",
 };
