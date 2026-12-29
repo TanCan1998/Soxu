@@ -291,7 +291,7 @@ pub(super) fn running_mode_border(snap: &ViewSnapshot, palette: &Palette) -> Opt
         return None;
     }
     match snap.behavior {
-        ActiveTurnBehavior::Steer => Some(palette.semantic_accent),
+        ActiveTurnBehavior::Steer => Some(palette.semantic_running),
         ActiveTurnBehavior::Interrupt => Some(palette.semantic_danger),
         ActiveTurnBehavior::Queue => None,
     }

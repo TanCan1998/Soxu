@@ -106,9 +106,9 @@ pub struct Autocomplete {
 }
 
 impl Autocomplete {
-    /// 是否可选中确认：空态只是说明块，绝不进入候选索引集合。
+    /// 是否可选中确认：空态只是说明块，且没有任何候选行时绝不吞掉确认键。
     pub fn is_selectable(&self) -> bool {
-        self.kind.is_selectable()
+        self.kind.is_selectable() && !self.rows.is_empty()
     }
 
     /// 展示行数（最多 [`AUTOCOMPLETE_MAX_ROWS`]）。
@@ -201,13 +201,8 @@ fn slash_autocomplete(token: &str, index: &AutocompleteIndex) -> Option<Autocomp
         }
     }
     if rows.is_empty() {
-        return Some(Autocomplete {
-            kind: AutocompleteKind::Slash,
-            query: token.to_owned(),
-            selected: 0,
-            rows: Vec::new(),
-            targets: Vec::new(),
-        });
+        // `/` 无匹配时安全关闭浮层，绝不渲染空壳或吞掉 Enter。
+        return None;
     }
     let (rows, targets) = rows.into_iter().unzip();
     Some(Autocomplete {
@@ -487,5 +482,17 @@ mod tests {
         );
         let filtered = compute_with_index("/dep", &agents, &index).expect("skill filter");
         assert_eq!(filtered.selected_value(), Some("/deploy"));
+        assert!(
+            compute_with_index("/xyz-no-match", &agents, &index).is_none(),
+            "无匹配斜杠查询必须安全关闭而不是返回空壳"
+        );
+        let empty_slash = Autocomplete {
+            kind: AutocompleteKind::Slash,
+            query: "/xyz".to_owned(),
+            selected: 0,
+            rows: Vec::new(),
+            targets: Vec::new(),
+        };
+        assert!(!empty_slash.is_selectable(), "空行斜杠候选项不得被确认");
     }
 }

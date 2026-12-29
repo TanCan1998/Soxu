@@ -129,6 +129,7 @@ impl WorkbenchShell {
         if let Some(picker) = picker
             && !self.composer.read(cx).is_composing(window, cx)
             && !self.state.any_overlay_open()
+            && !self.state.inbox_open
         {
             self.composer.update(cx, |composer, cx| match picker {
                 PickerShortcut::Agent => composer.focus_agent_picker(window, cx),
@@ -199,8 +200,12 @@ pub(super) enum PickerShortcut {
 
 pub(super) fn picker_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> Option<PickerShortcut> {
     let modifiers = keystroke.modifiers;
-    let secondary_shift =
-        modifiers.secondary(cx) && modifiers.shift && !modifiers.alt && !modifiers.function;
+    // 只接受精确的「主修饰键 + Shift」两键组合：额外 Alt/Ctrl/Fn 一律不匹配。
+    let secondary_shift = modifiers.secondary(cx)
+        && modifiers.shift
+        && modifiers.number_of_modifiers() == 2
+        && !modifiers.alt
+        && !modifiers.function;
     if !secondary_shift {
         return None;
     }

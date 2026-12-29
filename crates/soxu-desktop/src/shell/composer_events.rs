@@ -198,144 +198,155 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use crate::timeline::view::TimelineEvent as Ev;
         match event {
-            crate::timeline::view::TimelineEvent::ResolveApproval {
+            Ev::ResolveApproval {
                 approval_id,
                 action,
                 guidance_note,
-            } => {
-                let Some(approval) = self.runtime.pending_approval(approval_id).cloned() else {
-                    let source = crate::i18n::LocalizedSource::from_localized(
-                        copy::APPROVAL_ALREADY_HANDLED,
-                    );
-                    self.timeline.update(cx, |timeline, cx| {
-                        timeline.approval_settled_source(approval_id, Some(source.clone()), cx);
-                    });
-                    self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
-                    return;
-                };
-                let note = match validate_approval_decision(
-                    *action,
-                    approval.high_risk,
-                    approval.allow_session_permitted,
-                    guidance_note.as_deref(),
-                ) {
-                    Ok(note) => note,
-                    Err(message) => {
-                        let source = crate::i18n::LocalizedSource::from_localized(message);
-                        self.timeline.update(cx, |timeline, cx| {
-                            timeline.approval_settled_source(approval_id, Some(source.clone()), cx);
-                        });
-                        self.toasts_push_ui(ToastLevel::Danger, source, None, cx);
-                        return;
-                    }
-                };
-                self.send_request_with_context(
-                    PendingRequestKind::ResolveApproval,
-                    crate::ui::commands::resolve_approval(approval_id.clone(), *action, note),
-                    Some(RequestContext::ResolveApproval {
-                        approval_id: approval_id.clone(),
-                        action: *action,
-                        guidance_note: guidance_note.clone(),
-                    }),
-                    cx,
-                );
-            }
-            crate::timeline::view::TimelineEvent::SubmitAsk {
+            } => self.on_resolve_approval(approval_id, *action, guidance_note.as_deref(), cx),
+            Ev::SubmitAsk {
                 request_id,
                 answers,
-            } => {
-                if self.runtime.pending_input(request_id).is_none() {
-                    let source = crate::i18n::LocalizedSource::from_localized(
-                        copy::QUESTION_ALREADY_HANDLED,
-                    );
-                    self.timeline.update(cx, |timeline, cx| {
-                        timeline.ask_settled_source(request_id, Some(source.clone()), cx);
-                    });
-                    self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
-                    return;
-                }
-                if answers.is_empty()
-                    || answers.iter().any(|answer| {
-                        answer.selected_option_ids.is_empty()
-                            && answer
-                                .custom_note
-                                .as_ref()
-                                .is_none_or(|note| note.trim().is_empty())
-                    })
-                {
-                    let source = crate::i18n::LocalizedSource::from_localized(
-                        copy::QUESTION_ANSWER_REQUIRED,
-                    );
-                    self.timeline.update(cx, |timeline, cx| {
-                        timeline.ask_settled_source(request_id, Some(source.clone()), cx);
-                    });
-                    self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
-                    return;
-                }
-                self.send_request_with_context(
-                    PendingRequestKind::SubmitUserInput,
-                    crate::ui::commands::submit_user_input(PendingUserInputAnswer {
-                        request_id: request_id.clone(),
-                        answers: answers.clone(),
-                        submitted_at: Utc::now(),
-                    }),
-                    Some(RequestContext::SubmitUserInput {
-                        request_id: request_id.clone(),
-                    }),
-                    cx,
-                );
-            }
-            crate::timeline::view::TimelineEvent::PreviewCheckpoint { checkpoint_id } => {
+            } => self.on_submit_ask(request_id, answers, cx),
+            Ev::PreviewCheckpoint { checkpoint_id } => {
                 self.open_checkpoint_preview(checkpoint_id.clone(), window, cx);
             }
-            crate::timeline::view::TimelineEvent::CopyToolText { text } => {
+            Ev::CopyToolText { text } => {
                 self.copy_text_and_toast(text.clone(), "legacy.shell.tool_content_copied", cx);
             }
-            crate::timeline::view::TimelineEvent::CopyCode { text } => {
+            Ev::CopyCode { text } => {
                 // MarkdownView 已写入剪贴板；此处仅补一次幂等写并给出独立代码复制提示。
                 self.copy_text_and_toast(text.clone(), "timeline.code_copied", cx);
             }
-            crate::timeline::view::TimelineEvent::CopyMessage { text } => {
+            Ev::CopyMessage { text } => {
                 self.copy_text_and_toast(text.clone(), "timeline.message_copied", cx);
             }
-            crate::timeline::view::TimelineEvent::CopySelection { text } => {
+            Ev::CopySelection { text } => {
                 self.copy_text_and_toast(text.clone(), "timeline.selection_copied", cx);
             }
-            crate::timeline::view::TimelineEvent::OpenLink { target } => {
-                self.open_markdown_link(target.clone(), window, cx);
-            }
-            crate::timeline::view::TimelineEvent::ForkSession { checkpoint_id } => {
-                match checkpoint_id {
-                    Some(checkpoint_id) => {
-                        self.open_checkpoint_preview(checkpoint_id.clone(), window, cx);
-                    }
-                    None => {
-                        let source = crate::i18n::LocalizedSource::new("timeline.no_checkpoint");
-                        self.toasts_push_ui(ToastLevel::Info, source, None, cx);
-                    }
+            Ev::OpenLink { target } => self.open_markdown_link(target.clone(), window, cx),
+            Ev::ForkSession { checkpoint_id } => match checkpoint_id {
+                Some(checkpoint_id) => {
+                    self.open_checkpoint_preview(checkpoint_id.clone(), window, cx);
                 }
-            }
+                None => {
+                    let source = crate::i18n::LocalizedSource::new("timeline.no_checkpoint");
+                    self.toasts_push_ui(ToastLevel::Info, source, None, cx);
+                }
+            },
             // Wave C P1-3：选区引用 → 真实写入输入舱草稿（`ComposerView::append_quote`），
             // 与 `CopyToolText`（剪贴板）彻底分离，不再冒充“已复制”。
-            crate::timeline::view::TimelineEvent::QuoteSelection { text } => {
-                let Some(quoted) = quote_payload(text) else {
-                    return;
-                };
-                let quoted = quoted.to_owned();
-                self.composer.update(cx, |composer, cx| {
-                    composer.append_quote(&quoted, window, cx);
-                });
-                self.toasts_push_ui(
-                    ToastLevel::Info,
-                    crate::i18n::LocalizedSource::from_localized(
-                        crate::i18n::timeline_text::QUOTE_INSERTED,
-                    ),
-                    None,
-                    cx,
-                );
-            }
+            Ev::QuoteSelection { text } => self.on_quote_selection(text, window, cx),
         }
+    }
+
+    fn on_resolve_approval(
+        &mut self,
+        approval_id: &str,
+        action: ApprovalResolutionKind,
+        guidance_note: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(approval) = self.runtime.pending_approval(approval_id).cloned() else {
+            let source =
+                crate::i18n::LocalizedSource::from_localized(copy::APPROVAL_ALREADY_HANDLED);
+            self.timeline.update(cx, |timeline, cx| {
+                timeline.approval_settled_source(approval_id, Some(source.clone()), cx);
+            });
+            self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
+            return;
+        };
+        let note = match validate_approval_decision(
+            action,
+            approval.high_risk,
+            approval.allow_session_permitted,
+            guidance_note,
+        ) {
+            Ok(note) => note,
+            Err(message) => {
+                let source = crate::i18n::LocalizedSource::from_localized(message);
+                self.timeline.update(cx, |timeline, cx| {
+                    timeline.approval_settled_source(approval_id, Some(source.clone()), cx);
+                });
+                self.toasts_push_ui(ToastLevel::Danger, source, None, cx);
+                return;
+            }
+        };
+        self.send_request_with_context(
+            PendingRequestKind::ResolveApproval,
+            crate::ui::commands::resolve_approval(approval_id.to_owned(), action, note),
+            Some(RequestContext::ResolveApproval {
+                approval_id: approval_id.to_owned(),
+                action,
+                guidance_note: guidance_note.map(str::to_owned),
+            }),
+            cx,
+        );
+    }
+
+    fn on_submit_ask(
+        &mut self,
+        request_id: &str,
+        answers: &[soxu_protocol::PendingUserInputAnswerItem],
+        cx: &mut Context<Self>,
+    ) {
+        if self.runtime.pending_input(request_id).is_none() {
+            let source =
+                crate::i18n::LocalizedSource::from_localized(copy::QUESTION_ALREADY_HANDLED);
+            self.timeline.update(cx, |timeline, cx| {
+                timeline.ask_settled_source(request_id, Some(source.clone()), cx);
+            });
+            self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
+            return;
+        }
+        if answers.is_empty()
+            || answers.iter().any(|answer| {
+                answer.selected_option_ids.is_empty()
+                    && answer
+                        .custom_note
+                        .as_ref()
+                        .is_none_or(|note| note.trim().is_empty())
+            })
+        {
+            let source =
+                crate::i18n::LocalizedSource::from_localized(copy::QUESTION_ANSWER_REQUIRED);
+            self.timeline.update(cx, |timeline, cx| {
+                timeline.ask_settled_source(request_id, Some(source.clone()), cx);
+            });
+            self.toasts_push_ui(ToastLevel::Warning, source, None, cx);
+            return;
+        }
+        self.send_request_with_context(
+            PendingRequestKind::SubmitUserInput,
+            crate::ui::commands::submit_user_input(PendingUserInputAnswer {
+                request_id: request_id.to_owned(),
+                answers: answers.to_vec(),
+                submitted_at: Utc::now(),
+            }),
+            Some(RequestContext::SubmitUserInput {
+                request_id: request_id.to_owned(),
+            }),
+            cx,
+        );
+    }
+
+    fn on_quote_selection(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(quoted) = quote_payload(text) else {
+            return;
+        };
+        let quoted = quoted.to_owned();
+        self.composer.update(cx, |composer, cx| {
+            composer.append_quote(&quoted, window, cx);
+        });
+        self.toasts_push_ui(
+            ToastLevel::Info,
+            crate::i18n::LocalizedSource::from_localized(
+                crate::i18n::timeline_text::QUOTE_INSERTED,
+            ),
+            None,
+            cx,
+        );
     }
 }
 

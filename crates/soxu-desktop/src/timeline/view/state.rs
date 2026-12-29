@@ -86,6 +86,8 @@ impl TimelineView {
             self.collapse_started.clear();
             self.quote.clear();
             self.live_steps_expanded = false;
+            self.extras.context_menu = None;
+            self.extras.message_bounds.clear();
         } else {
             self.expanded.retain(|row_id, _| live_rows.contains(row_id));
             self.collapsibles

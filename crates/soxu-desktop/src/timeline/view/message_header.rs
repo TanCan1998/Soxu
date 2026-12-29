@@ -2,7 +2,9 @@
 
 use chrono::{DateTime, Utc};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, IntoElement, MouseButton, Pixels, Point, SharedString, div, px};
+use gpui::{
+    AnyElement, Context, IntoElement, MouseButton, Pixels, Point, SharedString, Window, div, px,
+};
 use soxu_protocol::TimestampFormatMode;
 use soxu_ui::assets::{BrandIcon, Icon};
 use soxu_ui::components::TooltipExt;
@@ -132,15 +134,19 @@ impl TimelineView {
         &mut self,
         row_id: RowId,
         position: Point<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let restore = window.focused(cx);
         self.extras.context_menu = Some(super::extras::ContextMenuTarget { row_id, position });
         let entities = self.extras.entities(cx);
         let popup = entities.popup.clone();
         let menu = entities.menu.clone();
         popup.update(cx, |popup, cx| {
-            popup.open_at(None, None, cx);
+            popup.open_at(None, restore, cx);
         });
+        // 接入进程级单活互斥：打开消息右键菜单时关闭其他非父子浮层。
+        soxu_ui::popup::activate_popover(cx, &popup);
         menu.update(cx, |state, _| {
             state.reset(&[
                 MenuItem::entry(("timeline-ctx-reset", 0usize), ""),
@@ -172,11 +178,10 @@ impl TimelineView {
         action: MessageAction,
         cx: &mut Context<Self>,
     ) {
-        let entities = self.extras.context_entities.take();
-        self.extras.context_menu = None;
-        if let Some(entities) = entities {
-            entities.popup.update(cx, |popup, cx| popup.begin_close(cx));
-            self.extras.context_entities = Some(entities);
+        // 只开始退场，保留渲染目标直到 `PopupSurface` 完成退场并 `finish_close` 还焦。
+        if let Some(entities) = self.extras.context_entities.as_ref() {
+            let popup = entities.popup.clone();
+            popup.update(cx, |popup, cx| popup.begin_close(cx));
         }
         match action {
             MessageAction::Copy => {
@@ -209,9 +214,14 @@ impl TimelineView {
     }
 
     /// 键盘 `Shift+F10` 入口。
-    pub(super) fn open_context_menu_by_keyboard(&mut self, row_id: RowId, cx: &mut Context<Self>) {
+    pub(super) fn open_context_menu_by_keyboard(
+        &mut self,
+        row_id: RowId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let anchor = self.keyboard_anchor(row_id);
-        self.open_context_menu(row_id, anchor, cx);
+        self.open_context_menu(row_id, anchor, window, cx);
     }
 }
 
@@ -230,51 +240,69 @@ pub(super) fn header_actions(
         .gap(px(spacing::SPACE_HALF_PX))
         .child(action_button(
             view,
-            row_id,
-            0,
-            Icon::Copy,
-            LocalizedStr::new("timeline.copy_full"),
-            true,
             palette,
             cx,
-            MessageAction::Copy,
+            ActionButtonSpec {
+                row_id,
+                order: 0,
+                icon: Icon::Copy,
+                label: LocalizedStr::new("timeline.copy_full"),
+                enabled: true,
+                action: MessageAction::Copy,
+            },
         ))
         .child(action_button(
             view,
-            row_id,
-            1,
-            Icon::GitFork,
-            LocalizedStr::new("timeline.fork_session"),
-            true,
             palette,
             cx,
-            MessageAction::Fork,
+            ActionButtonSpec {
+                row_id,
+                order: 1,
+                icon: Icon::GitFork,
+                label: LocalizedStr::new("timeline.fork_session"),
+                enabled: true,
+                action: MessageAction::Fork,
+            },
         ))
         .child(action_button(
             view,
-            row_id,
-            2,
-            Icon::GitCommitHorizontal,
-            LocalizedStr::new("timeline.jump_checkpoint"),
-            has_checkpoint,
             palette,
             cx,
-            MessageAction::JumpCheckpoint,
+            ActionButtonSpec {
+                row_id,
+                order: 2,
+                icon: Icon::GitCommitHorizontal,
+                label: LocalizedStr::new("timeline.jump_checkpoint"),
+                enabled: has_checkpoint,
+                action: MessageAction::JumpCheckpoint,
+            },
         ))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn action_button(
-    view: &mut TimelineView,
+/// 消息头操作按钮的参数配置（收敛长参数列表，避免 `too_many_arguments`）。
+struct ActionButtonSpec {
     row_id: RowId,
     order: usize,
     icon: Icon,
     label: LocalizedStr,
     enabled: bool,
+    action: MessageAction,
+}
+
+fn action_button(
+    view: &mut TimelineView,
     palette: &Palette,
     cx: &mut Context<TimelineView>,
-    action: MessageAction,
+    spec: ActionButtonSpec,
 ) -> impl IntoElement {
+    let ActionButtonSpec {
+        row_id,
+        order,
+        icon,
+        label,
+        enabled,
+        action,
+    } = spec;
     let focus = view.focus_for(&format!("msg-action:{row_id}:{order}"), cx);
     let tracked = tab_focus(&focus, 0, enabled);
     let label_text: SharedString = label.to_string().into();
@@ -300,6 +328,8 @@ fn action_button(
         .rounded(px(crate::theme::tokens::radius::RADIUS_XS_PX))
         .px(px(spacing::SPACE_1_PX))
         .h(px(spacing::SPACE_6_PX))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .when(enabled, move |button| {
             button
                 .cursor_pointer()
@@ -323,11 +353,17 @@ pub(super) fn assistant_header(
     row_id: RowId,
     title: &str,
     group: SharedString,
+    window: &Window,
     palette: &Palette,
     cx: &mut Context<TimelineView>,
 ) -> gpui::Div {
     let mark = view.agent_mark(title, palette);
     let timestamp = view.formatted_timestamp(row_id);
+    // 操作簇内任一按钮持焦时显影：绝不把键盘 Tab 焦点留在隐藏的 `opacity(0)` 元素上。
+    let actions_focused = (0..3).any(|order| {
+        view.focus_for(&format!("msg-action:{row_id}:{order}"), cx)
+            .is_focused(window)
+    });
     let actions = header_actions(view, row_id, palette, cx);
     let group_for_hover = group.clone();
     div()
@@ -378,7 +414,7 @@ pub(super) fn assistant_header(
                         .flex_row()
                         .items_center()
                         .gap(px(spacing::SPACE_HALF_PX))
-                        .opacity(0.0)
+                        .opacity(if actions_focused { 1.0 } else { 0.0 })
                         .group_hover(group_for_hover, |style| style.opacity(1.0))
                         .child(actions),
                 ),
@@ -405,15 +441,15 @@ impl TimelineView {
             .track_focus(&tracked)
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                    this.open_context_menu(row_id, event.position, cx);
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.open_context_menu(row_id, event.position, window, cx);
                     cx.stop_propagation();
                 }),
             )
             .on_key_down(
-                cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
-                        this.open_context_menu_by_keyboard(row_id, cx);
+                        this.open_context_menu_by_keyboard(row_id, window, cx);
                         cx.stop_propagation();
                     }
                 }),

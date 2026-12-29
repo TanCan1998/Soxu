@@ -2493,6 +2493,46 @@ fn slash_autocomplete_lists_discovered_skills_and_inserts_on_enter(cx: &mut Test
 }
 
 #[gpui::test]
+fn slash_without_matches_closes_popup_and_enter_never_hangs(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let events = capture_events(&handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.set_value("/xyz-no-match", window, cx);
+            });
+            view.on_text_changed("/xyz-no-match".to_owned(), window, cx);
+        })
+        .expect("输入无匹配斜杠查询");
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+    assert!(
+        visual
+            .debug_bounds("composer-autocomplete-surface")
+            .is_none(),
+        "无匹配 `/` 查询不得渲染空壳浮层"
+    );
+    handle
+        .read_with(visual, |view, _| {
+            assert!(
+                view.autocomplete.is_none(),
+                "无匹配 `/` 查询必须安全关闭补全状态"
+            );
+        })
+        .expect("读取补全状态");
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    assert!(
+        matches!(
+            events.borrow().as_slice(),
+            [ComposerEvent::Submit { text, .. }] if text == "/xyz-no-match"
+        ),
+        "无匹配 `/` 查询按 Enter 必须正常提交而不得卡死"
+    );
+}
+
+#[gpui::test]
 fn steer_fallback_badge_appears_only_when_agent_lacks_live_steer(cx: &mut TestAppContext) {
     let handle = open_composer_at(cx, 1280.0, 720.0);
     let visual = VisualTestContext::from_window(*handle, cx).into_mut();
@@ -2545,5 +2585,81 @@ fn stats_popover_renders_four_segment_context_composition(cx: &mut TestAppContex
     assert!(
         visual.debug_bounds("composer-context-segments").is_some(),
         "stats popover must render the 4-segment context composition"
+    );
+}
+
+#[test]
+fn running_send_and_border_colors_follow_semantic_palette() {
+    use soxu_protocol::{ActiveTurnBehavior, TurnLifecycleState};
+    use soxu_ui::Icon;
+
+    let palette = crate::theme::gpui_colors::Palette::dark();
+    let (icon, bg, fg) = super::controls::send_look(
+        TurnLifecycleState::Running,
+        false,
+        ActiveTurnBehavior::Steer,
+        &palette,
+    );
+    assert_eq!(icon, Icon::Zap);
+    assert_eq!(bg, palette.semantic_running);
+    assert_eq!(fg, palette.action_on_inverse);
+
+    let (icon, bg, fg) = super::controls::send_look(
+        TurnLifecycleState::Running,
+        false,
+        ActiveTurnBehavior::Interrupt,
+        &palette,
+    );
+    assert_eq!(icon, Icon::OctagonX);
+    assert_eq!(bg, palette.semantic_danger);
+    assert_eq!(fg, palette.action_on_inverse);
+
+    let (icon, bg, fg) = super::controls::send_look(
+        TurnLifecycleState::Running,
+        false,
+        ActiveTurnBehavior::Queue,
+        &palette,
+    );
+    assert_eq!(icon, Icon::ArrowUp);
+    assert_eq!(bg, palette.action_inverse);
+    assert_eq!(fg, palette.action_on_inverse);
+
+    let snapshot = |behavior| super::render::ViewSnapshot {
+        geometry: crate::composer::metrics::ComposerGeometry {
+            content_width: 760.0,
+            gutter: 16.0,
+            show_permission_label: true,
+        },
+        phase: TurnLifecycleState::Running,
+        draft_empty: false,
+        behavior,
+        active_known: true,
+        supports_live_steer: true,
+        can_send: true,
+        menu: ComposerMenu::None,
+        permission: crate::composer::PermissionState::default(),
+        stats: soxu_protocol::SessionTelemetryStats::default(),
+        agents: Vec::new(),
+        models: Vec::new(),
+        agent_id: String::new(),
+        model_id: String::new(),
+        thinking: None,
+        handoff_active: false,
+        switch_pending: false,
+    };
+    assert_eq!(
+        super::controls_right::running_mode_border(&snapshot(ActiveTurnBehavior::Steer), &palette),
+        Some(palette.semantic_running)
+    );
+    assert_eq!(
+        super::controls_right::running_mode_border(
+            &snapshot(ActiveTurnBehavior::Interrupt),
+            &palette
+        ),
+        Some(palette.semantic_danger)
+    );
+    assert_eq!(
+        super::controls_right::running_mode_border(&snapshot(ActiveTurnBehavior::Queue), &palette),
+        None
     );
 }

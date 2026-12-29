@@ -263,13 +263,15 @@ pub(super) fn send_look(
             palette.action_on_inverse,
         ),
         TurnLifecycleState::Running => match behavior {
-            soxu_protocol::ActiveTurnBehavior::Steer => {
-                (Icon::Zap, palette.semantic_accent, palette.text_primary)
-            }
+            soxu_protocol::ActiveTurnBehavior::Steer => (
+                Icon::Zap,
+                palette.semantic_running,
+                palette.action_on_inverse,
+            ),
             soxu_protocol::ActiveTurnBehavior::Interrupt => (
                 Icon::OctagonX,
                 palette.semantic_danger,
-                palette.text_primary,
+                palette.action_on_inverse,
             ),
             soxu_protocol::ActiveTurnBehavior::Queue => (
                 Icon::ArrowUp,

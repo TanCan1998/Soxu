@@ -45,7 +45,7 @@ pub(super) fn code_block(
         cx,
         |_, cx| cx.focus_handle(),
     );
-    let focus = copy_focus.read(cx).clone();
+    let focus = copy_focus.read(cx).clone().tab_index(0).tab_stop(true);
     let copy_code = code.clone();
     let callback = on_code_copy;
     let focus_ring = palette.border_focus_ring;
@@ -57,7 +57,6 @@ pub(super) fn code_block(
         .role(Role::Button)
         .aria_label(copy_label.clone())
         .track_focus(&focus)
-        .tab_index(0)
         .flex()
         .flex_row()
         .items_center()
@@ -65,6 +64,8 @@ pub(super) fn code_block(
         .h(px(COPY_HEIGHT_PX))
         .px(px(tokens::spacing::SPACE_2_PX))
         .rounded(px(tokens::radius::RADIUS_SM_PX))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .text_size(px(tokens::typography::TEXT_CAPTION_PX))
         .text_color(palette.text_secondary)
@@ -84,8 +85,10 @@ pub(super) fn code_block(
             }
         });
 
+    let frame_id = SharedString::from(format!("{id:?}-frame"));
+    let code_id = SharedString::from(format!("{id:?}-code"));
     div()
-        .id(id.clone())
+        .id(frame_id)
         .w_full()
         .min_w_0()
         .rounded(px(tokens::radius::RADIUS_MD_PX))
@@ -109,13 +112,20 @@ pub(super) fn code_block(
                         .debug_selector(|| "markdown-code-language".to_owned())
                         .text_size(px(tokens::typography::TEXT_MICRO_PX))
                         .text_color(palette.text_tertiary)
-                        .child(SharedString::from(lang_label)),
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let lang_label = lang_label.clone();
+                                    move || format!("markdown-code-language-{lang_label}")
+                                })
+                                .child(SharedString::from(lang_label)),
+                        ),
                 )
                 .child(copy_button),
         )
         .child(
             div()
                 .p(px(tokens::spacing::SPACE_3_PX))
-                .child(CodeView::new(id, lines)),
+                .child(CodeView::new(code_id, lines)),
         )
 }

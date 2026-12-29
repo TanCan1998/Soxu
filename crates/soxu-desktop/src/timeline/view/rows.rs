@@ -87,11 +87,11 @@ impl TimelineView {
         row: &TimelineRow,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let _ = window;
         let row_id = row.id;
         let group: SharedString = format!("timeline-msg-{row_id}").into();
-        let header =
-            super::message_header::assistant_header(self, row_id, &row.title, group, palette, cx);
+        let header = super::message_header::assistant_header(
+            self, row_id, &row.title, group, window, palette, cx,
+        );
         let mut column = div()
             .flex()
             .flex_col()

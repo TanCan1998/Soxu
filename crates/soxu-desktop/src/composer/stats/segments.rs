@@ -121,6 +121,34 @@ impl ContextComposition {
     }
 }
 
+/// 进度条从左到右的有色段（`ratio` 为占限额百分比，`0..=100`）。
+///
+/// - 有细分时按 4 段顺序排列（系统提示 / 历史 / 工具 / 剩余）；
+/// - 无细分但有遥测时只绘制左侧单一「已用」段，右侧空白轨道即剩余，
+///   绝不把 `remaining` 反向画到最左端。
+fn bar_parts(composition: &ContextComposition, palette: &Palette) -> Vec<(f64, Hsla)> {
+    if composition.is_empty {
+        return Vec::new();
+    }
+    if !composition.has_breakdown {
+        return composition
+            .ratio(composition.used)
+            .filter(|ratio| *ratio > 0.0)
+            .map(|ratio| vec![(ratio, palette.semantic_running)])
+            .unwrap_or_default();
+    }
+    composition
+        .segments(palette)
+        .into_iter()
+        .filter_map(|segment| {
+            segment
+                .ratio
+                .filter(|ratio| *ratio > 0.0)
+                .map(|ratio| (ratio, segment.color))
+        })
+        .collect()
+}
+
 /// 渲染 4 段上下文构成条与图例（无遥测时显示优雅占位）。
 pub fn context_composition_bar(composition: &ContextComposition, palette: &Palette) -> Div {
     let segments = composition.segments(palette);
@@ -138,13 +166,9 @@ pub fn context_composition_bar(composition: &ContextComposition, palette: &Palet
         .border_1()
         .border_color(border)
         .overflow_hidden();
-    for segment in &segments {
-        if let Some(ratio) = segment.ratio
-            && ratio > 0.0
-        {
-            let width = (ratio / 100.0) as f32 * CONTEXT_BAR_WIDTH_PX;
-            bar = bar.child(div().flex_none().h_full().w(px(width)).bg(segment.color));
-        }
+    for (ratio, color) in bar_parts(composition, palette) {
+        let width = (ratio / 100.0) as f32 * CONTEXT_BAR_WIDTH_PX;
+        bar = bar.child(div().flex_none().h_full().w(px(width)).bg(color));
     }
     let mut legend = div()
         .flex()
@@ -237,6 +261,14 @@ mod tests {
         assert_eq!(composition.tools, None);
         assert!(!composition.has_breakdown);
         assert!((composition.ratio(composition.remaining).unwrap_or(0.0) - 13.6).abs() < 0.01);
+        let palette = Palette::dark();
+        let parts = bar_parts(&composition, &palette);
+        assert_eq!(parts.len(), 1, "无细分时只绘制左侧单一已用段");
+        assert!(
+            (parts[0].0 - 86.4).abs() < 0.01,
+            "左侧段必须按 used/limit 比例绘制，而不是反向绘制 remaining"
+        );
+        assert_eq!(parts[0].1, palette.semantic_running);
     }
 
     #[test]

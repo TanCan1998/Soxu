@@ -398,3 +398,101 @@ fn list_marker_height_follows_three_ui_line_height_modes(cx: &mut gpui::TestAppC
         "三档行距差值必须显著大于测量误差：{heights:?}"
     );
 }
+
+#[gpui::test]
+fn multiple_code_blocks_render_headers_and_copy_via_mouse_and_keyboard(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Context, IntoElement, Modifiers, ParentElement as _, Render, Window, div, px};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Host {
+        copied: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let sink = self.copied.clone();
+            div().size_full().w(px(520.0)).child(
+                MarkdownView::from_markdown(
+                    "md-two-code-blocks",
+                    "```rust\nfn a() {}\n```\n\n```python\nprint(1)\n```",
+                )
+                .on_code_copy(move |code, _, _| {
+                    sink.borrow_mut().push(code.to_owned());
+                }),
+            )
+        }
+    }
+
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let sink = copied.clone();
+    let (_host, cx) = cx.add_window_view(move |_, _| Host { copied: sink });
+    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    let first_block = cx
+        .debug_bounds("markdown-block-0")
+        .expect("第一块代码必须渲染");
+    let second_block = cx
+        .debug_bounds("markdown-block-1")
+        .expect("第二块代码必须渲染");
+    assert!(
+        first_block.size.height > px(4.0) && second_block.size.height > px(4.0),
+        "两个代码块必须同屏真实布局"
+    );
+    assert!(
+        cx.debug_bounds("markdown-code-language-rust").is_some(),
+        "rust 语言头必须显示"
+    );
+    assert!(
+        cx.debug_bounds("markdown-code-language-python").is_some(),
+        "python 语言头必须显示"
+    );
+
+    // 键盘：沿 Tab 顺序聚焦第一个复制按钮，Enter 激活写剪贴板并回调。
+    let mut keyboard_copied = false;
+    for _ in 0..12 {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        if !copied.borrow().is_empty() {
+            keyboard_copied = true;
+            break;
+        }
+    }
+    assert!(keyboard_copied, "键盘激活复制按钮必须触发 on_code_copy");
+    assert_eq!(
+        copied.borrow().as_slice(),
+        ["fn a() {}\n"],
+        "键盘激活复制按钮必须回调对应代码块原文"
+    );
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .as_deref(),
+        Some("fn a() {}\n"),
+        "键盘激活复制按钮必须写入剪贴板"
+    );
+
+    // 鼠标：debug bounds 记录最后一个代码块的复制按钮（同屏共存时第二块）。
+    let copy_button = cx
+        .debug_bounds("markdown-code-copy")
+        .expect("代码块复制按钮必须渲染");
+    cx.simulate_click(copy_button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        copied.borrow().as_slice(),
+        ["fn a() {}\n", "print(1)\n"],
+        "鼠标点击复制按钮必须回调对应代码块原文"
+    );
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .as_deref(),
+        Some("print(1)\n"),
+        "鼠标点击复制按钮必须写入剪贴板"
+    );
+}

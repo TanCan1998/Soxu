@@ -51,7 +51,7 @@ impl TimelineView {
             "escape" => {
                 let popup = entities.popup.clone();
                 popup.update(cx, |popup, cx| popup.begin_close(cx));
-                self.extras.context_menu = None;
+                // 保留渲染目标，等 `PopupSurface` 完成退场并在 `finish_close` 还焦。
                 cx.notify();
             }
             "down" => {
@@ -102,12 +102,18 @@ pub(super) fn context_menu_overlay(
     cx: &mut Context<TimelineView>,
 ) -> Option<AnyElement> {
     let target = view.extras.context_menu?;
-    let entities = view.extras.context_entities.as_ref()?;
-    if !entities.popup.read(cx).is_open() && !entities.popup.read(cx).is_leaving() {
+    let (popup, menu_state) = {
+        let entities = view.extras.context_entities.as_ref()?;
+        (entities.popup.clone(), entities.menu.clone())
+    };
+    let (is_open, is_leaving) = {
+        let state = popup.read(cx);
+        (state.is_open(), state.is_leaving())
+    };
+    if !is_open && !is_leaving {
+        view.extras.context_menu = None;
         return None;
     }
-    let popup = entities.popup.clone();
-    let menu_state = entities.menu.clone();
     let row_id = target.row_id;
     let has_checkpoint = view.checkpoint_for_row(row_id).is_some();
     let copy_id: ElementId = format!("timeline-ctx-copy-{row_id}").into();

@@ -159,7 +159,17 @@ impl WorkbenchShell {
             LinkTarget::Unsupported => {}
             LinkTarget::File(link) => {
                 self.state.inspector.visible = true;
-                if self.state.right_panel.select_diff_path(&link.path) {
+                // 只读检查 Diff 列表：命中后统一交给 `RevealDiff` 完整链路
+                // （`select` + `begin_review` + `LoadDiffReview`），绝不先预置
+                // `PatchState::Loading`，否则 `reveal_diff` 会因补丁“非 Idle”跳过请求。
+                let in_diff = self
+                    .state
+                    .right_panel
+                    .diff
+                    .files
+                    .iter()
+                    .any(|file| file.path() == link.path);
+                if in_diff {
                     self.dispatch_workbench(
                         WorkbenchAction::RevealDiff {
                             path: Some(link.path.clone()),
@@ -169,6 +179,16 @@ impl WorkbenchShell {
                     );
                     self.toast_file_located(&link, cx);
                 } else {
+                    // 窄屏布局下右栏以抽屉呈现：切到 Files 时同步打开右抽屉。
+                    let narrow = !matches!(
+                        self.current_plan().inspector,
+                        crate::layout::PanelVisibility::Docked
+                    );
+                    if narrow && !self.state.overlay.right_drawer_open() {
+                        self.state
+                            .overlay
+                            .toggle_right_drawer(crate::ui::overlay::FocusReturn::InspectorToggle);
+                    }
                     self.dispatch_workbench(
                         WorkbenchAction::ActivateRightPanelTab(RightPanelTab::Files),
                         window,

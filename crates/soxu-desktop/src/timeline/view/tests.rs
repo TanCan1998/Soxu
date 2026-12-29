@@ -1997,3 +1997,49 @@ fn message_row_opens_context_menu_by_keyboard(cx: &mut TestAppContext) {
         "context menu enter must copy the message"
     );
 }
+
+#[gpui::test]
+fn context_menu_escape_restores_focus_to_message_row(cx: &mut TestAppContext) {
+    let row =
+        TimelineRow::new(7, TimelineRowKind::AssistantMessage, "codex", 1).with_subtitle("copy me");
+    let snapshot =
+        TimelineSnapshot::new(vec![TurnSnapshot::new(1, 0, "hello", 0)], vec![row], None);
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let events = capture_timeline_events(&window, cx);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    let focus = window
+        .update(cx, |view, _, _| view.focus_handle_for_key("message-row:7"))
+        .expect("timeline readable")
+        .expect("message row must be focusable");
+    visual.update(|window, cx| window.focus(&focus, cx));
+    visual.simulate_keystrokes("shift-f10");
+    settle(visual);
+    assert!(
+        visual.debug_bounds("timeline-context-menu").is_some(),
+        "Shift+F10 must open the message context menu"
+    );
+    let menu_open = window
+        .read_with(visual, |view, cx| {
+            view.extras
+                .context_entities
+                .as_ref()
+                .is_some_and(|entities| entities.popup.read(cx).is_open())
+        })
+        .expect("timeline readable");
+    assert!(menu_open, "menu popup must be open before escape");
+    visual.simulate_keystrokes("escape");
+    settle(visual);
+    assert!(
+        events.borrow().is_empty(),
+        "Esc must dismiss without triggering a message action"
+    );
+    assert!(
+        visual.debug_bounds("timeline-context-menu").is_none(),
+        "Esc must fully unmount the context menu surface"
+    );
+    assert!(
+        visual.update(|window, _| focus.is_focused(window)),
+        "Esc must restore focus to the original message row after PopupSurface finish_close"
+    );
+}

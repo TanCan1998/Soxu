@@ -48,6 +48,17 @@ fn workbench_shortcut_maps_new_global_keys(cx: &mut TestAppContext) {
         model,
         Some(crate::shell::keys::PickerShortcut::Model)
     ));
+    // 精确两键组合：额外 Alt 不得误触发选择器快捷键。
+    let extra_alt = parse(chord(is_mac, "cmd-shift-alt-a", "ctrl-shift-alt-a"));
+    let extra_alt_model = parse(chord(is_mac, "cmd-shift-alt-m", "ctrl-shift-alt-m"));
+    assert!(
+        cx.update(|cx| crate::shell::keys::picker_shortcut(&extra_alt, cx))
+            .is_none()
+            && cx
+                .update(|cx| crate::shell::keys::picker_shortcut(&extra_alt_model, cx))
+                .is_none(),
+        "多修饰键组合不得匹配 picker 快捷键"
+    );
 }
 
 #[gpui::test]
@@ -96,7 +107,108 @@ fn picker_shortcuts_open_picker_and_focus_requested_section(cx: &mut TestAppCont
         soxu_ui::init(cx);
         cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
     });
-    let snapshot = refresh_fixture("active");
+    let mut snapshot = refresh_fixture("active");
+    snapshot.sessions[0].agent_id = "codex".to_owned();
+    snapshot.sessions[0].model_id = "gpt-6.2-sol".to_owned();
+    snapshot.agents = vec![soxu_protocol::AgentCapabilityDescriptor {
+        agent_id: "codex".to_owned(),
+        display_name: "Codex".to_owned(),
+        binary_name: "codex".to_owned(),
+        installed: true,
+        version: None,
+        supported_models: vec!["gpt-6.2-sol".to_owned()],
+        permissions: Vec::new(),
+        supports_thinking: false,
+        supports_live_steer: false,
+    }];
+    let (connection, _requests) = DaemonConnection::recording();
+    let window = cx.open_window(px_size(), WorkbenchShell::new);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.daemon.status.state = ConnectionState::Online;
+            shell.apply_authoritative_snapshot(
+                Arc::new(snapshot),
+                SnapshotSource::Handshake,
+                window,
+                cx,
+            );
+            shell
+                .composer
+                .update(cx, |composer, cx| composer.set_connected(true, cx));
+        })
+        .expect("seed online snapshot");
+    let is_mac = cx.update(|cx| cx.platform_info().is_mac());
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let settle_focus = |visual: &mut VisualTestContext| {
+        for _ in 0..4 {
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+    };
+    let agent = chord(is_mac, "cmd-shift-a", "ctrl-shift-a");
+    visual.simulate_keystrokes(agent);
+    visual.run_until_parked();
+    settle_focus(visual);
+    window
+        .update(visual, |shell, window, cx| {
+            assert!(shell.composer.read(cx).picker_menu_open());
+            let focus = shell
+                .composer
+                .read(cx)
+                .control_focuses
+                .get("picker-agent:codex")
+                .cloned()
+                .expect("picker 代理行必须有稳定焦点句柄");
+            assert!(
+                focus.is_focused(window),
+                "Ctrl+Shift+A 打开选择器后焦点必须落到 picker-agent:*"
+            );
+        })
+        .expect("read composer menu");
+    let model = chord(is_mac, "cmd-shift-m", "ctrl-shift-m");
+    visual.simulate_keystrokes(model);
+    visual.run_until_parked();
+    settle_focus(visual);
+    window
+        .update(visual, |shell, window, cx| {
+            assert!(shell.composer.read(cx).picker_menu_open());
+            let focus = shell
+                .composer
+                .read(cx)
+                .control_focuses
+                .get("picker-model:gpt-6.2-sol")
+                .cloned()
+                .expect("picker 模型行必须有稳定焦点句柄");
+            assert!(
+                focus.is_focused(window),
+                "Ctrl+Shift+M 打开选择器后焦点必须落到 picker-model:*"
+            );
+        })
+        .expect("read composer menu");
+}
+
+#[gpui::test]
+fn picker_shortcuts_blocked_when_inbox_or_modal_open(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let mut snapshot = refresh_fixture("active");
+    snapshot.sessions[0].agent_id = "codex".to_owned();
+    snapshot.sessions[0].model_id = "gpt-6.2-sol".to_owned();
+    snapshot.agents = vec![soxu_protocol::AgentCapabilityDescriptor {
+        agent_id: "codex".to_owned(),
+        display_name: "Codex".to_owned(),
+        binary_name: "codex".to_owned(),
+        installed: true,
+        version: None,
+        supported_models: vec!["gpt-6.2-sol".to_owned()],
+        permissions: Vec::new(),
+        supports_thinking: false,
+        supports_live_steer: false,
+    }];
     let (connection, _requests) = DaemonConnection::recording();
     let window = cx.open_window(px_size(), WorkbenchShell::new);
     window
@@ -118,21 +230,46 @@ fn picker_shortcuts_open_picker_and_focus_requested_section(cx: &mut TestAppCont
     let visual = VisualTestContext::from_window(*window, cx).into_mut();
     visual.run_until_parked();
     let agent = chord(is_mac, "cmd-shift-a", "ctrl-shift-a");
+    let model = chord(is_mac, "cmd-shift-m", "ctrl-shift-m");
+    // 收件箱打开时阻断。
+    window
+        .update(cx, |shell, _, cx| {
+            shell.state.inbox_open = true;
+            cx.notify();
+        })
+        .expect("open inbox");
+    visual.run_until_parked();
     visual.simulate_keystrokes(agent);
+    visual.simulate_keystrokes(model);
     visual.run_until_parked();
     window
-        .read_with(visual, |shell, cx| {
-            assert!(shell.composer.read(cx).picker_menu_open());
+        .update(visual, |shell, _, cx| {
+            assert!(
+                !shell.composer.read(cx).picker_menu_open(),
+                "inbox_open 时 Ctrl+Shift+A/M 必须被阻断"
+            );
+            shell.state.inbox_open = false;
         })
-        .expect("read composer menu");
-    let model = chord(is_mac, "cmd-shift-m", "ctrl-shift-m");
+        .expect("read inbox block");
+    // 模态激活时不穿透。
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+        })
+        .expect("open settings modal");
+    visual.run_until_parked();
+    visual.simulate_keystrokes(agent);
     visual.simulate_keystrokes(model);
     visual.run_until_parked();
     window
         .read_with(visual, |shell, cx| {
-            assert!(shell.composer.read(cx).picker_menu_open());
+            assert!(shell.state.overlay.modal_open());
+            assert!(
+                !shell.composer.read(cx).picker_menu_open(),
+                "模态激活时 Ctrl+Shift+A/M 不得穿透到输入舱选择器"
+            );
         })
-        .expect("read composer menu");
+        .expect("read modal block");
 }
 
 #[gpui::test]
@@ -190,9 +327,27 @@ fn markdown_file_link_prefers_diff_then_falls_back_to_files_filter(cx: &mut Test
         soxu_ui::init(cx);
         cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
     });
+    let mut snapshot = refresh_fixture("active");
+    snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
+        workspace_id: "w".to_owned(),
+    };
     let window = cx.open_window(px_size(), WorkbenchShell::new);
+    let (connection, mut request) = DaemonConnection::recording();
     window
         .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.daemon.status.state = ConnectionState::Online;
+            shell.daemon.status.capabilities =
+                Some(soxu_protocol::DaemonFeatureSet::from_features([
+                    soxu_protocol::DaemonFeature::WorkspaceDiff,
+                ]));
+            shell.apply_authoritative_snapshot(
+                Arc::new(snapshot),
+                SnapshotSource::Handshake,
+                window,
+                cx,
+            );
+            shell.state.active_workspace = Some("w".to_owned());
             shell
                 .state
                 .right_panel
@@ -206,6 +361,7 @@ fn markdown_file_link_prefers_diff_then_falls_back_to_files_filter(cx: &mut Test
                     2,
                     1,
                 )]);
+            shell.state.right_panel.diff.load = crate::right_panel::DiffLoadState::Ready;
             shell.on_timeline_event(
                 &TimelineEvent::OpenLink {
                     target: "src/a.rs:12".to_owned(),
@@ -220,6 +376,11 @@ fn markdown_file_link_prefers_diff_then_falls_back_to_files_filter(cx: &mut Test
             assert_eq!(
                 shell.state.right_panel.diff.selected_path(),
                 Some("src/a.rs")
+            );
+            assert_eq!(
+                shell.state.right_panel.diff.patch,
+                crate::right_panel::PatchState::Loading,
+                "命中 Diff 文件必须进入真实加载态"
             );
             let toast = shell.state.toasts.latest().expect("located toast");
             assert!(toast.title.contains("src/a.rs:12"));
@@ -245,6 +406,7 @@ fn markdown_file_link_prefers_diff_then_falls_back_to_files_filter(cx: &mut Test
                 shell.state.right_panel.active,
                 crate::right_panel::RightPanelTab::Files
             );
+            assert!(!shell.state.overlay.right_drawer_open());
             assert_eq!(shell.state.right_panel.file_filter, "src/a.rs");
             assert!(
                 shell
@@ -255,6 +417,73 @@ fn markdown_file_link_prefers_diff_then_falls_back_to_files_filter(cx: &mut Test
             );
         })
         .expect("drive file links");
+    let sent = loop {
+        let next = request().expect("Markdown Diff 链接必须发出 ReadDiffReview 请求");
+        if matches!(
+            &next.operation,
+            crate::daemon::WorkerRequest::Rpc(command)
+                if matches!(command.as_ref(), RpcCommand::ReadDiffReview(_))
+        ) {
+            break next;
+        }
+    };
+    let crate::daemon::WorkerRequest::Rpc(command) = sent.operation else {
+        panic!("Diff 链接必须发送 RPC 命令");
+    };
+    assert!(
+        matches!(
+            command.as_ref(),
+            RpcCommand::ReadDiffReview(request)
+                if request.workspace_id == "w" && request.path == "src/a.rs"
+        ),
+        "必须真实发出 ReadDiffReview，而不是只预置 Loading 卡死"
+    );
+}
+
+#[gpui::test]
+fn narrow_markdown_file_link_opens_right_drawer(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let mut snapshot = refresh_fixture("active");
+    snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
+        workspace_id: "w".to_owned(),
+    };
+    let window = cx.open_window(gpui::size(px(1000.0), px(720.0)), WorkbenchShell::new);
+    let (connection, _request) = DaemonConnection::recording();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.daemon.status.state = ConnectionState::Online;
+            shell.apply_authoritative_snapshot(
+                Arc::new(snapshot),
+                SnapshotSource::Handshake,
+                window,
+                cx,
+            );
+            shell.state.active_workspace = Some("w".to_owned());
+            shell.state.right_panel.files =
+                crate::right_panel::FileTree::from_paths(["src/a.rs", "docs/b.md"]);
+            assert!(!shell.state.overlay.right_drawer_open());
+            shell.on_timeline_event(
+                &TimelineEvent::OpenLink {
+                    target: "src/a.rs:12".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(
+                shell.state.right_panel.active,
+                crate::right_panel::RightPanelTab::Files
+            );
+            assert!(
+                shell.state.overlay.right_drawer_open(),
+                "窄屏切 Files 必须同步打开右抽屉"
+            );
+            assert_eq!(shell.state.right_panel.file_filter, "src/a.rs");
+        })
+        .expect("narrow file link opens drawer");
 }
 
 #[gpui::test]
