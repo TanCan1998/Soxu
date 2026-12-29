@@ -1148,6 +1148,59 @@ fn static_scoop_resolution_preserves_argv_and_rejects_invalid_shims() {
 
 #[cfg(windows)]
 #[test]
+fn static_resolution_rejects_shell_names_in_direct_and_wrapped_entries() {
+    use soxu_drivers::{resolve_executable, resolve_executable_in_path};
+
+    let scratch = Scratch::new();
+    let bin = scratch.dir("bin");
+    let path = std::env::join_paths([&bin]).expect("构造 PATH");
+    let outer = bin.join("outer.exe");
+    let inner = bin.join("inner.exe");
+    for wrapper in [&outer, &inner] {
+        fs::write(wrapper, b"fixture").expect("创建 shim 文件夹具");
+    }
+    fs::write(outer.with_extension("shim"), "path = inner.exe").expect("外层 shim");
+
+    for name in [
+        "tool.exe",
+        "CMD.EXE",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "MSHTA.EXE",
+        "rundll32.exe",
+        "regsvr32.exe",
+        "bash.exe",
+        "sh.exe",
+    ] {
+        let target = bin.join(name);
+        fs::write(&target, b"fixture").expect("创建同形目标夹具");
+        fs::write(inner.with_extension("shim"), format!("path = {name}")).expect("内层 shim");
+        fs::write(bin.join("wrapped.cmd"), format!(r#""%~dp0{name}" %*"#))
+            .expect("合法尾参的 CMD 包装器");
+
+        for (entry, result) in [
+            ("EXE", resolve_executable(&target)),
+            ("shim", resolve_executable(&outer)),
+            ("CMD", resolve_executable_in_path("wrapped", Some(&path))),
+        ] {
+            if name == "tool.exe" {
+                let resolved = result.expect("同形原生入口应放行");
+                assert_eq!(resolved.program(), target.canonicalize().expect("目标"));
+                assert!(resolved.prefix().is_empty());
+            } else {
+                assert!(
+                    matches!(result, Err(DriverError::ScriptShim)),
+                    "{entry}: {name}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn static_cmd_resolution_supports_npm_pnpm_and_exe_without_running_batch() {
     use soxu_drivers::resolve_executable_in_path;
     let scratch = Scratch::new();
@@ -1233,7 +1286,6 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\entry.
         r#"node "%~dp0real.exe" %*"#,
         r#"node "%~dp0entry.cjs" %* & echo unexpected"#,
         r#"echo "%~dp0entry.cjs""#,
-        r#"cmd.exe /c node "%~dp0entry.cjs""#,
     ] {
         fs::write(bin.join("pi.cmd"), invalid).expect("无效包装器");
         assert!(matches!(

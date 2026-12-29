@@ -196,7 +196,7 @@ fn cmd(wrapper: &Path, path: &OsStr) -> Result<ResolvedExecutable, DriverError> 
         } else {
             &["exe"][..]
         };
-        if !has_ext(&target, allowed) {
+        if !has_ext(&target, allowed) || (!is_js && is_shell(&target)) {
             return Err(DriverError::ScriptShim);
         }
         let target = target
@@ -320,6 +320,9 @@ fn is_shell(path: &Path) -> bool {
             "pwsh",
             "wscript",
             "cscript",
+            "mshta",
+            "rundll32",
+            "regsvr32",
             "bash",
             "sh",
         ]
