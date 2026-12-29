@@ -3,7 +3,9 @@
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, Entity, ParentElement, SharedString, Styled, div, px};
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+use soxu_ui::components::{
+    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, NoticeBanner, NoticeTone,
+};
 use soxu_ui::{sp, text_input::TextField};
 
 use super::data::{Load, RewindData, RewindScope};
@@ -25,15 +27,11 @@ pub(super) fn render(
         .gap(px(spacing::SPACE_3_PX))
         .min_h_0()
         .max_h(viewport.height * 0.62);
-    column = column.child(
-        div()
-            .p(px(spacing::SPACE_2_PX))
-            .rounded(px(radius::RADIUS_XS_PX))
-            .bg(palette.interaction_selection)
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_secondary)
-            .child(e2::REWIND_SAFETY_HINT),
-    );
+    column = column.child(NoticeBanner::new(
+        "rewind-safety-hint",
+        NoticeTone::Warning,
+        e2::REWIND_SAFETY_HINT,
+    ));
     column = column.child(render_scopes(data, hooks));
     column = if data.scope == RewindScope::Checkpoint {
         column.child(render_list(data, palette, hooks))
@@ -64,6 +62,7 @@ fn render_scopes(data: &RewindData, hooks: &Hooks) -> Div {
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .size(ButtonSize::Md)
                         .on_click(hooks.run(move |shell, _, cx| shell.set_rewind_scope(scope, cx)))
                 }),
         )
@@ -126,6 +125,7 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
                             } else {
                                 ButtonVariant::Ghost
                             })
+                            .size(ButtonSize::Md)
                             .on_click(select),
                         )
                         .child(
@@ -258,25 +258,28 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .size(ButtonSize::Md)
                         .disabled(!ready)
                         .on_click(acknowledge),
                     )
                     .child(
                         Button::new("rewind-preview", e2::REWIND_PREVIEW)
                             .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
                             .disabled(!data.can_preview())
                             .on_click(preview),
                     ),
             )
             .child(
                 Button::new("rewind-execute", e2::REWIND_EXECUTE)
+                    .size(ButtonSize::Md)
                     .disabled(!can_execute)
                     .on_click(execute),
             ),
     );
     column.child(
         div()
-            .p(sp(4.0))
+            .p(sp(spacing::SPACE_1_PX))
             .text_size(px(typography::TEXT_MICRO_PX))
             .text_color(palette.text_tertiary)
             .child(e2::REWIND_EXECUTION_HINT),

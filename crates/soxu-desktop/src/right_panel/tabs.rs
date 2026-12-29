@@ -1,4 +1,4 @@
-//! 右栏页签头（`pages/01` §6：`h = 44px`，`px(12)`，`gap(8)`）与全宽审阅切换键。
+//! 右栏页签头（舒适 `32px`，页签 `28px`，`px(8)`，`gap(4)`）与全宽审阅切换键。
 
 use gpui::{Context, Div, div, prelude::*, px};
 use soxu_ui::{Icon, a11y::A11yExt};
@@ -9,11 +9,13 @@ use crate::right_panel::{
     widgets,
 };
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
-/// 页签头图标尺寸。
-const TAB_ICON_PX: f32 = 12.0;
+/// 页签头图标尺寸（`14px` 内联档）。
+const TAB_ICON_PX: f32 = sizing::ICON_SM_PX;
+/// 单个页签点击区高度（`28px` 舒适档）。
+const TAB_BUTTON_HEIGHT_PX: f32 = spacing::SPACE_6_PX + spacing::SPACE_1_PX;
 
 /// 页签头（选中项浮起一档表面海拔，右侧带全宽审阅切换键）。
 ///
@@ -58,10 +60,11 @@ pub(crate) fn tab_header<V: PanelHost>(
             .flex()
             .items_center()
             .gap(px(spacing::SPACE_1_PX))
-            .h(px(spacing::SPACE_6_PX))
+            .h(px(TAB_BUTTON_HEIGHT_PX))
             .px(px(spacing::SPACE_1_5_PX))
             .rounded(px(radius::RADIUS_XS_PX))
             .text_size(px(typography::TEXT_MICRO_PX))
+            .cursor_pointer()
             .hover(move |style| style.bg(hover_bg))
             .active(move |style| style.bg(pressed_bg))
             .on_click(act(cx, WorkbenchAction::ActivateRightPanelTab(tab)))
@@ -123,8 +126,8 @@ fn full_width_toggle<V: PanelHost>(
         .flex()
         .items_center()
         .justify_center()
-        .w(px(spacing::SPACE_6_PX))
-        .h(px(spacing::SPACE_6_PX))
+        .w(px(TAB_BUTTON_HEIGHT_PX))
+        .h(px(TAB_BUTTON_HEIGHT_PX))
         .rounded(px(radius::RADIUS_XS_PX))
         .a11y_button(label)
         .a11y_disabled(!enabled)
@@ -167,6 +170,6 @@ pub(crate) fn full_width_drawer_hint(palette: &Palette) -> impl IntoElement {
         .child(copy::REVIEW_FULL_WIDTH_DRAWER_DISABLED)
 }
 
-/// 兼容断言：确保页签头高度取自无障碍热区令牌。
+/// 兼容断言：确保页签头高度取自子代理细轨令牌（舒适 `32px`）。
 #[cfg(test)]
 pub(crate) const _TAB_HEADER_ASSERT: f32 = TAB_HEADER_HEIGHT_PX;

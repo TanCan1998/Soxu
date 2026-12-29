@@ -312,7 +312,6 @@ impl WorkbenchShell {
                 &self.sidebar_rows,
                 self.state.density,
                 palette,
-                self.state.import_history_open,
                 chrome::SidebarInbox {
                     entries: inbox.clone(),
                     pending_count,

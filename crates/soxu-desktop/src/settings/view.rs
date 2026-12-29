@@ -7,10 +7,10 @@ use gpui::{
 };
 use soxu_protocol::{EnvironmentDiagnostics, PairedDeviceSummary};
 use soxu_ui::Icon;
-use soxu_ui::components::{Button, ButtonVariant, IconButton};
+use soxu_ui::components::{Button, ButtonSize, ButtonVariant, IconButton};
 use soxu_ui::text_input::TextField;
 
-use super::model::{SettingsGeometry, SettingsLayout};
+use super::model::{SettingsGeometry, SettingsLayout, SettingsSection};
 use super::sections::{self, SectionCtx};
 use super::state::SettingsDialog;
 use crate::shell::WorkbenchShell;
@@ -43,47 +43,19 @@ pub(crate) fn render_interactive(
     let geometry = SettingsGeometry::for_window(viewport.width.as_f32());
     let narrow = geometry.layout == SettingsLayout::MobileDrawer;
     let section = dialog.active_section();
-    let segment_width = px(if narrow { 180.0 } else { 240.0 });
-
-    let mut nav = div()
-        .id("settings-navigation")
-        .flex()
-        .flex_none()
-        .gap(px(spacing::SPACE_1_PX))
-        .p(px(spacing::SPACE_2_PX))
-        .bg(palette.surface_sidebar)
-        .when(narrow, |rail| rail.flex_row().w_full().overflow_x_scroll())
-        .when(!narrow, |rail| {
-            rail.flex_col()
-                .w(px(geometry.nav_width))
-                .rounded_bl(px(radius::RADIUS_LG_PX))
-                .overflow_y_scroll()
-        })
-        .children(dialog.filtered_sections().into_iter().map(|item| {
-            Button::new(
-                SharedString::from(format!("settings-nav:{}", item.ordinal())),
-                item.label(),
-            )
-            .variant(if item == section {
-                ButtonVariant::Secondary
-            } else {
-                ButtonVariant::Ghost
-            })
-            .on_click(
-                hooks
-                    .chrome
-                    .control(WorkbenchAction::SelectSettingsSection(item)),
-            )
-        }));
-    if dialog.filtered_sections().is_empty() {
-        nav = nav.child(e2::SETTINGS_NO_MATCH);
-    }
-
     let section_padding = px(if narrow {
         spacing::SPACE_2_PX
     } else {
         spacing::SPACE_4_PX
     });
+    let nav = render_nav(
+        dialog,
+        section,
+        narrow,
+        geometry.nav_width,
+        palette,
+        &hooks.chrome,
+    );
     let ctx = SectionCtx {
         dialog,
         theme,
@@ -96,32 +68,11 @@ pub(crate) fn render_interactive(
         devices: hooks.devices,
         palette,
     };
-    let mut panel = div()
-        .id("settings-section")
-        .debug_selector(|| "settings-section".into())
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .gap(px(spacing::SPACE_1_PX))
-        .overflow_y_scroll()
-        .p(section_padding)
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(typography::TEXT_TITLE_PX))
-                .child(section.label()),
-        );
-    for row in sections::render(section, &ctx) {
-        panel = panel.child(row);
-    }
-
+    let panel = render_section_panel(section, section_padding, palette, &ctx);
     let available_width =
         (viewport.width - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
     let available_height =
         (viewport.height - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
-    let _ = segment_width;
     div()
         .flex()
         .flex_col()
@@ -135,29 +86,12 @@ pub(crate) fn render_interactive(
         .bg(palette.surface_card)
         .rounded(px(radius::RADIUS_LG_PX))
         .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(spacing::SPACE_2_PX))
-                .h(px(sizing::TITLEBAR_HEIGHT_PX))
-                .px(section_padding)
-                .border_b_1()
-                .border_color(palette.border_hairline)
-                .child(e2::SETTINGS_TITLE)
-                .child(div().flex_1().min_w_0().child(
-                    crate::ui::input_refresh::PlaceholderInput::new(
-                        field,
-                        crate::i18n::text::shell::SETTINGS_SEARCH_PLACEHOLDER,
-                        palette,
-                    ),
-                ))
-                .child(
-                    IconButton::new("settings-close", Icon::X, e2::SETTINGS_CLOSE)
-                        .on_click(hooks.chrome.control(WorkbenchAction::CloseSettings)),
-                ),
-        )
+        .child(render_titlebar(
+            field,
+            palette,
+            section_padding,
+            &hooks.chrome,
+        ))
         .child(
             div()
                 .flex()
@@ -170,11 +104,161 @@ pub(crate) fn render_interactive(
         )
 }
 
+fn render_nav(
+    dialog: &SettingsDialog,
+    section: SettingsSection,
+    narrow: bool,
+    nav_width: f32,
+    palette: &Palette,
+    chrome: &ChromeActions,
+) -> impl IntoElement {
+    let mut nav = div()
+        .id("settings-navigation")
+        .flex()
+        .flex_none()
+        .gap(px(spacing::SPACE_1_PX))
+        .p(px(spacing::SPACE_2_PX))
+        .bg(palette.surface_sidebar)
+        .when(narrow, |rail| rail.flex_row().w_full().overflow_x_scroll())
+        .when(!narrow, |rail| {
+            rail.flex_col()
+                .w(px(nav_width))
+                .rounded_bl(px(radius::RADIUS_LG_PX))
+                .overflow_y_scroll()
+        })
+        .children(dialog.filtered_sections().into_iter().map(|item| {
+            let button = Button::new(
+                SharedString::from(format!("settings-nav:{}", item.ordinal())),
+                item.label(),
+            )
+            .variant(if item == section {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            })
+            .size(ButtonSize::Md)
+            .align_left()
+            .leading(section_icon(item));
+            let button = if narrow { button } else { button.full_width() };
+            button.on_click(chrome.control(WorkbenchAction::SelectSettingsSection(item)))
+        }));
+    if dialog.filtered_sections().is_empty() {
+        nav = nav.child(e2::SETTINGS_NO_MATCH);
+    }
+    nav
+}
+
+fn render_section_panel(
+    section: SettingsSection,
+    section_padding: Pixels,
+    palette: &Palette,
+    ctx: &SectionCtx<'_>,
+) -> impl IntoElement {
+    let mut panel = div()
+        .id("settings-section")
+        .debug_selector(|| "settings-section".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .gap(px(spacing::SPACE_3_PX))
+        .overflow_y_scroll()
+        .p(section_padding)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(typography::TEXT_TITLE_PX))
+                .child(section.label()),
+        );
+    let rows = sections::render(section, ctx);
+    if !rows.is_empty() {
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .rounded(px(radius::RADIUS_MD_PX))
+            .bg(palette.surface_card_muted)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .overflow_hidden();
+        for (index, row) in rows.into_iter().enumerate() {
+            if index > 0 {
+                card = card.child(div().flex_none().h(px(1.0)).bg(palette.border_hairline));
+            }
+            card = card.child(row);
+        }
+        panel = panel.child(card);
+    }
+    panel
+}
+
+fn render_titlebar(
+    field: &Entity<TextField>,
+    palette: &Palette,
+    section_padding: Pixels,
+    chrome: &ChromeActions,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(spacing::SPACE_2_PX))
+        .h(px(sizing::TITLEBAR_HEIGHT_PX))
+        .px(section_padding)
+        .border_b_1()
+        .border_color(palette.border_hairline)
+        .child(e2::SETTINGS_TITLE)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(crate::ui::input_refresh::PlaceholderInput::new(
+                    field,
+                    crate::i18n::text::shell::SETTINGS_SEARCH_PLACEHOLDER,
+                    palette,
+                )),
+        )
+        .child(
+            IconButton::new("settings-close", Icon::X, e2::SETTINGS_CLOSE)
+                .on_click(chrome.control(WorkbenchAction::CloseSettings)),
+        )
+}
+
+/// 设置分区对应的 Lucide 矢量图标（与模型层 kebab-case 名称同源）。
+fn section_icon(section: SettingsSection) -> Icon {
+    match section.icon() {
+        "palette" => Icon::Palette,
+        "type" => Icon::Type,
+        "cpu" => Icon::Cpu,
+        "git-branch" => Icon::GitBranch,
+        "shield-alert" => Icon::ShieldAlert,
+        "smartphone" => Icon::Smartphone,
+        "keyboard" => Icon::Keyboard,
+        _ => Icon::Settings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::is_recorded_search_chord;
+    use super::super::model::SettingsSection;
     use super::super::sections::shortcuts::SearchShortcut;
+    use super::section_icon;
     use gpui::{IntoElement, Keystroke, Window};
+    use soxu_ui::Icon;
+
+    #[test]
+    fn every_settings_section_has_distinct_lucide_icon() {
+        let mut icons: Vec<Icon> = SettingsSection::ALL
+            .iter()
+            .map(|section| section_icon(*section))
+            .collect();
+        icons.sort_by_key(|icon| icon.name());
+        icons.dedup();
+        assert_eq!(icons.len(), SettingsSection::ALL.len());
+    }
 
     struct Host;
     impl gpui::Render for Host {

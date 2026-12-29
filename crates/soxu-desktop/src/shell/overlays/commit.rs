@@ -4,7 +4,9 @@ use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::Icon;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant, IconButton};
+use soxu_ui::components::{
+    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, IconButton, NoticeBanner, NoticeTone,
+};
 use soxu_ui::text_editor::TextEditor;
 
 use super::data::{CommitData, Load};
@@ -97,6 +99,7 @@ fn render_scopes(data: &CommitData, hooks: &Hooks) -> Div {
                 } else {
                     ButtonVariant::Ghost
                 })
+                .size(ButtonSize::Md)
                 .on_click(hooks.run(move |shell, _, cx| shell.set_commit_scope(scope, cx))),
         );
     }
@@ -122,6 +125,7 @@ fn render_types(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
             } else {
                 ButtonVariant::Ghost
             })
+            .size(ButtonSize::Md)
             .on_click(handler),
         );
     }
@@ -323,15 +327,11 @@ fn render_footer(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
     if let Some(reason) = blocker {
         column = column.child(note_line(reason, palette));
     } else if !can_execute {
-        column = column.child(
-            div()
-                .p(px(spacing::SPACE_2_PX))
-                .rounded(px(radius::RADIUS_XS_PX))
-                .bg(palette.interaction_selection)
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_secondary)
-                .child(e2::COMMIT_PREVIEW_GATE_HINT),
-        );
+        column = column.child(NoticeBanner::new(
+            "commit-preview-gate-hint",
+            NoticeTone::Info,
+            e2::COMMIT_PREVIEW_GATE_HINT,
+        ));
     }
     if let Some(status) = &data.error {
         column = column.child(note_line(status.clone(), palette));
@@ -356,11 +356,13 @@ fn render_footer(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
                     .child(
                         Button::new("commit-preview", e2::COMMIT_PREVIEW)
                             .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
                             .disabled(!data.can_preview())
                             .on_click(preview),
                     )
                     .child(
                         Button::new("commit-execute", e2::COMMIT_EXECUTE)
+                            .size(ButtonSize::Md)
                             .disabled(!can_execute)
                             .on_click(execute),
                     ),

@@ -87,6 +87,9 @@ impl LocalizedNoticeText {
     }
 }
 
+/// 右侧叠加滚动条安全留白：`13px` 轨道（含内缩）之外保留可读间隙，避免压住数字与操作键。
+pub(crate) const SCROLLBAR_SAFE_RIGHT_PX: f32 = spacing::SPACE_4_PX;
+
 /// 携带 alpha 的颜色副本（柔和行底色，不新增令牌）。
 pub(crate) fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
     Hsla { a: alpha, ..color }
@@ -213,6 +216,7 @@ pub(crate) fn toolbar_chip_state<V: PanelHost>(
     let pressed_bg = palette.interaction_pressed;
     let mut chip = div()
         .id(id)
+        .flex_none()
         .px(px(spacing::SPACE_1_5_PX))
         .py(px(spacing::SPACE_HALF_PX))
         .rounded(px(radius::RADIUS_XS_PX))

@@ -212,7 +212,8 @@ pub(crate) fn terminal_body<V: PanelHost>(
         .min_h_0()
         .w_full()
         .bg(palette.surface_terminal)
-        .px(px(spacing::SPACE_2_PX))
+        .pl(px(spacing::SPACE_2_PX))
+        .pr(px(widgets::SCROLLBAR_SAFE_RIGHT_PX))
         .py(px(spacing::SPACE_1_5_PX))
         .font_family(code_family)
         .font_features(fonts.code_font_features());

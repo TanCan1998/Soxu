@@ -93,8 +93,10 @@ pub struct SidebarRow {
     pub kind: SidebarRowKind,
     /// 主文案。
     pub label: String,
-    /// 次要文案（项目路径、分支名等）。
+    /// 次要文案（项目脱敏路径、分支名等）。
     pub subtitle: Option<String>,
+    /// 运行意图第二行（运行中 / 待输入工作区的意图摘要，供左栏双行展示）。
+    pub intent: Option<String>,
     /// 状态圆点。
     pub status: TreeStatus,
     /// 缩进层级（`0` 为分组头/一级节点，`1` 为二级节点）。
@@ -177,6 +179,7 @@ impl SidebarTree {
             kind: SidebarRowKind::QuickChatGroup,
             label: copy::ui::QUICK_CHAT.to_owned(),
             subtitle: None,
+            intent: None,
             status: TreeStatus::Idle,
             depth: 0,
             expandable: true,
@@ -194,6 +197,7 @@ impl SidebarTree {
                     },
                     label: chat.title.clone(),
                     subtitle: Some(chat.agent_id.clone()),
+                    intent: None,
                     status: TreeStatus::from_bucket(chat.bucket),
                     depth: 1,
                     expandable: false,
@@ -244,7 +248,8 @@ impl SidebarTree {
                     project_id: project.project_id.clone(),
                 },
                 label: project.name.clone(),
-                subtitle: Some(project.display_path.clone()),
+                subtitle: Some(sidebar_display_path(&project.display_path)),
+                intent: None,
                 status: active_bucket_by_project(&project.project_id)
                     .map_or(TreeStatus::Idle, TreeStatus::from_bucket),
                 depth: 0,
@@ -283,7 +288,8 @@ impl SidebarTree {
                         .label
                         .clone()
                         .unwrap_or_else(|| workspace.branch.clone()),
-                    subtitle: Some(workspace.display_path.clone()),
+                    subtitle: Some(sidebar_display_path(&workspace.display_path)),
+                    intent: workspace_intent(workspace, status),
                     status,
                     depth: 1,
                     expandable: false,
@@ -323,6 +329,7 @@ impl SidebarTree {
             kind: SidebarRowKind::ArchivedGroup,
             label: copy::ui::ARCHIVED.to_owned(),
             subtitle: None,
+            intent: None,
             status: TreeStatus::Idle,
             depth: 0,
             expandable: true,
@@ -339,6 +346,7 @@ impl SidebarTree {
                     },
                     label: workspace.branch.clone(),
                     subtitle: None,
+                    intent: None,
                     status: TreeStatus::Idle,
                     depth: 1,
                     expandable: false,
@@ -355,6 +363,7 @@ impl SidebarTree {
                     },
                     label: chat.title.clone(),
                     subtitle: Some(chat.agent_id.clone()),
+                    intent: None,
                     status: TreeStatus::Idle,
                     depth: 1,
                     expandable: false,
@@ -371,6 +380,7 @@ impl SidebarTree {
                     },
                     label: session.title.clone(),
                     subtitle: Some(session.agent_id.clone()),
+                    intent: None,
                     status: TreeStatus::Idle,
                     depth: 1,
                     expandable: false,
@@ -419,6 +429,7 @@ fn empty_row(reason: EmptyReason) -> SidebarRow {
         kind: SidebarRowKind::Empty { reason },
         label: reason.label().to_owned(),
         subtitle: None,
+        intent: None,
         status: TreeStatus::Idle,
         depth: 0,
         expandable: false,
@@ -427,6 +438,46 @@ fn empty_row(reason: EmptyReason) -> SidebarRow {
         active: false,
         archived: false,
     }
+}
+
+/// 左栏路径副标题：折叠主目录并保留简称路径，绝不暴露真实用户名。
+pub fn sidebar_display_path(path: &str) -> String {
+    let redacted = crate::modals::inspector::redact_home_in_paths(path);
+    if let Some(rest) = redacted.strip_prefix("~/") {
+        let last = rest.split(['/', '\\']).rfind(|segment| !segment.is_empty());
+        return last.map_or_else(|| "~".to_owned(), |segment| format!("~/{segment}"));
+    }
+    let segments: Vec<&str> = redacted
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty() && !is_drive_segment(segment))
+        .collect();
+    if segments.is_empty() {
+        redacted
+    } else {
+        let start = segments.len().saturating_sub(2);
+        segments[start..].join("/")
+    }
+}
+
+fn is_drive_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// 运行中 / 待输入工作区的第二行意图：优先非空摘要，否则回落现有本地化状态文案。
+fn workspace_intent(workspace: &WorkspaceSummary, status: TreeStatus) -> Option<String> {
+    if !matches!(status, TreeStatus::Running | TreeStatus::NeedsInput) {
+        return None;
+    }
+    let summary = workspace.summary.trim();
+    if !summary.is_empty() {
+        return Some(summary.to_owned());
+    }
+    Some(match status {
+        TreeStatus::Running => copy::ui::STATUS_RUNNING.to_owned(),
+        TreeStatus::NeedsInput => copy::ui::STATUS_NEEDS_INPUT.to_owned(),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -646,6 +697,66 @@ mod tests {
                 .filter(|row| row.archived && row.depth == 1)
                 .count(),
             2
+        );
+    }
+
+    #[test]
+    fn sidebar_paths_are_redacted_and_intent_falls_back_to_localized_status() {
+        let home_path = ["c:/users", "example", "projects", "soxu"].join("/");
+        assert_eq!(sidebar_display_path(&home_path), "~/soxu");
+        assert_eq!(sidebar_display_path("D:\\repos\\soxu"), "repos/soxu");
+        let user = "alice";
+        let cases = [
+            (format!(r"C:\Users\{user}\soxu"), "~/soxu"),
+            (format!(r"D:\Users\{user}\soxu"), "~/soxu"),
+            (format!(r"D:\Users\{user}"), "~"),
+            (format!("C:/Users/{user}/soxu"), "~/soxu"),
+            (format!(r"C:\Users\{user}/soxu"), "~/soxu"),
+            (format!("/Users/{user}/soxu"), "~/soxu"),
+            (format!("/home/{user}/soxu"), "~/soxu"),
+            (format!(r"\\?\D:\Users\{user}\soxu"), "~/soxu"),
+            (format!("d:/USERS/{}/soxu", "Alice"), "~/soxu"),
+        ];
+        for (leaked, expected) in &cases {
+            let display = sidebar_display_path(leaked);
+            assert!(
+                !display.to_lowercase().contains(user),
+                "{leaked} 泄露用户名：{display}"
+            );
+            assert_eq!(display, *expected, "{leaked}");
+        }
+        let snapshot = fixture();
+        let mut expanded = BTreeSet::new();
+        expanded.insert("project:p-needs".to_owned());
+        let rows = SidebarTree::build(Some(&snapshot), &expanded, Some("w2"), None);
+        let project = rows
+            .iter()
+            .find(|row| matches!(row.kind, SidebarRowKind::Project { .. }));
+        assert_eq!(
+            project.and_then(|row| row.subtitle.as_deref()),
+            Some("~/p-needs")
+        );
+        let intent = |rows: &[SidebarRow], status: TreeStatus| {
+            rows.iter()
+                .find(|row| {
+                    matches!(row.kind, SidebarRowKind::Workspace { .. }) && row.status == status
+                })
+                .and_then(|row| row.intent.clone())
+        };
+        assert_eq!(
+            intent(&rows, TreeStatus::Running).as_deref(),
+            Some(copy::ui::STATUS_RUNNING.text())
+        );
+        assert_eq!(
+            intent(&rows, TreeStatus::NeedsInput).as_deref(),
+            Some(copy::ui::STATUS_NEEDS_INPUT.text())
+        );
+        let mut summary = snapshot;
+        summary.workspaces[0].summary = "正在补全四栏布局回归".to_owned();
+        let rows = SidebarTree::build(Some(&summary), &expanded, Some("w2"), None);
+        assert_eq!(
+            intent(&rows, TreeStatus::Running).as_deref(),
+            Some("正在补全四栏布局回归")
         );
     }
 

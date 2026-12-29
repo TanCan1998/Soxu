@@ -7,7 +7,7 @@ use soxu_protocol::{
     PairedDeviceSummary, PairingCodeSnapshot, PairingOfferPayload, PairingTransportMode,
 };
 use soxu_ui::Icon;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant, ProgressRing};
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, ProgressRing};
 use soxu_ui::text_input::TextField;
 
 use super::data::{Load, OverlayContext, PairingData};
@@ -125,6 +125,7 @@ fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
     column.child(
         Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
             .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Md)
             .on_click(regenerate),
     )
 }
@@ -210,6 +211,7 @@ fn render_actions(
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .size(ButtonSize::Md)
                         .on_click(move |window, cx| {
                             actions.send(WorkbenchAction::SetPairingMode(mode_value), window, cx)
                         })
@@ -260,6 +262,7 @@ fn render_actions(
             .child({
                 let actions = actions.clone();
                 Button::new("pairing-submit", e2::PAIRING_SUBMIT)
+                    .size(ButtonSize::Md)
                     .disabled(!submit_enabled)
                     .on_click(move |window, cx| {
                         actions.send(WorkbenchAction::PairingSubmit, window, cx)
@@ -381,6 +384,7 @@ fn render_device_row(
                         e2::DEVICE_REVOKE,
                     )
                     .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Md)
                     .disabled(device.revoked || !context.connected || revoking)
                     .on_click(revoke),
                 ),

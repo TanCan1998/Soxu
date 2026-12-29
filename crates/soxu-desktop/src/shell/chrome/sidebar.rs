@@ -1,16 +1,17 @@
 use super::ChromeActions;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{motion, radius, sizing, spacing, typography};
+use crate::tokens::{motion, sizing, spacing, typography};
 use crate::ui::state::{Density, WorkbenchAction};
-use crate::ui::status::{status_color, status_dot};
+use crate::ui::tabs::TabStatus;
 use crate::ui::tree::{SidebarRow, SidebarRowKind};
 use gpui::{
-    App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, prelude::*, px,
 };
 use soxu_ui::Icon;
 use soxu_ui::components::{
     Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Collapsible, CollapsibleState, IconButton,
+    TreeRow, TreeRowDensity, TreeTone,
 };
 use soxu_ui::motion::{FrameClock, WidthTween};
 use std::time::{Duration, Instant};
@@ -26,7 +27,6 @@ pub(in crate::shell) struct SidebarView {
     rows: std::rc::Rc<[SidebarRow]>,
     density: Density,
     palette: Palette,
-    import_history_open: bool,
     inbox: SidebarInbox,
     archive: Entity<CollapsibleState>,
 }
@@ -42,7 +42,6 @@ impl SidebarView {
             rows: Default::default(),
             density: Density::default(),
             palette,
-            import_history_open: false,
             inbox: SidebarInbox::default(),
             archive: cx.new(|_| CollapsibleState::new()),
         }
@@ -58,17 +57,14 @@ impl SidebarView {
         rows: &[SidebarRow],
         density: Density,
         palette: Palette,
-        import_history_open: bool,
         inbox: SidebarInbox,
         cx: &mut Context<Self>,
     ) {
         if self.rows.as_ref() != rows
             || self.density != density
             || self.palette != palette
-            || self.import_history_open != import_history_open
             || self.inbox != inbox
         {
-            self.import_history_open = import_history_open;
             self.inbox = inbox;
             if self.rows.as_ref() != rows {
                 self.rows = std::rc::Rc::from(rows);
@@ -81,30 +77,36 @@ impl SidebarView {
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         soxu_ui::redraw::drawing(_cx.entity_id());
         let palette = self.palette;
-        let density = self.density;
+        let drawer_mode =
+            crate::layout::LayoutPlan::for_width(window.viewport_size().width.as_f32()).sidebar
+                == crate::layout::PanelVisibility::Drawer;
         let rows = self.rows.clone();
         let actions = self.actions.clone();
+        let density = self.density;
         let archived_at = rows
             .iter()
             .position(|row| matches!(row.kind, SidebarRowKind::ArchivedGroup));
-        let list = uniform_list(
-            "sidebar-project-tree",
-            archived_at.unwrap_or(rows.len()),
-            move |range, _, _| {
-                rows.get(range)
-                    .into_iter()
-                    .flatten()
-                    .map(|row| sidebar_row(row, density, &palette, &actions))
-                    .collect()
-            },
-        )
-        .flex_1()
-        .min_h_0()
-        .min_w_0();
+        let primary_rows: Vec<AnyElement> = rows
+            .iter()
+            .take(archived_at.unwrap_or(rows.len()))
+            .map(|row| sidebar_row(row, &actions, density))
+            .collect();
+        let list = div()
+            .id("sidebar-project-tree")
+            .debug_selector(|| "sidebar-project-tree".into())
+            .flex()
+            .flex_col()
+            .gap(px(spacing::SPACE_HALF_PX))
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .px(px(spacing::SPACE_1_PX))
+            .overflow_y_scroll()
+            .children(primary_rows);
         div()
             .debug_selector(|| "sidebar-view".into())
             .flex()
@@ -119,18 +121,22 @@ impl Render for SidebarView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(spacing::SPACE_2_PX))
                     .h(px(sizing::TITLEBAR_HEIGHT_PX))
-                    .px(px(spacing::SPACE_3_PX))
+                    .pl(px(spacing::SPACE_3_PX))
+                    .pr(px(spacing::SPACE_2_PX))
                     .text_size(px(typography::TEXT_CAPTION_PX))
                     .text_color(palette.text_tertiary)
                     .child(crate::i18n::text::shell::SIDEBAR_TITLE)
                     .child(
-                        IconButton::new(
-                            "sidebar-new",
-                            Icon::Plus,
-                            crate::i18n::text::NEW_QUICK_CHAT,
-                        )
-                        .on_click(self.actions.control(WorkbenchAction::CreateQuickChat)),
+                        div().flex_none().child(
+                            IconButton::new(
+                                "sidebar-new",
+                                Icon::Plus,
+                                crate::i18n::text::NEW_QUICK_CHAT,
+                            )
+                            .on_click(self.actions.control(WorkbenchAction::CreateQuickChat)),
+                        ),
                     ),
             )
             .child(
@@ -215,59 +221,77 @@ impl Render for SidebarView {
                         .content(
                             div()
                                 .id("sidebar-archived-items")
+                                .flex()
+                                .flex_col()
+                                .gap(px(spacing::SPACE_HALF_PX))
                                 .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
                                 .overflow_y_scroll()
                                 .children(
-                                    items.iter().map(|row| {
-                                        sidebar_row(row, density, &palette, &self.actions)
-                                    }),
+                                    items
+                                        .iter()
+                                        .map(|row| sidebar_row(row, &self.actions, density)),
                                 ),
                         ),
                 )
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(spacing::SPACE_2_PX))
-                    .pb(px(spacing::SPACE_2_PX))
-                    .child(
-                        Button::new(
-                            "sidebar-import-history",
-                            crate::i18n::text::shell::IMPORT_HISTORY,
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .align_left()
-                        .full_width()
-                        .leading(Icon::History)
-                        .on_click(self.actions.control(WorkbenchAction::ToggleImportHistory)),
-                    ),
-            )
-            .when(self.import_history_open, |column| {
+            .when(!drawer_mode, |column| {
                 column.child(
                     div()
-                        .debug_selector(|| "sidebar-import-empty".into())
                         .flex_none()
-                        .mx(px(spacing::SPACE_2_PX))
-                        .mb(px(spacing::SPACE_2_PX))
-                        .p(px(spacing::SPACE_2_PX))
-                        .rounded(px(radius::RADIUS_SM_PX))
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_tertiary)
-                        .child(crate::i18n::text::IMPORT_EMPTY),
+                        .debug_selector(|| "sidebar-import-history".into())
+                        .px(px(spacing::SPACE_2_PX))
+                        .py(px(spacing::SPACE_1_PX))
+                        .child(
+                            Button::new(
+                                "sidebar-import-history",
+                                crate::i18n::text::shell::IMPORT_HISTORY,
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .align_left()
+                            .full_width()
+                            .leading(Icon::History)
+                            .on_click(self.actions.open_import_history()),
+                        ),
                 )
             })
     }
 }
 
-fn sidebar_row(
-    row: &SidebarRow,
-    density: Density,
-    palette: &Palette,
-    actions: &ChromeActions,
-) -> gpui::AnyElement {
+fn tree_tone(status: TabStatus) -> TreeTone {
+    match status {
+        TabStatus::Running => TreeTone::Running,
+        TabStatus::NeedsInput => TreeTone::Attention,
+        TabStatus::Failed => TreeTone::Failed,
+        TabStatus::Attention => TreeTone::Done,
+        TabStatus::Idle => TreeTone::Neutral,
+    }
+}
+
+fn row_leading_icon(kind: &SidebarRowKind) -> Option<Icon> {
+    match kind {
+        SidebarRowKind::QuickChatGroup => Some(Icon::MessageSquare),
+        SidebarRowKind::Project { .. } => Some(Icon::Folder),
+        SidebarRowKind::Workspace { .. } | SidebarRowKind::ArchivedWorkspace { .. } => {
+            Some(Icon::GitBranch)
+        }
+        SidebarRowKind::QuickChat { .. }
+        | SidebarRowKind::ArchivedQuickChat { .. }
+        | SidebarRowKind::ArchivedSession { .. } => Some(Icon::MessageSquare),
+        SidebarRowKind::ArchivedGroup => Some(Icon::Archive),
+        SidebarRowKind::Empty { .. } => None,
+    }
+}
+
+fn tree_density(density: Density) -> TreeRowDensity {
+    match density {
+        Density::Compact => TreeRowDensity::Compact,
+        Density::Comfortable => TreeRowDensity::Comfortable,
+    }
+}
+
+fn sidebar_row(row: &SidebarRow, actions: &ChromeActions, density: Density) -> gpui::AnyElement {
+    let row_selector = row.id();
     let action = match &row.kind {
         SidebarRowKind::QuickChatGroup => WorkbenchAction::ToggleTreeNode("quick-chat".into()),
         SidebarRowKind::ArchivedGroup => WorkbenchAction::ToggleTreeNode("archived".into()),
@@ -296,10 +320,13 @@ fn sidebar_row(
         },
         SidebarRowKind::Empty { .. } => {
             return div()
-                .h(px(density.row_height()))
-                .px(px(spacing::SPACE_2_PX))
-                .text_color(palette.text_tertiary)
-                .child(row.label.clone())
+                .debug_selector(|| format!("sidebar-row:{row_selector}"))
+                .child(
+                    TreeRow::new(SharedString::from(row_selector), row.label.clone())
+                        .density(tree_density(density))
+                        .disabled(true)
+                        .on_click(|_, _| {}),
+                )
                 .into_any_element();
         }
     };
@@ -318,49 +345,41 @@ fn sidebar_row(
         }
         _ => None,
     };
-    let mut button = Button::new(SharedString::from(row.id()), row.label.clone())
-        .variant(if row.active {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        })
-        // 行高 32/36px：匹配紧凑档 28px 并左对齐撑满，不再把 40px 居中按钮塞进行内裁切。
-        .size(ButtonSize::Sm)
-        .align_left()
-        .full_width()
+    let mut tree = TreeRow::new(SharedString::from(row_selector.clone()), row.label.clone())
+        .depth(usize::from(row.depth))
+        .density(tree_density(density))
+        .tone(tree_tone(row.status))
+        .selected(row.active)
         .on_click(actions.control(action));
     if row.expandable {
-        button = button.leading(if row.expanded {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
+        tree = tree.expanded(row.expanded);
+    }
+    if let Some(icon) = row_leading_icon(&row.kind) {
+        tree = tree.leading(icon);
+    }
+    if let Some(intent) = row.intent.as_ref() {
+        tree = tree.intent(intent.clone());
+    } else if let Some(subtitle) = row.subtitle.as_ref() {
+        tree = tree.subtitle(subtitle.clone());
+    }
+    if let Some(count) = row.badge {
+        tree = tree.trailing(Badge::new(count.to_string(), BadgeTone::Accent));
+    }
+    if let Some(action) = archive_action {
+        let archive_id = SharedString::from(format!("row-archive:{}", row.id()));
+        let handler = actions.control(action);
+        tree = tree.reveal_trailing(move |focus| {
+            IconButton::new(archive_id, Icon::X, crate::i18n::text::shell::ARCHIVE_LABEL)
+                .focus(focus)
+                .on_click(handler)
+                .into_any_element()
         });
     }
     div()
         .debug_selector(|| format!("sidebar-row:{}", row.id()))
-        .h(px(density.row_height()))
         .flex()
-        .items_center()
-        .gap(px(spacing::SPACE_1_PX))
-        .pl(px(if row.depth == 0 {
-            spacing::SPACE_2_PX
-        } else {
-            spacing::SPACE_4_PX
-        }))
-        .child(status_dot(status_color(row.status, palette), row.active))
-        .child(div().flex_1().min_w_0().overflow_hidden().child(button))
-        .children(
-            row.badge
-                .map(|count| Badge::new(count.to_string(), BadgeTone::Accent)),
-        )
-        .children(archive_action.map(|action| {
-            IconButton::new(
-                SharedString::from(format!("row-archive:{}", row.id())),
-                Icon::X,
-                crate::i18n::text::shell::ARCHIVE_LABEL,
-            )
-            .on_click(actions.control(action))
-        }))
+        .flex_col()
+        .child(tree)
         .into_any_element()
 }
 

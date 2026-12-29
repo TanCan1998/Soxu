@@ -10,11 +10,9 @@
 
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, canvas, div, fill, point, prelude::*, px, size,
+    Styled, Window, canvas, div, fill, point, px, size,
 };
-use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::{Button, ButtonVariant};
-use soxu_ui::keynav::{ActivationExt, KeyStop};
 use soxu_ui::{BrandIcon, Icon as IconName};
 
 use crate::daemon::DaemonStatus;
@@ -23,13 +21,15 @@ use crate::i18n::{I18n, MsgKey};
 use crate::layout::PanelVisibility;
 use crate::search;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, sizing, spacing, typography};
+use crate::tokens::{sizing, spacing, typography};
 use crate::ui::state::{ActionContext, PanelId, WorkbenchAction, WorkbenchState};
-use crate::ui::tabs::{SessionTabs, TAB_STRIP_HEIGHT_PX, TabCloseOutcome, TabStatus};
-
-use crate::ui::status::{status_color, status_dot};
+use crate::ui::tabs::{TabCloseOutcome, TabStatus};
 use crate::ui::tree::{SidebarRow, SidebarTree, TreeStatus};
 use soxu_ui::text_input::TextField;
+
+pub use crate::ui::tab_strip::render_tab_strip;
+
+const EMPTY_CANVAS_GLOW_WIDTH_PX: f32 = 240.0;
 
 /// 壳层对视图暴露的最小能力（渲染函数只依赖这条接口，便于测试替身）。
 pub trait WorkbenchHost: 'static + Render {
@@ -98,201 +98,6 @@ pub fn act<V: WorkbenchHost>(
     )
 }
 
-/// 会话页签条。超出可用宽度时由原生滚动区与覆盖滚动条承接。
-pub fn render_tab_strip<V: WorkbenchHost>(
-    tabs: &SessionTabs,
-    palette: &Palette,
-    i18n: &I18n,
-    available_width: f32,
-    window: &mut Window,
-    cx: &mut Context<V>,
-) -> Div {
-    let geometry = tabs.geometry(available_width - spacing::SPACE_2_PX * 2.0);
-    let state = window.use_keyed_state("workbench-tab-scroll-state", cx, |_, _| {
-        (
-            gpui::ScrollHandle::new(),
-            soxu_ui::scrollbar::ScrollbarState::new(),
-        )
-    });
-    let (scroll, scrollbar) = state.read(cx).clone();
-    let active = tabs.active_id();
-    let tabs = tabs.tabs().iter().map(|tab| {
-        let selected = Some(tab.session_id.as_str()) == active;
-        let id = tab.session_id.clone();
-        let select = workbench_control(cx, WorkbenchAction::ActivateSession(id.clone()));
-        let select = move |window: &mut Window, cx: &mut App| {
-            select(window, cx);
-            cx.stop_propagation();
-        };
-        let archive = workbench_control(
-            cx,
-            WorkbenchAction::SetSessionArchived {
-                session_id: id.clone(),
-                archived: true,
-            },
-        );
-        let close = workbench_control(cx, WorkbenchAction::CloseTab(id.clone()));
-        let group = SharedString::from(format!("tab:{id}"));
-        let focus_color = palette.border_focus_ring;
-        let hover = palette.interaction_hover;
-        let status = match tab.status {
-            TabStatus::Running => MsgKey::StatusRunning,
-            TabStatus::NeedsInput => MsgKey::StatusNeedsInput,
-            TabStatus::Failed => MsgKey::StatusFailed,
-            TabStatus::Attention => MsgKey::StatusAttention,
-            TabStatus::Idle => MsgKey::StatusDone,
-        };
-        div()
-            .group(group.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .w(px(geometry.tab_width))
-            .h_full()
-            .rounded(px(radius::RADIUS_SM_PX))
-            .when(selected, |tab| tab.bg(palette.surface_canvas))
-            .child(
-                div()
-                    .id(group.clone())
-                    .role(gpui::Role::Tab)
-                    .aria_selected(selected)
-                    .aria_label(format!("{} ({})", tab.title, i18n.msg(status)))
-                    .key_stop(focus_color)
-                    .tab_stop(true)
-                    .on_activate(select)
-                    .hover(move |style| style.bg(hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(soxu_ui::sp(spacing::SPACE_1_5_PX))
-                    .h_full()
-                    .min_w_0()
-                    .flex_1()
-                    .px(soxu_ui::sp(spacing::SPACE_2_PX))
-                    .child(status_dot(status_color(tab.status, palette), true))
-                    .child(agent_mark(&tab.agent_id, palette))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(soxu_ui::sp(typography::TEXT_CODE_PX))
-                            .child(tab.title.clone()),
-                    ),
-            )
-            .child(tab_action(
-                SharedString::from(format!("tab-archive:{id}")),
-                IconName::Archive,
-                i18n.msg(MsgKey::ShellTabsArchive),
-                group.clone(),
-                palette,
-                archive,
-            ))
-            .child(tab_action(
-                SharedString::from(format!("tab-close:{id}")),
-                IconName::X,
-                i18n.msg(MsgKey::ShellTabsClose),
-                group,
-                palette,
-                close,
-            ))
-    });
-    let strip = div()
-        .id("workbench-session-tabs")
-        .role(gpui::Role::TabList)
-        .flex()
-        .items_center()
-        .min_w_0()
-        .h_full()
-        .when(geometry.scrollable, |strip| {
-            strip.overflow_x_scroll().track_scroll(&scroll)
-        })
-        .children(tabs);
-    div()
-        .flex()
-        .items_center()
-        .h(px(TAB_STRIP_HEIGHT_PX))
-        .flex_shrink_0()
-        .px(soxu_ui::sp(spacing::SPACE_2_PX))
-        .bg(palette.surface_sidebar)
-        .border_b_1()
-        .border_color(palette.border_hairline)
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(strip)
-                .children(
-                    geometry
-                        .scrollable
-                        .then(|| soxu_ui::scrollbar::horizontal(&scroll, &scrollbar)),
-                ),
-        )
-        .child(
-            soxu_ui::components::IconButton::new(
-                "tab-new",
-                IconName::Plus,
-                i18n.msg(MsgKey::ShellTabsNewQuick),
-            )
-            .on_click(workbench_control(cx, WorkbenchAction::CreateQuickChat)),
-        )
-}
-
-fn tab_action(
-    id: impl Into<gpui::ElementId>,
-    icon: IconName,
-    label: SharedString,
-    group: SharedString,
-    palette: &Palette,
-    action: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .opacity(0.0)
-        .group_hover(group, |style| style.opacity(1.0))
-        .focus_visible(|style| style.opacity(1.0))
-        .key_stop(palette.border_focus_ring)
-        .tab_stop(true)
-        .a11y_button(label)
-        .cursor_pointer()
-        .on_activate(action)
-        .size(soxu_ui::sp(spacing::SPACE_5_PX))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon.render(12.0, palette.text_tertiary))
-}
-
-fn agent_mark(agent: &str, palette: &Palette) -> impl IntoElement {
-    let brand = match agent {
-        "claude" => Some(BrandIcon::Claude),
-        "codex" => Some(BrandIcon::Codex),
-        "pi" => Some(BrandIcon::Pi),
-        "agy" | "antigravity" => Some(BrandIcon::Agy),
-        "opencode" => Some(BrandIcon::OpenCode),
-        "copilot" => Some(BrandIcon::Copilot),
-        "qwen" => Some(BrandIcon::Qwen),
-        _ => None,
-    };
-    div()
-        .flex_none()
-        .children(brand.map(|icon| icon.render_in(16.0, palette)))
-}
-
-fn workbench_control<V: WorkbenchHost>(
-    cx: &Context<V>,
-    action: WorkbenchAction,
-) -> impl Fn(&mut Window, &mut App) + 'static {
-    let shell = cx.weak_entity();
-    move |window, cx| {
-        let _ = shell.update(cx, |shell, cx| {
-            shell.dispatch_workbench(action.clone(), window, cx)
-        });
-    }
-}
-
 /// 关闭最后一个页签后居中挂载同一个真实输入舱。
 pub fn render_empty_canvas<V: WorkbenchHost>(
     palette: &Palette,
@@ -312,6 +117,12 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
             MsgKey::ShellTabsNewWorkspace,
             IconName::FolderPlus,
             WorkbenchAction::OpenWorkspace,
+        ),
+        (
+            "guide-inbox",
+            MsgKey::ShellSidebarInbox,
+            IconName::Inbox,
+            WorkbenchAction::ToggleInbox,
         ),
     ];
     let actions = actions.map(|(id, key, icon, action)| {
@@ -374,6 +185,7 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
                 .text_color(palette.text_primary)
                 .child(i18n.msg(MsgKey::ShellPanelCanvasEmpty)),
         )
+        .child(empty_canvas_glow(palette))
         .child(composer)
         .child(
             div()
@@ -385,6 +197,24 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
         )
 }
 
+fn empty_canvas_glow(palette: &Palette) -> impl IntoElement {
+    let peak = palette.border_subtle;
+    let clear = gpui::Hsla { a: 0.0, ..peak };
+    let half = move |from: gpui::Hsla, to: gpui::Hsla| {
+        div().flex_1().bg(gpui::linear_gradient(
+            90.0,
+            gpui::linear_color_stop(from, 0.0),
+            gpui::linear_color_stop(to, 1.0),
+        ))
+    };
+    div()
+        .flex_none()
+        .flex()
+        .w(px(EMPTY_CANVAS_GLOW_WIDTH_PX))
+        .h(px(1.0))
+        .child(half(clear, peak))
+        .child(half(peak, clear))
+}
 /// 组装 reducer 上下文（壳层每次分发前调用）。
 #[allow(clippy::too_many_arguments)]
 pub fn action_context<'a>(

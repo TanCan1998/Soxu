@@ -1,8 +1,11 @@
-//! 设置行：标题 + 说明 + 右侧控件槽。
+//! 设置行：标题 + 说明 + 右侧控件槽；作为设置卡片内部的行原语使用。
 
 use super::common::*;
 
 /// 设置行：标题 + 说明，右侧控件靠 `label_scope` 获得「行标题, 控件」名称。
+///
+/// 行本身透明且自带 `12px` 水平 / `8px` 垂直内边距，由外层分组卡片提供
+/// `surface_card_muted` 底色、圆角与行间细分隔线。
 #[derive(gpui::IntoElement)]
 pub struct SettingRow {
     id: ElementId,
@@ -46,7 +49,10 @@ impl RenderOnce for SettingRow {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(tokens::spacing::SPACE_4_PX))
+            .w_full()
+            .min_h(px(tokens::spacing::SPACE_8_PX))
+            .gap(px(tokens::spacing::SPACE_3_PX))
+            .px(px(tokens::spacing::SPACE_3_PX))
             .py(px(tokens::spacing::SPACE_2_PX))
             .child(crate::a11y::described_scope(
                 title.clone(),
@@ -65,7 +71,7 @@ impl RenderOnce for SettingRow {
                             label.debug_selector(|| format!("setting-row-label:{selector}"));
                         label
                     })
-                    .gap(px(2.0))
+                    .gap(px(tokens::spacing::SPACE_HALF_PX))
                     .child(
                         div()
                             .text_size(px(tokens::typography::TEXT_BODY_PX))

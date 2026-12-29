@@ -1,7 +1,7 @@
 //! M5-C 右栏上下文与审阅检视器（`Context Inspector`）。
 //!
 //! 规范来源（唯一语义来源 `design-system/soxu/**`）：
-//! - `pages/01` §4（右栏语义页签与工具栏）、§6（页签头 `44px`）与 §8.3
+//! - `pages/01` §4（右栏语义页签与工具栏）、§6（页签头 `32px`、页签 `28px`）与 §8.3
 //!   （**产物 `Artifact` 页签**、全宽审阅模式、真 Split 双栏 Diff 与行级内联批注）；
 //! - `pages/07` §5：`.soxu-auto-scrollbar` 类滚动条由布局层承担，本模块只读令牌。
 //!
@@ -191,8 +191,8 @@ pub(crate) fn on_row_click(
 /// 右栏页签数量（`pages/01` §4 + §8.3 五合一看板）。
 pub const TAB_COUNT: usize = 5;
 
-/// 页签头高度（`pages/01` §6：右栏 Context 页签头 `h = 44px`）。
-pub const TAB_HEADER_HEIGHT_PX: f32 = sizing::TOUCH_HIT_MIN_PX;
+/// 页签头高度：舒适 `32px`（Wave U3-B 收敛为 28–32px 档，子代理细轨同源令牌）。
+pub const TAB_HEADER_HEIGHT_PX: f32 = sizing::SUBAGENT_BAR_HEIGHT_PX;
 
 /// 双栏视图最小宽度：低于该宽度强制回落单栏（`pages/01` §8.3「宽 < 480px 强制 Unified」）。
 pub const SPLIT_MIN_WIDTH_PX: f32 = 480.0;

@@ -3,7 +3,7 @@
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant};
 
 use super::data::{InboxData, InboxFilter, InboxItem, OverlayContext};
 use super::{Hooks, empty_line, note_line};
@@ -57,6 +57,7 @@ pub(super) fn render(
             } else {
                 ButtonVariant::Ghost
             })
+            .size(ButtonSize::Md)
             .on_click(set),
         );
     }
@@ -64,6 +65,7 @@ pub(super) fn render(
     filters = filters.child(
         Button::new("inbox-all-read", e2::INBOX_ALL_READ)
             .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Md)
             .disabled(data.unread(context) == 0)
             .on_click(all_read),
     );
@@ -179,6 +181,7 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
                         e2::INBOX_JUMP,
                     )
                     .variant(ButtonVariant::Secondary)
+                    .size(ButtonSize::Md)
                     .on_click(move |window, cx| {
                         actions.send(
                             WorkbenchAction::ActivateSession(session_id.clone()),
@@ -193,6 +196,7 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
                         e2::INBOX_MARK_READ,
                     )
                     .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Md)
                     .disabled(acknowledged)
                     .on_click(acknowledge),
                 ),

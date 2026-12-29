@@ -30,6 +30,7 @@ pub mod requests;
 pub mod session_runtime;
 pub mod state;
 pub mod status;
+pub(crate) mod tab_strip;
 pub mod tabs;
 pub mod tree;
 pub mod views;
