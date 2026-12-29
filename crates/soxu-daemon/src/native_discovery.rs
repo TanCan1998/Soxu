@@ -89,6 +89,7 @@ struct VersionKey {
 type VersionCell = Arc<OnceLock<Option<String>>>;
 static VERSIONS: Mutex<Option<HashMap<VersionKey, VersionCell>>> = Mutex::new(None);
 const VERSION_TIMEOUT: Duration = Duration::from_millis(1500);
+const VERSION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const VERSION_OUTPUT_LIMIT: u64 = 4096;
 
 /// 已解包的真实入口才允许探测。缓存包含程序和 JS 入口的修改时间；失败亦缓存，避免反复派生。
@@ -226,46 +227,52 @@ async fn run_version(key: &VersionKey, path: Option<&OsStr>) -> Option<String> {
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn().ok()?;
+    // wait 成功后 child.id() 会变成 None，仍要保留进程组 ID 以清理后台后代。
+    #[cfg(unix)]
+    let group = child.id();
     #[cfg(windows)]
-    if !child
+    let contained = child
         .raw_handle()
-        .is_some_and(|handle| job.assign(handle as isize))
-    {
-        let _ = child.kill().await;
-        return None;
-    }
-    let mut stdout = child.stdout.take()?.take(VERSION_OUTPUT_LIMIT + 1);
-    let mut bytes = Vec::new();
+        .is_some_and(|handle| job.assign(handle as isize));
+    #[cfg(not(windows))]
+    let contained = true;
     let result = tokio::time::timeout(VERSION_TIMEOUT, async {
-        stdout.read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() as u64 > VERSION_OUTPUT_LIMIT {
+        if !contained {
             return None;
         }
-        child.wait().await.ok()?.success().then_some(())
+        let mut stdout = child.stdout.take()?.take(VERSION_OUTPUT_LIMIT + 1);
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() as u64 > VERSION_OUTPUT_LIMIT || !child.wait().await.ok()?.success() {
+            return None;
+        }
+        normalize_version(std::str::from_utf8(&bytes).ok()?)
     })
     .await
     .ok()
     .flatten();
-    if result.is_none() {
-        #[cfg(windows)]
-        drop(job);
-        #[cfg(unix)]
-        if let Some(pid) = child.id()
-            && let Some(kill) = soxu_core::unix_kill_program()
-        {
-            let _ = tokio::process::Command::new(kill)
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .status()
-                .await;
-        }
-        let _ = child.kill().await;
-        return None;
+
+    #[cfg(windows)]
+    drop(job);
+    #[cfg(unix)]
+    if let Some(group) = group
+        && let Some(kill) = soxu_core::unix_kill_program()
+    {
+        let mut kill_command = tokio::process::Command::new(kill);
+        kill_command
+            .args(["-KILL", "--", &format!("-{group}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let _ = tokio::time::timeout(VERSION_CLEANUP_TIMEOUT, kill_command.status()).await;
     }
-    normalize_version(std::str::from_utf8(&bytes).ok()?)
+    // 进程树回收失败时仍尝试终止并等待直接子进程。
+    if child.id().is_some() {
+        let _ = child.start_kill();
+    }
+    let _ = tokio::time::timeout(VERSION_CLEANUP_TIMEOUT, child.wait()).await;
+    result
 }
 
 /// 只公开首个非空行中形如版本号的令牌，绝不回传原始输出、路径或凭据。
@@ -372,6 +379,77 @@ console.log('private-second-line');"#;
             normalize_version("codex-cli 0.172.0\nextra"),
             Some("0.172.0".into())
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn version_probe_reclaims_descendants_on_success_timeout_and_output_limit() {
+        let root = TempDir::new().expect("隔离目录");
+        let script = root.path().join("tree.cjs");
+        std::fs::write(
+            &script,
+            r#"const net = require('node:net');
+const [port, mode] = process.argv.slice(2);
+if (mode === 'descendant') {
+    const socket = net.createConnection({host: '127.0.0.1', port: Number(port)});
+    socket.on('connect', () => socket.write('R', () => process.send('ready')));
+    setTimeout(() => process.exit(0), 15000);
+} else {
+    const child = require('node:child_process').fork(__filename, [port, 'descendant'], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+    });
+    child.once('message', () => {
+        child.disconnect();
+        child.unref();
+        if (mode === 'success') {
+            console.log('fixture 2.3.4');
+        } else {
+            if (mode === 'overflow') process.stdout.write('x'.repeat(8192));
+            setTimeout(() => process.exit(1), 15000);
+        }
+    });
+}"#,
+        )
+        .expect("探针进程树夹具");
+        let program = node();
+        for (mode, expected) in [
+            ("success", Some("2.3.4")),
+            ("timeout", None),
+            ("overflow", None),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("监听回环");
+            let port = listener.local_addr().expect("回环端口").port();
+            let driver = NativeDriver::with_program(
+                NativeCliKind::Pi,
+                program.clone(),
+                [
+                    script.clone().into_os_string(),
+                    port.to_string().into(),
+                    mode.into(),
+                ],
+            )
+            .expect("可信入口");
+            let started = std::time::Instant::now();
+            assert_eq!(probe_version(&driver, None).as_deref(), expected, "{mode}");
+            let elapsed = started.elapsed();
+            if mode == "timeout" {
+                assert!(elapsed >= VERSION_TIMEOUT, "{mode}: {elapsed:?}");
+            }
+            assert!(elapsed < Duration::from_secs(5), "{mode}: {elapsed:?}");
+
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let (mut connection, _) = listener.accept().await.expect("后代已启动并连接");
+                assert_eq!(connection.read_u8().await.expect("后代发出就绪标记"), b'R');
+                assert_eq!(
+                    connection.read(&mut [0]).await.expect("后代退出关闭连接"),
+                    0
+                );
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{mode}: 未在时限内观察到后代连接并退出"));
+        }
     }
 
     #[test]
