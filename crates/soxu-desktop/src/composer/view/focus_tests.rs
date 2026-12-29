@@ -349,6 +349,7 @@ fn editor_focused_autocomplete_escape_preserves_action_and_ime(cx: &mut TestAppC
             query: "pl".to_owned(),
             selected: 0,
             rows: vec![("/plan".to_owned(), String::new())],
+            targets: Vec::new(),
         });
         cx.notify();
     });

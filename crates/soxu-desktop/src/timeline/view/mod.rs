@@ -15,15 +15,19 @@
 //! [`quote_popover`]（选区引用浮层）与 [`render`]（帧装配）。
 //! 每个渲染文件均低于 500 行软上限。
 
+mod accessors;
 mod approval_card;
 mod artifact_card;
 mod ask_card;
 mod audit_rows;
 mod checkpoint_row;
+mod context_menu;
+mod extras;
 mod focus_guard;
 mod hover;
 mod list_sync;
 mod live_steps;
+mod message_header;
 mod quote_popover;
 mod render;
 mod rows;
@@ -86,8 +90,18 @@ pub enum TimelineEvent {
     PreviewCheckpoint { checkpoint_id: String },
     /// 复制工具卡的摘要/输出。
     CopyToolText { text: String },
+    /// 复制代码块内容（已写入剪贴板，仅用于独立 Toast 反馈）。
+    CopyCode { text: String },
+    /// 复制消息全文。
+    CopyMessage { text: String },
+    /// 复制选区文本（保留浮层上下文）。
+    CopySelection { text: String },
     /// 选区引用：壳层把引用芯片注入输入舱（Wave C）。
     QuoteSelection { text: String },
+    /// 打开 Markdown 链接（外部 URL 或工作区文件路径）。
+    OpenLink { target: String },
+    /// 分叉/重演入口：携带该轮关联检查点（没有时为 `None`）。
+    ForkSession { checkpoint_id: Option<String> },
 }
 
 pub use focus_guard::TimelineFocusGuard;
@@ -153,6 +167,8 @@ pub struct TimelineView {
     quote: QuotePopoverState,
     /// `LiveSteps` 是否展开（默认折叠单行）。
     live_steps_expanded: bool,
+    /// 增量交互状态（时间戳、消息操作与右键菜单）。
+    extras: extras::TimelineExtras,
 }
 
 impl TimelineView {
@@ -240,42 +256,8 @@ impl TimelineView {
             collapse_started: BTreeMap::new(),
             quote: QuotePopoverState::default(),
             live_steps_expanded: false,
+            extras: extras::TimelineExtras::empty(),
         }
-    }
-
-    /// 当前快照（只读）。
-    pub fn snapshot(&self) -> &TimelineSnapshot {
-        &self.snapshot
-    }
-
-    /// 当前滚动偏移（px）。
-    pub fn scroll_offset(&self) -> f32 {
-        self.scroll_offset
-    }
-
-    /// 最近一次渲染记录的中栏可用高度（px）。
-    pub fn viewport_height(&self) -> f32 {
-        self.viewport_height
-    }
-
-    /// 当前可视活跃轮次下标。
-    pub fn active_turn(&self) -> Option<usize> {
-        self.active_turn
-    }
-
-    /// 合批节拍器（只读）。
-    pub fn cadence(&self) -> &StreamCadence {
-        &self.cadence
-    }
-
-    /// 选区引用浮层状态（只读）。
-    pub fn quote(&self) -> &QuotePopoverState {
-        &self.quote
-    }
-
-    /// `LiveSteps` 是否展开。
-    pub fn live_steps_expanded(&self) -> bool {
-        self.live_steps_expanded
     }
 
     /// 审批请求结束：失败时保留选择与可执行错误；成功时解除 loading 并启动消解坍缩。

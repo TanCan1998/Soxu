@@ -8,11 +8,11 @@ use gpui::{
 };
 
 use super::LinkHandler;
+use super::code_block::{CodeBlockProps, code_block};
 use super::inline::{RunStyle, flatten};
 use super::parser::{Block, Inline};
 use super::selection_host::SelectionHost;
 use super::text_view::SelectableText;
-use crate::components::CodeView;
 use crate::theme::{Palette, state as theme_state, tokens};
 
 /// 块之间的垂直间距。
@@ -26,6 +26,7 @@ pub struct MarkdownView {
     blocks: Vec<Block>,
     on_link_click: Option<LinkHandler>,
     on_selection_change: Option<LinkHandler>,
+    on_code_copy: Option<LinkHandler>,
 }
 
 impl MarkdownView {
@@ -36,6 +37,7 @@ impl MarkdownView {
             blocks,
             on_link_click: None,
             on_selection_change: None,
+            on_code_copy: None,
         }
     }
 
@@ -61,6 +63,12 @@ impl MarkdownView {
         self.on_selection_change = Some(Rc::new(handler));
         self
     }
+
+    /// 代码块复制回调（内容已写入剪贴板；参数为原始代码文本）。
+    pub fn on_code_copy(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_code_copy = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for MarkdownView {
@@ -78,6 +86,8 @@ impl RenderOnce for MarkdownView {
             on_link: self.on_link_click.clone(),
             selection: None,
             on_selection: self.on_selection_change.clone(),
+            on_code_copy: self.on_code_copy.clone(),
+            copy_label: crate::labels::current(cx).copy,
         };
         let host = window.use_keyed_state(
             SharedString::from(format!("markdown-selection-{base:?}", base = self.id)),
@@ -170,14 +180,16 @@ struct BlockContext {
     on_link: Option<LinkHandler>,
     selection: Option<gpui::Entity<SelectionHost>>,
     on_selection: Option<LinkHandler>,
+    on_code_copy: Option<LinkHandler>,
+    copy_label: SharedString,
 }
 
 fn block_element(
     id: SharedString,
     block: Block,
     ctx: &BlockContext,
-    _window: &mut Window,
-    _cx: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let palette = &ctx.palette;
     match block {
@@ -241,8 +253,8 @@ fn block_element(
                         SharedString::from(format!("{item_id:?}-{block_index}")),
                         inner,
                         ctx,
-                        _window,
-                        _cx,
+                        window,
+                        cx,
                     ));
                 }
                 list = list.child(
@@ -273,8 +285,8 @@ fn block_element(
                     SharedString::from(format!("{id:?}-q{index}")),
                     block,
                     ctx,
-                    _window,
-                    _cx,
+                    window,
+                    cx,
                 ));
             }
             div()
@@ -325,20 +337,19 @@ fn block_element(
             }
             table.into_any_element()
         }
-        Block::CodeBlock { language, code } => {
-            let lines = super::highlight::highlight(language.as_deref(), &code);
-            div()
-                .id(id.clone())
-                .w_full()
-                .min_w_0()
-                .rounded(px(tokens::radius::RADIUS_MD_PX))
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.surface_terminal)
-                .p(px(12.0))
-                .child(CodeView::new(id, lines))
-                .into_any_element()
-        }
+        Block::CodeBlock { language, code } => code_block(
+            CodeBlockProps {
+                id,
+                language: language.as_deref(),
+                code,
+                palette,
+                copy_label: ctx.copy_label.clone(),
+                on_code_copy: ctx.on_code_copy.clone(),
+            },
+            window,
+            cx,
+        )
+        .into_any_element(),
         Block::Rule => div()
             .id(id)
             .w_full()

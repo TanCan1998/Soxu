@@ -166,6 +166,8 @@ impl ComposerView {
         let view = stats::telemetry_view(telemetry);
         let body = stats::stats_panel(&view, self.stats_more, palette);
         let (_, more) = view.split();
+        let composition = stats::ContextComposition::from_stats(telemetry);
+        let segments_bar = stats::context_composition_bar(&composition, palette);
         div()
             .id("composer-stats-content")
             .role(Role::Group)
@@ -175,6 +177,7 @@ impl ComposerView {
             .gap(px(spacing::SPACE_1_PX))
             .p(px(spacing::SPACE_2_PX))
             .child(body)
+            .child(segments_bar)
             .when(!more.is_empty(), |panel| {
                 panel.child(self.stats_more_control(palette, cx))
             })

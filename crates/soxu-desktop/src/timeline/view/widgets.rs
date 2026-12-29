@@ -198,3 +198,12 @@ pub(super) fn compact_card_button(
 pub(super) fn transparent_border() -> Hsla {
     gpui::transparent_black()
 }
+
+/// 毛玻璃模式下时间线不再重复绘制半透明画布底，由外层纸面浮岛统一着色。
+pub(super) fn timeline_surface(palette: &Palette) -> Hsla {
+    if palette.material == soxu_ui::SurfaceMaterial::Solid {
+        palette.surface_canvas
+    } else {
+        gpui::transparent_black()
+    }
+}

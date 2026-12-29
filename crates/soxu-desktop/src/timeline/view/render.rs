@@ -16,7 +16,7 @@ use crate::timeline::{rail, window};
 
 use super::quote_popover::{QUOTE_POPOVER_HEIGHT_PX, QUOTE_POPOVER_WIDTH_PX};
 use super::scroll::TimelineScroll;
-use super::widgets::{activate, tab_focus, tick_color};
+use super::widgets::{activate, tab_focus, tick_color, timeline_surface};
 use super::{TimelineView, VIEWPORT_HEIGHT_EPSILON_PX, fallback_viewport_height, hover};
 
 impl TimelineView {
@@ -84,6 +84,7 @@ impl TimelineView {
         let hover_preview =
             self.hover_preview_element(&palette, &rail_layout, canvas_width, available);
         let quote_popover = self.quote_popover_element(&palette, canvas_width, available, cx);
+        let context_menu = super::message_header::context_menu_overlay(self, &palette, cx);
 
         let weak_view = cx.weak_entity();
         let view_id = cx.entity_id();
@@ -110,6 +111,13 @@ impl TimelineView {
             .min_h_0()
             .min_w_0()
             .bg(timeline_surface(&palette))
+            .capture_key_down(
+                cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                    if this.handle_context_menu_key(event, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .child(
                 div()
                     .relative()
@@ -153,6 +161,7 @@ impl TimelineView {
             })
             .children(hover_preview)
             .children(quote_popover)
+            .children(context_menu)
             .child(PrepaintMeasure::new(
                 move |bounds: gpui::Bounds<gpui::Pixels>,
                       window: &mut Window,
@@ -474,10 +483,10 @@ impl TimelineView {
                     &focus,
                     palette,
                 );
-                // 复用 `CopyToolText` 作为统一剪贴板通道：壳层 Toast 文案为「已复制工具卡内容」，
-                // 本按钮与工具卡复制共用同一通道，文案差异登记为 R1 P2-2，待 Wave E i18n 收口。
+                // 复用 `CopySelection` 通道：壳层 Toast 文案为「选区已复制」，
+                // 与「引用到输入舱」提示彻底分离。
                 activate(button, cx, move |_, _, cx| {
-                    cx.emit(super::TimelineEvent::CopyToolText {
+                    cx.emit(super::TimelineEvent::CopySelection {
                         text: copy_text.clone(),
                     });
                     cx.stop_propagation();
@@ -485,14 +494,5 @@ impl TimelineView {
             });
 
         Some(popup::floating(point(px(left), px(top)), panel).into_any_element())
-    }
-}
-
-/// 毛玻璃模式下时间线不再重复绘制半透明画布底，由外层纸面浮岛统一着色。
-fn timeline_surface(palette: &Palette) -> gpui::Hsla {
-    if palette.material == soxu_ui::SurfaceMaterial::Solid {
-        palette.surface_canvas
-    } else {
-        gpui::transparent_black()
     }
 }

@@ -287,39 +287,34 @@ impl WorkbenchShell {
                 );
             }
             crate::timeline::view::TimelineEvent::PreviewCheckpoint { checkpoint_id } => {
-                self.toasts_push_ui(
-                    ToastLevel::Info,
-                    copy::checkpoint_rewind_source(checkpoint_id.clone()),
-                    Some(crate::i18n::LocalizedSource::from_localized(
-                        copy::REWIND_PREVIEW_ONLY,
-                    )),
-                    cx,
-                );
-                self.dispatch_workbench(
-                    WorkbenchAction::OpenModal(crate::modals::ModalKind::Rewind),
-                    window,
-                    cx,
-                );
-                // 联动：把 Diff 切到该检查点基准（并提示候选列表尚未接入）。
-                self.dispatch_workbench(
-                    WorkbenchAction::RevealCheckpointDiff {
-                        checkpoint_id: checkpoint_id.clone(),
-                    },
-                    window,
-                    cx,
-                );
+                self.open_checkpoint_preview(checkpoint_id.clone(), window, cx);
             }
-            // 统一剪贴板通道：工具卡「复制摘要/输出」与选区浮层「复制回答」共用本臂，
-            // Toast 文案固定为 `copy::TOOL_CONTENT_COPIED`；按来源细分文案登记为 R1 P2-2，
-            // 随 Wave E i18n 三语收口（不得在本臂内写死裸中文）。
             crate::timeline::view::TimelineEvent::CopyToolText { text } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                self.toasts_push_ui(
-                    ToastLevel::Info,
-                    crate::i18n::LocalizedSource::from_localized(copy::TOOL_CONTENT_COPIED),
-                    None,
-                    cx,
-                );
+                self.copy_text_and_toast(text.clone(), "legacy.shell.tool_content_copied", cx);
+            }
+            crate::timeline::view::TimelineEvent::CopyCode { text } => {
+                // MarkdownView 已写入剪贴板；此处仅补一次幂等写并给出独立代码复制提示。
+                self.copy_text_and_toast(text.clone(), "timeline.code_copied", cx);
+            }
+            crate::timeline::view::TimelineEvent::CopyMessage { text } => {
+                self.copy_text_and_toast(text.clone(), "timeline.message_copied", cx);
+            }
+            crate::timeline::view::TimelineEvent::CopySelection { text } => {
+                self.copy_text_and_toast(text.clone(), "timeline.selection_copied", cx);
+            }
+            crate::timeline::view::TimelineEvent::OpenLink { target } => {
+                self.open_markdown_link(target.clone(), window, cx);
+            }
+            crate::timeline::view::TimelineEvent::ForkSession { checkpoint_id } => {
+                match checkpoint_id {
+                    Some(checkpoint_id) => {
+                        self.open_checkpoint_preview(checkpoint_id.clone(), window, cx);
+                    }
+                    None => {
+                        let source = crate::i18n::LocalizedSource::new("timeline.no_checkpoint");
+                        self.toasts_push_ui(ToastLevel::Info, source, None, cx);
+                    }
+                }
             }
             // Wave C P1-3：选区引用 → 真实写入输入舱草稿（`ComposerView::append_quote`），
             // 与 `CopyToolText`（剪贴板）彻底分离，不再冒充“已复制”。

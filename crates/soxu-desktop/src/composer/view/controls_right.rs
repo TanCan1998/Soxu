@@ -122,7 +122,8 @@ impl ComposerView {
         cx: &mut gpui::Context<Self>,
     ) -> Stateful<Div> {
         // 四态主发送 / 停止圆钮：准备期接线旋转 Spinner。
-        let (icon, background, foreground) = send_look(snap.phase, snap.draft_empty, palette);
+        let (icon, background, foreground) =
+            send_look(snap.phase, snap.draft_empty, snap.behavior, palette);
         let can_send = snap.can_send;
         let send_focus = self.focus_for("composer-send", cx);
         let send_label = if snap.phase == TurnLifecycleState::Running && snap.draft_empty {
@@ -257,6 +258,11 @@ impl ComposerView {
                 } else {
                     hsla_transparent()
                 })
+                .border_color(if selected {
+                    with_alpha(color, 0.55)
+                } else {
+                    hsla_transparent()
+                })
                 .aria_label(tip.clone())
                 .with_tooltip(tip)
                 .child(icon.render(spec::INLINE_ICON_PX, color));
@@ -277,4 +283,47 @@ impl ComposerView {
         }
         group
     }
+}
+
+/// 运行中投递模式的外框描边：Steer 电光蓝、Interrupt 语义红、Queue 克制默认。
+pub(super) fn running_mode_border(snap: &ViewSnapshot, palette: &Palette) -> Option<gpui::Hsla> {
+    if snap.phase != TurnLifecycleState::Running || snap.draft_empty {
+        return None;
+    }
+    match snap.behavior {
+        ActiveTurnBehavior::Steer => Some(palette.semantic_accent),
+        ActiveTurnBehavior::Interrupt => Some(palette.semantic_danger),
+        ActiveTurnBehavior::Queue => None,
+    }
+}
+
+/// 当前代理不支持热纠偏时展示的降级提示徽标（复用能力矩阵）。
+pub(super) fn steer_fallback_notice(palette: &Palette) -> Stateful<Div> {
+    let label = crate::i18n::LocalizedStr::new("composer.steerFallback");
+    let aria = crate::i18n::LocalizedStr::new("composer.steerFallbackAria");
+    div()
+        .id("composer-steer-fallback-badge")
+        .debug_selector(|| "composer-steer-fallback".into())
+        .role(gpui::Role::Note)
+        .aria_label(aria)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(spacing::SPACE_1_PX))
+        .mx(px(spacing::SPACE_3_PX))
+        .mb(px(spacing::SPACE_1_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .py(px(spacing::SPACE_HALF_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .bg(palette.semantic_warning_soft)
+        .border_1()
+        .border_color(with_alpha(palette.semantic_warning, 0.45))
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.semantic_warning)
+        .child(
+            Icon::RefreshCw
+                .render(spec::INLINE_ICON_PX, palette.semantic_warning)
+                .into_any_element(),
+        )
+        .child(SharedString::from(label.to_owned()))
 }

@@ -134,6 +134,8 @@ fn inline_code_features_do_not_leak_to_prose_when_families_match() {
             on_link: None,
             selection: None,
             on_selection: None,
+            on_code_copy: None,
+            copy_label: SharedString::from("Copy"),
         };
         let (mut text, mut runs, mut links) = (String::new(), Vec::new(), Vec::new());
         flatten(

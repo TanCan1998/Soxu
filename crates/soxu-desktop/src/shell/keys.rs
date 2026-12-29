@@ -125,6 +125,18 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
+        let picker = picker_shortcut(keystroke, cx);
+        if let Some(picker) = picker
+            && !self.composer.read(cx).is_composing(window, cx)
+            && !self.state.any_overlay_open()
+        {
+            self.composer.update(cx, |composer, cx| match picker {
+                PickerShortcut::Agent => composer.focus_agent_picker(window, cx),
+                PickerShortcut::Model => composer.focus_model_picker(window, cx),
+            });
+            cx.stop_propagation();
+            return;
+        }
         let action = workbench_shortcut(keystroke, cx);
         if matches!(
             action,
@@ -132,6 +144,11 @@ impl WorkbenchShell {
         ) && !self.state.any_overlay_open()
         {
             self.overlay_trigger = window.focused(cx).filter(|focus| focus != &self.root_focus);
+        }
+        if matches!(action, Some(WorkbenchAction::CreateQuickChat)) && self.state.any_overlay_open()
+        {
+            cx.stop_propagation();
+            return;
         }
         if matches!(action, Some(WorkbenchAction::Escape))
             && self.composer.read(cx).is_composing(window, cx)
@@ -175,7 +192,26 @@ fn is_tab_navigation(keystroke: &gpui::Keystroke) -> bool {
         && !modifiers.function
 }
 
-fn workbench_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> Option<WorkbenchAction> {
+pub(super) enum PickerShortcut {
+    Agent,
+    Model,
+}
+
+pub(super) fn picker_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> Option<PickerShortcut> {
+    let modifiers = keystroke.modifiers;
+    let secondary_shift =
+        modifiers.secondary(cx) && modifiers.shift && !modifiers.alt && !modifiers.function;
+    if !secondary_shift {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "a" => Some(PickerShortcut::Agent),
+        "m" => Some(PickerShortcut::Model),
+        _ => None,
+    }
+}
+
+pub(super) fn workbench_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> Option<WorkbenchAction> {
     let modifiers = keystroke.modifiers;
     let secondary = modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1;
     match (secondary, keystroke.key.as_str()) {
@@ -187,6 +223,7 @@ fn workbench_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> Option<Workbench
         (true, "j") => Some(WorkbenchAction::ToggleInspector),
         (true, ",") => Some(WorkbenchAction::OpenSettings),
         (true, "w") => Some(WorkbenchAction::CloseActiveTab),
+        (true, "n") => Some(WorkbenchAction::CreateQuickChat),
         (true, "pagedown") => Some(WorkbenchAction::CycleTab(1)),
         (true, "pageup") => Some(WorkbenchAction::CycleTab(-1)),
         (false, "escape") if !modifiers.modified() => Some(WorkbenchAction::Escape),

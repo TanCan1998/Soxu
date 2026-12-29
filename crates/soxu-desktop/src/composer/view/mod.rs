@@ -16,10 +16,13 @@
 //! `controls` / `controls_right` / `chips` / `queue`（分区控件）、`overlays` /
 //! `overlay_rows` / `panels` / `menus`（浮层）与 `support`（纯函数支撑）。
 
+mod actions;
+mod autocomplete_keys;
 mod chips;
 mod controls;
 mod controls_right;
 mod footer;
+mod index;
 mod keys;
 mod menus;
 mod overlay_rows;
@@ -53,7 +56,7 @@ use super::draft::DraftDebounce;
 use super::picker::LostControlsHint;
 use super::state::ComposerState;
 use super::{
-    Autocomplete, ChipSet, ComposerGeometry, PermissionState, autocomplete as autocomplete_model,
+    Autocomplete, ChipSet, ComposerGeometry, PermissionState, autocomplete::AutocompleteIndex,
 };
 use crate::i18n::LocalizedStr;
 
@@ -219,6 +222,7 @@ pub struct ComposerView {
     pub(crate) models: Vec<ModelDescriptor>,
     pub(crate) menu: ComposerMenu,
     pub(crate) autocomplete: Option<Autocomplete>,
+    pub(crate) index: AutocompleteIndex,
     pub(crate) connected: bool,
     pub(crate) switch_pending: BTreeSet<String>,
     pub(crate) inline_status: Option<(bool, String)>,
@@ -274,6 +278,7 @@ impl ComposerView {
             models: Vec::new(),
             menu: ComposerMenu::None,
             autocomplete: None,
+            index: AutocompleteIndex::default(),
             connected: false,
             switch_pending: BTreeSet::new(),
             inline_status: None,
@@ -289,16 +294,6 @@ impl ComposerView {
             draft_task: None,
             overlay_phase: None,
         }
-    }
-
-    /// 绑定壳层的缓存占位；真实高度在预绘制阶段测得。
-    pub(crate) fn with_cache_slot(mut self, shell: gpui::EntityId) -> Self {
-        self.cache_slot = Some(CacheSlot {
-            shell,
-            height: Rc::new(Cell::new(gpui::px(super::spec::EDITOR_MAX_HEIGHT_PX / 2.0))),
-            bounds: Rc::new(Cell::new(None)),
-        });
-        self
     }
 
     /// 写入带结构化来源的内联状态（切换语言时按当前语言重渲染）。
@@ -337,17 +332,6 @@ impl ComposerView {
             hint.relocalize();
         }
         cx.notify();
-    }
-
-    pub(crate) fn cached_height(&self) -> gpui::Pixels {
-        self.cache_slot.as_ref().map_or_else(
-            || gpui::px(super::spec::EDITOR_MAX_HEIGHT_PX / 2.0),
-            |slot| slot.height.get(),
-        )
-    }
-
-    pub(crate) fn cache_slot_ref(&self) -> Option<CacheSlot> {
-        self.cache_slot.clone()
     }
 
     pub(crate) fn sync_geometry(&mut self, geometry: ComposerGeometry, cx: &mut Context<Self>) {
@@ -446,7 +430,7 @@ impl ComposerView {
         } else {
             self.sessionless_draft = next.clone();
         }
-        self.autocomplete = autocomplete_model::compute(&next, &self.agents);
+        self.autocomplete = self.autocomplete_for(&next);
         self.clear_inline_status();
         self.note_draft_changed(window, cx);
         cx.notify();
@@ -492,7 +476,7 @@ impl ComposerView {
         } else {
             self.sessionless_draft = value.clone();
         }
-        self.autocomplete = autocomplete_model::compute(&value, &self.agents);
+        self.autocomplete = self.autocomplete_for(&value);
         self.clear_inline_status();
         self.note_draft_changed(window, cx);
         cx.notify();

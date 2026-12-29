@@ -167,11 +167,15 @@ impl WorkbenchShell {
             .settings_mut()
             .adopt_persisted(&preferences);
         let previous_locale = self.i18n.active_locale().to_owned();
+        let timestamp_format = preferences.timestamp_format;
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
         if self.i18n.active_locale() != previous_locale {
             self.on_locale_changed(window, cx);
         }
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.set_timestamp_format(timestamp_format, cx);
+        });
     }
 
     /// 语言切换后的全局就地刷新：重渲染已存储文案、重建派生目录并通知全部已挂载视图。
@@ -390,6 +394,29 @@ impl WorkbenchShell {
             .update(cx, |host, cx| host.sync(&self.state, palette, cx));
         self.sync_overlay_data(cx);
         self.sync_statusbar(cx);
+        self.sync_timeline_preferences_and_times(cx);
+    }
+
+    /// 把偏好时间戳格式与当前会话消息时刻同步到时间线视图（纯内存投影）。
+    fn sync_timeline_preferences_and_times(&mut self, cx: &mut Context<Self>) {
+        let mode = self.preferences.current().timestamp_format;
+        let files = self.state.right_panel.visible_file_paths();
+        let symbols = self.symbol_catalog.clone();
+        self.composer.update(cx, |composer, cx| {
+            composer.set_workspace_index(files, symbols, cx);
+        });
+        let tab_id = self.state.tabs.active_id().map(str::to_owned);
+        let active = tab_id.map(|id| self.chat_sessions.get(&id).cloned().unwrap_or(id));
+        let timestamps = active
+            .as_deref()
+            .and_then(|session_id| self.runtime.sessions.get(session_id))
+            .map(|session| crate::timeline::timestamp::message_timestamps(&session.messages))
+            .unwrap_or_default();
+        let now = Utc::now();
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.set_timestamp_format(mode, cx);
+            timeline.set_timestamps(timestamps, now, cx);
+        });
     }
 
     pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {

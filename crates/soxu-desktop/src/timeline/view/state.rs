@@ -116,7 +116,14 @@ impl TimelineView {
                 }
             });
             self.card_focuses.retain(|key, _| {
-                for prefix in ["checkpoint:", "tool-head:", "tool-copy:", "generic-card:"] {
+                for prefix in [
+                    "checkpoint:",
+                    "tool-head:",
+                    "tool-copy:",
+                    "generic-card:",
+                    "message-row:",
+                    "msg-action:",
+                ] {
                     if let Some(value) = key.strip_prefix(prefix) {
                         return value
                             .split(':')

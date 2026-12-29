@@ -185,11 +185,21 @@ impl ComposerView {
             );
         if !selectable {
             // `#` 空态只是说明块：不可聚焦、不可确认，也不吞掉 `Enter`。
-            return row.role(gpui::Role::Label).aria_value(format!(
-                "{} · {}",
-                copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
-                copy::AUTOCOMPLETE_HASH_HINT
-            ));
+            let aria = if auto.kind == AutocompleteKind::HashUnavailable {
+                format!(
+                    "{} · {}",
+                    copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
+                    copy::AUTOCOMPLETE_HASH_HINT
+                )
+            } else {
+                let detail = auto
+                    .rows
+                    .first()
+                    .map(|(_, detail)| detail.as_str())
+                    .unwrap_or_default();
+                format!("{} · {detail}", auto.kind.title())
+            };
+            return row.role(gpui::Role::Label).aria_value(aria);
         }
 
         let row = row
@@ -339,7 +349,9 @@ fn sigil_icon(kind: AutocompleteKind) -> Icon {
     match kind {
         AutocompleteKind::Slash => Icon::Slash,
         AutocompleteKind::Agent => Icon::AtSign,
-        AutocompleteKind::HashUnavailable => Icon::Hash,
+        AutocompleteKind::Hash
+        | AutocompleteKind::HashEmpty
+        | AutocompleteKind::HashUnavailable => Icon::Hash,
     }
 }
 

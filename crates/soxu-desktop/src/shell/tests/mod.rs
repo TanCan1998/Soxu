@@ -31,6 +31,7 @@ mod chrome;
 mod connection;
 mod i18n_r3;
 mod input_state;
+mod keys;
 mod locale_switch;
 mod material;
 mod panels;

@@ -131,6 +131,7 @@ impl WorkbenchShell {
             input_subscriptions: Vec::new(),
             sidebar_rows: Vec::new(),
             catalog: SearchCatalog::seeded(),
+            symbol_catalog: crate::search::SymbolCatalog::empty(),
             daemon,
             connection,
             requests: RequestTracker::new(),

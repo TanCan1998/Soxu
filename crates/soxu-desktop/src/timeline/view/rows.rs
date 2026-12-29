@@ -23,7 +23,7 @@ impl TimelineView {
         row: &TimelineRow,
         measure: f32,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
+    ) -> gpui::AnyElement {
         let expanded = self.is_row_expanded(row);
         let accent = tone_color(palette, row.tone);
         let base = div().w_full().flex().flex_col();
@@ -31,35 +31,42 @@ impl TimelineView {
 
         match (&row.kind, target) {
             (TimelineRowKind::UserMessage, _) => {
-                base.items_end().child(user_bubble(palette, row, measure))
+                let base = base.items_end().child(user_bubble(palette, row, measure));
+                self.message_row_wrapper(row.id, palette, cx, base)
+                    .into_any_element()
             }
             (TimelineRowKind::AssistantMessage, _) => {
-                base.child(self.assistant_body(window, palette, row, cx))
+                let body = self.assistant_body(window, palette, row, cx);
+                let base = base.child(body);
+                self.message_row_wrapper(row.id, palette, cx, base)
+                    .into_any_element()
             }
             (
                 TimelineRowKind::Checkpoint,
                 Some(TimelineRowTarget::Checkpoint { checkpoint_id }),
-            ) => base.items_center().child(self.checkpoint_row(
-                row,
-                Some(checkpoint_id.as_str()),
-                palette,
-                cx,
-            )),
+            ) => base
+                .items_center()
+                .child(self.checkpoint_row(row, Some(checkpoint_id.as_str()), palette, cx))
+                .into_any_element(),
             (TimelineRowKind::Checkpoint, _) => base
                 .items_center()
-                .child(self.checkpoint_row(row, None, palette, cx)),
-            (TimelineRowKind::LiveSteps, _) => {
-                base.child(self.live_steps_row(window, row, palette, cx))
-            }
+                .child(self.checkpoint_row(row, None, palette, cx))
+                .into_any_element(),
+            (TimelineRowKind::LiveSteps, _) => base
+                .child(self.live_steps_row(window, row, palette, cx))
+                .into_any_element(),
             (TimelineRowKind::ToolCard, Some(TimelineRowTarget::Tool(target))) => base
                 .items_start()
-                .child(self.tool_card(row, expanded, &target, &accent, palette, cx)),
+                .child(self.tool_card(row, expanded, &target, &accent, palette, cx))
+                .into_any_element(),
             (TimelineRowKind::ApprovalGate, Some(TimelineRowTarget::Approval(target))) => base
                 .items_start()
-                .child(self.approval_card(window, row, expanded, &target, &accent, palette, cx)),
+                .child(self.approval_card(window, row, expanded, &target, &accent, palette, cx))
+                .into_any_element(),
             (TimelineRowKind::AskQuestion, Some(TimelineRowTarget::Ask(target))) => base
                 .items_start()
-                .child(self.ask_card(window, row, expanded, &target, &accent, palette, cx)),
+                .child(self.ask_card(window, row, expanded, &target, &accent, palette, cx))
+                .into_any_element(),
             (
                 TimelineRowKind::ToolCard
                 | TimelineRowKind::ApprovalGate
@@ -67,7 +74,8 @@ impl TimelineView {
                 _,
             ) => base
                 .items_start()
-                .child(self.generic_card(row, expanded, &accent, palette, cx)),
+                .child(self.generic_card(row, expanded, &accent, palette, cx))
+                .into_any_element(),
         }
     }
 
@@ -81,26 +89,34 @@ impl TimelineView {
     ) -> Div {
         let _ = window;
         let row_id = row.id;
+        let group: SharedString = format!("timeline-msg-{row_id}").into();
+        let header =
+            super::message_header::assistant_header(self, row_id, &row.title, group, palette, cx);
         let mut column = div()
             .flex()
             .flex_col()
             .gap(px(spacing::SPACE_2_PX))
             .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(crate::timeline::model::ASSISTANT_HEADER_HEIGHT_PX))
-                    .gap(px(spacing::SPACE_2_PX))
-                    .text_size(px(12.0))
-                    .text_color(palette.text_tertiary)
-                    .child(row.title.clone()),
-            );
+            .child(header);
         if let Some(body) = row.subtitle.clone() {
+            let link_view = cx.weak_entity();
+            let copy_view = cx.weak_entity();
             let markdown = MarkdownView::from_markdown(
                 SharedString::from(format!("timeline-md-{row_id}")),
                 &body,
             )
+            .on_link_click(move |target, _window, cx| {
+                let target = target.to_owned();
+                let _ = link_view.update(cx, |_, cx| {
+                    cx.emit(super::TimelineEvent::OpenLink { target });
+                });
+            })
+            .on_code_copy(move |code, _window, cx| {
+                let text = code.to_owned();
+                let _ = copy_view.update(cx, |_, cx| {
+                    cx.emit(super::TimelineEvent::CopyCode { text });
+                });
+            })
             .on_selection_change(cx.listener(
                 move |this, selected: &str, _window, cx| {
                     let trimmed = selected.trim();
