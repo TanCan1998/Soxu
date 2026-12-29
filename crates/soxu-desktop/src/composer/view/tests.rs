@@ -304,6 +304,7 @@ fn autocomplete_actions_preserve_ime_preedit_until_commit(cx: &mut TestAppContex
                     ("/plan".to_owned(), String::new()),
                     ("/review".to_owned(), String::new()),
                 ],
+                targets: Vec::new(),
             });
             cx.notify();
         })
@@ -335,6 +336,7 @@ fn autocomplete_actions_preserve_ime_preedit_until_commit(cx: &mut TestAppContex
                 query: "pl".to_owned(),
                 selected: 0,
                 rows: vec![("/plan".to_owned(), String::new())],
+                targets: Vec::new(),
             });
             cx.notify();
         })
@@ -2415,5 +2417,249 @@ fn preparing_phase_mounts_spinner_inside_send_button(cx: &mut TestAppContext) {
     assert!(
         send.contains(&spinner.center()),
         "Preparing 主键内必须挂载旋转 Spinner：send={send:?} spinner={spinner:?}"
+    );
+}
+
+#[gpui::test]
+fn hash_autocomplete_inserts_workspace_file_chip(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |view, window, cx| {
+            view.set_workspace_index(
+                vec!["src/main.rs".to_owned(), "README.md".to_owned()],
+                crate::search::SymbolCatalog::empty(),
+                cx,
+            );
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.set_value("#ma", window, cx);
+            });
+            view.on_text_changed("#ma".to_owned(), window, cx);
+        })
+        .expect("set workspace index");
+    settle_frames(visual);
+    handle
+        .read_with(visual, |view, _| {
+            let auto = view.autocomplete.as_ref().expect("popup open");
+            assert_eq!(auto.kind, crate::composer::AutocompleteKind::Hash);
+            assert_eq!(auto.selected_value(), Some("src/main.rs"));
+        })
+        .expect("read autocomplete");
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    handle
+        .read_with(visual, |view, cx| {
+            assert_eq!(view.draft_text(cx), "");
+            let chips = view.current_chips();
+            assert!(
+                chips
+                    .iter()
+                    .any(|chip| chip.path_or_ref.as_deref() == Some("src/main.rs"))
+            );
+        })
+        .expect("read chips");
+}
+
+#[gpui::test]
+fn slash_autocomplete_lists_discovered_skills_and_inserts_on_enter(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |view, window, cx| {
+            view.set_discovered_skills(vec![("audit".to_owned(), "Run audit".to_owned())], cx);
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.set_value("/aud", window, cx);
+            });
+            view.on_text_changed("/aud".to_owned(), window, cx);
+        })
+        .expect("set discovered skills");
+    settle_frames(visual);
+    handle
+        .read_with(visual, |view, _| {
+            let auto = view.autocomplete.as_ref().expect("slash popup");
+            assert_eq!(auto.kind, crate::composer::AutocompleteKind::Slash);
+            assert_eq!(auto.selected_value(), Some("/audit"));
+        })
+        .expect("read slash popup");
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    handle
+        .read_with(visual, |view, cx| {
+            assert_eq!(view.draft_text(cx), "/audit ")
+        })
+        .expect("read draft");
+}
+
+#[gpui::test]
+fn slash_without_matches_closes_popup_and_enter_never_hangs(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let events = capture_events(&handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.set_value("/xyz-no-match", window, cx);
+            });
+            view.on_text_changed("/xyz-no-match".to_owned(), window, cx);
+        })
+        .expect("输入无匹配斜杠查询");
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    settle_frames(visual);
+    assert!(
+        visual
+            .debug_bounds("composer-autocomplete-surface")
+            .is_none(),
+        "无匹配 `/` 查询不得渲染空壳浮层"
+    );
+    handle
+        .read_with(visual, |view, _| {
+            assert!(
+                view.autocomplete.is_none(),
+                "无匹配 `/` 查询必须安全关闭补全状态"
+            );
+        })
+        .expect("读取补全状态");
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    assert!(
+        matches!(
+            events.borrow().as_slice(),
+            [ComposerEvent::Submit { text, .. }] if text == "/xyz-no-match"
+        ),
+        "无匹配 `/` 查询按 Enter 必须正常提交而不得卡死"
+    );
+}
+
+#[gpui::test]
+fn steer_fallback_badge_appears_only_when_agent_lacks_live_steer(cx: &mut TestAppContext) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |view, window, cx| {
+            view.agents = vec![agent("codex", true, false)];
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.set_value("steer content", window, cx);
+            });
+            if let Some(session) = view.sessions.get_mut("s1") {
+                session.lifecycle = TurnLifecycleState::Running;
+                session.behavior = ActiveTurnBehavior::Steer;
+            }
+            cx.notify();
+        })
+        .expect("set running steer");
+    settle_frames(visual);
+    assert!(
+        visual.debug_bounds("composer-steer-fallback").is_some(),
+        "unsupported live steer must show fallback badge"
+    );
+    handle
+        .update(cx, |view, _window, cx| {
+            view.agents = vec![agent("codex", true, true)];
+            cx.notify();
+        })
+        .expect("support live steer");
+    settle_frames(visual);
+    assert!(
+        visual.debug_bounds("composer-steer-fallback").is_none(),
+        "supported live steer must hide fallback badge"
+    );
+}
+
+#[gpui::test]
+fn stats_popover_renders_four_segment_context_composition(cx: &mut TestAppContext) {
+    let handle = open_composer_at(cx, 1280.0, 720.0);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |view, _window, cx| {
+            if let Some(session) = view.current_session_mut() {
+                session.state.stats.used_context_tokens = 40_000;
+                session.state.stats.context_window_limit = 100_000;
+            }
+            view.menu = ComposerMenu::Stats;
+            cx.notify();
+        })
+        .expect("open stats popover");
+    settle_frames(visual);
+    assert!(
+        visual.debug_bounds("composer-context-segments").is_some(),
+        "stats popover must render the 4-segment context composition"
+    );
+}
+
+#[test]
+fn running_send_and_border_colors_follow_semantic_palette() {
+    use soxu_protocol::{ActiveTurnBehavior, TurnLifecycleState};
+    use soxu_ui::Icon;
+
+    let palette = crate::theme::gpui_colors::Palette::dark();
+    let (icon, bg, fg) = super::controls::send_look(
+        TurnLifecycleState::Running,
+        false,
+        ActiveTurnBehavior::Steer,
+        &palette,
+    );
+    assert_eq!(icon, Icon::Zap);
+    assert_eq!(bg, palette.semantic_running);
+    assert_eq!(fg, palette.action_on_inverse);
+
+    let (icon, bg, fg) = super::controls::send_look(
+        TurnLifecycleState::Running,
+        false,
+        ActiveTurnBehavior::Interrupt,
+        &palette,
+    );
+    assert_eq!(icon, Icon::OctagonX);
+    assert_eq!(bg, palette.semantic_danger);
+    assert_eq!(fg, palette.action_on_inverse);
+
+    let (icon, bg, fg) = super::controls::send_look(
+        TurnLifecycleState::Running,
+        false,
+        ActiveTurnBehavior::Queue,
+        &palette,
+    );
+    assert_eq!(icon, Icon::ArrowUp);
+    assert_eq!(bg, palette.action_inverse);
+    assert_eq!(fg, palette.action_on_inverse);
+
+    let snapshot = |behavior| super::render::ViewSnapshot {
+        geometry: crate::composer::metrics::ComposerGeometry {
+            content_width: 760.0,
+            gutter: 16.0,
+            show_permission_label: true,
+        },
+        phase: TurnLifecycleState::Running,
+        draft_empty: false,
+        behavior,
+        active_known: true,
+        supports_live_steer: true,
+        can_send: true,
+        menu: ComposerMenu::None,
+        permission: crate::composer::PermissionState::default(),
+        stats: soxu_protocol::SessionTelemetryStats::default(),
+        agents: Vec::new(),
+        models: Vec::new(),
+        agent_id: String::new(),
+        model_id: String::new(),
+        thinking: None,
+        handoff_active: false,
+        switch_pending: false,
+    };
+    assert_eq!(
+        super::controls_right::running_mode_border(&snapshot(ActiveTurnBehavior::Steer), &palette),
+        Some(palette.semantic_running)
+    );
+    assert_eq!(
+        super::controls_right::running_mode_border(
+            &snapshot(ActiveTurnBehavior::Interrupt),
+            &palette
+        ),
+        Some(palette.semantic_danger)
+    );
+    assert_eq!(
+        super::controls_right::running_mode_border(&snapshot(ActiveTurnBehavior::Queue), &palette),
+        None
     );
 }

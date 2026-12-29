@@ -86,6 +86,8 @@ impl TimelineView {
             self.collapse_started.clear();
             self.quote.clear();
             self.live_steps_expanded = false;
+            self.extras.context_menu = None;
+            self.extras.message_bounds.clear();
         } else {
             self.expanded.retain(|row_id, _| live_rows.contains(row_id));
             self.collapsibles
@@ -116,7 +118,14 @@ impl TimelineView {
                 }
             });
             self.card_focuses.retain(|key, _| {
-                for prefix in ["checkpoint:", "tool-head:", "tool-copy:", "generic-card:"] {
+                for prefix in [
+                    "checkpoint:",
+                    "tool-head:",
+                    "tool-copy:",
+                    "generic-card:",
+                    "message-row:",
+                    "msg-action:",
+                ] {
                     if let Some(value) = key.strip_prefix(prefix) {
                         return value
                             .split(':')

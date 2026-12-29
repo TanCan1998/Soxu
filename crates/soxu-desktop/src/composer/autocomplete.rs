@@ -20,7 +20,11 @@ pub enum AutocompleteKind {
     Slash,
     /// `@` 跨代理移交。
     Agent,
-    /// `#` 文件与符号引用（索引未接通时只展示空态）。
+    /// `#` 文件与符号引用。
+    Hash,
+    /// `#` 索引已就绪但当前查询无匹配（保留浮层不关闭）。
+    HashEmpty,
+    /// `#` 文件索引尚未接通（空态说明，不可确认）。
     HashUnavailable,
 }
 
@@ -30,7 +34,7 @@ impl AutocompleteKind {
         match self {
             Self::Slash => "slash",
             Self::Agent => "at-sign",
-            Self::HashUnavailable => "hash",
+            Self::Hash | Self::HashEmpty | Self::HashUnavailable => "hash",
         }
     }
 
@@ -39,9 +43,51 @@ impl AutocompleteKind {
         match self {
             Self::Slash => copy::AUTOCOMPLETE_SLASH_TITLE,
             Self::Agent => copy::AUTOCOMPLETE_AGENT_TITLE,
+            Self::Hash | Self::HashEmpty => {
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashTitle")
+            }
             Self::HashUnavailable => copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
         }
     }
+
+    /// 是否可键盘确认。
+    pub fn is_selectable(self) -> bool {
+        matches!(self, Self::Slash | Self::Agent | Self::Hash)
+    }
+}
+
+/// 补全候选项的语义目标（与 `rows` 一一对齐）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutocompleteTarget {
+    /// 内置斜杠命令。
+    Command,
+    /// 已发现技能项。
+    Skill,
+    /// 代理移交目标。
+    Agent,
+    /// 工作区文件引用。
+    File {
+        /// 仓库相对路径。
+        path: String,
+    },
+    /// 代码符号引用。
+    Symbol {
+        /// 符号名。
+        name: String,
+        /// 所在文件路径。
+        path: String,
+    },
+}
+
+/// 补全索引：由壳层按当前工作区与遥测投影注入的纯内存快照。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutocompleteIndex {
+    /// 当前工作区可见文件路径。
+    pub files: Vec<String>,
+    /// 已发现技能项：`(命令名, 说明)`。
+    pub skills: Vec<(String, String)>,
+    /// 符号目录（只读 `SymbolCatalog`）。
+    pub symbols: crate::search::SymbolCatalog,
 }
 
 /// 一次补全会话：类别、查询串、选中下标与行集合（`(值, 说明)`）。
@@ -55,12 +101,14 @@ pub struct Autocomplete {
     pub selected: usize,
     /// 候选行：`(插入值, 说明)`。
     pub rows: Vec<(String, String)>,
+    /// 候选语义目标（与 `rows` 对齐；空态不可选项为空）。
+    pub targets: Vec<AutocompleteTarget>,
 }
 
 impl Autocomplete {
-    /// 是否可选中确认：`#` 空态只是说明块，绝不进入候选索引集合。
+    /// 是否可选中确认：空态只是说明块，且没有任何候选行时绝不吞掉确认键。
     pub fn is_selectable(&self) -> bool {
-        self.kind != AutocompleteKind::HashUnavailable
+        self.kind.is_selectable() && !self.rows.is_empty()
     }
 
     /// 展示行数（最多 [`AUTOCOMPLETE_MAX_ROWS`]）。
@@ -75,6 +123,11 @@ impl Autocomplete {
             .map(|(value, _)| value.as_str())
     }
 
+    /// 当前选中行的语义目标。
+    pub fn selected_target(&self) -> Option<&AutocompleteTarget> {
+        self.targets.get(self.selected)
+    }
+
     /// 选中行的无障碍标签。
     pub fn aria_label(&self) -> String {
         match self.selected_value() {
@@ -84,32 +137,86 @@ impl Autocomplete {
     }
 }
 
-/// 从当前草稿推导补全会话；无匹配或无签名符时返回 `None`。
+/// 从当前草稿推导补全会话（无索引上下文；`#` 给出未接通空态）。
 pub fn compute(text: &str, agents: &[AgentCapabilityDescriptor]) -> Option<Autocomplete> {
+    compute_with_index(text, agents, &AutocompleteIndex::default())
+}
+
+/// 从当前草稿与工作区索引推导补全会话；无签名符或无匹配时返回对应空态。
+pub fn compute_with_index(
+    text: &str,
+    agents: &[AgentCapabilityDescriptor],
+    index: &AutocompleteIndex,
+) -> Option<Autocomplete> {
     let token = text.split_whitespace().last().unwrap_or_default();
     if token.starts_with('/') {
-        let rows = filter_slash_commands(token)
-            .into_iter()
-            .map(|command| (command.name.to_owned(), command.description.to_owned()))
-            .collect::<Vec<_>>();
-        return (!rows.is_empty()).then(|| Autocomplete {
-            kind: AutocompleteKind::Slash,
-            query: token.to_owned(),
-            selected: 0,
-            rows,
-        });
+        return slash_autocomplete(token, index);
     }
     if token.starts_with('@') {
         let rows = filter_agents(agents, token);
-        return (!rows.is_empty()).then(|| Autocomplete {
+        if rows.is_empty() {
+            return None;
+        }
+        let targets = vec![AutocompleteTarget::Agent; rows.len()];
+        return Some(Autocomplete {
             kind: AutocompleteKind::Agent,
             query: token.to_owned(),
             selected: 0,
             rows,
+            targets,
         });
     }
     if token.starts_with('#') {
-        return Some(Autocomplete {
+        return Some(hash_autocomplete(token, index));
+    }
+    None
+}
+
+fn slash_autocomplete(token: &str, index: &AutocompleteIndex) -> Option<Autocomplete> {
+    let mut rows = filter_slash_commands(token)
+        .into_iter()
+        .map(|command| {
+            (
+                (command.name.to_owned(), command.description.to_owned()),
+                AutocompleteTarget::Command,
+            )
+        })
+        .collect::<Vec<_>>();
+    let needle = token.trim_start_matches('/').to_lowercase();
+    for (name, description) in &index.skills {
+        if rows.len() >= AUTOCOMPLETE_MAX_ROWS {
+            break;
+        }
+        let normalized = if name.starts_with('/') {
+            name.clone()
+        } else {
+            format!("/{name}")
+        };
+        let lower = normalized.to_lowercase();
+        if needle.is_empty()
+            || lower.trim_start_matches('/').contains(&needle)
+            || description.to_lowercase().contains(&needle)
+        {
+            rows.push(((normalized, description.clone()), AutocompleteTarget::Skill));
+        }
+    }
+    if rows.is_empty() {
+        // `/` 无匹配时安全关闭浮层，绝不渲染空壳或吞掉 Enter。
+        return None;
+    }
+    let (rows, targets) = rows.into_iter().unzip();
+    Some(Autocomplete {
+        kind: AutocompleteKind::Slash,
+        query: token.to_owned(),
+        selected: 0,
+        rows,
+        targets,
+    })
+}
+
+fn hash_autocomplete(token: &str, index: &AutocompleteIndex) -> Autocomplete {
+    if index.files.is_empty() && index.symbols.is_empty() {
+        return Autocomplete {
             kind: AutocompleteKind::HashUnavailable,
             query: token.to_owned(),
             selected: 0,
@@ -117,9 +224,53 @@ pub fn compute(text: &str, agents: &[AgentCapabilityDescriptor]) -> Option<Autoc
                 copy::AUTOCOMPLETE_HASH_UNAVAILABLE.to_owned(),
                 copy::AUTOCOMPLETE_HASH_HINT.to_owned(),
             )],
-        });
+            targets: Vec::new(),
+        };
     }
-    None
+    let needle = token.trim_start_matches('#').to_lowercase();
+    let mut rows = Vec::new();
+    let mut targets = Vec::new();
+    for path in &index.files {
+        if rows.len() >= AUTOCOMPLETE_MAX_ROWS {
+            break;
+        }
+        if needle.is_empty() || path.to_lowercase().contains(&needle) {
+            rows.push((path.clone(), String::new()));
+            targets.push(AutocompleteTarget::File { path: path.clone() });
+        }
+    }
+    let remaining = AUTOCOMPLETE_MAX_ROWS.saturating_sub(rows.len());
+    if remaining > 0 {
+        for entry in index.symbols.prefix_matches(&needle, remaining) {
+            rows.push((
+                entry.name().to_owned(),
+                format!("{} ({})", entry.path(), entry.kind().badge()),
+            ));
+            targets.push(AutocompleteTarget::Symbol {
+                name: entry.name().to_owned(),
+                path: entry.path().to_owned(),
+            });
+        }
+    }
+    if rows.is_empty() {
+        return Autocomplete {
+            kind: AutocompleteKind::HashEmpty,
+            query: token.to_owned(),
+            selected: 0,
+            rows: vec![(
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashEmpty").to_owned(),
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashEmptyHint").to_owned(),
+            )],
+            targets: Vec::new(),
+        };
+    }
+    Autocomplete {
+        kind: AutocompleteKind::Hash,
+        query: token.to_owned(),
+        selected: 0,
+        rows,
+        targets,
+    }
 }
 
 /// 过滤已安装代理：`@co` 命中 `codex`，空查询列出全部已安装代理。
@@ -172,7 +323,9 @@ pub fn replace_last_token(current: &str, kind: AutocompleteKind, value: &str) ->
     let replacement = match kind {
         AutocompleteKind::Slash => format!("{value} "),
         AutocompleteKind::Agent => format!("@{value} "),
-        AutocompleteKind::HashUnavailable => return None,
+        AutocompleteKind::Hash
+        | AutocompleteKind::HashEmpty
+        | AutocompleteKind::HashUnavailable => return None,
     };
     let range = last_token_range(current)?;
     Some(format!(
@@ -261,5 +414,85 @@ mod tests {
         assert_eq!(auto.visible_rows(), 1);
         assert!(!auto.is_selectable(), "# 空态说明块不得成为可确认候选");
         assert!(compute("普通指令", &agents).is_none());
+    }
+
+    #[test]
+    fn hash_completion_bridges_files_and_symbols_into_chips() {
+        use crate::search::{SymbolCatalog, SymbolEntry, SymbolKind};
+        let agents = vec![agent("codex", "Codex", true)];
+        let index = AutocompleteIndex {
+            files: vec![
+                "crates/soxu-desktop/src/timeline/view/mod.rs".to_owned(),
+                "docs/guide.md".to_owned(),
+            ],
+            symbols: SymbolCatalog::new(vec![SymbolEntry::new(
+                "render_timeline",
+                SymbolKind::Function,
+                "crates/soxu-desktop/src/timeline/view/render.rs",
+            )]),
+            skills: Vec::new(),
+        };
+        let files = compute_with_index("#timeline", &agents, &index).expect("must match file");
+        assert_eq!(files.kind, AutocompleteKind::Hash);
+        assert!(files.is_selectable());
+        assert_eq!(
+            files.selected_value(),
+            Some("crates/soxu-desktop/src/timeline/view/mod.rs")
+        );
+        assert_eq!(
+            files.selected_target(),
+            Some(&AutocompleteTarget::File {
+                path: "crates/soxu-desktop/src/timeline/view/mod.rs".to_owned()
+            })
+        );
+        let symbols = compute_with_index("#render", &agents, &index).expect("must match symbol");
+        assert_eq!(
+            symbols.selected_target(),
+            Some(&AutocompleteTarget::Symbol {
+                name: "render_timeline".to_owned(),
+                path: "crates/soxu-desktop/src/timeline/view/render.rs".to_owned(),
+            })
+        );
+        let empty = compute_with_index("#zzz-no-hit", &agents, &index).expect("empty state");
+        assert_eq!(empty.kind, AutocompleteKind::HashEmpty);
+        assert!(!empty.is_selectable());
+    }
+
+    #[test]
+    fn slash_completion_aggregates_builtins_and_discovered_skills() {
+        let agents = Vec::new();
+        let index = AutocompleteIndex {
+            skills: vec![
+                ("audit".to_owned(), "Run release audit".to_owned()),
+                ("deploy".to_owned(), "Deploy preview".to_owned()),
+            ],
+            ..AutocompleteIndex::default()
+        };
+        let auto = compute_with_index("/", &agents, &index).expect("slash popup");
+        assert_eq!(auto.kind, AutocompleteKind::Slash);
+        assert!(auto.rows.iter().any(|(value, _)| value == "/plan"));
+        let skill_index = auto
+            .rows
+            .iter()
+            .position(|(value, _)| value == "/audit")
+            .expect("discovered skill must be listed");
+        assert_eq!(
+            auto.targets.get(skill_index),
+            Some(&AutocompleteTarget::Skill)
+        );
+        let filtered = compute_with_index("/dep", &agents, &index).expect("skill filter");
+        assert_eq!(filtered.selected_value(), Some("/deploy"));
+        assert!(
+            compute_with_index("/xyz-no-match", &agents, &index).is_none(),
+            "无匹配斜杠查询必须安全关闭而不是返回空壳"
+        );
+        let empty_slash = Autocomplete {
+            kind: AutocompleteKind::Slash,
+            query: "/xyz".to_owned(),
+            selected: 0,
+            rows: Vec::new(),
+            targets: Vec::new(),
+        };
+        assert!(!empty_slash.is_selectable(), "空行斜杠候选项不得被确认");
     }
 }

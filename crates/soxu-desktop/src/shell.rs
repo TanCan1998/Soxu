@@ -146,6 +146,8 @@ pub struct WorkbenchShell {
     sidebar_rows: Vec<SidebarRow>,
     /// 命令面板纯内存目录。
     catalog: SearchCatalog,
+    /// 只读符号目录（供输入舱 `#` 补全桥接）。
+    symbol_catalog: crate::search::SymbolCatalog,
     /// 守护进程只读投影。
     daemon: DaemonViewState,
     /// 连接句柄；夹具预览路径为 `None`。

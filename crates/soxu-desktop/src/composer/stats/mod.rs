@@ -13,9 +13,14 @@
 
 pub mod popover;
 pub mod ring;
+pub mod segments;
 
 pub use popover::{stats_panel, stats_toggle_row};
 pub use ring::progress_ring;
+pub use segments::{
+    CONTEXT_BAR_HEIGHT_PX, CONTEXT_BAR_WIDTH_PX, ContextBreakdown, ContextComposition,
+    context_composition_bar,
+};
 
 use soxu_protocol::{ContextUsageBand, SessionTelemetryStats};
 

@@ -64,6 +64,7 @@ fn view_with(rows: Vec<TimelineRow>, turns: Vec<TurnSnapshot>) -> TimelineView {
         collapse_started: BTreeMap::new(),
         quote: QuotePopoverState::default(),
         live_steps_expanded: false,
+        extras: super::extras::TimelineExtras::empty(),
     };
     view.rail_focus
         .set_target_count(view.snapshot.turns().len());
@@ -1892,4 +1893,153 @@ fn ask_card_mouse_selection_and_submit_work_under_normal_motion(cx: &mut TestApp
                 && answers.len() == 1
                 && answers[0].selected_option_ids == vec!["opt-temp".to_owned()]
     ));
+}
+
+#[gpui::test]
+fn timestamp_format_switches_between_relative_and_absolute(cx: &mut TestAppContext) {
+    use chrono::TimeZone;
+    use soxu_protocol::TimestampFormatMode;
+    let base = Utc.timestamp_opt(1_700_000_000, 0).single().expect("ts");
+    let row =
+        TimelineRow::new(9, TimelineRowKind::AssistantMessage, "codex", 1).with_subtitle("done");
+    let snapshot =
+        TimelineSnapshot::new(vec![TurnSnapshot::new(1, 0, "hello", 0)], vec![row], None);
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let (relative, absolute) = window
+        .update(cx, |view, _, cx| {
+            let mut times = crate::timeline::timestamp::RowTimestamps::new();
+            times.insert(9, base);
+            view.set_timestamps(times.clone(), base + chrono::Duration::seconds(125), cx);
+            view.set_timestamp_format(TimestampFormatMode::Relative, cx);
+            let relative = view
+                .formatted_timestamp(9)
+                .expect("assistant row must have relative timestamp");
+            view.set_timestamp_format(TimestampFormatMode::Absolute, cx);
+            let absolute = view
+                .formatted_timestamp(9)
+                .expect("assistant row must have absolute timestamp");
+            assert_eq!(view.timestamp_format(), TimestampFormatMode::Absolute);
+            (relative, absolute)
+        })
+        .expect("timeline window updates");
+    assert_eq!(
+        relative,
+        crate::i18n::tf("timeline.time.minutes_ago", &[("minutes", "2".to_owned())])
+    );
+    assert_eq!(absolute, base.format("%H:%M:%S").to_string());
+    assert_ne!(relative, absolute);
+}
+
+#[gpui::test]
+fn assistant_header_actions_cover_copy_quote_and_checkpoint(cx: &mut TestAppContext) {
+    let summary = crate::timeline::checkpoint::CheckpointSummary::new(1, "abc123", 1, 2, 1);
+    let checkpoint = summary.row(12);
+    let assistant = TimelineRow::new(11, TimelineRowKind::AssistantMessage, "codex", 1)
+        .with_subtitle("**done** text");
+    let mut targets = BTreeMap::new();
+    targets.insert(
+        12,
+        TimelineRowTarget::Checkpoint {
+            checkpoint_id: "ck-1".to_owned(),
+        },
+    );
+    let snapshot = TimelineSnapshot::new_with_targets(
+        vec![TurnSnapshot::new(1, 0, "hello", 0)],
+        vec![assistant, checkpoint],
+        None,
+        targets,
+    );
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let events = capture_timeline_events(&window, cx);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    click_at(visual, "timeline-msg-action-11-0");
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [TimelineEvent::CopyMessage { text }] if text == "done text"
+    ));
+    events.borrow_mut().clear();
+    click_at(visual, "timeline-msg-action-11-2");
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [TimelineEvent::PreviewCheckpoint { checkpoint_id }] if checkpoint_id == "ck-1"
+    ));
+}
+
+#[gpui::test]
+fn message_row_opens_context_menu_by_keyboard(cx: &mut TestAppContext) {
+    let row =
+        TimelineRow::new(7, TimelineRowKind::AssistantMessage, "codex", 1).with_subtitle("copy me");
+    let snapshot =
+        TimelineSnapshot::new(vec![TurnSnapshot::new(1, 0, "hello", 0)], vec![row], None);
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let events = capture_timeline_events(&window, cx);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    let focus = window
+        .update(cx, |view, _, _| view.focus_handle_for_key("message-row:7"))
+        .expect("timeline readable")
+        .expect("message row must be focusable");
+    visual.update(|window, cx| window.focus(&focus, cx));
+    visual.simulate_keystrokes("shift-f10");
+    settle(visual);
+    assert!(
+        visual.debug_bounds("timeline-context-menu").is_some(),
+        "Shift+F10 must open the message context menu"
+    );
+    visual.simulate_keystrokes("enter");
+    settle(visual);
+    assert!(
+        matches!(
+            events.borrow().as_slice(),
+            [TimelineEvent::CopyMessage { text }] if text == "copy me"
+        ),
+        "context menu enter must copy the message"
+    );
+}
+
+#[gpui::test]
+fn context_menu_escape_restores_focus_to_message_row(cx: &mut TestAppContext) {
+    let row =
+        TimelineRow::new(7, TimelineRowKind::AssistantMessage, "codex", 1).with_subtitle("copy me");
+    let snapshot =
+        TimelineSnapshot::new(vec![TurnSnapshot::new(1, 0, "hello", 0)], vec![row], None);
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let events = capture_timeline_events(&window, cx);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    let focus = window
+        .update(cx, |view, _, _| view.focus_handle_for_key("message-row:7"))
+        .expect("timeline readable")
+        .expect("message row must be focusable");
+    visual.update(|window, cx| window.focus(&focus, cx));
+    visual.simulate_keystrokes("shift-f10");
+    settle(visual);
+    assert!(
+        visual.debug_bounds("timeline-context-menu").is_some(),
+        "Shift+F10 must open the message context menu"
+    );
+    let menu_open = window
+        .read_with(visual, |view, cx| {
+            view.extras
+                .context_entities
+                .as_ref()
+                .is_some_and(|entities| entities.popup.read(cx).is_open())
+        })
+        .expect("timeline readable");
+    assert!(menu_open, "menu popup must be open before escape");
+    visual.simulate_keystrokes("escape");
+    settle(visual);
+    assert!(
+        events.borrow().is_empty(),
+        "Esc must dismiss without triggering a message action"
+    );
+    assert!(
+        visual.debug_bounds("timeline-context-menu").is_none(),
+        "Esc must fully unmount the context menu surface"
+    );
+    assert!(
+        visual.update(|window, _| focus.is_focused(window)),
+        "Esc must restore focus to the original message row after PopupSurface finish_close"
+    );
 }

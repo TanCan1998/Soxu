@@ -98,3 +98,158 @@ pub(super) fn checkpoint_request_is_stale(
         || request_workspace(context) != Some(workspace.as_str())
         || request_session(context) != Some(session.as_str())
 }
+
+impl WorkbenchShell {
+    pub(super) fn copy_text_and_toast(
+        &mut self,
+        text: String,
+        toast_key: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.toasts_push_ui(
+            ToastLevel::Info,
+            crate::i18n::LocalizedSource::new(toast_key),
+            None,
+            cx,
+        );
+    }
+
+    pub(super) fn open_checkpoint_preview(
+        &mut self,
+        checkpoint_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts_push_ui(
+            ToastLevel::Info,
+            copy::checkpoint_rewind_source(checkpoint_id.clone()),
+            Some(crate::i18n::LocalizedSource::from_localized(
+                copy::REWIND_PREVIEW_ONLY,
+            )),
+            cx,
+        );
+        self.dispatch_workbench(
+            WorkbenchAction::OpenModal(crate::modals::ModalKind::Rewind),
+            window,
+            cx,
+        );
+        self.dispatch_workbench(
+            WorkbenchAction::RevealCheckpointDiff { checkpoint_id },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_markdown_link(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::right_panel::RightPanelTab;
+        use crate::timeline::link::{LinkTarget, parse_link};
+        match parse_link(&target) {
+            LinkTarget::External => self.toasts_push_ui(
+                ToastLevel::Info,
+                crate::i18n::LocalizedSource::new("timeline.open_link_external"),
+                None,
+                cx,
+            ),
+            LinkTarget::Unsupported => {}
+            LinkTarget::File(link) => {
+                self.state.inspector.visible = true;
+                // 只读检查 Diff 列表：命中后统一交给 `RevealDiff` 完整链路
+                // （`select` + `begin_review` + `LoadDiffReview`），绝不先预置
+                // `PatchState::Loading`，否则 `reveal_diff` 会因补丁“非 Idle”跳过请求。
+                let in_diff = self
+                    .state
+                    .right_panel
+                    .diff
+                    .files
+                    .iter()
+                    .any(|file| file.path() == link.path);
+                if in_diff {
+                    self.dispatch_workbench(
+                        WorkbenchAction::RevealDiff {
+                            path: Some(link.path.clone()),
+                        },
+                        window,
+                        cx,
+                    );
+                    self.toast_file_located(&link, cx);
+                } else {
+                    // 窄屏布局下右栏以抽屉呈现：切到 Files 时同步打开右抽屉。
+                    let narrow = !matches!(
+                        self.current_plan().inspector,
+                        crate::layout::PanelVisibility::Docked
+                    );
+                    if narrow && !self.state.overlay.right_drawer_open() {
+                        self.state
+                            .overlay
+                            .toggle_right_drawer(crate::ui::overlay::FocusReturn::InspectorToggle);
+                    }
+                    self.dispatch_workbench(
+                        WorkbenchAction::ActivateRightPanelTab(RightPanelTab::Files),
+                        window,
+                        cx,
+                    );
+                    self.dispatch_workbench(
+                        WorkbenchAction::SetFileFilter(link.path.clone()),
+                        window,
+                        cx,
+                    );
+                    let rows = self.state.right_panel.file_rows();
+                    if let Some(index) = rows.iter().position(|row| row.path == link.path) {
+                        self.state.right_panel.file_selected = Some(index);
+                    }
+                    let found = self
+                        .state
+                        .right_panel
+                        .visible_file_paths()
+                        .iter()
+                        .any(|path| path == &link.path);
+                    if found {
+                        self.toast_file_located(&link, cx);
+                    } else {
+                        self.toasts_push_ui(
+                            ToastLevel::Warning,
+                            crate::i18n::LocalizedSource::new("timeline.file_not_found"),
+                            Some(
+                                crate::i18n::LocalizedSource::new("timeline.file_not_found_hint")
+                                    .with_raw("path", link.path.clone()),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                self.publish_right_panel(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn toast_file_located(
+        &mut self,
+        link: &crate::timeline::link::FileLink,
+        cx: &mut Context<Self>,
+    ) {
+        let location = match (link.line, link.column) {
+            (Some(line), Some(column)) => format!("{line}:{column}"),
+            (Some(line), None) => line.to_string(),
+            (None, _) => String::new(),
+        };
+        let target = if location.is_empty() {
+            link.path.clone()
+        } else {
+            format!("{}:{location}", link.path)
+        };
+        let title =
+            crate::i18n::LocalizedSource::new("timeline.file_located").with_raw("target", target);
+        let detail = link.line.map(|_| {
+            crate::i18n::LocalizedSource::new("timeline.file_located_line")
+                .with_raw("line", location)
+        });
+        self.toasts_push_ui(ToastLevel::Info, title, detail, cx);
+    }
+}

@@ -3,6 +3,7 @@
 //! 纯解析层（[`parser`]）与高亮层（[`highlight`]）零 GPUI 依赖，可完全单测；
 //! 渲染层（[`MarkdownView`] / [`SelectableText`]）只消费解析结果，渲染期零 I/O。
 
+mod code_block;
 mod highlight;
 mod inline;
 mod parser;

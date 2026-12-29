@@ -128,6 +128,7 @@ fn autocomplete_exposes_localized_lists_and_only_selectable_rows_have_actions(
                         ("first".into(), "First detail".into()),
                         ("second".into(), "Second detail".into()),
                     ],
+                    targets: Vec::new(),
                 };
                 let panel = view.autocomplete_panel(&auto, &palette, cx);
                 assert_eq!(

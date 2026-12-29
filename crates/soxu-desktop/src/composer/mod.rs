@@ -37,7 +37,10 @@ use soxu_protocol::{ContextUsageBand, PermissionTone};
 
 use crate::theme::gpui_colors::Palette;
 
-pub use autocomplete::{Autocomplete, AutocompleteKind};
+pub use autocomplete::{
+    Autocomplete, AutocompleteIndex, AutocompleteKind, AutocompleteTarget, compute,
+    compute_with_index,
+};
 pub use changes::{ActionSink, ChangeSummary, ComposerAction};
 pub use chips::AUTOCOMPLETE_MAX_ROWS;
 pub use chips::{

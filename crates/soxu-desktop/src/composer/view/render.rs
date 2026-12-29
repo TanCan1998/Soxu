@@ -26,6 +26,7 @@ pub(crate) struct ViewSnapshot {
     pub(crate) draft_empty: bool,
     pub(crate) behavior: ActiveTurnBehavior,
     pub(crate) active_known: bool,
+    pub(crate) supports_live_steer: bool,
     pub(crate) can_send: bool,
     pub(crate) menu: ComposerMenu,
     pub(crate) permission: PermissionState,
@@ -37,6 +38,16 @@ pub(crate) struct ViewSnapshot {
     pub(crate) thinking: Option<ThinkingEffort>,
     pub(crate) handoff_active: bool,
     pub(crate) switch_pending: bool,
+}
+
+impl ViewSnapshot {
+    /// 是否处于运行中 Steer 且当前代理不支持热纠偏的降级态。
+    pub(crate) fn steer_fallback_active(&self) -> bool {
+        self.phase == TurnLifecycleState::Running
+            && !self.draft_empty
+            && self.behavior == ActiveTurnBehavior::Steer
+            && !self.supports_live_steer
+    }
 }
 
 impl ComposerView {
@@ -54,6 +65,7 @@ impl ComposerView {
             draft_empty,
             behavior: current.map_or(ActiveTurnBehavior::Queue, |session| session.behavior),
             active_known: current.is_some(),
+            supports_live_steer: self.supports_live_steer(),
             can_send,
             menu: self.menu,
             permission: current
@@ -189,6 +201,7 @@ impl Render for ComposerView {
         }
 
         let composer_placeholder = snap.draft_empty.then(crate::composer::text::placeholder);
+        let mode_border = super::controls_right::running_mode_border(&snap, &palette);
         let mut frame = div()
             .debug_selector(|| "composer-frame".into())
             .relative()
@@ -197,11 +210,12 @@ impl Render for ComposerView {
             .w(px(geometry.content_width))
             .bg(palette.surface_composer)
             .border_1()
-            .border_color(if focused {
+            .border_color(mode_border.unwrap_or(if focused {
                 palette.border_strong
             } else {
                 palette.border_subtle
-            })
+            }))
+            .when(mode_border.is_some(), |frame| frame.border_2())
             .rounded(px(radius::RADIUS_COMPOSER_PX));
 
         if !chips.is_empty() {
@@ -236,6 +250,9 @@ impl Render for ComposerView {
                     })
                     .child(TextEditor::new("composer-editor", self.editor())),
             )
+            .when(snap.steer_fallback_active(), |frame| {
+                frame.child(super::controls_right::steer_fallback_notice(&palette))
+            })
             .child(self.control_row(&snap, &palette, cx))
             .child(self.footer_row(&snap, &palette, cx));
 

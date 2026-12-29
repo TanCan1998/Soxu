@@ -240,10 +240,15 @@ fn permission_icon(tone: PermissionTone) -> Icon {
     }
 }
 
-/// 四态主键外观：`(图标, 底色, 前景色)`。
+/// 运行中投递模式的三态主键外观：`(图标, 底色, 前景色)`。
+///
+/// - `Steer`：电光蓝 + 闪电图标（不支持热纠偏时仍由降级徽标说明将中断续接）；
+/// - `Interrupt`：语义红 + 打断图标；
+/// - `Queue`：默认纯白箭头（克制边框由外框负责）。
 pub(super) fn send_look(
     phase: TurnLifecycleState,
     draft_empty: bool,
+    behavior: soxu_protocol::ActiveTurnBehavior,
     palette: &Palette,
 ) -> (Icon, Hsla, Hsla) {
     match phase {
@@ -257,6 +262,23 @@ pub(super) fn send_look(
             palette.action_inverse,
             palette.action_on_inverse,
         ),
+        TurnLifecycleState::Running => match behavior {
+            soxu_protocol::ActiveTurnBehavior::Steer => (
+                Icon::Zap,
+                palette.semantic_running,
+                palette.action_on_inverse,
+            ),
+            soxu_protocol::ActiveTurnBehavior::Interrupt => (
+                Icon::OctagonX,
+                palette.semantic_danger,
+                palette.action_on_inverse,
+            ),
+            soxu_protocol::ActiveTurnBehavior::Queue => (
+                Icon::ArrowUp,
+                palette.action_inverse,
+                palette.action_on_inverse,
+            ),
+        },
         _ if draft_empty => (
             Icon::ArrowUp,
             palette.action_disabled_bg,
