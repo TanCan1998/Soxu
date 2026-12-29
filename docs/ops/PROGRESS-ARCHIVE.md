@@ -730,3 +730,25 @@ PR `#424`–`#426` 按下列顺序合入 `main`。三项均有本地独立只读
 本波未执行全仓 43 块 Overview/Attestation（按 [L-004](LESSONS-DETAILS.md#l-004) 规避宿主截断），收口仅限 AOCI 机器治理与正式增量条目维护，不作为完整系统认知认证。
 
 `#305`、`#307`、`#308`、`#309`、`#155`、`#210` 保持开放。自动化与三平台 CI 不替代物理 90Hz+、读屏、原生中文 IME、Windows 原生 UIA、物理字形连字、真机 PTY 滚动保位与跨平台人工实机；终端滚动区/全屏 TUI、256 色与真彩色仍未支持；`timestamp_format` 仍为持久化占位；PWA 长时观测与 SQLite `VACUUM` 策略仍待后续专项与用户裁决；`#295` 发版授权、M3 `Execute*` 写授权与 `#245` 上游 ConPTY 接口均不在本波范围。
+
+## 2026-12-29
+
+Wave U1–U4 六个 PR 已按顺序合入 `main`，Wave U5（任务单 `#440`）由本波收口。以下六项均有 PR CI `completed/success`（含三平台 Rust、Format、Emoji/Privacy、Detect Scope 与 `CI Gate`；PWA 仅在范围跳过）。
+
+| PR | 合入 SHA | 锁定 SHA（head） | PR CI | 交付 |
+| :--- | :--- | :--- | :--- | :--- |
+| `#429` | `3fdde24981144064dc6f3ef8ecd6b87442a848bb` | `269bf9e7a212bb0f1db1b39ed82b76b8442781f0` | 7 success + 1 skipped | Wave U1 / `#428`：`soxu-ui` Button 三档尺寸与交互色、Palette 柔底柔边、Badge 柔底、Dialog flush、Collapsible 箭头旋转、PopupSurface 圆角档；桌面审批卡色值、ToolCard 两段式结构、时间线与输入舱 760px 同轴、40px 按钮裁切清零、Settings 双框消除、主题过渡断连修复 |
+| `#431` | `c1f5a35c6aeb48d86d3da4d223f57fe4b9423de2` | `8aed30f0dda12e19ffac93d8a2a568d04cf1baaf` | 8/8 success | Wave U2 / `#430`：协议 `SurfaceMaterial` 四档（默认 `MicaAlt`）与 material 令牌；`soxu-ui` 材质合成、WCAG AA 对比度补偿与双层光影；Windows Mica/MicaAlt 映射、非 Windows 降级 `Blurred`；Framed Paper 纸面浮岛（6px / `<640px` 2px、右栏描边扣除）与设置材质卡片持久化 |
+| `#434` | `baa565d42ce7a55855c2f8e83831dc354ee3d199` | `e042eeb07dff714d686ccf5a8096ea9c98d86d21` | 7 success + 1 skipped | Wave U3-B / `#433`：四栏比例与 4/8 间距精致化；TreeRow 稳定焦点/Enter-Space/密度行高；TabStrip 材质感知；路径脱敏混合斜杠与盘符统一；设置与 Diff 工具栏长函数拆分 |
+| `#435` | `80adb63f57cd577e46a64b1fd2720de660b0706f` | `0b5713970c03edb48d2208ca04c8a3dfc0d4c976` | 7 success + 1 skipped | Wave U3-A / `#432`：动效微交互体系（缓动、主题过渡、脉冲/折叠/图标旋变、Toast 与 Tooltip）、`Skeleton` 骨架屏原语、Wave U1/U2 审查 P2 项与控件视觉润色 |
+| `#439` | `c421636f57e439344e5edc5872d3c272f0eb3a9a` | `6f2dd262055bafc9bb6d00154675bdfd7360a978` | 7 success + 1 skipped | Wave U4-B / `#437`：万行级虚拟化 Diff（50,000 行上限、视口切片/折叠、共享横向滚动与粘性行号槽）、Skeleton 加载态、左栏/页签条/Diff 上下文菜单、Pinned 分区与恢复卡、Statusbar 设备/路由/seq 交互；`PopupSurface` 取焦重试与 `begin_close` 还焦、`#[path]` 测试真实挂载 |
+| `#438` | `fe1ccf7d5b643e3e01a4ca6187341569d01de295` | `7fd20c9917a00dd35095b90202b038cc6ec8927f` | 8/8 success | Wave U4-A / `#436`：Markdown 代码块语言头/复制/文件链接定位；时间线品牌图标、悬停操作簇、ContextMenu 与时间戳格式切换；选区复制/引用拆分；输入舱补全与全局快捷键 `Ctrl/Cmd+N/B/J/K`、`Ctrl/Cmd+Shift+A/M` 焦点守卫 |
+
+**Wave U5（`#440`）交付与验证证据**：
+
+- **矩阵回归**（`crates/soxu-desktop/src/shell/tests/wave_u5_matrix.rs`，挂入 `shell/tests/mod.rs`）：6 个 `#[gpui::test]` 覆盖 4 视口（`1280×720`/`1120×720`/`800×600`/`800×480`）× 4 材质（`Solid`/`Mica`/`MicaAlt`/`Acrylic`）× 双主题（Dark/Light）× 双动效（`reduce_motion=false/true`）共 64 组合的 Titlebar/Statusbar/Sidebar/LeftDrawer/中栏纸面浮岛（Solid 零间隙、毛玻璃 6px 与 `<640px` 2px）/RightPanel/RightDrawer 落位、不重叠与不越界；连续多帧 `simulate_next_frame == 0` 与 `redraw::renders` 静止；输入舱局部编辑与运行态侧栏更新不击穿静态兄弟 `.cached()` 视图；Tab 焦点环绕、`Ctrl/Cmd+K` 开关与还焦、设置模态 Tab 不逃逸与 Esc 还焦、窄视口左抽屉焦点守卫。`cargo test -p soxu-desktop --lib --locked --jobs 2 shell::tests::wave_u5_matrix`：6 passed。
+- **Gallery `Skeleton` 覆盖**：`crates/soxu-ui/examples/gallery/wave_a2.rs` 在高刷原语分组展示 `Skeleton` 主条/次条/圆头像样例，`gallery/tests.rs` 验证尺寸、落位与减弱动效下保留占位；`cargo test -p soxu-ui --examples --locked --jobs 2`：14 passed。
+- **Windows 11 隔离实机冒烟**：使用 `cargo build -p soxu-desktop --bin soxu-desktop --locked --jobs 2` 构建的 debug 可执行文件，在 `%TEMP%/soxu-u5-smoke-<随机>` 隔离目录中以 `SOXU_PREVIEW_APPDATA=<隔离目录>/appdata`、`--preview-fixture crates/soxu-desktop/tests/fixtures/session-preview.json` 与 `SOXU_FRAME_LOG=<隔离目录>/frames.tsv` 启动两次。真实窗口 `Zed::Window` 标题 `Soxu` 分别于 `583 ms` / `623 ms` 创建；`SOXU_FRAME_LOG` 首帧 `t_ms=262.84` / `262.99`、渲染 `cpu_ms=12.54` / `12.04`；首屏 3 帧在 `t_ms=527.79` / `548.24` 内收敛（平均帧间隔 `132.47` / `142.62 ms`，最大 `251.63` / `259.44 ms`，平均渲染耗时 `6.40` / `6.21 ms`）；`t+3s` 与 `t+7s` 采样数均为 3，即约 7 秒空闲窗口内新增帧采样为 0（空闲期重绘 0 fps）。经 `WM_CLOSE` 优雅关闭，进程退出码 `0`、无 panic、无残留进程；隔离偏好目录写入文件数为 0，临时目录与脚本均已删除，未提交二进制/日志/截图。
+- **决策与经验**：`docs/ops/DECISIONS.md` 与 `docs/ops/decisions/architecture.md` 新增 ADR-020（四档表面材质、Windows 11 默认 `MicaAlt`、跨平台 `Blurred` 降级、Framed Paper 几何、WCAG AA 对比度守恒与双层光影防黑描边）；`docs/ops/LESSONS.md`/`LESSONS-DETAILS.md` 沉淀 `L-056`–`L-059`（`#[path]` 测试挂载、`.opacity(0)` 可聚焦按钮、`PopupSurface` `restore`+`begin_close`、跨平台原生依赖源码白盒核查）并归档 4 条低活跃旧条目维持活跃表 25 条上限。
+
+**边界（诚实保留）**：上述自动化与 Windows 隔离实机冒烟不替代物理原生中文 IME 候选窗、读屏与 Windows 原生 UIA、物理 90Hz+ 与物理字形连字、macOS/Linux `Blurred` 真实叠层及非 Windows 毛玻璃人工视觉验收；`#305`、`#307`、`#308`、`#309` 保持开放；物理与跨平台人工真机验证项继续作为未闭合边界保留，不虚标为已验收。本波严格按 Owned Paths 未修改 `Cargo.toml`、`Cargo.lock`、`design-system/soxu/preview.html`、`aoci*`、`.aoci/**`，AOCI 增量维护待稳定后单独收口。
