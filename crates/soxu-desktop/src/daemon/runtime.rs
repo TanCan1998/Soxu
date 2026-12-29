@@ -103,13 +103,7 @@ pub struct DaemonConnection {
 impl DaemonConnection {
     #[cfg(test)]
     pub(crate) fn recording() -> (Self, impl FnMut() -> Option<RecordedRequest>) {
-        let (commands, mut receiver) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
-        let connection = Self {
-            commands,
-            thread: None,
-            request_ids: RequestIdGenerator::default(),
-            locale: Arc::new(SharedLocale::new(crate::i18n::runtime_locale())),
-        };
+        let (connection, mut receiver) = Self::test_channel(COMMAND_CHANNEL_CAPACITY);
         (connection, move || match receiver.try_recv().ok()? {
             WorkerCommand::Request {
                 request_id,
@@ -120,6 +114,18 @@ impl DaemonConnection {
             }),
             _ => None,
         })
+    }
+
+    #[cfg(test)]
+    fn test_channel(capacity: usize) -> (Self, mpsc::Receiver<WorkerCommand>) {
+        let (commands, receiver) = mpsc::channel(capacity);
+        let connection = Self {
+            commands,
+            thread: None,
+            request_ids: RequestIdGenerator::default(),
+            locale: Arc::new(SharedLocale::new(crate::i18n::runtime_locale())),
+        };
+        (connection, receiver)
     }
 
     /// 启动后台连接线程，返回句柄与 UI 侧更新接收端。
@@ -228,14 +234,20 @@ impl DaemonConnection {
 
     fn enqueue(&self, operation: WorkerRequest) -> Result<String, RequestError> {
         let request_id = self.request_ids.next_id();
-        match self.commands.try_send(WorkerCommand::Request {
+        self.try_send(WorkerCommand::Request {
             request_id: request_id.clone(),
             operation,
-        }) {
-            Ok(()) => Ok(request_id),
-            Err(mpsc::error::TrySendError::Full(_)) => Err(RequestError::channel_full()),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(RequestError::thread_closed()),
-        }
+        })?;
+        Ok(request_id)
+    }
+
+    fn try_send(&self, command: WorkerCommand) -> Result<(), RequestError> {
+        self.commands
+            .try_send(command)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => RequestError::channel_full(),
+                mpsc::error::TrySendError::Closed(_) => RequestError::thread_closed(),
+            })
     }
 
     /// 同步后台 worker 使用的界面语言（语言切换时由壳层调用）。
@@ -243,9 +255,14 @@ impl DaemonConnection {
         self.locale.set(locale);
     }
 
-    /// 请求立即重连（清空退避阶梯）；用于用户显式重试。
-    pub fn request_reconnect(&self) {
-        let _ = self.commands.try_send(WorkerCommand::ReconnectNow);
+    /// 只在后台仍接收命令时允许重连；暂时队列满由投递结果处理。
+    pub fn can_reconnect(&self) -> bool {
+        !self.commands.is_closed()
+    }
+
+    /// 非阻塞提交重连请求（清空退避阶梯），通道满或关闭时返回失败。
+    pub fn request_reconnect(&self) -> Result<(), RequestError> {
+        self.try_send(WorkerCommand::ReconnectNow)
     }
 
     /// 通知后台线程退出。
@@ -271,5 +288,33 @@ impl DaemonConnection {
 impl Drop for DaemonConnection {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_distinguishes_queued_full_and_closed_commands() {
+        let (connection, mut commands) = DaemonConnection::test_channel(1);
+        assert!(connection.can_reconnect());
+        assert_eq!(connection.request_reconnect(), Ok(()));
+        assert!(connection.can_reconnect(), "队列暂满不等于 worker 已退出");
+        assert_eq!(
+            connection.request_reconnect(),
+            Err(RequestError::channel_full())
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(WorkerCommand::ReconnectNow)
+        ));
+        assert_eq!(connection.request_reconnect(), Ok(()));
+        commands.close();
+        assert!(!connection.can_reconnect());
+        assert_eq!(
+            connection.request_reconnect(),
+            Err(RequestError::thread_closed())
+        );
     }
 }

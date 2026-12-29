@@ -1,7 +1,9 @@
 //! 副作用执行与动作派发。
 
 use super::*;
+use crate::daemon::RequestError;
 use crate::i18n::text::shell as copy;
+use crate::i18n::{LocalizedSource, MsgKey};
 
 impl WorkbenchShell {
     /// 纯逻辑切片：当前连接状态（供测试与视图消费）。
@@ -9,11 +11,30 @@ impl WorkbenchShell {
         &self.daemon.status
     }
 
-    /// 请求立即重连。
-    pub fn retry_daemon_connection(&self) {
-        if let Some(connection) = &self.connection {
-            connection.request_reconnect();
-        }
+    /// 只在命令实际入队后显示「已请求重连」，否则展示本地化的失败原因。
+    fn retry_daemon_connection(&mut self, cx: &mut Context<Self>) {
+        let result = self
+            .connection
+            .as_ref()
+            .ok_or_else(RequestError::thread_closed)
+            .and_then(DaemonConnection::request_reconnect);
+        let (level, title, detail) = match result {
+            Ok(()) => (
+                ToastLevel::Info,
+                LocalizedSource::from_localized(copy::RECONNECT_REQUESTED),
+                Some(LocalizedSource::from_localized(
+                    copy::RECONNECT_PENDING_HINT,
+                )),
+            ),
+            Err(error) => (
+                ToastLevel::Danger,
+                error.summary_source(),
+                (error == RequestError::thread_closed()).then(|| {
+                    LocalizedSource::new(MsgKey::DiagnosticsReconnectUnavailable.as_str())
+                }),
+            ),
+        };
+        self.toasts_push_ui(level, title, detail, cx);
     }
 
     /// 纯逻辑切片：按当前覆盖层取有效 key context。
@@ -132,17 +153,7 @@ impl WorkbenchShell {
                     self.request_resize_pty(columns, rows, cx);
                 }
                 Effect::InspectScript { run_id } => self.request_inspect_script(run_id, cx),
-                Effect::ReconnectDaemon => {
-                    self.retry_daemon_connection();
-                    self.toasts_push_ui(
-                        ToastLevel::Info,
-                        crate::i18n::LocalizedSource::from_localized(copy::RECONNECT_REQUESTED),
-                        Some(crate::i18n::LocalizedSource::from_localized(
-                            copy::RECONNECT_PENDING_HINT,
-                        )),
-                        cx,
-                    );
-                }
+                Effect::ReconnectDaemon => self.retry_daemon_connection(cx),
                 Effect::SyncTheme(_)
                 | Effect::SyncLocale(_)
                 | Effect::ApplyPreferences
@@ -202,17 +213,7 @@ impl WorkbenchShell {
                     self.request_resize_pty(columns, rows, cx);
                 }
                 Effect::InspectScript { run_id } => self.request_inspect_script(run_id, cx),
-                Effect::ReconnectDaemon => {
-                    self.retry_daemon_connection();
-                    self.toasts_push_ui(
-                        ToastLevel::Info,
-                        crate::i18n::LocalizedSource::from_localized(copy::RECONNECT_REQUESTED),
-                        Some(crate::i18n::LocalizedSource::from_localized(
-                            copy::RECONNECT_PENDING_HINT,
-                        )),
-                        cx,
-                    );
-                }
+                Effect::ReconnectDaemon => self.retry_daemon_connection(cx),
                 Effect::SyncTheme(_)
                 | Effect::SyncLocale(_)
                 | Effect::ApplyPreferences

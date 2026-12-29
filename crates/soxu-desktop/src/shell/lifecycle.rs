@@ -280,9 +280,13 @@ impl WorkbenchShell {
                     })
                     .is_ok();
                 if !alive {
-                    break;
+                    return;
                 }
             }
+            let _ = this.update_in(window, |shell, _, cx| {
+                // worker 结束时可能没有新的状态事件，但不能留下仍可点的重连按钮。
+                shell.sync_chrome(cx);
+            });
         })
         .detach();
     }

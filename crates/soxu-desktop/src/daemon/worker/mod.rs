@@ -100,9 +100,11 @@ pub(crate) struct WorkerConfig {
 /// 后台线程入口（阻塞直到收到 shutdown 或 UI 通道关闭）。
 pub(crate) fn run(
     config: WorkerConfig,
-    mut commands: mpsc::Receiver<WorkerCommand>,
+    commands: mpsc::Receiver<WorkerCommand>,
     updates: mpsc::Sender<DaemonUpdate>,
 ) {
+    // 局部绑定先于更新发送端释放，确保 UI 看到更新流结束时命令通道已关闭。
+    let mut commands = commands;
     let _locale_guard = crate::i18n::bind_worker_locale(config.locale.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -112,6 +114,7 @@ pub(crate) fn run(
         Err(error) => {
             let mut status = DaemonStatus::offline();
             status.set_error_source(copy::daemon::runtime_build_failed_source(error));
+            commands.close();
             let _ = updates.try_send(DaemonUpdate::Status(status));
             return;
         }

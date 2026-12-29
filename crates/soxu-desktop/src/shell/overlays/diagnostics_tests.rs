@@ -3,6 +3,7 @@
 use super::*;
 
 mod connection_generation_tests;
+mod reconnect_tests;
 use crate::daemon::{
     ConnectionState, DaemonConnection, DaemonStatus, DaemonUpdate, RequestOutcome, WorkerRequest,
 };
