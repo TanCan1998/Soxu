@@ -29,16 +29,7 @@ fn allowed(
     endpoint: &DaemonEndpoint,
     disabled: Option<&OsStr>,
 ) -> bool {
-    desktop
-        && !testing
-        && !preview
-        && endpoint.is_loopback()
-        && !disabled.is_some_and(|value| {
-            matches!(
-                value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
+    desktop && !testing && !preview && endpoint.is_loopback() && disabled.is_none()
 }
 
 /// 注入候选路径而非全局环境，测试不污染其他进程或并行测试。
@@ -71,17 +62,20 @@ fn locate(
     ))
 }
 
-fn feature_value(explicit: Option<OsString>) -> OsString {
-    explicit
-        .filter(|value| !value.to_string_lossy().trim().is_empty())
-        .unwrap_or_else(|| {
-            DaemonFeature::ALL
-                .into_iter()
-                .map(DaemonFeature::token)
-                .collect::<Vec<_>>()
-                .join(",")
-                .into()
-        })
+fn default_features() -> OsString {
+    DaemonFeature::ALL
+        .into_iter()
+        .map(DaemonFeature::token)
+        .collect::<Vec<_>>()
+        .join(",")
+        .into()
+}
+
+/// `Some` 表示用户明确配置，留给子进程原样继承（包括空值）。
+fn configure_features(command: &mut Command, explicit: Option<OsString>) {
+    if explicit.is_none() {
+        command.env(FEATURES_ENV, default_features());
+    }
 }
 
 fn log_file() -> Option<File> {
@@ -106,8 +100,8 @@ fn launch(endpoint: &DaemonEndpoint) -> Result<Child, LocalizedSource> {
     command
         .arg("--listen")
         .arg(endpoint.addr())
-        .env(FEATURES_ENV, feature_value(std::env::var_os(FEATURES_ENV)))
         .stdin(Stdio::null());
+    configure_features(&mut command, std::env::var_os(FEATURES_ENV));
     if let Some(log) = log_file() {
         command.stdout(log.try_clone().map_or_else(|_| Stdio::null(), Stdio::from));
         command.stderr(Stdio::from(log));
@@ -244,7 +238,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gate_rejects_tests_preview_remote_and_disable_tokens() {
+    fn gate_rejects_tests_preview_remote_and_any_disable_value() {
         let local = DaemonEndpoint::local();
         let ipv6 = DaemonEndpoint::parse("[::1]:7698").expect("IPv6");
         let remote = DaemonEndpoint::parse("192.0.2.1:7698").expect("远端地址");
@@ -254,7 +248,7 @@ mod tests {
         assert!(!allowed(true, true, false, &local, None));
         assert!(!allowed(true, false, true, &local, None));
         assert!(!allowed(true, false, false, &remote, None));
-        for token in ["1", "true", " YES ", "on"] {
+        for token in ["1", "true", " YES ", "on", "", " ", "0", "arbitrary"] {
             assert!(!allowed(
                 true,
                 false,
@@ -263,7 +257,6 @@ mod tests {
                 Some(OsStr::new(token))
             ));
         }
-        assert!(allowed(true, false, false, &local, Some(OsStr::new("0"))));
         assert!(!Autostart::new(true, &local).enabled);
     }
 
@@ -323,8 +316,13 @@ mod tests {
     #[test]
     fn default_features_are_complete_and_explicit_value_is_preserved() {
         let expected = "managed_scripts,schedules,heartbeats,controlled_pty,workspace_diff,workspace_file_tree,workspace_registry,environment_diagnostics,native_history_listing";
-        assert_eq!(feature_value(None), expected);
-        assert_eq!(feature_value(Some("".into())), expected);
-        assert_eq!(feature_value(Some(" schedules ".into())), " schedules ");
+        let mut command = Command::new(BIN_NAME);
+        configure_features(&mut command, None);
+        assert_eq!(command.get_envs().collect::<Vec<_>>(), [(OsStr::new(FEATURES_ENV), Some(OsStr::new(expected)))]);
+        for value in ["", "  ", " schedules "] {
+            let mut command = Command::new(BIN_NAME);
+            configure_features(&mut command, Some(value.into()));
+            assert!(command.get_envs().next().is_none(), "显式值必须原样继承：{value:?}");
+        }
     }
 }
