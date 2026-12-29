@@ -48,7 +48,9 @@ impl TimelineView {
             (TimelineRowKind::Checkpoint, _) => base
                 .items_center()
                 .child(self.checkpoint_row(row, None, palette, cx)),
-            (TimelineRowKind::LiveSteps, _) => base.child(self.live_steps_row(row, palette, cx)),
+            (TimelineRowKind::LiveSteps, _) => {
+                base.child(self.live_steps_row(window, row, palette, cx))
+            }
             (TimelineRowKind::ToolCard, Some(TimelineRowTarget::Tool(target))) => base
                 .items_start()
                 .child(self.tool_card(row, expanded, &target, &accent, palette, cx)),

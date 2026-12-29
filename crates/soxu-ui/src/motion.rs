@@ -165,6 +165,11 @@ impl Presence {
     pub fn is_leaving(self) -> bool {
         matches!(self, Self::Leaving(_))
     }
+
+    /// 可见进度：入场按 `ease_out_expo` 归一到 `0..=1`，退场按线性进度返回剩余可见度。
+    pub fn amount(self) -> f32 {
+        self.opacity()
+    }
 }
 
 /// 入场 / 退场计时器：宿主传入目标开关，渲染层只读阶段。
@@ -185,9 +190,13 @@ impl PresenceClock {
     /// 以「关闭」创建时把计时起点前移一个退场时长，使首帧直接是 [`Presence::Hidden`]，
     /// 不会在挂载瞬间闪出一帧退场遮罩。
     pub fn new(open: bool, enter_ms: u64, exit_ms: u64) -> Self {
+        Self::new_at(open, enter_ms, exit_ms, Instant::now())
+    }
+
+    /// 以显式时刻作为计时起点创建计时器（宿主可注入冻结 / 虚拟时钟）。
+    pub fn new_at(open: bool, enter_ms: u64, exit_ms: u64, now: Instant) -> Self {
         let enter = Duration::from_millis(enter_ms);
         let exit = Duration::from_millis(exit_ms);
-        let now = Instant::now();
         Self {
             open,
             since: if open {
@@ -245,7 +254,8 @@ impl PresenceClock {
     }
 }
 
-fn ease_out_expo(t: f32) -> f32 {
+/// `ease_out_expo`：对应设计令牌 `cubic-bezier(0.16, 1.0, 0.3, 1.0)`。
+pub fn ease_out_expo(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t >= 1.0 {
         1.0

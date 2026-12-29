@@ -4,6 +4,8 @@ use gpui::prelude::*;
 use gpui::{Div, Hsla, Window, div, px};
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::assets::Icon;
+use soxu_ui::components::Collapsible;
+use soxu_ui::measure::PrepaintMeasure;
 
 use crate::theme::gpui_colors::Palette;
 use crate::theme::tokens::{radius, spacing};
@@ -33,6 +35,7 @@ impl TimelineView {
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let approval_id = target.approval_id.clone();
+        let card_heights = self.pending_card_heights.clone();
         let risk = if target.high_risk {
             ApprovalRisk::DestructiveRedline
         } else {
@@ -41,7 +44,7 @@ impl TimelineView {
         let border = approval_border(risk, palette);
 
         if let Some(audit) = &target.audit {
-            return self.audit_row(window, row, &approval_id, audit, border, palette, cx);
+            return self.approval_audit_row(window, row, &approval_id, audit, border, palette, cx);
         }
 
         let ui = self
@@ -74,24 +77,11 @@ impl TimelineView {
             cx.notify();
         });
 
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .bg(palette.surface_card)
-            .rounded(px(radius::RADIUS_MD_PX))
-            .border_1()
-            .border_color(border)
-            .px(px(spacing::SPACE_3_PX))
-            .py(px(spacing::SPACE_2_PX))
-            .child(header);
-
-        if !expanded {
-            return card;
-        }
+        let state = self.collapsible_for(row_id, expanded, cx);
+        let mut details = div().flex().flex_col().w_full();
 
         if target.high_risk {
-            card = card.child(
+            details = details.child(
                 div()
                     .mb(px(spacing::SPACE_2_PX))
                     .px(px(spacing::SPACE_2_PX))
@@ -131,7 +121,7 @@ impl TimelineView {
             row_id,
             CARD_FONT_SURFACE_APPROVAL_COMMAND,
         ));
-        card = card
+        details = details
             .child(
                 soxu_ui::scrollbar::ScrollArea::new(
                     ("approval-command-area", row_id as usize),
@@ -153,7 +143,7 @@ impl TimelineView {
             );
 
         if !target.warning.trim().is_empty() {
-            card = card.child(
+            details = details.child(
                 div()
                     .mt(px(spacing::SPACE_1_PX))
                     .text_size(px(crate::timeline::geometry::TEXT_LABEL_PX))
@@ -162,7 +152,7 @@ impl TimelineView {
             );
         }
         if let Some(error) = &ui.error {
-            card = card.child(
+            details = details.child(
                 div()
                     .mt(px(spacing::SPACE_2_PX))
                     .text_size(px(crate::timeline::geometry::TEXT_LABEL_PX))
@@ -177,7 +167,7 @@ impl TimelineView {
 
         if ui.guidance_open {
             let guidance_selector = approval_id.clone();
-            card = card.child(
+            details = details.child(
                 div()
                     .id("approval-guidance-field")
                     .debug_selector(move || format!("approval-guidance:{guidance_selector}"))
@@ -404,49 +394,30 @@ impl TimelineView {
             });
         }
 
-        card.child(actions)
-    }
-
-    /// 已消解：`200ms` `ease_in_out` 收拢为单行审计记录。
-    #[allow(clippy::too_many_arguments)]
-    fn audit_row(
-        &mut self,
-        window: &mut Window,
-        row: &TimelineRow,
-        approval_id: &str,
-        audit: &str,
-        border: Hsla,
-        palette: &Palette,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let progress = self.collapse_progress_for(approval_id, cx.reduce_motion());
-        if progress < 1.0 {
-            window.request_animation_frame();
-        }
-        let height = crate::timeline::model::TOOL_CARD_FOLDED_HEIGHT_PX * progress;
-        let selector = approval_id.to_owned();
+        let title = row.title.clone();
+        let collapsible =
+            Collapsible::new(("approval-collapsible", row_id as usize), title, &state)
+                .open(expanded)
+                .headerless()
+                .content(details.child(actions));
         div()
+            .relative()
             .flex()
-            .items_center()
-            .gap(px(spacing::SPACE_2_PX))
+            .flex_col()
             .w_full()
-            .h(px(height))
-            .overflow_hidden()
-            .px(px(spacing::SPACE_3_PX))
-            .rounded(px(radius::RADIUS_SM_PX))
-            .bg(palette.surface_card_muted)
+            .bg(palette.surface_card)
+            .rounded(px(radius::RADIUS_MD_PX))
             .border_1()
             .border_color(border)
-            .text_size(px(12.0))
-            .text_color(palette.text_secondary)
-            .opacity(progress.clamp(0.0, 1.0))
-            .debug_selector(move || format!("approval-audit:{selector}"))
-            .child(
-                Icon::Check
-                    .render(14.0, palette.semantic_success)
-                    .flex_none(),
-            )
-            .child(format!("{} · {audit}", row.title))
+            .px(px(spacing::SPACE_3_PX))
+            .py(px(spacing::SPACE_2_PX))
+            .child(header)
+            .child(collapsible)
+            .child(PrepaintMeasure::new(move |bounds, _, _| {
+                card_heights
+                    .borrow_mut()
+                    .insert(row_id, bounds.size.height.as_f32());
+            }))
     }
 }
 

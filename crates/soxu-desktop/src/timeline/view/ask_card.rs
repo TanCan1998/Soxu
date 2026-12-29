@@ -5,6 +5,8 @@ use gpui::{Div, Hsla, KeyDownEvent, SharedString, Window, div, px};
 use soxu_protocol::PendingUserInputAnswerItem;
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::assets::Icon;
+use soxu_ui::components::Collapsible;
+use soxu_ui::measure::PrepaintMeasure;
 
 use crate::theme::gpui_colors::Palette;
 use crate::theme::tokens::{radius, spacing};
@@ -27,7 +29,17 @@ impl TimelineView {
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
+        let card_heights = self.pending_card_heights.clone();
         if let Some(submitted_at) = &target.submitted_at {
+            let options = target
+                .questions
+                .first()
+                .map_or(0, |question| question.options.len());
+            let start_height = crate::timeline::model::estimate_height_px(
+                crate::timeline::model::TimelineRowKind::AskQuestion,
+                true,
+                options,
+            );
             return self.ask_audit_row(
                 window,
                 row,
@@ -35,6 +47,7 @@ impl TimelineView {
                 submitted_at,
                 *accent,
                 palette,
+                start_height,
                 cx,
             );
         }
@@ -71,25 +84,31 @@ impl TimelineView {
             this.toggle_row(row_id);
             cx.notify();
         });
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .bg(palette.surface_card)
-            .rounded(px(radius::RADIUS_MD_PX))
-            .border_1()
-            .border_color(*accent)
-            .px(px(spacing::SPACE_3_PX))
-            .py(px(spacing::SPACE_2_PX))
-            .child(header);
-        if !expanded {
-            return card;
-        }
-
+        let state = self.collapsible_for(row_id, expanded, cx);
+        let mut details = div().flex().flex_col().w_full();
         let Some(question) = target.questions.get(ui.current).cloned() else {
-            return card.child(text::ASK_EMPTY);
+            let collapsible = Collapsible::new(
+                ("ask-collapsible", row_id as usize),
+                row.title.clone(),
+                &state,
+            )
+            .open(expanded)
+            .headerless()
+            .content(details.child(text::ASK_EMPTY));
+            return div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .bg(palette.surface_card)
+                .rounded(px(radius::RADIUS_MD_PX))
+                .border_1()
+                .border_color(*accent)
+                .px(px(spacing::SPACE_3_PX))
+                .py(px(spacing::SPACE_2_PX))
+                .child(header)
+                .child(collapsible);
         };
-        card = card
+        details = details
             .child(
                 div()
                     .mt(px(spacing::SPACE_1_PX))
@@ -110,7 +129,7 @@ impl TimelineView {
             );
 
         if let Some(error) = &ui.error {
-            card = card.child(
+            details = details.child(
                 div()
                     .mt(px(spacing::SPACE_1_PX))
                     .text_size(px(crate::timeline::geometry::TEXT_LABEL_PX))
@@ -263,11 +282,11 @@ impl TimelineView {
                 }))
             });
         }
-        card = card.child(options);
+        details = details.child(options);
 
         let custom_key = format!("ask-custom:{}:{}", target.request_id, question.question_id);
         let custom_field = self.text_field_for(&custom_key, text::ASK_OTHER_PLACEHOLDER, cx);
-        card = card.child(
+        details = details.child(
             div()
                 .mt(px(spacing::SPACE_2_PX))
                 .px(px(spacing::SPACE_2_PX))
@@ -441,49 +460,31 @@ impl TimelineView {
             submit
         });
 
-        card.child(nav)
-    }
-
-    /// 已提交：`200ms` `ease_in_out` 收拢为单行审计记录。
-    #[allow(clippy::too_many_arguments)]
-    fn ask_audit_row(
-        &mut self,
-        window: &mut Window,
-        row: &TimelineRow,
-        request_id: &str,
-        submitted_at: &str,
-        accent: Hsla,
-        palette: &Palette,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let progress = self.collapse_progress_for(request_id, cx.reduce_motion());
-        if progress < 1.0 {
-            window.request_animation_frame();
-        }
-        let selector = request_id.to_owned();
+        let collapsible = Collapsible::new(
+            ("ask-collapsible", row_id as usize),
+            row.title.clone(),
+            &state,
+        )
+        .open(expanded)
+        .headerless()
+        .content(details.child(nav));
         div()
+            .relative()
             .flex()
-            .items_center()
-            .gap(px(spacing::SPACE_2_PX))
+            .flex_col()
             .w_full()
-            .h(px(
-                crate::timeline::model::TOOL_CARD_FOLDED_HEIGHT_PX * progress
-            ))
-            .overflow_hidden()
-            .px(px(spacing::SPACE_3_PX))
-            .rounded(px(radius::RADIUS_SM_PX))
-            .bg(palette.surface_card_muted)
+            .bg(palette.surface_card)
+            .rounded(px(radius::RADIUS_MD_PX))
             .border_1()
-            .border_color(accent)
-            .text_size(px(12.0))
-            .text_color(palette.text_secondary)
-            .opacity(progress.clamp(0.0, 1.0))
-            .debug_selector(move || format!("ask-audit:{selector}"))
-            .child(
-                Icon::Check
-                    .render(14.0, palette.semantic_success)
-                    .flex_none(),
-            )
-            .child(text::ask_submitted(&row.title, submitted_at))
+            .border_color(*accent)
+            .px(px(spacing::SPACE_3_PX))
+            .py(px(spacing::SPACE_2_PX))
+            .child(header)
+            .child(collapsible)
+            .child(PrepaintMeasure::new(move |bounds, _, _| {
+                card_heights
+                    .borrow_mut()
+                    .insert(row_id, bounds.size.height.as_f32());
+            }))
     }
 }

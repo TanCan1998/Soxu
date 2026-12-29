@@ -82,12 +82,16 @@ impl TimelineView {
             self.text_fields.clear();
             self.card_focuses.clear();
             self.collapsibles.clear();
+            self.pending_card_heights.borrow_mut().clear();
             self.collapse_started.clear();
             self.quote.clear();
             self.live_steps_expanded = false;
         } else {
             self.expanded.retain(|row_id, _| live_rows.contains(row_id));
             self.collapsibles
+                .retain(|row_id, _| live_rows.contains(row_id));
+            self.pending_card_heights
+                .borrow_mut()
                 .retain(|row_id, _| live_rows.contains(row_id));
             self.approval_ui
                 .retain(|approval_id, _| live_approvals.contains(approval_id));

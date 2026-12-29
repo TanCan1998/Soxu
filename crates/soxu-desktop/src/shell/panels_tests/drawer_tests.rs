@@ -394,3 +394,115 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
     assert_layout(visual, true);
     assert!(visual.debug_bounds("right-drawer").is_none());
 }
+
+#[gpui::test]
+fn right_drawer_and_docked_inspector_slide_with_panel_slide_and_idle_static(
+    cx: &mut TestAppContext,
+) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1000.0), px(720.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |shell, window, shell_cx| {
+            assert!(!shell.state.reduce_motion && !shell_cx.reduce_motion());
+            window.activate_window();
+        })
+        .expect("激活正常动效窗口");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("right-drawer").is_none());
+    let clock = cx.executor();
+    let advance = |visual: &mut VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            );
+        })
+        .expect("打开右抽屉");
+    visual.run_until_parked();
+    advance(visual, 60);
+    let opening = visual
+        .debug_bounds("right-drawer-clip")
+        .expect("右抽屉入场裁剪层")
+        .size
+        .width;
+    advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
+    let opened = visual
+        .debug_bounds("right-drawer-clip")
+        .expect("右抽屉展开")
+        .size
+        .width;
+    assert!(
+        opening > px(0.0) && opening < opened,
+        "右抽屉应以 PanelSlide 推入：opening={opening:?} opened={opened:?}"
+    );
+    assert!(visual.debug_bounds("right-drawer").is_some());
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            );
+        })
+        .expect("关闭右抽屉");
+    visual.run_until_parked();
+    advance(visual, 80);
+    assert!(visual.debug_bounds("right-drawer").is_none());
+    let leaving = visual
+        .debug_bounds("right-drawer-clip")
+        .expect("右抽屉退场裁剪层")
+        .size
+        .width;
+    assert!(
+        leaving > px(0.0) && leaving < opened,
+        "右抽屉退场应平滑滑出：leaving={leaving:?} opened={opened:?}"
+    );
+    advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
+    assert!(visual.debug_bounds("right-drawer-clip").is_none());
+    for _ in 0..2 {
+        assert_eq!(
+            visual.update(|window, cx| window.simulate_next_frame(cx)),
+            0,
+            "右抽屉动画收敛后空闲帧不得继续请求补帧"
+        );
+        visual.run_until_parked();
+    }
+
+    // 并排右栏：关闭 / 重新打开同样接入 PanelSlide。
+    visual.simulate_resize(size(px(1280.0), px(720.0)));
+    visual.run_until_parked();
+    advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
+    let docked = visual
+        .debug_bounds("inspector-dock-clip")
+        .expect("并排右栏裁剪层")
+        .size
+        .width;
+    assert!(docked > px(0.0));
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::ToggleInspector, window, cx);
+        })
+        .expect("隐藏并排右栏");
+    visual.run_until_parked();
+    advance(visual, 80);
+    let closing = visual
+        .debug_bounds("inspector-dock-clip")
+        .expect("并排右栏收起中")
+        .size
+        .width;
+    assert!(
+        closing < docked && closing > px(0.0),
+        "并排右栏收起应平滑收窄：closing={closing:?} docked={docked:?}"
+    );
+    advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
+    assert!(visual.debug_bounds("inspector-dock-clip").is_none());
+}

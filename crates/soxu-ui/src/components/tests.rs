@@ -418,3 +418,414 @@ fn dialog_flush_removes_default_padding_ring(cx: &mut gpui::TestAppContext) {
         "flush 模式上下也不得保留外框内边距：panel={panel:?} body={body:?}"
     );
 }
+
+#[gpui::test]
+fn sheet_slides_out_and_fades_with_clock_driven_presence(cx: &mut gpui::TestAppContext) {
+    struct Host {
+        open: bool,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Sheet::new("sheet-slide")
+                    .open(self.open)
+                    .width(240.0)
+                    .pane(div().size_full()),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let window = cx.open_window(gpui::size(px(640.0), px(480.0)), |_, _| Host { open: true });
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    let early = visual
+        .debug_bounds("sheet-panel")
+        .expect("入场面板必须存在");
+    let clock = cx.executor();
+    let advance = |visual: &mut gpui::VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    };
+    advance(visual, super::sheet::SHEET_ENTER_MS + 1);
+    let settled = visual
+        .debug_bounds("sheet-panel")
+        .expect("入场收敛后仍存在");
+    assert!(
+        early.left() > settled.left() + px(120.0),
+        "入场面板应从右侧滑入：early={early:?} settled={settled:?}"
+    );
+    window
+        .update(cx, |host, _, cx| {
+            host.open = false;
+            cx.notify();
+        })
+        .expect("关闭抽屉");
+    visual.run_until_parked();
+    advance(visual, 80);
+    let leaving = visual
+        .debug_bounds("sheet-panel")
+        .expect("退场窗口保留面板");
+    assert!(
+        visual.debug_bounds("sheet-inert").is_some(),
+        "退场态必须 inert"
+    );
+    assert!(leaving.left() > settled.left(), "退场面板应向右滑出");
+    advance(visual, super::sheet::SHEET_EXIT_MS);
+    assert!(
+        visual.debug_bounds("sheet-panel").is_none(),
+        "退场结束即卸载"
+    );
+}
+
+#[gpui::test]
+fn dialog_default_padding_is_twenty_pixels(cx: &mut gpui::TestAppContext) {
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Dialog::new("dialog-pad-20").open(true).child(
+                    div()
+                        .size(px(200.0))
+                        .debug_selector(|| "dialog-pad-body".into()),
+                ),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (_host, cx) = cx.add_window_view(|_, _| Host);
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("soxu-dialog-panel").expect("对话框面板");
+    let body = cx.debug_bounds("dialog-pad-body").expect("对话框正文");
+    let inset = body.left() - panel.left();
+    assert!(
+        inset >= px(19.0) && inset <= px(22.0),
+        "默认外框内边距必须升级为 20px：panel={panel:?} body={body:?} inset={inset:?}"
+    );
+}
+
+#[gpui::test]
+fn dialog_scales_and_translates_during_entrance(cx: &mut gpui::TestAppContext) {
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Dialog::new("dialog-motion")
+                    .open(true)
+                    .child(div().size(px(200.0)).h(px(120.0))),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let window = cx.open_window(gpui::size(px(800.0), px(600.0)), |_, _| Host);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    let early = visual.debug_bounds("soxu-dialog-panel").expect("入场面板");
+    std::thread::sleep(std::time::Duration::from_millis(
+        super::dialog::DIALOG_ENTER_MS + 40,
+    ));
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    let settled = visual.debug_bounds("soxu-dialog-panel").expect("稳定面板");
+    assert!(
+        early.size.width < settled.size.width,
+        "入场应有微缩放：early={early:?} settled={settled:?}"
+    );
+    assert!(
+        early.top() > settled.top(),
+        "入场应有微位移：early={early:?} settled={settled:?}"
+    );
+}
+
+#[gpui::test]
+fn toast_close_sits_inside_card_without_stealing_focus_and_slides_out(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Host {
+        open: bool,
+        trigger: FocusHandle,
+        closed: Rc<Cell<usize>>,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let host = cx.weak_entity();
+            let closed = self.closed.clone();
+            div().size_full().track_focus(&self.trigger).child(
+                Toast::new("已保存", false)
+                    .open(self.open)
+                    .on_close(move |_, cx| {
+                        closed.set(closed.get() + 1);
+                        let _ = host.update(cx, |host, cx| {
+                            host.open = false;
+                            cx.notify();
+                        });
+                    }),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let closed = Rc::new(Cell::new(0));
+    let closed_for_host = closed.clone();
+    let window = cx.open_window(gpui::size(px(600.0), px(400.0)), move |window, cx| {
+        let trigger = cx.focus_handle();
+        trigger.focus(window, cx);
+        Host {
+            open: true,
+            trigger,
+            closed: closed_for_host.clone(),
+        }
+    });
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let clock = cx.executor();
+    let advance = |visual: &mut gpui::VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    };
+    advance(visual, super::toast::TOAST_ENTER_MS + 1);
+    let card = visual.debug_bounds("toast-已保存").expect("Toast 卡片");
+    let close = visual.debug_bounds("toast-close").expect("内置关闭键");
+    assert!(
+        close.left() >= card.left()
+            && close.right() <= card.right()
+            && close.top() >= card.top()
+            && close.bottom() <= card.bottom(),
+        "关闭键必须位于卡片内部：close={close:?} card={card:?}"
+    );
+    let trigger = window
+        .update(cx, |host, _, _| host.trigger.clone())
+        .expect("触发器可读");
+    assert!(
+        window
+            .update(cx, |_, window, _| trigger.is_focused(window))
+            .expect("窗口可读"),
+        "初始焦点在触发器"
+    );
+    visual.simulate_click(close.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(closed.get(), 1, "点击关闭键必须回调宿主");
+    assert!(
+        window
+            .update(cx, |_, window, _| trigger.is_focused(window))
+            .expect("窗口可读"),
+        "点击关闭键不得抢走焦点"
+    );
+    let leaving = visual
+        .debug_bounds("toast-已保存")
+        .expect("退场窗口保留卡片");
+    assert!(
+        visual.debug_bounds("toast-inert").is_some(),
+        "退场态必须 inert"
+    );
+    advance(visual, 75);
+    let mid = visual.debug_bounds("toast-已保存").expect("退场中段仍保留");
+    assert!(
+        mid.top() > leaving.top(),
+        "退场应向下微移：leaving={leaving:?} mid={mid:?}"
+    );
+    advance(visual, super::toast::TOAST_EXIT_MS);
+    assert!(
+        visual.debug_bounds("toast-已保存").is_none(),
+        "退场收敛后必须卸载"
+    );
+}
+
+#[gpui::test]
+fn hover_expand_dock_animates_horizontal_expansion_and_keeps_idle_static(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::HoverExpandDock;
+
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                HoverExpandDock::new("dock-motion", Icon::LayoutGrid, "工具").child(
+                    div()
+                        .w(px(80.0))
+                        .h(px(28.0))
+                        .debug_selector(|| "dock-child".into()),
+                ),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let window = cx.open_window(gpui::size(px(400.0), px(120.0)), |_, _| Host);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("dock-child").is_none(),
+        "收起态不挂子控件"
+    );
+    let collapsed_bounds = visual.debug_bounds("dock-clip").expect("坞裁剪层");
+    let collapsed = collapsed_bounds.size.width;
+    visual.simulate_mouse_move(collapsed_bounds.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    let clock = cx.executor();
+    let advance = |visual: &mut gpui::VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    };
+    advance(visual, 45);
+    advance(visual, 60);
+    let mid = visual
+        .debug_bounds("dock-clip")
+        .expect("展开过渡中")
+        .size
+        .width;
+    advance(visual, 220);
+    let full = visual
+        .debug_bounds("dock-clip")
+        .expect("展开完成")
+        .size
+        .width;
+    assert!(full > collapsed, "展开后宽度必须大于触发键：{full:?}");
+    assert!(
+        mid > collapsed && mid < full,
+        "220ms 横展过渡必须产出中间宽度：collapsed={collapsed:?} mid={mid:?} full={full:?}"
+    );
+    assert!(
+        visual.debug_bounds("dock-child").is_some(),
+        "展开后子控件可见"
+    );
+    for _ in 0..3 {
+        let pending = visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+        assert_eq!(pending, 0, "动画收敛后空闲帧不得继续请求补帧");
+    }
+    visual.simulate_mouse_move(
+        gpui::point(px(390.0), px(110.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    advance(visual, 165);
+    advance(visual, 60);
+    let closing = visual
+        .debug_bounds("dock-clip")
+        .expect("收起过渡中")
+        .size
+        .width;
+    assert!(
+        closing < full && closing > collapsed,
+        "收起过渡必须平滑回收：closing={closing:?} full={full:?} collapsed={collapsed:?}"
+    );
+    advance(visual, 220);
+    assert!(
+        visual.debug_bounds("dock-child").is_none(),
+        "收起后卸载子控件"
+    );
+}
+
+#[gpui::test]
+fn icon_button_sun_moon_rotation_runs_280ms_and_snaps_when_reduced(cx: &mut gpui::TestAppContext) {
+    use super::IconButton;
+
+    struct Host {
+        icon: Icon,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(IconButton::new("theme-icon", self.icon, "切换主题"))
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let window = cx.open_window(gpui::size(px(200.0), px(100.0)), |_, _| Host {
+        icon: Icon::Sun,
+    });
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "首帧静态图标不得请求动画帧"
+    );
+    window
+        .update(cx, |host, _, cx| {
+            host.icon = Icon::Moon;
+            cx.notify();
+        })
+        .expect("窗口可更新");
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        1,
+        "Sun→Moon 必须启动 280ms 旋变帧"
+    );
+    visual.run_until_parked();
+    let clock = cx.executor();
+    clock.advance_clock(std::time::Duration::from_millis(140));
+    assert!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "280ms 中途仍应继续动画"
+    );
+    visual.run_until_parked();
+    clock.advance_clock(std::time::Duration::from_millis(200));
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "280ms 结束后回归静态、不再请求帧"
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    window
+        .update(cx, |host, _, cx| {
+            host.icon = Icon::Sun;
+            cx.notify();
+        })
+        .expect("窗口可更新");
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "减弱动效下 Sun↔Moon 必须立即切换、零补帧"
+    );
+}

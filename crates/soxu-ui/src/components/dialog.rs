@@ -3,12 +3,19 @@
 use std::time::Instant;
 
 use super::common::*;
+use crate::measure::PrepaintMeasure;
 use crate::motion::{Presence, PresenceClock};
 
 /// 入场时长（`ease_out_expo`）。
 pub const DIALOG_ENTER_MS: u64 = 220;
 /// 退场时长。
 pub const DIALOG_EXIT_MS: u64 = 150;
+/// 默认外框内边距（`20px`）。
+pub const DIALOG_DEFAULT_PADDING_PX: f32 = 20.0;
+/// 入场起始微缩放比例。
+pub const DIALOG_MIN_SCALE: f32 = 0.97;
+/// 入场起始微位移（px）。
+pub const DIALOG_OFFSET_PX: f32 = 6.0;
 
 /// 模态：遮罩 + 焦点闭环（Tab/Shift+Tab 不出框），退场期间由 `inert()` 阻断穿透。
 #[derive(gpui::IntoElement)]
@@ -50,7 +57,7 @@ impl Dialog {
         self
     }
 
-    /// 自定义外框内边距（缺省 `16px`；`top_inset` 与 `.flush()` 模式下忽略）。
+    /// 自定义外框内边距（缺省 `20px`；`top_inset` 与 `.flush()` 模式下忽略）。
     pub fn padding(mut self, padding: gpui::Pixels) -> Self {
         self.padding = Some(padding);
         self
@@ -85,6 +92,7 @@ struct DialogFocus {
     focus: FocusHandle,
     previously_focused: Option<FocusHandle>,
     open: bool,
+    natural: Option<(gpui::Pixels, gpui::Pixels)>,
 }
 
 impl RenderOnce for Dialog {
@@ -94,6 +102,7 @@ impl RenderOnce for Dialog {
             focus: cx.focus_handle(),
             previously_focused: None,
             open: false,
+            natural: None,
         });
         let focus = root.read(cx).focus.clone();
         if root.read(cx).open != self.open {
@@ -114,12 +123,12 @@ impl RenderOnce for Dialog {
             });
         }
 
+        let now = Instant::now();
         let presence = window.use_keyed_state(
             SharedString::from(format!("dialog-presence-{:?}", self.id)),
             cx,
             |_, _| PresenceClock::new(self.open, DIALOG_ENTER_MS, DIALOG_EXIT_MS),
         );
-        let now = Instant::now();
         let reduced = cx.reduce_motion();
         let phase = presence.update(cx, |clock, _| {
             clock.sync(self.open, now);
@@ -135,14 +144,21 @@ impl RenderOnce for Dialog {
         let dismiss = self.dismiss.clone();
         let dismiss_with_key = self.dismiss;
         let leaving = phase.is_leaving();
+        let amount = phase.amount();
+        let scale = DIALOG_MIN_SCALE + (1.0 - DIALOG_MIN_SCALE) * amount;
+        let offset_y = (1.0 - amount) * DIALOG_OFFSET_PX;
+        let natural = root.read(cx).natural;
+        let record_size = natural.is_none() || phase == Presence::Visible;
+        let size_owner = root.downgrade();
         let padding = if self.top_inset.is_some() || self.flush {
             None
         } else {
             Some(
                 self.padding
-                    .unwrap_or_else(|| px(tokens::spacing::SPACE_4_PX)),
+                    .unwrap_or_else(|| px(DIALOG_DEFAULT_PADDING_PX)),
             )
         };
+        let scaled = natural.filter(|_| scale < 1.0 || offset_y > 0.0);
         let mut scrim = div()
             .id(self.id)
             .absolute()
@@ -189,6 +205,13 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "soxu-dialog-panel".into())
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .relative()
+                    .top(px(offset_y))
+                    .when_some(scaled, |card, (width, height)| {
+                        card.max_w(px(f32::from(width) * scale))
+                            .max_h(px(f32::from(height) * scale))
+                            .overflow_hidden()
+                    })
                     .when_some(padding, |card, padding| card.p(padding))
                     .when(self.flush, |card| card.overflow_hidden())
                     .rounded(px(tokens::radius::RADIUS_LG_PX))
@@ -200,7 +223,18 @@ impl RenderOnce for Dialog {
                         gpui::Role::Dialog,
                         crate::labels::current(cx).dialog_aria_label.clone(),
                     )
-                    .children(self.body),
+                    .children(self.body)
+                    .child(PrepaintMeasure::new(move |bounds, _, cx| {
+                        if !record_size {
+                            return;
+                        }
+                        let size = (bounds.size.width, bounds.size.height);
+                        let _ = size_owner.update(cx, |state, _| {
+                            if state.natural != Some(size) {
+                                state.natural = Some(size);
+                            }
+                        });
+                    })),
             );
         if leaving {
             scrim = scrim.child(

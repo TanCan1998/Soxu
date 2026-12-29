@@ -12,19 +12,17 @@
 //! IME 组合护栏：组合期（`marked_text_range().is_some()`）`Enter`/`Shift+Enter` 一律
 //! 不提交，`Esc` 不被输入舱吞掉。
 //!
-//! 文件分工（单文件 ≤ 500 行）：
-//! - `mod.rs`：实体字段、构造、只读访问与草稿编辑入口；
-//! - `session.rs`：快照同步、队列回执、草稿落盘、选择器能力切换与浮层开关；
-//! - `keys.rs`：按键裁决、提交路径与可聚焦控制装配；
-//! - `render.rs`：一帧快照与整体落图；`controls.rs`/`chips.rs`/`queue.rs` 负责分区；
-//! - `overlays.rs`：补全、选择器、统计与功能菜单浮层；
-//! - `support.rs`：纯函数支撑（解析、回滚、文案投影）。
+//! 子模块分工：`session`（同步与开关）、`keys`（按键裁决）、`render`（落图）、
+//! `controls` / `controls_right` / `chips` / `queue`（分区控件）、`overlays` /
+//! `overlay_rows` / `panels` / `menus`（浮层）与 `support`（纯函数支撑）。
 
 mod chips;
 mod controls;
+mod controls_right;
 mod footer;
 mod keys;
 mod menus;
+mod overlay_rows;
 mod overlays;
 mod panels;
 mod queue;
@@ -206,6 +204,7 @@ impl Default for SessionComposer {
 pub(crate) struct CacheSlot {
     shell: gpui::EntityId,
     height: Rc<Cell<gpui::Pixels>>,
+    bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }
 
 /// 输入舱 GPUI 实体。
@@ -234,6 +233,7 @@ pub struct ComposerView {
     pub(crate) stats_more: bool,
     pub(crate) draft: DraftDebounce,
     pub(crate) draft_task: Option<Task<()>>,
+    overlay_phase: Option<(&'static str, std::time::Instant)>,
 }
 
 impl EventEmitter<ComposerEvent> for ComposerView {}
@@ -287,6 +287,7 @@ impl ComposerView {
             stats_more: false,
             draft: DraftDebounce::new(),
             draft_task: None,
+            overlay_phase: None,
         }
     }
 
@@ -295,6 +296,7 @@ impl ComposerView {
         self.cache_slot = Some(CacheSlot {
             shell,
             height: Rc::new(Cell::new(gpui::px(super::spec::EDITOR_MAX_HEIGHT_PX / 2.0))),
+            bounds: Rc::new(Cell::new(None)),
         });
         self
     }

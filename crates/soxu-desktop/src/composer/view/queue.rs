@@ -7,6 +7,7 @@
 use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*, px};
 use soxu_protocol::{ActiveTurnBehavior, QueuedMessageItem};
 use soxu_ui::Icon;
+use soxu_ui::components::TooltipExt;
 
 use super::controls::button_shell;
 use super::keys::activate_control;
@@ -104,6 +105,7 @@ impl ComposerView {
             // 无障碍文案只由 `button_shell` 的 `aria_label` 承载；按钮是固定方盒，
             // 内部**只放图标**，否则中文标签会溢出 28×28 方框造成叠字（P2-3 回归点）。
             let debug_id = format!("queue-action:{queue_id}:{:?}", action.kind);
+            let tooltip: SharedString = action.label.into();
             let element = button_shell(
                 ElementId::Name(SharedString::from(format!(
                     "queue-{:?}:{queue_id}",
@@ -117,6 +119,7 @@ impl ComposerView {
             .w(px(queue::QUEUE_CONTROL_PX))
             .px(px(spacing::SPACE_HALF_PX))
             .debug_selector(move || debug_id.clone())
+            .with_tooltip(tooltip)
             .child(action.icon.render(
                 spec::INLINE_ICON_PX,
                 if action.enabled {

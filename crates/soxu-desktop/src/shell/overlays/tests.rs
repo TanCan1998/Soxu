@@ -803,3 +803,70 @@ fn commit_placeholder_font_family_follows_global_ui_family(cx: &mut TestAppConte
         "切换全局界面字体后 input_refresh 占位层必须采用新的 ui_family"
     );
 }
+
+#[test]
+fn onboarding_reopen_and_completion_failures_carry_and_refresh_structured_sources() {
+    use super::onboarding::OnboardingPanel;
+    use crate::i18n::wave_e2_text as e2;
+    use crate::i18n::{lookup_str, set_runtime_locale};
+    use crate::settings::onboarding_store::OnboardingStore;
+
+    set_runtime_locale("zh-CN");
+    let mut panel = OnboardingPanel::with_store(OnboardingStore::new(None));
+    let error = panel.reopen().expect("无目录时重开必须报错");
+    assert_eq!(error, e2::ONBOARDING_RESET_FAILED.text());
+    assert_eq!(
+        panel.persist_error_source(),
+        Some(crate::i18n::LocalizedSource::from_localized(
+            e2::ONBOARDING_RESET_FAILED
+        ))
+    );
+    let mut persisted = OnboardingPanel::with_store(OnboardingStore::in_memory());
+    assert_eq!(persisted.reopen(), None);
+    assert!(persisted.persist_error_text().is_none());
+    assert!(persisted.persist_error_source().is_none());
+
+    set_runtime_locale("en-US");
+    panel.relocalize();
+    assert_eq!(
+        panel.persist_error_text(),
+        Some(lookup_str("en-US", "legacy.e2.onboarding_reset_failed").expect("英文重置失败"))
+    );
+    assert!(
+        !panel
+            .persist_error_text()
+            .unwrap_or_default()
+            .chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}'))
+    );
+    set_runtime_locale("zh-TW");
+    panel.relocalize();
+    assert_eq!(
+        panel.persist_error_text(),
+        Some(lookup_str("zh-TW", "legacy.e2.onboarding_reset_failed").expect("繁体重置失败"))
+    );
+    assert!(
+        !panel
+            .persist_error_text()
+            .unwrap_or_default()
+            .contains("引导"),
+        "zh-TW 不得残留简体文案"
+    );
+
+    let mut completion = OnboardingPanel::with_store(OnboardingStore::new(None));
+    let error = completion.skip().expect("无法落盘完成标记时必须报错");
+    assert_eq!(error, e2::ONBOARDING_PERSIST_FAILED.text());
+    assert_eq!(
+        completion.persist_error_source(),
+        Some(crate::i18n::LocalizedSource::from_localized(
+            e2::ONBOARDING_PERSIST_FAILED
+        ))
+    );
+    set_runtime_locale("en-US");
+    completion.relocalize();
+    assert_eq!(
+        completion.persist_error_text(),
+        Some(lookup_str("en-US", "legacy.e2.onboarding_persist_failed").expect("英文落盘失败"))
+    );
+    set_runtime_locale("zh-CN");
+}

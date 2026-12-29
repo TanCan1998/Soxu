@@ -1,28 +1,69 @@
-//! 悬停展开坞，支持键盘激活、触控固定及浮层锁定。
+//! 悬停展开坞，支持键盘激活、触控固定、浮层锁定与 220ms 横展 / 收起过渡。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::a11y::A11yExt;
 use crate::assets::Icon;
+use crate::components::tooltip::TooltipExt;
 use crate::keynav::{ActivationExt, KeyStop};
-use crate::theme::{sp, state, tokens};
+use crate::measure::PrepaintMeasure;
+use crate::motion::ease_out_expo;
+use crate::theme::{state, tokens};
 
 const ENTER_DELAY: Duration = Duration::from_millis(tokens::motion::HOVER_EXPAND_DELAY_MS);
 const LEAVE_DELAY: Duration = Duration::from_millis(tokens::motion::HOVER_COLLAPSE_DELAY_MS);
+const DOCK_EXPAND_MS: f32 = tokens::motion::PANEL_DURATION_MS as f32;
+const DOCK_TRIGGER_PX: f32 = 28.0;
+const DOCK_SLIDE_PX: f32 = 4.0;
 
 struct DockState {
     pinned: bool,
     hovered: bool,
     focus: FocusHandle,
     task: Option<gpui::Task<()>>,
+    target: f32,
+    from: f32,
+    started: Option<Instant>,
+    natural: (f32, f32),
+    natural_known: bool,
+    snap_next: bool,
 }
 
-/// 悬停 40ms 后打开，移出 160ms 后关闭。触控和键盘可直接切换固定状态。
+impl DockState {
+    fn openness(&self, now: Instant, reduced: bool) -> f32 {
+        if reduced || self.started.is_none() || DOCK_EXPAND_MS <= 0.0 {
+            return self.target;
+        }
+        let elapsed_ms = now
+            .saturating_duration_since(self.started.unwrap_or(now))
+            .as_secs_f32()
+            * 1000.0;
+        let t = (elapsed_ms / DOCK_EXPAND_MS).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.target
+        } else {
+            self.from + (self.target - self.from) * ease_out_expo(t)
+        }
+    }
+}
+
+/// 单帧解析出的展开状态。
+struct DockFrame {
+    focus: FocusHandle,
+    target: f32,
+    openness: f32,
+    natural: (f32, f32),
+    natural_known: bool,
+}
+
+/// 悬停 40ms 后打开，移出 160ms 后关闭；展开 / 收起以 220ms 横展过渡完成。
+/// 触控和键盘可直接切换固定状态。
 #[derive(gpui::IntoElement)]
 pub struct HoverExpandDock {
     id: ElementId,
@@ -68,65 +109,65 @@ impl HoverExpandDock {
 impl RenderOnce for HoverExpandDock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let dock = window.use_keyed_state(self.id.clone(), cx, |_, cx| DockState {
+        let locked = self.locked;
+        let panel_below = self.panel_below;
+        let trigger_size = DOCK_TRIGGER_PX;
+        let dock = window.use_keyed_state(self.id.clone(), cx, move |_, cx| DockState {
             pinned: false,
             hovered: false,
             // 显式 `track_focus` 不会自动登记标签停靠，必须把 `tab_stop` 写在焦点句柄本身。
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
             task: None,
+            target: 0.0,
+            from: 0.0,
+            started: None,
+            natural: (trigger_size, trigger_size),
+            natural_known: false,
+            snap_next: false,
         });
-        let current = dock.read(cx);
-        let focus = current.focus.clone();
-        let expanded = current.hovered || current.pinned || self.locked;
+        let now = cx.background_executor().now();
+        let reduced = cx.reduce_motion();
+        let frame = dock.update(cx, |state, _| resolve_frame(state, now, reduced, locked));
+        if frame.openness != frame.target {
+            window.request_animation_frame();
+        }
+        let expanded = frame.target > 0.5;
+        let trigger = dock_trigger(
+            &self.label,
+            self.icon,
+            dock.downgrade(),
+            &frame,
+            expanded,
+            window,
+            &palette,
+        );
+        let show_children = expanded || frame.openness > 0.001;
+        let content = dock_content(
+            trigger,
+            self.children,
+            show_children,
+            panel_below,
+            &frame,
+            &dock,
+            trigger_size,
+        );
+        let clip_w =
+            trigger_size + (frame.natural.0.max(trigger_size) - trigger_size) * frame.openness;
+        let clip_h =
+            trigger_size + (frame.natural.1.max(trigger_size) - trigger_size) * frame.openness;
+        let auto_size = !frame.natural_known && frame.openness >= 1.0;
         let hover_state = dock.downgrade();
-        let activate = dock.downgrade();
         let dismiss = dock.downgrade();
         let escape = dock.downgrade();
-        let locked = self.locked;
-        let trigger_focused = focus.is_focused(window);
-        let trigger = div()
-            .id("dock-trigger")
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(sp(28.0))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .key_stop(palette.border_focus_ring)
-            .track_focus(&focus)
-            .debug_selector(move || {
-                if trigger_focused {
-                    "dock-trigger-focused".into()
-                } else {
-                    String::new()
-                }
-            })
-            .cursor_pointer()
-            .a11y_button(self.label)
-            .aria_expanded(expanded)
-            .on_activate(move |_, cx| {
-                let _ = activate.update(cx, |state, cx| {
-                    state.pinned = !state.pinned;
-                    cx.notify();
-                });
-            })
-            .child(self.icon.render(16.0, palette.text_secondary));
-        let children: Vec<_> = self.children.into_iter().filter(|_| expanded).collect();
-        let root = div()
-            .id(self.id)
+        div()
+            .id(self.id.clone())
+            .debug_selector(|| "dock-root".into())
             .flex()
             .flex_row()
             .items_start()
-            .gap(sp(4.0));
-        let root = if self.panel_below {
-            root.flex_col().items_end()
-        } else {
-            root
-        };
-        let root = root
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
-            .border_color(if expanded {
+            .border_color(if expanded || frame.openness > 0.001 {
                 palette.border_subtle
             } else {
                 gpui::transparent_black()
@@ -154,12 +195,152 @@ impl RenderOnce for HoverExpandDock {
                     close(&escape, true, window, cx);
                     cx.stop_propagation();
                 }
+            })
+            .child(dock_clip(content, auto_size, clip_w, clip_h))
+    }
+}
+
+fn resolve_frame(state: &mut DockState, now: Instant, reduced: bool, locked: bool) -> DockFrame {
+    let expanded_target = state.hovered || state.pinned || locked;
+    let next_target = if expanded_target { 1.0 } else { 0.0 };
+    if state.snap_next {
+        // 触控 / 键盘显式固定切换立即到位，避免点击子项时被展开过渡裁切。
+        state.snap_next = false;
+        state.from = next_target;
+        state.target = next_target;
+        state.started = None;
+    } else if state.target != next_target {
+        state.from = state.openness(now, reduced);
+        state.target = next_target;
+        state.started = (!reduced).then_some(now);
+    }
+    let openness = state.openness(now, reduced);
+    if openness == state.target {
+        state.started = None;
+    }
+    DockFrame {
+        focus: state.focus.clone(),
+        target: state.target,
+        openness,
+        natural: state.natural,
+        natural_known: state.natural_known,
+    }
+}
+
+fn dock_trigger(
+    label: &SharedString,
+    icon: Icon,
+    dock: gpui::WeakEntity<DockState>,
+    frame: &DockFrame,
+    expanded: bool,
+    window: &Window,
+    palette: &crate::theme::Palette,
+) -> Stateful<Div> {
+    let focus = frame.focus.clone();
+    let trigger_focused = focus.is_focused(window);
+    div()
+        .id("dock-trigger")
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(DOCK_TRIGGER_PX))
+        .flex_none()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .key_stop(palette.border_focus_ring)
+        .track_focus(&focus)
+        .debug_selector(move || {
+            if trigger_focused {
+                "dock-trigger-focused".into()
+            } else {
+                String::new()
+            }
+        })
+        .cursor_pointer()
+        .a11y_button(label.clone())
+        .with_tooltip(label.clone())
+        .aria_expanded(expanded)
+        .on_activate(move |_, cx| {
+            let _ = dock.update(cx, |state, cx| {
+                state.pinned = !state.pinned;
+                state.snap_next = true;
+                cx.notify();
             });
-        if self.panel_below {
-            root.child(trigger).children(children)
-        } else {
-            root.children(children).child(trigger)
-        }
+        })
+        .child(icon.render(16.0, palette.text_secondary))
+}
+
+fn dock_content(
+    trigger: Stateful<Div>,
+    children: Vec<gpui::AnyElement>,
+    show_children: bool,
+    panel_below: bool,
+    frame: &DockFrame,
+    dock: &gpui::Entity<DockState>,
+    trigger_size: f32,
+) -> Div {
+    let openness = frame.openness;
+    let children = div()
+        .flex()
+        .when(panel_below, |children| children.flex_col().items_end())
+        .when(!panel_below, |children| {
+            children
+                .flex_row()
+                .items_start()
+                .relative()
+                .left(px(-DOCK_SLIDE_PX * (1.0 - openness)))
+        })
+        .gap(px(tokens::spacing::SPACE_1_PX))
+        .opacity(openness)
+        .children(if show_children { children } else { Vec::new() });
+    let measure = dock.downgrade();
+    let base = div()
+        .relative()
+        .flex()
+        .flex_none()
+        .when(panel_below, |content| content.flex_col().items_end())
+        .when(!panel_below, |content| content.flex_row().items_start())
+        .gap(px(tokens::spacing::SPACE_1_PX));
+    let content = if panel_below {
+        base.child(trigger).child(children)
+    } else {
+        base.child(children).child(trigger)
+    };
+    content.child(PrepaintMeasure::new(
+        move |bounds: gpui::Bounds<Pixels>, _, cx| {
+            if !show_children {
+                return;
+            }
+            let size = (
+                bounds.size.width.as_f32().max(trigger_size),
+                bounds.size.height.as_f32().max(trigger_size),
+            );
+            let _ = measure.update(cx, |state, cx| {
+                if !state.natural_known
+                    || (state.natural.0 - size.0).abs() > 0.5
+                    || (state.natural.1 - size.1).abs() > 0.5
+                {
+                    state.natural = size;
+                    state.natural_known = true;
+                    cx.notify();
+                }
+            });
+        },
+    ))
+}
+
+fn dock_clip(content: Div, auto_size: bool, clip_w: f32, clip_h: f32) -> Div {
+    let clip = div()
+        .debug_selector(|| "dock-clip".into())
+        .relative()
+        .overflow_hidden()
+        .flex_none();
+    if auto_size {
+        clip.child(content)
+    } else {
+        clip.w(px(clip_w))
+            .h(px(clip_h))
+            .child(content.absolute().top_0().right_0())
     }
 }
 

@@ -10,6 +10,7 @@ use gpui::{
 };
 use soxu_protocol::SoxuPreferences;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+use soxu_ui::motion::{Presence, PresenceClock};
 
 use super::data::OverlayContext;
 use super::{Hooks, note_line};
@@ -100,6 +101,11 @@ impl OnboardingPanel {
         self.persist_error_source.clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn persist_error_text(&self) -> Option<&str> {
+        self.persist_error.as_deref()
+    }
+
     /// 前进一步；走到最后一步时写入完成标记，写失败时返回可见原因。
     pub(super) fn advance(&mut self) -> Option<String> {
         if self.state.complete() {
@@ -136,18 +142,42 @@ impl OnboardingPanel {
     }
 }
 
+/// 引导面板入场渐显时长（毫秒）。
+const ONBOARDING_ENTER_MS: u64 = 200;
+/// 引导面板微位移幅度（px）。
+const ONBOARDING_SLIDE_PX: f32 = 6.0;
+
 pub(super) fn render(
     panel: &OnboardingPanel,
     context: &OverlayContext,
     focus: &gpui::FocusHandle,
     pairing_code: Option<&str>,
-    palette: &Palette,
     hooks: &Hooks,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
+    let palette = crate::theme::theme_state::current(cx).palette();
+    let reduced = cx.reduce_motion();
+    let presence = window.use_keyed_state(SharedString::from("onboarding-presence"), cx, |_, _| {
+        PresenceClock::new(true, ONBOARDING_ENTER_MS, 150)
+    });
+    let now = cx.background_executor().now();
+    let phase = presence.update(cx, |clock, _| {
+        clock.sync(true, now);
+        clock.phase(now, reduced)
+    });
+    if matches!(phase, Presence::Entering(_) | Presence::Leaving(_)) {
+        window.request_animation_frame();
+    }
+    let amount = phase.amount();
+    let offset_y = (1.0 - amount) * ONBOARDING_SLIDE_PX;
     let step = panel.state.step();
     let back = hooks.run(|shell, _, cx| shell.onboarding_back(cx));
     let skip = hooks.run(|shell, window, cx| shell.onboarding_skip(window, cx));
     let card = div()
+        .relative()
+        .top(px(offset_y))
+        .opacity(amount)
         .flex()
         .flex_col()
         .gap(px(spacing::SPACE_4_PX))
@@ -158,7 +188,7 @@ pub(super) fn render(
         .border_1()
         .border_color(palette.border_strong)
         .text_color(palette.text_primary)
-        .child(render_progress(panel, palette))
+        .child(render_progress(panel, &palette))
         .child(
             div()
                 .flex()
@@ -202,7 +232,7 @@ pub(super) fn render(
             panel,
             context,
             pairing_code,
-            palette,
+            &palette,
             hooks,
         ))
         .children(panel.persist_error.as_ref().map(|message| {
@@ -230,12 +260,14 @@ pub(super) fn render(
                     hooks: hooks.clone(),
                 }),
         );
+    let mut scrim_color = palette.surface_scrim;
+    scrim_color.a *= amount;
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .bg(palette.surface_scrim)
+        .bg(scrim_color)
         .occlude()
         .track_focus(focus)
         .tab_group()
@@ -461,74 +493,4 @@ fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
         );
     }
     column.child(row)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::i18n::{lookup_str, set_runtime_locale};
-
-    #[test]
-    fn reopen_and_completion_failures_carry_and_refresh_structured_sources() {
-        set_runtime_locale("zh-CN");
-        let mut panel = OnboardingPanel::with_store(OnboardingStore::new(None));
-        let error = panel.reopen().expect("无目录时重开必须报错");
-        assert_eq!(error, e2::ONBOARDING_RESET_FAILED.text());
-        assert_eq!(
-            panel.persist_error_source(),
-            Some(crate::i18n::LocalizedSource::from_localized(
-                e2::ONBOARDING_RESET_FAILED
-            ))
-        );
-        let mut persisted = OnboardingPanel::with_store(OnboardingStore::in_memory());
-        assert_eq!(persisted.reopen(), None);
-        assert!(persisted.persist_error.is_none());
-        assert!(persisted.persist_error_source().is_none());
-
-        set_runtime_locale("en-US");
-        panel.relocalize();
-        assert_eq!(
-            panel.persist_error.as_deref(),
-            Some(lookup_str("en-US", "legacy.e2.onboarding_reset_failed").expect("英文重置失败"))
-        );
-        assert!(
-            !panel
-                .persist_error
-                .as_deref()
-                .unwrap_or_default()
-                .chars()
-                .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}'))
-        );
-        set_runtime_locale("zh-TW");
-        panel.relocalize();
-        assert_eq!(
-            panel.persist_error.as_deref(),
-            Some(lookup_str("zh-TW", "legacy.e2.onboarding_reset_failed").expect("繁体重置失败"))
-        );
-        assert!(
-            !panel
-                .persist_error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("引导"),
-            "zh-TW 不得残留简体文案"
-        );
-
-        let mut completion = OnboardingPanel::with_store(OnboardingStore::new(None));
-        let error = completion.skip().expect("无法落盘完成标记时必须报错");
-        assert_eq!(error, e2::ONBOARDING_PERSIST_FAILED.text());
-        assert_eq!(
-            completion.persist_error_source(),
-            Some(crate::i18n::LocalizedSource::from_localized(
-                e2::ONBOARDING_PERSIST_FAILED
-            ))
-        );
-        set_runtime_locale("en-US");
-        completion.relocalize();
-        assert_eq!(
-            completion.persist_error.as_deref(),
-            Some(lookup_str("en-US", "legacy.e2.onboarding_persist_failed").expect("英文落盘失败"))
-        );
-        set_runtime_locale("zh-CN");
-    }
 }

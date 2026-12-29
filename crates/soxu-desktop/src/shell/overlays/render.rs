@@ -6,7 +6,8 @@ use gpui::{
     div, prelude::*, px,
 };
 use soxu_ui::Icon;
-use soxu_ui::components::{Button, ButtonVariant, Dialog, IconButton, Keycap, Sheet, SheetSide};
+use soxu_ui::a11y::A11yExt;
+use soxu_ui::components::{Dialog, IconButton, Keycap, Sheet, SheetSide};
 use soxu_ui::text_input::TextField;
 
 use super::{
@@ -121,8 +122,9 @@ impl Render for OverlayHost {
                             .offer
                             .ready()
                             .map(|offer| offer.code.six_digit_code.as_str()),
-                        &palette,
                         &hooks,
+                        window,
+                        cx,
                     ))
                 }
                 Layer::InboxTriage => container.child(
@@ -143,7 +145,7 @@ impl Render for OverlayHost {
                     actions: &self.actions,
                     viewport_width: viewport.width.as_f32(),
                 }
-                .render(),
+                .render(window, cx),
             )
         })
     }
@@ -220,8 +222,15 @@ fn render_palette(
         );
         for item in section.items() {
             let selected = state.active_id() == Some(item.id());
+            let item_id = item.id().to_owned();
+            let row_selector = format!("palette-action:{item_id}");
+            let title = item.title().to_owned();
+            let confirm = actions.confirm_search_item(item.id().to_owned());
             results = results.child(
                 div()
+                    .id(SharedString::from(format!("palette-row:{item_id}")))
+                    .debug_selector(move || row_selector.clone())
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -230,31 +239,48 @@ fn render_palette(
                     .px(px(spacing::SPACE_4_PX))
                     .gap(px(spacing::SPACE_2_PX))
                     .overflow_hidden()
+                    .cursor_pointer()
+                    .a11y_button(title.clone())
                     .when(selected, |row| row.bg(palette.interaction_selected))
-                    .child({
-                        let item_id = item.id().to_owned();
-                        div()
-                            .debug_selector(move || format!("palette-action:{item_id}"))
-                            .child(
-                                Button::new(
-                                    SharedString::from(format!("palette:{}", item.id())),
-                                    item.title().to_owned(),
-                                )
-                                .variant(if selected {
-                                    ButtonVariant::Secondary
-                                } else {
-                                    ButtonVariant::Ghost
-                                })
-                                .on_click(actions.confirm_search_item(item.id().to_owned())),
-                            )
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(palette.interaction_hover))
                     })
+                    .when(selected, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "palette-active-bar".into())
+                                .absolute()
+                                .left_0()
+                                .top(px(spacing::SPACE_1_PX))
+                                .bottom(px(spacing::SPACE_1_PX))
+                                .w(px(2.0))
+                                .rounded_full()
+                                .bg(palette.semantic_accent),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(title),
+                    )
                     .children(item.subtitle().map(|text| {
                         div()
+                            .flex_none()
                             .min_w_0()
                             .truncate()
                             .text_color(palette.text_tertiary)
                             .child(text.to_owned())
-                    })),
+                    }))
+                    .on_click(move |_: &gpui::ClickEvent, window, cx| {
+                        confirm(window, cx);
+                    }),
             );
         }
     }
@@ -333,6 +359,11 @@ fn render_palette(
                 .items_center()
                 .gap(px(spacing::SPACE_4_PX))
                 .p(px(spacing::SPACE_2_PX))
+                .bg(palette.surface_card)
+                .border_t_1()
+                .border_color(palette.border_hairline)
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.text_tertiary)
                 .debug_selector(|| "palette-footer".into())
                 .h(px(search::FOOTER_HEIGHT_PX))
                 .children(search::FOOTER_HINTS.map(Keycap::new)),

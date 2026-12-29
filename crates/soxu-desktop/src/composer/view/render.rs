@@ -269,6 +269,7 @@ impl Render for ComposerView {
             .child(column)
             .when_some(slot, |root, slot| {
                 root.child(PrepaintMeasure::new(move |bounds, window, _| {
+                    slot.bounds.set(Some(bounds));
                     let height = bounds.size.height;
                     if height > px(0.0) && (height - slot.height.get()).abs() > px(0.5) {
                         slot.height.set(height);
