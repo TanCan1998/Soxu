@@ -344,3 +344,47 @@ fn disconnected_statusbar_displays_localized_autostart_reason(cx: &mut TestAppCo
         assert!(visual.debug_bounds("statusbar-reconnect").is_some());
     }
 }
+
+#[gpui::test]
+fn statusbar_relocalizes_transport_and_redacted_endpoint_errors(cx: &mut TestAppContext) {
+    use crate::daemon::DaemonEndpoint;
+    use crate::i18n::wave_f1_text::daemon as copy;
+
+    const PRIVATE_INPUT: &str = "ws://private-fixture@127.0.0.1:7698/ws";
+    const TRANSPORT: [&str; 3] = [
+        "无法连接守护进程：fixture I/O",
+        "Cannot connect to daemon: fixture I/O",
+        "無法連線守護進程：fixture I/O",
+    ];
+    const ENDPOINT: [&str; 3] = [
+        "SOXU_DAEMON_ADDR 格式无效。请改为 IP 地址加端口（例如 127.0.0.1:7698），然后重启 Soxu。",
+        "Invalid SOXU_DAEMON_ADDR format. Set an IP address and port (for example, 127.0.0.1:7698), then restart Soxu.",
+        "SOXU_DAEMON_ADDR 格式無效。請改為 IP 位址加連接埠（例如 127.0.0.1:7698），然後重新啟動 Soxu。",
+    ];
+    setup(cx);
+    let handle = cx.open_window(gpui::size(px(1280.), px(720.)), WorkbenchShell::new);
+    let invalid = DaemonEndpoint::parse(PRIVATE_INPUT).expect_err("拒绝非地址输入");
+    assert!(!format!("{invalid:?}").contains("private-fixture"));
+    assert!(!invalid.to_string().contains("private-fixture"));
+    for (source, expected) in [
+        (copy::connect_failed_source("fixture I/O"), TRANSPORT),
+        (invalid.localized_source(), ENDPOINT),
+    ] {
+        handle
+            .update(cx, |shell, window, cx| {
+                let mut status = DaemonStatus::offline();
+                status.set_error_source(source);
+                shell.apply_daemon_update(DaemonUpdate::Status(status), window, cx);
+            })
+            .expect("收到离线错误");
+        for (lang, text) in LOCALES.into_iter().zip(expected) {
+            locale(handle, cx, lang);
+            handle
+                .update(cx, |shell, _, cx| {
+                    assert_eq!(shell.daemon.status.last_error.as_deref(), Some(text));
+                    assert_eq!(shell.statusbar.read(cx).displayed_reason(), Some(text));
+                })
+                .expect("当前语言的连接错误不包含配置原文");
+        }
+    }
+}

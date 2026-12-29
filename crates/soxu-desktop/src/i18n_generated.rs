@@ -10010,7 +10010,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1541] = [
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
-        "无法解析守护进程地址 {addr:?}：应为 host:port（例如 {example}）",
+        "SOXU_DAEMON_ADDR 格式无效。请改为 IP 地址加端口（例如 {example}），然后重启 Soxu。",
     ),
     (
         "legacy.daemon.f.handshake_budget_exhausted",
@@ -13059,7 +13059,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1541] = [
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
-        "無法解析守護進程位址 {addr:?}：應為 host:port（例如 {example}）",
+        "SOXU_DAEMON_ADDR 格式無效。請改為 IP 位址加連接埠（例如 {example}），然後重新啟動 Soxu。",
     ),
     (
         "legacy.daemon.f.handshake_budget_exhausted",
@@ -16249,7 +16249,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1541] = [
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
-        "Cannot parse daemon address {addr:?}: expected host:port (e.g. {example})",
+        "Invalid SOXU_DAEMON_ADDR format. Set an IP address and port (for example, {example}), then restart Soxu.",
     ),
     (
         "legacy.daemon.f.handshake_budget_exhausted",

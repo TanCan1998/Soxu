@@ -2,7 +2,7 @@
 //!
 //! 只接受 `host:port`（IP 字面量）形式，不解析域名、不写任何全局配置。
 
-use crate::i18n::wave_f1_text as copy;
+use crate::i18n::{LocalizedSource, MsgKey};
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -20,17 +20,18 @@ pub struct DaemonEndpoint {
 
 /// 地址解析失败。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EndpointError {
-    raw: String,
+pub struct EndpointError;
+
+impl EndpointError {
+    pub(crate) fn localized_source(&self) -> LocalizedSource {
+        LocalizedSource::new(MsgKey::LegacyDaemonFEndpointParseFailed.as_str())
+            .with_raw("example", DEFAULT_DAEMON_ADDR)
+    }
 }
 
 impl fmt::Display for EndpointError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{}",
-            copy::daemon::endpoint_parse_failed(self.raw.as_str(), DEFAULT_DAEMON_ADDR)
-        )
+        formatter.write_str(&self.localized_source().render())
     }
 }
 
@@ -56,9 +57,7 @@ impl DaemonEndpoint {
             .next()
             .unwrap_or(without_scheme)
             .trim();
-        let addr: SocketAddr = authority.parse().map_err(|_| EndpointError {
-            raw: raw.to_owned(),
-        })?;
+        let addr = authority.parse().map_err(|_| EndpointError)?;
         Ok(Self { addr })
     }
 
@@ -66,7 +65,8 @@ impl DaemonEndpoint {
     pub fn from_env() -> Result<Self, EndpointError> {
         match std::env::var(DAEMON_ADDR_ENV) {
             Ok(raw) if !raw.trim().is_empty() => Self::parse(&raw),
-            _ => Ok(Self::local()),
+            Ok(_) | Err(std::env::VarError::NotPresent) => Ok(Self::local()),
+            Err(std::env::VarError::NotUnicode(_)) => Err(EndpointError),
         }
     }
 

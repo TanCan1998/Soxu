@@ -15,8 +15,8 @@ use super::requests::{REQUEST_TIMEOUT, RequestError, RequestIdGenerator, Request
 use super::retry::RetryPolicy;
 use super::status::DaemonStatus;
 use super::worker::{self, HANDSHAKE_TIMEOUT, WorkerCommand, WorkerConfig, WorkerRequest};
-use crate::i18n::SharedLocale;
 use crate::i18n::wave_f1_text as copy;
+use crate::i18n::{LocalizedSource, SharedLocale};
 
 /// 后台 → UI 更新通道容量（任务书要求 64–256 的有界通道）。
 pub const UI_CHANNEL_CAPACITY: usize = 128;
@@ -73,12 +73,18 @@ pub enum DaemonUpdate {
 /// 后台线程创建失败。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonConnectionError {
-    message: String,
+    source: LocalizedSource,
+}
+
+impl DaemonConnectionError {
+    pub(crate) fn localized_source(self) -> LocalizedSource {
+        self.source
+    }
 }
 
 impl fmt::Display for DaemonConnectionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
+        formatter.write_str(&self.source.render())
     }
 }
 
@@ -196,7 +202,7 @@ impl DaemonConnection {
             .name("soxu-daemon".to_owned())
             .spawn(move || worker::run(config, command_rx, update_tx))
             .map_err(|error| DaemonConnectionError {
-                message: copy::daemon::connection_thread_failed(error),
+                source: copy::daemon::connection_thread_failed_source(error),
             })?;
         Ok(Self {
             commands: command_tx,

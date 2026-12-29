@@ -1451,7 +1451,7 @@
   "legacy.composer_f1.f.changes_aria": "查看 {files} 个变更文件的 Diff",
   "legacy.composer_f1.f.permission_aria": "执行权限：{label}（Alt+P 循环）",
   "legacy.composer_f1.f.permission_hint": "{label}：{description}（Alt+P 循环切换）",
-  "legacy.daemon.f.endpoint_parse_failed": "无法解析守护进程地址 {addr:?}：应为 host:port（例如 {example}）",
+  "legacy.daemon.f.endpoint_parse_failed": "SOXU_DAEMON_ADDR 格式无效。请改为 IP 地址加端口（例如 {example}），然后重启 Soxu。",
   "legacy.daemon.f.untracked_paths_note": "{count} 个未跟踪/忽略路径未纳入比较",
   "legacy.daemon.f.transport_interrupted": "与守护进程的连接中断：{reason}",
   "legacy.daemon.f.busy_unreachable": "请求未能送达后台：{message}",

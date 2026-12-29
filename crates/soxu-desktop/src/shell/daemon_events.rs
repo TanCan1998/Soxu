@@ -134,6 +134,7 @@ impl WorkbenchShell {
                 self.report_resolutions(resolutions, window, cx);
             }
         }
+        self.daemon.status.relocalize_error();
         if self.daemon.projection.has_snapshot() {
             self.daemon.status.counts = self.daemon.projection.counts();
         }

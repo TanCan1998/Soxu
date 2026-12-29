@@ -1451,7 +1451,7 @@
   "legacy.composer_f1.f.changes_aria": "View Diff for {files} changed files",
   "legacy.composer_f1.f.permission_aria": "Execution permissions: {label} (Alt+P to cycle)",
   "legacy.composer_f1.f.permission_hint": "{label}: {description} (Alt+P to cycle)",
-  "legacy.daemon.f.endpoint_parse_failed": "Cannot parse daemon address {addr:?}: expected host:port (e.g. {example})",
+  "legacy.daemon.f.endpoint_parse_failed": "Invalid SOXU_DAEMON_ADDR format. Set an IP address and port (for example, {example}), then restart Soxu.",
   "legacy.daemon.f.untracked_paths_note": "{count} untracked/ignored paths excluded from comparison",
   "legacy.daemon.f.transport_interrupted": "Connection to daemon lost: {reason}",
   "legacy.daemon.f.busy_unreachable": "Request could not reach the background worker: {message}",

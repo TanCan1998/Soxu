@@ -110,10 +110,9 @@ pub(crate) fn run(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let _ = updates.try_send(DaemonUpdate::Status(DaemonStatus {
-                last_error: Some(copy::daemon::runtime_build_failed(error)),
-                ..DaemonStatus::default()
-            }));
+            let mut status = DaemonStatus::offline();
+            status.set_error_source(copy::daemon::runtime_build_failed_source(error));
+            let _ = updates.try_send(DaemonUpdate::Status(status));
             return;
         }
     };
@@ -196,6 +195,7 @@ async fn connect_loop(
                     }
                     SessionOutcome::Disconnect(reason) => {
                         status.last_error = Some(reason.text);
+                        status.last_error_source = reason.source;
                     }
                 }
             }
@@ -206,11 +206,10 @@ async fn connect_loop(
                 autostart.reset();
                 continue;
             }
-            Err(ConnectFailure::Pairing(message)) => {
+            Err(ConnectFailure::Pairing(source)) => {
                 // 鉴权失败不进入重试阶梯：等待显式重连或应用重启。
                 status.state = ConnectionState::NeedsPairing;
-                status.last_error = Some(message);
-                status.last_error_source = None;
+                status.set_error_source(source);
                 // 终态必须可见：有界等待 UI 排空，且可被 shutdown/显式重连中断。
                 match send_status_reliable(updates, &status, &mut last_sent, commands).await {
                     StatusDelivery::Closed => return,
@@ -228,11 +227,11 @@ async fn connect_loop(
                 autostart.reset();
                 continue;
             }
-            Err(ConnectFailure::Rejected(message)) => {
+            Err(ConnectFailure::Rejected(reason)) => {
                 // 协议版本不匹配等确定性拒绝：重试只会形成风暴，同样停等显式唤醒。
                 status.state = ConnectionState::Offline;
-                status.last_error = Some(message);
-                status.last_error_source = None;
+                status.last_error = Some(reason.text);
+                status.last_error_source = reason.source;
                 match send_status_reliable(updates, &status, &mut last_sent, commands).await {
                     StatusDelivery::Closed => return,
                     StatusDelivery::ReconnectRequested => {
@@ -249,20 +248,11 @@ async fn connect_loop(
                 autostart.reset();
                 continue;
             }
-            Err(ConnectFailure::Refused(message)) => {
+            Err(ConnectFailure::Refused(source)) => {
                 autostart.on_refused(&config.endpoint);
-                status.last_error_source = autostart.notice();
-                status.last_error = Some(
-                    status
-                        .last_error_source
-                        .as_ref()
-                        .map_or(message, |source| source.render()),
-                );
+                status.set_error_source(autostart.notice().unwrap_or(source));
             }
-            Err(ConnectFailure::Transient(message)) => {
-                status.last_error_source = None;
-                status.last_error = Some(message);
-            }
+            Err(ConnectFailure::Transient(source)) => status.set_error_source(source),
         }
 
         let delay = autostart

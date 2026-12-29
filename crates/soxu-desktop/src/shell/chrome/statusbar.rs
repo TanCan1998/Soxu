@@ -46,11 +46,7 @@ impl StatusbarState {
             reason: if matches!(status.state, ConnectionState::Online) {
                 None
             } else {
-                status
-                    .last_error_source
-                    .as_ref()
-                    .map(crate::i18n::LocalizedSource::render)
-                    .or_else(|| status.last_error.clone())
+                status.last_error.clone()
             },
             counts: status.counts,
             requests,
@@ -90,6 +86,11 @@ impl StatusbarView {
     #[cfg(test)]
     pub(in crate::shell) fn displayed_message(&self) -> Option<&str> {
         self.state.as_ref().map(|state| state.message.as_str())
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_reason(&self) -> Option<&str> {
+        self.state.as_ref()?.reason.as_deref()
     }
 
     #[cfg(test)]

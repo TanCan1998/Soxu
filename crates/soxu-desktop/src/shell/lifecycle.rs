@@ -249,7 +249,7 @@ impl WorkbenchShell {
         let endpoint = match DaemonEndpoint::from_env() {
             Ok(endpoint) => endpoint,
             Err(error) => {
-                daemon.status.last_error = Some(error.to_string());
+                daemon.status.set_error_source(error.localized_source());
                 return None;
             }
         };
@@ -258,7 +258,7 @@ impl WorkbenchShell {
             match DaemonConnection::start_desktop(endpoint, RetryPolicy::default(), preview) {
                 Ok(pair) => pair,
                 Err(error) => {
-                    daemon.status.last_error = Some(error.to_string());
+                    daemon.status.set_error_source(error.localized_source());
                     return None;
                 }
             };

@@ -182,6 +182,7 @@ impl WorkbenchShell {
     ///
     /// 不重建 `WorkbenchState`、输入控件实体或焦点栈；打开的浮层/模态保持原层。
     pub(super) fn on_locale_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.daemon.status.relocalize_error();
         if let Some(connection) = &self.connection {
             connection.set_locale(self.i18n.active_locale());
         }
