@@ -32,6 +32,10 @@ impl ChromeActions {
         Self(cx.weak_entity())
     }
 
+    pub(crate) fn shell(&self) -> Option<Entity<WorkbenchShell>> {
+        self.0.upgrade()
+    }
+
     pub(crate) fn send(&self, action: WorkbenchAction, window: &mut Window, cx: &mut App) {
         let _ = self
             .0

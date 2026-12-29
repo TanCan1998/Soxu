@@ -1,7 +1,7 @@
 //! `Diff` 页签渲染：工具栏（基准下拉 / 单双栏 / `/` 过滤）、文件清单与补丁区。
 //!
 //! 文件清单与补丁行都跑在 `uniform_list` 上（等高行 + 叠加滚动条），
-//! 因此 400 行补丁与上千条文件清单都只渲染可视范围内的行。
+//! 因此万行级补丁与上千条文件清单都只渲染可视范围内的行。
 
 use std::rc::Rc;
 
@@ -255,8 +255,16 @@ fn diff_file_row(
     )
 }
 
+/// 补丁区加载骨架屏（单文件补丁读取中）。
+fn patch_skeleton() -> Div {
+    widgets::loading_skeleton("diff-patch-skeleton", &[220.0])
+}
+
 /// 补丁区的空/错状态。
 fn patch_card<V: PanelHost>(patch: &PatchState, palette: &Palette, cx: &mut Context<V>) -> Div {
+    if matches!(patch, PatchState::Loading) {
+        return patch_skeleton();
+    }
     let (empty, retry) = match patch {
         PatchState::Idle => (
             RightPanelEmpty {
@@ -395,6 +403,13 @@ pub(crate) fn diff_body<V: PanelHost>(
     cx: &mut Context<V>,
 ) -> Div {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
+
+    if matches!(state.diff.load, crate::right_panel::DiffLoadState::Loading) {
+        return body.child(widgets::loading_skeleton(
+            "diff-loading-skeleton",
+            &[220.0, 160.0, 196.0, 120.0],
+        ));
+    }
 
     if let Some(empty) = state.diff.empty_state() {
         let retry = match &state.diff.load {

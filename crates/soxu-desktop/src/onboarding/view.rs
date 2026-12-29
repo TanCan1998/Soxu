@@ -165,7 +165,7 @@ fn render_ecosystem(ecosystem: &EcosystemSnapshot, palette: &Palette) -> Div {
         div()
             .p(px(spacing::SPACE_3_PX))
             .rounded(px(radius::RADIUS_SM_PX))
-            .bg(palette.interaction_selection)
+            .bg(palette.surface_card_muted)
             .text_size(px(typography::TEXT_CAPTION_PX))
             .text_color(palette.text_primary)
             .child(PROMISE_BANNER.to_string()),

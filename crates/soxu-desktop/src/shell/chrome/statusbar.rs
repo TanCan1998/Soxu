@@ -1,11 +1,17 @@
 use super::ChromeActions;
 use crate::daemon::{ConnectionState, DaemonStatus, SnapshotCounts};
 use crate::i18n::text::shell as copy;
+use crate::modals::ModalKind;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::spacing;
+use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, prelude::*};
+use gpui::{
+    Context, Div, IntoElement, ParentElement, Render, SharedString, Stateful, Styled, Window, div,
+    prelude::*,
+};
+use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, StatusDot};
+use soxu_ui::keynav::ActivationExt;
 use soxu_ui::sp;
 
 const STATUSBAR_FONT_PX: f32 = 11.5;
@@ -41,6 +47,8 @@ impl StatusbarState {
 pub(in crate::shell) struct StatusbarView {
     actions: ChromeActions,
     state: Option<StatusbarState>,
+    online_devices: usize,
+    magpie_managed: Option<bool>,
 }
 
 impl StatusbarView {
@@ -48,6 +56,8 @@ impl StatusbarView {
         Self {
             actions,
             state: None,
+            online_devices: 0,
+            magpie_managed: None,
         }
     }
 
@@ -67,12 +77,72 @@ impl StatusbarView {
             cx.notify();
         }
     }
+
+    fn shell_extras(&mut self, cx: &mut Context<Self>) -> (usize, Option<bool>) {
+        let Some(shell) = self.actions.shell() else {
+            return (self.online_devices, self.magpie_managed);
+        };
+        let devices = shell
+            .read(cx)
+            .daemon
+            .projection
+            .snapshot()
+            .map_or(0, |snapshot| {
+                snapshot
+                    .paired_devices
+                    .iter()
+                    .filter(|device| device.online && !device.revoked)
+                    .count()
+            });
+        let magpie = shell.read(cx).overlay_host.read(cx).magpie_managed();
+        self.online_devices = devices;
+        self.magpie_managed = magpie;
+        (devices, magpie)
+    }
+}
+
+fn status_action_item(
+    id: &'static str,
+    label: SharedString,
+    palette: &Palette,
+    action: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let hover = palette.interaction_hover;
+    let ring = palette.border_focus_ring;
+    let label_for_aria = label.clone();
+    let debug = id;
+    div()
+        .id(id)
+        .debug_selector(move || debug.to_owned())
+        .role(gpui::Role::Button)
+        .a11y_button(label_for_aria)
+        .tab_index(0)
+        .cursor_pointer()
+        .flex_none()
+        .px(sp(spacing::SPACE_1_PX))
+        .rounded(sp(radius::RADIUS_XS_PX))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |style| style.border_color(ring))
+        .hover(move |style| style.bg(hover))
+        .on_activate(action)
+        .child(label)
+}
+
+fn route_label(magpie_managed: Option<bool>) -> SharedString {
+    let key = match magpie_managed {
+        Some(true) => "shell.sidebar.gateway_managed",
+        Some(false) => "shell.sidebar.gateway_direct",
+        None => "magpie.title",
+    };
+    SharedString::from(crate::i18n::tr(key))
 }
 
 impl Render for StatusbarView {
     fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         soxu_ui::redraw::drawing(_cx.entity_id());
+        let (online_devices, magpie_managed) = self.shell_extras(_cx);
         let Some(state) = self.state.as_ref() else {
             return div();
         };
@@ -114,6 +184,34 @@ impl Render for StatusbarView {
                         .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
                 )
             });
+        let device_label = SharedString::from(crate::i18n::tf(
+            "footer.devices",
+            &[("count", online_devices.to_string())],
+        ));
+        let devices = status_action_item(
+            "statusbar-devices",
+            device_label,
+            &palette,
+            self.actions
+                .control(WorkbenchAction::OpenModal(ModalKind::Pairing)),
+        );
+        let route = status_action_item(
+            "statusbar-route",
+            route_label(magpie_managed),
+            &palette,
+            self.actions
+                .control(WorkbenchAction::OpenModal(ModalKind::Inspector)),
+        );
+        let seq = state.latest_seq.map(|seq| {
+            status_action_item(
+                "statusbar-seq",
+                SharedString::from(copy::event_sequence(seq)),
+                &palette,
+                self.actions
+                    .control(WorkbenchAction::OpenModal(ModalKind::Inspector)),
+            )
+            .into_any_element()
+        });
         let stats =
             div()
                 .flex()
@@ -135,9 +233,9 @@ impl Render for StatusbarView {
                             .child(copy::status_counts(state.counts)),
                     )
                 })
-                .when_some(state.latest_seq, |bar, seq| {
-                    bar.child(div().flex_none().child(copy::event_sequence(seq)))
-                })
+                .child(devices)
+                .child(route)
+                .children(seq)
                 .children((state.requests > 0).then(|| {
                     Badge::new(copy::pending_requests(state.requests), BadgeTone::Neutral)
                 }));

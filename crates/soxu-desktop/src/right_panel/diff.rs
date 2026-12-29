@@ -1,14 +1,19 @@
 //! `Diff` 页签：解析、配对、模型状态与渲染（`pages/01` §4 + §8.3）。
 
+mod annotation_bar;
 pub mod annotations;
+pub(crate) mod horizontal;
+pub(crate) mod menu;
 pub mod model;
 pub mod parse;
 mod patch_view;
 pub mod rows;
 pub mod split;
 pub mod state;
+mod state_extra;
 mod status_line;
 pub mod view;
+pub mod virtualize;
 
 pub use annotations::{Annotation, AnnotationKey, AnnotationTarget};
 pub use model::{
