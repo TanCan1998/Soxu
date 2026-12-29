@@ -11,7 +11,7 @@ use gpui::{
 use soxu_ui::Icon;
 use soxu_ui::components::{
     Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Collapsible, CollapsibleState, IconButton,
-    TreeRow, TreeTone,
+    TreeRow, TreeRowDensity, TreeTone,
 };
 use soxu_ui::motion::{FrameClock, WidthTween};
 use std::time::{Duration, Instant};
@@ -27,7 +27,6 @@ pub(in crate::shell) struct SidebarView {
     rows: std::rc::Rc<[SidebarRow]>,
     density: Density,
     palette: Palette,
-    import_history_open: bool,
     inbox: SidebarInbox,
     archive: Entity<CollapsibleState>,
 }
@@ -43,7 +42,6 @@ impl SidebarView {
             rows: Default::default(),
             density: Density::default(),
             palette,
-            import_history_open: false,
             inbox: SidebarInbox::default(),
             archive: cx.new(|_| CollapsibleState::new()),
         }
@@ -59,17 +57,14 @@ impl SidebarView {
         rows: &[SidebarRow],
         density: Density,
         palette: Palette,
-        import_history_open: bool,
         inbox: SidebarInbox,
         cx: &mut Context<Self>,
     ) {
         if self.rows.as_ref() != rows
             || self.density != density
             || self.palette != palette
-            || self.import_history_open != import_history_open
             || self.inbox != inbox
         {
-            self.import_history_open = import_history_open;
             self.inbox = inbox;
             if self.rows.as_ref() != rows {
                 self.rows = std::rc::Rc::from(rows);
@@ -91,13 +86,14 @@ impl Render for SidebarView {
                 == crate::layout::PanelVisibility::Drawer;
         let rows = self.rows.clone();
         let actions = self.actions.clone();
+        let density = self.density;
         let archived_at = rows
             .iter()
             .position(|row| matches!(row.kind, SidebarRowKind::ArchivedGroup));
         let primary_rows: Vec<AnyElement> = rows
             .iter()
             .take(archived_at.unwrap_or(rows.len()))
-            .map(|row| sidebar_row(row, &actions))
+            .map(|row| sidebar_row(row, &actions, density))
             .collect();
         let list = div()
             .id("sidebar-project-tree")
@@ -230,7 +226,11 @@ impl Render for SidebarView {
                                 .gap(px(spacing::SPACE_HALF_PX))
                                 .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
                                 .overflow_y_scroll()
-                                .children(items.iter().map(|row| sidebar_row(row, &self.actions))),
+                                .children(
+                                    items
+                                        .iter()
+                                        .map(|row| sidebar_row(row, &self.actions, density)),
+                                ),
                         ),
                 )
             }))
@@ -283,7 +283,14 @@ fn row_leading_icon(kind: &SidebarRowKind) -> Option<Icon> {
     }
 }
 
-fn sidebar_row(row: &SidebarRow, actions: &ChromeActions) -> gpui::AnyElement {
+fn tree_density(density: Density) -> TreeRowDensity {
+    match density {
+        Density::Compact => TreeRowDensity::Compact,
+        Density::Comfortable => TreeRowDensity::Comfortable,
+    }
+}
+
+fn sidebar_row(row: &SidebarRow, actions: &ChromeActions, density: Density) -> gpui::AnyElement {
     let row_selector = row.id();
     let action = match &row.kind {
         SidebarRowKind::QuickChatGroup => WorkbenchAction::ToggleTreeNode("quick-chat".into()),
@@ -316,6 +323,7 @@ fn sidebar_row(row: &SidebarRow, actions: &ChromeActions) -> gpui::AnyElement {
                 .debug_selector(|| format!("sidebar-row:{row_selector}"))
                 .child(
                     TreeRow::new(SharedString::from(row_selector), row.label.clone())
+                        .density(tree_density(density))
                         .disabled(true)
                         .on_click(|_, _| {}),
                 )
@@ -339,6 +347,7 @@ fn sidebar_row(row: &SidebarRow, actions: &ChromeActions) -> gpui::AnyElement {
     };
     let mut tree = TreeRow::new(SharedString::from(row_selector.clone()), row.label.clone())
         .depth(usize::from(row.depth))
+        .density(tree_density(density))
         .tone(tree_tone(row.status))
         .selected(row.active)
         .on_click(actions.control(action));
@@ -357,14 +366,14 @@ fn sidebar_row(row: &SidebarRow, actions: &ChromeActions) -> gpui::AnyElement {
         tree = tree.trailing(Badge::new(count.to_string(), BadgeTone::Accent));
     }
     if let Some(action) = archive_action {
-        tree = tree.reveal_trailing(
-            IconButton::new(
-                SharedString::from(format!("row-archive:{}", row.id())),
-                Icon::X,
-                crate::i18n::text::shell::ARCHIVE_LABEL,
-            )
-            .on_click(actions.control(action)),
-        );
+        let archive_id = SharedString::from(format!("row-archive:{}", row.id()));
+        let handler = actions.control(action);
+        tree = tree.reveal_trailing(move |focus| {
+            IconButton::new(archive_id, Icon::X, crate::i18n::text::shell::ARCHIVE_LABEL)
+                .focus(focus)
+                .on_click(handler)
+                .into_any_element()
+        });
     }
     div()
         .debug_selector(|| format!("sidebar-row:{}", row.id()))

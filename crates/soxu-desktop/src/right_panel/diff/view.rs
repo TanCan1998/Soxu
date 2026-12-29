@@ -6,7 +6,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, IntoElement, SharedString, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, Entity, IntoElement, SharedString, Stateful, div, prelude::*, px,
+    uniform_list,
 };
 use soxu_ui::{a11y::A11yExt, components::Dropdown, text_input::TextField};
 
@@ -41,44 +42,6 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
     // 视图形态显示按宽度**收敛后**的实际形态：窄屏强制单栏，
     // 但点击切的是用户原始选择，所以拉宽窗口后能恢复双栏。
     let effective = state.diff.effective_mode(panel_width).label();
-    let base_index = state
-        .diff
-        .base_candidates()
-        .iter()
-        .position(|candidate| *candidate == state.diff.base)
-        .unwrap_or(0);
-    let mut labels = state.diff.base_candidate_labels();
-    let candidates = state.diff.base_candidates();
-    let compare_retry = state.diff.compare.error.is_some() && state.diff.compare_request.is_some();
-    if compare_retry {
-        labels.push(copy::CKPT_COMPARE_RETRY.to_owned());
-    }
-    let weak = cx.weak_entity();
-    let toggle = {
-        let weak = weak.clone();
-        move |open: bool, window: &mut gpui::Window, cx: &mut gpui::App| {
-            let _ = weak.update(cx, |this, cx| {
-                this.send_panel_command(RightPanelCommand::SetDiffBaseMenu(open), window, cx);
-            });
-        }
-    };
-    let select = move |index: usize, window: &mut gpui::Window, cx: &mut gpui::App| {
-        let command = match candidates.get(index) {
-            Some(base) => RightPanelCommand::SelectDiffBase(base.clone()),
-            None if compare_retry && index == candidates.len() => {
-                RightPanelCommand::RetryCheckpointCompare
-            }
-            None => return,
-        };
-        let _ = weak.update(cx, |this, cx| {
-            this.send_panel_command(command, window, cx);
-        });
-    };
-    let dropdown = Dropdown::new("diff-base", state.diff.base.label(), labels)
-        .open(state.diff.base_menu_open)
-        .selected(base_index)
-        .on_toggle(toggle)
-        .on_select(select);
     // 清单不可用/失败时，基准下拉旁直接给重试，不让用户重新去开页签。
     let base_retry = matches!(
         state.diff.checkpoint_load,
@@ -86,29 +49,10 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
             | crate::right_panel::CheckpointListState::Unavailable { .. }
             | crate::right_panel::CheckpointListState::Localized(_)
     );
-    let retry_chip = widgets::toolbar_chip_state(
-        "diff-base-retry",
-        copy::CKPT_RETRY,
-        false,
-        base_retry,
-        palette,
-        None,
-        cx,
-    )
-    .when(base_retry, |chip| {
-        chip.on_click(cmd(cx, RightPanelCommand::RetryCheckpoints))
-    });
-
     let compact = panel_width < DIFF_TOOLBAR_COMPACT_WIDTH_PX;
-    let filter = widgets::filter_slot(
-        "diff-filter",
-        field,
-        crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
-        palette,
-    )
-    .when(compact, |slot| {
-        slot.flex_basis(px(DIFF_FILTER_COMPACT_BASIS_PX))
-    });
+    let dropdown = diff_base_dropdown(state, cx);
+    let retry_chip = diff_retry_chip(base_retry, palette, cx);
+    let filter = diff_filter_slot(compact, field, palette);
     div()
         .flex()
         .flex_col()
@@ -162,26 +106,99 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                     WorkbenchAction::RetryDiff,
                     cx,
                 ))
-                // 提交入口：只打开模态，绝不在此发起写入。
-                .child(
-                    div()
-                        .id("diff-commit")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(px(spacing::SPACE_5_PX))
-                        .px(px(spacing::SPACE_2_PX))
-                        .rounded(px(radius::RADIUS_XS_PX))
-                        .bg(palette.action_inverse)
-                        .text_color(palette.action_on_inverse)
-                        .cursor_pointer()
-                        .hover(move |style| style.opacity(0.9))
-                        .on_click(act(cx, WorkbenchAction::OpenModal(ModalKind::Commit)))
-                        .child(copy::COMMIT_ACTION),
-                ),
+                .child(diff_commit_button(palette, cx)),
         )
         .children(checkpoint_status_line(state, palette, cx))
+}
+
+fn diff_base_dropdown<V: PanelHost>(state: &RightPanelState, cx: &mut Context<V>) -> Dropdown {
+    let base_index = state
+        .diff
+        .base_candidates()
+        .iter()
+        .position(|candidate| *candidate == state.diff.base)
+        .unwrap_or(0);
+    let mut labels = state.diff.base_candidate_labels();
+    let candidates = state.diff.base_candidates();
+    let compare_retry = state.diff.compare.error.is_some() && state.diff.compare_request.is_some();
+    if compare_retry {
+        labels.push(copy::CKPT_COMPARE_RETRY.to_owned());
+    }
+    let weak = cx.weak_entity();
+    let toggle = {
+        let weak = weak.clone();
+        move |open: bool, window: &mut gpui::Window, cx: &mut gpui::App| {
+            let _ = weak.update(cx, |this, cx| {
+                this.send_panel_command(RightPanelCommand::SetDiffBaseMenu(open), window, cx);
+            });
+        }
+    };
+    let select = move |index: usize, window: &mut gpui::Window, cx: &mut gpui::App| {
+        let command = match candidates.get(index) {
+            Some(base) => RightPanelCommand::SelectDiffBase(base.clone()),
+            None if compare_retry && index == candidates.len() => {
+                RightPanelCommand::RetryCheckpointCompare
+            }
+            None => return,
+        };
+        let _ = weak.update(cx, |this, cx| {
+            this.send_panel_command(command, window, cx);
+        });
+    };
+    Dropdown::new("diff-base", state.diff.base.label(), labels)
+        .open(state.diff.base_menu_open)
+        .selected(base_index)
+        .on_toggle(toggle)
+        .on_select(select)
+}
+
+fn diff_retry_chip<V: PanelHost>(
+    base_retry: bool,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    widgets::toolbar_chip_state(
+        "diff-base-retry",
+        copy::CKPT_RETRY,
+        false,
+        base_retry,
+        palette,
+        None,
+        cx,
+    )
+    .when(base_retry, |chip| {
+        chip.on_click(cmd(cx, RightPanelCommand::RetryCheckpoints))
+    })
+}
+
+fn diff_filter_slot(compact: bool, field: &Entity<TextField>, palette: &Palette) -> Stateful<Div> {
+    widgets::filter_slot(
+        "diff-filter",
+        field,
+        crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
+        palette,
+    )
+    .when(compact, |slot| {
+        slot.flex_basis(px(DIFF_FILTER_COMPACT_BASIS_PX))
+    })
+}
+
+fn diff_commit_button<V: PanelHost>(palette: &Palette, cx: &mut Context<V>) -> Stateful<Div> {
+    div()
+        .id("diff-commit")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(spacing::SPACE_5_PX))
+        .px(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_XS_PX))
+        .bg(palette.action_inverse)
+        .text_color(palette.action_on_inverse)
+        .cursor_pointer()
+        .hover(move |style| style.opacity(0.9))
+        .on_click(act(cx, WorkbenchAction::OpenModal(ModalKind::Commit)))
+        .child(copy::COMMIT_ACTION)
 }
 
 /// 文件清单行：路径 + 行统计（点击选中该文件）。

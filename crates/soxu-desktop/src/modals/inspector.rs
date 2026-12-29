@@ -17,9 +17,6 @@ pub const MASK: &str = "••••••••";
 /// 敏感变量名的判定片段（大小写不敏感子串）。
 pub const SENSITIVE_KEY_MARKERS: [&str; 5] = ["key", "token", "secret", "cookie", "password"];
 
-/// 主目录前缀（用于折叠为 `~`；仅作字符串比较，不访问文件系统）。
-const HOME_PREFIXES: [&str; 4] = ["c:/users/", "c:\\users\\", "/users/", "/home/"];
-
 /// 启动环境路由双态（`pages/04` §2）+ 无 Magpie 时语义等价的降级态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RouteMode {
@@ -82,27 +79,33 @@ pub fn redact_value(key: &str, value: &str) -> String {
     }
 }
 
-/// 主目录折叠：`c:/users/<user>/proj` → `~/proj`，`/home/<user>` → `~`。
+/// 主目录折叠：`C:\Users\<user>\proj` / `D:\Users\<user>\proj` / `/home/<user>/proj` → `~/proj`。
 ///
-/// 纯词法处理，不探测文件系统；未命中主目录前缀时原样返回。
+/// 纯词法处理，不探测文件系统；统一按 `/` 与 `\` 分段解析（先剥离可选的 `\\?\` 前缀，
+/// 盘符 `X:` 作为普通首段跳过），再大小写不敏感匹配 `users/<user>` 或 `home/<user>`；
+/// 未命中主目录前缀时原样返回。
 pub fn redact_home_in_paths(value: &str) -> String {
-    let lowered = value.to_lowercase();
-    for marker in HOME_PREFIXES {
-        if let Some(position) = lowered.find(marker) {
-            let rest = &value[position + marker.len()..];
-            let segments = rest
-                .split(['/', '\\'])
-                .filter(|segment| !segment.is_empty())
-                .skip(1)
-                .collect::<Vec<_>>();
-            return if segments.is_empty() {
-                "~".to_string()
-            } else {
-                format!("~/{}", segments.join("/"))
-            };
-        }
+    let trimmed = value
+        .strip_prefix(r"\\?\")
+        .or_else(|| value.strip_prefix("//?/"))
+        .unwrap_or(value);
+    let segments: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let rest_start = segments.iter().enumerate().find_map(|(index, segment)| {
+        let is_home = segment.eq_ignore_ascii_case("users") || segment.eq_ignore_ascii_case("home");
+        (is_home && index + 1 < segments.len()).then_some(index + 2)
+    });
+    let Some(rest_start) = rest_start else {
+        return value.to_string();
+    };
+    let rest = &segments[rest_start..];
+    if rest.is_empty() {
+        "~".to_string()
+    } else {
+        format!("~/{}", rest.join("/"))
     }
-    value.to_string()
 }
 
 /// 启动环境透视器状态（只读）。
@@ -270,6 +273,32 @@ mod tests {
         assert_eq!(redact_home_in_paths("/home/example"), "~");
         assert_eq!(redact_home_in_paths("/tmp/build"), "/tmp/build");
         assert_eq!(redact_home_in_paths(""), "");
+    }
+
+    /// 非 C 盘、混合斜杠、`\\?\` 与 POSIX 主目录都不泄露用户名。
+    #[test]
+    fn redacts_home_roots_on_any_drive_and_mixed_separators() {
+        let user = "alice";
+        let cases = [
+            (format!(r"C:\Users\{user}\soxu"), "~/soxu"),
+            (format!(r"D:\Users\{user}\soxu"), "~/soxu"),
+            (format!(r"D:\Users\{user}"), "~"),
+            (format!("C:/Users/{user}/soxu"), "~/soxu"),
+            (format!(r"C:\Users\{user}/soxu"), "~/soxu"),
+            (format!("/Users/{user}/soxu"), "~/soxu"),
+            (format!("/home/{user}/soxu"), "~/soxu"),
+            (format!(r"\\?\D:\Users\{user}\soxu"), "~/soxu"),
+            (format!("d:/USERS/{}/soxu", "Alice"), "~/soxu"),
+        ];
+        for (input, expected) in &cases {
+            let output = redact_home_in_paths(input);
+            assert_eq!(output, *expected, "{input}");
+            assert!(
+                !output.to_lowercase().contains("alice"),
+                "{input} 泄露了用户名：{output}"
+            );
+        }
+        assert_eq!(redact_home_in_paths("/tmp/alice/build"), "/tmp/alice/build");
     }
 
     /// 透视器构建：掩码、徽标与主目录折叠同时生效。

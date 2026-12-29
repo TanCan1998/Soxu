@@ -444,12 +444,12 @@ fn empty_row(reason: EmptyReason) -> SidebarRow {
 pub fn sidebar_display_path(path: &str) -> String {
     let redacted = crate::modals::inspector::redact_home_in_paths(path);
     if let Some(rest) = redacted.strip_prefix("~/") {
-        let last = rest.split('/').rfind(|segment| !segment.is_empty());
+        let last = rest.split(['/', '\\']).rfind(|segment| !segment.is_empty());
         return last.map_or_else(|| "~".to_owned(), |segment| format!("~/{segment}"));
     }
     let segments: Vec<&str> = redacted
         .split(['/', '\\'])
-        .filter(|segment| !segment.is_empty() && !segment.ends_with(':'))
+        .filter(|segment| !segment.is_empty() && !is_drive_segment(segment))
         .collect();
     if segments.is_empty() {
         redacted
@@ -457,6 +457,11 @@ pub fn sidebar_display_path(path: &str) -> String {
         let start = segments.len().saturating_sub(2);
         segments[start..].join("/")
     }
+}
+
+fn is_drive_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// 运行中 / 待输入工作区的第二行意图：优先非空摘要，否则回落现有本地化状态文案。
@@ -700,6 +705,26 @@ mod tests {
         let home_path = ["c:/users", "example", "projects", "soxu"].join("/");
         assert_eq!(sidebar_display_path(&home_path), "~/soxu");
         assert_eq!(sidebar_display_path("D:\\repos\\soxu"), "repos/soxu");
+        let user = "alice";
+        let cases = [
+            (format!(r"C:\Users\{user}\soxu"), "~/soxu"),
+            (format!(r"D:\Users\{user}\soxu"), "~/soxu"),
+            (format!(r"D:\Users\{user}"), "~"),
+            (format!("C:/Users/{user}/soxu"), "~/soxu"),
+            (format!(r"C:\Users\{user}/soxu"), "~/soxu"),
+            (format!("/Users/{user}/soxu"), "~/soxu"),
+            (format!("/home/{user}/soxu"), "~/soxu"),
+            (format!(r"\\?\D:\Users\{user}\soxu"), "~/soxu"),
+            (format!("d:/USERS/{}/soxu", "Alice"), "~/soxu"),
+        ];
+        for (leaked, expected) in &cases {
+            let display = sidebar_display_path(leaked);
+            assert!(
+                !display.to_lowercase().contains(user),
+                "{leaked} 泄露用户名：{display}"
+            );
+            assert_eq!(display, *expected, "{leaked}");
+        }
         let snapshot = fixture();
         let mut expanded = BTreeSet::new();
         expanded.insert("project:p-needs".to_owned());

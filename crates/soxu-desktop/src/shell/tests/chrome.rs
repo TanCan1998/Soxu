@@ -116,6 +116,160 @@ fn sidebar_import_history_opens_inspector_modal_directly(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn sidebar_tree_rows_support_keyboard_tab_and_enter_space_activation(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let (connection, _request) = DaemonConnection::recording();
+    let status = DaemonStatus {
+        state: ConnectionState::Online,
+        latest_seq: Some(10),
+        last_applied: Some(10),
+        ..DaemonStatus::default()
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(refresh_fixture("keyboard")),
+                    status,
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("注入项目快照");
+    visual.run_until_parked();
+    let row = visual
+        .debug_bounds("tree-row:project:keyboard")
+        .expect("项目树行已渲染");
+    let focused_row = |visual: &mut gpui::VisualTestContext| {
+        visual
+            .debug_bounds("focused-control")
+            .is_some_and(|bounds| row.contains(&bounds.center()))
+    };
+    let mut reached = false;
+    for _ in 0..160 {
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        if focused_row(visual) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab 必须能到达左栏 TreeRow 树行");
+
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                matches!(
+                    shell.bus.history().last(),
+                    Some(WorkbenchAction::ToggleTreeNode(key))
+                        if key.as_str() == "project:keyboard"
+                ),
+                "Enter 必须触发项目行展开切换"
+            );
+            assert!(shell.state.expanded.contains("project:keyboard"));
+        })
+        .expect("Enter 激活项目行");
+
+    visual.simulate_keystrokes("space");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                matches!(
+                    shell.bus.history().last(),
+                    Some(WorkbenchAction::ToggleTreeNode(key))
+                        if key.as_str() == "project:keyboard"
+                ),
+                "Space 必须触发同一行激活动作"
+            );
+            assert!(!shell.state.expanded.contains("project:keyboard"));
+        })
+        .expect("Space 激活项目行");
+}
+
+#[gpui::test]
+fn sidebar_row_height_follows_interface_density_setting(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let (connection, _request) = DaemonConnection::recording();
+    let status = DaemonStatus {
+        state: ConnectionState::Online,
+        latest_seq: Some(10),
+        last_applied: Some(10),
+        ..DaemonStatus::default()
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(refresh_fixture("density")),
+                    status,
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("注入项目快照");
+    visual.run_until_parked();
+    assert_eq!(
+        window
+            .update(cx, |shell, _, _| shell.state.density)
+            .expect("读取初始密度"),
+        crate::ui::state::Density::Compact
+    );
+    let compact = visual
+        .debug_bounds("tree-row:project:density")
+        .expect("紧凑档项目行");
+    assert_eq!(compact.size.height, px(38.0), "含副标题的紧凑档双行 38px");
+
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::CycleDensity, window, cx);
+            assert_eq!(shell.state.density, crate::ui::state::Density::Comfortable);
+        })
+        .expect("切换为舒适档");
+    visual.run_until_parked();
+    let comfortable = visual
+        .debug_bounds("tree-row:project:density")
+        .expect("舒适档项目行");
+    assert_eq!(
+        comfortable.size.height,
+        px(42.0),
+        "含副标题的舒适档双行 42px"
+    );
+
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::CycleDensity, window, cx);
+            assert_eq!(shell.state.density, crate::ui::state::Density::Compact);
+        })
+        .expect("切回紧凑档");
+    visual.run_until_parked();
+    let restored = visual
+        .debug_bounds("tree-row:project:density")
+        .expect("恢复后的项目行");
+    assert_eq!(restored.size.height, px(38.0), "切回紧凑档恢复 38px");
+}
+
+#[gpui::test]
 fn running_sidebar_has_no_overlay_pulse_animation(cx: &mut gpui::TestAppContext) {
     use crate::ui::tree::SidebarRowKind;
     cx.update(|cx| {

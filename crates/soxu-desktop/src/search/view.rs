@@ -203,7 +203,7 @@ fn render_empty_state(palette: &Palette) -> Div {
         )
 }
 
-/// 底部键位提示栏：`36px`，`surface.card` 底色，键帽提示横向排布。
+/// 底部键位提示栏：`36px`，`surface.card` 底色，键帽（键名）+ 文本说明横向排布。
 fn render_footer(palette: &Palette) -> Div {
     let mut footer = div()
         .flex()
@@ -218,7 +218,48 @@ fn render_footer(palette: &Palette) -> Div {
         .text_size(px(typography::TEXT_MICRO_PX))
         .text_color(palette.text_tertiary);
     for hint in FOOTER_HINTS {
-        footer = footer.child(Keycap::new(hint.to_string()));
+        let text = hint.text();
+        footer = footer.child(footer_hint(text));
     }
     footer
+}
+
+/// 将 `「键名 说明」` 拆为独立键帽 + 文本标签，不把中文说明包进键帽语义。
+fn footer_hint(text: &str) -> Div {
+    let (key, label) = split_footer_hint(text);
+    let hint = div()
+        .flex()
+        .items_center()
+        .gap(px(spacing::SPACE_1_PX))
+        .child(Keycap::new(key.to_string()));
+    match label {
+        Some(label) => hint.child(label.to_string()),
+        None => hint,
+    }
+}
+
+fn split_footer_hint(text: &str) -> (&str, Option<&str>) {
+    text.split_once(' ')
+        .map_or((text, None), |(key, label)| (key, Some(label)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footer_hints_split_key_cap_from_label() {
+        for hint in FOOTER_HINTS {
+            let (key, label) = split_footer_hint(hint.text());
+            assert!(!key.is_empty());
+            assert_eq!(key.split_whitespace().count(), 1, "{key}");
+            assert!(label.is_none_or(|label| !label.is_empty()));
+        }
+        assert_eq!(split_footer_hint("回车 执行"), ("回车", Some("执行")));
+        assert_eq!(
+            split_footer_hint("Esc 清空/关闭"),
+            ("Esc", Some("清空/关闭"))
+        );
+        assert_eq!(split_footer_hint("Tab"), ("Tab", None));
+    }
 }

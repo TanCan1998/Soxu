@@ -52,4 +52,4 @@ pub use self::spinner::{SPINNER_PERIOD_MS, Spinner};
 pub use self::switch::{Switch, should_toggle};
 pub use self::toast::Toast;
 pub use self::tooltip::Tooltip;
-pub use self::tree_row::{TreeRow, TreeTone};
+pub use self::tree_row::{TreeRow, TreeRowDensity, TreeTone};

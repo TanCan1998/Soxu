@@ -170,6 +170,6 @@ pub(crate) fn full_width_drawer_hint(palette: &Palette) -> impl IntoElement {
         .child(copy::REVIEW_FULL_WIDTH_DRAWER_DISABLED)
 }
 
-/// 兼容断言：确保页签头高度取自无障碍热区令牌。
+/// 兼容断言：确保页签头高度取自子代理细轨令牌（舒适 `32px`）。
 #[cfg(test)]
 pub(crate) const _TAB_HEADER_ASSERT: f32 = TAB_HEADER_HEIGHT_PX;

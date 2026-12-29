@@ -43,8 +43,75 @@ pub(crate) fn render_interactive(
     let geometry = SettingsGeometry::for_window(viewport.width.as_f32());
     let narrow = geometry.layout == SettingsLayout::MobileDrawer;
     let section = dialog.active_section();
-    let segment_width = px(if narrow { 180.0 } else { 240.0 });
+    let section_padding = px(if narrow {
+        spacing::SPACE_2_PX
+    } else {
+        spacing::SPACE_4_PX
+    });
+    let nav = render_nav(
+        dialog,
+        section,
+        narrow,
+        geometry.nav_width,
+        palette,
+        &hooks.chrome,
+    );
+    let ctx = SectionCtx {
+        dialog,
+        theme,
+        locale,
+        density,
+        reduce_motion,
+        chrome: &hooks.chrome,
+        shell: &hooks.shell,
+        diagnostics: hooks.diagnostics,
+        devices: hooks.devices,
+        palette,
+    };
+    let panel = render_section_panel(section, section_padding, palette, &ctx);
+    let available_width =
+        (viewport.width - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
+    let available_height =
+        (viewport.height - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
+    div()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .w(px(geometry.width).min(available_width))
+        .h(if narrow {
+            available_height
+        } else {
+            px(geometry.height).min(available_height)
+        })
+        .bg(palette.surface_card)
+        .rounded(px(radius::RADIUS_LG_PX))
+        .overflow_hidden()
+        .child(render_titlebar(
+            field,
+            palette,
+            section_padding,
+            &hooks.chrome,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .when(narrow, |body| body.flex_col())
+                .child(nav)
+                .child(panel),
+        )
+}
 
+fn render_nav(
+    dialog: &SettingsDialog,
+    section: SettingsSection,
+    narrow: bool,
+    nav_width: f32,
+    palette: &Palette,
+    chrome: &ChromeActions,
+) -> impl IntoElement {
     let mut nav = div()
         .id("settings-navigation")
         .flex()
@@ -55,7 +122,7 @@ pub(crate) fn render_interactive(
         .when(narrow, |rail| rail.flex_row().w_full().overflow_x_scroll())
         .when(!narrow, |rail| {
             rail.flex_col()
-                .w(px(geometry.nav_width))
+                .w(px(nav_width))
                 .rounded_bl(px(radius::RADIUS_LG_PX))
                 .overflow_y_scroll()
         })
@@ -73,33 +140,20 @@ pub(crate) fn render_interactive(
             .align_left()
             .leading(section_icon(item));
             let button = if narrow { button } else { button.full_width() };
-            button.on_click(
-                hooks
-                    .chrome
-                    .control(WorkbenchAction::SelectSettingsSection(item)),
-            )
+            button.on_click(chrome.control(WorkbenchAction::SelectSettingsSection(item)))
         }));
     if dialog.filtered_sections().is_empty() {
         nav = nav.child(e2::SETTINGS_NO_MATCH);
     }
+    nav
+}
 
-    let section_padding = px(if narrow {
-        spacing::SPACE_2_PX
-    } else {
-        spacing::SPACE_4_PX
-    });
-    let ctx = SectionCtx {
-        dialog,
-        theme,
-        locale,
-        density,
-        reduce_motion,
-        chrome: &hooks.chrome,
-        shell: &hooks.shell,
-        diagnostics: hooks.diagnostics,
-        devices: hooks.devices,
-        palette,
-    };
+fn render_section_panel(
+    section: SettingsSection,
+    section_padding: Pixels,
+    palette: &Palette,
+    ctx: &SectionCtx<'_>,
+) -> impl IntoElement {
     let mut panel = div()
         .id("settings-section")
         .debug_selector(|| "settings-section".into())
@@ -117,7 +171,7 @@ pub(crate) fn render_interactive(
                 .text_size(px(typography::TEXT_TITLE_PX))
                 .child(section.label()),
         );
-    let rows = sections::render(section, &ctx);
+    let rows = sections::render(section, ctx);
     if !rows.is_empty() {
         let mut card = div()
             .flex()
@@ -137,57 +191,38 @@ pub(crate) fn render_interactive(
         }
         panel = panel.child(card);
     }
+    panel
+}
 
-    let available_width =
-        (viewport.width - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
-    let available_height =
-        (viewport.height - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
-    let _ = segment_width;
+fn render_titlebar(
+    field: &Entity<TextField>,
+    palette: &Palette,
+    section_padding: Pixels,
+    chrome: &ChromeActions,
+) -> impl IntoElement {
     div()
         .flex()
-        .flex_col()
-        .min_h_0()
-        .w(px(geometry.width).min(available_width))
-        .h(if narrow {
-            available_height
-        } else {
-            px(geometry.height).min(available_height)
-        })
-        .bg(palette.surface_card)
-        .rounded(px(radius::RADIUS_LG_PX))
-        .overflow_hidden()
+        .flex_none()
+        .items_center()
+        .gap(px(spacing::SPACE_2_PX))
+        .h(px(sizing::TITLEBAR_HEIGHT_PX))
+        .px(section_padding)
+        .border_b_1()
+        .border_color(palette.border_hairline)
+        .child(e2::SETTINGS_TITLE)
         .child(
             div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(spacing::SPACE_2_PX))
-                .h(px(sizing::TITLEBAR_HEIGHT_PX))
-                .px(section_padding)
-                .border_b_1()
-                .border_color(palette.border_hairline)
-                .child(e2::SETTINGS_TITLE)
-                .child(div().flex_1().min_w_0().child(
-                    crate::ui::input_refresh::PlaceholderInput::new(
-                        field,
-                        crate::i18n::text::shell::SETTINGS_SEARCH_PLACEHOLDER,
-                        palette,
-                    ),
-                ))
-                .child(
-                    IconButton::new("settings-close", Icon::X, e2::SETTINGS_CLOSE)
-                        .on_click(hooks.chrome.control(WorkbenchAction::CloseSettings)),
-                ),
-        )
-        .child(
-            div()
-                .flex()
                 .flex_1()
                 .min_w_0()
-                .min_h_0()
-                .when(narrow, |body| body.flex_col())
-                .child(nav)
-                .child(panel),
+                .child(crate::ui::input_refresh::PlaceholderInput::new(
+                    field,
+                    crate::i18n::text::shell::SETTINGS_SEARCH_PLACEHOLDER,
+                    palette,
+                )),
+        )
+        .child(
+            IconButton::new("settings-close", Icon::X, e2::SETTINGS_CLOSE)
+                .on_click(chrome.control(WorkbenchAction::CloseSettings)),
         )
 }
 
