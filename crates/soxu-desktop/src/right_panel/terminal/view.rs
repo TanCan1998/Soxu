@@ -34,7 +34,7 @@ pub(crate) fn terminal_toolbar<V: PanelHost>(
         .gap(px(spacing::SPACE_2_PX))
         .h(px(sizing::TABBAR_HEIGHT_PX))
         .px(px(spacing::SPACE_3_PX))
-        .bg(palette.surface_sidebar)
+        .bg(widgets::bar_surface(palette))
         .border_b_1()
         .border_color(palette.border_hairline)
         .text_size(px(typography::TEXT_MICRO_PX))

@@ -208,6 +208,9 @@ impl WorkbenchShell {
         shell.rebuild_rows(None);
         if read_preferences {
             shell.preferences.load();
+            // 主窗口创建前已按同一份偏好设置 ThemeState 与 DWM 背景外观：
+            // 回填初始应用快照，首次同步不再重复 set_background_appearance + refresh。
+            shell.preferences.mark_startup_theme_applied(window);
             let defaults = shell.preferences.current().clone();
             shell.sync_preferences(defaults, window, cx);
             let shell_handle = cx.weak_entity();

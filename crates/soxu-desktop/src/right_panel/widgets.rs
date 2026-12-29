@@ -92,6 +92,19 @@ pub(crate) fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
     Hsla { a: alpha, ..color }
 }
 
+/// 右栏页签条/工具栏底色：Solid 沿用侧栏底色零变化；毛玻璃纸面内改为透明，
+/// 避免 `surface_sidebar` 再叠在 `surface_card` 纸面上形成双重半透明灰带。
+pub(crate) fn bar_surface(palette: &Palette) -> Hsla {
+    if palette.material == soxu_ui::SurfaceMaterial::Solid {
+        palette.surface_sidebar
+    } else {
+        Hsla {
+            a: 0.0,
+            ..palette.surface_sidebar
+        }
+    }
+}
+
 /// 空态/错误态/降级态卡片：`160px` 定高，标题 + 说明 + 可执行修复建议 + 可选重试。
 pub(crate) fn empty_card<V: PanelHost>(
     empty: &RightPanelEmpty,
@@ -272,3 +285,31 @@ pub(crate) fn row_icon(icon: soxu_ui::Icon, color: Hsla) -> impl IntoElement {
 
 /// 行内图标尺寸（`14px` 已在 tokens.json 登记）。
 pub(crate) const ICON_INLINE_PX: f32 = 14.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soxu_ui::SurfaceMaterial;
+
+    #[test]
+    fn bar_surface_is_transparent_only_on_glass_materials() {
+        let solid = Palette::dark();
+        assert_eq!(
+            bar_surface(&solid),
+            solid.surface_sidebar,
+            "Solid 工具栏保持原侧栏底色零变化"
+        );
+        for material in [
+            SurfaceMaterial::Mica,
+            SurfaceMaterial::MicaAlt,
+            SurfaceMaterial::Acrylic,
+        ] {
+            let glass = Palette::dark().with_material(material);
+            assert_eq!(
+                bar_surface(&glass).a,
+                0.0,
+                "{material:?} 工具栏必须透明，避免在纸面上双重半透明叠加发灰"
+            );
+        }
+    }
+}

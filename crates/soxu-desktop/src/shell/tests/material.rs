@@ -97,6 +97,24 @@ fn mica_alt_wraps_canvas_and_inspector_in_paper_islands_with_gaps(cx: &mut TestA
         px(crate::tokens::layout::INSPECTOR_DEFAULT_PX - crate::tokens::material::PAPER_GAP_PX)
     );
 
+    // P1-1 几何回归：右栏右缘操作控件必须严格落在纸面浮岛内边缘之内，不得被裁切。
+    let right_panel = visual.debug_bounds("right-panel").expect("右栏内容根");
+    let full_width = visual
+        .debug_bounds("review-full-width")
+        .expect("右栏右缘全宽切换键");
+    assert!(
+        right_panel.right() <= inspector.right() - border,
+        "右栏根右边界 {} 不得越过纸面内边缘 {}",
+        right_panel.right(),
+        inspector.right() - border
+    );
+    assert!(
+        full_width.right() <= inspector.right() - border,
+        "全宽切换键右边界 {} 必须严格落在纸面内边缘 {} 之内",
+        full_width.right(),
+        inspector.right() - border
+    );
+
     // 窄视口 < 640px：呼吸间隙收敛到 2px 防挤压。
     visual.simulate_resize(size(px(600.0), px(600.0)));
     visual.run_until_parked();
@@ -231,10 +249,48 @@ fn settings_material_cards_select_and_persist_surface_material(cx: &mut TestAppC
         "settings-material-dot:1",
         "settings-material-dot:2",
         "settings-material-dot:3",
+        "settings-material-desc:0",
+        "settings-material-desc:1",
+        "settings-material-desc:2",
+        "settings-material-desc:3",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
-            "{selector} 卡片含双层迷你预览与强调点"
+            "{selector} 卡片含双层迷你预览、强调点与材质说明"
+        );
+    }
+    // P2-2 布局回归：2×2 等宽网格，同行卡片等高同宽，第二行位于第一行下方。
+    let card0 = visual
+        .debug_bounds("settings-material-card:0:false")
+        .expect("纯色卡片");
+    let card1 = visual
+        .debug_bounds("settings-material-card:1:false")
+        .expect("云母卡片");
+    let card2 = visual
+        .debug_bounds("settings-material-card:2:true")
+        .expect("云母透叠卡片");
+    let card3 = visual
+        .debug_bounds("settings-material-card:3:false")
+        .expect("亚克力卡片");
+    assert_eq!(card0.origin.y, card1.origin.y, "第一行两卡同高对齐");
+    assert_eq!(card2.origin.y, card3.origin.y, "第二行两卡同高对齐");
+    assert!(card2.origin.y > card0.origin.y, "四档卡片按 2×2 换行");
+    for (name, bounds) in [
+        ("card0", card0),
+        ("card1", card1),
+        ("card2", card2),
+        ("card3", card3),
+    ] {
+        assert!(
+            (bounds.size.width - card0.size.width).abs() < px(1.0),
+            "{name} 卡宽必须与首卡等宽：{} vs {}",
+            bounds.size.width,
+            card0.size.width
+        );
+        assert!(
+            bounds.size.width >= px(150.0),
+            "{name} 卡宽不得挤压到标题折行：{}",
+            bounds.size.width
         );
     }
 

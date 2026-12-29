@@ -567,7 +567,7 @@ pub mod material {
             /// 源令牌 `material.frame.mica.dark`。
             pub const DARK: f32 = 0.52;
             /// 源令牌 `material.frame.mica.light`。
-            pub const LIGHT: f32 = 0.38;
+            pub const LIGHT: f32 = 0.6;
         }
 
         /// 源令牌组 `material.frame.micaAlt`。
@@ -575,11 +575,68 @@ pub mod material {
             /// 源令牌 `material.frame.micaAlt.dark`。
             pub const DARK: f32 = 0.56;
             /// 源令牌 `material.frame.micaAlt.light`。
-            pub const LIGHT: f32 = 0.42;
+            pub const LIGHT: f32 = 0.64;
         }
 
         /// 源令牌 `material.frame.acrylicCover`。
         pub const ACRYLIC_COVER: f32 = 0.22;
+    }
+
+    /// 源令牌组 `material.textCompensation`。
+    pub mod text_compensation {
+        /// 源令牌组 `material.textCompensation.secondary`。
+        pub mod secondary {
+            /// 源令牌组 `material.textCompensation.secondary.mica`。
+            pub mod mica {
+                /// 源令牌 `material.textCompensation.secondary.mica.dark`。
+                pub const DARK: f32 = 0.08;
+                /// 源令牌 `material.textCompensation.secondary.mica.light`。
+                pub const LIGHT: f32 = 0.17;
+            }
+
+            /// 源令牌组 `material.textCompensation.secondary.micaAlt`。
+            pub mod mica_alt {
+                /// 源令牌 `material.textCompensation.secondary.micaAlt.dark`。
+                pub const DARK: f32 = 0.0;
+                /// 源令牌 `material.textCompensation.secondary.micaAlt.light`。
+                pub const LIGHT: f32 = 0.13;
+            }
+
+            /// 源令牌组 `material.textCompensation.secondary.acrylic`。
+            pub mod acrylic {
+                /// 源令牌 `material.textCompensation.secondary.acrylic.dark`。
+                pub const DARK: f32 = 0.0;
+                /// 源令牌 `material.textCompensation.secondary.acrylic.light`。
+                pub const LIGHT: f32 = 0.09;
+            }
+        }
+
+        /// 源令牌组 `material.textCompensation.tertiary`。
+        pub mod tertiary {
+            /// 源令牌组 `material.textCompensation.tertiary.mica`。
+            pub mod mica {
+                /// 源令牌 `material.textCompensation.tertiary.mica.dark`。
+                pub const DARK: f32 = 0.31;
+                /// 源令牌 `material.textCompensation.tertiary.mica.light`。
+                pub const LIGHT: f32 = 0.29;
+            }
+
+            /// 源令牌组 `material.textCompensation.tertiary.micaAlt`。
+            pub mod mica_alt {
+                /// 源令牌 `material.textCompensation.tertiary.micaAlt.dark`。
+                pub const DARK: f32 = 0.26;
+                /// 源令牌 `material.textCompensation.tertiary.micaAlt.light`。
+                pub const LIGHT: f32 = 0.26;
+            }
+
+            /// 源令牌组 `material.textCompensation.tertiary.acrylic`。
+            pub mod acrylic {
+                /// 源令牌 `material.textCompensation.tertiary.acrylic.dark`。
+                pub const DARK: f32 = 0.19;
+                /// 源令牌 `material.textCompensation.tertiary.acrylic.light`。
+                pub const LIGHT: f32 = 0.23;
+            }
+        }
     }
 
     /// 源令牌组 `material.paper`。

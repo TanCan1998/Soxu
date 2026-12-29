@@ -108,6 +108,9 @@ impl Render for WorkbenchShell {
                 .width
                 .min(max)
                 .min(self.last_viewport.0)
+        } else if framed {
+            // 右栏纸面浮岛扣除右侧呼吸间隙与 1px 纸面描边，内容宽度严格落在内边缘内。
+            (right_width - paper_gap - paper::PAPER_BORDER_PX).max(0.0)
         } else {
             right_width
         };
@@ -236,12 +239,14 @@ impl Render for WorkbenchShell {
 
         let mut inspector_bounds = div().w(px(inspector_width)).h_full().flex_none();
         let inspector_style = inspector_bounds.style().clone();
+        // 纸面容器内由外层弹性分配满宽与剩余高度，避免固定宽度撑破裁切边界。
+        let inspector_paper_style = div().w_full().flex_1().min_w_0().min_h_0().style().clone();
         if inspector_docked {
             let mut slot = div().relative().w(px(right_width)).h_full().flex_none();
             if framed {
                 let paper = paper::paper_surface(&palette)
                     .debug_selector(|| "paper-inspector".into())
-                    .child(self.right_panel.clone().cached(inspector_style.clone()));
+                    .child(self.right_panel.clone().cached(inspector_paper_style));
                 slot = slot
                     .flex()
                     .flex_col()
@@ -348,7 +353,7 @@ impl Render for WorkbenchShell {
                                 },
                             )),
                     )
-                    .child(self.right_panel.clone().cached(inspector_style)),
+                    .child(self.right_panel.clone().cached(inspector_style.clone())),
             );
         }
 

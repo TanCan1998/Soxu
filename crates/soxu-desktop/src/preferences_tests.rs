@@ -202,6 +202,49 @@ fn material_changes_reapply_theme_state_and_short_circuit_idempotent(
         .expect("测试窗口可用");
 }
 
+#[gpui::test]
+fn startup_theme_snapshot_marks_applied_and_skips_first_duplicate_refresh(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{px, size};
+    use soxu_ui::SurfaceMaterial as UiMaterial;
+
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+    cx.update(soxu_ui::init);
+    let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| Probe);
+    window
+        .update(cx, |_, window, cx| {
+            let mut store = PreferencesStore::new(None);
+            store.current.surface_material = soxu_protocol::SurfaceMaterial::MicaAlt;
+            store.current.accent_preset = AccentPresetId::Ocean;
+            store.mark_startup_theme_applied(window);
+            assert_eq!(
+                store.applied().theme.as_ref().map(|(_, _, _, m)| *m),
+                Some(UiMaterial::MicaAlt),
+                "启动快照必须记录已应用的初始材质"
+            );
+            assert!(
+                !store.apply_theme(window, cx),
+                "启动已装配的主题不得在首帧重复 set_background_appearance + refresh"
+            );
+            store.current.surface_material = soxu_protocol::SurfaceMaterial::Acrylic;
+            assert!(
+                store.apply_theme(window, cx),
+                "启动后真实切换材质仍必须生效"
+            );
+        })
+        .expect("测试窗口可用");
+}
+
 #[test]
 fn startup_preferences_default_to_mica_alt_and_assemble_theme_state() {
     use gpui::WindowAppearance;

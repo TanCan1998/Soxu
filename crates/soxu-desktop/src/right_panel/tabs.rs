@@ -6,6 +6,7 @@ use soxu_ui::{Icon, a11y::A11yExt};
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::{
     PanelHost, RightPanelCommand, RightPanelState, RightPanelTab, TAB_HEADER_HEIGHT_PX, act,
+    widgets,
 };
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -33,7 +34,7 @@ pub(crate) fn tab_header<V: PanelHost>(
         .gap(px(spacing::SPACE_1_PX))
         .h(px(TAB_HEADER_HEIGHT_PX))
         .px(px(spacing::SPACE_2_PX))
-        .bg(palette.surface_sidebar)
+        .bg(widgets::bar_surface(palette))
         .border_b_1()
         .border_color(palette.border_hairline);
     for tab in RightPanelTab::ALL {
@@ -158,7 +159,7 @@ pub(crate) fn full_width_drawer_hint(palette: &Palette) -> impl IntoElement {
         .w_full()
         .px(px(spacing::SPACE_2_PX))
         .py(px(spacing::SPACE_HALF_PX))
-        .bg(palette.surface_sidebar)
+        .bg(widgets::bar_surface(palette))
         .border_b_1()
         .border_color(palette.border_hairline)
         .text_size(px(typography::TEXT_MICRO_PX))

@@ -131,16 +131,30 @@ impl PreferencesStore {
         true
     }
 
-    /// 应用主题、强调色与表面材质；仅在模式、强调色或材质变化时刷新窗口。
-    pub fn apply_theme(&mut self, window: &mut Window, cx: &mut App) -> bool {
+    /// 以当前窗口外观回填启动期已经应用的主题快照。
+    ///
+    /// `main.rs` 在创建窗口前已把持久化偏好装配进 `ThemeState` 与
+    /// `WindowBackgroundAppearance`；壳层构造后的首次同步据此短路，避免重复
+    /// `set_background_appearance` 与 `window.refresh()`。
+    pub fn mark_startup_theme_applied(&mut self, window: &Window) {
+        self.applied.theme = Some(self.theme_key(window));
+    }
+
+    fn theme_key(&self, window: &Window) -> (ThemeMode, bool, gpui::Hsla, SurfaceMaterial) {
         let mode = theme_mode(self.current.theme_mode);
         let dark = mode.resolves_to_dark(window.appearance());
         let accent = resolve_accent(&self.current, dark);
         let material = ui_material(self.current.surface_material);
-        let key = (mode, dark, accent, material);
+        (mode, dark, accent, material)
+    }
+
+    /// 应用主题、强调色与表面材质；仅在模式、强调色或材质变化时刷新窗口。
+    pub fn apply_theme(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let key = self.theme_key(window);
         if self.applied.theme.as_ref() == Some(&key) {
             return false;
         }
+        let (mode, dark, accent, material) = key;
         let material_changed = self
             .applied
             .theme

@@ -7,6 +7,9 @@ use soxu_ui::theme::elevation;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{layout, material};
 
+/// 纸面容器描边宽度（`.border_1()` 单边 1px；四边各占 1px 内容宽度/高度）。
+pub(super) const PAPER_BORDER_PX: f32 = 1.0;
+
 /// 是否为毛玻璃纸面布局（`Solid` 保持零间隙纯色画布）。
 pub(super) fn is_framed(material: SurfaceMaterial) -> bool {
     material != SurfaceMaterial::Solid
