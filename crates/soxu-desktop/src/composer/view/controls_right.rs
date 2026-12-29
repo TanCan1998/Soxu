@@ -31,6 +31,18 @@ impl ComposerView {
             .min_w_0()
             .justify_end();
 
+        right = right.child(self.picker_trigger(snap, palette, cx));
+        right = right.child(self.behavior_group(snap, palette, cx));
+        right = right.child(self.send_button(snap, palette, cx));
+        right
+    }
+
+    fn picker_trigger(
+        &mut self,
+        snap: &ViewSnapshot,
+        palette: &Palette,
+        cx: &mut gpui::Context<Self>,
+    ) -> Stateful<Div> {
         // 仅选择器文字与左栏之间的空白可以收缩，图标、尾箭头和其他按钮保留尺寸。
         let picker_focus = self.focus_for(ComposerMenu::PICKER_TRIGGER, cx);
         let full_label =
@@ -92,7 +104,7 @@ impl ComposerView {
         if snap.menu == ComposerMenu::Picker {
             trigger = trigger.bg(palette.interaction_selected);
         }
-        right = right.child(activate_control(
+        activate_control(
             trigger,
             true,
             303,
@@ -100,10 +112,15 @@ impl ComposerView {
             palette,
             cx,
             |this, _window, cx| this.toggle_menu(ComposerMenu::Picker, cx),
-        ));
+        )
+    }
 
-        right = right.child(self.behavior_group(snap, palette, cx));
-
+    fn send_button(
+        &mut self,
+        snap: &ViewSnapshot,
+        palette: &Palette,
+        cx: &mut gpui::Context<Self>,
+    ) -> Stateful<Div> {
         // 四态主发送 / 停止圆钮：准备期接线旋转 Spinner。
         let (icon, background, foreground) = send_look(snap.phase, snap.draft_empty, palette);
         let can_send = snap.can_send;
@@ -150,7 +167,7 @@ impl ComposerView {
                     .active(|style| style.opacity(0.80))
             })
             .child(send_icon);
-        right = right.child(activate_control(
+        activate_control(
             send,
             can_send,
             306,
@@ -158,8 +175,7 @@ impl ComposerView {
             palette,
             cx,
             |this, _window, cx| this.activate_send(cx),
-        ));
-        right
+        )
     }
 
     fn behavior_group(

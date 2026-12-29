@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
@@ -457,7 +457,7 @@ fn resolved_cards_stop_animating_after_collapse_window(cx: &mut TestAppContext) 
         answers: Vec::new(),
         submitted_at: Utc::now(),
     }));
-    let past = Instant::now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
+    let past = cx.background_executor.now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
     window
         .update(cx, |view, _, cx| {
             assert!(view.apply_snapshot(runtime.timeline_snapshot("s1"), cx));
@@ -1738,7 +1738,7 @@ fn resolved_cards_collapse_from_expanded_height_toward_34px(cx: &mut TestAppCont
         }],
         submitted_at: Utc::now(),
     }));
-    let mid = Instant::now() - Duration::from_millis(RESOLVE_COLLAPSE_MS / 2);
+    let mid = cx.background_executor.now() - Duration::from_millis(RESOLVE_COLLAPSE_MS / 2);
     window
         .update(cx, |view, _, cx| {
             assert!(view.apply_snapshot(runtime.timeline_snapshot("s1"), cx));
@@ -1760,7 +1760,7 @@ fn resolved_cards_collapse_from_expanded_height_toward_34px(cx: &mut TestAppCont
         ask.size.height > px(34.0),
         "提问卡坍缩中段必须高于 34px（自展开态收拢）：{ask:?}"
     );
-    let past = Instant::now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
+    let past = cx.background_executor.now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
     window
         .update(cx, |view, _, cx| {
             view.collapse_started.insert("a1".to_owned(), past);

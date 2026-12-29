@@ -18,6 +18,7 @@ pub struct Toast {
     message: SharedString,
     alert: bool,
     open: bool,
+    id: Option<SharedString>,
     close: Option<ClickHandler>,
     close_label: Option<SharedString>,
 }
@@ -29,6 +30,7 @@ impl Toast {
             message: message.into(),
             alert,
             open: true,
+            id: None,
             close: None,
             close_label: None,
         }
@@ -37,6 +39,12 @@ impl Toast {
     /// 由宿主控制显隐；关闭时先走 150ms 退场，再由 `inert()` 阻断穿透。
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    /// 指定同屏唯一的稳定标识（缺省按文案派生；多条同文案 Toast 必须显式传入）。
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
         self
     }
 
@@ -62,7 +70,9 @@ impl RenderOnce for Toast {
         } else {
             gpui::Role::Status
         };
-        let id = SharedString::from(format!("toast-{}", self.message));
+        let id = self
+            .id
+            .unwrap_or_else(|| SharedString::from(format!("toast-{}", self.message)));
         let now = cx.background_executor().now();
         let presence =
             window.use_keyed_state(SharedString::from(format!("{id}-presence")), cx, |_, _| {
@@ -82,9 +92,10 @@ impl RenderOnce for Toast {
         let leaving = phase.is_leaving();
         let amount = phase.amount();
         let offset = (1.0 - amount) * TOAST_SLIDE_PX;
+        let root_selector = id.to_string();
         let mut toast = div()
-            .debug_selector(|| id.to_string())
-            .id(id)
+            .debug_selector(move || root_selector.clone())
+            .id(id.clone())
             .relative()
             .top(px(offset))
             .flex()
@@ -118,10 +129,12 @@ impl RenderOnce for Toast {
             );
         if let Some(close) = self.close {
             let label = self.close_label.unwrap_or_else(|| labels.close.clone());
+            let close_id = SharedString::from(format!("{id}-close"));
+            let close_selector = close_id.to_string();
             toast = toast.child(
                 div()
-                    .id(SharedString::from(format!("toast-close-anchor-{label}")))
-                    .debug_selector(|| "toast-close".into())
+                    .id(close_id)
+                    .debug_selector(move || close_selector.clone())
                     .flex_none()
                     .flex()
                     .items_center()

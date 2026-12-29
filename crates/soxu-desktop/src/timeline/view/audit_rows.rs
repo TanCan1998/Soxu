@@ -25,7 +25,11 @@ impl TimelineView {
         palette: &Palette,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let progress = self.collapse_progress_for(approval_id, cx.reduce_motion());
+        let progress = self.collapse_progress_for(
+            approval_id,
+            cx.reduce_motion(),
+            cx.background_executor().now(),
+        );
         if progress < 1.0 {
             window.request_animation_frame();
         }
@@ -60,7 +64,11 @@ impl TimelineView {
         start_height: f32,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let progress = self.collapse_progress_for(request_id, cx.reduce_motion());
+        let progress = self.collapse_progress_for(
+            request_id,
+            cx.reduce_motion(),
+            cx.background_executor().now(),
+        );
         if progress < 1.0 {
             window.request_animation_frame();
         }

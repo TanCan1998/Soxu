@@ -160,15 +160,24 @@ impl TimelineView {
     ///
     /// 起始时刻只在首次观测到已消解状态时写入一次；后续帧只读该起点，直到
     /// 进度到 `1.0` 后不再请求动画帧，保证远端消解与静置状态都不会持续重绘。
-    pub(super) fn collapse_progress_for(&mut self, key: &str, reduce_motion: bool) -> f32 {
+    pub(super) fn collapse_progress_for(
+        &mut self,
+        key: &str,
+        reduce_motion: bool,
+        now: Instant,
+    ) -> f32 {
         if reduce_motion {
             return 1.0;
         }
-        let started = *self
-            .collapse_started
-            .entry(key.to_owned())
-            .or_insert_with(Instant::now);
-        crate::timeline::gate::collapse_progress(started.elapsed().as_millis() as u64)
+        let started = *self.collapse_started.entry(key.to_owned()).or_insert(now);
+        crate::timeline::gate::collapse_progress(
+            now.saturating_duration_since(started).as_millis() as u64
+        )
+    }
+
+    fn mark_collapse_started(&mut self, key: &str, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.collapse_started.entry(key.to_owned()).or_insert(now);
     }
 }
 
@@ -282,9 +291,7 @@ impl TimelineView {
         state.error = error;
         state.error_source = None;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(approval_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(approval_id, cx);
         }
         cx.notify();
     }
@@ -296,9 +303,7 @@ impl TimelineView {
         state.error = error;
         state.error_source = None;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(request_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(request_id, cx);
         }
         cx.notify();
     }
@@ -316,9 +321,7 @@ impl TimelineView {
         state.error = source.as_ref().map(crate::i18n::LocalizedSource::render);
         state.error_source = source;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(approval_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(approval_id, cx);
         }
         cx.notify();
     }
@@ -335,9 +338,7 @@ impl TimelineView {
         state.error = source.as_ref().map(crate::i18n::LocalizedSource::render);
         state.error_source = source;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(request_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(request_id, cx);
         }
         cx.notify();
     }

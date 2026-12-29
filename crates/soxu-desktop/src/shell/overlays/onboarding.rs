@@ -158,10 +158,10 @@ pub(super) fn render(
 ) -> Div {
     let palette = crate::theme::theme_state::current(cx).palette();
     let reduced = cx.reduce_motion();
-    let presence = window.use_keyed_state(SharedString::from("onboarding-presence"), cx, |_, _| {
-        PresenceClock::new(true, ONBOARDING_ENTER_MS, 150)
-    });
     let now = cx.background_executor().now();
+    let presence = window.use_keyed_state(SharedString::from("onboarding-presence"), cx, |_, _| {
+        PresenceClock::new_at(true, ONBOARDING_ENTER_MS, 150, now)
+    });
     let phase = presence.update(cx, |clock, _| {
         clock.sync(true, now);
         clock.phase(now, reduced)
@@ -366,7 +366,7 @@ fn render_ecosystem(panel: &OnboardingPanel, palette: &Palette) -> Div {
         div()
             .p(px(spacing::SPACE_3_PX))
             .rounded(px(radius::RADIUS_SM_PX))
-            .bg(palette.interaction_selection)
+            .bg(palette.surface_card_muted)
             .text_size(px(typography::TEXT_CAPTION_PX))
             .child(PROMISE_BANNER),
     )

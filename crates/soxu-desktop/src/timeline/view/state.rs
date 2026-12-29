@@ -161,7 +161,7 @@ impl TimelineView {
             });
         }
         (self.metrics, self.turn_tops) = layout_for(&self.snapshot, &self.expanded);
-        let now = std::time::Instant::now();
+        let now = cx.background_executor().now();
         for approval_id in resolved_approvals {
             self.collapse_started.entry(approval_id).or_insert(now);
         }

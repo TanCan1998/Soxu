@@ -411,7 +411,7 @@ fn dialog_flush_removes_default_padding_ring(cx: &mut gpui::TestAppContext) {
     let body = cx.debug_bounds("flush-body").expect("对话框正文");
     assert!(
         body.left() - panel.left() <= px(2.0) && panel.right() - body.right() <= px(2.0),
-        "flush 模式不得保留默认 16px 外框内边距：panel={panel:?} body={body:?}"
+        "flush 模式不得保留默认 20px 外框内边距：panel={panel:?} body={body:?}"
     );
     assert!(
         body.top() - panel.top() <= px(2.0) && panel.bottom() - body.bottom() <= px(2.0),
@@ -540,7 +540,8 @@ fn dialog_scales_and_translates_during_entrance(cx: &mut gpui::TestAppContext) {
     });
     visual.run_until_parked();
     let early = visual.debug_bounds("soxu-dialog-panel").expect("入场面板");
-    std::thread::sleep(std::time::Duration::from_millis(
+    let clock = cx.executor();
+    clock.advance_clock(std::time::Duration::from_millis(
         super::dialog::DIALOG_ENTER_MS + 40,
     ));
     visual.update(|window, cx| {
@@ -555,6 +556,82 @@ fn dialog_scales_and_translates_during_entrance(cx: &mut gpui::TestAppContext) {
     assert!(
         early.top() > settled.top(),
         "入场应有微位移：early={early:?} settled={settled:?}"
+    );
+}
+
+#[gpui::test]
+fn shared_dialog_switching_width_after_close_is_not_clipped_by_stale_natural_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct Host {
+        open: bool,
+        width: f32,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Dialog::new("workbench-modal").open(self.open).child(
+                    div()
+                        .debug_selector(|| "shared-dialog-body".into())
+                        .w(px(self.width))
+                        .h(px(160.0)),
+                ),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let window = cx.open_window(gpui::size(px(1000.0), px(700.0)), |_, _| Host {
+        open: true,
+        width: 480.0,
+    });
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let clock = cx.executor();
+    let advance = |visual: &mut gpui::VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    };
+    advance(visual, super::dialog::DIALOG_ENTER_MS + 1);
+    let first = visual
+        .debug_bounds("shared-dialog-body")
+        .expect("第一个模态正文");
+    assert_eq!(first.size.width, px(480.0));
+
+    window
+        .update(cx, |host, _, cx| {
+            host.open = false;
+            cx.notify();
+        })
+        .expect("关闭第一个模态");
+    visual.run_until_parked();
+    advance(visual, super::dialog::DIALOG_EXIT_MS + 1);
+    assert!(
+        visual.debug_bounds("soxu-dialog-panel").is_none(),
+        "退场结束应卸载旧模态"
+    );
+
+    window
+        .update(cx, |host, _, cx| {
+            host.width = 580.0;
+            host.open = true;
+            cx.notify();
+        })
+        .expect("打开第二个模态");
+    visual.run_until_parked();
+    advance(visual, 30);
+    let second = visual
+        .debug_bounds("shared-dialog-body")
+        .expect("第二个模态正文");
+    assert_eq!(
+        second.size.width,
+        px(580.0),
+        "共享模态切换到更宽内容时不得被上一次实测尺寸裁切：{second:?}"
     );
 }
 
@@ -614,7 +691,9 @@ fn toast_close_sits_inside_card_without_stealing_focus_and_slides_out(
     };
     advance(visual, super::toast::TOAST_ENTER_MS + 1);
     let card = visual.debug_bounds("toast-已保存").expect("Toast 卡片");
-    let close = visual.debug_bounds("toast-close").expect("内置关闭键");
+    let close = visual
+        .debug_bounds("toast-已保存-close")
+        .expect("内置关闭键");
     assert!(
         close.left() >= card.left()
             && close.right() <= card.right()
@@ -658,6 +737,93 @@ fn toast_close_sits_inside_card_without_stealing_focus_and_slides_out(
         visual.debug_bounds("toast-已保存").is_none(),
         "退场收敛后必须卸载"
     );
+}
+
+#[gpui::test]
+fn two_toasts_with_same_message_and_close_label_dismiss_independently(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Host {
+        open_a: bool,
+        open_b: bool,
+        closed_a: Rc<Cell<usize>>,
+        closed_b: Rc<Cell<usize>>,
+    }
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let host = cx.weak_entity();
+            let closed_a = self.closed_a.clone();
+            let closed_b = self.closed_b.clone();
+            let host_a = host.clone();
+            let host_b = host;
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    Toast::new("同文案", false)
+                        .id("toast-a")
+                        .open(self.open_a)
+                        .on_close(move |_, cx| {
+                            closed_a.set(closed_a.get() + 1);
+                            let _ = host_a.update(cx, |host, cx| {
+                                host.open_a = false;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    Toast::new("同文案", false)
+                        .id("toast-b")
+                        .open(self.open_b)
+                        .on_close(move |_, cx| {
+                            closed_b.set(closed_b.get() + 1);
+                            let _ = host_b.update(cx, |host, cx| {
+                                host.open_b = false;
+                                cx.notify();
+                            });
+                        }),
+                )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let closed_a = Rc::new(Cell::new(0));
+    let closed_b = Rc::new(Cell::new(0));
+    let (host, visual) = cx.add_window_view(|_, _| Host {
+        open_a: true,
+        open_b: true,
+        closed_a: closed_a.clone(),
+        closed_b: closed_b.clone(),
+    });
+    visual.run_until_parked();
+    let close_a = visual.debug_bounds("toast-a-close").expect("第一条关闭键");
+    visual.simulate_click(close_a.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        host.read_with(visual, |host, _| (host.open_a, host.open_b)),
+        (false, true),
+        "点击第一条关闭键只应关闭第一条"
+    );
+    assert_eq!((closed_a.get(), closed_b.get()), (1, 0));
+    assert!(visual.debug_bounds("toast-a").is_none());
+    assert!(visual.debug_bounds("toast-b").is_some());
+    let close_b = visual.debug_bounds("toast-b-close").expect("剩余关闭键");
+    visual.simulate_click(close_b.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        host.read_with(visual, |host, _| (host.open_a, host.open_b)),
+        (false, false),
+        "第二条关闭键应独立生效"
+    );
+    assert_eq!((closed_a.get(), closed_b.get()), (1, 1));
+    assert!(visual.debug_bounds("toast-b").is_none());
 }
 
 #[gpui::test]

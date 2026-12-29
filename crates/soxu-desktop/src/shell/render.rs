@@ -136,6 +136,7 @@ impl Render for WorkbenchShell {
         });
         let right_drawer_last = right_drawer_slide.read(cx).last_target();
         let right_drawer_leaving = !drawer_open && right_drawer_extent > 0.0;
+        self.right_drawer_leaving = right_drawer_leaving;
         let right_drawer_mounted = drawer_open || right_drawer_leaving;
         let inspector_width = if right_drawer_mounted {
             right_drawer_last
@@ -279,7 +280,7 @@ impl Render for WorkbenchShell {
             let mut inner = div()
                 .absolute()
                 .top_0()
-                .right_0()
+                .left_0()
                 .w(px(dock_last))
                 .h_full()
                 .flex_none();
@@ -319,7 +320,6 @@ impl Render for WorkbenchShell {
             body = body.child(wrapper);
         }
         root = root.child(body);
-
         if mount_left_drawer {
             let mut sidebar_bounds = div().w(px(drawer_width)).h_full().flex_none();
             let sidebar_style = sidebar_bounds.style().clone();
@@ -400,7 +400,7 @@ impl Render for WorkbenchShell {
                     div()
                         .absolute()
                         .top_0()
-                        .right_0()
+                        .left_0()
                         .w(px(right_drawer_last))
                         .h_full()
                         .child(self.right_panel.clone().cached(inspector_style.clone())),
@@ -422,6 +422,7 @@ impl Render for WorkbenchShell {
                 .h_full()
                 .flex()
                 .flex_row()
+                .tab_group()
                 .child(
                     div()
                         .id("right-drawer-scrim")
@@ -442,7 +443,6 @@ impl Render for WorkbenchShell {
             }
             root = root.child(drawer);
         }
-
         let mut statusbar_bounds = div()
             .w_full()
             .h(px(crate::tokens::sizing::STATUSBAR_HEIGHT_PX))
@@ -452,7 +452,6 @@ impl Render for WorkbenchShell {
                 .clone()
                 .cached(statusbar_bounds.style().clone()),
         );
-
         if self.overlay_host.read(cx).is_visible() {
             let mut overlay_bounds = div().absolute().inset_0();
             root = root.child(
@@ -479,6 +478,7 @@ impl Render for WorkbenchShell {
                 && key.modifiers.secondary(cx)
                 && key.modifiers.number_of_modifiers() == 1;
             if (this.schedule_panel.is_none() && this.overlay_host.read(cx).is_leaving())
+                || this.right_drawer_leaving
                 || (this.restore_left_drawer_focus && !toggle)
             {
                 cx.stop_propagation();
@@ -486,6 +486,7 @@ impl Render for WorkbenchShell {
         }))
         .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
             if this.restore_left_drawer_focus
+                || this.right_drawer_leaving
                 || (this.schedule_panel.is_none() && this.overlay_host.read(cx).is_leaving())
             {
                 cx.stop_propagation();

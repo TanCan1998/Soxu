@@ -131,6 +131,75 @@ fn leaving_left_drawer_blocks_keys_until_the_scrim_is_removed(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn leaving_right_drawer_blocks_keys_until_drawer_unmounts(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(600.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活正常动效窗口");
+    visual.run_until_parked();
+    let clock = cx.executor();
+    let advance = |visual: &mut VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    };
+    visual.simulate_keystrokes("ctrl-j");
+    advance(visual, 221);
+    assert!(visual.debug_bounds("right-drawer-clip").is_some());
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            );
+        })
+        .expect("关闭右抽屉");
+    visual.run_until_parked();
+    advance(visual, 80);
+    assert!(
+        visual.debug_bounds("right-drawer-leaving").is_some(),
+        "右抽屉应处于退场态"
+    );
+    let actions = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |shell, _, _| shell.bus.history().count())
+            .expect("读取动作计数")
+    };
+    let before = actions(cx);
+    for keys in [
+        "tab enter",
+        "shift-tab space",
+        "tab space",
+        "shift-tab enter",
+    ] {
+        visual.simulate_keystrokes(keys);
+        assert!(visual.debug_bounds("right-drawer-leaving").is_some());
+        assert_eq!(actions(cx), before, "退场期间不派发底层控件动作");
+    }
+    visual.simulate_keystrokes("ctrl-k");
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                !shell.state.overlay.palette().is_open(),
+                "右抽屉退场期间不得打开命令面板"
+            );
+        })
+        .expect("检查命令面板状态");
+    advance(visual, 141);
+    assert!(visual.debug_bounds("right-drawer-clip").is_none());
+    visual.simulate_keystrokes("ctrl-k");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert!(shell.state.overlay.palette().is_open());
+        })
+        .expect("退场结束后快捷键恢复");
+}
+
+#[gpui::test]
 fn left_drawer_exit_can_reverse_or_finish_on_resize_or_reduced_motion(cx: &mut TestAppContext) {
     init(cx, TimelineSnapshot::default());
     let window = cx.open_window(size(px(800.0), px(600.0)), WorkbenchShell::new);
@@ -429,21 +498,35 @@ fn right_drawer_and_docked_inspector_slide_with_panel_slide_and_idle_static(
         .expect("打开右抽屉");
     visual.run_until_parked();
     advance(visual, 60);
-    let opening = visual
+    let opening_clip = visual
         .debug_bounds("right-drawer-clip")
-        .expect("右抽屉入场裁剪层")
-        .size
-        .width;
+        .expect("右抽屉入场裁剪层");
+    let opening_panel = visual.debug_bounds("right-panel").expect("右抽屉入场面板");
+    let opening = opening_clip.size.width;
+    assert!(
+        opening_panel.left() == opening_clip.left(),
+        "右抽屉面板左缘必须跟随裁剪左缘推入：panel={opening_panel:?} clip={opening_clip:?}"
+    );
+    assert!(
+        opening_panel.size.width > opening,
+        "右抽屉内层应保持恒宽：panel={opening_panel:?} clip={opening_clip:?}"
+    );
     advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
-    let opened = visual
+    let opened_clip = visual
         .debug_bounds("right-drawer-clip")
-        .expect("右抽屉展开")
-        .size
-        .width;
+        .expect("右抽屉展开");
+    let opened_panel = visual.debug_bounds("right-panel").expect("右抽屉展开面板");
+    let opened = opened_clip.size.width;
     assert!(
         opening > px(0.0) && opening < opened,
         "右抽屉应以 PanelSlide 推入：opening={opening:?} opened={opened:?}"
     );
+    assert!(
+        opening_clip.left() > opened_clip.left(),
+        "入场裁剪左缘应从右向左推进：opening={opening_clip:?} opened={opened_clip:?}"
+    );
+    assert_eq!(opened_panel.left(), opened_clip.left());
+    assert_eq!(opened_panel.size.width, opened);
     assert!(visual.debug_bounds("right-drawer").is_some());
     window
         .update(cx, |shell, window, cx| {
@@ -457,15 +540,24 @@ fn right_drawer_and_docked_inspector_slide_with_panel_slide_and_idle_static(
     visual.run_until_parked();
     advance(visual, 80);
     assert!(visual.debug_bounds("right-drawer").is_none());
-    let leaving = visual
+    let leaving_clip = visual
         .debug_bounds("right-drawer-clip")
-        .expect("右抽屉退场裁剪层")
-        .size
-        .width;
+        .expect("右抽屉退场裁剪层");
+    let leaving_panel = visual.debug_bounds("right-panel").expect("右抽屉退场面板");
+    let leaving = leaving_clip.size.width;
     assert!(
         leaving > px(0.0) && leaving < opened,
         "右抽屉退场应平滑滑出：leaving={leaving:?} opened={opened:?}"
     );
+    assert!(
+        leaving_panel.left() == leaving_clip.left(),
+        "右抽屉退场面板左缘必须跟随裁剪左缘滑出：panel={leaving_panel:?} clip={leaving_clip:?}"
+    );
+    assert!(
+        leaving_panel.size.width == opened_panel.size.width,
+        "退场期间内层宽度保持恒定：leaving={leaving_panel:?} opened={opened_panel:?}"
+    );
+    assert!(leaving_clip.left() > opened_clip.left());
     advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
     assert!(visual.debug_bounds("right-drawer-clip").is_none());
     for _ in 0..2 {
@@ -481,11 +573,11 @@ fn right_drawer_and_docked_inspector_slide_with_panel_slide_and_idle_static(
     visual.simulate_resize(size(px(1280.0), px(720.0)));
     visual.run_until_parked();
     advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
-    let docked = visual
+    let docked_clip = visual
         .debug_bounds("inspector-dock-clip")
-        .expect("并排右栏裁剪层")
-        .size
-        .width;
+        .expect("并排右栏裁剪层");
+    let docked_panel = visual.debug_bounds("right-panel").expect("并排右栏面板");
+    let docked = docked_clip.size.width;
     assert!(docked > px(0.0));
     window
         .update(cx, |shell, window, cx| {
@@ -494,15 +586,62 @@ fn right_drawer_and_docked_inspector_slide_with_panel_slide_and_idle_static(
         .expect("隐藏并排右栏");
     visual.run_until_parked();
     advance(visual, 80);
-    let closing = visual
+    let closing_clip = visual
         .debug_bounds("inspector-dock-clip")
-        .expect("并排右栏收起中")
-        .size
-        .width;
+        .expect("并排右栏收起中");
+    let closing_panel = visual
+        .debug_bounds("right-panel")
+        .expect("并排右栏收起面板");
+    let closing = closing_clip.size.width;
     assert!(
         closing < docked && closing > px(0.0),
         "并排右栏收起应平滑收窄：closing={closing:?} docked={docked:?}"
     );
+    assert!(
+        closing_panel.left() == closing_clip.left(),
+        "并排右栏收起面板左缘必须跟随裁剪左缘右移：panel={closing_panel:?} clip={closing_clip:?}"
+    );
+    assert!(
+        closing_panel.size.width == docked_panel.size.width,
+        "并排右栏收起期间内层宽度保持恒定：closing={closing_panel:?} docked={docked_panel:?}"
+    );
+    assert!(closing_clip.left() > docked_clip.left());
     advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
     assert!(visual.debug_bounds("inspector-dock-clip").is_none());
+
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::ToggleInspector, window, cx);
+        })
+        .expect("重新打开并排右栏");
+    visual.run_until_parked();
+    advance(visual, 60);
+    let opening_clip = visual
+        .debug_bounds("inspector-dock-clip")
+        .expect("并排右栏入场裁剪层");
+    let opening_panel = visual
+        .debug_bounds("right-panel")
+        .expect("并排右栏入场面板");
+    assert!(
+        opening_clip.size.width > px(0.0) && opening_clip.size.width < docked,
+        "并排右栏重新打开应平滑展开：opening={:?} docked={docked:?}",
+        opening_clip.size.width
+    );
+    assert!(
+        opening_panel.left() == opening_clip.left(),
+        "并排右栏入场面板左缘必须跟随裁剪左缘推入：panel={opening_panel:?} clip={opening_clip:?}"
+    );
+    assert!(
+        opening_panel.size.width == docked_panel.size.width,
+        "并排右栏入场期间内层宽度保持恒定：opening={opening_panel:?} docked={docked_panel:?}"
+    );
+    assert!(opening_clip.left() > docked_clip.left());
+    advance(visual, crate::tokens::motion::PANEL_DURATION_MS + 1);
+    assert_eq!(
+        visual
+            .debug_bounds("inspector-dock-clip")
+            .expect("并排右栏展开完成")
+            .left(),
+        docked_clip.left()
+    );
 }

@@ -97,6 +97,7 @@ impl ToastHost<'_> {
                     message,
                     matches!(toast.level, ToastLevel::Danger | ToastLevel::Warning),
                 )
+                .id(SharedString::from(format!("toast-{}", toast.id)))
                 .open(open)
                 .close_label(crate::i18n::text::shell::DISMISS_TOAST);
                 if open {
@@ -302,12 +303,11 @@ mod tests {
     fn assert_toast_layout(
         visual: &mut VisualTestContext,
         viewport: Size<Pixels>,
-        body_selector: &'static str,
     ) -> (Bounds<Pixels>, Bounds<Pixels>) {
         let host = visual.debug_bounds("workbench-toasts").expect("Toast 容器");
         let row = visual.debug_bounds("toast-row:1").expect("Toast 行");
-        let body = visual.debug_bounds(body_selector).expect("Toast 主体");
-        let close = visual.debug_bounds("toast-close").expect("内置关闭键");
+        let body = visual.debug_bounds("toast-1").expect("Toast 主体");
+        let close = visual.debug_bounds("toast-1-close").expect("内置关闭键");
         let margin = px(spacing::SPACE_4_PX);
         let tolerance = px(1.0);
         for bounds in [host, row, body] {
@@ -357,7 +357,7 @@ mod tests {
             .expect("推送错误 Toast");
         let mut visual = VisualTestContext::from_window(*handle, cx);
         draw(&mut visual);
-        assert_toast_layout(&mut visual, viewport, LONG_TOAST);
+        assert_toast_layout(&mut visual, viewport);
     }
 
     #[gpui::test]
@@ -383,7 +383,7 @@ mod tests {
             .expect("推送成功 Toast");
         let mut visual = VisualTestContext::from_window(*handle, cx);
         draw(&mut visual);
-        let (body, dismiss) = assert_toast_layout(&mut visual, viewport, "toast-成功 · 已保存");
+        let (body, dismiss) = assert_toast_layout(&mut visual, viewport);
         assert!(body.size.width < px(TOAST_MAX_WIDTH_PX / 2.0));
 
         visual.simulate_click(dismiss.center(), Modifiers::none());
@@ -404,5 +404,48 @@ mod tests {
             .update(cx, |shell, _, _| assert!(shell.state.toasts.is_empty()))
             .expect("退场结束后清空 Toast 队列");
         assert!(visual.debug_bounds("workbench-toasts").is_none());
+    }
+
+    #[gpui::test]
+    fn stacked_toasts_dismiss_independently_through_unique_close_targets(cx: &mut TestAppContext) {
+        let viewport = size(px(1280.0), px(720.0));
+        let handle = open_workbench(cx, viewport);
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.toasts_push(ToastLevel::Success, "第一条".into(), None, cx);
+                shell.toasts_push(ToastLevel::Info, "第二条".into(), None, cx);
+            })
+            .expect("推送两条同关闭文案 Toast");
+        let mut visual = VisualTestContext::from_window(*handle, cx);
+        draw(&mut visual);
+        let first = visual.debug_bounds("toast-1").expect("第一条主体");
+        let second = visual.debug_bounds("toast-2").expect("第二条主体");
+        let first_close = visual.debug_bounds("toast-1-close").expect("第一条关闭键");
+        let second_close = visual.debug_bounds("toast-2-close").expect("第二条关闭键");
+        assert!(
+            first_close.top() >= first.top()
+                && first_close.bottom() <= first.bottom()
+                && second_close.top() >= second.top()
+                && second_close.bottom() <= second.bottom(),
+            "每条 Toast 的关闭键必须落在各自卡片内"
+        );
+        visual.simulate_click(first_close.center(), Modifiers::none());
+        draw(&mut visual);
+        handle
+            .update(cx, |shell, _, _| {
+                let ids: Vec<u64> = shell.state.toasts.iter().map(|toast| toast.id).collect();
+                assert_eq!(ids, vec![2], "关闭第一条不得误关第二条");
+            })
+            .expect("读取剩余 Toast");
+        assert!(visual.debug_bounds("toast-1").is_none());
+        assert!(visual.debug_bounds("toast-2").is_some());
+        let second_close = visual.debug_bounds("toast-2-close").expect("剩余关闭键");
+        visual.simulate_click(second_close.center(), Modifiers::none());
+        draw(&mut visual);
+        handle
+            .update(cx, |shell, _, _| {
+                assert!(shell.state.toasts.is_empty(), "第二条也应独立关闭");
+            })
+            .expect("读取清空后的 Toast 队列");
     }
 }

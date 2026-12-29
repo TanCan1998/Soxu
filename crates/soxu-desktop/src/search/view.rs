@@ -9,7 +9,7 @@
 //! 2. 分区结果列表：分区头 `26px` 本地化标题，使用 `text.tertiary`，行高 `40 / 54 / 48`；
 //! 3. 底部键位提示栏 `36px`（`#171717` 即 `surface.card`）。
 
-use gpui::{Div, ParentElement, Styled, div, px};
+use gpui::{Div, InteractiveElement, ParentElement, Styled, div, px};
 use soxu_ui::components::Keycap;
 
 use crate::i18n::wave_f1_text as copy;
@@ -225,15 +225,27 @@ fn render_footer(palette: &Palette) -> Div {
 }
 
 /// 将 `「键名 说明」` 拆为独立键帽 + 文本标签，不把中文说明包进键帽语义。
-fn footer_hint(text: &str) -> Div {
+pub(crate) fn footer_hint(text: &str) -> Div {
     let (key, label) = split_footer_hint(text);
+    let key_selector = format!("palette-footer-keycap:{key}");
     let hint = div()
         .flex()
         .items_center()
         .gap(px(spacing::SPACE_1_PX))
-        .child(Keycap::new(key.to_string()));
+        .child(
+            div()
+                .debug_selector(move || key_selector.clone())
+                .child(Keycap::new(key.to_string())),
+        );
     match label {
-        Some(label) => hint.child(label.to_string()),
+        Some(label) => {
+            let label_selector = format!("palette-footer-label:{label}");
+            hint.child(
+                div()
+                    .debug_selector(move || label_selector.clone())
+                    .child(label.to_string()),
+            )
+        }
         None => hint,
     }
 }
