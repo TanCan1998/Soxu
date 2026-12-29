@@ -1545,3 +1545,127 @@ fn typography_changes_invalidate_timeline_only_for_consumed_fields(cx: &mut Test
         "code_follows_ui = false 时修改 code_family 必须触发时间线重绘"
     );
 }
+
+#[test]
+fn approval_border_preserves_translucent_token_rgba_channels() {
+    use crate::theme::gpui_colors::{Palette, translucent_hsla};
+    use crate::timeline::gate::ApprovalRisk;
+    use gpui::Rgba;
+
+    fn expected_channels(token: u32) -> (f32, f32, f32, f32) {
+        let channel = |shift: u32| ((token >> shift) & 0xff) as f32 / 255.0;
+        (channel(24), channel(16), channel(8), channel(0))
+    }
+
+    let cases = [
+        (
+            Palette::dark(),
+            ApprovalRisk::Routine,
+            crate::theme::tokens::color::dark::SEMANTIC_WARNING_BORDER,
+        ),
+        (
+            Palette::light(),
+            ApprovalRisk::Routine,
+            crate::theme::tokens::color::light::SEMANTIC_WARNING_BORDER,
+        ),
+        (
+            Palette::dark(),
+            ApprovalRisk::DestructiveRedline,
+            crate::theme::tokens::color::dark::SEMANTIC_DANGER_BORDER,
+        ),
+        (
+            Palette::light(),
+            ApprovalRisk::DestructiveRedline,
+            crate::theme::tokens::color::light::SEMANTIC_DANGER_BORDER,
+        ),
+    ];
+    for (palette, risk, token) in cases {
+        let border = super::approval_card::approval_border(risk, &palette);
+        assert_eq!(
+            border,
+            translucent_hsla(token),
+            "{risk:?} 描边必须直接取含透明度的柔边令牌"
+        );
+        let rgba = Rgba::from(border);
+        let (r, g, b, a) = expected_channels(token);
+        for (name, actual, expected) in [
+            ("r", rgba.r, r),
+            ("g", rgba.g, g),
+            ("b", rgba.b, b),
+            ("a", rgba.a, a),
+        ] {
+            assert!(
+                (actual - expected).abs() <= 0.003,
+                "{risk:?} 通道 {name} 不符：actual={actual}, expected={expected}（token=0x{token:08x}）"
+            );
+        }
+        assert!(
+            rgba.a < 0.5,
+            "柔边描边必须保留透明度，禁止被 solid_hsla 变成不透明"
+        );
+    }
+}
+
+#[gpui::test]
+fn tool_card_uses_two_section_header_and_full_width_collapsible_details(cx: &mut TestAppContext) {
+    const ROW: RowId = 21;
+    let mut targets = BTreeMap::new();
+    targets.insert(
+        ROW,
+        TimelineRowTarget::Tool(ToolTarget {
+            kind: ToolKind::Terminal,
+            intent: "运行测试".to_owned(),
+            pseudo_lines: vec!["cargo test".to_owned()],
+            summary: "全部通过".to_owned(),
+            preview_lines: vec!["ok 1 passed".to_owned()],
+            ..ToolTarget::default()
+        }),
+    );
+    let snapshot = TimelineSnapshot::new_with_targets(
+        vec![TurnSnapshot::new(1, 0, "工具轮次", 0)],
+        vec![TimelineRow::new(ROW, TimelineRowKind::ToolCard, "终端", 1).expanded(true)],
+        None,
+        targets,
+    );
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+
+    let content = visual
+        .debug_bounds("timeline-content")
+        .expect("时间线阅读列");
+    let header = visual.debug_bounds("tool-header:21").expect("工具卡标题行");
+    assert_eq!(
+        header.size.height,
+        px(crate::timeline::geometry::TOOL_CARD_FOLDED_HEIGHT_PX),
+        "工具卡标题行应为单行 34px"
+    );
+    assert!(
+        header.size.width >= content.size.width - px(4.0),
+        "标题行须撑满卡片宽度：header={header:?} content={content:?}"
+    );
+    for selector in ["tool-copy-summary:21", "tool-copy-output:21"] {
+        let copy = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("复制键应存在：{selector}"));
+        assert!(
+            copy.size.height <= px(28.0) && copy.size.height >= px(24.0),
+            "{selector} 必须是 24–28px 紧凑按钮：{copy:?}"
+        );
+        assert!(
+            copy.top() >= header.top() - px(0.5) && copy.bottom() <= header.bottom() + px(0.5),
+            "{selector} 不得撑破标题行：copy={copy:?} header={header:?}"
+        );
+    }
+    let output = visual
+        .debug_bounds("tool-output-content")
+        .expect("展开详情应渲染输出预览");
+    assert!(
+        output.top() >= header.bottom() - px(0.5),
+        "展开详情必须位于标题行下方全宽区域：output={output:?} header={header:?}"
+    );
+    assert!(
+        output.size.width >= content.size.width - px(32.0),
+        "详情区不得被挤进标题行弹性列而变窄：output={output:?} content={content:?}"
+    );
+}

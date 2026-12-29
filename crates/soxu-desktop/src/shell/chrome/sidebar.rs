@@ -3,16 +3,16 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{motion, radius, sizing, spacing, typography};
 use crate::ui::state::{Density, WorkbenchAction};
 use crate::ui::status::{status_color, status_dot};
-use crate::ui::tree::{SidebarRow, SidebarRowKind, TreeStatus};
+use crate::ui::tree::{SidebarRow, SidebarRowKind};
 use gpui::{
     App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString,
     Styled, Window, div, prelude::*, px, uniform_list,
 };
 use soxu_ui::Icon;
 use soxu_ui::components::{
-    Badge, BadgeTone, Button, ButtonVariant, Collapsible, CollapsibleState, IconButton,
+    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Collapsible, CollapsibleState, IconButton,
 };
-use soxu_ui::motion::{FrameClock, Pulse, WidthTween};
+use soxu_ui::motion::{FrameClock, WidthTween};
 use std::time::{Duration, Instant};
 
 #[derive(Default, PartialEq)]
@@ -24,7 +24,6 @@ pub(in crate::shell) struct SidebarInbox {
 pub(in crate::shell) struct SidebarView {
     actions: ChromeActions,
     rows: std::rc::Rc<[SidebarRow]>,
-    has_running_selection: bool,
     density: Density,
     palette: Palette,
     import_history_open: bool,
@@ -41,7 +40,6 @@ impl SidebarView {
         Self {
             actions,
             rows: Default::default(),
-            has_running_selection: false,
             density: Density::default(),
             palette,
             import_history_open: false,
@@ -73,9 +71,6 @@ impl SidebarView {
             self.import_history_open = import_history_open;
             self.inbox = inbox;
             if self.rows.as_ref() != rows {
-                self.has_running_selection = rows
-                    .iter()
-                    .any(|row| row.active && row.status == TreeStatus::Running);
                 self.rows = std::rc::Rc::from(rows);
             }
             self.density = density;
@@ -139,30 +134,48 @@ impl Render for SidebarView {
                     ),
             )
             .child(
+                // 顶部操作区与下方会话树之间保留 8px 呼吸间距，避免紧贴列表第一行。
                 div()
                     .flex()
-                    .items_center()
-                    .px(soxu_ui::sp(spacing::SPACE_2_PX))
+                    .flex_col()
+                    .gap(px(spacing::SPACE_1_PX))
+                    .px(px(spacing::SPACE_2_PX))
+                    .pb(px(spacing::SPACE_2_PX))
                     .child(
-                        Button::new("sidebar-inbox", crate::i18n::text::shell::INBOX_LABEL)
-                            .variant(ButtonVariant::Ghost)
-                            .leading(Icon::Inbox)
-                            .on_click(self.actions.control(WorkbenchAction::ToggleInbox)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing::SPACE_2_PX))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Button::new(
+                                        "sidebar-inbox",
+                                        crate::i18n::text::shell::INBOX_LABEL,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .align_left()
+                                    .full_width()
+                                    .leading(Icon::Inbox)
+                                    .on_click(self.actions.control(WorkbenchAction::ToggleInbox)),
+                                ),
+                            )
+                            .children((self.inbox.pending_count > 0).then(|| {
+                                Badge::new(self.inbox.pending_count.to_string(), BadgeTone::Warning)
+                            })),
                     )
-                    .children((self.inbox.pending_count > 0).then(|| {
-                        Badge::new(self.inbox.pending_count.to_string(), BadgeTone::Warning)
-                    })),
-            )
-            .child(
-                div().px(px(spacing::SPACE_2_PX)).child(
-                    Button::new(
-                        "sidebar-open-workspace",
-                        crate::i18n::text::shell::SIDEBAR_OPEN_WORKSPACE,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .leading(Icon::Plus)
-                    .on_click(self.actions.control(WorkbenchAction::OpenWorkspace)),
-                ),
+                    .child(
+                        Button::new(
+                            "sidebar-open-workspace",
+                            crate::i18n::text::shell::SIDEBAR_OPEN_WORKSPACE,
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Sm)
+                        .align_left()
+                        .full_width()
+                        .leading(Icon::Plus)
+                        .on_click(self.actions.control(WorkbenchAction::OpenWorkspace)),
+                    ),
             )
             .when_some(self.inbox.entries.as_ref(), |column, entries| {
                 column.child(
@@ -173,6 +186,9 @@ impl Render for SidebarView {
                         .children(entries.iter().enumerate().map(|(index, (session, title))| {
                             Button::new(("inbox-entry", index), title.clone())
                                 .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .align_left()
+                                .full_width()
                                 .on_click(
                                     self.actions
                                         .control(WorkbenchAction::ActivateSession(session.clone())),
@@ -220,6 +236,9 @@ impl Render for SidebarView {
                             crate::i18n::text::shell::IMPORT_HISTORY,
                         )
                         .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .align_left()
+                        .full_width()
                         .leading(Icon::History)
                         .on_click(self.actions.control(WorkbenchAction::ToggleImportHistory)),
                     ),
@@ -305,6 +324,10 @@ fn sidebar_row(
         } else {
             ButtonVariant::Ghost
         })
+        // 行高 32/36px：匹配紧凑档 28px 并左对齐撑满，不再把 40px 居中按钮塞进行内裁切。
+        .size(ButtonSize::Sm)
+        .align_left()
+        .full_width()
         .on_click(actions.control(action));
     if row.expandable {
         button = button.leading(if row.expanded {
@@ -385,19 +408,17 @@ impl PanelSlide {
 
 pub(in crate::shell) struct SidebarSlide {
     slide: PanelSlide,
-    pulse: Entity<Pulse>,
 }
 
 impl SidebarSlide {
     pub(in crate::shell) fn new(
         width: f32,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut App,
+        _palette: Palette,
+        _window: &mut Window,
+        _cx: &mut App,
     ) -> Self {
         Self {
             slide: PanelSlide::new(width),
-            pulse: cx.new(|cx| Pulse::new(palette.semantic_success, window, cx)),
         }
     }
 
@@ -414,11 +435,6 @@ impl SidebarSlide {
         if width <= 0.01 && target == 0.0 {
             return None;
         }
-        let active = tree.read(cx).has_running_selection;
-        let color = tree.read(cx).palette.semantic_success;
-        let reduced = reduced || cx.reduce_motion();
-        self.pulse
-            .update(cx, |pulse, cx| pulse.set(active, reduced, color, cx));
         let mut fixed = div().w(px(content_width)).h_full().flex_none();
         // GPUI 裁剪掩码随过渡变化，恒宽保持文本布局的宽度，静止后才复用缓存。
         Some(
@@ -428,16 +444,7 @@ impl SidebarSlide {
                 .w(px(width))
                 .h_full()
                 .flex_none()
-                .child(tree.clone().cached(fixed.style().clone()))
-                .when(active, |sidebar| {
-                    sidebar.child(
-                        div()
-                            .absolute()
-                            .top(px(spacing::SPACE_4_PX))
-                            .right(px(spacing::SPACE_8_PX))
-                            .child(self.pulse.clone()),
-                    )
-                }),
+                .child(tree.clone().cached(fixed.style().clone())),
         )
     }
 }

@@ -1,7 +1,10 @@
-//! Oryn 结构化工具卡：`22×22` 图标方块 + 紧凑标题 + 意图 + 指标 + `Collapsible` 详情。
+//! Oryn 结构化工具卡：两段式头部（`22×22` 图标块 + 标题 + 箭头 + 指标 + 紧凑复制键）
+//! 与 `Collapsible` 全宽展开详情。
 
 use gpui::prelude::*;
-use gpui::{Div, Hsla, div, px};
+use gpui::{Div, Hsla, MouseButton, div, px};
+use soxu_ui::a11y::A11yExt;
+use soxu_ui::assets::Icon;
 use soxu_ui::components::{CodeRole, CodeSpan, CodeView, Collapsible};
 
 use crate::theme::gpui_colors::Palette;
@@ -12,7 +15,7 @@ use crate::timeline::text;
 
 use super::TimelineView;
 use super::resolved_code;
-use super::widgets::{activate, card_button, tool_icon, tool_tile};
+use super::widgets::{activate, compact_card_button, tool_tile};
 #[cfg(test)]
 use super::{
     CARD_FONT_SURFACE_TOOL_PREVIEW, CARD_FONT_SURFACE_TOOL_PSEUDO, card_code_features_probe,
@@ -20,7 +23,7 @@ use super::{
 };
 
 impl TimelineView {
-    /// 五类结构化工具卡（折叠态单行 `34px`，展开走 `Collapsible` 动效）。
+    /// 五类结构化工具卡：顶部单行标题（`34px`）与下半部全宽 `Collapsible` 详情。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn tool_card(
         &mut self,
@@ -34,32 +37,47 @@ impl TimelineView {
         let row_id = row.id;
         let headline = ToolHeadline::of(target);
         let state = self.collapsible_for(row_id, expanded, cx);
+        let weak = cx.weak_entity();
+        let toggle_state = state.clone();
+        let details = self.tool_details(row_id, target, palette, cx);
+        let title = headline.title.clone();
 
+        let chevron = Icon::ChevronRight
+            .render(14.0, palette.text_tertiary)
+            .flex_none();
+        let chevron = if expanded {
+            chevron.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                std::f32::consts::FRAC_PI_2,
+            )))
+        } else {
+            chevron
+        };
+
+        // 上段标题行：唯一一枚 `22×22` 图标块、标题、展开箭头、指标/状态与紧凑复制键。
         let mut head = div()
+            .id(("tool-header", row_id as usize))
+            .debug_selector(move || format!("tool-header:{row_id}"))
+            .a11y_button(title.clone())
+            .aria_expanded(expanded)
             .flex()
             .flex_row()
             .items_center()
             .gap(px(spacing::SPACE_2_PX))
-            .child(tool_tile(target.kind, palette));
-
-        let details = self.tool_details(row_id, target, palette, cx);
-        let weak = cx.weak_entity();
-        let collapsible = Collapsible::new(
-            ("tool-collapsible", row_id as usize),
-            headline.title.as_str(),
-            &state,
-        )
-        .icon(tool_icon(target.kind))
-        .open(expanded)
-        .on_toggle(
-            move |open: bool, _window: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.set_row_expanded(row_id, open, cx);
-                });
-            },
-        )
-        .content(details);
-        head = head.child(div().flex_1().min_w_0().child(collapsible));
+            .h(px(crate::timeline::geometry::TOOL_CARD_FOLDED_HEIGHT_PX))
+            .px(px(spacing::SPACE_2_PX))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.interaction_hover))
+            .child(tool_tile(target.kind, palette))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(crate::timeline::geometry::TEXT_BODY_SM_PX))
+                    .text_color(palette.text_primary)
+                    .child(title.clone()),
+            )
+            .child(chevron);
 
         if let Some(metric) = &headline.metric {
             head = head.child(
@@ -94,17 +112,15 @@ impl TimelineView {
 
         if let Some(summary) = target.copy_summary() {
             let focus = self.focus_for(&format!("tool-copy:{row_id}:summary"), cx);
-            let copy = card_button(
+            let copy = compact_card_button(
                 ("tool-copy-summary", row_id as usize),
                 text::COPY_SUMMARY,
-                true,
-                false,
-                false,
                 0,
                 &focus,
                 palette,
             )
-            .flex_none();
+            .flex_none()
+            .debug_selector(move || format!("tool-copy-summary:{row_id}"));
             head = head.child(activate(copy, cx, move |_, _, cx| {
                 cx.emit(super::TimelineEvent::CopyToolText {
                     text: summary.clone(),
@@ -113,23 +129,36 @@ impl TimelineView {
         }
         if let Some(output) = target.copy_output() {
             let focus = self.focus_for(&format!("tool-copy:{row_id}:output"), cx);
-            let copy = card_button(
+            let copy = compact_card_button(
                 ("tool-copy-output", row_id as usize),
                 text::COPY_OUTPUT,
-                true,
-                false,
-                false,
                 1,
                 &focus,
                 palette,
             )
-            .flex_none();
+            .flex_none()
+            .debug_selector(move || format!("tool-copy-output:{row_id}"));
             head = head.child(activate(copy, cx, move |_, _, cx| {
                 cx.emit(super::TimelineEvent::CopyToolText {
                     text: output.clone(),
                 });
             }));
         }
+
+        let head = head.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let next = toggle_state.update(cx, |state, cx| {
+                let next = !state.is_open();
+                state.set_open(next, cx.background_executor().now(), cx);
+                next
+            });
+            let _ = weak.update(cx, |this, cx| this.set_row_expanded(row_id, next, cx));
+        });
+
+        // 下段：无独立标题头的 `Collapsible` 只承载全宽详情的高度 / 透明度过渡。
+        let collapsible = Collapsible::new(("tool-collapsible", row_id as usize), title, &state)
+            .open(expanded)
+            .headerless()
+            .content(details);
 
         div()
             .flex()
@@ -139,9 +168,9 @@ impl TimelineView {
             .rounded(px(radius::RADIUS_MD_PX))
             .border_1()
             .border_color(*accent)
-            .px(px(spacing::SPACE_2_PX))
-            .py(px(spacing::SPACE_1_PX))
+            .overflow_hidden()
             .child(head)
+            .child(collapsible)
     }
 
     /// 展开态详情：意图、伪命令行、摘要、输出预览与 artifact 产出卡。
@@ -221,6 +250,7 @@ impl TimelineView {
             );
             let preview = div()
                 .id("tool-output-content")
+                .debug_selector(|| "tool-output-content".into())
                 .p(px(spacing::SPACE_2_PX))
                 .rounded(px(radius::RADIUS_XS_PX))
                 .bg(output_surface(palette, target))

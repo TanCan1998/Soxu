@@ -17,7 +17,7 @@ use crate::shell::WorkbenchShell;
 use crate::shell::chrome::ChromeActions;
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
-use crate::tokens::{sizing, spacing, typography};
+use crate::tokens::{radius, sizing, spacing, typography};
 use crate::ui::state::{Density, WorkbenchAction};
 
 /// 设置面板的渲染钩子：既有动作通道 + 壳层 RPC 通道 + 只读快照。
@@ -56,6 +56,7 @@ pub(crate) fn render_interactive(
         .when(!narrow, |rail| {
             rail.flex_col()
                 .w(px(geometry.nav_width))
+                .rounded_bl(px(radius::RADIUS_LG_PX))
                 .overflow_y_scroll()
         })
         .children(dialog.filtered_sections().into_iter().map(|item| {
@@ -132,6 +133,8 @@ pub(crate) fn render_interactive(
             px(geometry.height).min(available_height)
         })
         .bg(palette.surface_card)
+        .rounded(px(radius::RADIUS_LG_PX))
+        .overflow_hidden()
         .child(
             div()
                 .flex()

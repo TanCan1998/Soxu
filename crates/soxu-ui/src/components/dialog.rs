@@ -18,6 +18,8 @@ pub struct Dialog {
     initial_focus: Option<FocusHandle>,
     open: bool,
     top_inset: Option<gpui::Pixels>,
+    padding: Option<gpui::Pixels>,
+    flush: bool,
     dismiss: Option<ClickHandler>,
 }
 
@@ -30,6 +32,8 @@ impl Dialog {
             initial_focus: None,
             open: false,
             top_inset: None,
+            padding: None,
+            flush: false,
             dismiss: None,
         }
     }
@@ -43,6 +47,18 @@ impl Dialog {
     /// 从视口顶部定位自带内边距的内容（如命令面板）；缺省仍居中。
     pub fn top_inset(mut self, inset: gpui::Pixels) -> Self {
         self.top_inset = Some(inset);
+        self
+    }
+
+    /// 自定义外框内边距（缺省 `16px`；`top_inset` 与 `.flush()` 模式下忽略）。
+    pub fn padding(mut self, padding: gpui::Pixels) -> Self {
+        self.padding = Some(padding);
+        self
+    }
+
+    /// 取消外框默认 `16px` 内边距并按圆角外框裁切内部（双栏设置弹窗等）。
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
         self
     }
 
@@ -119,6 +135,14 @@ impl RenderOnce for Dialog {
         let dismiss = self.dismiss.clone();
         let dismiss_with_key = self.dismiss;
         let leaving = phase.is_leaving();
+        let padding = if self.top_inset.is_some() || self.flush {
+            None
+        } else {
+            Some(
+                self.padding
+                    .unwrap_or_else(|| px(tokens::spacing::SPACE_4_PX)),
+            )
+        };
         let mut scrim = div()
             .id(self.id)
             .absolute()
@@ -165,9 +189,8 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "soxu-dialog-panel".into())
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(self.top_inset.is_none(), |card| {
-                        card.p(px(tokens::spacing::SPACE_4_PX))
-                    })
+                    .when_some(padding, |card, padding| card.p(padding))
+                    .when(self.flush, |card| card.overflow_hidden())
                     .rounded(px(tokens::radius::RADIUS_LG_PX))
                     .bg(palette.surface_floating)
                     .border_1()

@@ -1,6 +1,37 @@
-//! 按钮：四种语义变体、前导 / 尾随图标与快捷键徽标。
+//! 按钮：四种语义变体、三档尺寸、前导 / 尾随图标与快捷键徽标。
 
 use super::common::*;
+
+/// 按钮的三档高度：紧凑 `28px`、标准 `32px` 与默认 `40px`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// `28px` 紧凑按钮（状态栏、侧栏行、工具坞入口）。
+    Sm,
+    /// `32px` 中等按钮（标题栏搜索触发条等）。
+    Md,
+    /// `40px` 默认按钮（保留全部既有调用点）。
+    #[default]
+    Lg,
+}
+
+impl ButtonSize {
+    /// 按钮高度（px）。
+    pub const fn height_px(self) -> f32 {
+        match self {
+            Self::Sm => 28.0,
+            Self::Md => 32.0,
+            Self::Lg => tokens::sizing::DOCK_PILL_HEIGHT_PX,
+        }
+    }
+
+    /// 按钮水平内边距（px）：紧凑档收窄，保持 4px 刻度。
+    const fn horizontal_padding_px(self) -> f32 {
+        match self {
+            Self::Sm => 8.0,
+            Self::Md | Self::Lg => 12.0,
+        }
+    }
+}
 
 /// 按钮的语义样式，决定背景、前景和悬停色。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,6 +52,10 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     variant: ButtonVariant,
+    size: ButtonSize,
+    align_left: bool,
+    full_width: bool,
+    border: Option<Hsla>,
     leading: Option<Icon>,
     trailing: Option<Icon>,
     kbd: Option<SharedString>,
@@ -36,6 +71,10 @@ impl Button {
             id: id.into(),
             label: label.into(),
             variant: ButtonVariant::default(),
+            size: ButtonSize::default(),
+            align_left: false,
+            full_width: false,
+            border: None,
             leading: None,
             trailing: None,
             kbd: None,
@@ -48,6 +87,30 @@ impl Button {
     /// 设置按钮的语义样式。
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// 设置按钮高度档位（默认 [`ButtonSize::Lg`]）。
+    pub fn size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// 文字与内容靠左排列（侧栏行、设置导航与列表按钮）。
+    pub fn align_left(mut self) -> Self {
+        self.align_left = true;
+        self
+    }
+
+    /// 撑满父容器宽度（与 [`Self::align_left`] 组合为整行左对齐按钮）。
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
+    /// 指定常态描边色；缺省保持透明边，悬停统一切换为 `border_subtle`。
+    pub fn bordered(mut self, color: Hsla) -> Self {
+        self.border = Some(color);
         self
     }
 
@@ -87,6 +150,16 @@ impl Button {
         self
     }
 }
+/// 交互态明度微调：深色模式提亮、浅色模式压暗，保证 hover 与常态有可见色差。
+fn interaction_shift(color: Hsla, is_dark: bool, delta: f32) -> Hsla {
+    let l = if is_dark {
+        (color.l + delta).min(1.0)
+    } else {
+        (color.l - delta).max(0.0)
+    };
+    Hsla { l, ..color }
+}
+
 fn variant_colors(palette: &Palette, variant: ButtonVariant) -> (Hsla, Hsla, Hsla) {
     match variant {
         ButtonVariant::Primary => (
@@ -94,8 +167,9 @@ fn variant_colors(palette: &Palette, variant: ButtonVariant) -> (Hsla, Hsla, Hsl
             palette.action_on_inverse,
             palette.action_inverse_hover,
         ),
+        // 常态为卡片面、悬停升到 raised：深色更亮、浅色略沉，绝不比常态更暗/更糊。
         ButtonVariant::Secondary => (
-            palette.surface_control,
+            palette.surface_card,
             palette.text_primary,
             palette.surface_raised,
         ),
@@ -107,7 +181,7 @@ fn variant_colors(palette: &Palette, variant: ButtonVariant) -> (Hsla, Hsla, Hsl
         ButtonVariant::Danger => (
             palette.semantic_danger,
             palette.action_on_inverse,
-            palette.semantic_danger,
+            interaction_shift(palette.semantic_danger, palette.is_dark, 0.06),
         ),
     }
 }
@@ -119,6 +193,10 @@ impl RenderOnce for Button {
         let state = control_state_with_focus(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let (bg, fg, hover_bg) = variant_colors(&palette, self.variant);
+        let size = self.size;
+        let align_left = self.align_left;
+        let full_width = self.full_width;
+        let rest_border = self.border.unwrap_or_else(transparent_black);
         let disabled = self.disabled;
         let click = self.click.clone();
         let pressed = state.read(cx).pressed;
@@ -126,19 +204,26 @@ impl RenderOnce for Button {
         let kbd = self.kbd.clone();
         let leading = self.leading;
         let trailing = self.trailing;
+        let icon_fg = if disabled {
+            palette.action_disabled_fg
+        } else {
+            fg
+        };
 
         let mut button = div()
             .id(self.id)
             .flex()
             .items_center()
-            .justify_center()
+            .when(align_left, |button| button.justify_start())
+            .when(!align_left, |button| button.justify_center())
+            .when(full_width, |button| button.w_full())
             .gap(px(6.0))
-            .h(px(tokens::sizing::DOCK_PILL_HEIGHT_PX))
-            .px(px(12.0))
+            .h(px(size.height_px()))
+            .px(px(size.horizontal_padding_px()))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             // 1px 透明边：悬停只换颜色，绝不改变布局。
             .border_1()
-            .border_color(transparent_black())
+            .border_color(rest_border)
             .bg(if disabled {
                 palette.action_disabled_bg
             } else if pressed {
@@ -168,11 +253,11 @@ impl RenderOnce for Button {
             button = button.on_activate(move |window, cx| click(window, cx));
         }
         if let Some(icon) = leading {
-            button = button.child(icon.render(16.0, fg));
+            button = button.child(icon.render(16.0, icon_fg));
         }
         button = button.child(label);
         if let Some(icon) = trailing {
-            button = button.child(icon.render(16.0, fg));
+            button = button.child(icon.render(16.0, icon_fg));
         }
         if let Some(kbd) = kbd {
             button = button.child(
@@ -218,5 +303,50 @@ mod test_hooks {
 
     pub(super) fn last_rendered_family() -> Option<String> {
         RENDERED_BUTTON_FAMILY.with_borrow(|slot| slot.as_ref().map(ToString::to_string))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_sizes_cover_three_fixed_heights_with_lg_default() {
+        assert_eq!(ButtonSize::default(), ButtonSize::Lg);
+        assert_eq!(ButtonSize::Sm.height_px(), 28.0);
+        assert_eq!(ButtonSize::Md.height_px(), 32.0);
+        assert_eq!(ButtonSize::Lg.height_px(), 40.0);
+    }
+
+    #[test]
+    fn secondary_hover_brightens_in_dark_and_danger_hover_has_visible_delta() {
+        let dark = Palette::dark();
+        let (bg, _, hover) = variant_colors(&dark, ButtonVariant::Secondary);
+        assert_eq!(bg, dark.surface_card);
+        assert_eq!(hover, dark.surface_raised);
+        assert!(
+            hover.l > bg.l + 0.03,
+            "深色 Secondary 悬停必须比常态提亮：bg={bg:?} hover={hover:?}"
+        );
+
+        let light = Palette::light();
+        let (bg, _, hover) = variant_colors(&light, ButtonVariant::Secondary);
+        assert_eq!(bg, light.surface_card);
+        assert_eq!(hover, light.surface_raised);
+        assert!(
+            (bg.l - hover.l).abs() > 0.01,
+            "浅色 Secondary 悬停也必须有清晰色差：bg={bg:?} hover={hover:?}"
+        );
+
+        for palette in [dark, light] {
+            let (bg, _, hover) = variant_colors(&palette, ButtonVariant::Danger);
+            assert!(
+                (hover.l - bg.l).abs() > 0.03,
+                "Danger 悬停必须与常态有可见色差：bg={bg:?} hover={hover:?}"
+            );
+            // 显式不透明色：避免经 opacity 透底破坏毛玻璃背景。
+            assert_eq!(bg.a, 1.0);
+            assert_eq!(hover.a, 1.0);
+        }
     }
 }

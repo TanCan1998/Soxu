@@ -38,11 +38,7 @@ impl TimelineView {
         } else {
             ApprovalRisk::Routine
         };
-        let border = crate::theme::gpui_colors::solid_hsla(if palette.is_dark {
-            risk.dark_border_token()
-        } else {
-            risk.light_border_token()
-        });
+        let border = approval_border(risk, palette);
 
         if let Some(audit) = &target.audit {
             return self.audit_row(window, row, &approval_id, audit, border, palette, cx);
@@ -451,5 +447,16 @@ impl TimelineView {
                     .flex_none(),
             )
             .child(format!("{} · {audit}", row.title))
+    }
+}
+
+/// 审批卡 `1px` 等宽描边色：直接取带透明度的柔边语义令牌。
+///
+/// `ApprovalRisk::*_border_token()` 返回 `0xRRGGBBAA`，绝不能经 `solid_hsla`（`gpui::rgb`）
+/// 丢弃 alpha 最高字节，否则琥珀/绯红描边会变成暗紫红或灰蓝。
+pub(super) fn approval_border(risk: ApprovalRisk, palette: &Palette) -> Hsla {
+    match risk {
+        ApprovalRisk::Routine => palette.semantic_warning_border,
+        ApprovalRisk::DestructiveRedline => palette.semantic_danger_border,
     }
 }

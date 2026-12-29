@@ -332,7 +332,8 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
         let (first, text, mask) =
             crate::timeline::view::assistant_layout(0).expect("按行 ID 预绘制首条助手正文");
         let gutter = px(16.0);
-        let available = rail.left() - canvas.left() - gutter * 2.0;
+        // 导航轨是右侧绝对浮层，不再扣除中栏宽度：阅读列与输入舱 content_width 同源。
+        let available = canvas.right() - canvas.left() - gutter * 2.0;
         let reading_width = available.min(px(crate::tokens::layout::TRANSCRIPT_MAX_WIDTH_PX));
         let centered = (available - reading_width) / 2.0;
         assert_eq!(
@@ -350,11 +351,17 @@ fn timeline_has_sixteen_pixel_inset_before_and_after_drawer(cx: &mut TestAppCont
         assert!(row.top() <= first.y && text.bottom() <= row.bottom());
         assert!(mask.left() <= first.x && text.right() <= mask.right());
         assert!(mask.top() <= first.y && first.y < mask.bottom());
-        assert_eq!(mask.right(), rail.left());
+        // 阅读列容器铺满整个中栏（导航轨不再占位列宽），文本裁剪右缘即中栏右缘。
+        assert_eq!(mask.right(), canvas.right());
         assert_eq!(content.size.width, reading_width);
         assert_eq!(row.left(), content.left());
-        assert!(row.right() <= rail.left(), "正文不得越过导航轨");
+        // 浮层仅占右侧 20px，刻度线按右缘对齐（最宽 16px）：正文右缘不越入刻度区。
+        assert_eq!(rail.left(), canvas.right() - px(20.0));
         assert_eq!(rail.right(), canvas.right());
+        assert!(
+            content.right() <= canvas.right() - px(16.0),
+            "正文不得被导航轨刻度压盖"
+        );
     };
     assert_layout(visual, true);
     visual.simulate_resize(size(px(1120.0), px(720.0)));

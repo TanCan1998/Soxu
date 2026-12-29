@@ -83,6 +83,10 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
                 panel.origin.y < px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX),
                 "{width}: 宽屏工具坞应在标题栏同一行向左横展 {panel:?}"
             );
+            assert!(
+                panel.bottom() <= px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX + 0.5),
+                "{width}: 宽屏工具坞横展总高不得超过标题栏，绝不向下压盖 TabStrip {panel:?}"
+            );
             let trigger_right = px(width
                 - chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX
                 - chrome::DOCK_TO_CONTROLS_GAP_PX
@@ -147,6 +151,15 @@ fn titlebar_search_trigger_is_not_clipped_at_800x480(cx: &mut TestAppContext) {
             trigger.origin.x >= slot.origin.x - px(0.5)
                 && trigger.right() <= slot.right() + px(0.5),
             "{width}: 搜索触发键被搜索槽裁切 {trigger:?} / {slot:?}"
+        );
+        assert_eq!(
+            trigger.size.height,
+            px(32.0),
+            "{width}: 标题栏搜索触发条必须为 32px 中等高度"
+        );
+        assert!(
+            trigger.size.width >= slot.size.width - px(2.0),
+            "{width}: 搜索触发条应撑满槽宽 {trigger:?} / {slot:?}"
         );
         assert!(
             slot.origin.x >= px(0.0) && slot.right() <= px(width),

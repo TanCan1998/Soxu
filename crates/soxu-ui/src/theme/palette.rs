@@ -131,14 +131,30 @@ pub struct Palette {
     pub semantic_accent_border: Hsla,
     /// `color.*.semantic.running`
     pub semantic_running: Hsla,
+    /// `color.*.semantic.runningSoft`（含 alpha）
+    pub semantic_running_soft: Hsla,
+    /// `color.*.semantic.runningBorder`（含 alpha）
+    pub semantic_running_border: Hsla,
     /// `color.*.semantic.success`
     pub semantic_success: Hsla,
+    /// `color.*.semantic.successSoft`（含 alpha）
+    pub semantic_success_soft: Hsla,
     /// `color.*.semantic.warning`
     pub semantic_warning: Hsla,
+    /// `color.*.semantic.warningSoft`（含 alpha）
+    pub semantic_warning_soft: Hsla,
+    /// `color.*.semantic.warningBorder`（含 alpha）
+    pub semantic_warning_border: Hsla,
     /// `color.*.semantic.danger`
     pub semantic_danger: Hsla,
+    /// `color.*.semantic.dangerSoft`（含 alpha）
+    pub semantic_danger_soft: Hsla,
+    /// `color.*.semantic.dangerBorder`（含 alpha）
+    pub semantic_danger_border: Hsla,
     /// `color.*.semantic.handoff`
     pub semantic_handoff: Hsla,
+    /// `color.*.semantic.handoffSoft`（含 alpha）
+    pub semantic_handoff_soft: Hsla,
     /// `color.*.semantic.codeWash`（含 alpha）
     pub semantic_code_wash: Hsla,
 }
@@ -186,10 +202,18 @@ impl Palette {
             semantic_accent_soft: translucent_hsla(dark::SEMANTIC_ACCENT_SOFT),
             semantic_accent_border: translucent_hsla(dark::SEMANTIC_ACCENT_BORDER),
             semantic_running: solid_hsla(dark::SEMANTIC_RUNNING),
+            semantic_running_soft: translucent_hsla(dark::SEMANTIC_RUNNING_SOFT),
+            semantic_running_border: translucent_hsla(dark::SEMANTIC_RUNNING_BORDER),
             semantic_success: solid_hsla(dark::SEMANTIC_SUCCESS),
+            semantic_success_soft: translucent_hsla(dark::SEMANTIC_SUCCESS_SOFT),
             semantic_warning: solid_hsla(dark::SEMANTIC_WARNING),
+            semantic_warning_soft: translucent_hsla(dark::SEMANTIC_WARNING_SOFT),
+            semantic_warning_border: translucent_hsla(dark::SEMANTIC_WARNING_BORDER),
             semantic_danger: solid_hsla(dark::SEMANTIC_DANGER),
+            semantic_danger_soft: translucent_hsla(dark::SEMANTIC_DANGER_SOFT),
+            semantic_danger_border: translucent_hsla(dark::SEMANTIC_DANGER_BORDER),
             semantic_handoff: solid_hsla(dark::SEMANTIC_HANDOFF),
+            semantic_handoff_soft: translucent_hsla(dark::SEMANTIC_HANDOFF_SOFT),
             semantic_code_wash: translucent_hsla(dark::SEMANTIC_CODE_WASH),
         }
     }
@@ -236,10 +260,18 @@ impl Palette {
             semantic_accent_soft: translucent_hsla(light::SEMANTIC_ACCENT_SOFT),
             semantic_accent_border: translucent_hsla(light::SEMANTIC_ACCENT_BORDER),
             semantic_running: solid_hsla(light::SEMANTIC_RUNNING),
+            semantic_running_soft: translucent_hsla(light::SEMANTIC_RUNNING_SOFT),
+            semantic_running_border: translucent_hsla(light::SEMANTIC_RUNNING_BORDER),
             semantic_success: solid_hsla(light::SEMANTIC_SUCCESS),
+            semantic_success_soft: translucent_hsla(light::SEMANTIC_SUCCESS_SOFT),
             semantic_warning: solid_hsla(light::SEMANTIC_WARNING),
+            semantic_warning_soft: translucent_hsla(light::SEMANTIC_WARNING_SOFT),
+            semantic_warning_border: translucent_hsla(light::SEMANTIC_WARNING_BORDER),
             semantic_danger: solid_hsla(light::SEMANTIC_DANGER),
+            semantic_danger_soft: translucent_hsla(light::SEMANTIC_DANGER_SOFT),
+            semantic_danger_border: translucent_hsla(light::SEMANTIC_DANGER_BORDER),
             semantic_handoff: solid_hsla(light::SEMANTIC_HANDOFF),
+            semantic_handoff_soft: translucent_hsla(light::SEMANTIC_HANDOFF_SOFT),
             semantic_code_wash: translucent_hsla(light::SEMANTIC_CODE_WASH),
         }
     }
@@ -320,10 +352,18 @@ impl Palette {
             semantic_accent_soft,
             semantic_accent_border,
             semantic_running,
+            semantic_running_soft,
+            semantic_running_border,
             semantic_success,
+            semantic_success_soft,
             semantic_warning,
+            semantic_warning_soft,
+            semantic_warning_border,
             semantic_danger,
+            semantic_danger_soft,
+            semantic_danger_border,
             semantic_handoff,
+            semantic_handoff_soft,
             semantic_code_wash,
         )
     }
@@ -639,9 +679,24 @@ mod tests {
                     false,
                 ),
                 (
+                    p.semantic_running_soft,
+                    tokens::color::$mode::SEMANTIC_RUNNING_SOFT,
+                    true,
+                ),
+                (
+                    p.semantic_running_border,
+                    tokens::color::$mode::SEMANTIC_RUNNING_BORDER,
+                    true,
+                ),
+                (
                     p.semantic_success,
                     tokens::color::$mode::SEMANTIC_SUCCESS,
                     false,
+                ),
+                (
+                    p.semantic_success_soft,
+                    tokens::color::$mode::SEMANTIC_SUCCESS_SOFT,
+                    true,
                 ),
                 (
                     p.semantic_warning,
@@ -649,14 +704,39 @@ mod tests {
                     false,
                 ),
                 (
+                    p.semantic_warning_soft,
+                    tokens::color::$mode::SEMANTIC_WARNING_SOFT,
+                    true,
+                ),
+                (
+                    p.semantic_warning_border,
+                    tokens::color::$mode::SEMANTIC_WARNING_BORDER,
+                    true,
+                ),
+                (
                     p.semantic_danger,
                     tokens::color::$mode::SEMANTIC_DANGER,
                     false,
                 ),
                 (
+                    p.semantic_danger_soft,
+                    tokens::color::$mode::SEMANTIC_DANGER_SOFT,
+                    true,
+                ),
+                (
+                    p.semantic_danger_border,
+                    tokens::color::$mode::SEMANTIC_DANGER_BORDER,
+                    true,
+                ),
+                (
                     p.semantic_handoff,
                     tokens::color::$mode::SEMANTIC_HANDOFF,
                     false,
+                ),
+                (
+                    p.semantic_handoff_soft,
+                    tokens::color::$mode::SEMANTIC_HANDOFF_SOFT,
+                    true,
                 ),
                 (
                     p.semantic_code_wash,
