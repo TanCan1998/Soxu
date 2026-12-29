@@ -136,6 +136,17 @@ mod windows {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        for stem in [
+            "CODEX", "PI", "CLAUDE", "QWEN", "COPILOT", "OPENCODE", "AGY",
+        ] {
+            for suffix in ["EXE", "NODE", "ENTRY", "NODE_EXE"] {
+                command.env_remove(format!("SOXU_{stem}_{suffix}"));
+            }
+        }
+        for name in ["PATH", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"] {
+            command.env(name, dir);
+        }
+        command.env_remove("MAGPIE_ADDR");
         for (key, value) in extra_env {
             command.env(key, value);
         }

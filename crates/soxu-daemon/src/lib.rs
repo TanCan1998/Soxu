@@ -2,6 +2,7 @@
 
 pub mod antigravity;
 pub mod native_assets;
+pub mod native_discovery;
 pub mod pairing;
 pub mod pty;
 pub mod schedules;

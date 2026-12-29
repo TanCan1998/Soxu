@@ -5,8 +5,10 @@
 //! 照常启动。历史上 `--help` 被忽略后退回默认地址，直接占用了用户生产端口 `7698`。
 
 use anyhow::Context;
-use soxu_daemon::{DaemonState, build_router};
+use soxu_daemon::native_discovery::{discover_driver, probe_version};
+use soxu_daemon::{DAEMON_FEATURES_ENV, DaemonState, FeatureGate, build_router};
 use soxu_drivers::{DriverError, NativeCliKind, NativeDriver};
+use soxu_protocol::DaemonFeature;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -31,7 +33,7 @@ const USAGE_EXIT_CODE: i32 = 2;
 /// 用法文本：同时供 `--help`（stdout）与用法错误（stderr）使用。
 const USAGE: &str = "\
 用法:
-  soxu-daemon [--listen <地址>] [--data-dir <目录>]
+  soxu-daemon [--listen <地址>] [--data-dir <目录>] [--desktop-defaults] [--features <csv>]
   soxu-daemon --help | --version
 
 选项:
@@ -39,15 +41,19 @@ const USAGE: &str = "\
                      随机分配空闲端口，实际地址在启动后单行写到 stdout：
                      `soxu-daemon listening on http://<地址>`
   --data-dir <目录>  数据目录；默认 ~/.soxu（目录级文件锁防止双实例）
+  --desktop-defaults 启用全部九项桌面能力
+  --features <csv>   启用指定逗号分隔能力令牌；空串表示全关，优先于 --desktop-defaults
   -h, --help         打印本用法并退出（不绑定任何端口）
   -V, --version      打印版本并退出
 
 取值优先级（高 → 低）:
   命令行参数 > 环境变量 > 内建默认
+  --features > --desktop-defaults > SOXU_DAEMON_FEATURES > 缺省关闭
 
 环境变量:
   SOXU_LISTEN        监听地址，被 --listen 覆盖
   SOXU_DATA_DIR      数据目录，被 --data-dir 覆盖
+  SOXU_DAEMON_FEATURES  能力令牌，被上述命令行能力选项覆盖
 
 说明:
   - 未知参数一律按用法错误处理并以非零码退出，绝不静默忽略后照常启动。
@@ -64,6 +70,8 @@ const USAGE: &str = "\
 struct CliOptions {
     listen: Option<String>,
     data_dir: Option<PathBuf>,
+    desktop_defaults: bool,
+    features: Option<String>,
 }
 
 /// 一次调用是「启动守护进程」还是「只打印后退出」。
@@ -124,7 +132,7 @@ where
         }
         // `--flag=<值>`：只有已知开关才按内联取值解释，`--listenx=1` 仍是未知参数。
         let (flag, inline) = match text.split_once('=') {
-            Some((flag, value)) if flag == "--listen" || flag == "--data-dir" => {
+            Some((flag, value)) if matches!(flag, "--listen" | "--data-dir" | "--features") => {
                 (flag, Some(value))
             }
             _ => (text.as_str(), None),
@@ -143,6 +151,14 @@ where
                     None => take_value(&mut iter, "--data-dir")?,
                 };
                 options.data_dir = Some(PathBuf::from(non_empty_value(value, "--data-dir")?));
+            }
+            "--desktop-defaults" => options.desktop_defaults = true,
+            "--features" => {
+                let value = match inline {
+                    Some(value) => OsString::from(value),
+                    None => take_value(&mut iter, "--features")?,
+                };
+                options.features = Some(value.to_string_lossy().into_owned());
             }
             _ => return Err(CliError::UnknownArgument(argument)),
         }
@@ -237,92 +253,41 @@ fn lock_data_dir(dir: &Path) -> anyhow::Result<File> {
     Ok(lock)
 }
 
-fn discover_codex() -> Result<NativeDriver, DriverError> {
-    let driver = match std::env::var_os("SOXU_CODEX_EXE") {
-        Some(program) => NativeDriver::with_program(NativeCliKind::Codex, program.into(), []),
-        None => NativeDriver::discover(NativeCliKind::Codex),
-    }?;
-    if cfg!(windows) && driver.program().with_extension("shim").is_file() {
-        return Err(DriverError::Unsupported(
-            "Windows Codex 入口为 Scoop 包装器",
-        ));
+fn resolve_feature_gate(options: &CliOptions, from_env: Option<&str>) -> FeatureGate {
+    if let Some(csv) = options.features.as_deref() {
+        FeatureGate::from_csv(csv)
+    } else if options.desktop_defaults {
+        FeatureGate::from_features(DaemonFeature::ALL)
+    } else {
+        FeatureGate::from_csv(from_env.unwrap_or_default())
     }
-    Ok(driver)
+}
+
+fn native_driver(kind: NativeCliKind) -> Result<NativeDriver, DriverError> {
+    discover_driver(kind, |name| std::env::var_os(name))
+}
+
+fn discover_codex() -> Result<NativeDriver, DriverError> {
+    native_driver(NativeCliKind::Codex)
 }
 
 fn configure_pi(session_dir: PathBuf) -> Result<NativeDriver, DriverError> {
-    let program = std::env::var_os("SOXU_PI_EXE").ok_or(DriverError::BinaryNotFound)?;
-    let mut prefix = Vec::new();
-    if let Some(entry) = std::env::var_os("SOXU_PI_ENTRY") {
-        prefix.push(validate_js_entry(entry, "SOXU_PI_ENTRY")?);
-    }
-    prefix.extend([
+    Ok(native_driver(NativeCliKind::Pi)?.with_arguments([
         OsString::from("--session-dir"),
         session_dir.into_os_string(),
-    ]);
-    let driver = NativeDriver::with_program(NativeCliKind::Pi, program.into(), prefix)?;
-    if !driver.program().is_file() {
-        return Err(DriverError::BinaryNotFound);
-    }
-    if cfg!(windows) && driver.program().with_extension("shim").is_file() {
-        return Err(DriverError::Unsupported("Windows Pi 入口为 Scoop 包装器"));
-    }
-    Ok(driver)
-}
-
-fn validate_js_entry(entry: OsString, parameter: &'static str) -> Result<OsString, DriverError> {
-    let path = Path::new(&entry);
-    if path.is_absolute()
-        && path.extension().is_some_and(|ext| {
-            ["js", "mjs", "cjs"]
-                .iter()
-                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-        })
-        && path.is_file()
-    {
-        Ok(entry)
-    } else {
-        Err(DriverError::InvalidRequest(parameter))
-    }
+    ]))
 }
 
 fn configure_claude(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
-    let program = std::env::var_os("SOXU_CLAUDE_EXE").ok_or(DriverError::BinaryNotFound)?;
-    let driver = NativeDriver::with_program(NativeCliKind::ClaudeCode, program.into(), [])?;
-    if !driver.program().is_file() {
-        return Err(DriverError::BinaryNotFound);
-    }
-    if cfg!(windows) && driver.program().with_extension("shim").is_file() {
-        return Err(DriverError::Unsupported(
-            "Windows Claude Code 入口为 Scoop 包装器",
-        ));
-    }
+    let driver = native_driver(NativeCliKind::ClaudeCode)?;
     Ok(driver
         .with_env("CLAUDE_CONFIG_DIR", Some(config_dir.into_os_string()))
         .with_env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", Some("1".into())))
 }
 
 fn configure_qwen(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
-    let program = std::env::var_os("SOXU_QWEN_NODE").ok_or(DriverError::BinaryNotFound)?;
-    let entry = std::env::var_os("SOXU_QWEN_ENTRY")
-        .ok_or(DriverError::InvalidRequest("SOXU_QWEN_ENTRY"))?;
-    let entry = validate_js_entry(entry, "SOXU_QWEN_ENTRY")?;
-    let driver = NativeDriver::with_program(
-        NativeCliKind::QwenCode,
-        program.into(),
-        [
-            "--expose-gc".into(),
-            entry,
-            "--auth-type".into(),
-            "openai".into(),
-        ],
-    )?;
-    if !driver.program().is_file() {
-        return Err(DriverError::BinaryNotFound);
-    }
-    if cfg!(windows) && driver.program().with_extension("shim").is_file() {
-        return Err(DriverError::Unsupported("Windows Node 入口为 Scoop 包装器"));
-    }
+    let driver = native_driver(NativeCliKind::QwenCode)?
+        .with_arguments(["--auth-type".into(), "openai".into()]);
     std::fs::create_dir_all(&config_dir).map_err(|_| DriverError::InvalidRequest("QWEN_HOME"))?;
     match OpenOptions::new()
         .write(true)
@@ -348,16 +313,7 @@ fn configure_qwen(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
 }
 
 fn configure_copilot(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
-    let program = std::env::var_os("SOXU_COPILOT_EXE").ok_or(DriverError::BinaryNotFound)?;
-    let driver = NativeDriver::with_program(NativeCliKind::Copilot, program.into(), [])?;
-    if !driver.program().is_file() {
-        return Err(DriverError::BinaryNotFound);
-    }
-    if cfg!(windows) && driver.program().with_extension("shim").is_file() {
-        return Err(DriverError::Unsupported(
-            "Windows Copilot 入口为 Scoop 包装器",
-        ));
-    }
+    let driver = native_driver(NativeCliKind::Copilot)?;
     Ok(driver
         .with_env(
             "COPILOT_HOME",
@@ -376,22 +332,67 @@ fn configure_copilot(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
         .with_env("COPILOT_SKILLS_DIRS", None))
 }
 
-async fn configure_opencode(config_dir: PathBuf) -> Result<NativeDriver, DriverError> {
-    let program = std::env::var_os("SOXU_OPENCODE_EXE").ok_or(DriverError::BinaryNotFound)?;
-    let mut driver =
-        NativeDriver::with_program(NativeCliKind::OpenCode, program.into(), ["--pure".into()])?;
-    if !driver.program().is_file() {
-        return Err(DriverError::BinaryNotFound);
+fn supported_opencode_version(version: &str) -> bool {
+    let valid_identifiers = |value: &str, allow_numeric_leading_zero: bool| {
+        value.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (allow_numeric_leading_zero
+                    || part.len() == 1
+                    || !part.starts_with('0')
+                    || !part.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let (version, build) = version
+        .split_once('+')
+        .map_or((version, None), |(core, build)| (core, Some(build)));
+    let (core, prerelease) = version
+        .split_once('-')
+        .map_or((version, None), |(core, pre)| (core, Some(pre)));
+    if !build.is_none_or(|value| valid_identifiers(value, true))
+        || !prerelease.is_none_or(|value| valid_identifiers(value, false))
+    {
+        return false;
     }
-    if cfg!(windows) && driver.program().with_extension("shim").is_file() {
+    let mut numbers = core.split('.');
+    let (Some(major), Some(minor), Some(patch), None) = (
+        numbers.next(),
+        numbers.next(),
+        numbers.next(),
+        numbers.next(),
+    ) else {
+        return false;
+    };
+    let numbers = [major, minor, patch];
+    if !numbers.iter().all(|part| {
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part.len() == 1 || !part.starts_with('0'))
+    }) {
+        return false;
+    }
+    // 位数相等时按数字串比较，避免版本分量转换溢出。构建元数据不影响优先级。
+    let order = numbers
+        .map(|part| (part.len(), part))
+        .cmp(&[(1, "1"), (2, "19"), (1, "6")]);
+    order.is_gt() || (order.is_eq() && prerelease.is_none())
+}
+
+fn configure_opencode_driver(
+    driver: NativeDriver,
+    config_dir: PathBuf,
+    input: Option<&str>,
+) -> Result<NativeDriver, DriverError> {
+    if !driver.version().is_some_and(supported_opencode_version) {
         return Err(DriverError::Unsupported(
-            "Windows OpenCode 入口为 Scoop 包装器",
+            "OpenCode 需要可确认的 SemVer 版本且至少为 1.19.6",
         ));
     }
-    let input = std::env::var("OPENCODE_CONFIG_CONTENT")
-        .map_err(|_| DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT"))?;
-    let mut config: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&input)
-        .map_err(|_| DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT"))?;
+    let mut driver = driver.with_arguments(["--pure".into()]);
+    let config_error = DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT");
+    let mut config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(input.ok_or(config_error)?)
+            .map_err(|_| DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT"))?;
     config.retain(|key, _| matches!(key.as_str(), "provider" | "model"));
     if !config
         .get("model")
@@ -404,12 +405,6 @@ async fn configure_opencode(config_dir: PathBuf) -> Result<NativeDriver, DriverE
     config.insert("autoupdate".to_owned(), false.into());
     config.insert("share".to_owned(), "disabled".into());
 
-    let mut probe = tokio::process::Command::new(driver.program());
-    probe
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
     for (key, subdir) in [
         ("XDG_CONFIG_HOME", "config"),
         ("XDG_DATA_HOME", "data"),
@@ -418,17 +413,7 @@ async fn configure_opencode(config_dir: PathBuf) -> Result<NativeDriver, DriverE
         ("OPENCODE_TEST_HOME", "home"),
     ] {
         let path = config_dir.join(subdir);
-        probe.env(key, &path);
         driver = driver.with_env(key, Some(path.into_os_string()));
-    }
-    let version = tokio::time::timeout(std::time::Duration::from_secs(5), probe.output())
-        .await
-        .ok()
-        .and_then(Result::ok);
-    if !version.is_some_and(|output| {
-        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "1.19.6"
-    }) {
-        return Err(DriverError::Unsupported("OpenCode 只读已验证范围为 1.19.6"));
     }
     Ok(driver
         .with_env("OPENCODE_CONFIG", None)
@@ -563,18 +548,21 @@ async fn main() -> anyhow::Result<()> {
     let data_dir = resolve_data_dir(options.data_dir.as_deref());
     let _data_lock = data_dir.as_deref().map(lock_data_dir).transpose()?;
     let state = DaemonState::open(data_dir.as_deref(), &endpoint_url, require_auth_for_all)?;
+    let feature_gate =
+        resolve_feature_gate(&options, std::env::var(DAEMON_FEATURES_ENV).ok().as_deref());
+    let state = state.with_feature_gate(feature_gate)?;
     let native_root = data_dir.unwrap_or_else(|| {
         std::env::temp_dir().join(format!("soxu-{}", state.daemon_fingerprint()))
     });
     let native_root = std::path::absolute(native_root)?;
-    let (agy, agy_guard) = match std::env::var_os("SOXU_AGY_EXE") {
-        Some(program) => {
+    let (agy, agy_guard) = match native_driver(NativeCliKind::Antigravity) {
+        Ok(driver) => {
             match soxu_daemon::antigravity::node_program()
                 .context("缺少可信 Node 可执行文件")
                 .and_then(|node| {
-                    soxu_daemon::antigravity::configure(
+                    soxu_daemon::antigravity::configure_driver(
                         &native_root.join("antigravity"),
-                        Path::new(&program),
+                        driver,
                         &node,
                     )
                 }) {
@@ -595,7 +583,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        None => (Err(DriverError::BinaryNotFound), None),
+        Err(error) => (Err(error), None),
     };
     let mut state = state.with_native_driver_set(
         native_root.join("quick-chats"),
@@ -619,10 +607,27 @@ async fn main() -> anyhow::Result<()> {
             ),
             (
                 NativeCliKind::OpenCode,
-                configure_opencode(native_root.join("opencode")).await,
+                native_driver(NativeCliKind::OpenCode),
             ),
             (NativeCliKind::Antigravity, agy),
-        ],
+        ]
+        .map(|(kind, driver)| {
+            let driver = driver.and_then(|driver| {
+                let version = probe_version(&driver, std::env::var_os("PATH").as_deref());
+                let driver = driver.with_version(version);
+                if kind == NativeCliKind::OpenCode {
+                    let input = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+                    configure_opencode_driver(
+                        driver,
+                        native_root.join("opencode"),
+                        input.as_deref(),
+                    )
+                } else {
+                    Ok(driver)
+                }
+            });
+            (kind, driver)
+        }),
     )?;
     if let Some(guard) = agy_guard {
         state = state.with_native_asset_guard(NativeCliKind::Antigravity, guard)?;
@@ -740,6 +745,7 @@ mod tests {
             CliOptions {
                 listen: Some("127.0.0.1:18700".to_owned()),
                 data_dir: Some(PathBuf::from("D:/soxu-data")),
+                ..CliOptions::default()
             }
         );
         assert_eq!(
@@ -747,6 +753,7 @@ mod tests {
             CliOptions {
                 listen: Some("127.0.0.1:0".to_owned()),
                 data_dir: Some(PathBuf::from("./data")),
+                ..CliOptions::default()
             }
         );
         // 重复声明后者生效：最后一次显式输入为准。
@@ -854,5 +861,83 @@ mod tests {
             "家目录兜底必须保留"
         );
         assert_eq!(resolve_data_dir_in(None, None, None), None);
+    }
+    #[test]
+    fn feature_flags_override_environment_and_remain_opt_in() {
+        let gate = |args: &[&str], env| resolve_feature_gate(&run_options(args), env);
+        assert_eq!(gate(&[], None), FeatureGate::disabled());
+        assert!(gate(&[], Some("managed_scripts")).is_enabled(DaemonFeature::ManagedScripts));
+        let all = gate(&["--desktop-defaults"], Some("managed_scripts"));
+        assert!(
+            DaemonFeature::ALL
+                .into_iter()
+                .all(|feature| all.is_enabled(feature))
+        );
+        let only = gate(
+            &["--desktop-defaults", "--features=environment_diagnostics"],
+            Some("managed_scripts"),
+        );
+        assert!(only.is_enabled(DaemonFeature::EnvironmentDiagnostics));
+        assert!(!only.is_enabled(DaemonFeature::ManagedScripts));
+        assert_eq!(
+            gate(
+                &["--features=", "--desktop-defaults"],
+                Some("managed_scripts")
+            ),
+            FeatureGate::disabled()
+        );
+        assert_eq!(
+            parse(&["--features"]),
+            Err(CliError::MissingValue("--features"))
+        );
+        assert_eq!(
+            parse(&["--features", "--desktop-defaults"]),
+            Err(CliError::MissingValue("--features"))
+        );
+        assert_eq!(
+            run_options(&["--features", "managed_scripts", "--features=controlled_pty"])
+                .features
+                .as_deref(),
+            Some("controlled_pty")
+        );
+    }
+
+    #[test]
+    fn opencode_requires_supported_semver_and_model_configuration() {
+        let root = tempfile::TempDir::new().expect("配置夹具");
+        let configure = |version: Option<&str>, config| {
+            let driver = NativeDriver::with_program(
+                NativeCliKind::OpenCode,
+                root.path().join("opencode.exe"),
+                [],
+            )
+            .expect("可信程序")
+            .with_version(version.map(str::to_owned));
+            configure_opencode_driver(driver, root.path().to_path_buf(), config)
+        };
+        let config = Some(r#"{"model":"fixture/model","permission":{"*":"allow"}}"#);
+        for version in ["1.19.6", "1.20.0", "1.19.6+build.01", "1.20.0-beta.1"] {
+            let driver = configure(Some(version), config).expect("支持的 SemVer");
+            assert_eq!(driver.version(), Some(version));
+        }
+        for version in [
+            None,
+            Some("1.19.5"),
+            Some("unknown"),
+            Some("1.19"),
+            Some("1.019.6"),
+            Some("1.19.6-beta"),
+            Some("1.20.0-beta.01"),
+            Some("1.20.0+"),
+        ] {
+            assert!(
+                matches!(configure(version, config), Err(DriverError::Unsupported(_))),
+                "{version:?}"
+            );
+        }
+        assert!(matches!(
+            configure(Some("1.20.0"), Some("{}")),
+            Err(DriverError::InvalidRequest("OPENCODE_CONFIG_CONTENT.model"))
+        ));
     }
 }

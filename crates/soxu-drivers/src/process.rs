@@ -22,13 +22,16 @@ use tokio::sync::{mpsc, watch};
 
 use crate::events::Decoder;
 use crate::invocation::{Input, invocation};
-use crate::{ControlSupport, DriverEvent, NativeCliKind, Outcome, RunRequest};
+use crate::{
+    ControlSupport, DriverEvent, NativeCliKind, Outcome, ResolvedExecutable, RunRequest,
+    resolve_executable_in_path,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {
     #[error("未找到原生 CLI")]
     BinaryNotFound,
-    #[error("Windows 入口为脚本 shim，请指定原生 EXE 或 Node EXE 与 JS 入口")]
+    #[error("Windows 入口无法安全静态解析，请指定原生 EXE 或 Node EXE 与 JS 入口")]
     ScriptShim,
     #[error("可执行文件与工作目录必须使用绝对路径")]
     RelativePath,
@@ -48,6 +51,8 @@ pub struct NativeDriver {
     kind: NativeCliKind,
     program: PathBuf,
     prefix: Vec<OsString>,
+    arguments: Vec<OsString>,
+    version: Option<String>,
     environment: Vec<(OsString, Option<OsString>)>,
     inherit_environment: bool,
 }
@@ -58,38 +63,39 @@ impl NativeDriver {
     }
 
     pub fn discover(kind: NativeCliKind) -> Result<Self, DriverError> {
-        let mut shim = false;
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
-                let candidate = dir.join(kind.binary_name());
-                if cfg!(windows) {
-                    let exe = candidate.with_extension("exe");
-                    if exe.is_file() {
-                        return Self::with_program(kind, exe, []);
-                    }
-                    shim |= ["cmd", "bat", "ps1"]
-                        .iter()
-                        .any(|extension| candidate.with_extension(extension).is_file());
-                } else if candidate.is_file() {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt as _;
-                        if !candidate
-                            .metadata()
-                            .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
-                        {
-                            continue;
-                        }
-                    }
-                    return Self::with_program(kind, candidate, []);
-                }
-            }
-        }
-        Err(if shim {
-            DriverError::ScriptShim
-        } else {
-            DriverError::BinaryNotFound
-        })
+        Self::from_resolved(
+            kind,
+            resolve_executable_in_path(kind.binary_name(), std::env::var_os("PATH").as_deref())?,
+        )
+    }
+
+    /// 把静态解析结果用作驱动入口。
+    pub fn from_resolved(
+        kind: NativeCliKind,
+        executable: ResolvedExecutable,
+    ) -> Result<Self, DriverError> {
+        Self::with_program(kind, executable.program, executable.prefix)
+    }
+
+    /// 入口的固定参数，不含会话参数或环境。
+    pub fn prefix(&self) -> &[OsString] {
+        &self.prefix
+    }
+
+    /// 宿主已探测的版本（未知时保持 None）。
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    pub fn with_version(mut self, version: Option<String>) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// 追加仅用于正式会话的宿主参数，不传给版本探针。
+    pub fn with_arguments(mut self, args: impl IntoIterator<Item = OsString>) -> Self {
+        self.arguments.extend(args);
+        self
     }
 
     /// `prefix` 仅接受 Daemon 信任的静态启动参数，例如 Node 应运行的绝对 JS 路径。
@@ -112,6 +118,8 @@ impl NativeDriver {
             kind,
             program,
             prefix: prefix.into_iter().collect(),
+            arguments: Vec::new(),
+            version: None,
             environment: Vec::new(),
             inherit_environment: true,
         })
@@ -161,6 +169,7 @@ impl NativeDriver {
         }
         command
             .args(&self.prefix)
+            .args(&self.arguments)
             .args(args)
             .current_dir(directory)
             .stdin(if matches!(input, Input::Argument) {
