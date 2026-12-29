@@ -3,21 +3,23 @@
 //! 规范要点：
 //! - **行号槽右对齐**：新旧双侧行号以等宽数字右对齐，空号位保留等宽空格，
 //!   避免增删行让代码列左右跳动（§4「实时工作树差异审阅」+ §6 组件解剖表）；
-//! - **400 行截断**：单文件渲染行上限 400，超出即截断并在末尾标注，
-//!   防止超长 Diff 拖垮渲染帧（§4 渲染零阻塞铁律）；
+//! - **分级虚拟化 + 极端兜底**：视图按可视窗口增量渲染（支持 10,000+ 行），
+//!   仅在超过防 OOM 极端上限 [`MAX_DIFF_LINES`]（50,000 行）时截断并标注；
 //! - 只接受**归一化 unified diff** 文本：文件头（`diff --git` / `index` / `---` / `+++` /
 //!   `\ No newline`）不进入行列表，由所属文件行承担路径语义。
 //!
-//! 结构借鉴 Padu `apps/mobile/src/lib/diff-presentation.ts`（`MAX_DIFF_LINES = 400`
-//! 与文件头剔除、尾随空上下文行回收）与 `apps/desktop/src/review_diff.rs`
+//! 结构借鉴 Padu `apps/mobile/src/lib/diff-presentation.ts`（文件头剔除、尾随空上下文行回收）
+//! 与 `apps/desktop/src/review_diff.rs`
 //! （`old_line`/`new_line` 双侧行号模型），按本仓设计令牌与纯内存边界重写。
+
+use std::rc::Rc;
 
 use crate::i18n::LocalizedStr;
 use crate::i18n::right_panel_text as copy;
 use crate::tokens::sizing;
 
-/// 单文件 Diff 渲染行上限（400 行截断语义）。
-pub const MAX_DIFF_LINES: usize = 400;
+/// 单文件 Diff 解析极端上限（防 OOM 兜底；常规 10,000+ 行补丁靠虚拟化完整呈现）。
+pub const MAX_DIFF_LINES: usize = 50_000;
 
 /// 行号槽单侧数字位宽（右对齐基准，支持至 9999 行）。
 pub const GUTTER_DIGITS: usize = 4;
@@ -94,12 +96,14 @@ impl DiffLine {
     }
 }
 
-/// 解析结果：行列表 + 是否因 400 行上限被截断。
+/// 解析结果：行列表 + 是否因极端上限被截断。
+///
+/// 行列表以 `Rc` 共享，虚拟列表每帧只复制指针，避免万行补丁重复克隆拖慢滚动帧。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedDiff {
     /// 待渲染行（已剔除文件头）。
-    pub lines: Vec<DiffLine>,
-    /// 是否触发 400 行截断。
+    pub lines: Rc<Vec<DiffLine>>,
+    /// 是否触发极端行数上限截断。
     pub truncated: bool,
 }
 
@@ -206,16 +210,17 @@ fn is_file_header_line(raw: &str) -> bool {
 /// 语义（与设计 §4 一致）：
 /// 1. 文件头行跳过；区段头重置双侧行号游标；
 /// 2. `+` 计新增（新侧行号递增），`-` 计删除（旧侧行号递增），其余计上下文（双增）；
-/// 3. 累计到 [`MAX_DIFF_LINES`] 即截断并置 `truncated`，不再消费后续行；
+/// 3. 累计到极端上限 [`MAX_DIFF_LINES`] 即截断并置 `truncated`，不再消费后续行；
 /// 4. 结尾的空上下文行回收（统一 Diff 末尾常见多余空行）。
 pub fn parse_unified_diff(text: &str) -> ParsedDiff {
-    let mut parsed = ParsedDiff::default();
+    let mut lines: Vec<DiffLine> = Vec::new();
+    let mut truncated = false;
     let mut old_cursor = 1_u32;
     let mut new_cursor = 1_u32;
 
     for raw in text.split('\n') {
-        if parsed.lines.len() >= MAX_DIFF_LINES {
-            parsed.truncated = true;
+        if lines.len() >= MAX_DIFF_LINES {
+            truncated = true;
             break;
         }
         if is_file_header_line(raw) {
@@ -226,7 +231,7 @@ pub fn parse_unified_diff(text: &str) -> ParsedDiff {
                 old_cursor = old_start;
                 new_cursor = new_start;
             }
-            parsed.lines.push(DiffLine {
+            lines.push(DiffLine {
                 kind: DiffLineKind::Hunk,
                 old_line: None,
                 new_line: None,
@@ -235,7 +240,7 @@ pub fn parse_unified_diff(text: &str) -> ParsedDiff {
             continue;
         }
         if let Some(rest) = raw.strip_prefix('+') {
-            parsed.lines.push(DiffLine {
+            lines.push(DiffLine {
                 kind: DiffLineKind::Addition,
                 old_line: None,
                 new_line: Some(new_cursor),
@@ -245,7 +250,7 @@ pub fn parse_unified_diff(text: &str) -> ParsedDiff {
             continue;
         }
         if let Some(rest) = raw.strip_prefix('-') {
-            parsed.lines.push(DiffLine {
+            lines.push(DiffLine {
                 kind: DiffLineKind::Removal,
                 old_line: Some(old_cursor),
                 new_line: None,
@@ -254,7 +259,7 @@ pub fn parse_unified_diff(text: &str) -> ParsedDiff {
             old_cursor = old_cursor.saturating_add(1);
             continue;
         }
-        parsed.lines.push(DiffLine {
+        lines.push(DiffLine {
             kind: DiffLineKind::Context,
             old_line: Some(old_cursor),
             new_line: Some(new_cursor),
@@ -264,8 +269,11 @@ pub fn parse_unified_diff(text: &str) -> ParsedDiff {
         new_cursor = new_cursor.saturating_add(1);
     }
 
-    trim_trailing_blank_context(&mut parsed.lines);
-    parsed
+    trim_trailing_blank_context(&mut lines);
+    ParsedDiff {
+        lines: Rc::new(lines),
+        truncated,
+    }
 }
 
 /// 回收结尾的空上下文行（Diff 文本尾部常带一条换行产生的空行）。

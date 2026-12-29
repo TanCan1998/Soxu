@@ -421,6 +421,14 @@ impl WorkbenchShell {
 
     pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {
         let palette = theme_state::current(cx).palette();
+        let online_devices = self.daemon.projection.snapshot().map_or(0, |snapshot| {
+            snapshot
+                .paired_devices
+                .iter()
+                .filter(|device| device.online && !device.revoked)
+                .count()
+        });
+        let magpie_managed = self.overlay_host.read(cx).magpie_managed();
         self.statusbar.update(cx, |statusbar, cx| {
             statusbar.sync(
                 StatusbarState::new(
@@ -428,6 +436,8 @@ impl WorkbenchShell {
                     &self.i18n,
                     self.requests.len(),
                     palette,
+                    online_devices,
+                    magpie_managed,
                 ),
                 cx,
             );

@@ -308,7 +308,9 @@ fn split_mode_renders_rows(cx: &mut TestAppContext) {
     );
     cx.update(|cx| {
         use soxu_ui::theme::typography::{self, TypographyConfig};
-        typography::set(TypographyConfig::default().with_code_size_px(17.0), cx);
+        let mut config = TypographyConfig::default().with_code_size_px(17.0);
+        config.show_line_numbers = true;
+        typography::set(config, cx);
     });
     let mut visual = VisualTestContext::from_window(*window, cx);
     visual.run_until_parked();
@@ -325,6 +327,72 @@ fn split_mode_renders_rows(cx: &mut TestAppContext) {
     assert_eq!(context.origin.y - pair.origin.y, px(18.0));
     assert!(visual.debug_bounds("diff-split-half:0:0").is_none());
     assert!(visual.debug_bounds("diff-split-half:0:1").is_none());
+    let old_gutter = visual
+        .debug_bounds("diff-gutter:1:old")
+        .expect("旧侧行号槽必须按 side 唯一渲染");
+    let new_gutter = visual
+        .debug_bounds("diff-gutter:1:new")
+        .expect("新侧行号槽必须按 side 唯一渲染");
+    let old_code = visual
+        .debug_bounds("diff-code-text:1:old")
+        .expect("旧侧代码文本必须按 side 唯一渲染");
+    let new_code = visual
+        .debug_bounds("diff-code-text:1:new")
+        .expect("新侧代码文本必须按 side 唯一渲染");
+    assert!(old_gutter.origin.x < new_gutter.origin.x);
+    assert!(old_code.origin.x < new_code.origin.x);
+    assert!(
+        visual.debug_bounds("diff-horizontal-bar").is_some(),
+        "双栏长行必须渲染共享横向滚动条"
+    );
+    window
+        .update(cx, |shell, _, cx| {
+            soxu_ui::scrollbar::HorizontalScrollable::scroll_to_x(
+                &shell.state.right_panel.diff.h_scroll,
+                px(96.0),
+            );
+            shell.right_panel.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        })
+        .expect("双栏横向滚动");
+    for _ in 0..3 {
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    }
+    let old_gutter_after = visual
+        .debug_bounds("diff-gutter:1:old")
+        .expect("滚动后旧侧行号槽仍可见");
+    let new_gutter_after = visual
+        .debug_bounds("diff-gutter:1:new")
+        .expect("滚动后新侧行号槽仍可见");
+    let old_code_after = visual
+        .debug_bounds("diff-code-text:1:old")
+        .expect("滚动后旧侧代码文本仍可测量");
+    let new_code_after = visual
+        .debug_bounds("diff-code-text:1:new")
+        .expect("滚动后新侧代码文本仍可测量");
+    assert_eq!(
+        old_gutter_after.origin.x, old_gutter.origin.x,
+        "旧侧行号槽滚动时保持粘性"
+    );
+    assert_eq!(
+        new_gutter_after.origin.x, new_gutter.origin.x,
+        "新侧行号槽滚动时保持粘性"
+    );
+    assert!(
+        old_code_after.origin.x < old_code.origin.x,
+        "旧侧代码文本随共享偏移左移"
+    );
+    assert!(
+        new_code_after.origin.x < new_code.origin.x,
+        "新侧代码文本随共享偏移左移"
+    );
+    let old_shift = (old_code.origin.x - old_code_after.origin.x).as_f32();
+    let new_shift = (new_code.origin.x - new_code_after.origin.x).as_f32();
+    assert!(
+        (old_shift - new_shift).abs() <= 1.0,
+        "双栏两侧必须同步平移：{old_shift} vs {new_shift}"
+    );
 }
 
 #[gpui::test]

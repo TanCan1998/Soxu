@@ -250,6 +250,12 @@ pub(crate) fn scripts_body<V: PanelHost>(
 ) -> Div {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
 
+    if state.scripts.load == ScriptsLoadState::Loading {
+        return body.child(widgets::loading_skeleton(
+            "scripts-loading-skeleton",
+            &[188.0, 156.0, 204.0, 140.0],
+        ));
+    }
     if let Some(empty) = state.scripts.empty_state() {
         let retry = match &state.scripts.load {
             ScriptsLoadState::Idle

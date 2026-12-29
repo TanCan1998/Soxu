@@ -3,9 +3,9 @@
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ElementId, Entity, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Size,
-    Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    Anchor, AnyElement, App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, Size, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
 use super::{
@@ -80,6 +80,28 @@ impl PopupSurface {
     }
 }
 
+fn request_popup_focus(
+    state: &Entity<PopupState>,
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !state.read(cx).wants_focus() {
+        return;
+    }
+    if focus.is_rendered(window) {
+        let taken = state.update(cx, |state, _| state.take_focus_request());
+        if let Some(pending) = taken {
+            focus_after_layout(pending, window);
+        }
+    } else {
+        // 减弱动效时没有入场动画帧兜底；首帧布局尚未提交也需要再渲染一帧，
+        // 否则取焦请求永远不会被消费，Esc / 方向键无处可去。
+        window.request_animation_frame();
+        state.update(cx, |_, cx| cx.notify());
+    }
+}
+
 impl RenderOnce for PopupSurface {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let reduced = cx.reduce_motion();
@@ -110,12 +132,7 @@ impl RenderOnce for PopupSurface {
         let focus = state.read(cx).focus_handle();
         // 首帧布局尚未提交时 `is_rendered` 为假；此时保留请求，下一帧再消费，
         // 否则浮层永远不会取得焦点、Esc / 方向键也就无处可去。
-        if state.read(cx).wants_focus() && focus.is_rendered(window) {
-            let taken = state.update(cx, |state, _| state.take_focus_request());
-            if let Some(pending) = taken {
-                focus_after_layout(pending, window);
-            }
-        }
+        request_popup_focus(&state, &focus, window, cx);
         let weak_dismiss = state.downgrade();
         let weak_keys = state.downgrade();
         // 视口高度决定菜单可用高度：扣除上下 8px 边距，超出后由内部滚动条承接。
