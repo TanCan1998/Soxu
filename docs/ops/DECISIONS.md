@@ -23,3 +23,4 @@
 | [ADR-017](decisions/engineering.md#adr-017) | 主导者监督与任务分工 | 保留分工，旧调度约束已撤销 |
 | [ADR-018](decisions/engineering.md#adr-018) | G1→G2→G3 推进序列与受控设置边界（2026-12-17） | 保留设置边界，进度另查 |
 | [ADR-019](decisions/engineering.md#adr-019) | Git Emoji 增量校验与 main push 逐次留证 | 按记录范围适用 |
+| [ADR-020](decisions/architecture.md#adr-020) | 锁定 `gpui-pre =0.3.14` 落地四档表面材质、Windows 11 默认 `MicaAlt` 与 Framed Paper 纸面浮岛 | 材质映射、纸面几何与对比度守恒按记录范围适用 |

@@ -106,3 +106,19 @@
   2. **`soxu-ui` 完备底座（Wave A2 · `#354`）**：拆解 `components/mod.rs`、补齐 45+ Lucide SVG 与 7 大 CLI 官方品牌矢量 + Soxu 徽标、支持动态强调色与 `TypographyConfig` / `UiLabels`、按 `padu` 契约升级 `popup/` 并落地 9 项自动化验收测试、补全 `Collapsible`/弹簧动效/`ProgressRing`/`MarkdownView` + `SelectableText`（`pulldown-cmark = 0.13.6`）；
   3. **分域还原与只读协议对齐（Wave B–F · `#355`–`#360`）**：按 `shell`（Wave B）→ `timeline` ∥ `composer`（Wave C/D）→ 只读诊断/历史协议扩展（Wave E0）→ `right_panel` / 7 分区 `settings` / 全套弹窗向导调度收件箱（Wave E）→ 黄金夹具与五视口×双主题×三语言 Anode 验收及 `r5` 交付（Wave F）逐波落地，单文件渲染软上限 500 行并彻底淘汰旧 `ui/widgets.rs` / `ui/text_field.rs`。
 - **边界**：不越权打开 `ExecuteRewind` / `ExecuteStructuredCommit` 等 M3 写入口授权（Wave E 仅在能力位未开放时清晰禁用并给中文指引）。
+
+## ADR-020
+
+**在锁定 `gpui-pre =0.3.14` 上落地四档表面材质、Windows 11 默认 `MicaAlt` 与 Framed Paper 纸面浮岛（2026-12-29）**
+
+- **状态**：已采纳（2026-12-29，`#430`/PR `#431` 实施，`#440` 矩阵验收与取证）。
+- **背景**：桌面端需要在不升级依赖、不引入 `unsafe` 或私有 patch 的前提下，参考 Arke 提供接近 Windows 11 原生毛玻璃的工作台质感；同时保留 `Solid` 纯黑/纯净浅色契约，并避免半透明背景导致文字对比度不足、双层表面叠铺发灰或纯黑 1px 描边生硬。
+- **决策**：
+  1. 协议新增 `SurfaceMaterial::{Solid, Mica, MicaAlt, Acrylic}`（默认 `MicaAlt`），四档透明度、外框/纸面 alpha、Acrylic 增厚、文字对比度补偿与间隙/圆角全部由 `design-system/soxu/tokens.json` 的 `material` 节编译进 `soxu-ui::theme::tokens`，视图层不硬编码数值。
+  2. 材质到 `WindowBackgroundAppearance` 的映射由 `soxu_ui::window_background_appearance` 单点推导：Windows 上 `Mica`/`MicaAlt` 映射为 `MicaBackdrop`/`MicaAltBackdrop`、`Acrylic` 走 `Blurred`；非 Windows 平台将 `Mica`/`MicaAlt` 统一降级为 `Blurred`（macOS 挂 `NSVisualEffectView`，Wayland 请求 `ext-background-effect`），禁止透传只在 Windows 生效的 Mica 语义以免留下透明破洞；`Solid` 保持 `Opaque` 且色板逐通道不变。
+  3. Framed Paper 几何：毛玻璃档位下左栏、标题栏与状态栏作为外框玻璃，中栏与并排右栏装入圆角 `12px` 纸面浮岛；呼吸间隙常规 `6px`、逻辑窗口宽 `<640px` 收敛 `2px`，右栏同步内容宽度扣除右侧间隙与左右各 `1px` 纸面描边，任何操作控件不得越过纸面内边缘。
+  4. 对比度守恒：`Palette::with_material` 以 `over_material(mica_alpha, cover)` 合成半透明表面并按材质向高对比方向移动次级/三级文字；以中灰壁纸（sRGB 0.5）为最坏背景，8 组材质×明暗 × 11 个表面的主/次文字对比度 ≥ 4.5:1，毛玻璃三级文字 ≥ 4.5:1，`Solid` 三级文字保持原色板且不低于 3.5:1 无回退。
+  5. 双层光影与防黑描边：纸面/浮层以主文字色相的低 alpha 高光边（`border_hairline/subtle/strong` 0.08/0.12/0.18）配合 `elevation::paper_elevation` 等双层柔和阴影，替代纯黑细线；材质与主题热切换经色板插值并在 `reduced_motion` 下直接落终点。
+- **替代方案**：不升级 `gpui`/引入私有 patch 以获取新窗口 API；不对非 Windows 强行保留 Mica 语义；不为毛玻璃空间另调色值导致 Solid 回归；不引入额外图片/壁纸资源。
+- **后果与边界**：不改 `Cargo.toml`/`Cargo.lock`/`unsafe`；Windows 原生 DWM 观感、非 Windows Blurred 真机叠层、物理显示器高刷新率与人工视觉验收不在自动化范围；材质切换复用既有窗口背景通道、不新增背景资源。`Solid` 零间隙与既有视觉保持兼容。
+- **验证**：`soxu-ui` 材质/对比度/映射单测；`shell/tests/material.rs`（Solid 零间隙、MicaAlt 纸面几何、600px 窄间隙、热切换、设置卡片持久化）；`shell/tests/wave_u5_matrix.rs` 4 视口 × 4 材质 × 双主题 × 双动效矩阵；Windows 11 隔离实机 `SOXU_FRAME_LOG` 冒烟见 `docs/ops/PROGRESS-ARCHIVE.md` 的 `2026-12-29` 段。

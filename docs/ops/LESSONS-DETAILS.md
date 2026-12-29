@@ -436,6 +436,38 @@
 - **预防动作**：长禁用原因改用 `menu_row_with_reason`：标签与原因各自独占一行（`flex_col`、`min_w_0` + `whitespace_normal()` 自动换行），行高随内容自增，保留完整 `aria_label="标签（原因）"`；回归断言浮层宽仍为 320px、标签底 ≤ 原因顶、原因/行 bounds 不越出浮层、原因行高 > 单行、点击禁用项无选择器副作用。
 - **验证方式**：`plus_menu_disabled_reasons_wrap_fully_inside_320px_surface` 通过；实机 `#398`/`#399` 在 800×480 深/浅色与 1280×720 深色下禁用原因完整可读（`18DCBE96…`、`3E68324D…`、`BB16C3CF…`、`77827D48…`），滚动后末项 `/check-all` 可点击插入。**状态**：活跃（`L2 · Seen 1×`）。
 
+### L-056
+
+**拆出的 `#[path]` 测试文件必须在父模块显式挂载 `mod`**
+
+- **场景与根因**（`Seen 2× (2026-12-29, #439/#440)`）：为压生产文件行数而用 `#[cfg(test)] #[path = "tree_tests.rs"] mod tests;` 或 `mod wave_u5_matrix;` 拆测试时，文件存在但父模块漏挂/误删声明时 `cargo test` 静默不编译该文件；`#439` 修复 `ui/tree.rs` 挂载并清理重复导入，Wave U5 新矩阵测试同样必须挂入 `shell/tests/mod.rs`。
+- **预防动作**：每个新增/移动的 `*_tests.rs` 或 `tests/*.rs` 在父模块有且仅有一条 `#[path]`/`mod` 声明；合并后以 `cargo test -- --list` 核对用例名真实出现，不把「文件已提交」当「测试已运行」。
+- **验证方式**：`ui::tree::tests` 7/7 与 `shell::tests::wave_u5_matrix::*` 在测试清单与运行输出中可见；**状态**：活跃（`L2 · Seen 2×`）。
+
+### L-057
+
+**`.opacity(0)` 不得包住或直接隐藏可聚焦按钮**
+
+- **场景与根因**（`Seen 1× (2026-12-29, #438/#439)`）：悬停显影的操作簇/页签操作键以 `.opacity(0.0)` 隐藏后仍可被 Tab 聚焦，GPUI 焦点环与键盘用户看到的控件一起消失；`message_header.rs` 修复前键盘 Tab 可停在不可见按钮上，页签操作键也需 `focus_visible -> opacity(1.0)`。
+- **预防动作**：隐藏容器只包非焦点元素；可聚焦操作键要么 `focus_visible(|s| s.opacity(1.0))`，要么在任一子按钮 `is_focused(window)` 时把父容器显影（`timeline/view/message_header.rs` 的 `actions_focused` 守卫）；任何 `tab_stop(true)`/`key_stop` 控件都配可见焦点态并补 Tab 回归。
+- **验证方式**：`message_header` 操作簇焦点显影与 `tab_strip` `focus_visible` 断言；**状态**：活跃（`L2 · Seen 1×`）。
+
+### L-058
+
+**`PopupSurface` 宿主必须传 `restore` 并经 `begin_close` 退场还焦**
+
+- **场景与根因**（`Seen 1× (2026-12-29, #439)`）：ContextMenu/浮层宿主 `open_at` 未传触发前 `window.focused(cx)` 时 Esc 关闭无法还焦；直接置 `open=None` 会跳过 Leaving 帧与 `finish_close`；`reduced_motion` 下无入场帧兜底时首帧 `is_rendered=false` 会丢失取焦与键盘处置。
+- **预防动作**：所有 `open_at(trigger, restore, cx)` 传入触发前焦点；切换目标/列表刷新/节点消失统一 `popup.begin_close(cx)`，由 `PopupSurface` 在终帧 `finish_close` 还焦；首帧未渲染时经 `request_animation_frame + cx.notify` 重试消费取焦请求。
+- **验证方式**：sidebar/diff ContextMenu Esc 还焦回归与 tab strip 共用生命周期通过；**状态**：活跃（`L2 · Seen 1×`）。
+
+### L-059
+
+**跨平台原生依赖差异先读本地 crate 源码白盒，再改封装与 cfg 测试**
+
+- **场景与根因**（`Seen 1× (2026-12-29, #431)`）：`gpui-pre 0.3.14` 仅在 Windows 把 `MicaBackdrop`/`MicaAltBackdrop` 映射 DWM 背景，非 Windows 只响应 `Blurred`；凭 API 名称透传会让非 Windows 取消不透明却没有模糊，留下全透明破洞，审查 P0-1 才暴露。
+- **预防动作**：窗口背景、缩放、焦点/缓存与键绑定等平台相关行为，动工前查锁文件版本对应的本地 registry 源码（如 `gpui-pre-windows/window.rs`、`gpui-pre/src/window.rs`）并记录 `file:line`；用 `#[cfg(target_os = "windows")]` / `#[cfg(not(...))]` 双分支单测锁定降级，未真机验证的平台只声明编译/映射证据。
+- **验证方式**：`window_background_appearance_maps_every_material` 与三平台 CI 编译出口；**状态**：活跃（`L2 · Seen 1×`）。
+
 ---
 
 ## 四、已自动化防呆与低频归档区
@@ -472,3 +504,7 @@
 - `L-035` 能力断言与「缺口」定性：`L2 · Seen 2×`，已固化入 `docs/ops/REVIEW-TEMPLATE.md` §3 声明核对（否定性/能力性断言必须给依赖源码 `file:line`，「本轮未实现」与「原语缺失」分写），连续多波审核遵循；该条此前只在活跃表登记、第三节无明细，为给 `L-053` 腾出活跃位按「口径已固化且低频」归档，摘要与迁移理由保留在此。
 - `L-040` 旧调度缓存经验已归档。
 - `L-046` 任务书核验已纳入协作技能。
+- `L-030` PR 正文随最终 diff 重写：`L2 · Seen 1× (2026-11-30)`，口径已固化入 `CODE_STANDARDS.md` 提交与 PR 条款，多波执行稳定，为给 `L-056` 腾出活跃位归档，详情保留在第三节。
+- `L-033` 自绘控件按下粘滞：`L2 · Seen 1×`，`gpui-pre` 源码实证与 `on_mouse_up_out` 成对修法已固化，为给 `L-057` 腾出活跃位归档，详情保留在第三节。
+- `L-037` 一条阻断一个可回退提交：`L2 · Seen 1× (2026-12-02)`，修复轮提交映射已纳入审核模板 §2.4，为给 `L-058` 腾出活跃位归档，详情保留在第三节。
+- `L-038` 拒绝语义可达性：`L2 · Seen 1× (2026-12-02)`，审核模板 §2.4 已强制「条件满足时真的能成功」用例，为给 `L-059` 腾出活跃位归档，详情保留在第三节。
