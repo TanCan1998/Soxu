@@ -1,4 +1,4 @@
-//! 归一化 Diff 解析回归：文件头剔除、行号推进、400 行截断与区段头容错。
+//! 归一化 Diff 解析回归：文件头剔除、行号推进、极端上限截断、万行解析与区段头容错。
 
 use crate::right_panel::diff::parse::{
     DiffLine, DiffLineKind, GUTTER_DIGITS, MAX_DIFF_LINES, format_gutter, gutter_side_width_px,
@@ -85,9 +85,28 @@ fn gutter_is_right_aligned_and_fixed_width() {
     assert_eq!(line.new_gutter(), "   9");
 }
 
-/// 400 行截断：超限只保留前 400 行并置截断标记与提示。
+/// 万行级 Diff 不再被 400 行硬截断：10,000 行完整解析且逐行号推进。
 #[test]
-fn truncates_at_four_hundred_lines() {
+fn parses_ten_thousand_lines_without_truncation() {
+    let body = (0..10_000)
+        .map(|index| format!("+line {index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let parsed = parse_unified_diff(&body);
+    assert_eq!(parsed.lines.len(), 10_000);
+    assert!(!parsed.truncated);
+    assert_eq!(parsed.additions(), 10_000);
+    assert_eq!(
+        parsed.lines.last().and_then(|line| line.new_line),
+        Some(10_000)
+    );
+    assert!(parsed.truncation_notice().is_none());
+}
+
+/// 极端 50,000 行上限：超限只保留前上限行并置截断标记与提示。
+#[test]
+fn truncates_at_extreme_line_cap() {
+    assert_eq!(MAX_DIFF_LINES, 50_000);
     let body = (0..MAX_DIFF_LINES + 120)
         .map(|index| format!("+line {index}"))
         .collect::<Vec<_>>()
@@ -96,13 +115,13 @@ fn truncates_at_four_hundred_lines() {
 
     assert_eq!(parsed.lines.len(), MAX_DIFF_LINES);
     assert!(parsed.truncated);
-    assert_eq!(parsed.additions(), 400);
+    assert_eq!(parsed.additions(), 50_000);
     assert_eq!(
         parsed.truncation_notice().as_deref(),
-        Some("差异过长，仅显示前 400 行")
+        Some("差异过长，仅显示前 50000 行")
     );
 
-    // 恰好 400 行不触发截断。
+    // 恰好上限行不触发截断。
     let exact = (0..MAX_DIFF_LINES)
         .map(|index| format!("+line {index}"))
         .collect::<Vec<_>>()

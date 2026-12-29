@@ -1,4 +1,4 @@
-//! 会话页签条渲染：材质感知的轨底/活跃页签样式与键盘可达页签控件。
+//! 会话页签条渲染：材质感知的轨底/活跃页签样式、键盘可达页签控件与右键上下文菜单。
 //!
 //! 几何沿用 `pages/01` §三：活跃页签 `34px` 贴合画布、`4px` 页签缝、右侧 `+` 固定。
 //! 材质口径：`Solid` 保留不透明 `surface_sidebar` 轨底 + `surface_canvas` 活跃页签；
@@ -6,12 +6,13 @@
 //! 绝不在半透明纸面 `surface_canvas` 之上二次叠铺同源表面色造成发灰断层。
 
 use gpui::{
-    App, Context, Div, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::*, px,
+    App, AppContext, Context, Div, Entity, Hsla, IntoElement, ParentElement, Point, SharedString,
+    Styled, WeakEntity, Window, div, prelude::*, px,
 };
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::IconButton;
 use soxu_ui::keynav::{ActivationExt, KeyStop};
+use soxu_ui::popup::{MenuState, PopupState};
 use soxu_ui::{BrandIcon, Icon as IconName, SurfaceMaterial};
 
 use crate::i18n::{I18n, MsgKey};
@@ -19,12 +20,11 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 use crate::ui::status::{status_color, status_dot};
-use crate::ui::tabs::{SessionTabs, TAB_STRIP_HEIGHT_PX, TabStatus};
+use crate::ui::tabs::{SessionTab, SessionTabs, TAB_STRIP_HEIGHT_PX, TabStatus};
 use crate::ui::views::WorkbenchHost;
 
 /// 活跃页签高度（px）：下沿平贴画布，仅顶部圆角。
 const ACTIVE_TAB_HEIGHT_PX: f32 = 34.0;
-
 /// 页签条在当前材质下的表面与描边口径（纯值对象，便于单测双材质分支）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TabStripChrome {
@@ -57,6 +57,230 @@ pub(crate) fn tab_strip_chrome(palette: &Palette) -> TabStripChrome {
     }
 }
 
+#[path = "tab_strip_menu.rs"]
+mod tab_strip_menu;
+use tab_strip_menu::{
+    TabMenuRequest, TabMenuState, open_tab_context_menu, render_tab_context_menu,
+};
+
+/// 按当前页签状态构造渲染期参数（拥有所有权，便于事件闭包 `'static` 捕获）。
+struct TabRenderCtx<'a, V: WorkbenchHost> {
+    chrome: TabStripChrome,
+    palette: &'a Palette,
+    i18n: &'a I18n,
+    tab_width: f32,
+    menu_state: &'a Entity<TabMenuState>,
+    weak: &'a WeakEntity<V>,
+    all_ids: &'a [String],
+}
+
+type TabClickHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+type TabMenuOpenHandler = std::rc::Rc<dyn Fn(Point<gpui::Pixels>, &mut Window, &mut App)>;
+
+struct TabSurface<'a> {
+    tab: &'a SessionTab,
+    title: SharedString,
+    session_id: String,
+    selected: bool,
+    chrome: TabStripChrome,
+    palette: &'a Palette,
+    group: SharedString,
+    select: TabClickHandler,
+    archive: TabClickHandler,
+    close: TabClickHandler,
+    open_menu: TabMenuOpenHandler,
+    i18n: &'a I18n,
+    status_msg: MsgKey,
+    tab_width: f32,
+}
+
+fn tab_surface(surface: TabSurface<'_>) -> Div {
+    let TabSurface {
+        tab,
+        title,
+        session_id,
+        selected,
+        chrome,
+        palette,
+        group,
+        select,
+        archive,
+        close,
+        open_menu,
+        i18n,
+        status_msg,
+        tab_width,
+    } = surface;
+    let palette = *palette;
+    let focus_color = palette.border_focus_ring;
+    let hover = palette.interaction_hover;
+    let mut tab_container = div()
+        .group(group.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(tab_width))
+        .h(px(ACTIVE_TAB_HEIGHT_PX))
+        .rounded_tl(px(radius::RADIUS_SM_PX))
+        .rounded_tr(px(radius::RADIUS_SM_PX))
+        .when(!selected, |tab| tab.text_color(palette.text_secondary));
+    if selected {
+        if let Some(background) = chrome.active_tab_background {
+            tab_container = tab_container.bg(background);
+        }
+        if let Some(border) = chrome.active_tab_top_border {
+            tab_container = tab_container.border_t_1().border_color(border);
+        }
+    }
+    let tab_debug = format!("session-tab:{session_id}");
+    let aux_menu = open_menu.clone();
+    let key_menu = open_menu;
+    tab_container = tab_container
+        .child(
+            div()
+                .id(group.clone())
+                .debug_selector(move || tab_debug.clone())
+                .role(gpui::Role::Tab)
+                .aria_selected(selected)
+                .aria_label(format!("{} ({})", tab.title, i18n.msg(status_msg)))
+                .key_stop(focus_color)
+                .tab_stop(true)
+                .on_activate(move |window, cx| select(window, cx))
+                .on_aux_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    aux_menu(event.position(), window, cx);
+                })
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                        cx.stop_propagation();
+                        let position = window.mouse_position();
+                        key_menu(position, window, cx);
+                    }
+                })
+                .hover(move |style| style.bg(hover))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(soxu_ui::sp(spacing::SPACE_1_5_PX))
+                .h_full()
+                .min_w_0()
+                .flex_1()
+                .px(soxu_ui::sp(spacing::SPACE_2_PX))
+                .when(selected, |tab| tab.text_color(palette.text_primary))
+                .child(status_dot(status_color(tab.status, &palette), true))
+                .child(agent_mark(&tab.agent_id, &palette))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(soxu_ui::sp(typography::TEXT_CODE_PX))
+                        .child(title),
+                ),
+        )
+        .child(tab_action(
+            SharedString::from(format!("tab-archive:{session_id}")),
+            IconName::Archive,
+            i18n.msg(MsgKey::ShellTabsArchive),
+            group.clone(),
+            &palette,
+            archive,
+        ))
+        .child(tab_action(
+            SharedString::from(format!("tab-close:{session_id}")),
+            IconName::X,
+            i18n.msg(MsgKey::ShellTabsClose),
+            group,
+            &palette,
+            close,
+        ));
+    tab_container
+}
+
+fn render_tab<V: WorkbenchHost>(
+    tab: &SessionTab,
+    selected: bool,
+    ctx: &TabRenderCtx<'_, V>,
+) -> Div {
+    let i18n = ctx.i18n;
+    let session_id = tab.session_id.clone();
+    let title = tab.title.clone();
+    let menu_state = ctx.menu_state.clone();
+    let weak_ctx = ctx.weak.clone();
+    let i18n_ctx = i18n.clone();
+    let others: Vec<String> = ctx
+        .all_ids
+        .iter()
+        .filter(|id| **id != tab.session_id)
+        .cloned()
+        .collect();
+    let dispatch = |action: WorkbenchAction| -> TabClickHandler {
+        let weak = weak_ctx.clone();
+        std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |shell, cx| {
+                shell.dispatch_workbench(action.clone(), window, cx);
+            });
+        })
+    };
+    let select_inner = dispatch(WorkbenchAction::ActivateSession(session_id.clone()));
+    let select: TabClickHandler = std::rc::Rc::new(move |window, cx| {
+        select_inner(window, cx);
+        cx.stop_propagation();
+    });
+    let archive = dispatch(WorkbenchAction::SetSessionArchived {
+        session_id: session_id.clone(),
+        archived: true,
+    });
+    let close = dispatch(WorkbenchAction::CloseTab(session_id.clone()));
+    let open_menu_ctx = menu_state.clone();
+    let open_weak = weak_ctx.clone();
+    let open_i18n = i18n_ctx;
+    let open_ids = others;
+    let open_session = session_id.clone();
+    let open_title = title.clone();
+    let open_menu: TabMenuOpenHandler = std::rc::Rc::new(move |position, window, cx| {
+        open_tab_context_menu(
+            TabMenuRequest {
+                i18n: &open_i18n,
+                menu_state: &open_menu_ctx,
+                weak: &open_weak,
+                session_id: &open_session,
+                title: &open_title,
+                selected,
+                others: open_ids.clone(),
+                position,
+                restore: window.focused(cx),
+            },
+            cx,
+        );
+    });
+    tab_surface(TabSurface {
+        tab,
+        title: SharedString::from(title),
+        group: SharedString::from(format!("tab:{session_id}")),
+        session_id,
+        selected,
+        chrome: ctx.chrome,
+        palette: ctx.palette,
+        select,
+        archive,
+        close,
+        open_menu,
+        i18n,
+        status_msg: status_message_key(tab.status),
+        tab_width: ctx.tab_width,
+    })
+}
+
+fn status_message_key(status: TabStatus) -> MsgKey {
+    match status {
+        TabStatus::Running => MsgKey::StatusRunning,
+        TabStatus::NeedsInput => MsgKey::StatusNeedsInput,
+        TabStatus::Failed => MsgKey::StatusFailed,
+        TabStatus::Attention => MsgKey::StatusAttention,
+        TabStatus::Idle => MsgKey::StatusDone,
+    }
+}
+
 /// 会话页签条。超出可用宽度时由原生滚动区与覆盖滚动条承接。
 pub fn render_tab_strip<V: WorkbenchHost>(
     tabs: &SessionTabs,
@@ -74,99 +298,61 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         )
     });
     let (scroll, scrollbar) = state.read(cx).clone();
-    let chrome = tab_strip_chrome(palette);
-    let active = tabs.active_id();
-    let tabs = tabs.tabs().iter().map(|tab| {
-        let selected = Some(tab.session_id.as_str()) == active;
-        let id = tab.session_id.clone();
-        let select = workbench_control(cx, WorkbenchAction::ActivateSession(id.clone()));
-        let select = move |window: &mut Window, cx: &mut App| {
-            select(window, cx);
-            cx.stop_propagation();
-        };
-        let archive = workbench_control(
-            cx,
-            WorkbenchAction::SetSessionArchived {
-                session_id: id.clone(),
-                archived: true,
-            },
-        );
-        let close = workbench_control(cx, WorkbenchAction::CloseTab(id.clone()));
-        let group = SharedString::from(format!("tab:{id}"));
-        let focus_color = palette.border_focus_ring;
-        let hover = palette.interaction_hover;
-        let status = match tab.status {
-            TabStatus::Running => MsgKey::StatusRunning,
-            TabStatus::NeedsInput => MsgKey::StatusNeedsInput,
-            TabStatus::Failed => MsgKey::StatusFailed,
-            TabStatus::Attention => MsgKey::StatusAttention,
-            TabStatus::Idle => MsgKey::StatusDone,
-        };
-        let mut tab_container = div()
-            .group(group.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .w(px(geometry.tab_width))
-            .h(px(ACTIVE_TAB_HEIGHT_PX))
-            .rounded_tl(px(radius::RADIUS_SM_PX))
-            .rounded_tr(px(radius::RADIUS_SM_PX))
-            .when(!selected, |tab| tab.text_color(palette.text_secondary));
-        if selected {
-            if let Some(background) = chrome.active_tab_background {
-                tab_container = tab_container.bg(background);
-            }
-            if let Some(border) = chrome.active_tab_top_border {
-                tab_container = tab_container.border_t_1().border_color(border);
-            }
-        }
-        tab_container
-            .child(
-                div()
-                    .id(group.clone())
-                    .role(gpui::Role::Tab)
-                    .aria_selected(selected)
-                    .aria_label(format!("{} ({})", tab.title, i18n.msg(status)))
-                    .key_stop(focus_color)
-                    .tab_stop(true)
-                    .on_activate(select)
-                    .hover(move |style| style.bg(hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(soxu_ui::sp(spacing::SPACE_1_5_PX))
-                    .h_full()
-                    .min_w_0()
-                    .flex_1()
-                    .px(soxu_ui::sp(spacing::SPACE_2_PX))
-                    .when(selected, |tab| tab.text_color(palette.text_primary))
-                    .child(status_dot(status_color(tab.status, palette), true))
-                    .child(agent_mark(&tab.agent_id, palette))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(soxu_ui::sp(typography::TEXT_CODE_PX))
-                            .child(tab.title.clone()),
-                    ),
-            )
-            .child(tab_action(
-                SharedString::from(format!("tab-archive:{id}")),
-                IconName::Archive,
-                i18n.msg(MsgKey::ShellTabsArchive),
-                group.clone(),
-                palette,
-                archive,
-            ))
-            .child(tab_action(
-                SharedString::from(format!("tab-close:{id}")),
-                IconName::X,
-                i18n.msg(MsgKey::ShellTabsClose),
-                group,
-                palette,
-                close,
-            ))
+    let menu_state = window.use_keyed_state("workbench-tab-menu-state", cx, |_, cx| TabMenuState {
+        popup: cx.new(PopupState::new),
+        menu: cx.new(|_| MenuState::new()),
+        target: None,
+        others: Vec::new(),
+        popup_sub: None,
     });
+    if menu_state.read(cx).popup_sub.is_none() {
+        let popup = menu_state.read(cx).popup.clone();
+        let popup_sub = cx.observe(&popup, |_, _, cx| cx.notify());
+        menu_state.update(cx, |state, _| state.popup_sub = Some(popup_sub));
+    }
+    let weak = cx.weak_entity();
+    let chrome = tab_strip_chrome(palette);
+    let active = tabs.active_id().map(str::to_owned);
+    let all_ids: Vec<String> = tabs
+        .tabs()
+        .iter()
+        .map(|tab| tab.session_id.clone())
+        .collect();
+    let menu_visible = {
+        let state = menu_state.read(cx);
+        let popup = state.popup.read(cx);
+        popup.is_open() || popup.is_leaving()
+    };
+    let target_missing = menu_state
+        .read(cx)
+        .target
+        .as_ref()
+        .is_some_and(|target| !all_ids.contains(&target.session_id));
+    if target_missing && menu_visible {
+        let popup = menu_state.read(cx).popup.clone();
+        popup.update(cx, |popup, cx| popup.begin_close(cx));
+    } else if !menu_visible {
+        menu_state.update(cx, |state, _| {
+            state.target = None;
+        });
+    }
+    let render_ctx = TabRenderCtx {
+        chrome,
+        palette,
+        i18n,
+        tab_width: geometry.tab_width,
+        menu_state: &menu_state,
+        weak: &weak,
+        all_ids: &all_ids,
+    };
+    let tab_items: Vec<Div> = tabs
+        .tabs()
+        .iter()
+        .map(|tab| {
+            let selected = active.as_deref() == Some(tab.session_id.as_str());
+            render_tab(tab, selected, &render_ctx)
+        })
+        .collect();
     let strip = div()
         .id("workbench-session-tabs")
         .role(gpui::Role::TabList)
@@ -178,7 +364,7 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         .when(geometry.scrollable, |strip| {
             strip.overflow_x_scroll().track_scroll(&scroll)
         })
-        .children(tabs);
+        .children(tab_items);
     let mut bar = div()
         .flex()
         .items_center()
@@ -192,6 +378,7 @@ pub fn render_tab_strip<V: WorkbenchHost>(
     if let Some(border) = chrome.strip_bottom_border {
         bar = bar.border_b_1().border_color(border);
     }
+    let context_menu = render_tab_context_menu(&menu_state, &weak, i18n, cx);
     bar.child(
         div()
             .relative()
@@ -213,6 +400,7 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         )
         .on_click(workbench_control(cx, WorkbenchAction::CreateQuickChat)),
     )
+    .when_some(context_menu, |bar, menu| bar.child(menu))
 }
 
 fn tab_action(
@@ -221,7 +409,7 @@ fn tab_action(
     label: SharedString,
     group: SharedString,
     palette: &Palette,
-    action: impl Fn(&mut Window, &mut App) + 'static,
+    action: TabClickHandler,
 ) -> impl IntoElement {
     let hover_bg = palette.interaction_hover;
     div()
@@ -233,7 +421,7 @@ fn tab_action(
         .tab_stop(true)
         .a11y_button(label)
         .cursor_pointer()
-        .on_activate(action)
+        .on_activate(move |window, cx| action(window, cx))
         .size(soxu_ui::sp(spacing::SPACE_5_PX))
         .flex_none()
         .flex()
@@ -273,48 +461,5 @@ fn workbench_control<V: WorkbenchHost>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::gpui_colors::Palette;
-
-    #[test]
-    fn solid_and_mica_alt_tab_strip_branches_follow_material_contract() {
-        let solid = Palette::dark();
-        assert_eq!(solid.material, SurfaceMaterial::Solid);
-        let solid_chrome = tab_strip_chrome(&solid);
-        assert_eq!(
-            solid_chrome.strip_background,
-            Some(solid.surface_sidebar),
-            "Solid 保留原不透明轨底"
-        );
-        assert_eq!(
-            solid_chrome.active_tab_background,
-            Some(solid.surface_canvas),
-            "Solid 活跃页签贴合画布"
-        );
-        assert_eq!(solid_chrome.strip_bottom_border, None);
-        assert_eq!(solid_chrome.active_tab_top_border, None);
-
-        let glass = Palette::dark().with_material(SurfaceMaterial::MicaAlt);
-        assert!(glass.surface_canvas.a < 1.0, "毛玻璃画布为半透明纸面");
-        let glass_chrome = tab_strip_chrome(&glass);
-        assert_eq!(
-            glass_chrome.strip_background, None,
-            "毛玻璃轨底不得在纸面上叠铺 surface_sidebar"
-        );
-        assert_eq!(
-            glass_chrome.active_tab_background, None,
-            "毛玻璃活跃页签不得二次叠铺 surface_canvas"
-        );
-        assert_eq!(
-            glass_chrome.strip_bottom_border,
-            Some(glass.border_hairline),
-            "透明轨底以底部细线分隔"
-        );
-        assert_eq!(
-            glass_chrome.active_tab_top_border,
-            Some(glass.border_subtle),
-            "活跃页签仅保留纯顶部细边"
-        );
-    }
-}
+#[path = "tab_strip_tests.rs"]
+mod tests;

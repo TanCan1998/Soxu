@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use super::common::*;
@@ -77,6 +78,13 @@ impl TreeTone {
 }
 
 type RevealBuilder = Box<dyn FnOnce(FocusHandle) -> AnyElement>;
+type ContextHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+
+/// 渐进揭示控件焦点态：跨帧持有焦点句柄与焦点进出订阅。
+struct RevealFocusState {
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
 
 /// 一行树节点。
 #[derive(gpui::IntoElement)]
@@ -97,6 +105,7 @@ pub struct TreeRow {
     group: Option<SharedString>,
     focus: Option<FocusHandle>,
     click: Option<ClickHandler>,
+    context: Option<ContextHandler>,
 }
 
 impl TreeRow {
@@ -119,6 +128,7 @@ impl TreeRow {
             group: None,
             focus: None,
             click: None,
+            context: None,
         }
     }
 
@@ -215,6 +225,15 @@ impl TreeRow {
         self
     }
 
+    /// 右键（辅键点击）与 `Shift+F10` 上下文菜单回调，参数为触发时的指针锚点。
+    pub fn on_context_menu(
+        mut self,
+        handler: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.context = Some(Rc::new(handler));
+        self
+    }
+
     /// 当前行高（px）：舒适单行 `36` / 双行 `42`，紧凑单行 `32` / 双行 `38`。
     pub fn row_height(&self) -> f32 {
         self.density
@@ -222,30 +241,155 @@ impl TreeRow {
     }
 }
 
+fn guide_column(depth: usize, height: f32, palette: &crate::theme::Palette) -> Div {
+    let mut guide = div()
+        .flex_none()
+        .flex()
+        .h(px(height))
+        .child(div().w(px(tokens::spacing::SPACE_1_PX)).flex_none());
+    for _ in 0..depth {
+        guide = guide.child(
+            div()
+                .w(px(TREE_GUIDE_WIDTH_PX - tokens::spacing::SPACE_1_PX))
+                .h_full()
+                .flex()
+                .justify_center()
+                .child(div().w(px(1.0)).h_full().bg(palette.border_hairline)),
+        );
+    }
+    guide
+}
+
+fn label_column(
+    label: SharedString,
+    intent: Option<SharedString>,
+    subtitle: Option<SharedString>,
+    palette: &crate::theme::Palette,
+) -> Div {
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(tokens::spacing::SPACE_HALF_PX))
+        .child(div().min_w_0().truncate().child(label));
+    // 第二行槽位单占：intent 优先覆盖 subtitle，绝不同时渲染两行造成三行溢出。
+    if let Some(intent) = intent {
+        column = column.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::typography::TEXT_CAPTION_PX))
+                .text_color(palette.text_secondary)
+                .child(intent),
+        );
+    } else if let Some(subtitle) = subtitle {
+        column = column.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::typography::TEXT_CAPTION_PX))
+                .text_color(palette.text_tertiary)
+                .child(subtitle),
+        );
+    }
+    column
+}
+
+fn reveal_element(
+    id: &ElementId,
+    index: usize,
+    reveal: RevealBuilder,
+    group: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let key = SharedString::from(format!("tree-row-reveal:{id}:{index}"));
+    let owner = window.current_view();
+    let state = window.use_keyed_state(key, cx, |window, cx| {
+        let focus = cx.focus_handle();
+        let focus_in = cx.on_focus_in(&focus, window, move |_, _, cx| {
+            gpui::App::notify(cx, owner);
+        });
+        let focus_out = cx.on_focus_out(&focus, window, move |_, _, _, cx| {
+            gpui::App::notify(cx, owner);
+        });
+        RevealFocusState {
+            focus,
+            _subscriptions: [focus_in, focus_out],
+        }
+    });
+    let reveal_focus = state.read(cx).focus.clone();
+    let focused = reveal_focus.is_focused(window);
+    let element = reveal(reveal_focus);
+    div()
+        .flex_none()
+        .opacity(if focused { 1.0 } else { 0.0 })
+        .hover(|style| style.opacity(1.0))
+        .group_hover(group, |style| style.opacity(1.0))
+        .child(element)
+        .into_any_element()
+}
+
+fn attach_context_menu(
+    row: Stateful<Div>,
+    focus_handle: FocusHandle,
+    context: ContextHandler,
+) -> Stateful<Div> {
+    let key_ctx = context.clone();
+    row.on_aux_click(move |event, window, cx| {
+        focus_handle.focus(window, cx);
+        cx.stop_propagation();
+        context(event.position(), window, cx);
+    })
+    .on_key_down(move |event, window, cx| {
+        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+            cx.stop_propagation();
+            let position = window.mouse_position();
+            key_ctx(position, window, cx);
+        }
+    })
+}
+
 impl RenderOnce for TreeRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
-        let dot = self.tone.color(&palette);
-        let disabled = self.disabled;
-        let height = self.row_height();
-        let group = self
-            .group
-            .clone()
-            .unwrap_or_else(|| SharedString::from(format!("tree-row:{}", self.id)));
-        let state = control_state_with_focus(&self.id, self.focus, window, cx);
-        let focus = state.read(cx).focus.clone();
+        let TreeRow {
+            id,
+            label,
+            subtitle,
+            intent,
+            depth,
+            density,
+            tone,
+            selected,
+            disabled,
+            expanded,
+            leading,
+            trailing,
+            reveal,
+            group,
+            focus,
+            click,
+            context,
+        } = self;
+        let dot = tone.color(&palette);
+        let height = density.height_px(subtitle.is_some() || intent.is_some());
+        let group = group.unwrap_or_else(|| SharedString::from(format!("tree-row:{id}")));
+        let state = control_state_with_focus(&id, focus, window, cx);
+        let focus_handle = state.read(cx).focus.clone();
         let fg = if disabled {
             palette.action_disabled_fg
-        } else if self.selected {
+        } else if selected {
             palette.text_primary
         } else {
             palette.text_secondary
         };
         let mut row = div()
-            .id(self.id.clone())
+            .id(id.clone())
             .debug_selector({
-                let id = self.id.to_string();
-                let focused = focus.is_focused(window);
+                let id = id.to_string();
+                let focused = focus_handle.is_focused(window);
                 move || {
                     if focused {
                         "focused-control".into()
@@ -264,31 +408,16 @@ impl RenderOnce for TreeRow {
             .rounded(px(tokens::radius::RADIUS_SM_PX))
             .border_1()
             .border_color(gpui::transparent_black())
-            .track_focus(&focus.clone().tab_stop(!disabled))
+            .track_focus(&focus_handle.clone().tab_stop(!disabled))
             .role(Role::TreeItem)
-            .aria_label(self.label.clone())
+            .aria_label(label.clone())
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .text_color(fg)
-            .when(self.selected, |row| row.bg(palette.interaction_selected));
-        if self.depth > 0 {
-            let mut guide = div()
-                .flex_none()
-                .flex()
-                .h(px(height))
-                .child(div().w(px(tokens::spacing::SPACE_1_PX)).flex_none());
-            for _ in 0..self.depth {
-                guide = guide.child(
-                    div()
-                        .w(px(TREE_GUIDE_WIDTH_PX - tokens::spacing::SPACE_1_PX))
-                        .h_full()
-                        .flex()
-                        .justify_center()
-                        .child(div().w(px(1.0)).h_full().bg(palette.border_hairline)),
-                );
-            }
-            row = row.child(guide);
+            .when(selected, |row| row.bg(palette.interaction_selected));
+        if depth > 0 {
+            row = row.child(guide_column(depth, height, &palette));
         }
-        if let Some(expanded) = self.expanded {
+        if let Some(expanded) = expanded {
             let icon = if expanded {
                 Icon::ChevronDown
             } else {
@@ -299,153 +428,39 @@ impl RenderOnce for TreeRow {
         if let Some(dot_color) = dot {
             row = row.child(div().size(px(6.0)).rounded_full().flex_none().bg(dot_color));
         }
-        if let Some(icon) = self.leading {
+        if let Some(icon) = leading {
             row = row.child(icon.render(16.0, palette.text_tertiary));
         }
-        let mut label_column = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(tokens::spacing::SPACE_HALF_PX))
-            .child(div().min_w_0().truncate().child(self.label.clone()));
-        // 第二行槽位单占：intent 优先覆盖 subtitle，绝不同时渲染两行造成三行溢出。
-        if let Some(intent) = self.intent {
-            label_column = label_column.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_secondary)
-                    .child(intent),
-            );
-        } else if let Some(subtitle) = self.subtitle {
-            label_column = label_column.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_tertiary)
-                    .child(subtitle),
-            );
-        }
-        row = row.child(label_column);
-        for trailing in self.trailing {
+        row = row.child(label_column(label, intent, subtitle, &palette));
+        for trailing in trailing {
             row = row.child(div().flex_none().child(trailing));
         }
-        for (index, reveal) in self.reveal.into_iter().enumerate() {
-            let key = SharedString::from(format!("tree-row-reveal:{}:{index}", self.id));
-            let reveal_focus = window
-                .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone();
-            let focused = reveal_focus.is_focused(window);
-            let element = reveal(reveal_focus);
-            row = row.child(
-                div()
-                    .flex_none()
-                    .opacity(if focused { 1.0 } else { 0.0 })
-                    .hover(|style| style.opacity(1.0))
-                    .group_hover(group.clone(), |style| style.opacity(1.0))
-                    .child(element),
-            );
+        for (index, reveal) in reveal.into_iter().enumerate() {
+            row = row.child(reveal_element(
+                &id,
+                index,
+                reveal,
+                group.clone(),
+                window,
+                cx,
+            ));
         }
         if disabled {
-            row.a11y_disabled(true)
-        } else {
-            row = pressable(row, &state, palette.border_focus_ring, false);
-            if let Some(click) = self.click {
-                row = row
-                    .hover(|style| style.bg(palette.interaction_hover))
-                    .on_activate(move |window, cx| click(window, cx));
-            }
-            row
+            return row.a11y_disabled(true);
         }
+        if let Some(context) = context {
+            row = attach_context_menu(row, focus_handle.clone(), context);
+        }
+        row = pressable(row, &state, palette.border_focus_ring, false);
+        if let Some(click) = click {
+            row = row
+                .hover(|style| style.bg(palette.interaction_hover))
+                .on_activate(move |window, cx| click(window, cx));
+        }
+        row
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::px;
-
-    #[test]
-    fn row_heights_follow_single_and_two_line_contract() {
-        let single = TreeRow::new("tree-single", "Soxu");
-        assert_eq!(single.row_height(), 36.0);
-        let subtitle = TreeRow::new("tree-subtitle", "Soxu").subtitle("~/soxu");
-        assert_eq!(subtitle.row_height(), 42.0);
-        let intent = TreeRow::new("tree-intent", "feat").intent("running");
-        assert_eq!(intent.row_height(), 42.0);
-        let compact = TreeRow::new("tree-compact", "Soxu").density(TreeRowDensity::Compact);
-        assert_eq!(compact.row_height(), 32.0);
-        let compact_two = TreeRow::new("tree-compact-two", "feat")
-            .density(TreeRowDensity::Compact)
-            .intent("running");
-        assert_eq!(compact_two.row_height(), 38.0);
-    }
-
-    #[gpui::test]
-    fn subtitle_and_intent_slots_raise_rendered_height(cx: &mut gpui::TestAppContext) {
-        struct Host;
-        impl gpui::Render for Host {
-            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(260.0))
-                    .child(TreeRow::new("probe-single", "Soxu"))
-                    .child(
-                        TreeRow::new("probe-double", "Soxu")
-                            .depth(1)
-                            .subtitle("~/soxu")
-                            .intent("running"),
-                    )
-            }
-        }
-        let (_, visual) = cx.add_window_view(|_, _| Host);
-        visual.run_until_parked();
-        let single = visual.debug_bounds("tree-row:probe-single").expect("单行");
-        let double = visual.debug_bounds("tree-row:probe-double").expect("双行");
-        assert_eq!(single.size.height, px(36.0));
-        assert_eq!(double.size.height, px(42.0));
-    }
-
-    #[gpui::test]
-    fn keyboard_tab_and_enter_or_space_activate_tree_row(cx: &mut gpui::TestAppContext) {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        struct Host {
-            activations: Rc<Cell<usize>>,
-        }
-        impl gpui::Render for Host {
-            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                let activations = self.activations.clone();
-                div().size_full().child(
-                    TreeRow::new("probe-keyboard", "键盘可达")
-                        .on_click(move |_, _| activations.set(activations.get() + 1)),
-                )
-            }
-        }
-        let activations = Rc::new(Cell::new(0));
-        let handle = activations.clone();
-        let (_, visual) = cx.add_window_view(|_, _| Host {
-            activations: handle,
-        });
-        visual.run_until_parked();
-        // 桌壳把 Tab 翻译为 focus_next；此处等价推进到首个 Tab 停靠点。
-        visual.update(|window, cx| window.focus_next(cx));
-        visual.run_until_parked();
-        assert!(
-            visual.debug_bounds("focused-control").is_some(),
-            "Tab 必须把焦点移到 TreeRow"
-        );
-        visual.simulate_keystrokes("enter");
-        visual.run_until_parked();
-        assert_eq!(activations.get(), 1, "Enter 激活 TreeRow");
-        visual.simulate_keystrokes("space");
-        visual.run_until_parked();
-        assert_eq!(activations.get(), 2, "Space 激活 TreeRow");
-    }
-}
+#[path = "tree_row_tests.rs"]
+mod tests;

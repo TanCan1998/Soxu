@@ -1,6 +1,7 @@
 //! 右栏状态、页签、过滤与提交入口回归（原 `right_panel::mod` 内联测试）。
 
 mod diff_parse;
+mod diff_virtual;
 mod files_index;
 mod scripts_state;
 mod terminal;
@@ -129,9 +130,9 @@ fn empty_and_error_states_are_distinct() {
     assert!(diff.empty_state().is_none(), "有文件时不应再渲染空态");
 }
 
-/// 行号槽与 400 行截断在右栏模型上端到端生效。
+/// 行号槽与极端上限截断在右栏模型上端到端生效。
 #[test]
-fn patch_is_truncated_at_four_hundred_lines() {
+fn patch_is_truncated_at_extreme_line_cap() {
     let mut state = RightPanelState::placeholder();
     state.diff.set_files(vec![DiffFile::new(
         change(GitPathChangeKind::Modified, "crates/soxu-core/src/lib.rs"),
@@ -148,7 +149,7 @@ fn patch_is_truncated_at_four_hundred_lines() {
     assert!(state.diff.parsed.truncated);
     assert_eq!(
         state.diff.parsed.truncation_notice().as_deref(),
-        Some("差异过长，仅显示前 400 行")
+        Some("差异过长，仅显示前 50000 行")
     );
     // 首行新侧行号从 1 起，右对齐定宽。
     let first = state.diff.parsed.lines.first().expect("应有首行");

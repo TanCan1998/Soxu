@@ -1,7 +1,122 @@
-//! Diff 行渲染回归：固定单行高度、字号联动、行号槽宽度与 Tab 展开。
+//! Diff 行渲染回归：固定单行高度、字号联动、行号槽宽度、Tab 展开与右键菜单。
+#![allow(dead_code)]
 
 use super::*;
 use crate::right_panel::diff::parse::{GUTTER_DIGITS, gutter_digits_for_lines};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RenderedDiffGutter {
+    pub(super) show_line_numbers: bool,
+    pub(super) numbers: Vec<String>,
+    pub(super) gutter_size_px: f32,
+    pub(super) code_size_px: f32,
+    pub(super) gutter_width_px: f32,
+    pub(super) gutter_bg: Option<Hsla>,
+}
+thread_local! {
+    static RENDERED_DIFF_GUTTERS: std::cell::RefCell<Vec<RenderedDiffGutter>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static RENDERED_DIFF_CODE_TEXTS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+pub(super) fn record_gutter(gutter: RenderedDiffGutter) {
+    RENDERED_DIFF_GUTTERS.with_borrow_mut(|gutters| gutters.push(gutter));
+}
+pub(super) fn record_code_text(text: String) {
+    RENDERED_DIFF_CODE_TEXTS.with_borrow_mut(|texts| texts.push(text));
+}
+fn clear_rendered_diff_gutters() {
+    RENDERED_DIFF_GUTTERS.with_borrow_mut(Vec::clear);
+    RENDERED_DIFF_CODE_TEXTS.with_borrow_mut(Vec::clear);
+}
+fn rendered_diff_gutters() -> Vec<RenderedDiffGutter> {
+    RENDERED_DIFF_GUTTERS.with_borrow(Clone::clone)
+}
+fn rendered_diff_code_texts() -> Vec<String> {
+    RENDERED_DIFF_CODE_TEXTS.with_borrow(Clone::clone)
+}
+pub(crate) fn rendered_diff_code_text_count() -> usize {
+    RENDERED_DIFF_CODE_TEXTS.with_borrow(|texts| texts.len())
+}
+pub(crate) fn clear_rendered_diff_code_count() {
+    RENDERED_DIFF_CODE_TEXTS.with_borrow_mut(Vec::clear);
+}
+
+#[gpui::test]
+fn diff_code_line_applies_ligature_features(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let palette = Palette::dark();
+        let line = DiffLine {
+            kind: DiffLineKind::Context,
+            old_line: Some(1),
+            new_line: Some(1),
+            text: "a == b => c".into(),
+        };
+        for enabled in [true, false] {
+            font::set(
+                font::TypographyConfig {
+                    code_ligatures: enabled,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let mut element = code_line(&line, None, &palette, 0.0, 0, cx);
+            let features = element
+                .style()
+                .text
+                .font_features
+                .as_ref()
+                .expect("Diff 必须设置连字样式");
+            assert_eq!(
+                features.tag_value_list(),
+                &[
+                    ("calt".into(), u32::from(enabled)),
+                    ("liga".into(), u32::from(enabled))
+                ]
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn diff_gutter_applies_semantic_gutter_tokens_for_add_and_removal(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        for palette in [Palette::dark(), Palette::light()] {
+            for (kind, expected) in [
+                (
+                    DiffLineKind::Addition,
+                    gutter_background(DiffLineKind::Addition, &palette),
+                ),
+                (
+                    DiffLineKind::Removal,
+                    gutter_background(DiffLineKind::Removal, &palette),
+                ),
+            ] {
+                clear_rendered_diff_gutters();
+                let line = DiffLine {
+                    kind,
+                    old_line: (kind == DiffLineKind::Removal).then_some(1),
+                    new_line: (kind == DiffLineKind::Addition).then_some(1),
+                    text: "x".into(),
+                };
+                let _ = line_cell(&line, None, &palette, 4, 0.0, 0, cx);
+                let gutter = rendered_diff_gutters().pop().expect("行号槽必须记录");
+                assert_eq!(
+                    gutter.gutter_bg, expected,
+                    "增删行号槽必须应用 SYNTAX_DIFF_*_GUTTER"
+                );
+                assert!(gutter.gutter_bg.is_some());
+            }
+            let context = DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: Some(1),
+                new_line: Some(1),
+                text: "x".into(),
+            };
+            assert_eq!(gutter_background(context.kind, &palette), None);
+        }
+    });
+}
 
 #[gpui::test]
 fn code_line_uses_current_typography_with_fixed_single_line_height(cx: &mut gpui::TestAppContext) {
@@ -19,17 +134,17 @@ fn code_line_uses_current_typography_with_fixed_single_line_height(cx: &mut gpui
         for (follows_ui, expected_family) in [(false, "Fira Code"), (true, "Inter")] {
             typography.code_follows_ui = follows_ui;
             font::set(typography.clone(), cx);
-            let mut element = code_line(&line, &palette, cx);
+            let mut element = code_line(&line, None, &palette, 0.0, 0, cx);
             let style = element.style();
             assert_eq!(style.text.font_family.as_deref(), Some(expected_family));
             assert_eq!(style.text.font_size, Some(px(17.0).into()));
             assert_eq!(style.text.line_height, Some(px(18.0).into()));
             assert_eq!(style.text.color, Some(palette.text_primary));
             assert_eq!(style.text.white_space, Some(gpui::WhiteSpace::Nowrap));
-            assert!(matches!(
-                style.text.text_overflow,
-                Some(gpui::TextOverflow::Truncate(_))
-            ));
+            assert!(
+                style.text.text_overflow.is_none(),
+                "长代码行由底部横向滚动条承接，不再省略号截断"
+            );
         }
     });
 }
@@ -56,7 +171,7 @@ fn line_cell_reads_code_size_and_line_number_visibility(cx: &mut gpui::TestAppCo
             };
             font::set(typography, cx);
             clear_rendered_diff_gutters();
-            let _ = line_cell(&line, side, &palette, 4, cx);
+            let _ = line_cell(&line, side, &palette, 4, 0.0, 0, cx);
             let gutters = rendered_diff_gutters();
             let Some(gutter) = gutters.last() else {
                 panic!("line_cell 必须记录真实渲染");
@@ -129,7 +244,7 @@ fn diff_code_line_expands_tabs_with_current_tab_size(cx: &mut gpui::TestAppConte
                 cx,
             );
             clear_rendered_diff_gutters();
-            let _ = code_line(&line, &palette, cx);
+            let _ = code_line(&line, None, &palette, 0.0, 0, cx);
             let texts = rendered_diff_code_texts();
             assert_eq!(
                 texts.last().map(String::as_str),

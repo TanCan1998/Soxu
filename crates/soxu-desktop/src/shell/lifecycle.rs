@@ -59,7 +59,7 @@ impl WorkbenchShell {
         let titlebar =
             cx.new(|cx| TitlebarView::new(actions.clone(), focus_handles.clone(), window, cx));
         let sidebar = cx.new(|cx| SidebarView::new(actions.clone(), palette, cx));
-        let statusbar = cx.new(|_| StatusbarView::new(actions.clone()));
+        let statusbar = cx.new(|cx| StatusbarView::new(actions.clone(), cx));
         let overlay_host = cx.new(|cx| {
             OverlayHost::new(
                 actions,

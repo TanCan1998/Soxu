@@ -170,15 +170,10 @@ pub(crate) fn files_body<V: PanelHost>(
     }
 
     if root.state == ListingState::Loading && root.entries.is_empty() {
-        let empty = RightPanelEmpty {
-            title: copy::FILES_LOADING_TITLE.to_owned(),
-            description: copy::FILES_LOADING_DESC.to_owned(),
-            is_error: false,
-            remediation: None,
-        };
-        return body
-            .p(px(spacing::SPACE_3_PX))
-            .child(widgets::empty_card(&empty, palette, None, cx));
+        return body.child(widgets::loading_skeleton(
+            "files-loading-skeleton",
+            &[200.0, 148.0, 176.0, 132.0, 208.0],
+        ));
     }
 
     if let Some(notice) = state.files.notice() {

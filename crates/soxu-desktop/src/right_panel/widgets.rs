@@ -5,7 +5,7 @@
 //! 文案统一引用 [`crate::i18n::right_panel_text`]，渲染文件不写裸字面量。
 
 use gpui::{Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
-use soxu_ui::{a11y::A11yExt, text_input::TextField};
+use soxu_ui::{a11y::A11yExt, components::Skeleton, text_input::TextField};
 
 use crate::right_panel::PanelHost;
 use crate::right_panel::act;
@@ -194,6 +194,26 @@ pub(crate) fn notice_banner(
                 .text_color(palette.text_tertiary)
                 .child(notice.description.clone()),
         )
+}
+
+/// 加载态脉冲骨架屏：中性灰 `Skeleton` 条带，自动尊重减弱动效与窗口失活停表。
+///
+/// `id_prefix` 与行下标组成稳定元素 ID；`widths` 指定每条骨架的宽度（px）。
+pub(crate) fn loading_skeleton(id_prefix: &'static str, widths: &[f32]) -> Div {
+    div()
+        .debug_selector(move || format!("loading-skeleton:{id_prefix}"))
+        .flex()
+        .flex_col()
+        .gap(px(spacing::SPACE_2_PX))
+        .w_full()
+        .p(px(spacing::SPACE_3_PX))
+        .children(widths.iter().enumerate().map(|(index, width)| {
+            div().flex_none().child(Skeleton::new(
+                (id_prefix, index),
+                *width,
+                typography::TEXT_CAPTION_PX,
+            ))
+        }))
 }
 
 /// 工具栏药丸按钮（可禁用）：`enabled = false` 时去掉点击并降为弱化文本。
