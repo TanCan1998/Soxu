@@ -5,8 +5,8 @@
 //! - 失败必须可读（`Load::Failed` 保留中文原因），绝不静默降级成空列表；
 //! - 这里不持有 `Window`/`Context`，可在无 GPU 环境下完整单测。
 
-use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
+use crate::i18n::{LocalizedStr, MsgKey, tr};
 use std::collections::BTreeSet;
 
 use soxu_protocol::{
@@ -15,7 +15,7 @@ use soxu_protocol::{
 
 /// 载入态：区分「尚未请求 / 进行中 / 成功 / 失败」。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(in crate::shell) enum Load<T> {
+pub(crate) enum Load<T> {
     /// 尚未请求。
     #[default]
     Idle,
@@ -36,30 +36,30 @@ pub(in crate::shell) enum Load<T> {
 
 impl<T> Load<T> {
     /// 由结构化 UI 来源构造失败态。
-    pub(in crate::shell) fn localized(source: crate::i18n::LocalizedSource) -> Self {
+    pub(crate) fn localized(source: crate::i18n::LocalizedSource) -> Self {
         let text = source.render();
         Self::Localized { text, source }
     }
 
     /// 语言切换后仅重渲染带显式 UI 来源的失败原因；外部文本逐字保留。
-    pub(in crate::shell) fn relocalize(&mut self) {
+    pub(crate) fn relocalize(&mut self) {
         if let Self::Localized { text, source } = self {
             *text = source.render();
         }
     }
 
     /// 是否从未请求。
-    pub(in crate::shell) fn is_idle(&self) -> bool {
+    pub(crate) fn is_idle(&self) -> bool {
         matches!(self, Self::Idle)
     }
 
     /// 是否请求在途。
-    pub(in crate::shell) fn is_loading(&self) -> bool {
+    pub(crate) fn is_loading(&self) -> bool {
         matches!(self, Self::Loading)
     }
 
     /// 失败原因。
-    pub(in crate::shell) fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason.as_str()),
             Self::Localized { text, .. } => Some(text.as_str()),
@@ -68,10 +68,29 @@ impl<T> Load<T> {
     }
 
     /// 成功载荷。
-    pub(in crate::shell) fn ready(&self) -> Option<&T> {
+    pub(crate) fn ready(&self) -> Option<&T> {
         match self {
             Self::Ready(value) => Some(value),
             _ => None,
+        }
+    }
+}
+
+impl Load<EnvironmentDiagnostics> {
+    /// 返回禁用原因的状态标识和当前语言文案。
+    pub(crate) fn rescan_disabled_reason(
+        &self,
+        connected: bool,
+        diagnostics_supported: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        if !connected {
+            Some(("offline", tr(MsgKey::DiagnosticsOffline.as_str())))
+        } else if !diagnostics_supported {
+            Some(("unavailable", e2::DIAGNOSTICS_UNAVAILABLE.text()))
+        } else if self.is_loading() {
+            Some(("loading", e2::DIAGNOSTICS_LOADING.text()))
+        } else {
+            None
         }
     }
 }
@@ -139,6 +158,8 @@ pub(in crate::shell) struct InboxItem {
 pub(in crate::shell) struct OverlayContext {
     /// 守护进程是否在线。
     pub(in crate::shell) connected: bool,
+    /// 是否持有可投递重连命令的连接句柄。
+    pub(in crate::shell) can_reconnect: bool,
     /// 是否协商了环境诊断能力。
     pub(in crate::shell) diagnostics: bool,
     /// 是否协商了原生历史能力。
@@ -158,8 +179,6 @@ pub(in crate::shell) struct OverlayContext {
     /// 当前选定的配对传输模式。
     pub(in crate::shell) pairing_transport: PairingTransportMode,
 }
-
-impl OverlayContext {}
 
 /// 分诊过滤。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -359,6 +378,8 @@ impl PairingData {
 pub(in crate::shell) struct InspectorData {
     /// 环境诊断。
     pub(in crate::shell) diagnostics: Load<EnvironmentDiagnostics>,
+    /// 最近一次握手的代次；不随手动重扫推进。
+    pub(in crate::shell) connection_generation: u64,
     /// 原生历史。
     pub(in crate::shell) history: Load<Vec<NativeHistoryEntry>>,
     /// 历史过滤词。

@@ -182,6 +182,7 @@ impl WorkbenchShell {
     ///
     /// 不重建 `WorkbenchState`、输入控件实体或焦点栈；打开的浮层/模态保持原层。
     pub(super) fn on_locale_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.daemon.status.relocalize_error();
         if let Some(connection) = &self.connection {
             connection.set_locale(self.i18n.active_locale());
         }
@@ -323,12 +324,14 @@ impl WorkbenchShell {
                 cx,
             );
         });
+        let diagnostics = self.environment_diagnostics_available();
         let context = overlays::data::OverlayContext {
             connected: matches!(self.daemon.status.state, ConnectionState::Online),
-            diagnostics: self
-                .daemon
-                .status
-                .supports(DaemonFeature::EnvironmentDiagnostics),
+            can_reconnect: self
+                .connection
+                .as_ref()
+                .is_some_and(DaemonConnection::can_reconnect),
+            diagnostics,
             native_history: self
                 .daemon
                 .status
@@ -384,8 +387,12 @@ impl WorkbenchShell {
             devices: snapshot
                 .map(|snapshot| snapshot.paired_devices.clone())
                 .unwrap_or_default(),
-            magpie_managed: self.overlay_host.read(cx).magpie_managed(),
-            available_clis: self.overlay_host.read(cx).available_clis(),
+            magpie_managed: self.current_magpie_mode(cx),
+            available_clis: if diagnostics {
+                self.overlay_host.read(cx).available_clis()
+            } else {
+                Vec::new()
+            },
             pairing_transport: self.state.pairing.mode,
         };
         self.overlay_host
@@ -419,6 +426,21 @@ impl WorkbenchShell {
         });
     }
 
+    pub(super) fn environment_diagnostics_available(&self) -> bool {
+        self.daemon.status.state == ConnectionState::Online
+            && self
+                .daemon
+                .status
+                .supports(DaemonFeature::EnvironmentDiagnostics)
+    }
+
+    fn current_magpie_mode(&self, cx: &App) -> Option<bool> {
+        if !self.environment_diagnostics_available() {
+            return None;
+        }
+        self.overlay_host.read(cx).magpie_managed()
+    }
+
     pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {
         let palette = theme_state::current(cx).palette();
         let online_devices = self.daemon.projection.snapshot().map_or(0, |snapshot| {
@@ -428,7 +450,7 @@ impl WorkbenchShell {
                 .filter(|device| device.online && !device.revoked)
                 .count()
         });
-        let magpie_managed = self.overlay_host.read(cx).magpie_managed();
+        let magpie_managed = self.current_magpie_mode(cx);
         self.statusbar.update(cx, |statusbar, cx| {
             statusbar.sync(
                 StatusbarState::new(

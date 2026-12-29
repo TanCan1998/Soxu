@@ -1451,7 +1451,7 @@
   "legacy.composer_f1.f.changes_aria": "查看 {files} 个变更文件的 Diff",
   "legacy.composer_f1.f.permission_aria": "执行权限：{label}（Alt+P 循环）",
   "legacy.composer_f1.f.permission_hint": "{label}：{description}（Alt+P 循环切换）",
-  "legacy.daemon.f.endpoint_parse_failed": "无法解析守护进程地址 {addr:?}：应为 host:port（例如 {example}）",
+  "legacy.daemon.f.endpoint_parse_failed": "SOXU_DAEMON_ADDR 格式无效。请改为 IP 地址加端口（例如 {example}），然后重启 Soxu。",
   "legacy.daemon.f.untracked_paths_note": "{count} 个未跟踪/忽略路径未纳入比较",
   "legacy.daemon.f.transport_interrupted": "与守护进程的连接中断：{reason}",
   "legacy.daemon.f.busy_unreachable": "请求未能送达后台：{message}",
@@ -1530,5 +1530,15 @@
   "stats.segmentTools": "工具输出",
   "stats.segmentRemaining": "剩余可用",
   "stats.segmentUnavailableValue": "暂无数据",
-  "stats.segmentBreakdownUnavailable": "遥测未提供构成明细，仅显示已用与剩余"
+  "stats.segmentBreakdownUnavailable": "遥测未提供构成明细，仅显示已用与剩余",
+  "daemon.autostart_missing": "找不到 soxu-daemon；请安装或设置 SOXU_DAEMON_BIN",
+  "daemon.autostart_spawn_failed": "启动 soxu-daemon 失败：{error}",
+  "daemon.autostart_exited": "soxu-daemon 启动后退出；请查看 daemon-autostart.log",
+  "daemon.autostart_waiting": "正在启动本地守护进程…",
+  "diagnostics.available_clis": "已检出 {count} 个可用 CLI",
+  "diagnostics.config_status": "配置目录：{status}",
+  "settings.timestamp_format_hint": "切换时间线消息的相对时间与精确时刻显示",
+  "diagnostics.offline": "守护进程未连接",
+  "diagnostics.reconnect_unavailable": "请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
+  "diagnostics.waiting": "等待探测本机环境"
 }

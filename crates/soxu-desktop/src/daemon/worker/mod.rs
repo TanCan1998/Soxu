@@ -26,6 +26,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use soxu_protocol::RpcCommand;
 
+use super::autostart::Autostart;
 use super::endpoint::DaemonEndpoint;
 use super::requests::{disconnected_outcome, disconnected_outcome_source, not_connected_outcome};
 use super::retry::{RetryLadder, RetryPolicy};
@@ -91,6 +92,7 @@ pub(crate) struct WorkerConfig {
     pub handshake_timeout: Duration,
     /// 单个 UI 请求的绝对等待上限（测试可注入短预算）。
     pub request_timeout: Duration,
+    pub autostart: bool,
     /// 与 UI 共享的当前界面语言（worker 生成错误时实时读取）。
     pub locale: std::sync::Arc<SharedLocale>,
 }
@@ -98,9 +100,11 @@ pub(crate) struct WorkerConfig {
 /// 后台线程入口（阻塞直到收到 shutdown 或 UI 通道关闭）。
 pub(crate) fn run(
     config: WorkerConfig,
-    mut commands: mpsc::Receiver<WorkerCommand>,
+    commands: mpsc::Receiver<WorkerCommand>,
     updates: mpsc::Sender<DaemonUpdate>,
 ) {
+    // 局部绑定先于更新发送端释放，确保 UI 看到更新流结束时命令通道已关闭。
+    let mut commands = commands;
     let _locale_guard = crate::i18n::bind_worker_locale(config.locale.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -108,10 +112,10 @@ pub(crate) fn run(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let _ = updates.try_send(DaemonUpdate::Status(DaemonStatus {
-                last_error: Some(copy::daemon::runtime_build_failed(error)),
-                ..DaemonStatus::default()
-            }));
+            let mut status = DaemonStatus::offline();
+            status.set_error_source(copy::daemon::runtime_build_failed_source(error));
+            commands.close();
+            let _ = updates.try_send(DaemonUpdate::Status(status));
             return;
         }
     };
@@ -126,10 +130,11 @@ async fn connect_loop(
     let mut status = DaemonStatus::offline();
     let mut last_sent: Option<DaemonStatus> = None;
     let mut ladder = RetryLadder::new(config.retry.clone());
+    let mut autostart = Autostart::new(config.autostart, &config.endpoint);
 
     loop {
         status.state = ConnectionState::Connecting;
-        status.last_error = None;
+        // 保留离线原因至下一次真实结局，避免状态栏闪烁。
         // 重连清缓存：能力位必须由本次握手重新声明，不得沿用上一条连接的结论。
         status.capabilities = None;
         if !send_status(updates, &status, &mut last_sent) {
@@ -138,6 +143,7 @@ async fn connect_loop(
 
         match open_session(&config, &mut status, updates, &mut last_sent, commands).await {
             Ok((mut session, connected_at)) => {
+                autostart.reset();
                 let outcome = session.run(commands, updates).await;
                 ladder.note_connection_closed(connected_at.elapsed());
                 status = session.take_status();
@@ -174,7 +180,9 @@ async fn connect_loop(
                 }
                 if reconnect_requested {
                     ladder.reset();
+                    autostart.reset();
                     status.last_error = None;
+                    status.last_error_source = None;
                     continue;
                 }
                 match outcome {
@@ -184,10 +192,13 @@ async fn connect_loop(
                     }
                     SessionOutcome::Reconnect => {
                         ladder.reset();
+                        autostart.reset();
                         status.last_error = None;
+                        status.last_error_source = None;
                     }
                     SessionOutcome::Disconnect(reason) => {
                         status.last_error = Some(reason.text);
+                        status.last_error_source = reason.source;
                     }
                 }
             }
@@ -195,17 +206,19 @@ async fn connect_loop(
             Err(ConnectFailure::ReconnectRequested) => {
                 // 用户在握手期间显式要求重连：丢弃本次尝试，重置阶梯重来。
                 ladder.reset();
+                autostart.reset();
                 continue;
             }
-            Err(ConnectFailure::Pairing(message)) => {
+            Err(ConnectFailure::Pairing(source)) => {
                 // 鉴权失败不进入重试阶梯：等待显式重连或应用重启。
                 status.state = ConnectionState::NeedsPairing;
-                status.last_error = Some(message);
+                status.set_error_source(source);
                 // 终态必须可见：有界等待 UI 排空，且可被 shutdown/显式重连中断。
                 match send_status_reliable(updates, &status, &mut last_sent, commands).await {
                     StatusDelivery::Closed => return,
                     StatusDelivery::ReconnectRequested => {
                         ladder.reset();
+                        autostart.reset();
                         continue;
                     }
                     StatusDelivery::Delivered => {}
@@ -214,16 +227,19 @@ async fn connect_loop(
                     return;
                 }
                 ladder.reset();
+                autostart.reset();
                 continue;
             }
-            Err(ConnectFailure::Rejected(message)) => {
+            Err(ConnectFailure::Rejected(reason)) => {
                 // 协议版本不匹配等确定性拒绝：重试只会形成风暴，同样停等显式唤醒。
                 status.state = ConnectionState::Offline;
-                status.last_error = Some(message);
+                status.last_error = Some(reason.text);
+                status.last_error_source = reason.source;
                 match send_status_reliable(updates, &status, &mut last_sent, commands).await {
                     StatusDelivery::Closed => return,
                     StatusDelivery::ReconnectRequested => {
                         ladder.reset();
+                        autostart.reset();
                         continue;
                     }
                     StatusDelivery::Delivered => {}
@@ -232,16 +248,21 @@ async fn connect_loop(
                     return;
                 }
                 ladder.reset();
+                autostart.reset();
                 continue;
             }
-            Err(ConnectFailure::Transient(message)) => {
-                status.last_error = Some(message);
+            Err(ConnectFailure::Refused(source)) => {
+                autostart.on_refused(&config.endpoint);
+                status.set_error_source(autostart.notice().unwrap_or(source));
             }
+            Err(ConnectFailure::Transient(source)) => status.set_error_source(source),
         }
 
-        let delay = ladder.next_delay();
+        let delay = autostart
+            .retry_delay()
+            .unwrap_or_else(|| ladder.next_delay());
         status.state = ConnectionState::Reconnecting {
-            attempt: ladder.attempt(),
+            attempt: ladder.attempt().saturating_add(autostart.short_attempts()),
             next_in: delay,
         };
         if !send_status(updates, &status, &mut last_sent) {
@@ -259,6 +280,7 @@ async fn connect_loop(
                     Some(WorkerCommand::Shutdown) | None => return,
                     Some(WorkerCommand::ReconnectNow) => {
                         ladder.reset();
+                        autostart.reset();
                         break;
                     }
                     Some(WorkerCommand::Request { request_id, .. }) => {

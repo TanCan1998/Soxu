@@ -10,7 +10,9 @@ use gpui::{
     Window, div, prelude::*,
 };
 use soxu_ui::a11y::A11yExt;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, StatusDot};
+use soxu_ui::components::{
+    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, StatusDot, TooltipExt,
+};
 use soxu_ui::keynav::ActivationExt;
 use soxu_ui::sp;
 
@@ -20,6 +22,7 @@ const STATUSBAR_FONT_PX: f32 = 11.5;
 pub(in crate::shell) struct StatusbarState {
     state: ConnectionState,
     message: String,
+    reason: Option<String>,
     counts: SnapshotCounts,
     requests: usize,
     latest_seq: Option<u64>,
@@ -40,6 +43,11 @@ impl StatusbarState {
         Self {
             state: status.state.clone(),
             message: status.status_text(i18n),
+            reason: if matches!(status.state, ConnectionState::Online) {
+                None
+            } else {
+                status.last_error.clone()
+            },
             counts: status.counts,
             requests,
             latest_seq: status.latest_seq,
@@ -78,6 +86,11 @@ impl StatusbarView {
     #[cfg(test)]
     pub(in crate::shell) fn displayed_message(&self) -> Option<&str> {
         self.state.as_ref().map(|state| state.message.as_str())
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_reason(&self) -> Option<&str> {
+        self.state.as_ref()?.reason.as_deref()
     }
 
     #[cfg(test)]
@@ -184,11 +197,28 @@ impl Render for StatusbarView {
             )
             .when(!online, |bar| {
                 bar.child(
-                    Button::new("statusbar-reconnect", copy::RECONNECT)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "statusbar-reconnect".into())
+                        .child(
+                            Button::new("statusbar-reconnect", copy::RECONNECT)
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
+                        ),
                 )
+                .children(state.reason.as_ref().map(|reason| {
+                    let selector = format!("statusbar-daemon-reason:{reason}");
+                    div()
+                        .id("statusbar-daemon-reason")
+                        .debug_selector(move || selector)
+                        .min_w_0()
+                        .truncate()
+                        .text_size(sp(STATUSBAR_FONT_PX))
+                        .text_color(palette.text_secondary)
+                        .with_tooltip(reason.clone())
+                        .child(reason.clone())
+                }))
             });
         let device_label = SharedString::from(crate::i18n::tf(
             "footer.devices",

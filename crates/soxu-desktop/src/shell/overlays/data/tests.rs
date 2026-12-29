@@ -3,6 +3,7 @@ use super::*;
 fn context() -> OverlayContext {
     OverlayContext {
         connected: true,
+        can_reconnect: true,
         diagnostics: true,
         native_history: true,
         devices: Vec::new(),

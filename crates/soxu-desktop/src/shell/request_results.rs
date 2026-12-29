@@ -31,6 +31,16 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         for resolution in resolutions {
+            if resolution.kind == PendingRequestKind::EnvironmentDiagnostics
+                && (!self.environment_diagnostics_available()
+                    || !self
+                        .overlay_host
+                        .read(cx)
+                        .current_diagnostics(resolution.context.as_ref()))
+            {
+                // 已离线或属于旧连接的结局既不能回填，也不能弹出过期提示。
+                continue;
+            }
             if self.daemon.snapshot_refresh.as_deref() == Some(resolution.request_id.as_str()) {
                 self.daemon.snapshot_refresh = None;
             }

@@ -249,18 +249,19 @@ impl WorkbenchShell {
         let endpoint = match DaemonEndpoint::from_env() {
             Ok(endpoint) => endpoint,
             Err(error) => {
-                daemon.status.last_error = Some(error.to_string());
+                daemon.status.set_error_source(error.localized_source());
                 return None;
             }
         };
-        let (connection, updates) = match DaemonConnection::start(endpoint, RetryPolicy::default())
-        {
-            Ok(pair) => pair,
-            Err(error) => {
-                daemon.status.last_error = Some(error.to_string());
-                return None;
-            }
-        };
+        let preview = cx.try_global::<PreviewTimeline>().is_some();
+        let (connection, updates) =
+            match DaemonConnection::start_desktop(endpoint, RetryPolicy::default(), preview) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    daemon.status.set_error_source(error.localized_source());
+                    return None;
+                }
+            };
 
         Self::pump_daemon_updates(updates, window, cx);
         Some(connection)
@@ -279,9 +280,13 @@ impl WorkbenchShell {
                     })
                     .is_ok();
                 if !alive {
-                    break;
+                    return;
                 }
             }
+            let _ = this.update_in(window, |shell, _, cx| {
+                // worker 结束时可能没有新的状态事件，但不能留下仍可点的重连按钮。
+                shell.sync_chrome(cx);
+            });
         })
         .detach();
     }

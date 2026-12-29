@@ -19,8 +19,8 @@ use soxu_ui::components::{Button, ButtonVariant, SettingRow};
 use super::model::{SettingsSection, field_row};
 use super::state::{FontPicker, SettingsDialog, SettingsPatch};
 use crate::i18n::{LocalizedStr, UiTextId};
-use crate::shell::WorkbenchShell;
 use crate::shell::chrome::ChromeActions;
+use crate::shell::{Load, WorkbenchShell};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::spacing;
 use crate::ui::state::Density;
@@ -41,8 +41,12 @@ pub(super) struct SectionCtx<'a> {
     pub(super) chrome: &'a ChromeActions,
     /// 壳层通道（RPC 与偏好下发）。
     pub(super) shell: &'a WeakEntity<WorkbenchShell>,
-    /// 最近一次环境诊断（未就绪为 `None`）。
-    pub(super) diagnostics: Option<&'a EnvironmentDiagnostics>,
+    /// 共享环境诊断状态（含失败原因）。
+    pub(super) diagnostics: &'a Load<EnvironmentDiagnostics>,
+    /// 守护进程是否在线。
+    pub(super) connected: bool,
+    /// 当前连接是否支持诊断。
+    pub(super) diagnostics_supported: bool,
     /// 已配对设备快照。
     pub(super) devices: &'a [PairedDeviceSummary],
     /// 当帧色板。

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::i18n::I18n;
+use crate::i18n::{I18n, LocalizedSource};
 use soxu_protocol::{DaemonFeature, DaemonFeatureSet};
 
 use super::projection::SnapshotCounts;
@@ -42,8 +42,10 @@ pub struct DaemonStatus {
     pub latest_seq: Option<u64>,
     pub last_applied: Option<u64>,
     pub dropped_events: u64,
-    /// 最近一次失败原因（不进入状态栏主文案，供诊断与证据记录）。
+    /// 最近一次失败原因，断连时在状态栏展示。
     pub last_error: Option<String>,
+    /// 界面生成的连接错误来源，外部协议原因原样保留。
+    pub last_error_source: Option<crate::i18n::LocalizedSource>,
     /// 本连接握手中守护进程声明的能力位。
     ///
     /// `None` 表示未知/旧版守护进程未声明：一律按「不可用」处理，绝不因连接成功
@@ -54,6 +56,17 @@ pub struct DaemonStatus {
 impl DaemonStatus {
     pub fn offline() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_error_source(&mut self, source: LocalizedSource) {
+        self.last_error_source = Some(source);
+        self.relocalize_error();
+    }
+
+    pub(crate) fn relocalize_error(&mut self) {
+        if let Some(source) = &self.last_error_source {
+            self.last_error = Some(source.render());
+        }
     }
 
     /// 本连接是否已协商某个能力位。

@@ -9,6 +9,7 @@ use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 use super::data::{InspectorData, Load, OverlayContext};
 use super::{Hooks, empty_line, note_line};
 use crate::modals::inspector::redact_home_in_paths;
+use crate::shell::diagnostics_controls::rescan_button;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use soxu_ui::BrandIcon;
@@ -53,13 +54,30 @@ pub(super) fn mode_label(mode: EnvironmentMode) -> LocalizedStr {
     }
 }
 
-fn probe_label(status: ProbeStatus) -> (LocalizedStr, BadgeTone) {
+pub(crate) fn probe_label(status: ProbeStatus) -> (LocalizedStr, BadgeTone) {
     match status {
         ProbeStatus::Available => (e2::PROBE_AVAILABLE, BadgeTone::Success),
         ProbeStatus::Missing => (e2::PROBE_MISSING, BadgeTone::Warning),
         ProbeStatus::Unreadable => (e2::PROBE_UNREADABLE, BadgeTone::Warning),
         ProbeStatus::Invalid => (e2::PROBE_INVALID, BadgeTone::Danger),
         ProbeStatus::NotChecked => (e2::PROBE_UNCHECKED, BadgeTone::Neutral),
+    }
+}
+
+/// 两处诊断面板使用相同的网关检查结论与延迟文案。
+pub(crate) fn gateway_label(
+    diagnostics: &soxu_protocol::EnvironmentDiagnostics,
+) -> (String, BadgeTone) {
+    match (diagnostics.gateway_checked, diagnostics.gateway_reachable) {
+        (true, true) => (
+            diagnostics.gateway_latency_ms.map_or_else(
+                || e2::GATEWAY_REACHABLE.to_owned(),
+                e2::gateway_reachable_latency,
+            ),
+            BadgeTone::Success,
+        ),
+        (true, false) => (e2::GATEWAY_UNREACHABLE.to_owned(), BadgeTone::Danger),
+        (false, _) => (e2::GATEWAY_UNCHECKED.to_owned(), BadgeTone::Neutral),
     }
 }
 
@@ -95,6 +113,9 @@ fn render_diagnostics(
         .bg(palette.surface_card_muted)
         .border_1()
         .border_color(palette.border_subtle);
+    let disabled = data
+        .diagnostics
+        .rescan_disabled_reason(context.connected, context.diagnostics);
     let rescan = hooks.run(|shell, _, cx| shell.load_environment_diagnostics(cx));
     let copy = hooks.run(|shell, _, cx| shell.copy_environment_summary(cx));
     block = block.child(
@@ -114,13 +135,15 @@ fn render_diagnostics(
                     .flex()
                     .flex_row()
                     .gap(px(spacing::SPACE_1_PX))
-                    .child(
+                    .child(rescan_button(
+                        "inspector-rescan-trigger",
+                        "inspector-diagnostics-rescan",
                         Button::new("inspector-rescan", e2::DIAGNOSTICS_RESCAN)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Md)
-                            .disabled(!context.diagnostics)
                             .on_click(rescan),
-                    )
+                        disabled,
+                    ))
                     .child(
                         Button::new("inspector-copy", e2::DIAGNOSTICS_COPY)
                             .variant(ButtonVariant::Secondary)
@@ -130,9 +153,12 @@ fn render_diagnostics(
                     ),
             ),
     );
+    if let Some((state, text)) = disabled {
+        let selector = format!("inspector-diagnostics:{state}:{text}");
+        return block.child(note_line(text, palette).debug_selector(move || selector));
+    }
     match &data.diagnostics {
-        Load::Idle => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
-        Load::Loading => block.child(note_line(e2::DIAGNOSTICS_LOADING, palette)),
+        Load::Idle | Load::Loading => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
         Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
@@ -140,17 +166,7 @@ fn render_diagnostics(
                 .child(reason.clone()),
         ),
         Load::Ready(diagnostics) => {
-            let gateway = match (diagnostics.gateway_checked, diagnostics.gateway_reachable) {
-                (true, true) => (
-                    diagnostics.gateway_latency_ms.map_or_else(
-                        || e2::GATEWAY_REACHABLE.to_owned(),
-                        e2::gateway_reachable_latency,
-                    ),
-                    BadgeTone::Success,
-                ),
-                (true, false) => (e2::GATEWAY_UNREACHABLE.to_owned(), BadgeTone::Danger),
-                (false, _) => (e2::GATEWAY_UNCHECKED.to_owned(), BadgeTone::Neutral),
-            };
+            let gateway = gateway_label(diagnostics);
             let metrics = [
                 (
                     e2::DIAGNOSTICS_MODE.to_owned(),
@@ -225,7 +241,7 @@ fn render_diagnostics(
 }
 
 /// 原生 CLI 标识 → 官方品牌矢量。
-fn brand_icon(agent_id: &str) -> BrandIcon {
+pub(crate) fn brand_icon(agent_id: &str) -> BrandIcon {
     match agent_id {
         "claude" => BrandIcon::Claude,
         "codex" => BrandIcon::Codex,

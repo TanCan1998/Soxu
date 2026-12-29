@@ -63,12 +63,21 @@ impl OverlayHost {
         result: &RpcResultData,
         cx: &mut Context<Self>,
     ) -> bool {
+        if kind == PendingRequestKind::EnvironmentDiagnostics && !self.current_diagnostics(context)
+        {
+            return true;
+        }
         match (kind, result) {
             (
                 PendingRequestKind::EnvironmentDiagnostics,
                 RpcResultData::EnvironmentDiagnostics(diagnostics),
             ) => {
                 self.inspector.diagnostics = Load::Ready(diagnostics.clone());
+            }
+            (PendingRequestKind::EnvironmentDiagnostics, _) => {
+                self.inspector.diagnostics = Load::localized(crate::i18n::LocalizedSource::new(
+                    "legacy.shell.unexpected_rpc_result",
+                ));
             }
             (PendingRequestKind::NativeHistory, RpcResultData::NativeHistoryListed(listed)) => {
                 let expected = match context {
@@ -220,6 +229,10 @@ impl OverlayHost {
         ) && !self.current_git_request(context)
         {
             return false;
+        }
+        if kind == PendingRequestKind::EnvironmentDiagnostics && !self.current_diagnostics(context)
+        {
+            return true;
         }
         match kind {
             PendingRequestKind::EnvironmentDiagnostics => {

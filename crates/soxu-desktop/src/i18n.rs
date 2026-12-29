@@ -3033,8 +3033,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.environment_standalone");
     pub(crate) const ENVIRONMENT_UNKNOWN: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.environment_unknown");
-    pub(crate) const DIAGNOSTICS_UNPROBED: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_unprobed");
     pub(crate) const ENVIRONMENT_MODE_HINT: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.environment_mode_hint");
     pub(crate) const DIAGNOSTICS_RESCAN: crate::i18n::LocalizedStr =
@@ -3045,8 +3043,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.compression_hint");
     pub(crate) const COMPRESSION_READ_ONLY: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.compression_read_only");
-    pub(crate) const DIAGNOSTICS_RESCAN_HINT: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_rescan_hint");
     pub(crate) const DIAGNOSTICS_CLI_EMPTY: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_cli_empty");
     pub(crate) const VERSION_UNKNOWN: crate::i18n::LocalizedStr =
@@ -3575,8 +3571,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.onboarding_magpie");
     pub(crate) const ONBOARDING_STANDALONE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.onboarding_standalone");
-    pub(crate) const ONBOARDING_CLI_EMPTY: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_cli_empty");
     pub(crate) const PAIRING_CODE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.pairing_code");
     pub(crate) const PAIRING_LOADING: crate::i18n::LocalizedStr =
@@ -4975,17 +4969,6 @@ pub mod wave_f1_text {
     pub mod daemon {
         use super::Display;
 
-        /// 端点解析失败提示（`{addr}` 为原始输入，`{example}` 为合法示例）。
-        pub fn endpoint_parse_failed(addr: impl std::fmt::Debug, example: &str) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.endpoint_parse_failed",
-                &[
-                    ("addr", (format!("{addr:?}")).to_string()),
-                    ("example", example.to_string()),
-                ],
-            )
-        }
-
         /// 未跟踪/忽略路径未纳入比较的提示。
         pub fn untracked_paths_note(count: impl Display) -> String {
             crate::i18n::tf(
@@ -5101,18 +5084,16 @@ pub mod wave_f1_text {
         pub const COMMAND_CHANNEL_FULL: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.daemon.command_channel_full");
         /// 后台连接线程/运行时创建失败（`{error}` 为底层原因）。
-        pub fn connection_thread_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.connection_thread_failed",
-                &[("error", error.to_string())],
-            )
+        pub fn connection_thread_failed_source(
+            error: impl Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.connection_thread_failed")
+                .with_raw("error", error.to_string())
         }
         /// 后台连接运行时创建失败（`{error}` 为底层原因）。
-        pub fn runtime_build_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.runtime_build_failed",
-                &[("error", error.to_string())],
-            )
+        pub fn runtime_build_failed_source(error: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.runtime_build_failed")
+                .with_raw("error", error.to_string())
         }
         /// 断开原因：应用关闭连接。
         pub const REASON_APP_SHUTDOWN: crate::i18n::LocalizedStr =
@@ -5122,43 +5103,29 @@ pub mod wave_f1_text {
             crate::i18n::LocalizedStr::new("legacy.daemon.reason_user_reconnect");
 
         /// 握手总预算耗尽（`{stage}` 为阶段名）。
-        pub fn handshake_budget_exhausted(stage: &str) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.handshake_budget_exhausted",
-                &[("stage", stage.to_string())],
-            )
+        pub fn handshake_budget_exhausted_source(stage: &str) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.handshake_budget_exhausted")
+                .with_raw("stage", stage)
         }
         /// 握手阶段超出截止时间（`{stage}` 为阶段名）。
-        pub fn handshake_stage_timeout(stage: &str) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.handshake_stage_timeout",
-                &[("stage", stage.to_string())],
-            )
+        pub fn handshake_stage_timeout_source(stage: &str) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.handshake_stage_timeout")
+                .with_raw("stage", stage)
         }
         /// 守护进程要求配对（`{code}` 为 HTTP 状态码）。
-        pub fn pairing_required(code: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.pairing_required",
-                &[("code", code.to_string())],
-            )
+        pub fn pairing_required_source(code: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.pairing_required")
+                .with_raw("code", code.to_string())
         }
         /// 守护进程握手返回非 2xx 状态码。
-        pub fn handshake_http_error(code: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.handshake_http_error",
-                &[("code", code.to_string())],
-            )
+        pub fn handshake_http_error_source(code: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.handshake_http_error")
+                .with_raw("code", code.to_string())
         }
         /// 无法连接守护进程。
-        pub fn connect_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.connect_failed",
-                &[("error", error.to_string())],
-            )
-        }
-        /// 握手帧序列化失败。
-        pub fn hello_serialize_failed(error: impl Display) -> String {
-            hello_serialize_failed_source(error.to_string()).render()
+        pub fn connect_failed_source(error: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.connect_failed")
+                .with_raw("error", error.to_string())
         }
         pub fn hello_serialize_failed_source(
             error: impl Into<String>,
@@ -5167,28 +5134,23 @@ pub mod wave_f1_text {
                 .with_raw("error", error)
         }
         /// 发送握手帧失败。
-        pub fn hello_send_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.hello_send_failed",
-                &[("error", error.to_string())],
-            )
+        pub fn hello_send_failed_source(error: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.hello_send_failed")
+                .with_raw("error", error.to_string())
         }
         /// 握手读取失败。
-        pub fn handshake_read_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.handshake_read_failed",
-                &[("error", error.to_string())],
-            )
+        pub fn handshake_read_failed_source(error: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.handshake_read_failed")
+                .with_raw("error", error.to_string())
         }
         /// 协议版本不一致（`{daemon}` / `{client}` 为双方版本）。
-        pub fn protocol_mismatch(daemon: impl Display, client: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.protocol_mismatch",
-                &[
-                    ("daemon", daemon.to_string()),
-                    ("client", client.to_string()),
-                ],
-            )
+        pub fn protocol_mismatch_source(
+            daemon: impl Display,
+            client: impl Display,
+        ) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.protocol_mismatch")
+                .with_raw("daemon", daemon.to_string())
+                .with_raw("client", client.to_string())
         }
         /// 无法构造刷新握手。
         pub const REFRESH_HELLO_BUILD_FAILED: crate::i18n::LocalizedStr =
@@ -5236,11 +5198,9 @@ pub mod wave_f1_text {
         pub const LOCAL_ERROR_HINT: crate::i18n::LocalizedStr =
             crate::i18n::LocalizedStr::new("legacy.daemon.local_error_hint");
         /// 请求发送失败。
-        pub fn request_send_failed(error: impl Display) -> String {
-            crate::i18n::tf(
-                "legacy.daemon.f.request_send_failed",
-                &[("error", error.to_string())],
-            )
+        pub fn request_send_failed_source(error: impl Display) -> crate::i18n::LocalizedSource {
+            crate::i18n::LocalizedSource::new("legacy.daemon.f.request_send_failed")
+                .with_raw("error", error.to_string())
         }
         /// 请求发送超时。
         pub const REQUEST_SEND_TIMEOUT: crate::i18n::LocalizedStr =
