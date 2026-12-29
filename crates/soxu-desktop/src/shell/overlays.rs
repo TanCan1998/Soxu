@@ -320,6 +320,21 @@ impl OverlayHost {
         &self.onboarding_focus
     }
 
+    /// 新握手快照应用前先撤销上一连接的诊断结果。
+    pub(in crate::shell) fn begin_connection(&mut self, cx: &mut Context<Self>) {
+        self.inspector.connection_generation = self.inspector.connection_generation.wrapping_add(1);
+        self.inspector.diagnostics = data::Load::Idle;
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn current_diagnostics(
+        &self,
+        context: Option<&crate::ui::requests::RequestContext>,
+    ) -> bool {
+        matches!(context, Some(crate::ui::requests::RequestContext::EnvironmentDiagnostics { generation })
+            if *generation == self.inspector.connection_generation)
+    }
+
     /// Magpie 是否接管（诊断未就绪时为 `None`）。
     pub(in crate::shell) fn magpie_managed(&self) -> Option<bool> {
         self.inspector

@@ -1,6 +1,8 @@
 //! 环境诊断端到端回归：记录真实壳层 RPC，不启动外部 CLI 或守护进程。
 
 use super::*;
+
+mod connection_generation_tests;
 use crate::daemon::{
     ConnectionState, DaemonConnection, DaemonStatus, DaemonUpdate, RequestOutcome, WorkerRequest,
 };
@@ -25,6 +27,22 @@ fn online() -> DaemonStatus {
         ])),
         ..Default::default()
     }
+}
+
+fn handshake(
+    shell: &mut WorkbenchShell,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchShell>,
+    status: DaemonStatus,
+) {
+    shell.apply_daemon_update(
+        DaemonUpdate::Snapshot {
+            snapshot: Arc::new(StateSnapshot::default()),
+            status,
+        },
+        window,
+        cx,
+    );
 }
 
 fn ready() -> EnvironmentDiagnostics {
@@ -136,23 +154,15 @@ fn handshake_diagnostics_once_and_onboarding_reports_each_state(cx: &mut TestApp
     handle
         .update(cx, |shell, window, cx| {
             shell.connection = Some(connection);
-            for _ in 0..2 {
-                shell.apply_daemon_update(
-                    DaemonUpdate::Snapshot {
-                        snapshot: Arc::new(StateSnapshot::default()),
-                        status: online(),
-                    },
-                    window,
-                    cx,
-                );
-            }
+            handshake(shell, window, cx, online());
+            shell.sync_chrome(cx);
         })
         .expect("握手首屏");
     let request = next().expect("无须打开透视器也会自动请求");
     assert!(
         matches!(request.operation, WorkerRequest::Rpc(command) if *command == RpcCommand::GetEnvironmentDiagnostics)
     );
-    assert!(next().is_none(), "重复快照不得重发");
+    assert!(next().is_none(), "重复刷新壳层不得重发");
     for (lang, selector) in LOCALES.into_iter().zip(ONBOARDING_LOADING) {
         locale(handle, cx, lang);
         assert_view(visual, selector);

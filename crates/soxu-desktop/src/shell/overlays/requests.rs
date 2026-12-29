@@ -162,7 +162,9 @@ impl OverlayHost {
         Some((
             PendingRequestKind::EnvironmentDiagnostics,
             RpcCommand::GetEnvironmentDiagnostics,
-            RequestContext::EnvironmentDiagnostics,
+            RequestContext::EnvironmentDiagnostics {
+                generation: self.inspector.connection_generation,
+            },
         ))
     }
 

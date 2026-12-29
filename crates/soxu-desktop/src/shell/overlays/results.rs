@@ -63,6 +63,10 @@ impl OverlayHost {
         result: &RpcResultData,
         cx: &mut Context<Self>,
     ) -> bool {
+        if kind == PendingRequestKind::EnvironmentDiagnostics && !self.current_diagnostics(context)
+        {
+            return true;
+        }
         match (kind, result) {
             (
                 PendingRequestKind::EnvironmentDiagnostics,
@@ -225,6 +229,10 @@ impl OverlayHost {
         ) && !self.current_git_request(context)
         {
             return false;
+        }
+        if kind == PendingRequestKind::EnvironmentDiagnostics && !self.current_diagnostics(context)
+        {
+            return true;
         }
         match kind {
             PendingRequestKind::EnvironmentDiagnostics => {

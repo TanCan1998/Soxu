@@ -13,6 +13,8 @@ impl WorkbenchShell {
     ) {
         match update {
             DaemonUpdate::Snapshot { snapshot, status } => {
+                self.overlay_host
+                    .update(cx, |host, cx| host.begin_connection(cx));
                 self.daemon.status = status;
                 self.apply_authoritative_snapshot(snapshot, SnapshotSource::Handshake, window, cx);
                 self.request_environment_diagnostics(false, cx);

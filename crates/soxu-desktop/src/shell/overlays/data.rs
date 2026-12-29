@@ -359,6 +359,8 @@ impl PairingData {
 pub(in crate::shell) struct InspectorData {
     /// 环境诊断。
     pub(in crate::shell) diagnostics: Load<EnvironmentDiagnostics>,
+    /// 最近一次握手的代次；不随手动重扫推进。
+    pub(in crate::shell) connection_generation: u64,
     /// 原生历史。
     pub(in crate::shell) history: Load<Vec<NativeHistoryEntry>>,
     /// 历史过滤词。

@@ -328,8 +328,8 @@ pub enum RequestContext {
     OpenWorkspace { path: String },
     /// 原生历史清单：发起时的过滤词（陈旧响应回校验）。
     NativeHistory { query: String },
-    /// 环境诊断（无参数，保留变体以便结局回填）。
-    EnvironmentDiagnostics,
+    /// 环境诊断：仅接受发起该请求的连接代次返回的结局。
+    EnvironmentDiagnostics { generation: u64 },
     /// 回退候选清单：工作区/会话二元组（陈旧响应回校验）。
     RewindCheckpoints {
         workspace_id: String,
