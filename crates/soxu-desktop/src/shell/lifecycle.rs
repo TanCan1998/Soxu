@@ -39,17 +39,10 @@ impl WorkbenchShell {
         let schedule_agent = cx.new(|cx| TextField::new("", cx));
         let schedule_prompt = cx.new(|cx| TextField::new("", cx));
         let isolated = cfg!(test) || cx.try_global::<PreviewTimeline>().is_some();
-        let explicit = std::env::var_os("SOXU_PREVIEW_APPDATA").map(std::path::PathBuf::from);
         let data_dir = if cfg!(test) {
             None
-        } else if isolated || explicit.is_some() {
-            helpers::preview_preferences_dir(
-                explicit,
-                std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
-                &std::env::temp_dir(),
-            )
         } else {
-            offline_data_dir()
+            crate::preferences::startup_data_dir(isolated)
         };
         let read_preferences = data_dir.is_some();
         let onboarding_store = if isolated {
@@ -228,6 +221,14 @@ impl WorkbenchShell {
                     });
                 })
                 .detach();
+        } else {
+            let material = crate::preferences::protocol_material(theme_state::current(cx).material);
+            shell.preferences.align_surface_material(material);
+            shell
+                .state
+                .overlay
+                .settings_mut()
+                .set_surface_material(material);
         }
         shell.sync_chrome(cx);
         cx.notify();

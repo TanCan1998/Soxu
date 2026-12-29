@@ -1,0 +1,410 @@
+//! 毛玻璃材质体系：四档表面材质、材质透明度合成与窗口背景外观映射。
+//!
+//! 数值全部来自 `design-system/soxu/tokens.json` 的 `material` 节（经
+//! `scripts/sync-design-tokens.mjs` 编译为 [`super::tokens::material`]）。
+//! 本模块只做纯函数推导，不访问平台窗口；宿主通过
+//! [`window_background_appearance`] 把材质映射为 `WindowBackgroundAppearance`。
+
+use gpui::{Hsla, WindowBackgroundAppearance};
+
+use super::Palette;
+use super::tokens;
+
+/// 四档窗口表面材质（与协议 `soxu_protocol::SurfaceMaterial` 1:1 对应）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SurfaceMaterial {
+    /// 纯净纯黑 / 纯净浅色：不透明纯色画布，零间隙。
+    Solid,
+    /// Windows 11 Mica（DWMSBT_MAINWINDOW）。
+    Mica,
+    /// Windows 11 Mica Alt（DWMSBT_TABBEDWINDOW），多标签工作台默认推荐。
+    #[default]
+    MicaAlt,
+    /// Windows Acrylic / macOS 模糊（毛玻璃，纸面自动增厚）。
+    Acrylic,
+}
+
+impl SurfaceMaterial {
+    /// 全部档位，顺序即设置页卡片顺序。
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Mica, Self::MicaAlt, Self::Acrylic];
+
+    /// 档位名称的 i18n key。
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Solid => "settings.material.solid",
+            Self::Mica => "settings.material.mica",
+            Self::MicaAlt => "settings.material.mica_alt",
+            Self::Acrylic => "settings.material.acrylic",
+        }
+    }
+
+    /// 档位说明的 i18n key。
+    pub const fn description_key(self) -> &'static str {
+        match self {
+            Self::Solid => "settings.material.solid_desc",
+            Self::Mica => "settings.material.mica_desc",
+            Self::MicaAlt => "settings.material.mica_alt_desc",
+            Self::Acrylic => "settings.material.acrylic_desc",
+        }
+    }
+}
+
+/// Acrylic 自动增厚合成：`mica_alpha + (1 - mica_alpha) * cover`。
+///
+/// 保证透明模糊背景下的纸面底色更密实，避免透出壁纸纹理破坏正文对比度。
+pub fn over_material(mica_alpha: f32, cover: f32) -> f32 {
+    (mica_alpha + (1.0 - mica_alpha) * cover).clamp(0.0, 1.0)
+}
+
+/// 材质 → GPUI 窗口背景外观（Windows 11 DWM 背景）。
+pub fn window_background_appearance(material: SurfaceMaterial) -> WindowBackgroundAppearance {
+    match material {
+        SurfaceMaterial::Solid => WindowBackgroundAppearance::Opaque,
+        SurfaceMaterial::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        SurfaceMaterial::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+        SurfaceMaterial::Acrylic => WindowBackgroundAppearance::Blurred,
+    }
+}
+
+fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
+    Hsla {
+        a: alpha.clamp(0.0, 1.0),
+        ..color
+    }
+}
+
+fn frame_alpha(material: SurfaceMaterial, dark: bool) -> f32 {
+    let (base, cover) = match material {
+        SurfaceMaterial::Solid => return 1.0,
+        SurfaceMaterial::Mica => (
+            if dark {
+                tokens::material::frame::mica::DARK
+            } else {
+                tokens::material::frame::mica::LIGHT
+            },
+            0.0,
+        ),
+        SurfaceMaterial::MicaAlt => (
+            if dark {
+                tokens::material::frame::mica_alt::DARK
+            } else {
+                tokens::material::frame::mica_alt::LIGHT
+            },
+            0.0,
+        ),
+        SurfaceMaterial::Acrylic => (
+            if dark {
+                tokens::material::frame::mica::DARK
+            } else {
+                tokens::material::frame::mica::LIGHT
+            },
+            tokens::material::frame::ACRYLIC_COVER,
+        ),
+    };
+    over_material(base, cover)
+}
+
+fn paper_alpha(material: SurfaceMaterial, dark: bool) -> f32 {
+    let (base, cover) = match material {
+        SurfaceMaterial::Solid => return 1.0,
+        SurfaceMaterial::Mica => (
+            if dark {
+                tokens::material::paper::mica::DARK
+            } else {
+                tokens::material::paper::mica::LIGHT
+            },
+            0.0,
+        ),
+        SurfaceMaterial::MicaAlt => (
+            if dark {
+                tokens::material::paper::mica_alt::DARK
+            } else {
+                tokens::material::paper::mica_alt::LIGHT
+            },
+            0.0,
+        ),
+        SurfaceMaterial::Acrylic => (
+            if dark {
+                tokens::material::paper::mica::DARK
+            } else {
+                tokens::material::paper::mica::LIGHT
+            },
+            tokens::material::paper::ACRYLIC_COVER,
+        ),
+    };
+    over_material(base, cover)
+}
+
+fn acrylic_cover(material: SurfaceMaterial, cover: f32) -> f32 {
+    if material == SurfaceMaterial::Acrylic {
+        cover
+    } else {
+        0.0
+    }
+}
+
+impl Palette {
+    /// 在当前色板上应用毛玻璃材质透明度与高光边。
+    ///
+    /// - `Solid`：逐通道原样返回（保证既有 Pure Black 视觉零变化）；
+    /// - `Mica` / `MicaAlt`：外框与纸面按令牌透明度半透明化，浮层近不透明；
+    /// - `Acrylic`：在 Mica 基础上叠 `cover` 自动增厚（纸面 0.42 / 外框 0.22）；
+    /// - 毛玻璃模式下边框转为半透明高光边（取主文字色相 + 0.08/0.12/0.18）。
+    pub fn with_material(mut self, material: SurfaceMaterial) -> Self {
+        self.material = material;
+        if material == SurfaceMaterial::Solid {
+            return self;
+        }
+        let dark = self.is_dark;
+        let frame = frame_alpha(material, dark);
+        let paper = paper_alpha(material, dark);
+        let terminal = over_material(
+            tokens::material::terminal::BASE,
+            acrylic_cover(material, tokens::material::terminal::ACRYLIC_COVER),
+        );
+        let floating = over_material(
+            tokens::material::overlay::FLOATING,
+            acrylic_cover(material, tokens::material::overlay::ACRYLIC_COVER),
+        );
+        let control = over_material(
+            tokens::material::overlay::CONTROL,
+            acrylic_cover(material, tokens::material::overlay::ACRYLIC_COVER),
+        );
+
+        self.surface_inset = with_alpha(self.surface_inset, paper);
+        self.surface_canvas = with_alpha(self.surface_canvas, paper);
+        self.surface_sidebar = with_alpha(self.surface_sidebar, frame);
+        self.surface_card = with_alpha(self.surface_card, paper);
+        self.surface_card_muted = with_alpha(self.surface_card_muted, paper);
+        self.surface_raised = with_alpha(self.surface_raised, paper);
+        self.surface_composer = with_alpha(self.surface_composer, paper);
+        self.surface_floating = with_alpha(self.surface_floating, floating);
+        self.surface_control = with_alpha(self.surface_control, control);
+        self.surface_terminal = with_alpha(self.surface_terminal, terminal);
+        self.surface_header_glass = with_alpha(self.surface_header_glass, frame);
+
+        let ink = self.text_primary;
+        self.border_hairline = with_alpha(ink, tokens::material::border::HAIRLINE);
+        self.border_subtle = with_alpha(ink, tokens::material::border::SUBTLE);
+        self.border_strong = with_alpha(ink, tokens::material::border::STRONG);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::palette::AccentPreset;
+
+    /// 中灰壁纸（sRGB 0.5）作为最坏背景合成色。
+    const WALLPAPER: (f32, f32, f32) = (0.5, 0.5, 0.5);
+
+    fn opaque_rgb(color: Hsla) -> (f32, f32, f32) {
+        let rgba = Hsla { a: 1.0, ..color }.to_rgb();
+        (rgba.r, rgba.g, rgba.b)
+    }
+
+    fn composite_over_wallpaper(color: Hsla) -> (f32, f32, f32) {
+        let rgba = color.to_rgb();
+        let alpha = rgba.a.clamp(0.0, 1.0);
+        (
+            rgba.r * alpha + WALLPAPER.0 * (1.0 - alpha),
+            rgba.g * alpha + WALLPAPER.1 * (1.0 - alpha),
+            rgba.b * alpha + WALLPAPER.2 * (1.0 - alpha),
+        )
+    }
+
+    fn channel_luminance(channel: f32) -> f32 {
+        let c = channel.clamp(0.0, 1.0);
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance((r, g, b): (f32, f32, f32)) -> f32 {
+        0.2126 * channel_luminance(r)
+            + 0.7152 * channel_luminance(g)
+            + 0.0722 * channel_luminance(b)
+    }
+
+    fn contrast_ratio(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn palette_for(material: SurfaceMaterial, dark: bool) -> Palette {
+        let base = if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
+        base.with_material(material)
+    }
+
+    fn approx(a: f32, b: f32) {
+        assert!(
+            (a - b).abs() <= 1.0 / 512.0,
+            "通道/透明度不符：actual={a}, expected={b}"
+        );
+    }
+
+    #[test]
+    fn over_material_formula_matches_reference_values() {
+        approx(over_material(0.52, 0.22), 0.6256);
+        approx(over_material(0.38, 0.22), 0.5164);
+        approx(over_material(0.78, 0.42), 0.8724);
+        approx(over_material(0.82, 0.42), 0.8956);
+        assert_eq!(over_material(0.5, 0.0), 0.5);
+        assert_eq!(over_material(1.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn window_background_appearance_maps_every_material() {
+        assert_eq!(
+            window_background_appearance(SurfaceMaterial::Solid),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            window_background_appearance(SurfaceMaterial::Mica),
+            WindowBackgroundAppearance::MicaBackdrop
+        );
+        assert_eq!(
+            window_background_appearance(SurfaceMaterial::MicaAlt),
+            WindowBackgroundAppearance::MicaAltBackdrop
+        );
+        assert_eq!(
+            window_background_appearance(SurfaceMaterial::Acrylic),
+            WindowBackgroundAppearance::Blurred
+        );
+    }
+
+    #[test]
+    fn solid_material_leaves_palette_channels_untouched() {
+        assert_eq!(
+            Palette::dark().with_material(SurfaceMaterial::Solid),
+            Palette::dark()
+        );
+        assert_eq!(
+            Palette::light().with_material(SurfaceMaterial::Solid),
+            Palette::light()
+        );
+        for palette in [Palette::dark(), Palette::light()] {
+            let solid = palette.with_material(SurfaceMaterial::Solid);
+            assert_eq!(solid.surface_sidebar, palette.surface_sidebar);
+            assert_eq!(solid.surface_canvas, palette.surface_canvas);
+            assert_eq!(solid.border_subtle, palette.border_subtle);
+            approx(solid.surface_sidebar.a, 1.0);
+            approx(solid.surface_canvas.a, 1.0);
+        }
+    }
+
+    #[test]
+    fn mica_and_acrylic_apply_token_alpha_per_surface_group() {
+        let dark_mica = palette_for(SurfaceMaterial::Mica, true);
+        approx(dark_mica.surface_sidebar.a, 0.52);
+        approx(dark_mica.surface_canvas.a, 0.78);
+        approx(dark_mica.surface_card.a, 0.78);
+        approx(dark_mica.surface_floating.a, 0.96);
+        approx(dark_mica.surface_control.a, 0.98);
+        approx(dark_mica.surface_terminal.a, 0.94);
+        approx(dark_mica.border_hairline.a, 0.08);
+        approx(dark_mica.border_subtle.a, 0.12);
+        approx(dark_mica.border_strong.a, 0.18);
+
+        let light_mica = palette_for(SurfaceMaterial::Mica, false);
+        approx(light_mica.surface_sidebar.a, 0.38);
+        approx(light_mica.surface_canvas.a, 0.82);
+        approx(light_mica.surface_floating.a, 0.96);
+
+        let dark_acrylic = palette_for(SurfaceMaterial::Acrylic, true);
+        approx(dark_acrylic.surface_sidebar.a, 0.6256);
+        approx(dark_acrylic.surface_canvas.a, 0.8724);
+        approx(dark_acrylic.surface_floating.a, 0.9768);
+        approx(dark_acrylic.surface_terminal.a, 0.9652);
+
+        let light_acrylic = palette_for(SurfaceMaterial::Acrylic, false);
+        approx(light_acrylic.surface_sidebar.a, 0.5164);
+        approx(light_acrylic.surface_canvas.a, 0.8956);
+    }
+
+    #[test]
+    fn material_and_accent_compose_without_losing_custom_accent() {
+        let ocean_dark = AccentPreset::Ocean.dark();
+        let a = Palette::dark()
+            .with_accent(ocean_dark)
+            .with_material(SurfaceMaterial::MicaAlt);
+        let b = Palette::dark()
+            .with_material(SurfaceMaterial::MicaAlt)
+            .with_accent(ocean_dark);
+        assert_eq!(a, b, "材质与强调色派生字段互斥，组合顺序必须等价");
+        assert_eq!(a.semantic_accent, ocean_dark);
+        approx(a.surface_canvas.a, 0.80);
+        assert_eq!(a.material, SurfaceMaterial::MicaAlt);
+
+        // 从 Solid 切到 Acrylic 时强调色与派生色原样保留。
+        let with_accent = Palette::dark().with_accent(ocean_dark);
+        let glass = with_accent.with_material(SurfaceMaterial::Acrylic);
+        assert_eq!(glass.semantic_accent, with_accent.semantic_accent);
+        assert_eq!(glass.semantic_accent_soft, with_accent.semantic_accent_soft);
+        assert_eq!(
+            glass.interaction_selection,
+            with_accent.interaction_selection
+        );
+    }
+
+    /// 8 组 Material × Mode：对中灰壁纸合成后主文字 WCAG AA ≥ 4.5:1；
+    /// 纸面组（画布/卡片/浮岛/输入舱/内凹井）的次文字同样 ≥ 4.5:1。
+    #[test]
+    fn all_material_mode_pairs_keep_wcag_aa_text_contrast_over_mid_gray() {
+        for material in SurfaceMaterial::ALL {
+            for dark in [true, false] {
+                let palette = palette_for(material, dark);
+                let primary = opaque_rgb(palette.text_primary);
+                let secondary = opaque_rgb(palette.text_secondary);
+                let surfaces = [
+                    ("inset", palette.surface_inset),
+                    ("canvas", palette.surface_canvas),
+                    ("sidebar", palette.surface_sidebar),
+                    ("card", palette.surface_card),
+                    ("card_muted", palette.surface_card_muted),
+                    ("raised", palette.surface_raised),
+                    ("composer", palette.surface_composer),
+                    ("floating", palette.surface_floating),
+                    ("control", palette.surface_control),
+                    ("terminal", palette.surface_terminal),
+                    ("header_glass", palette.surface_header_glass),
+                ];
+                for (name, surface) in surfaces {
+                    let composite = composite_over_wallpaper(surface);
+                    let ratio = contrast_ratio(primary, composite);
+                    assert!(
+                        ratio >= 4.5,
+                        "{material:?} dark={dark} 表面 {name} 主文字对比度 {ratio:.2} < 4.5"
+                    );
+                }
+                for (name, surface) in [
+                    ("inset", palette.surface_inset),
+                    ("canvas", palette.surface_canvas),
+                    ("card", palette.surface_card),
+                    ("card_muted", palette.surface_card_muted),
+                    ("raised", palette.surface_raised),
+                    ("composer", palette.surface_composer),
+                    ("floating", palette.surface_floating),
+                    ("control", palette.surface_control),
+                    ("terminal", palette.surface_terminal),
+                ] {
+                    let composite = composite_over_wallpaper(surface);
+                    let ratio = contrast_ratio(secondary, composite);
+                    assert!(
+                        ratio >= 4.5,
+                        "{material:?} dark={dark} 纸面 {name} 次文字对比度 {ratio:.2} < 4.5"
+                    );
+                }
+            }
+        }
+    }
+}

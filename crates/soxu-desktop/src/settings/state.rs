@@ -2,7 +2,7 @@
 
 use soxu_protocol::{
     AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, PermissionLevel,
-    SoxuPreferences, TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
+    SoxuPreferences, SurfaceMaterial, TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
 };
 
 use super::model::{
@@ -17,6 +17,8 @@ use crate::font::FontConfig;
 /// 单个偏好字段的修改意图（由设置面板产生，壳层负责下发与落盘）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsPatch {
+    /// 窗口表面材质（Solid / Mica / Mica Alt / Acrylic）。
+    SurfaceMaterial(SurfaceMaterial),
     /// 自定义强调色（形如 `#RRGGBB`）。
     CustomAccent(String),
     /// 正文行距。
@@ -281,6 +283,11 @@ impl SettingsDialog {
         self.preferences.accent_preset = preset;
     }
 
+    /// 设置窗口表面材质（实时切换与持久化共用同一偏好字段）。
+    pub fn set_surface_material(&mut self, material: SurfaceMaterial) {
+        self.preferences.surface_material = material;
+    }
+
     /// UI 字号（`12~17px` 区间钳制）。
     pub fn set_ui_font_size(&mut self, size: u8) -> u8 {
         self.preferences.ui_font_size = clamp_to_range(size, UI_FONT_SIZE_RANGE);
@@ -333,6 +340,9 @@ impl SettingsDialog {
     pub fn apply_patch(&mut self, patch: SettingsPatch) {
         let preferences = &mut self.preferences;
         match patch {
+            SettingsPatch::SurfaceMaterial(material) => {
+                preferences.surface_material = material;
+            }
             SettingsPatch::CustomAccent(hex) => {
                 if let Some(hex) = super::model::validated_accent_hex(&hex) {
                     preferences.custom_accent_hex = hex.to_owned();
@@ -460,44 +470,8 @@ impl SettingsDialog {
         }
         issues
     }
-
-    /// 外观摘要行（TOKEN 与回归证据共用；标签按当前界面语言渲染）。
-    pub fn appearance_summary(&self) -> Vec<(String, String)> {
-        let label = |key: &'static str| crate::i18n::LocalizedStr::new(key).to_owned();
-        vec![
-            (
-                label("legacy.e2.setting_theme"),
-                theme_mode_label(self.preferences.theme_mode).to_string(),
-            ),
-            (label("settings.language"), self.preferences.locale.clone()),
-            (
-                label("appearance.accentHeading"),
-                accent_label(self.preferences.accent_preset).to_string(),
-            ),
-            (
-                label("legacy.e2.setting_density"),
-                density_label(self.preferences.density).to_string(),
-            ),
-            (
-                label("legacy.e2.setting_line_height"),
-                line_height_label(self.preferences.ui_line_height).to_string(),
-            ),
-            (
-                label("legacy.e2.setting_timestamps"),
-                timestamp_label(self.preferences.timestamp_format).to_string(),
-            ),
-            (
-                label("legacy.e2.appearance_summary_worktree"),
-                worktree_label(self.preferences.worktree_location).to_string(),
-            ),
-        ]
-    }
 }
 
-/// 语言预设下标（`GetLocale` 缺失时回落到 0）。
-pub fn locale_index(locale: &str) -> usize {
-    LOCALE_PRESETS
-        .iter()
-        .position(|preset| *preset == locale)
-        .unwrap_or_default()
-}
+#[path = "state_summary.rs"]
+mod summary;
+pub use summary::locale_index;

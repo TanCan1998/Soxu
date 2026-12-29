@@ -195,6 +195,7 @@ impl RenderOnce for Dialog {
                     .bg(palette.surface_floating)
                     .border_1()
                     .border_color(palette.border_strong)
+                    .shadow(crate::theme::elevation::dialog_elevation(&palette))
                     .a11y(
                         gpui::Role::Dialog,
                         crate::labels::current(cx).dialog_aria_label.clone(),

@@ -21,7 +21,10 @@ pub mod theme;
 
 pub use assets::{BrandIcon, Icon, SoxuAssets};
 pub use labels::UiLabels;
-pub use theme::{Palette, ThemeMode, ThemeState, TypographyConfig, px, sp};
+pub use theme::{
+    Palette, SurfaceMaterial, ThemeMode, ThemeState, TypographyConfig, px, sp,
+    window_background_appearance,
+};
 
 /// 应用级初始化：注册唯一的主题状态与排版 / 文案默认值，并装载菜单键位。
 ///

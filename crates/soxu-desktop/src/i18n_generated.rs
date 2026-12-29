@@ -23,6 +23,16 @@ pub enum MsgKey {
     SettingsThemeLight,
     SettingsThemeSystem,
     SettingsLanguage,
+    SettingsMaterialTitle,
+    SettingsMaterialHint,
+    SettingsMaterialSolid,
+    SettingsMaterialMica,
+    SettingsMaterialMicaAlt,
+    SettingsMaterialAcrylic,
+    SettingsMaterialSolidDesc,
+    SettingsMaterialMicaDesc,
+    SettingsMaterialMicaAltDesc,
+    SettingsMaterialAcrylicDesc,
     BrandName,
     HeaderToggleLeft,
     HeaderToggleRight,
@@ -1506,7 +1516,7 @@ pub enum MsgKey {
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1493] = [
+    pub const ALL: [MsgKey; 1503] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -1521,6 +1531,16 @@ impl MsgKey {
         MsgKey::SettingsThemeLight,
         MsgKey::SettingsThemeSystem,
         MsgKey::SettingsLanguage,
+        MsgKey::SettingsMaterialTitle,
+        MsgKey::SettingsMaterialHint,
+        MsgKey::SettingsMaterialSolid,
+        MsgKey::SettingsMaterialMica,
+        MsgKey::SettingsMaterialMicaAlt,
+        MsgKey::SettingsMaterialAcrylic,
+        MsgKey::SettingsMaterialSolidDesc,
+        MsgKey::SettingsMaterialMicaDesc,
+        MsgKey::SettingsMaterialMicaAltDesc,
+        MsgKey::SettingsMaterialAcrylicDesc,
         MsgKey::BrandName,
         MsgKey::HeaderToggleLeft,
         MsgKey::HeaderToggleRight,
@@ -3019,6 +3039,16 @@ impl MsgKey {
             MsgKey::SettingsThemeLight => "settings.theme.light",
             MsgKey::SettingsThemeSystem => "settings.theme.system",
             MsgKey::SettingsLanguage => "settings.language",
+            MsgKey::SettingsMaterialTitle => "settings.material.title",
+            MsgKey::SettingsMaterialHint => "settings.material.hint",
+            MsgKey::SettingsMaterialSolid => "settings.material.solid",
+            MsgKey::SettingsMaterialMica => "settings.material.mica",
+            MsgKey::SettingsMaterialMicaAlt => "settings.material.mica_alt",
+            MsgKey::SettingsMaterialAcrylic => "settings.material.acrylic",
+            MsgKey::SettingsMaterialSolidDesc => "settings.material.solid_desc",
+            MsgKey::SettingsMaterialMicaDesc => "settings.material.mica_desc",
+            MsgKey::SettingsMaterialMicaAltDesc => "settings.material.mica_alt_desc",
+            MsgKey::SettingsMaterialAcrylicDesc => "settings.material.acrylic_desc",
             MsgKey::BrandName => "brand.name",
             MsgKey::HeaderToggleLeft => "header.toggleLeft",
             MsgKey::HeaderToggleRight => "header.toggleRight",
@@ -4658,7 +4688,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1493] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1503] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9013,6 +9043,31 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1493] = [
     ("settings.font.ui_size", MsgKey::SettingsFontUiSize),
     ("settings.font.wrap", MsgKey::SettingsFontWrap),
     ("settings.language", MsgKey::SettingsLanguage),
+    ("settings.material.acrylic", MsgKey::SettingsMaterialAcrylic),
+    (
+        "settings.material.acrylic_desc",
+        MsgKey::SettingsMaterialAcrylicDesc,
+    ),
+    ("settings.material.hint", MsgKey::SettingsMaterialHint),
+    ("settings.material.mica", MsgKey::SettingsMaterialMica),
+    (
+        "settings.material.mica_alt",
+        MsgKey::SettingsMaterialMicaAlt,
+    ),
+    (
+        "settings.material.mica_alt_desc",
+        MsgKey::SettingsMaterialMicaAltDesc,
+    ),
+    (
+        "settings.material.mica_desc",
+        MsgKey::SettingsMaterialMicaDesc,
+    ),
+    ("settings.material.solid", MsgKey::SettingsMaterialSolid),
+    (
+        "settings.material.solid_desc",
+        MsgKey::SettingsMaterialSolidDesc,
+    ),
+    ("settings.material.title", MsgKey::SettingsMaterialTitle),
     ("settings.motion.enter", MsgKey::SettingsMotionEnter),
     ("settings.motion.reduce", MsgKey::SettingsMotionReduce),
     ("settings.section.about", MsgKey::SettingsSectionAbout),
@@ -9215,7 +9270,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1493] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1493] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1503] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -11996,6 +12051,31 @@ println!(\"{message}\");",
     ("settings.font.ui_size", "界面字号"),
     ("settings.font.wrap", "代码自动换行"),
     ("settings.language", "界面语言"),
+    ("settings.material.acrylic", "亚克力毛玻璃"),
+    (
+        "settings.material.acrylic_desc",
+        "亚克力模糊，自动增厚纸面保障对比度",
+    ),
+    (
+        "settings.material.hint",
+        "选择窗口毛玻璃材质；纯净纯黑保持零间隙不透明画布，毛玻璃模式启用纸面浮岛",
+    ),
+    ("settings.material.mica", "云母 (Mica)"),
+    ("settings.material.mica_alt", "云母透叠 (Mica Alt)"),
+    (
+        "settings.material.mica_alt_desc",
+        "Windows 11 Mica Alt，多标签工作台默认推荐",
+    ),
+    (
+        "settings.material.mica_desc",
+        "Windows 11 Mica 壁纸着色背景",
+    ),
+    ("settings.material.solid", "纯净纯黑"),
+    (
+        "settings.material.solid_desc",
+        "关闭窗口材质，保持零间隙纯色画布",
+    ),
+    ("settings.material.title", "表面材质"),
     ("settings.motion.enter", "入场动效时长"),
     ("settings.motion.reduce", "减弱界面动画"),
     ("settings.section.about", "快捷键与关于"),
@@ -12171,7 +12251,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1493] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1503] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -15012,6 +15092,31 @@ println!(\"{message}\");",
     ("settings.font.ui_size", "介面字號"),
     ("settings.font.wrap", "程式碼自動換行"),
     ("settings.language", "介面語言"),
+    ("settings.material.acrylic", "壓克力毛玻璃"),
+    (
+        "settings.material.acrylic_desc",
+        "壓克力模糊，自動增厚紙面保障對比度",
+    ),
+    (
+        "settings.material.hint",
+        "選擇視窗毛玻璃材質；純淨純黑保持零間隙不透明畫布，毛玻璃模式啟用紙面浮島",
+    ),
+    ("settings.material.mica", "雲母 (Mica)"),
+    ("settings.material.mica_alt", "雲母透疊 (Mica Alt)"),
+    (
+        "settings.material.mica_alt_desc",
+        "Windows 11 Mica Alt，多標籤工作台預設推薦",
+    ),
+    (
+        "settings.material.mica_desc",
+        "Windows 11 Mica 桌布著色背景",
+    ),
+    ("settings.material.solid", "純淨純黑"),
+    (
+        "settings.material.solid_desc",
+        "關閉視窗材質，保持零間隙純色畫布",
+    ),
+    ("settings.material.title", "表面材質"),
     ("settings.motion.enter", "入場動效時長"),
     ("settings.motion.reduce", "減弱介面動畫"),
     ("settings.section.about", "快捷鍵與關於"),
@@ -15187,7 +15292,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1493] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1503] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -18646,6 +18751,31 @@ println!(\"{message}\");",
     ("settings.font.ui_size", "UI font size"),
     ("settings.font.wrap", "Wrap code"),
     ("settings.language", "Interface language"),
+    ("settings.material.acrylic", "Acrylic"),
+    (
+        "settings.material.acrylic_desc",
+        "Acrylic blur with denser paper surfaces for contrast",
+    ),
+    (
+        "settings.material.hint",
+        "Choose the window glass material; Pure Black keeps a zero-gap opaque canvas, while glass modes enable framed paper islands",
+    ),
+    ("settings.material.mica", "Mica"),
+    ("settings.material.mica_alt", "Mica Alt"),
+    (
+        "settings.material.mica_alt_desc",
+        "Windows 11 Mica Alt, recommended for multi-tab workbenches",
+    ),
+    (
+        "settings.material.mica_desc",
+        "Windows 11 Mica wallpaper-tinted backdrop",
+    ),
+    ("settings.material.solid", "Pure Black"),
+    (
+        "settings.material.solid_desc",
+        "Disable window material and keep the zero-gap solid canvas",
+    ),
+    ("settings.material.title", "Surface Material"),
     ("settings.motion.enter", "Enter motion duration"),
     ("settings.motion.reduce", "Reduce motion"),
     ("settings.section.about", "Shortcuts & About"),

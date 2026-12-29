@@ -222,10 +222,7 @@ struct DaemonViewState {
     snapshot_refresh: Option<String>,
 }
 
-use helpers::{
-    chunk_input, offline_data_dir, request_is_stale, session_workspace_pair,
-    validate_approval_decision,
-};
+use helpers::{chunk_input, request_is_stale, session_workspace_pair, validate_approval_decision};
 
 /// 把 `PanelVisibility` 收敛为「是否并排渲染该面板」。
 fn rendered(vis: PanelVisibility) -> bool {

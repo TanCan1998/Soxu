@@ -313,7 +313,7 @@ fn settings_keyboard_tab_traverses_controls_but_arrows_change_section(
         .expect("检查键位提示");
     let walk = |visual: &mut gpui::VisualTestContext, section| {
         let mut focused = Vec::new();
-        for _ in 0..30 {
+        for _ in 0..60 {
             visual.simulate_keystrokes("tab");
             visual.run_until_parked();
             assert!(

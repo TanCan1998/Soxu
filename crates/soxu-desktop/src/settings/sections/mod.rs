@@ -3,6 +3,7 @@
 pub(super) mod agents;
 pub(super) mod appearance;
 pub(super) mod fonts;
+pub(super) mod material_cards;
 pub(super) mod remote;
 pub(super) mod security;
 pub(super) mod shortcuts;

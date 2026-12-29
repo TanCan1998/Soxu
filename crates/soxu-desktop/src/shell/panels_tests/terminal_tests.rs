@@ -52,6 +52,8 @@ fn terminal_opens_once_in_drawer_after_hiding_docked_panel(cx: &mut TestAppConte
 
 pub(super) fn pty_workspace(registered: bool, historical: bool, id: &str) -> StateSnapshot {
     let mut snapshot = tests::refresh_fixture("pty-history");
+    // 终端几何与清屏死区夹具沿用既有 Solid 纯色布局；毛玻璃纸面布局另有 material 测试覆盖。
+    snapshot.preferences.surface_material = soxu_protocol::SurfaceMaterial::Solid;
     if historical {
         snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
             workspace_id: id.into(),

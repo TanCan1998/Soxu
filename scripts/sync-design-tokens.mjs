@@ -101,6 +101,22 @@ function buildCssDocument() {
     }
   }
 
+  if (raw.material) {
+    lines.push("", "  /* Material & Framed Paper */");
+    const collectMaterialVars = (node, prefix) => {
+      for (const [key, value] of Object.entries(node)) {
+        if (key.startsWith("$") || value === null || typeof value !== "object") continue;
+        const name = `${prefix}-${camelToKebab(key)}`;
+        if ("$value" in value) {
+          lines.push(`  --soxu-${name}: ${value.$value};`);
+        } else {
+          collectMaterialVars(value, name);
+        }
+      }
+    };
+    collectMaterialVars(raw.material, "material");
+  }
+
   lines.push("", "  /* Motion (1:1 GPUI Portable) */");
   lines.push(`  --soxu-motion-press: ${raw.motion.pressDuration.$value};`);
   lines.push(`  --soxu-motion-hover: ${raw.motion.hoverDuration.$value};`);
@@ -372,6 +388,37 @@ function emitTypographySection(lines) {
   lines.push("}", "");
 }
 
+/** 递归展开 material 节为嵌套常量模块（尺寸加 `_PX`，数值为 f32）。 */
+function emitMaterialNodes(lines, node, indent, jsonPath) {
+  for (const [key, value] of Object.entries(node)) {
+    if (key.startsWith("$") || value === null || typeof value !== "object") continue;
+    const childPath = `${jsonPath}.${key}`;
+    if ("$value" in value) {
+      const name = screamingSnake(key);
+      if (value.$type === "dimension") {
+        emitPxConst(lines, indent, withPxSuffix(name), childPath, value);
+      } else {
+        emitNumberConst(lines, indent, name, childPath, value, "f32");
+      }
+    } else {
+      const moduleName = screamingSnake(key).toLowerCase();
+      lines.push(`${indent}/// 源令牌组 \`${childPath}\`。`, `${indent}pub mod ${moduleName} {`);
+      emitMaterialNodes(lines, value, `${indent}    `, childPath);
+      lines.push(`${indent}}`, "");
+    }
+  }
+}
+
+function emitMaterialSection(lines) {
+  if (!raw.material) return;
+  lines.push(
+    "/// 毛玻璃材质与纸面浮岛令牌：外框/纸面透明度、Acrylic cover、边框高光与双层光影。",
+    "pub mod material {"
+  );
+  emitMaterialNodes(lines, raw.material, "    ", "material");
+  lines.push("}", "");
+}
+
 function emitColorSection(lines) {
   lines.push(
     "/// 双模式颜色令牌。",
@@ -482,6 +529,8 @@ function buildRustDocument() {
     group: raw.zIndex,
     emitToken: (out, indent, name, jsonPath, token) => emitNumberConst(out, indent, name, jsonPath, token),
   });
+
+  emitMaterialSection(lines);
 
   lines.push("/// 动效令牌：时长（`u64` 毫秒）、缓动曲线与刷新频率上限。", "pub mod motion {");
   for (const [key, token] of Object.entries(raw.motion)) {

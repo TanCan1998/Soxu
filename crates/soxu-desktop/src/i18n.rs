@@ -2893,6 +2893,10 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("settings.section.about");
     pub(crate) const SETTING_THEME: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.setting_theme");
+    pub(crate) const SETTING_MATERIAL: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.material.title");
+    pub(crate) const MATERIAL_HINT: crate::i18n::LocalizedStr =
+        crate::i18n::LocalizedStr::new("settings.material.hint");
     pub(crate) const SETTING_LOCALE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("appearance.languageLabel");
     pub(crate) const SETTING_ACCENT: crate::i18n::LocalizedStr =

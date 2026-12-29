@@ -72,6 +72,7 @@ impl WorkbenchState {
             | WorkbenchAction::ToggleReduceMotion
             | WorkbenchAction::SetUiFontSize(..)
             | WorkbenchAction::SetAccentPreset(..)
+            | WorkbenchAction::SetSurfaceMaterial(..)
             | WorkbenchAction::PersistPreferences => self.dispatch_preferences(action, ctx),
             WorkbenchAction::ToggleInbox
             | WorkbenchAction::ToggleImportHistory

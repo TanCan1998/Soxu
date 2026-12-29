@@ -89,6 +89,7 @@ impl RenderOnce for Segmented {
                 .h(px(24.0))
                 .rounded(px(tokens::radius::RADIUS_SM_PX))
                 .bg(palette.surface_raised)
+                .shadow(crate::theme::elevation::segment_thumb_elevation(&palette))
                 .with_spring(
                     "indicator",
                     SpringAnimation::new(SpringConfig::new(400.0, 34.0, 1.0))

@@ -120,6 +120,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => vec![
                 e2::SETTING_THEME,
+                e2::SETTING_MATERIAL,
                 e2::SETTING_LOCALE,
                 e2::SETTING_ACCENT,
                 e2::ACCENT_CUSTOM,
@@ -301,6 +302,17 @@ pub fn field_row(
         .debug_selector(move || format!("settings:{id}"))
         .child(row)
         .into_any_element()
+}
+
+/// 表面材质可读文案（偏好 Schema 的 `surfaceMaterial`）。
+pub fn material_label(material: soxu_protocol::SurfaceMaterial) -> LocalizedStr {
+    let key = match material {
+        soxu_protocol::SurfaceMaterial::Solid => "settings.material.solid",
+        soxu_protocol::SurfaceMaterial::Mica => "settings.material.mica",
+        soxu_protocol::SurfaceMaterial::MicaAlt => "settings.material.mica_alt",
+        soxu_protocol::SurfaceMaterial::Acrylic => "settings.material.acrylic",
+    };
+    LocalizedStr::new(key)
 }
 
 /// 主题模式可读文案（偏好 Schema 的 `themeMode`，语义与 `settings.theme.*` 一致）。

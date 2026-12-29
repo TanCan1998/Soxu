@@ -251,7 +251,7 @@ impl WorkbenchShell {
             .preferences
             .applied()
             .theme
-            .map_or(resolved.semantic_accent, |(_, _, accent)| accent);
+            .map_or(resolved.semantic_accent, |(_, _, accent, _)| accent);
         let target = if resolved.semantic_accent == accent {
             resolved
         } else {

@@ -552,6 +552,218 @@ pub mod z_index {
     pub const TOAST: u32 = 100;
 }
 
+/// 毛玻璃材质与纸面浮岛令牌：外框/纸面透明度、Acrylic cover、边框高光与双层光影。
+pub mod material {
+    /// 源令牌 `material.paperRadius`。
+    pub const PAPER_RADIUS_PX: f32 = 12.0;
+    /// 源令牌 `material.paperGap`。
+    pub const PAPER_GAP_PX: f32 = 6.0;
+    /// 源令牌 `material.paperGapNarrow`。
+    pub const PAPER_GAP_NARROW_PX: f32 = 2.0;
+    /// 源令牌组 `material.frame`。
+    pub mod frame {
+        /// 源令牌组 `material.frame.mica`。
+        pub mod mica {
+            /// 源令牌 `material.frame.mica.dark`。
+            pub const DARK: f32 = 0.52;
+            /// 源令牌 `material.frame.mica.light`。
+            pub const LIGHT: f32 = 0.38;
+        }
+
+        /// 源令牌组 `material.frame.micaAlt`。
+        pub mod mica_alt {
+            /// 源令牌 `material.frame.micaAlt.dark`。
+            pub const DARK: f32 = 0.56;
+            /// 源令牌 `material.frame.micaAlt.light`。
+            pub const LIGHT: f32 = 0.42;
+        }
+
+        /// 源令牌 `material.frame.acrylicCover`。
+        pub const ACRYLIC_COVER: f32 = 0.22;
+    }
+
+    /// 源令牌组 `material.paper`。
+    pub mod paper {
+        /// 源令牌组 `material.paper.mica`。
+        pub mod mica {
+            /// 源令牌 `material.paper.mica.dark`。
+            pub const DARK: f32 = 0.78;
+            /// 源令牌 `material.paper.mica.light`。
+            pub const LIGHT: f32 = 0.82;
+        }
+
+        /// 源令牌组 `material.paper.micaAlt`。
+        pub mod mica_alt {
+            /// 源令牌 `material.paper.micaAlt.dark`。
+            pub const DARK: f32 = 0.8;
+            /// 源令牌 `material.paper.micaAlt.light`。
+            pub const LIGHT: f32 = 0.84;
+        }
+
+        /// 源令牌 `material.paper.acrylicCover`。
+        pub const ACRYLIC_COVER: f32 = 0.42;
+    }
+
+    /// 源令牌组 `material.terminal`。
+    pub mod terminal {
+        /// 源令牌 `material.terminal.base`。
+        pub const BASE: f32 = 0.94;
+        /// 源令牌 `material.terminal.acrylicCover`。
+        pub const ACRYLIC_COVER: f32 = 0.42;
+    }
+
+    /// 源令牌组 `material.overlay`。
+    pub mod overlay {
+        /// 源令牌 `material.overlay.floating`。
+        pub const FLOATING: f32 = 0.96;
+        /// 源令牌 `material.overlay.control`。
+        pub const CONTROL: f32 = 0.98;
+        /// 源令牌 `material.overlay.acrylicCover`。
+        pub const ACRYLIC_COVER: f32 = 0.42;
+    }
+
+    /// 源令牌组 `material.border`。
+    pub mod border {
+        /// 源令牌 `material.border.hairline`。
+        pub const HAIRLINE: f32 = 0.08;
+        /// 源令牌 `material.border.subtle`。
+        pub const SUBTLE: f32 = 0.12;
+        /// 源令牌 `material.border.strong`。
+        pub const STRONG: f32 = 0.18;
+    }
+
+    /// 源令牌组 `material.elevation`。
+    pub mod elevation {
+        /// 源令牌 `material.elevation.highlightOffset`。
+        pub const HIGHLIGHT_OFFSET_PX: f32 = 1.0;
+        /// 源令牌组 `material.elevation.paper`。
+        pub mod paper {
+            /// 源令牌 `material.elevation.paper.offsetY`。
+            pub const OFFSET_Y_PX: f32 = 4.0;
+            /// 源令牌 `material.elevation.paper.blur`。
+            pub const BLUR_PX: f32 = 28.0;
+            /// 源令牌 `material.elevation.paper.darkAlpha`。
+            pub const DARK_ALPHA: f32 = 0.16;
+            /// 源令牌 `material.elevation.paper.lightAlpha`。
+            pub const LIGHT_ALPHA: f32 = 0.06;
+            /// 源令牌 `material.elevation.paper.highlightDarkAlpha`。
+            pub const HIGHLIGHT_DARK_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.paper.highlightLightAlpha`。
+            pub const HIGHLIGHT_LIGHT_ALPHA: f32 = 0.45;
+        }
+
+        /// 源令牌组 `material.elevation.dialog`。
+        pub mod dialog {
+            /// 源令牌 `material.elevation.dialog.ambientOffsetY`。
+            pub const AMBIENT_OFFSET_Y_PX: f32 = 12.0;
+            /// 源令牌 `material.elevation.dialog.ambientBlur`。
+            pub const AMBIENT_BLUR_PX: f32 = 32.0;
+            /// 源令牌 `material.elevation.dialog.contactOffsetY`。
+            pub const CONTACT_OFFSET_Y_PX: f32 = 2.0;
+            /// 源令牌 `material.elevation.dialog.contactBlur`。
+            pub const CONTACT_BLUR_PX: f32 = 6.0;
+            /// 源令牌 `material.elevation.dialog.darkAmbientAlpha`。
+            pub const DARK_AMBIENT_ALPHA: f32 = 0.34;
+            /// 源令牌 `material.elevation.dialog.darkContactAlpha`。
+            pub const DARK_CONTACT_ALPHA: f32 = 0.26;
+            /// 源令牌 `material.elevation.dialog.darkHighlightAlpha`。
+            pub const DARK_HIGHLIGHT_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.dialog.lightAmbientAlpha`。
+            pub const LIGHT_AMBIENT_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.dialog.lightContactAlpha`。
+            pub const LIGHT_CONTACT_ALPHA: f32 = 0.08;
+            /// 源令牌 `material.elevation.dialog.solidDarkScale`。
+            pub const SOLID_DARK_SCALE: f32 = 0.72;
+        }
+
+        /// 源令牌组 `material.elevation.menu`。
+        pub mod menu {
+            /// 源令牌 `material.elevation.menu.ambientOffsetY`。
+            pub const AMBIENT_OFFSET_Y_PX: f32 = 8.0;
+            /// 源令牌 `material.elevation.menu.ambientBlur`。
+            pub const AMBIENT_BLUR_PX: f32 = 24.0;
+            /// 源令牌 `material.elevation.menu.contactOffsetY`。
+            pub const CONTACT_OFFSET_Y_PX: f32 = 1.0;
+            /// 源令牌 `material.elevation.menu.contactBlur`。
+            pub const CONTACT_BLUR_PX: f32 = 4.0;
+            /// 源令牌 `material.elevation.menu.darkAmbientAlpha`。
+            pub const DARK_AMBIENT_ALPHA: f32 = 0.3;
+            /// 源令牌 `material.elevation.menu.darkContactAlpha`。
+            pub const DARK_CONTACT_ALPHA: f32 = 0.22;
+            /// 源令牌 `material.elevation.menu.darkHighlightAlpha`。
+            pub const DARK_HIGHLIGHT_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.menu.lightAmbientAlpha`。
+            pub const LIGHT_AMBIENT_ALPHA: f32 = 0.1;
+            /// 源令牌 `material.elevation.menu.lightContactAlpha`。
+            pub const LIGHT_CONTACT_ALPHA: f32 = 0.07;
+            /// 源令牌 `material.elevation.menu.solidDarkScale`。
+            pub const SOLID_DARK_SCALE: f32 = 0.72;
+        }
+
+        /// 源令牌组 `material.elevation.float`。
+        pub mod float {
+            /// 源令牌 `material.elevation.float.ambientOffsetY`。
+            pub const AMBIENT_OFFSET_Y_PX: f32 = 8.0;
+            /// 源令牌 `material.elevation.float.ambientBlur`。
+            pub const AMBIENT_BLUR_PX: f32 = 24.0;
+            /// 源令牌 `material.elevation.float.contactOffsetY`。
+            pub const CONTACT_OFFSET_Y_PX: f32 = 2.0;
+            /// 源令牌 `material.elevation.float.contactBlur`。
+            pub const CONTACT_BLUR_PX: f32 = 6.0;
+            /// 源令牌 `material.elevation.float.darkAmbientAlpha`。
+            pub const DARK_AMBIENT_ALPHA: f32 = 0.34;
+            /// 源令牌 `material.elevation.float.darkContactAlpha`。
+            pub const DARK_CONTACT_ALPHA: f32 = 0.24;
+            /// 源令牌 `material.elevation.float.darkHighlightAlpha`。
+            pub const DARK_HIGHLIGHT_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.float.lightAmbientAlpha`。
+            pub const LIGHT_AMBIENT_ALPHA: f32 = 0.11;
+            /// 源令牌 `material.elevation.float.lightContactAlpha`。
+            pub const LIGHT_CONTACT_ALPHA: f32 = 0.08;
+            /// 源令牌 `material.elevation.float.solidDarkScale`。
+            pub const SOLID_DARK_SCALE: f32 = 0.72;
+        }
+
+        /// 源令牌组 `material.elevation.tooltip`。
+        pub mod tooltip {
+            /// 源令牌 `material.elevation.tooltip.ambientOffsetY`。
+            pub const AMBIENT_OFFSET_Y_PX: f32 = 4.0;
+            /// 源令牌 `material.elevation.tooltip.ambientBlur`。
+            pub const AMBIENT_BLUR_PX: f32 = 16.0;
+            /// 源令牌 `material.elevation.tooltip.contactOffsetY`。
+            pub const CONTACT_OFFSET_Y_PX: f32 = 2.0;
+            /// 源令牌 `material.elevation.tooltip.contactBlur`。
+            pub const CONTACT_BLUR_PX: f32 = 6.0;
+            /// 源令牌 `material.elevation.tooltip.darkAmbientAlpha`。
+            pub const DARK_AMBIENT_ALPHA: f32 = 0.26;
+            /// 源令牌 `material.elevation.tooltip.darkContactAlpha`。
+            pub const DARK_CONTACT_ALPHA: f32 = 0.22;
+            /// 源令牌 `material.elevation.tooltip.darkHighlightAlpha`。
+            pub const DARK_HIGHLIGHT_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.tooltip.lightAmbientAlpha`。
+            pub const LIGHT_AMBIENT_ALPHA: f32 = 0.09;
+            /// 源令牌 `material.elevation.tooltip.lightContactAlpha`。
+            pub const LIGHT_CONTACT_ALPHA: f32 = 0.07;
+            /// 源令牌 `material.elevation.tooltip.solidDarkScale`。
+            pub const SOLID_DARK_SCALE: f32 = 0.72;
+        }
+
+        /// 源令牌组 `material.elevation.segment`。
+        pub mod segment {
+            /// 源令牌 `material.elevation.segment.offsetY`。
+            pub const OFFSET_Y_PX: f32 = 1.0;
+            /// 源令牌 `material.elevation.segment.blur`。
+            pub const BLUR_PX: f32 = 2.0;
+            /// 源令牌 `material.elevation.segment.darkAlpha`。
+            pub const DARK_ALPHA: f32 = 0.18;
+            /// 源令牌 `material.elevation.segment.solidDarkAlpha`。
+            pub const SOLID_DARK_ALPHA: f32 = 0.12;
+            /// 源令牌 `material.elevation.segment.lightAlpha`。
+            pub const LIGHT_ALPHA: f32 = 0.08;
+        }
+    }
+}
+
 /// 动效令牌：时长（`u64` 毫秒）、缓动曲线与刷新频率上限。
 pub mod motion {
     /// 源令牌 `motion.pressDuration`。
