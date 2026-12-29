@@ -752,3 +752,5 @@ Wave U1–U4 六个 PR 已按顺序合入 `main`，Wave U5（任务单 `#440`）
 - **决策与经验**：`docs/ops/DECISIONS.md` 与 `docs/ops/decisions/architecture.md` 新增 ADR-020（四档表面材质、Windows 11 默认 `MicaAlt`、跨平台 `Blurred` 降级、Framed Paper 几何、WCAG AA 对比度守恒与双层光影防黑描边）；`docs/ops/LESSONS.md`/`LESSONS-DETAILS.md` 沉淀 `L-056`–`L-059`（`#[path]` 测试挂载、`.opacity(0)` 可聚焦按钮、`PopupSurface` `restore`+`begin_close`、跨平台原生依赖源码白盒核查）并归档 4 条低活跃旧条目维持活跃表 25 条上限。
 
 **边界（诚实保留）**：上述自动化与 Windows 隔离实机冒烟不替代物理原生中文 IME 候选窗、读屏与 Windows 原生 UIA、物理 90Hz+ 与物理字形连字、macOS/Linux `Blurred` 真实叠层及非 Windows 毛玻璃人工视觉验收；`#305`、`#307`、`#308`、`#309` 保持开放；物理与跨平台人工真机验证项继续作为未闭合边界保留，不虚标为已验收。本波严格按 Owned Paths 未修改 `Cargo.toml`、`Cargo.lock`、`design-system/soxu/preview.html`、`aoci*`、`.aoci/**`，AOCI 增量维护待稳定后单独收口。
+
+**合并与 CI 补记**：Wave U5 PR `#441` 已合入 `main`，合入 SHA `788ae7b`（head `f4c26f05`），PR CI run `52535470106` 为 `completed/success`。收尾项（左抽屉焦点守卫断言增强、台账表述校准与全仓 AOCI 认知增量维护）由 `#442` 单独收口。

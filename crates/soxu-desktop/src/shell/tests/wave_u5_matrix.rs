@@ -806,6 +806,14 @@ fn matrix_keyboard_tab_wrap_and_focus_guard_all_combinations(cx: &mut TestAppCon
                         for _ in 0..4 {
                             visual.simulate_keystrokes("tab");
                             visual.run_until_parked();
+                            window
+                                .update(visual, |shell, window, cx| {
+                                    assert!(
+                                        shell.left_drawer_focus.contains_focused(window, cx),
+                                        "{label}: 左抽屉打开后 Tab 焦点必须锁在抽屉内"
+                                    );
+                                })
+                                .expect("核查左抽屉焦点守卫");
                             let focused = visual
                                 .debug_bounds("focused-control")
                                 .or_else(|| visual.debug_bounds("left-drawer-clip"));
