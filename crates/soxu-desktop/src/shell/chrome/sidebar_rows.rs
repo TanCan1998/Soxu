@@ -163,9 +163,10 @@ pub(super) fn render_row(
     if !menu_items(row, pinned).is_empty() {
         let weak_ctx = weak.clone();
         let row_ctx = row.clone();
-        tree = tree.on_context_menu(move |position, _window, cx| {
+        tree = tree.on_context_menu(move |position, window, cx| {
+            let restore = window.focused(cx);
             let _ = weak_ctx.update(cx, |view, cx| {
-                view.open_context_menu(row_ctx.clone(), pinned, position, cx);
+                view.open_context_menu(row_ctx.clone(), pinned, position, restore, cx);
             });
         });
     }

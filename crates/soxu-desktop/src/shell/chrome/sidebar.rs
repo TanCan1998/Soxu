@@ -4,8 +4,8 @@ use crate::tokens::{motion, sizing, spacing, typography};
 use crate::ui::state::{Density, WorkbenchAction};
 use crate::ui::tree::{SidebarRow, SidebarRowKind};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
-    prelude::*, px,
+    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 use soxu_ui::Icon;
 use soxu_ui::components::{
@@ -38,6 +38,7 @@ pub(in crate::shell) struct SidebarView {
     menu_state: Entity<MenuState>,
     menu_target: Option<SidebarMenuTarget>,
     pinned: Vec<SidebarRow>,
+    _popup_sub: Subscription,
 }
 
 fn row_is_pinned(row: &SidebarRow, pinned_ids: &std::collections::BTreeSet<String>) -> bool {
@@ -50,6 +51,8 @@ impl SidebarView {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Self {
+        let popup = cx.new(PopupState::new);
+        let popup_sub = cx.observe(&popup, |_, _, cx| cx.notify());
         Self {
             actions,
             rows: Default::default(),
@@ -57,10 +60,11 @@ impl SidebarView {
             palette,
             inbox: SidebarInbox::default(),
             archive: cx.new(|_| CollapsibleState::new()),
-            popup: cx.new(PopupState::new),
+            popup,
             menu_state: cx.new(|_| MenuState::new()),
             menu_target: None,
             pinned: Vec::new(),
+            _popup_sub: popup_sub,
         }
     }
 
@@ -86,6 +90,7 @@ impl SidebarView {
             if self.rows.as_ref() != rows {
                 self.rows = std::rc::Rc::from(rows);
                 self.sync_pinned(rows);
+                self.close_context_menu(cx);
             }
             self.density = density;
             self.palette = palette;
@@ -282,15 +287,19 @@ impl Render for SidebarView {
         let list = self.build_tree_list(palette, density, &weak);
         let archived_section =
             archived_at.and_then(|index| self.archived_section(index, &weak, density, palette));
-        let context_menu = self.menu_target.clone().map(|target| {
-            sidebar_menu::render_context_menu(
-                &target,
-                &self.popup,
-                &self.menu_state,
-                &self.actions,
-                &weak,
-            )
-        });
+        self.clear_closed_menu_target(cx);
+        let context_menu = (self.menu_visible(cx) && self.menu_target.is_some())
+            .then(|| {
+                let target = self.menu_target.clone()?;
+                Some(sidebar_menu::render_context_menu(
+                    &target,
+                    &self.popup,
+                    &self.menu_state,
+                    &self.actions,
+                    &weak,
+                ))
+            })
+            .flatten();
         div()
             .debug_selector(|| "sidebar-view".into())
             .flex()

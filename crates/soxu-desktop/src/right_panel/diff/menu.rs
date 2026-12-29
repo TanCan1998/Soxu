@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, Entity, IntoElement, Pixels, Point,
-    SharedString, WeakEntity, Window,
+    SharedString, Subscription, WeakEntity, Window,
 };
 use soxu_ui::Icon;
 use soxu_ui::popup::{ContextMenu, MenuItem, MenuState, PopupState, activate_popover};
@@ -48,6 +48,8 @@ struct DiffMenuTarget {
     line_text: String,
     hunk_header: Option<usize>,
     hunk_lines: usize,
+    /// 打开时的视图代数；切换文件/基准/补丁后视为过期目标。
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -55,6 +57,8 @@ struct DiffMenuInner {
     popup: Option<Entity<PopupState>>,
     menu: Option<Entity<MenuState>>,
     open: Option<DiffMenuTarget>,
+    generation: u64,
+    _popup_sub: Option<Subscription>,
 }
 
 /// 补丁行上下文菜单宿主状态：跨克隆共享（Rc），由右栏状态持有。
@@ -96,15 +100,70 @@ impl DiffMenuHost {
         }
         let popup = cx.new(PopupState::new);
         let menu = cx.new(|_| MenuState::new());
+        let popup_sub = cx.observe(&popup, |_, _, cx| cx.notify());
         let mut inner = self.0.borrow_mut();
         inner.popup = Some(popup.clone());
         inner.menu = Some(menu.clone());
+        inner._popup_sub = Some(popup_sub);
         (popup, menu)
     }
 
-    /// 清空打开目标（切换文件/基准/工作区时调用）。
-    pub(crate) fn reset(&self) {
-        self.0.borrow_mut().open = None;
+    /// 开始退场清算（切换文件/基准/工作区时调用）；保留目标直到 `PopupSurface`
+    /// 完成 `finish_close`，绝不直接清空 `open` 绕过退场动画与还焦。
+    pub(crate) fn reset(&self, cx: &mut App) {
+        let (popup, open) = {
+            let inner = self.0.borrow();
+            (inner.popup.clone(), inner.open.is_some())
+        };
+        if let Some(popup) = popup {
+            let (is_open, is_leaving) = {
+                let state = popup.read(cx);
+                (state.is_open(), state.is_leaving())
+            };
+            if is_open || is_leaving {
+                popup.update(cx, |state, cx| state.begin_close(cx));
+                return;
+            }
+        }
+        if open {
+            self.0.borrow_mut().open = None;
+        }
+    }
+
+    /// 标记当前菜单目标已过期（切换文件/基准/补丁时调用），下一渲染帧正常退场。
+    pub(crate) fn invalidate(&self) {
+        let mut inner = self.0.borrow_mut();
+        inner.generation = inner.generation.wrapping_add(1);
+    }
+
+    /// 目标过期时触发退场清算（由具备 `App` 上下文的渲染帧调用）。
+    pub(crate) fn reset_if_stale(&self, cx: &mut App) {
+        let stale = {
+            let inner = self.0.borrow();
+            inner
+                .open
+                .as_ref()
+                .is_some_and(|target| target.generation != inner.generation)
+        };
+        if stale {
+            self.reset(cx);
+        }
+    }
+
+    /// 浮层是否仍处于打开或退场阶段。
+    fn popup_visible(&self, cx: &App) -> bool {
+        self.0.borrow().popup.as_ref().is_some_and(|popup| {
+            let state = popup.read(cx);
+            state.is_open() || state.is_leaving()
+        })
+    }
+
+    /// 退场清算完毕后清理陈旧目标。
+    fn clear_if_closed(&self, cx: &App) {
+        let has_target = self.0.borrow().open.is_some();
+        if has_target && !self.popup_visible(cx) {
+            self.0.borrow_mut().open = None;
+        }
     }
 }
 
@@ -154,6 +213,7 @@ fn target_from_payload(payload: RowMenuPayload, position: Point<Pixels>) -> Diff
         line_text: payload.text,
         hunk_header,
         hunk_lines,
+        generation: 0,
     }
 }
 
@@ -167,8 +227,9 @@ pub(crate) fn open_diff_menu_at<V: PanelHost>(
     window: &mut Window,
     app: &mut App,
 ) {
-    let target = target_from_payload(payload, position);
+    let mut target = target_from_payload(payload, position);
     let items = diff_menu_items(&target, folded);
+    let restore = window.focused(app);
     let (popup, menu) = {
         let mut inner = host.0.borrow_mut();
         let Some(popup) = inner.popup.clone() else {
@@ -177,6 +238,7 @@ pub(crate) fn open_diff_menu_at<V: PanelHost>(
         let Some(menu) = inner.menu.clone() else {
             return;
         };
+        target.generation = inner.generation;
         inner.open = Some(target);
         (popup, menu)
     };
@@ -185,11 +247,10 @@ pub(crate) fn open_diff_menu_at<V: PanelHost>(
         cx.notify();
     });
     popup.update(app, |state, cx| {
-        state.open_at(None, None, cx);
+        state.open_at(None, restore, cx);
         cx.notify();
     });
     activate_popover(app, &popup);
-    let _ = window;
     let _ = weak.update(app, |_, cx| cx.notify());
 }
 
@@ -198,7 +259,12 @@ pub(crate) fn diff_context_menu<V: PanelHost>(
     host: &DiffMenuHost,
     folded: &FoldedHunks,
     weak: &WeakEntity<V>,
+    cx: &App,
 ) -> Option<AnyElement> {
+    host.clear_if_closed(cx);
+    if !host.popup_visible(cx) {
+        return None;
+    }
     let (popup, menu, target) = {
         let inner = host.0.borrow();
         (

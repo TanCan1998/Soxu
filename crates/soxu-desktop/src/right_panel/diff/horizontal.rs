@@ -62,6 +62,17 @@ impl SharedHScroll {
         self.offset_px.set(0.0);
     }
 
+    /// 横向滚轮 / `Shift+滚轮` 增量平移（正值向右），返回是否有可滚动范围。
+    pub(crate) fn scroll_by(&self, delta_px: f32) -> bool {
+        let max_offset = self.max_offset_px.get();
+        if max_offset <= 0.0 {
+            return false;
+        }
+        let next = (self.offset_px.get() + delta_px).clamp(0.0, max_offset);
+        self.offset_px.set(next);
+        true
+    }
+
     /// 底部唯一横向滚动条的叠加元素。
     pub(crate) fn horizontal_bar(&self) -> impl IntoElement {
         horizontal(self, &self.bar)
@@ -137,6 +148,10 @@ mod tests {
         assert_eq!(scroll.clone().offset_px(), 60.0, "克隆共享同一偏移状态");
         scroll.reset();
         assert_eq!(scroll.offset_px(), 0.0);
+        assert!(scroll.scroll_by(40.0), "有可滚动范围时必须消费横向滚轮");
+        assert_eq!(scroll.offset_px(), 40.0);
+        scroll.set_metrics(200.0, 0.0);
+        assert!(!scroll.scroll_by(40.0), "无横向溢出时不得吞掉滚轮事件");
     }
 
     #[test]

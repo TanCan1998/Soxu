@@ -420,3 +420,7 @@ impl SidebarTree {
 #[path = "tree_pinned.rs"]
 mod tree_pinned;
 use tree_pinned::*;
+
+#[cfg(test)]
+#[path = "tree_tests.rs"]
+mod tests;

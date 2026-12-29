@@ -1055,7 +1055,7 @@ fn diff_patch_horizontal_scroll_keeps_sticky_gutter_and_single_bar(cx: &mut gpui
         .debug_bounds("diff-gutter:0:both")
         .expect("旧/新行号槽必须渲染");
     let code_before = visual
-        .debug_bounds("diff-code-text:0")
+        .debug_bounds("diff-code-text:0:both")
         .expect("代码文本节点必须渲染");
     window
         .update(cx, |shell, _, cx| {
@@ -1071,7 +1071,7 @@ fn diff_patch_horizontal_scroll_keeps_sticky_gutter_and_single_bar(cx: &mut gpui
         .debug_bounds("diff-gutter:0:both")
         .expect("滚动后行号槽仍可见");
     let code_after = visual
-        .debug_bounds("diff-code-text:0")
+        .debug_bounds("diff-code-text:0:both")
         .expect("滚动后代码文本仍可测量");
     assert_eq!(
         gutter_after.origin.x, gutter_before.origin.x,
@@ -1361,4 +1361,430 @@ fn ten_thousand_line_diff_renders_only_viewport_slice(cx: &mut gpui::TestAppCont
         rendered < 200,
         "万行补丁只能渲染可视窗口切片，实际渲染 {rendered} 行"
     );
+}
+
+#[gpui::test]
+fn sidebar_context_menu_escape_restores_focus_to_trigger_row(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let picture = workspace_snapshot("esc", "w1", false);
+    let (connection, _requests) = DaemonConnection::recording();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.connection = Some(connection);
+            shell.state.expanded.insert("project:esc".to_owned());
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(picture),
+                    status: DaemonStatus {
+                        state: ConnectionState::Online,
+                        latest_seq: Some(7),
+                        last_applied: Some(7),
+                        ..DaemonStatus::default()
+                    },
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("注入工作区快照");
+    settle_frames(visual);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let row = visual
+        .debug_bounds("sidebar-row:workspace:w1")
+        .expect("工作区行必须渲染");
+    let mut trigger_focus = None;
+    for _ in 0..160 {
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        let in_row = visual
+            .debug_bounds("focused-control")
+            .is_some_and(|bounds| row.contains(&bounds.center()));
+        if in_row {
+            trigger_focus = window
+                .update(cx, |_, window, cx| window.focused(cx))
+                .expect("窗口可读");
+            break;
+        }
+    }
+    let trigger_focus = trigger_focus.expect("Tab 必须能聚焦到工作区树行");
+    visual.simulate_mouse_down(
+        row.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        row.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    settle_frames(visual);
+    assert!(
+        visual.debug_bounds("sidebar-context-menu").is_some(),
+        "右击必须打开左栏上下文菜单"
+    );
+    let popup_focus = window
+        .update(cx, |_, window, cx| window.focused(cx))
+        .expect("窗口可读");
+    assert_ne!(
+        popup_focus,
+        Some(trigger_focus.clone()),
+        "菜单打开后焦点应进入浮层"
+    );
+    visual.simulate_keystrokes("escape");
+    settle_frames(visual);
+    assert!(
+        visual.debug_bounds("sidebar-context-menu").is_none(),
+        "Esc 必须关闭左栏上下文菜单"
+    );
+    let restored = window
+        .update(cx, |_, window, cx| window.focused(cx))
+        .expect("窗口可读");
+    assert_eq!(
+        restored,
+        Some(trigger_focus),
+        "Esc 关闭左栏菜单后焦点必须归还原触发树行"
+    );
+}
+
+#[gpui::test]
+fn diff_context_menu_escape_restores_focus_to_focused_row(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let mut panel = right_panel_diff_fixture();
+    panel.diff.set_patch("@@ -1,2 +1,2 @@\n-old\n+new");
+    let (connection, _requests) = DaemonConnection::recording();
+    mount_right_panel(&window, cx, connection, panel);
+    settle_frames(visual);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let panel_area = visual.debug_bounds("right-panel").expect("右栏根已渲染");
+    visual.simulate_click(panel_area.center(), gpui::Modifiers::none());
+    settle_frames(visual);
+    let mut trigger_focus = None;
+    let mut opened = false;
+    for _ in 0..160 {
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        let before_menu = window
+            .update(cx, |_, window, cx| window.focused(cx))
+            .expect("窗口可读");
+        visual.simulate_keystrokes("shift-f10");
+        visual.run_until_parked();
+        if visual.debug_bounds("diff-context-menu").is_some() {
+            opened = true;
+            trigger_focus = before_menu;
+            break;
+        }
+    }
+    assert!(opened, "Shift+F10 必须打开补丁行上下文菜单");
+    let trigger_focus = trigger_focus.expect("打开菜单前必须存在聚焦的补丁行");
+    settle_frames(visual);
+    let popup_focus = window
+        .update(cx, |_, window, cx| window.focused(cx))
+        .expect("窗口可读");
+    assert_ne!(
+        popup_focus,
+        Some(trigger_focus.clone()),
+        "菜单打开后焦点应进入浮层"
+    );
+    visual.simulate_keystrokes("escape");
+    settle_frames(visual);
+    assert!(
+        visual.debug_bounds("diff-context-menu").is_none(),
+        "Esc 必须关闭补丁行上下文菜单"
+    );
+    let restored = window
+        .update(cx, |_, window, cx| window.focused(cx))
+        .expect("窗口可读");
+    assert_eq!(
+        restored,
+        Some(trigger_focus),
+        "Esc 关闭补丁行菜单后焦点必须归还原触发行"
+    );
+}
+
+#[gpui::test]
+fn diff_patch_shift_wheel_native_wheel_and_scrollbar_drive_horizontal_offset(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let long = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(12);
+    let mut panel = right_panel_diff_fixture();
+    panel
+        .diff
+        .set_patch(&format!("@@ -1,2 +1,2 @@\n-{long}\n+{long}"));
+    let (connection, _requests) = DaemonConnection::recording();
+    mount_right_panel(&window, cx, connection, panel);
+    settle_frames(visual);
+    fn offset(window: &gpui::WindowHandle<WorkbenchShell>, cx: &mut gpui::TestAppContext) -> f32 {
+        window
+            .update(cx, |shell, _, _| {
+                shell.state.right_panel.diff.h_scroll.offset_px()
+            })
+            .expect("读取横向偏移")
+    }
+    let row = visual.debug_bounds("diff-row:1").expect("补丁行必须渲染");
+    let pointer = row.center();
+    visual.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
+    let code_before = visual
+        .debug_bounds("diff-code-text:1:both")
+        .expect("代码文本节点必须渲染");
+    visual.simulate_event(gpui::ScrollEvent {
+        position: pointer,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+        modifiers: gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    settle_frames(visual);
+    let after_shift = offset(&window, cx);
+    assert!(
+        after_shift > 0.0,
+        "Shift+滚轮必须向右推动横向偏移：{after_shift}"
+    );
+    let code_after_shift = visual
+        .debug_bounds("diff-code-text:1:both")
+        .expect("滚动后代码文本仍可测量");
+    assert!(
+        code_after_shift.origin.x < code_before.origin.x,
+        "Shift+滚轮后代码文本必须随偏移左移"
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: pointer,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(90.0), px(0.0))),
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    settle_frames(visual);
+    let after_native = offset(&window, cx);
+    assert!(
+        after_native > after_shift,
+        "原生横向滚轮必须继续推动偏移：{after_shift} -> {after_native}"
+    );
+    window
+        .update(cx, |shell, _, cx| {
+            soxu_ui::scrollbar::HorizontalScrollable::scroll_to_x(
+                &shell.state.right_panel.diff.h_scroll,
+                px(0.0),
+            );
+            shell.right_panel.update(cx, |_, cx| cx.notify());
+        })
+        .expect("归零横向偏移");
+    settle_frames(visual);
+    assert_eq!(offset(&window, cx), 0.0, "归零后横向偏移应为 0");
+    let bar = visual
+        .debug_bounds("diff-horizontal-bar")
+        .expect("长代码行必须渲染底部横向滚动条");
+    let bar_point = gpui::point(bar.left() + bar.size.width * 0.75, bar.center().y);
+    visual.simulate_click(bar_point, gpui::Modifiers::none());
+    settle_frames(visual);
+    assert!(
+        offset(&window, cx) > 0.0,
+        "点击/拖动真实横向滚动条必须驱动共享横向偏移"
+    );
+}
+
+#[gpui::test]
+fn statusbar_cached_view_redraws_on_devices_and_magpie_route_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let statusbar_id = window
+        .update(cx, |shell, _, _| shell.statusbar.entity_id())
+        .expect("状态栏已挂载");
+    let device = |id: &str, online: bool| soxu_protocol::PairedDeviceSummary {
+        device_id: id.to_owned(),
+        device_name: format!("设备 {id}"),
+        platform: "ios".to_owned(),
+        last_seen_at: chrono::Utc::now(),
+        online,
+        revoked: false,
+    };
+    let renders_before = soxu_ui::redraw::renders(statusbar_id);
+    let mut first = refresh_fixture("statusbar-cache");
+    first.paired_devices = vec![device("d1", true), device("d2", true)];
+    let (connection, _requests) = DaemonConnection::recording();
+    inject_online_snapshot(&window, cx, connection, first, 51);
+    settle_frames(visual);
+    let renders_first = soxu_ui::redraw::renders(statusbar_id);
+    assert!(
+        renders_first > renders_before,
+        "状态栏状态从空变为有值必须触发重绘：{renders_before} -> {renders_first}"
+    );
+    window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(
+                shell.statusbar.read(cx).displayed_extras(),
+                Some((2, None)),
+                "初始设备数应为 2 在线"
+            );
+        })
+        .expect("读取状态栏投影");
+    let mut second = refresh_fixture("statusbar-cache");
+    second.paired_devices = vec![device("d1", true), device("d2", false)];
+    inject_online_snapshot(&window, cx, DaemonConnection::recording().0, second, 52);
+    settle_frames(visual);
+    let renders_second = soxu_ui::redraw::renders(statusbar_id);
+    assert!(
+        renders_second > renders_first,
+        "在线设备数变化必须击穿 .cached() 重绘：{renders_first} -> {renders_second}"
+    );
+    window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(shell.statusbar.read(cx).displayed_extras(), Some((1, None)));
+        })
+        .expect("读取状态栏投影");
+    window
+        .update(cx, |shell, _, cx| shell.sync_chrome(cx))
+        .expect("同步未变更状态");
+    settle_frames(visual);
+    assert_eq!(
+        soxu_ui::redraw::renders(statusbar_id),
+        renders_second,
+        "状态栏字段未变更时缓存视图不得重绘"
+    );
+    let diagnostics = soxu_protocol::EnvironmentDiagnostics {
+        mode: soxu_protocol::EnvironmentMode::MagpieManaged,
+        ..Default::default()
+    };
+    window
+        .update(cx, |shell, _, cx| {
+            shell.overlay_host.update(cx, |host, cx| {
+                assert!(host.apply_result(
+                    PendingRequestKind::EnvironmentDiagnostics,
+                    None,
+                    &RpcResultData::EnvironmentDiagnostics(diagnostics),
+                    cx,
+                ));
+            });
+            shell.sync_chrome(cx);
+        })
+        .expect("应用环境诊断");
+    settle_frames(visual);
+    let renders_route = soxu_ui::redraw::renders(statusbar_id);
+    assert!(
+        renders_route > renders_second,
+        "Magpie 路由状态变化必须触发状态栏重绘：{renders_second} -> {renders_route}"
+    );
+    window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(
+                shell.statusbar.read(cx).displayed_extras(),
+                Some((1, Some(true)))
+            );
+        })
+        .expect("读取状态栏路由投影");
+}
+
+#[gpui::test]
+fn statusbar_devices_and_route_activate_with_keyboard_enter_and_space(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let snapshot = refresh_fixture("statusbar-keys");
+    let (connection, _requests) = DaemonConnection::recording();
+    inject_online_snapshot(&window, cx, connection, snapshot, 61);
+    settle_frames(visual);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (devices_focus, route_focus) = window
+        .update(cx, |shell, _, cx| {
+            let view = shell.statusbar.read(cx);
+            (view.devices_focus(), view.route_focus())
+        })
+        .expect("读取状态栏焦点句柄");
+    let focused_is = |visual: &mut gpui::VisualTestContext, target: &gpui::FocusHandle| {
+        visual.update(|window, cx| window.focused(cx).as_ref() == Some(target))
+    };
+    let mut reached_devices = false;
+    for _ in 0..512 {
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        if focused_is(visual, &devices_focus) {
+            reached_devices = true;
+            break;
+        }
+    }
+    assert!(reached_devices, "Tab 必须能聚焦到状态栏设备计数项");
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(
+                shell.state.overlay.modals().kind(),
+                Some(crate::modals::ModalKind::Pairing),
+                "Enter 必须打开设备配对模态"
+            );
+        })
+        .expect("检查配对模态");
+    visual.simulate_keystrokes("escape");
+    settle_frames(visual);
+    window
+        .update(cx, |shell, window, cx| {
+            assert_eq!(
+                shell.state.overlay.modals().kind(),
+                None,
+                "Esc 必须关闭配对模态"
+            );
+            shell.root_focus.focus(window, cx);
+        })
+        .expect("重置壳层根焦点");
+    settle_frames(visual);
+    let mut reached_route = false;
+    for _ in 0..512 {
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        if focused_is(visual, &route_focus) {
+            reached_route = true;
+            break;
+        }
+    }
+    assert!(reached_route, "Tab 必须能聚焦到状态栏 Magpie 路由项");
+    visual.simulate_keystrokes("space");
+    settle_frames(visual);
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(
+                shell.state.overlay.modals().kind(),
+                Some(crate::modals::ModalKind::Inspector),
+                "Space 必须打开路由检查模态"
+            );
+        })
+        .expect("检查路由模态");
 }

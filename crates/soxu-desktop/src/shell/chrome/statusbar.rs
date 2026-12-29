@@ -6,8 +6,8 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
 use gpui::{
-    Context, Div, IntoElement, ParentElement, Render, SharedString, Stateful, Styled, Window, div,
-    prelude::*,
+    Context, Div, FocusHandle, IntoElement, ParentElement, Render, SharedString, Stateful, Styled,
+    Window, div, prelude::*,
 };
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, StatusDot};
@@ -24,6 +24,8 @@ pub(in crate::shell) struct StatusbarState {
     requests: usize,
     latest_seq: Option<u64>,
     palette: Palette,
+    online_devices: usize,
+    magpie_managed: Option<bool>,
 }
 
 impl StatusbarState {
@@ -32,6 +34,8 @@ impl StatusbarState {
         i18n: &crate::i18n::I18n,
         requests: usize,
         palette: Palette,
+        online_devices: usize,
+        magpie_managed: Option<bool>,
     ) -> Self {
         Self {
             state: status.state.clone(),
@@ -40,6 +44,8 @@ impl StatusbarState {
             requests,
             latest_seq: status.latest_seq,
             palette,
+            online_devices,
+            magpie_managed,
         }
     }
 }
@@ -47,17 +53,20 @@ impl StatusbarState {
 pub(in crate::shell) struct StatusbarView {
     actions: ChromeActions,
     state: Option<StatusbarState>,
-    online_devices: usize,
-    magpie_managed: Option<bool>,
+    devices_focus: FocusHandle,
+    route_focus: FocusHandle,
+    seq_focus: FocusHandle,
 }
 
 impl StatusbarView {
-    pub(in crate::shell) fn new(actions: ChromeActions) -> Self {
+    pub(in crate::shell) fn new(actions: ChromeActions, cx: &mut Context<Self>) -> Self {
+        let tab_stop = || cx.focus_handle().tab_stop(true).tab_index(0);
         Self {
             actions,
             state: None,
-            online_devices: 0,
-            magpie_managed: None,
+            devices_focus: tab_stop(),
+            route_focus: tab_stop(),
+            seq_focus: tab_stop(),
         }
     }
 
@@ -71,33 +80,28 @@ impl StatusbarView {
         self.state.as_ref().map(|state| state.message.as_str())
     }
 
+    #[cfg(test)]
+    pub(in crate::shell) fn displayed_extras(&self) -> Option<(usize, Option<bool>)> {
+        self.state
+            .as_ref()
+            .map(|state| (state.online_devices, state.magpie_managed))
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn devices_focus(&self) -> FocusHandle {
+        self.devices_focus.clone()
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn route_focus(&self) -> FocusHandle {
+        self.route_focus.clone()
+    }
+
     pub(in crate::shell) fn sync(&mut self, state: StatusbarState, cx: &mut Context<Self>) {
         if self.state.as_ref() != Some(&state) {
             self.state = Some(state);
             cx.notify();
         }
-    }
-
-    fn shell_extras(&mut self, cx: &mut Context<Self>) -> (usize, Option<bool>) {
-        let Some(shell) = self.actions.shell() else {
-            return (self.online_devices, self.magpie_managed);
-        };
-        let devices = shell
-            .read(cx)
-            .daemon
-            .projection
-            .snapshot()
-            .map_or(0, |snapshot| {
-                snapshot
-                    .paired_devices
-                    .iter()
-                    .filter(|device| device.online && !device.revoked)
-                    .count()
-            });
-        let magpie = shell.read(cx).overlay_host.read(cx).magpie_managed();
-        self.online_devices = devices;
-        self.magpie_managed = magpie;
-        (devices, magpie)
     }
 }
 
@@ -105,6 +109,7 @@ fn status_action_item(
     id: &'static str,
     label: SharedString,
     palette: &Palette,
+    focus: &FocusHandle,
     action: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let hover = palette.interaction_hover;
@@ -116,7 +121,7 @@ fn status_action_item(
         .debug_selector(move || debug.to_owned())
         .role(gpui::Role::Button)
         .a11y_button(label_for_aria)
-        .tab_index(0)
+        .track_focus(focus)
         .cursor_pointer()
         .flex_none()
         .px(sp(spacing::SPACE_1_PX))
@@ -142,10 +147,11 @@ impl Render for StatusbarView {
     fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         soxu_ui::redraw::drawing(_cx.entity_id());
-        let (online_devices, magpie_managed) = self.shell_extras(_cx);
         let Some(state) = self.state.as_ref() else {
             return div();
         };
+        let online_devices = state.online_devices;
+        let magpie_managed = state.magpie_managed;
         let palette = state.palette;
         let tone = match state.state {
             ConnectionState::Offline => BadgeTone::Danger,
@@ -192,6 +198,7 @@ impl Render for StatusbarView {
             "statusbar-devices",
             device_label,
             &palette,
+            &self.devices_focus,
             self.actions
                 .control(WorkbenchAction::OpenModal(ModalKind::Pairing)),
         );
@@ -199,6 +206,7 @@ impl Render for StatusbarView {
             "statusbar-route",
             route_label(magpie_managed),
             &palette,
+            &self.route_focus,
             self.actions
                 .control(WorkbenchAction::OpenModal(ModalKind::Inspector)),
         );
@@ -207,6 +215,7 @@ impl Render for StatusbarView {
                 "statusbar-seq",
                 SharedString::from(copy::event_sequence(seq)),
                 &palette,
+                &self.seq_focus,
                 self.actions
                     .control(WorkbenchAction::OpenModal(ModalKind::Inspector)),
             )

@@ -75,7 +75,7 @@ struct TabRenderCtx<'a, V: WorkbenchHost> {
 }
 
 type TabClickHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
-type TabMenuOpenHandler = std::rc::Rc<dyn Fn(Point<gpui::Pixels>, &mut App)>;
+type TabMenuOpenHandler = std::rc::Rc<dyn Fn(Point<gpui::Pixels>, &mut Window, &mut App)>;
 
 struct TabSurface<'a> {
     tab: &'a SessionTab,
@@ -146,14 +146,15 @@ fn tab_surface(surface: TabSurface<'_>) -> Div {
                 .key_stop(focus_color)
                 .tab_stop(true)
                 .on_activate(move |window, cx| select(window, cx))
-                .on_aux_click(move |event, _window, cx| {
+                .on_aux_click(move |event, window, cx| {
                     cx.stop_propagation();
-                    aux_menu(event.position(), cx);
+                    aux_menu(event.position(), window, cx);
                 })
                 .on_key_down(move |event, window, cx| {
                     if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
                         cx.stop_propagation();
-                        key_menu(window.mouse_position(), cx);
+                        let position = window.mouse_position();
+                        key_menu(position, window, cx);
                     }
                 })
                 .hover(move |style| style.bg(hover))
@@ -236,7 +237,7 @@ fn render_tab<V: WorkbenchHost>(
     let open_ids = others;
     let open_session = session_id.clone();
     let open_title = title.clone();
-    let open_menu: TabMenuOpenHandler = std::rc::Rc::new(move |position, cx| {
+    let open_menu: TabMenuOpenHandler = std::rc::Rc::new(move |position, window, cx| {
         open_tab_context_menu(
             TabMenuRequest {
                 i18n: &open_i18n,
@@ -247,6 +248,7 @@ fn render_tab<V: WorkbenchHost>(
                 selected,
                 others: open_ids.clone(),
                 position,
+                restore: window.focused(cx),
             },
             cx,
         );
@@ -301,7 +303,13 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         menu: cx.new(|_| MenuState::new()),
         target: None,
         others: Vec::new(),
+        popup_sub: None,
     });
+    if menu_state.read(cx).popup_sub.is_none() {
+        let popup = menu_state.read(cx).popup.clone();
+        let popup_sub = cx.observe(&popup, |_, _, cx| cx.notify());
+        menu_state.update(cx, |state, _| state.popup_sub = Some(popup_sub));
+    }
     let weak = cx.weak_entity();
     let chrome = tab_strip_chrome(palette);
     let active = tabs.active_id().map(str::to_owned);
@@ -310,6 +318,24 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         .iter()
         .map(|tab| tab.session_id.clone())
         .collect();
+    let menu_visible = {
+        let state = menu_state.read(cx);
+        let popup = state.popup.read(cx);
+        popup.is_open() || popup.is_leaving()
+    };
+    let target_missing = menu_state
+        .read(cx)
+        .target
+        .as_ref()
+        .is_some_and(|target| !all_ids.contains(&target.session_id));
+    if target_missing && menu_visible {
+        let popup = menu_state.read(cx).popup.clone();
+        popup.update(cx, |popup, cx| popup.begin_close(cx));
+    } else if !menu_visible {
+        menu_state.update(cx, |state, _| {
+            state.target = None;
+        });
+    }
     let render_ctx = TabRenderCtx {
         chrome,
         palette,

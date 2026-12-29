@@ -55,9 +55,18 @@ pub(crate) fn gutter_background(kind: DiffLineKind, palette: &Palette) -> Option
     Some(translucent_hsla(token))
 }
 
+fn side_tag(side: Option<DiffSide>) -> &'static str {
+    match side {
+        None => "both",
+        Some(DiffSide::Old) => "old",
+        Some(DiffSide::New) => "new",
+    }
+}
+
 /// 正文采用高对比文本色，增删由行底色及正负标记区分；长行由底部横向滚动条平移。
 fn code_line(
     line: &DiffLine,
+    side: Option<DiffSide>,
     palette: &Palette,
     offset_px: f32,
     row_index: usize,
@@ -73,9 +82,14 @@ fn code_line(
             palette.text_primary
         }
     };
+    let tag = side_tag(side);
+    let line_id = SharedString::from(format!("diff-code-line:{row_index}:{tag}"));
+    let line_selector = SharedString::from(format!("diff-code-line:{row_index}:{tag}"));
+    let text_id = SharedString::from(format!("diff-code-text:{row_index}:{tag}"));
+    let text_selector = SharedString::from(format!("diff-code-text:{row_index}:{tag}"));
     div()
-        .id(("diff-code-line", row_index))
-        .debug_selector(move || format!("diff-code-line:{row_index}"))
+        .id(line_id)
+        .debug_selector(move || line_selector.to_string())
         .a11y(gpui::Role::Label, text.clone())
         .flex_1()
         .min_w_0()
@@ -90,8 +104,8 @@ fn code_line(
         .pr(px(widgets::SCROLLBAR_SAFE_RIGHT_PX))
         .child(
             div()
-                .id(("diff-code-text", row_index))
-                .debug_selector(move || format!("diff-code-text:{row_index}"))
+                .id(text_id)
+                .debug_selector(move || text_selector.to_string())
                 .relative()
                 .left(px(-offset_px))
                 .flex_none()
@@ -119,11 +133,7 @@ fn line_cell(
     let show_line_numbers = typography.show_line_numbers;
     let (_, gutter_color) = row_style(line, palette);
     let gutter_bg = gutter_background(line.kind, palette);
-    let side_tag = match side {
-        None => "both",
-        Some(DiffSide::Old) => "old",
-        Some(DiffSide::New) => "new",
-    };
+    let side_tag = side_tag(side);
     let numbers = match side {
         None => vec![line.old_gutter(), line.new_gutter()],
         Some(side) => vec![format_gutter(line.line_on(side))],
@@ -144,9 +154,11 @@ fn line_cell(
     });
     let mut cell = div().flex().items_center().flex_1().min_w_0();
     if show_line_numbers {
+        let gutter_id = SharedString::from(format!("diff-gutter:{row_index}:{side_tag}"));
+        let gutter_selector = SharedString::from(format!("diff-gutter:{row_index}:{side_tag}"));
         let mut gutter = div()
-            .id(("diff-gutter", row_index))
-            .debug_selector(move || format!("diff-gutter:{row_index}:{side_tag}"))
+            .id(gutter_id)
+            .debug_selector(move || gutter_selector.to_string())
             .flex()
             .flex_none()
             .w(px(gutter_width))
@@ -174,7 +186,7 @@ fn line_cell(
             .text_color(gutter_color)
             .child(line.kind.marker()),
     )
-    .child(code_line(line, palette, offset_px, row_index, cx))
+    .child(code_line(line, side, palette, offset_px, row_index, cx))
 }
 
 fn annotation_badge(key: AnnotationKey, palette: &Palette, click: RowClick) -> impl IntoElement {
@@ -350,6 +362,8 @@ pub(crate) fn patch_row(
         .w_full()
         .h(px(DIFF_ROW_HEIGHT_PX))
         .min_w_0()
+        .border_1()
+        .border_color(gpui::transparent_black())
         .child(line_cell(
             line,
             None,
@@ -396,9 +410,12 @@ pub(crate) fn split_row(
         .id(("diff-split-row", row_index))
         .debug_selector(move || format!("diff-split-row:{row_index}"))
         .flex()
+        .items_center()
         .w_full()
         .h(px(DIFF_ROW_HEIGHT_PX))
-        .min_w_0();
+        .min_w_0()
+        .border_1()
+        .border_color(gpui::transparent_black());
     if let Some(payload) = default_payload {
         row = attach_key_menu(row, &focus, payload, context.menu, context.palette);
     }
@@ -414,6 +431,7 @@ pub(crate) fn split_row(
             .flex()
             .items_center()
             .flex_1()
+            .h(px(DIFF_ROW_HEIGHT_PX))
             .min_w_0()
             .when(side == DiffSide::Old, |half| {
                 half.border_r_1()

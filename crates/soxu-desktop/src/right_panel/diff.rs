@@ -6,6 +6,7 @@ pub(crate) mod horizontal;
 pub(crate) mod menu;
 pub mod model;
 pub mod parse;
+mod patch_cache;
 mod patch_view;
 pub mod rows;
 pub mod split;

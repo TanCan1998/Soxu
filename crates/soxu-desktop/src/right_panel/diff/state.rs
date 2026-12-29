@@ -18,7 +18,7 @@ impl crate::right_panel::diff::model::DiffState {
     fn reset_view_interaction(&self) {
         self.folded_hunks.clear();
         self.h_scroll.reset();
-        self.menu.reset();
+        self.menu.invalidate();
     }
 
     /// 单文件是否命中当前 `/` 过滤词（大小写不敏感子串）。
@@ -164,6 +164,7 @@ impl crate::right_panel::diff::model::DiffState {
             self.cancel_annotation();
             self.selected = None;
             self.parsed = ParsedDiff::default();
+            self.menu.invalidate();
             return;
         }
         let current = self.filtered_position().unwrap_or(0);
@@ -248,6 +249,7 @@ impl crate::right_panel::diff::model::DiffState {
     /// 登记一次新的列表请求：进入加载态，并作废此前的列表/补丁请求。
     pub fn begin_list(&mut self, token: Option<DiffListToken>) {
         self.cancel_annotation();
+        self.menu.invalidate();
         self.load = DiffLoadState::Loading;
         self.list_token = token;
         self.review_token = None;
@@ -293,6 +295,7 @@ impl crate::right_panel::diff::model::DiffState {
             return false;
         }
         self.load = DiffLoadState::Ready;
+        self.menu.invalidate();
         let (notice, notice_source) =
             notice.map_or((None, None), |(text, source)| (Some(text), source));
         self.notice = notice;

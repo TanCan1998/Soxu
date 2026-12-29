@@ -1,6 +1,9 @@
 //! 页签上下文菜单：条目构造、打开与选择（从 `tab_strip.rs` 拆分，保持渲染文件 ≤ 500 行）。
 
-use gpui::{App, ClipboardItem, Context, ElementId, Entity, IntoElement, Point, WeakEntity};
+use gpui::{
+    App, ClipboardItem, Context, ElementId, Entity, FocusHandle, IntoElement, Point, Subscription,
+    WeakEntity,
+};
 use soxu_ui::Icon as IconName;
 use soxu_ui::popup::{ContextMenu, MenuItem, MenuState, PopupState, activate_popover};
 
@@ -29,6 +32,7 @@ pub(super) struct TabMenuState {
     pub(super) menu: Entity<MenuState>,
     pub(super) target: Option<TabMenuTarget>,
     pub(super) others: Vec<String>,
+    pub(super) popup_sub: Option<Subscription>,
 }
 
 pub(super) fn element_id_name(id: &ElementId) -> Option<&str> {
@@ -40,9 +44,7 @@ pub(super) fn element_id_name(id: &ElementId) -> Option<&str> {
 
 fn tab_menu_items(i18n: &I18n, target: &TabMenuTarget, has_others: bool) -> Vec<MenuItem> {
     vec![
-        MenuItem::entry(CLOSE_ID, i18n.msg(MsgKey::TabsCloseTab))
-            .icon(IconName::X)
-            .kbd(i18n.msg(MsgKey::LegacyE2ShortcutCloseTab)),
+        MenuItem::entry(CLOSE_ID, i18n.msg(MsgKey::TabsCloseTab)).icon(IconName::X),
         MenuItem::entry(CLOSE_OTHERS_ID, i18n.msg(MsgKey::ShellWindowClose))
             .icon(IconName::Archive)
             .disabled(!has_others),
@@ -63,6 +65,7 @@ pub(super) struct TabMenuRequest<'a, V: WorkbenchHost> {
     pub(super) selected: bool,
     pub(super) others: Vec<String>,
     pub(super) position: Point<gpui::Pixels>,
+    pub(super) restore: Option<FocusHandle>,
 }
 
 pub(super) fn open_tab_context_menu<V: WorkbenchHost>(
@@ -76,6 +79,7 @@ pub(super) fn open_tab_context_menu<V: WorkbenchHost>(
         selected: request.selected,
     };
     let items = tab_menu_items(request.i18n, &target, !request.others.is_empty());
+    let restore = request.restore;
     request.menu_state.update(cx, |state, cx| {
         state.target = Some(target);
         state.others = request.others.clone();
@@ -84,7 +88,7 @@ pub(super) fn open_tab_context_menu<V: WorkbenchHost>(
             cx.notify();
         });
         state.popup.update(cx, |popup, cx| {
-            popup.open_at(None, None, cx);
+            popup.open_at(None, restore, cx);
             cx.notify();
         });
         activate_popover(cx, &state.popup);
@@ -99,6 +103,14 @@ pub(super) fn render_tab_context_menu<V: WorkbenchHost>(
     i18n: &I18n,
     cx: &Context<V>,
 ) -> Option<gpui::AnyElement> {
+    let visible = {
+        let state = menu_state.read(cx);
+        let popup = state.popup.read(cx);
+        popup.is_open() || popup.is_leaving()
+    };
+    if !visible {
+        return None;
+    }
     let (popup, menu, target, others) = {
         let state = menu_state.read(cx);
         (

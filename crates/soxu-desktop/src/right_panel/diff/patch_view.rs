@@ -2,16 +2,16 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, Div, WeakEntity, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Context, Div, ScrollEvent, WeakEntity, div, prelude::*, px, uniform_list};
 
 use super::annotations::{AnnotationKey, AnnotationTarget};
-use super::horizontal::max_line_width_px;
+use super::horizontal::SharedHScroll;
 use super::menu::{RowMenuHandler, diff_context_menu, open_diff_menu_at};
 use super::model::{DiffBase, DiffState, DiffViewMode};
-use super::parse::{DiffLine, DiffSide, gutter_digits_for_lines, gutter_width_px};
+use super::parse::{DiffLine, DiffSide, gutter_width_px};
+use super::patch_cache::PatchRow;
 use super::rows::{RowActions, RowContext, RowInput, SplitCell, patch_row, split_row};
-use super::split::{SplitRow, split_rows};
-use super::virtualize::{hidden_line_flags, hunk_ranges};
+use super::split::SplitRow;
 use crate::right_panel::{PanelHost, RightPanelCommand, RightPanelState, ScrollSet, weak_cmd};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{spacing, typography};
@@ -63,53 +63,12 @@ impl PatchAnnotations {
     }
 }
 
-/// 可见补丁行：统一行下标，或 Split 配对后的整行/双栏行。
-enum PatchRow {
-    Unified(usize),
-    Split(SplitRow),
-}
-
-fn build_visible_rows(lines: &[DiffLine], hidden: &[bool], split: bool) -> Vec<PatchRow> {
-    if split {
-        return split_rows(lines)
-            .into_iter()
-            .filter_map(|row| match row {
-                SplitRow::Span(index) => Some(PatchRow::Split(SplitRow::Span(index))),
-                SplitRow::Pair { left, right } => {
-                    let visible = left.is_some_and(|index| !hidden[index])
-                        || right.is_some_and(|index| !hidden[index]);
-                    visible.then_some(PatchRow::Split(SplitRow::Pair { left, right }))
-                }
-            })
-            .collect();
-    }
-    (0..lines.len())
-        .filter(|index| !hidden[*index])
-        .map(PatchRow::Unified)
-        .collect()
-}
-
 fn code_viewport_width(panel_width: f32, gutter_width: f32, split: bool) -> f32 {
     if split {
         (panel_width / 2.0 - gutter_width - spacing::SPACE_3_PX).max(0.0)
     } else {
         (panel_width - gutter_width - spacing::SPACE_3_PX).max(0.0)
     }
-}
-
-fn visible_patch_rows(
-    diff: &DiffState,
-    lines: &[DiffLine],
-    split: bool,
-) -> (Rc<Vec<PatchRow>>, Vec<bool>) {
-    let ranges = hunk_ranges(lines);
-    let folded = diff.folded_hunks.snapshot();
-    let hidden = hidden_line_flags(lines, &ranges, &folded);
-    let visible_flags: Vec<bool> = hidden.iter().map(|flag| !flag).collect();
-    (
-        Rc::new(build_visible_rows(lines, &hidden, split)),
-        visible_flags,
-    )
 }
 
 fn build_patch_annotations(diff: &DiffState) -> PatchAnnotations {
@@ -213,7 +172,29 @@ fn build_row_elements<V: PanelHost>(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+fn patch_scroll_handler<V: PanelHost>(
+    scroll: SharedHScroll,
+    weak: WeakEntity<V>,
+) -> impl Fn(&ScrollEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    move |event, window, cx| {
+        let delta = event.delta.pixel_delta(window.line_height());
+        let dx = delta.x.as_f32();
+        let dy = delta.y.as_f32();
+        let step = if dx.abs() > f32::EPSILON && dx.abs() >= dy.abs() {
+            dx
+        } else if event.modifiers.shift && dy.abs() > f32::EPSILON {
+            -dy
+        } else {
+            0.0
+        };
+        if step == 0.0 || !scroll.scroll_by(step) {
+            return;
+        }
+        cx.stop_propagation();
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    }
+}
+
 pub(super) fn patch_list<V: PanelHost>(
     state: &RightPanelState,
     palette: &Palette,
@@ -224,34 +205,36 @@ pub(super) fn patch_list<V: PanelHost>(
     let diff = &state.diff;
     let split = diff.effective_mode(panel_width) == DiffViewMode::Split;
     let lines = diff.parsed.lines.clone();
-    let ranges = Rc::new(hunk_ranges(&lines));
-    let (visible_rows, visible_flags) = visible_patch_rows(diff, &lines, split);
-    let gutter_digits = gutter_digits_for_lines(&lines);
     let fonts = soxu_ui::theme::typography::current(cx);
+    let frame = diff.layout.frame(
+        &lines,
+        split,
+        &diff.folded_hunks,
+        fonts.code_size_px,
+        fonts.tab_width(),
+    );
+    let gutter_digits = frame.gutter_digits;
     let gutter_width = if fonts.show_line_numbers {
         gutter_width_px(gutter_digits, fonts.code_size_px, if split { 1 } else { 2 })
     } else {
         0.0
     };
     let viewport_width = code_viewport_width(panel_width, gutter_width, split);
-    let content_width = max_line_width_px(
-        &lines,
-        &visible_flags,
-        fonts.code_size_px,
-        fonts.tab_width(),
-    );
     diff.h_scroll
-        .set_metrics(viewport_width, content_width - viewport_width);
+        .set_metrics(viewport_width, frame.content_width - viewport_width);
     let offset_px = diff.h_scroll.offset_px();
     let path = diff.selected_path().map(str::to_owned);
     let _ = diff.menu.ensure_entities(cx);
+    diff.menu.reset_if_stale(cx);
     let weak = cx.weak_entity();
     let handler = row_menu_handler(diff, &weak);
     let annotations = build_patch_annotations(diff);
     let palette = *palette;
-    let menu = diff_context_menu(&diff.menu, &diff.folded_hunks, &weak);
+    let menu = diff_context_menu(&diff.menu, &diff.folded_hunks, &weak, cx);
+    let hunk_ranges = frame.hunk_ranges;
+    let visible_rows = frame.visible_rows;
     let count = visible_rows.len();
-    let weak_rows = weak;
+    let weak_rows = weak.clone();
     let list = uniform_list(
         "diff-patch-list",
         count,
@@ -261,7 +244,7 @@ pub(super) fn patch_list<V: PanelHost>(
                 gutter_digits,
                 offset_px,
                 path: path.as_deref(),
-                hunk_ranges: &ranges,
+                hunk_ranges: &hunk_ranges,
                 menu: &handler,
             };
             build_row_elements(
@@ -293,6 +276,7 @@ pub(super) fn patch_list<V: PanelHost>(
         .bg(palette.surface_canvas)
         .font_family(fonts.effective_code_family())
         .font_features(fonts.code_font_features())
+        .on_scroll(patch_scroll_handler(diff.h_scroll.clone(), weak.clone()))
         .child(
             div()
                 .relative()

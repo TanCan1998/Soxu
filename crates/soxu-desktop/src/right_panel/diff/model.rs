@@ -7,6 +7,7 @@ use crate::i18n::right_panel_text as copy;
 use crate::right_panel::diff::annotations::{Annotation, AnnotationTarget};
 use crate::right_panel::diff::horizontal::SharedHScroll;
 use crate::right_panel::diff::menu::DiffMenuHost;
+use crate::right_panel::diff::patch_cache::PatchLayoutCache;
 use crate::right_panel::diff::virtualize::FoldedHunks;
 use crate::right_panel::diff::{DiffListToken, DiffReviewToken, ParsedDiff, PatchState};
 use crate::right_panel::widgets::RightPanelEmpty;
@@ -331,6 +332,8 @@ pub struct DiffState {
     pub(crate) folded_hunks: FoldedHunks,
     /// 补丁区共享横向滚动状态（底部唯一横向滚动条 + 行内代码平移）。
     pub(crate) h_scroll: SharedHScroll,
+    /// 补丁布局缓存（仅文本/折叠/模式/字号变化时重算可见行与内容宽度）。
+    pub(crate) layout: PatchLayoutCache,
     /// 补丁行右键上下文菜单宿主状态。
     pub(crate) menu: DiffMenuHost,
 }
@@ -377,6 +380,7 @@ impl Default for DiffState {
             annotation_target: None,
             folded_hunks: FoldedHunks::new(),
             h_scroll: SharedHScroll::default(),
+            layout: PatchLayoutCache::default(),
             menu: DiffMenuHost::default(),
         }
     }

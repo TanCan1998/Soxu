@@ -3,17 +3,22 @@
 //! 视图只把可视窗口切片交给 `uniform_list` 渲染；折叠块（hunk）状态以头行下标集合表达，
 //! 隐藏行在展开列表与 Split 配对前统一过滤，保证万行补丁滚动帧只构建可见切片。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::parse::{DiffLine, DiffLineKind};
 
 /// 视口切片上下额外保留的缓冲行（滚轮快速滚动时避免露出空白）。
+#[cfg(test)]
 pub const VIRTUAL_SLICE_BUFFER_ROWS: usize = 4;
 
 /// 纯函数：按滚动偏移与视口高度计算应当渲染的行区间（含前后缓冲）。
+///
+/// 生产路径由 `uniform_list` 原生按视口裁剪，仅保留为虚拟化切片口径的回归参照。
+#[cfg(test)]
 pub fn viewport_row_slice(
     total_rows: usize,
     scroll_top_px: f32,
@@ -77,8 +82,22 @@ pub fn hidden_line_flags(
 }
 
 /// 折叠区段集合：以区段头行下标为键，支持跨视图共享（Rc）与 O(log n) 查询。
-#[derive(Clone, Default, Debug, PartialEq, Eq)]
-pub struct FoldedHunks(Rc<RefCell<BTreeSet<usize>>>);
+///
+/// `version` 在每次折叠/展开/清空时递增，供补丁布局缓存做 O(1) 脏比对，
+/// 避免滚动帧反复克隆折叠集重算全部可见行。
+#[derive(Clone, Default, Debug)]
+pub struct FoldedHunks {
+    folded: Rc<RefCell<BTreeSet<usize>>>,
+    version: Rc<Cell<u64>>,
+}
+
+impl PartialEq for FoldedHunks {
+    fn eq(&self, other: &Self) -> bool {
+        *self.folded.borrow() == *other.folded.borrow()
+    }
+}
+
+impl Eq for FoldedHunks {}
 
 impl FoldedHunks {
     /// 空折叠集合。
@@ -88,29 +107,42 @@ impl FoldedHunks {
 
     /// 当前是否折叠了给定区段头。
     pub fn contains(&self, header_line_index: usize) -> bool {
-        self.0.borrow().contains(&header_line_index)
+        self.folded.borrow().contains(&header_line_index)
+    }
+
+    /// 折叠状态版本号；任何变更都会递增。
+    pub fn version(&self) -> u64 {
+        self.version.get()
     }
 
     /// 切换折叠状态，返回切换后的状态（`true` = 已折叠）。
     pub fn toggle(&self, header_line_index: usize) -> bool {
-        let mut folded = self.0.borrow_mut();
-        if folded.contains(&header_line_index) {
+        let mut folded = self.folded.borrow_mut();
+        let now_folded = if folded.contains(&header_line_index) {
             folded.remove(&header_line_index);
             false
         } else {
             folded.insert(header_line_index);
             true
-        }
+        };
+        drop(folded);
+        self.version.set(self.version.get().wrapping_add(1));
+        now_folded
     }
 
     /// 清空全部折叠（切换文件/基准/工作区时调用）。
     pub fn clear(&self) {
-        self.0.borrow_mut().clear();
+        let mut folded = self.folded.borrow_mut();
+        if !folded.is_empty() {
+            folded.clear();
+            drop(folded);
+            self.version.set(self.version.get().wrapping_add(1));
+        }
     }
 
-    /// 当前折叠集合的快照（渲染帧内使用，避免跨事件回调持有借用）。
+    /// 当前折叠集合的快照（仅在布局缓存失效重算时调用，避免每帧克隆）。
     pub fn snapshot(&self) -> BTreeSet<usize> {
-        self.0.borrow().clone()
+        self.folded.borrow().clone()
     }
 }
 

@@ -1,7 +1,7 @@
 //! 左栏上下文菜单与置顶状态实现（从 `sidebar_rows.rs` 拆分，保持渲染文件 ≤ 500 行）。
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, ElementId, Entity, IntoElement, Pixels, Point,
+    AnyElement, ClipboardItem, Context, ElementId, Entity, FocusHandle, IntoElement, Pixels, Point,
     SharedString, WeakEntity,
 };
 use soxu_ui::Icon;
@@ -225,12 +225,13 @@ pub(super) fn render_context_menu(
 }
 
 impl SidebarView {
-    /// 打开树行上下文菜单并取焦到浮层。
+    /// 打开树行上下文菜单并取焦到浮层，记录原焦点供关闭后归还。
     pub(super) fn open_context_menu(
         &mut self,
         row: SidebarRow,
         pinned: bool,
         position: Point<Pixels>,
+        restore: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
         let items = menu_items(&row, pinned);
@@ -244,11 +245,32 @@ impl SidebarView {
             cx.notify();
         });
         self.popup.update(cx, |popup, cx| {
-            popup.open_at(None, None, cx);
+            popup.open_at(None, restore, cx);
             cx.notify();
         });
         activate_popover(cx, &self.popup);
         cx.notify();
+    }
+
+    /// 列表刷新或目标节点被移除时正常退场清算（保留目标直到 `finish_close`）。
+    pub(super) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        let popup = self.popup.read(cx);
+        if popup.is_open() || popup.is_leaving() {
+            self.popup.update(cx, |popup, cx| popup.begin_close(cx));
+        }
+    }
+
+    /// 浮层是否仍可见（打开或退场中）。
+    pub(super) fn menu_visible(&self, cx: &Context<Self>) -> bool {
+        let popup = self.popup.read(cx);
+        popup.is_open() || popup.is_leaving()
+    }
+
+    /// 退场清算完成后清空陈旧菜单目标。
+    pub(super) fn clear_closed_menu_target(&mut self, cx: &Context<Self>) {
+        if self.menu_target.is_some() && !self.menu_visible(cx) {
+            self.menu_target = None;
+        }
     }
 
     /// 切换工作区置顶状态（即时重排左栏顶部「已置顶」分区）。
@@ -270,24 +292,97 @@ impl SidebarView {
         self.pinned.push(row);
     }
 
-    /// 快照刷新后同步已置顶行的最新状态（保持置顶区顺序不变）。
+    /// 快照刷新后同步已置顶行的最新状态（保持置顶区顺序不变），并剔除已归档或已删除项。
     pub(super) fn sync_pinned(&mut self, rows: &[SidebarRow]) {
-        for pinned in &mut self.pinned {
-            let Some(id) = workspace_id(pinned).map(str::to_owned) else {
-                continue;
-            };
-            if let Some(fresh) = rows
-                .iter()
-                .find(|row| workspace_id(row) == Some(id.as_str()))
-            {
-                let mut replaced = fresh.clone();
-                replaced.depth = 0;
-                *pinned = replaced;
-            }
-        }
+        self.pinned = sync_pinned_rows(rows, std::mem::take(&mut self.pinned));
     }
+}
+
+/// 仅保留快照中仍存在且未归档的工作区置顶行，防止僵尸项同时出现在「已置顶」与「已归档」。
+pub(super) fn sync_pinned_rows(rows: &[SidebarRow], pinned: Vec<SidebarRow>) -> Vec<SidebarRow> {
+    let mut kept = Vec::with_capacity(pinned.len());
+    for row in pinned {
+        let Some(id) = workspace_id(&row).map(str::to_owned) else {
+            continue;
+        };
+        let Some(fresh) = rows
+            .iter()
+            .find(|candidate| workspace_id(candidate) == Some(id.as_str()) && !candidate.archived)
+        else {
+            continue;
+        };
+        let mut replaced = fresh.clone();
+        replaced.depth = 0;
+        kept.push(replaced);
+    }
+    kept
 }
 
 fn workspace_id_of(row: &SidebarRow) -> Option<&str> {
     workspace_id(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tabs::TabStatus;
+
+    fn workspace_row(workspace_id: &str, label: &str, archived: bool) -> SidebarRow {
+        SidebarRow {
+            kind: SidebarRowKind::Workspace {
+                workspace_id: workspace_id.to_owned(),
+                project_id: "project".to_owned(),
+            },
+            label: label.to_owned(),
+            subtitle: None,
+            intent: None,
+            status: TabStatus::Idle,
+            depth: 1,
+            expandable: false,
+            expanded: false,
+            badge: None,
+            active: false,
+            archived,
+            needs_recovery: false,
+            recovery_reason: None,
+        }
+    }
+
+    fn archived_workspace_row(workspace_id: &str) -> SidebarRow {
+        SidebarRow {
+            kind: SidebarRowKind::ArchivedWorkspace {
+                workspace_id: workspace_id.to_owned(),
+            },
+            label: workspace_id.to_owned(),
+            subtitle: None,
+            intent: None,
+            status: TabStatus::Idle,
+            depth: 1,
+            expandable: false,
+            expanded: false,
+            badge: None,
+            active: false,
+            archived: true,
+            needs_recovery: false,
+            recovery_reason: None,
+        }
+    }
+
+    #[test]
+    fn sync_pinned_rows_drops_archived_and_deleted_workspaces() {
+        let pinned = vec![
+            workspace_row("w-active", "旧标签", false),
+            workspace_row("w-archived", "已归档", false),
+            workspace_row("w-deleted", "已删除", false),
+        ];
+        let rows = vec![
+            workspace_row("w-active", "新标签", false),
+            archived_workspace_row("w-archived"),
+        ];
+        let synced = sync_pinned_rows(&rows, pinned);
+        assert_eq!(synced.len(), 1, "已归档与快照中已删除的置顶项必须剔除");
+        assert_eq!(workspace_id(&synced[0]), Some("w-active"));
+        assert_eq!(synced[0].label, "新标签", "保留项应刷新为快照最新标签");
+        assert_eq!(synced[0].depth, 0, "置顶行始终以根层级展示");
+    }
 }

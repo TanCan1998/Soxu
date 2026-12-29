@@ -60,7 +60,7 @@ fn diff_code_line_applies_ligature_features(cx: &mut gpui::TestAppContext) {
                 },
                 cx,
             );
-            let mut element = code_line(&line, &palette, 0.0, 0, cx);
+            let mut element = code_line(&line, None, &palette, 0.0, 0, cx);
             let features = element
                 .style()
                 .text
@@ -134,7 +134,7 @@ fn code_line_uses_current_typography_with_fixed_single_line_height(cx: &mut gpui
         for (follows_ui, expected_family) in [(false, "Fira Code"), (true, "Inter")] {
             typography.code_follows_ui = follows_ui;
             font::set(typography.clone(), cx);
-            let mut element = code_line(&line, &palette, 0.0, 0, cx);
+            let mut element = code_line(&line, None, &palette, 0.0, 0, cx);
             let style = element.style();
             assert_eq!(style.text.font_family.as_deref(), Some(expected_family));
             assert_eq!(style.text.font_size, Some(px(17.0).into()));
@@ -244,7 +244,7 @@ fn diff_code_line_expands_tabs_with_current_tab_size(cx: &mut gpui::TestAppConte
                 cx,
             );
             clear_rendered_diff_gutters();
-            let _ = code_line(&line, &palette, 0.0, 0, cx);
+            let _ = code_line(&line, None, &palette, 0.0, 0, cx);
             let texts = rendered_diff_code_texts();
             assert_eq!(
                 texts.last().map(String::as_str),

@@ -6,9 +6,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use super::common::*;
@@ -331,6 +331,26 @@ fn reveal_element(
         .into_any_element()
 }
 
+fn attach_context_menu(
+    row: Stateful<Div>,
+    focus_handle: FocusHandle,
+    context: ContextHandler,
+) -> Stateful<Div> {
+    let key_ctx = context.clone();
+    row.on_aux_click(move |event, window, cx| {
+        focus_handle.focus(window, cx);
+        cx.stop_propagation();
+        context(event.position(), window, cx);
+    })
+    .on_key_down(move |event, window, cx| {
+        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+            cx.stop_propagation();
+            let position = window.mouse_position();
+            key_ctx(position, window, cx);
+        }
+    })
+}
+
 impl RenderOnce for TreeRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
@@ -429,19 +449,7 @@ impl RenderOnce for TreeRow {
             return row.a11y_disabled(true);
         }
         if let Some(context) = context {
-            let key_ctx = context.clone();
-            row = row
-                .on_aux_click(move |event, window, cx| {
-                    cx.stop_propagation();
-                    context(event.position(), window, cx);
-                })
-                .on_key_down(move |event, window, cx| {
-                    if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
-                        cx.stop_propagation();
-                        let position = window.mouse_position();
-                        key_ctx(position, window, cx);
-                    }
-                });
+            row = attach_context_menu(row, focus_handle.clone(), context);
         }
         row = pressable(row, &state, palette.border_focus_ring, false);
         if let Some(click) = click {
