@@ -4,6 +4,9 @@ use super::*;
 use crate::composer::ComposerGeometry;
 use crate::i18n::text::shell as copy;
 
+#[path = "render/paper.rs"]
+mod paper;
+
 #[cfg(test)]
 mod tests;
 
@@ -59,10 +62,13 @@ impl Render for WorkbenchShell {
         }
         self.schedule_theme_frame(window, cx);
         let palette = theme_state::current(cx).palette();
+        // Framed Paper：毛玻璃材质启用时外框保持透明透出 Mica，中栏与并排右栏升级为纸面浮岛。
+        let framed = paper::is_framed(palette.material);
         let drawer_open = self.state.overlay.right_drawer_open();
         let geometry =
             WorkbenchGeometry::for_logical_size(self.last_viewport.0, self.last_viewport.1);
         let plan = geometry.plan;
+        let paper_gap = paper::gap_px(framed, geometry.logical_width);
         let sidebar_docked = self.sidebar_is_docked(plan);
         let left_drawer_open = self.state.overlay.left_drawer_open();
         // 保留可点击遮罩，并让固定宽度的内层跟随裁剪边界横向滑动。
@@ -102,6 +108,9 @@ impl Render for WorkbenchShell {
                 .width
                 .min(max)
                 .min(self.last_viewport.0)
+        } else if framed {
+            // 右栏纸面浮岛扣除右侧呼吸间隙与 1px 纸面描边，内容宽度严格落在内边缘内。
+            (right_width - paper_gap - paper::PAPER_BORDER_PX).max(0.0)
         } else {
             right_width
         };
@@ -123,7 +132,11 @@ impl Render for WorkbenchShell {
             .flex()
             .flex_col()
             .size_full()
-            .bg(palette.surface_canvas)
+            .bg(if framed {
+                gpui::transparent_black()
+            } else {
+                palette.surface_canvas
+            })
             .text_color(palette.text_primary)
             .font_family(soxu_ui::theme::typography::current(cx).ui_family);
 
@@ -218,20 +231,34 @@ impl Render for WorkbenchShell {
                 .child(self.timeline.clone().cached(layout.style().clone()))
                 .child(composer);
         }
-        body = body.child(canvas);
+        if framed {
+            body = body.child(paper::canvas_island(&palette, paper_gap, canvas));
+        } else {
+            body = body.child(canvas);
+        }
 
         let mut inspector_bounds = div().w(px(inspector_width)).h_full().flex_none();
         let inspector_style = inspector_bounds.style().clone();
+        // 纸面容器内由外层弹性分配满宽与剩余高度，避免固定宽度撑破裁切边界。
+        let inspector_paper_style = div().w_full().flex_1().min_w_0().min_h_0().style().clone();
         if inspector_docked {
-            body = body.child(
-                div()
-                    .relative()
-                    .w(px(right_width))
-                    .h_full()
-                    .flex_none()
-                    .child(self.right_panel.clone().cached(inspector_style.clone()))
-                    .child(self.splitter(PanelId::Inspector, right_width, window, cx)),
-            );
+            let mut slot = div().relative().w(px(right_width)).h_full().flex_none();
+            if framed {
+                let paper = paper::paper_surface(&palette)
+                    .debug_selector(|| "paper-inspector".into())
+                    .child(self.right_panel.clone().cached(inspector_paper_style));
+                slot = slot
+                    .flex()
+                    .flex_col()
+                    .pt(px(paper_gap))
+                    .pb(px(paper_gap))
+                    .pr(px(paper_gap))
+                    .child(paper);
+            } else {
+                slot = slot.child(self.right_panel.clone().cached(inspector_style.clone()));
+            }
+            body =
+                body.child(slot.child(self.splitter(PanelId::Inspector, right_width, window, cx)));
         }
         root = root.child(body);
 
@@ -326,7 +353,7 @@ impl Render for WorkbenchShell {
                                 },
                             )),
                     )
-                    .child(self.right_panel.clone().cached(inspector_style)),
+                    .child(self.right_panel.clone().cached(inspector_style.clone())),
             );
         }
 

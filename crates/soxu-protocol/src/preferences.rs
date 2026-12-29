@@ -13,6 +13,21 @@ pub enum ThemeMode {
     System,
 }
 
+/// 窗口表面材质（对齐 Windows 11 DWM 背景与毛玻璃策略）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMaterial {
+    /// 纯净纯黑 / 纯净浅色：不透明纯色画布，零间隙。
+    Solid,
+    /// Windows 11 Mica（DWMSBT_MAINWINDOW）。
+    Mica,
+    /// Windows 11 Mica Alt（DWMSBT_TABBEDWINDOW），多标签工作台默认推荐。
+    #[default]
+    MicaAlt,
+    /// Windows Acrylic / macOS 模糊（毛玻璃，纸面自动增厚）。
+    Acrylic,
+}
+
 /// 列表与树行视觉密度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +108,7 @@ pub enum CodeFontPresetId {
 #[serde(rename_all = "camelCase", default)]
 pub struct SoxuPreferences {
     pub theme_mode: ThemeMode,
+    pub surface_material: SurfaceMaterial,
     pub locale: String,
     pub accent_preset: AccentPresetId,
     pub custom_accent_hex: String,
@@ -129,6 +145,7 @@ impl Default for SoxuPreferences {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::Dark,
+            surface_material: SurfaceMaterial::MicaAlt,
             locale: "zh-CN".to_owned(),
             accent_preset: AccentPresetId::Emerald,
             custom_accent_hex: "#6366f1".to_owned(),

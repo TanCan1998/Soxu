@@ -70,7 +70,7 @@ impl TimelineView {
                 .min_w_0()
                 .items_center()
                 .justify_center()
-                .bg(palette.surface_canvas)
+                .bg(timeline_surface(&palette))
                 .child(
                     div()
                         .text_size(px(17.0))
@@ -103,7 +103,7 @@ impl TimelineView {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .bg(palette.surface_canvas)
+            .bg(timeline_surface(&palette))
             .child(
                 div()
                     .relative()
@@ -467,5 +467,14 @@ impl TimelineView {
             });
 
         Some(popup::floating(point(px(left), px(top)), panel).into_any_element())
+    }
+}
+
+/// 毛玻璃模式下时间线不再重复绘制半透明画布底，由外层纸面浮岛统一着色。
+fn timeline_surface(palette: &Palette) -> gpui::Hsla {
+    if palette.material == soxu_ui::SurfaceMaterial::Solid {
+        palette.surface_canvas
+    } else {
+        gpui::transparent_black()
     }
 }

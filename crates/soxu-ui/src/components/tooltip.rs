@@ -24,6 +24,7 @@ impl RenderOnce for Tooltip {
             .py(px(4.0))
             .rounded(px(tokens::radius::RADIUS_SM_PX))
             .bg(palette.surface_floating)
+            .shadow(crate::theme::elevation::tooltip_elevation(&palette))
             .border_1()
             .border_color(palette.border_strong)
             .text_size(px(tokens::typography::TEXT_CAPTION_PX))

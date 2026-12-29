@@ -32,6 +32,7 @@ mod connection;
 mod i18n_r3;
 mod input_state;
 mod locale_switch;
+mod material;
 mod panels;
 mod placeholder_inputs_r3;
 mod remote_repaint;

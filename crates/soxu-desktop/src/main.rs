@@ -13,15 +13,16 @@ use soxu_desktop::i18n::wave_f1_text as copy;
 use std::{ffi::OsStr, path::PathBuf};
 
 use gpui::{
-    App, Bounds, Context, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, point, prelude::*, px, size,
+    App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*,
+    px, size,
 };
 use soxu_protocol::PROTOCOL_VERSION;
 
 use soxu_desktop::layout::compute_default_window_bounds;
+use soxu_desktop::preferences;
 use soxu_desktop::preview::{PreviewTimeline, load_fixture, parse_preview_fixture_args};
 use soxu_desktop::shell::WorkbenchShell;
-use soxu_ui::{SoxuAssets, ThemeState, frame_probe};
+use soxu_ui::{SoxuAssets, frame_probe, window_background_appearance};
 
 /// 主窗口默认逻辑尺寸（宽 × 高，px）。
 ///
@@ -95,11 +96,22 @@ fn run(preview: Option<PreviewTimeline>) {
     );
 
     let frame_log = frame_log_destination(std::env::var_os("SOXU_FRAME_LOG").as_deref());
+    // 启动前加载离线偏好：无偏好文件时回落默认（表面材质 Mica Alt），
+    // 让窗口首帧即带上正确的 DWM 背景外观与主题色板，避免先纯黑再切材质的闪烁。
+    let preview_mode = preview.is_some();
+    let data_dir = preferences::startup_data_dir(preview_mode);
+    let startup_preferences = preferences::load_startup_preferences(data_dir);
+    let background_appearance = window_background_appearance(preferences::ui_material(
+        startup_preferences.surface_material,
+    ));
     gpui_platform::application()
         .with_assets(SoxuAssets)
         .run(move |cx: &mut App| {
             soxu_ui::init(cx);
-            cx.set_global(ThemeState::pure_black());
+            cx.set_global(preferences::startup_theme(
+                &startup_preferences,
+                cx.window_appearance(),
+            ));
             frame_probe::init(frame_log);
             soxu_desktop::composer::init_autocomplete_keys(cx);
             if let Some(preview) = preview.clone() {
@@ -133,14 +145,14 @@ fn run(preview: Option<PreviewTimeline>) {
                             .then(|| point(px(16.0), px(17.0))),
                     }),
                     window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
-                    window_background: WindowBackgroundAppearance::Opaque,
+                    window_background: background_appearance,
                     ..Default::default()
                 },
                 |window: &mut Window, cx: &mut App| {
                     window.set_rem_size(px(soxu_ui::theme::tokens::typography::FONT_UI_SIZE_PX));
                     window
                         .observe_window_appearance(|window, cx| {
-                            cx.update_global::<ThemeState, _>(|state, _| {
+                            cx.update_global::<soxu_ui::ThemeState, _>(|state, _| {
                                 state.set_system_appearance(window.appearance());
                             });
                         })

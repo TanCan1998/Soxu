@@ -366,3 +366,28 @@ impl SoxuPreferencesDefault {
         soxu_protocol::SoxuPreferences::default().default_branch
     }
 }
+
+#[test]
+fn surface_material_patch_persists_and_reset_restores_mica_alt() {
+    let mut dialog = SettingsDialog::new();
+    assert_eq!(
+        dialog.preferences().surface_material,
+        soxu_protocol::SurfaceMaterial::MicaAlt
+    );
+    dialog.apply_patch(SettingsPatch::SurfaceMaterial(
+        soxu_protocol::SurfaceMaterial::Acrylic,
+    ));
+    assert_eq!(
+        dialog.preferences().surface_material,
+        soxu_protocol::SurfaceMaterial::Acrylic
+    );
+    assert_eq!(
+        super::model::material_label(soxu_protocol::SurfaceMaterial::Acrylic).text(),
+        "亚克力毛玻璃"
+    );
+    dialog.apply_patch(SettingsPatch::ResetAll);
+    assert_eq!(
+        dialog.preferences().surface_material,
+        soxu_protocol::SurfaceMaterial::MicaAlt
+    );
+}

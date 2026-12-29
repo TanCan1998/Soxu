@@ -224,6 +224,8 @@ pub enum WorkbenchAction {
     SetUiFontSize(u8),
     /// 设置强调色预设。
     SetAccentPreset(soxu_protocol::AccentPresetId),
+    /// 设置窗口表面材质（Solid / Mica / Mica Alt / Acrylic）。
+    SetSurfaceMaterial(crate::theme::SurfaceMaterial),
     /// 把当前偏好交给存储（在线下发、离线落盘）。
     PersistPreferences,
     /// 归档或恢复一个目标。

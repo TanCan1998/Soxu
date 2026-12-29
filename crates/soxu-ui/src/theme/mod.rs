@@ -1,11 +1,14 @@
 //! 令牌、唯一主题状态和两套独立的几何尺度。
 
+pub mod elevation;
+pub mod material;
 pub mod palette;
 pub mod state;
 pub mod tokens;
 pub mod typography;
 
 pub use gpui::px;
+pub use material::{SurfaceMaterial, over_material, window_background_appearance};
 pub use palette::Palette;
 pub use state::{ThemeMode, ThemeState};
 pub use typography::TypographyConfig;

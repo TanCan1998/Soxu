@@ -387,6 +387,13 @@ pub(crate) fn render<V: PanelHost>(
     scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
+    // 毛玻璃材质的并排右栏作为纸面浮岛使用纸面底色；Solid 保持原侧栏底色零变化。
+    let solid = palette.material == soxu_ui::SurfaceMaterial::Solid;
+    let surface = if solid {
+        palette.surface_sidebar
+    } else {
+        palette.surface_card
+    };
     let mut panel = div()
         .flex()
         .flex_col()
@@ -394,10 +401,12 @@ pub(crate) fn render<V: PanelHost>(
         .w_full()
         .h_full()
         .min_h_0()
-        .bg(palette.surface_sidebar)
-        .border_l_1()
-        .border_color(palette.border_hairline)
+        .bg(surface)
         .child(tabs::tab_header(state, palette, drawer, cx));
+    // 并排纸面浮岛由 paper_surface 统一绘制四边 1px 高光描边，避免左缘双重描边。
+    if solid || drawer {
+        panel = panel.border_l_1().border_color(palette.border_hairline);
+    }
 
     if drawer {
         panel = panel.child(tabs::full_width_drawer_hint(palette));

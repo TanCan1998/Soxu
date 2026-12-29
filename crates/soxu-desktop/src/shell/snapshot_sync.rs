@@ -3,6 +3,9 @@
 use super::*;
 use crate::i18n::text::shell as copy;
 
+#[path = "snapshot_sync_inputs.rs"]
+mod inputs;
+
 impl WorkbenchShell {
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
     ///
@@ -89,7 +92,8 @@ impl WorkbenchShell {
             return;
         }
         let previous_palette = theme_state::current(cx).palette();
-        let changed_theme = requested.theme_mode != previous.theme_mode;
+        let changed_theme = requested.theme_mode != previous.theme_mode
+            || requested.surface_material != previous.surface_material;
         self.sync_preferences(requested.clone(), window, cx);
         let palette = theme_state::current(cx).palette();
         if changed_theme && previous_palette != palette && !cx.reduce_motion() {
@@ -136,6 +140,7 @@ impl WorkbenchShell {
         if previous.theme_mode != preferences.theme_mode
             || previous.accent_preset != preferences.accent_preset
             || previous.custom_accent_hex != preferences.custom_accent_hex
+            || previous.surface_material != preferences.surface_material
         {
             self.theme_transition = None;
         }
@@ -205,71 +210,6 @@ impl WorkbenchShell {
         self.publish_right_panel(cx);
         self.sync_fields(cx);
         cx.notify();
-    }
-
-    /// 重建搜索、设置、配对与右栏过滤输入框事件订阅。
-    pub(super) fn rebind_input_subscriptions(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let search_sub = cx.subscribe(
-            &self.search_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::search_field_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        let settings_sub = cx.subscribe(
-            &self.settings_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::settings_field_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        let pairing_sub = cx.subscribe(
-            &self.pairing_field,
-            |this, entity, event: &TextInputEvent, cx| {
-                let text = entity.read(cx).text().to_owned();
-                let action = crate::ui::keyboard::pairing_field_action(*event, &text);
-                this.dispatch_action(action, cx);
-            },
-        );
-        use crate::right_panel::FilterFocus;
-        let filters = [
-            (FilterFocus::Diff, &self.diff_filter_field),
-            (FilterFocus::Files, &self.file_filter_field),
-            (FilterFocus::Scripts, &self.scripts_filter_field),
-        ]
-        .map(|(target, field)| {
-            cx.subscribe_in(
-                field,
-                window,
-                move |this, entity, event: &TextInputEvent, window, cx| {
-                    if this.state.right_panel.filter_target() != Some(target) {
-                        return;
-                    }
-                    let text = entity.read(cx).text().to_owned();
-                    match event {
-                        TextInputEvent::Changed => {
-                            this.set_inspector_filter(target, text, window, cx)
-                        }
-                        TextInputEvent::Cancelled if !text.is_empty() => {
-                            this.set_inspector_filter(target, String::new(), window, cx)
-                        }
-                        TextInputEvent::Cancelled | TextInputEvent::Submitted => {
-                            this.state.right_panel.filter_focus = None;
-                            this.diff_focus.focus(window, cx);
-                        }
-                    }
-                },
-            )
-        });
-        let mut subscriptions = vec![search_sub, settings_sub, pairing_sub];
-        subscriptions.extend(filters);
-        self.input_subscriptions = subscriptions;
     }
 
     pub(super) fn sync_composer_connection(&mut self, cx: &mut Context<Self>) {

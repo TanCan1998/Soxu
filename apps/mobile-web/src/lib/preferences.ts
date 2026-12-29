@@ -2,6 +2,7 @@ import type { I18nKey } from "@/lib/i18n";
 import type { PermissionLevel } from "@/types";
 
 export type ThemeMode = "dark" | "light" | "system";
+export type SurfaceMaterial = "solid" | "mica" | "mica_alt" | "acrylic";
 export type DensityMode = "compact" | "comfortable";
 export type UiFontPresetId = "inter-noto" | "ibm-plex-noto" | "jakarta-noto" | "lxgw-wenkai" | "system-sans";
 export type CodeFontPresetId = "jetbrains-mono" | "fira-code" | "maple-mono" | "ibm-plex-mono" | "cascadia-code";
@@ -130,6 +131,7 @@ export const CODE_FONT_PRESETS: FontPreset<CodeFontPresetId>[] = [
 
 export interface SoxuPreferences {
   themeMode: ThemeMode;
+  surfaceMaterial?: SurfaceMaterial;
   locale: string;
   accentPreset: AccentPresetId;
   customAccentHex: string;
@@ -166,6 +168,7 @@ export interface SoxuPreferences {
 
 export const DEFAULT_PREFERENCES: SoxuPreferences = {
   themeMode: "dark",
+  surfaceMaterial: "mica_alt",
   locale: "zh-CN",
   accentPreset: "emerald",
   customAccentHex: "#6366f1",

@@ -63,6 +63,8 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         },
     ));
 
+    rows.push(super::material_cards::row(ctx));
+
     let chrome_locale = chrome.clone();
     let locales = super::super::model::LOCALE_PRESETS;
     let locale_index = super::super::state::locale_index(ctx.locale);

@@ -19,45 +19,6 @@ pub(super) fn chunk_input(text: &str, max_bytes: usize) -> Vec<String> {
     chunks
 }
 
-/// 离线偏好目录：`%LOCALAPPDATA%\Soxu` 一类系统应用数据目录，绝不写用户配置文件目录。
-///
-/// 以平台环境变量直接派生，不引入新的第三方依赖；目录不可用时不落盘。
-pub(super) fn offline_data_dir() -> Option<std::path::PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(|home| std::path::PathBuf::from(home).join(".local/share"))
-            })
-    };
-    base.map(|base| base.join("Soxu"))
-}
-
-/// 静态夹具不继承普通应用数据目录。旧预览包没有显式变量，只有约定的精确临时根。
-pub(super) fn preview_preferences_dir(
-    explicit: Option<std::path::PathBuf>,
-    local: Option<std::path::PathBuf>,
-    temp: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    let root = match explicit {
-        Some(path) => path,
-        None => {
-            local.filter(|dir| cfg!(windows) && *dir == temp.join("soxu-preview-r5/appdata"))?
-        }
-    };
-    (root.is_absolute()
-        && !root
-            .components()
-            .any(|c| c == std::path::Component::ParentDir))
-    .then(|| root.join("Soxu"))
-}
-
 pub(super) fn validate_approval_decision(
     action: ApprovalResolutionKind,
     high_risk: bool,

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use gpui::{App, BorrowAppContext as _, Window};
 use soxu_protocol::{AccentPresetId, SoxuPreferences, UiFontPresetId};
 use soxu_ui::theme::palette::{AccentPreset, solid_hsla};
-use soxu_ui::{ThemeMode, TypographyConfig, px};
+use soxu_ui::{SurfaceMaterial, ThemeMode, TypographyConfig, px, window_background_appearance};
 
 use crate::font::{CodeFontPreset, UiFontPreset};
 use crate::i18n::I18n;
@@ -18,14 +18,70 @@ const PREFERENCES_FILE: &str = "preferences.json";
 /// 已应用到宿主的状态快照（只有差异才驱动全局写入）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppliedState {
-    /// 最近一次发布到 `ThemeState` 的模式与强调色。
-    pub theme: Option<(ThemeMode, bool, gpui::Hsla)>,
+    /// 最近一次发布到 `ThemeState` 的模式、明暗、强调色与表面材质。
+    pub theme: Option<(ThemeMode, bool, gpui::Hsla, SurfaceMaterial)>,
     /// 最近一次发布的界面上限字号（rem 基准）。
     pub ui_font_size: Option<u8>,
     /// 最近一次发布的减弱动效开关。
     pub reduce_motion: Option<bool>,
     /// 最近一次发布的界面语言。
     pub locale: Option<String>,
+}
+
+/// 离线偏好目录：`%LOCALAPPDATA%\\Soxu` 一类系统应用数据目录，绝不写用户配置文件目录。
+pub fn offline_data_dir() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+    };
+    base.map(|base| base.join("Soxu"))
+}
+
+/// 静态夹具不继承普通应用数据目录；旧预览包没有显式变量，只有约定的精确临时根。
+fn preview_preferences_dir(
+    explicit: Option<PathBuf>,
+    local: Option<PathBuf>,
+    temp: &std::path::Path,
+) -> Option<PathBuf> {
+    let root = match explicit {
+        Some(path) => path,
+        None => {
+            local.filter(|dir| cfg!(windows) && *dir == temp.join("soxu-preview-r5/appdata"))?
+        }
+    };
+    (root.is_absolute()
+        && !root
+            .components()
+            .any(|c| c == std::path::Component::ParentDir))
+    .then(|| root.join("Soxu"))
+}
+
+/// 解析启动期偏好数据目录（与壳层共用同一隔离规则）。
+pub fn startup_data_dir(isolated: bool) -> Option<PathBuf> {
+    let explicit = std::env::var_os("SOXU_PREVIEW_APPDATA").map(PathBuf::from);
+    if isolated || explicit.is_some() {
+        preview_preferences_dir(
+            explicit,
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            &std::env::temp_dir(),
+        )
+    } else {
+        offline_data_dir()
+    }
+}
+
+/// 启动前加载离线偏好；文件缺失或损坏时回落到默认（默认材质为 Mica Alt）。
+pub fn load_startup_preferences(data_dir: Option<PathBuf>) -> SoxuPreferences {
+    let mut store = PreferencesStore::new(data_dir);
+    store.load();
+    store.current().clone()
 }
 
 /// 唯一偏好存储。
@@ -58,6 +114,12 @@ impl PreferencesStore {
         &self.applied
     }
 
+    /// 无持久化目录（单元测试 / 内存预览）时以当前全局主题材质作为基线，
+    /// 避免默认偏好（Mica Alt）在首次面板动作时把既有的 Solid 契约意外切到毛玻璃。
+    pub fn align_surface_material(&mut self, material: soxu_protocol::SurfaceMaterial) {
+        self.current.surface_material = material;
+    }
+
     /// 应用语言并返回是否真的变化。
     pub fn apply_locale(&mut self, i18n: &mut I18n) -> bool {
         let locale = self.current.locale.clone();
@@ -69,20 +131,44 @@ impl PreferencesStore {
         true
     }
 
-    /// 应用主题与强调色；仅在模式或强调色变化时刷新窗口。
-    pub fn apply_theme(&mut self, window: &mut Window, cx: &mut App) -> bool {
+    /// 以当前窗口外观回填启动期已经应用的主题快照。
+    ///
+    /// `main.rs` 在创建窗口前已把持久化偏好装配进 `ThemeState` 与
+    /// `WindowBackgroundAppearance`；壳层构造后的首次同步据此短路，避免重复
+    /// `set_background_appearance` 与 `window.refresh()`。
+    pub fn mark_startup_theme_applied(&mut self, window: &Window) {
+        self.applied.theme = Some(self.theme_key(window));
+    }
+
+    fn theme_key(&self, window: &Window) -> (ThemeMode, bool, gpui::Hsla, SurfaceMaterial) {
         let mode = theme_mode(self.current.theme_mode);
         let dark = mode.resolves_to_dark(window.appearance());
         let accent = resolve_accent(&self.current, dark);
-        let key = (mode, dark, accent);
+        let material = ui_material(self.current.surface_material);
+        (mode, dark, accent, material)
+    }
+
+    /// 应用主题、强调色与表面材质；仅在模式、强调色或材质变化时刷新窗口。
+    pub fn apply_theme(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let key = self.theme_key(window);
         if self.applied.theme.as_ref() == Some(&key) {
             return false;
         }
+        let (mode, dark, accent, material) = key;
+        let material_changed = self
+            .applied
+            .theme
+            .as_ref()
+            .is_none_or(|(_, _, _, previous)| *previous != material);
         cx.update_global::<soxu_ui::ThemeState, _>(|state, _| {
             state.preference = mode;
             state.set_system_appearance(window.appearance());
-            state.set_display_palette(Some(state_palette(dark, accent)));
+            state.set_material(material);
+            state.set_display_palette(Some(state_palette(dark, accent, material)));
         });
+        if material_changed {
+            window.set_background_appearance(window_background_appearance(material));
+        }
         self.applied.theme = Some(key);
         window.refresh();
         true
@@ -211,6 +297,41 @@ pub fn theme_mode(mode: soxu_protocol::ThemeMode) -> ThemeMode {
     }
 }
 
+/// 协议表面材质 → 组件库表面材质。
+pub fn ui_material(material: soxu_protocol::SurfaceMaterial) -> SurfaceMaterial {
+    match material {
+        soxu_protocol::SurfaceMaterial::Solid => SurfaceMaterial::Solid,
+        soxu_protocol::SurfaceMaterial::Mica => SurfaceMaterial::Mica,
+        soxu_protocol::SurfaceMaterial::MicaAlt => SurfaceMaterial::MicaAlt,
+        soxu_protocol::SurfaceMaterial::Acrylic => SurfaceMaterial::Acrylic,
+    }
+}
+
+/// 组件库表面材质 → 协议表面材质。
+pub fn protocol_material(material: SurfaceMaterial) -> soxu_protocol::SurfaceMaterial {
+    match material {
+        SurfaceMaterial::Solid => soxu_protocol::SurfaceMaterial::Solid,
+        SurfaceMaterial::Mica => soxu_protocol::SurfaceMaterial::Mica,
+        SurfaceMaterial::MicaAlt => soxu_protocol::SurfaceMaterial::MicaAlt,
+        SurfaceMaterial::Acrylic => soxu_protocol::SurfaceMaterial::Acrylic,
+    }
+}
+
+/// 由持久化偏好与系统外观装配启动期全局主题状态（含强调色与材质）。
+pub fn startup_theme(
+    preferences: &SoxuPreferences,
+    system_appearance: gpui::WindowAppearance,
+) -> soxu_ui::ThemeState {
+    let mode = theme_mode(preferences.theme_mode);
+    let dark = mode.resolves_to_dark(system_appearance);
+    let accent = resolve_accent(preferences, dark);
+    let material = ui_material(preferences.surface_material);
+    let mut state =
+        soxu_ui::ThemeState::with_preference(mode, system_appearance).with_material(material);
+    state.set_display_palette(Some(state_palette(dark, accent, material)));
+    state
+}
+
 /// 解析强调色；自定义值非法时回落到默认翠玉绿。
 fn resolve_accent(preferences: &SoxuPreferences, dark: bool) -> gpui::Hsla {
     match preferences.accent_preset {
@@ -258,13 +379,14 @@ fn parse_hex(raw: &str) -> Option<gpui::Hsla> {
     ))
 }
 
-/// 由明暗与强调色装配当帧色板。
-fn state_palette(dark: bool, accent: gpui::Hsla) -> soxu_ui::Palette {
-    let base = if dark {
+/// 由明暗、强调色与材质装配当帧色板。
+fn state_palette(dark: bool, accent: gpui::Hsla, material: SurfaceMaterial) -> soxu_ui::Palette {
+    let base = (if dark {
         soxu_ui::Palette::dark()
     } else {
         soxu_ui::Palette::light()
-    };
+    })
+    .with_material(material);
     if base.semantic_accent == accent {
         base
     } else {
@@ -347,136 +469,5 @@ fn code_preset(id: soxu_protocol::CodeFontPresetId) -> CodeFontPreset {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_real_changes_are_reported() {
-        let mut store = PreferencesStore::new(None);
-        let mut i18n = I18n::new();
-        let first = store.apply_locale(&mut i18n);
-        let again = store.apply_locale(&mut i18n);
-        assert!(first ^ again, "同一语言第二次应用必须短路");
-        assert_eq!(i18n.active_locale(), "zh-CN");
-    }
-
-    #[test]
-    fn malformed_custom_accent_falls_back_to_default() {
-        let preferences = SoxuPreferences {
-            accent_preset: AccentPresetId::Custom,
-            custom_accent_hex: "not-a-color".to_owned(),
-            ..SoxuPreferences::default()
-        };
-        assert_eq!(
-            resolve_accent(&preferences, true),
-            AccentPreset::Emerald.dark()
-        );
-        assert_eq!(
-            resolve_accent(
-                &SoxuPreferences {
-                    custom_accent_hex: "#0af".to_owned(),
-                    ..preferences
-                },
-                false
-            ),
-            parse_hex("#00aaff").expect("合法十六进制")
-        );
-    }
-
-    #[test]
-    fn typography_maps_every_preference_field() {
-        let preferences = SoxuPreferences {
-            ui_font_preset: UiFontPresetId::LxgwWenkai,
-            ui_font_size: 16,
-            code_font_size: 13,
-            code_follows_ui: false,
-            ui_line_height: soxu_protocol::LineHeightMode::Relaxed,
-            ..SoxuPreferences::default()
-        };
-        let config = typography(&preferences);
-        assert_eq!(config.ui_family.as_ref(), "LXGW WenKai");
-        assert_eq!(config.ui_size_px, 16.0);
-        assert_eq!(config.code_size_px, 13.0);
-        assert_eq!(config.ui_line_height, 1.6);
-        assert_eq!(config.effective_code_family().as_ref(), "JetBrains Mono");
-    }
-
-    #[test]
-    fn ui_font_selects_first_installed_family_without_changing_preset() {
-        let families =
-            ["Noto Sans SC", "inter", "LXGW WenKai", "LXGW WenKai Screen"].map(str::to_owned);
-        let default = UiFontPresetId::InterNoto;
-        assert_eq!(installed_ui_family(default, &families), "Inter");
-        assert_eq!(installed_ui_family(default, &families[..1]), "Noto Sans SC");
-        assert_eq!(installed_ui_family(default, &[]), ".SystemUIFont");
-        assert_eq!(
-            installed_ui_family(UiFontPresetId::LxgwWenkai, &families),
-            "LXGW WenKai Screen"
-        );
-        assert_eq!(
-            installed_ui_family(UiFontPresetId::SystemSans, &families),
-            ".SystemUIFont"
-        );
-    }
-
-    #[test]
-    fn offline_roundtrip_uses_isolated_directory() {
-        let dir = std::env::temp_dir().join(format!(
-            "soxu-preferences-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let path = dir.join("preferences.json");
-        let mut store = PreferencesStore::new(Some(dir.clone()));
-        store.current.ui_font_size = 15;
-        store.current.ui_font_preset = UiFontPresetId::IbmPlexNoto;
-        store.current.code_follows_ui = true;
-        store.current.code_font_preset = soxu_protocol::CodeFontPresetId::MapleMono;
-        let families = ["IBM Plex Sans", "Maple Mono"].map(str::to_owned);
-        let original = resolved_typography(store.current(), &families);
-        assert!(store.persist());
-        let mut reloaded = PreferencesStore::new(Some(dir.clone()));
-        reloaded.load();
-        assert_eq!(
-            reloaded.current(),
-            store.current(),
-            "落盘保存预设身份而不是解析族"
-        );
-        let config = resolved_typography(reloaded.current(), &families);
-        assert_eq!(config, original);
-        assert_eq!(config.effective_code_family().as_ref(), "IBM Plex Sans");
-        assert_eq!(config.code_family.as_ref(), "Maple Mono");
-        let no_mono = resolved_typography(reloaded.current(), &families[..1]);
-        assert_eq!(no_mono.code_family.as_ref(), ".SystemUIFont");
-        let mut independent = reloaded.current().clone();
-        independent.code_follows_ui = false;
-        let config = resolved_typography(&independent, &families);
-        assert_eq!(config.effective_code_family().as_ref(), "Maple Mono");
-        let first = std::fs::read(&path).expect("首次写入存在");
-        assert!(reloaded.persist(), "二次写入必须成功");
-        let second = std::fs::read(&path).expect("二次写入存在");
-        assert_eq!(first, second, "同值重复写入必须字节稳定");
-        assert!(dir.join("preferences.json").exists());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn unwritable_directory_reports_failure() {
-        let dir = std::env::temp_dir().join(format!(
-            "soxu-preferences-missing-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let mut store = PreferencesStore::new(Some(dir.join("nested")));
-        store.current.locale = "en-US".to_owned();
-        // 父路径被普通文件占位：目录无法建立，必须返回 false 而非静默成功。
-        std::fs::create_dir_all(&dir).expect("夹具目录");
-        std::fs::write(dir.join("nested"), b"occupied").expect("占位文件");
-        assert!(!store.persist(), "不可写目录必须如实报错");
-        assert!(
-            !PreferencesStore::new(None).persist(),
-            "无目录时不得声称已保存"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
+#[path = "preferences_tests.rs"]
+mod tests;

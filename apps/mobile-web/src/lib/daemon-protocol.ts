@@ -187,6 +187,7 @@ export interface PairedDeviceSummary {
 
 export interface ProtocolPreferences {
   themeMode: "dark" | "light" | "system";
+  surfaceMaterial?: "solid" | "mica" | "mica_alt" | "acrylic";
   locale: string;
   accentPreset: string;
   customAccentHex: string;

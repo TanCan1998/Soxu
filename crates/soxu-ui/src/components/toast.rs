@@ -78,6 +78,7 @@ impl RenderOnce for Toast {
                 palette.border_strong
             })
             .bg(palette.surface_floating)
+            .shadow(crate::theme::elevation::float_elevation(&palette))
             .text_color(palette.text_primary)
             .text_size(px(tokens::typography::TEXT_CAPTION_PX))
             .opacity(phase.opacity())

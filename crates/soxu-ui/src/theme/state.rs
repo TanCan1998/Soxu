@@ -7,9 +7,10 @@
 //! - [`ThemeMode::Dark`] / [`ThemeMode::Light`]：用户显式选择；
 //! - [`ThemeMode::System`]：跟随操作系统外观（由宿主在窗口外观变化时刷新）。
 
-use gpui::{App, BorrowAppContext, Global, WindowAppearance};
+use gpui::{App, BorrowAppContext, Global, Hsla, WindowAppearance};
 
 use super::Palette;
+use super::material::SurfaceMaterial;
 
 /// 用户可选择的主题模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +55,8 @@ impl ThemeMode {
 pub struct ThemeState {
     /// 用户偏好模式（含 System）。
     pub preference: ThemeMode,
+    /// 当前窗口表面材质（`Solid` 保持既有纯黑不透明契约）。
+    pub material: SurfaceMaterial,
     /// 最近一次已解析的系统外观（System 模式刷新来源）。
     system_appearance: WindowAppearance,
     display_palette: Option<Palette>,
@@ -84,14 +87,38 @@ impl ThemeState {
     pub fn with_preference(preference: ThemeMode, system_appearance: WindowAppearance) -> Self {
         Self {
             preference,
+            material: SurfaceMaterial::Solid,
             system_appearance,
             display_palette: None,
         }
     }
 
+    /// 设置初始表面材质（宿主在启动时从持久化偏好装配）。
+    pub fn with_material(mut self, material: SurfaceMaterial) -> Self {
+        self.material = material;
+        self
+    }
+
+    /// 切换表面材质；调用方随后需通知观察者并刷新窗口背景外观。
+    pub fn set_material(&mut self, material: SurfaceMaterial) {
+        self.material = material;
+    }
+
     /// 系统外观变化回调（窗口 appearance observer 调用）。
+    ///
+    /// 跟随系统且已有展示色板（例如自定义强调色或主题过渡目标）时，按新明暗与
+    /// 当前材质重建展示色板并保留强调色，避免深浅切换后仍停留在旧明暗色板。
     pub fn set_system_appearance(&mut self, appearance: WindowAppearance) {
         self.system_appearance = appearance;
+        if self.preference == ThemeMode::System && self.display_palette.is_some() {
+            let accent = retarget_accent(self.palette().semantic_accent, self.is_dark());
+            let resolved = self.resolved_palette();
+            self.display_palette = Some(if resolved.semantic_accent == accent {
+                resolved
+            } else {
+                resolved.with_accent(accent)
+            });
+        }
     }
 
     /// 当前解析出的实际明暗。
@@ -112,12 +139,27 @@ impl ThemeState {
 
     /// 不含过渡的目标色板。
     pub fn resolved_palette(&self) -> Palette {
-        if self.is_dark() {
+        let base = if self.is_dark() {
             Palette::dark()
         } else {
             Palette::light()
+        };
+        base.with_material(self.material)
+    }
+}
+
+/// 预设强调色随明暗切换到对应的深/浅变体；自定义强调色（不匹配任何预设）原样保留。
+///
+/// 与宿主 `resolve_accent` 的规则一致：预设强调色按当前模式取对应变体，自定义
+/// 十六进制色不随明暗改写。
+fn retarget_accent(accent: Hsla, dark: bool) -> Hsla {
+    use super::palette::AccentPreset;
+    for preset in AccentPreset::ALL {
+        if accent == preset.dark() || accent == preset.light() {
+            return if dark { preset.dark() } else { preset.light() };
         }
     }
+    accent
 }
 
 /// 读取当前全局主题状态；未初始化时按纯黑深色兜底（设计默认模式）。
@@ -190,5 +232,67 @@ mod tests {
     fn default_preference_is_system() {
         let state = ThemeState::new(ThemeMode::Dark);
         assert_eq!(state.preference, ThemeMode::System);
+    }
+
+    #[test]
+    fn system_appearance_refresh_repaints_display_palette_keeping_accent() {
+        use crate::theme::palette::AccentPreset;
+
+        let mut state = ThemeState::with_preference(ThemeMode::System, WindowAppearance::Dark)
+            .with_material(SurfaceMaterial::Acrylic);
+        state.set_display_palette(Some(
+            Palette::dark()
+                .with_material(SurfaceMaterial::Acrylic)
+                .with_accent(AccentPreset::Ocean.dark()),
+        ));
+        state.set_system_appearance(WindowAppearance::Light);
+        assert!(!state.is_dark());
+        let palette = state.palette();
+        assert!(!palette.is_dark);
+        assert_eq!(palette.material, SurfaceMaterial::Acrylic);
+        assert_eq!(palette.semantic_accent, AccentPreset::Ocean.light());
+        assert_eq!(
+            palette.surface_sidebar.a,
+            Palette::light()
+                .with_material(SurfaceMaterial::Acrylic)
+                .surface_sidebar
+                .a
+        );
+
+        // 显式偏好深色时，系统深浅变化不得改写展示色板。
+        let fixed = Palette::dark().with_material(SurfaceMaterial::Acrylic);
+        let mut fixed_state = ThemeState::with_preference(ThemeMode::Dark, WindowAppearance::Dark)
+            .with_material(SurfaceMaterial::Acrylic);
+        fixed_state.set_display_palette(Some(fixed));
+        fixed_state.set_system_appearance(WindowAppearance::Light);
+        assert!(fixed_state.is_dark());
+        assert_eq!(fixed_state.palette(), fixed);
+    }
+
+    #[test]
+    fn material_defaults_to_solid_and_resolves_glass_palette() {
+        let state = ThemeState::with_preference(ThemeMode::Dark, WindowAppearance::Dark);
+        assert_eq!(state.material, SurfaceMaterial::Solid);
+        assert_eq!(state.resolved_palette(), Palette::dark());
+        assert_eq!(ThemeState::pure_black().material, SurfaceMaterial::Solid);
+
+        let mut glass = state.with_material(SurfaceMaterial::MicaAlt);
+        assert_eq!(glass.material, SurfaceMaterial::MicaAlt);
+        let resolved = glass.resolved_palette();
+        assert_eq!(
+            resolved,
+            Palette::dark().with_material(SurfaceMaterial::MicaAlt)
+        );
+        assert!(resolved.surface_sidebar.a < 1.0);
+        assert!(resolved.surface_canvas.a < 1.0);
+
+        glass.set_material(SurfaceMaterial::Acrylic);
+        assert_eq!(glass.material, SurfaceMaterial::Acrylic);
+        assert_eq!(
+            glass.resolved_palette(),
+            Palette::dark().with_material(SurfaceMaterial::Acrylic)
+        );
+        glass.set_material(SurfaceMaterial::Solid);
+        assert_eq!(glass.resolved_palette(), Palette::dark());
     }
 }

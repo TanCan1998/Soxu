@@ -62,8 +62,8 @@ pub use pairing::{
     PairingCredentialInput, PairingOfferPayload, PairingTransportMode,
 };
 pub use preferences::{
-    AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, SoxuPreferences, ThemeMode,
-    TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
+    AccentPresetId, CodeFontPresetId, DensityMode, LineHeightMode, SoxuPreferences,
+    SurfaceMaterial, ThemeMode, TimestampFormatMode, UiFontPresetId, WorktreeLocationMode,
 };
 pub use primitives::{EnvKey, IdempotencyKey, WorkspaceRelativePath};
 pub use pty::{
@@ -142,6 +142,7 @@ mod tests {
         let prefs = SoxuPreferences::default();
         let val = serde_json::to_value(&prefs).expect("serialize preferences");
         assert_eq!(val["themeMode"], "dark");
+        assert_eq!(val["surfaceMaterial"], "mica_alt");
         assert_eq!(val["locale"], "zh-CN");
         assert_eq!(val["accentPreset"], "emerald");
         assert_eq!(val["codeFollowsUi"], false);
@@ -157,6 +158,20 @@ mod tests {
         assert!(partial.code_follows_ui);
         assert_eq!(partial.ui_font_size, 16);
         assert_eq!(partial.locale, "zh-CN");
+        assert_eq!(partial.surface_material, SurfaceMaterial::MicaAlt);
+
+        for (variant, wire) in [
+            (SurfaceMaterial::Solid, "\"solid\""),
+            (SurfaceMaterial::Mica, "\"mica\""),
+            (SurfaceMaterial::MicaAlt, "\"mica_alt\""),
+            (SurfaceMaterial::Acrylic, "\"acrylic\""),
+        ] {
+            let encoded = serde_json::to_string(&variant).expect("serialize surface material");
+            assert_eq!(encoded, wire);
+            let decoded: SurfaceMaterial =
+                serde_json::from_str(wire).expect("deserialize surface material");
+            assert_eq!(decoded, variant);
+        }
     }
 
     #[test]

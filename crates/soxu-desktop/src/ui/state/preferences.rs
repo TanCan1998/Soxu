@@ -73,6 +73,12 @@ impl WorkbenchState {
                 self.overlay.settings_mut().set_accent_preset(preset);
                 vec![Effect::ApplyPreferences]
             }
+            WorkbenchAction::SetSurfaceMaterial(material) => {
+                self.overlay
+                    .settings_mut()
+                    .set_surface_material(crate::preferences::protocol_material(material));
+                vec![Effect::ApplyPreferences]
+            }
             WorkbenchAction::PersistPreferences => vec![Effect::ApplyPreferences],
             _ => unreachable!("action routed to the wrong domain"),
         }
