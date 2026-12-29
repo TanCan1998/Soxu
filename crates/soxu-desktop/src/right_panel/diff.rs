@@ -7,6 +7,7 @@ mod patch_view;
 pub mod rows;
 pub mod split;
 pub mod state;
+mod status_line;
 pub mod view;
 
 pub use annotations::{Annotation, AnnotationKey, AnnotationTarget};

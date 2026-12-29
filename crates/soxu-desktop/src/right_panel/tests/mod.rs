@@ -39,11 +39,12 @@ fn tabs_follow_design_order() {
     assert_eq!(RightPanelTab::Artifact.index(), 1);
     assert_eq!(RightPanelTab::Artifact.selector(), "right-tab:1");
     assert_eq!(RightPanelTab::Files.focus_layer(), FocusLayer::ReviewDiff);
-    // 页签头高度取 44px 无障碍热区令牌。
+    // 页签头高度收口为舒适 32px（Wave U3-B 28–32px 档）。
     assert_eq!(
         TAB_HEADER_HEIGHT_PX,
-        crate::tokens::layout::TOUCH_TARGET_MIN_PX
+        crate::tokens::sizing::SUBAGENT_BAR_HEIGHT_PX
     );
+    assert_eq!(TAB_HEADER_HEIGHT_PX, 32.0);
 }
 
 /// 页签循环切换回绕。

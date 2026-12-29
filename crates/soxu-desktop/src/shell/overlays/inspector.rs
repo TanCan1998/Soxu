@@ -12,7 +12,7 @@ use crate::modals::inspector::redact_home_in_paths;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use soxu_ui::BrandIcon;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant};
 
 /// 内网 IPv4 折叠：把 `10/8`、`192.168/16`、`172.16/12` 段替换为占位词。
 pub(super) fn mask_private_ipv4(text: &str) -> String {
@@ -117,12 +117,14 @@ fn render_diagnostics(
                     .child(
                         Button::new("inspector-rescan", e2::DIAGNOSTICS_RESCAN)
                             .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Md)
                             .disabled(!context.diagnostics)
                             .on_click(rescan),
                     )
                     .child(
                         Button::new("inspector-copy", e2::DIAGNOSTICS_COPY)
                             .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
                             .disabled(!context.diagnostics)
                             .on_click(copy),
                     ),
@@ -334,6 +336,7 @@ fn render_history(
                     .child(
                         Button::new("inspector-history-all", e2::HISTORY_FETCH)
                             .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
                             .disabled(!context.native_history)
                             .on_click(load_all),
                     )
@@ -429,6 +432,7 @@ fn render_history(
                                     e2::HISTORY_RESUME,
                                 )
                                 .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Md)
                                 .disabled(true),
                             )
                             .child(
@@ -437,6 +441,7 @@ fn render_history(
                                     e2::HISTORY_FORK,
                                 )
                                 .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Md)
                                 .disabled(true),
                             ),
                     );

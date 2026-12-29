@@ -31,6 +31,9 @@ use crate::ui::status::{status_color, status_dot};
 use crate::ui::tree::{SidebarRow, SidebarTree, TreeStatus};
 use soxu_ui::text_input::TextField;
 
+const ACTIVE_TAB_HEIGHT_PX: f32 = 34.0;
+const EMPTY_CANVAS_GLOW_WIDTH_PX: f32 = 240.0;
+
 /// 壳层对视图暴露的最小能力（渲染函数只依赖这条接口，便于测试替身）。
 pub trait WorkbenchHost: 'static + Render {
     /// 只读状态。
@@ -148,9 +151,10 @@ pub fn render_tab_strip<V: WorkbenchHost>(
             .flex_none()
             .items_center()
             .w(px(geometry.tab_width))
-            .h_full()
+            .h(px(ACTIVE_TAB_HEIGHT_PX))
             .rounded(px(radius::RADIUS_SM_PX))
             .when(selected, |tab| tab.bg(palette.surface_canvas))
+            .when(!selected, |tab| tab.text_color(palette.text_secondary))
             .child(
                 div()
                     .id(group.clone())
@@ -169,6 +173,7 @@ pub fn render_tab_strip<V: WorkbenchHost>(
                     .min_w_0()
                     .flex_1()
                     .px(soxu_ui::sp(spacing::SPACE_2_PX))
+                    .when(selected, |tab| tab.text_color(palette.text_primary))
                     .child(status_dot(status_color(tab.status, palette), true))
                     .child(agent_mark(&tab.agent_id, palette))
                     .child(
@@ -200,7 +205,8 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         .id("workbench-session-tabs")
         .role(gpui::Role::TabList)
         .flex()
-        .items_center()
+        .items_end()
+        .gap(soxu_ui::sp(spacing::SPACE_1_PX))
         .min_w_0()
         .h_full()
         .when(geometry.scrollable, |strip| {
@@ -210,12 +216,11 @@ pub fn render_tab_strip<V: WorkbenchHost>(
     div()
         .flex()
         .items_center()
+        .gap(soxu_ui::sp(spacing::SPACE_2_PX))
         .h(px(TAB_STRIP_HEIGHT_PX))
         .flex_shrink_0()
         .px(soxu_ui::sp(spacing::SPACE_2_PX))
         .bg(palette.surface_sidebar)
-        .border_b_1()
-        .border_color(palette.border_hairline)
         .child(
             div()
                 .relative()
@@ -247,6 +252,7 @@ fn tab_action(
     palette: &Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let hover_bg = palette.interaction_hover;
     div()
         .id(id)
         .opacity(0.0)
@@ -262,6 +268,8 @@ fn tab_action(
         .flex()
         .items_center()
         .justify_center()
+        .rounded(px(radius::RADIUS_XS_PX))
+        .hover(move |style| style.bg(hover_bg))
         .child(icon.render(12.0, palette.text_tertiary))
 }
 
@@ -312,6 +320,12 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
             MsgKey::ShellTabsNewWorkspace,
             IconName::FolderPlus,
             WorkbenchAction::OpenWorkspace,
+        ),
+        (
+            "guide-inbox",
+            MsgKey::ShellSidebarInbox,
+            IconName::Inbox,
+            WorkbenchAction::ToggleInbox,
         ),
     ];
     let actions = actions.map(|(id, key, icon, action)| {
@@ -374,6 +388,7 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
                 .text_color(palette.text_primary)
                 .child(i18n.msg(MsgKey::ShellPanelCanvasEmpty)),
         )
+        .child(empty_canvas_glow(palette))
         .child(composer)
         .child(
             div()
@@ -385,6 +400,24 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
         )
 }
 
+fn empty_canvas_glow(palette: &Palette) -> impl IntoElement {
+    let peak = palette.border_subtle;
+    let clear = gpui::Hsla { a: 0.0, ..peak };
+    let half = move |from: gpui::Hsla, to: gpui::Hsla| {
+        div().flex_1().bg(gpui::linear_gradient(
+            90.0,
+            gpui::linear_color_stop(from, 0.0),
+            gpui::linear_color_stop(to, 1.0),
+        ))
+    };
+    div()
+        .flex_none()
+        .flex()
+        .w(px(EMPTY_CANVAS_GLOW_WIDTH_PX))
+        .h(px(1.0))
+        .child(half(clear, peak))
+        .child(half(peak, clear))
+}
 /// 组装 reducer 上下文（壳层每次分发前调用）。
 #[allow(clippy::too_many_arguments)]
 pub fn action_context<'a>(

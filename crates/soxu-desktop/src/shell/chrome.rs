@@ -60,6 +60,14 @@ impl ChromeActions {
         let actions = self.clone();
         move |window, cx| actions.send(action.clone(), window, cx)
     }
+
+    /// 左栏「导入历史」直达诊断/历史透视器模态（与标题栏入口同一路径）。
+    pub(crate) fn open_import_history(&self) -> impl Fn(&mut Window, &mut App) + 'static {
+        let shell = self.0.clone();
+        move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.open_history_from_titlebar(window, cx));
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -219,23 +227,27 @@ impl Render for TitlebarView {
             .when(titlebar.show_workspace_capsule, |row| {
                 row.child(
                     div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .h(px(crate::theme::tokens::spacing::SPACE_6_PX))
                         .min_w_0()
                         .max_w(px(chrome::CAPSULE_MAX_WIDTH_PX))
-                        .truncate()
-                        .rounded(px(crate::theme::tokens::radius::RADIUS_SM_PX))
+                        .rounded(px(crate::theme::tokens::radius::RADIUS_PILL_PX))
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.surface_card)
                         .px(px(crate::theme::tokens::spacing::SPACE_2_PX))
-                        .py(px(crate::theme::tokens::spacing::SPACE_HALF_PX))
-                        .text_size(px(crate::theme::tokens::typography::TEXT_MICRO_PX))
+                        .text_size(px(crate::theme::tokens::typography::TEXT_CAPTION_PX))
                         .text_color(palette.text_secondary)
                         .child(
-                            state
-                                .workspace
-                                .clone()
-                                .map(SharedString::from)
-                                .unwrap_or_else(|| state.labels.idle.clone()),
+                            div().min_w_0().truncate().child(
+                                state
+                                    .workspace
+                                    .clone()
+                                    .map(SharedString::from)
+                                    .unwrap_or_else(|| state.labels.idle.clone()),
+                            ),
                         ),
                 )
             });
@@ -310,6 +322,7 @@ impl Render for TitlebarView {
                     .flex()
                     .justify_center()
                     .overflow_hidden()
+                    // 32px 搜索胶囊：surface_card 纸面 + border_subtle 描边由 Secondary/Md 承载。
                     .child(search),
             )
             .child(window_controls::drag_slot(

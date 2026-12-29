@@ -10,6 +10,7 @@
 //! 3. 底部键位提示栏 `36px`（`#171717` 即 `surface.card`）。
 
 use gpui::{Div, ParentElement, Styled, div, px};
+use soxu_ui::components::Keycap;
 
 use crate::i18n::wave_f1_text as copy;
 use crate::search::keymap::{FOOTER_HINTS, TRIGGER_PLACEHOLDER, open_chord_label};
@@ -45,11 +46,11 @@ pub fn render_trigger_bar(palette: &Palette, mac_like: bool) -> Div {
                 .w(px(rail_width()))
                 .px(px(spacing::SPACE_3_PX))
                 .rounded(px(radius::RADIUS_PILL_PX))
-                .bg(palette.surface_raised)
+                .bg(palette.surface_card)
                 .border_1()
                 .border_color(palette.border_subtle)
                 .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_tertiary)
+                .text_color(palette.text_secondary)
                 .child(TRIGGER_PLACEHOLDER.to_string())
                 .child(
                     div()
@@ -174,7 +175,9 @@ fn render_row(item: &SearchItem, selected: bool, palette: &Palette) -> Div {
         .flex_row()
         .items_center()
         .h(px(row_height(item)))
-        .px(px(spacing::SPACE_4_PX))
+        .mx(px(spacing::SPACE_2_PX))
+        .px(px(spacing::SPACE_3_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
         .bg(background)
         .text_color(title_color)
         .child(text)
@@ -200,13 +203,13 @@ fn render_empty_state(palette: &Palette) -> Div {
         )
 }
 
-/// 底部键位提示栏：`36px`，`surface.card` 底色，四组提示横向排布。
+/// 底部键位提示栏：`36px`，`surface.card` 底色，键帽提示横向排布。
 fn render_footer(palette: &Palette) -> Div {
     let mut footer = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(spacing::SPACE_4_PX))
+        .gap(px(spacing::SPACE_3_PX))
         .h(px(FOOTER_HEIGHT_PX))
         .px(px(spacing::SPACE_4_PX))
         .bg(palette.surface_card)
@@ -215,7 +218,7 @@ fn render_footer(palette: &Palette) -> Div {
         .text_size(px(typography::TEXT_MICRO_PX))
         .text_color(palette.text_tertiary);
     for hint in FOOTER_HINTS {
-        footer = footer.child(hint.to_string());
+        footer = footer.child(Keycap::new(hint.to_string()));
     }
     footer
 }

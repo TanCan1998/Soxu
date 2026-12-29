@@ -84,6 +84,38 @@ fn search_tab_jumps_sections_without_stealing_focus_or_ime(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn sidebar_import_history_opens_inspector_modal_directly(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("sidebar-import-history")
+        .expect("左栏导入历史入口");
+    visual.simulate_click(button.center(), gpui::Modifiers::none());
+    for _ in 0..4 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(
+                shell.state.overlay.modals().kind(),
+                Some(crate::modals::ModalKind::Inspector),
+                "左栏「导入历史」必须直达 Inspector 模态而非旧内联空面板"
+            );
+            assert!(!shell.state.import_history_open);
+        })
+        .expect("工作台可用");
+    assert!(visual.debug_bounds("sidebar-import-empty").is_none());
+}
+
+#[gpui::test]
 fn running_sidebar_has_no_overlay_pulse_animation(cx: &mut gpui::TestAppContext) {
     use crate::ui::tree::SidebarRowKind;
     cx.update(|cx| {
@@ -99,6 +131,7 @@ fn running_sidebar_has_no_overlay_pulse_animation(cx: &mut gpui::TestAppContext)
         },
         label: "运行中".into(),
         subtitle: None,
+        intent: None,
         status: TabStatus::Running,
         depth: 1,
         expandable: false,

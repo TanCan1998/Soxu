@@ -87,7 +87,7 @@ fn file_row(
         .gap(px(spacing::SPACE_1_5_PX))
         .h(px(sizing::SIDEBAR_ROW_HEIGHT_PX))
         .pl(px(spacing::SPACE_2_PX + row.depth as f32 * TREE_INDENT_PX))
-        .pr(px(spacing::SPACE_3_PX))
+        .pr(px(widgets::SCROLLBAR_SAFE_RIGHT_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .text_size(px(typography::TEXT_CAPTION_PX))
         .hover(move |style| style.bg(hover_bg))

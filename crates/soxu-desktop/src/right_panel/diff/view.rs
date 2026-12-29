@@ -14,7 +14,8 @@ use crate::i18n::right_panel_text as copy;
 use crate::modals::ModalKind;
 use crate::right_panel::diff::model::DiffFile;
 use crate::right_panel::diff::patch_view::patch_list;
-use crate::right_panel::diff::rows::{annotation_bar, checkpoint_status_line, split_narrow_hint};
+use crate::right_panel::diff::rows::{annotation_bar, split_narrow_hint};
+use crate::right_panel::diff::status_line::checkpoint_status_line;
 use crate::right_panel::diff::{DIFF_LIST_MAX_HEIGHT_PX, PatchState};
 use crate::right_panel::{
     PanelHost, RightPanelCommand, RightPanelEmpty, RightPanelState, RowClick, ScrollSet, act, cmd,
@@ -23,6 +24,11 @@ use crate::right_panel::{
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
+
+/// Diff 工具栏防挤压断点：低于该宽度改为可换行紧凑布局，避免文字截断或叠字。
+const DIFF_TOOLBAR_COMPACT_WIDTH_PX: f32 = 380.0;
+/// 紧凑布局下过滤槽的最小基准宽度。
+const DIFF_FILTER_COMPACT_BASIS_PX: f32 = 120.0;
 
 /// Diff 工具栏：基准下拉、单双栏切换、`/` 过滤、刷新与提交入口（只开模态）。
 pub(crate) fn diff_toolbar<V: PanelHost>(
@@ -93,6 +99,16 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
         chip.on_click(cmd(cx, RightPanelCommand::RetryCheckpoints))
     });
 
+    let compact = panel_width < DIFF_TOOLBAR_COMPACT_WIDTH_PX;
+    let filter = widgets::filter_slot(
+        "diff-filter",
+        field,
+        crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
+        palette,
+    )
+    .when(compact, |slot| {
+        slot.flex_basis(px(DIFF_FILTER_COMPACT_BASIS_PX))
+    });
     div()
         .flex()
         .flex_col()
@@ -103,12 +119,17 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                 .flex_row()
                 .items_center()
                 .gap(px(spacing::SPACE_2_PX))
-                .h(px(sizing::TABBAR_HEIGHT_PX))
                 .px(px(spacing::SPACE_3_PX))
                 .bg(widgets::bar_surface(palette))
                 .border_b_1()
                 .border_color(palette.border_hairline)
                 .text_size(px(typography::TEXT_MICRO_PX))
+                .when(compact, |bar| {
+                    bar.flex_wrap()
+                        .min_h(px(sizing::TABBAR_HEIGHT_PX))
+                        .py(px(spacing::SPACE_1_PX))
+                })
+                .when(!compact, |bar| bar.h(px(sizing::TABBAR_HEIGHT_PX)))
                 .child(
                     div()
                         .id("diff-base-group")
@@ -132,12 +153,7 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                     WorkbenchAction::ToggleDiffViewMode,
                     cx,
                 ))
-                .child(widgets::filter_slot(
-                    "diff-filter",
-                    field,
-                    crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
-                    palette,
-                ))
+                .child(filter)
                 .child(widgets::toolbar_chip(
                     "diff-refresh",
                     copy::COMMON_REFRESH,
@@ -150,6 +166,7 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                 .child(
                     div()
                         .id("diff-commit")
+                        .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -158,6 +175,7 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                         .rounded(px(radius::RADIUS_XS_PX))
                         .bg(palette.action_inverse)
                         .text_color(palette.action_on_inverse)
+                        .cursor_pointer()
                         .hover(move |style| style.opacity(0.9))
                         .on_click(act(cx, WorkbenchAction::OpenModal(ModalKind::Commit)))
                         .child(copy::COMMIT_ACTION),
@@ -189,7 +207,8 @@ fn diff_file_row(
         .items_center()
         .gap(px(spacing::SPACE_2_PX))
         .h(px(sizing::SIDEBAR_ROW_HEIGHT_PX))
-        .px(px(spacing::SPACE_3_PX))
+        .pl(px(spacing::SPACE_3_PX))
+        .pr(px(widgets::SCROLLBAR_SAFE_RIGHT_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .text_size(px(typography::TEXT_CAPTION_PX))
         .hover(move |style| style.bg(hover_bg))

@@ -191,8 +191,8 @@ pub(crate) fn on_row_click(
 /// 右栏页签数量（`pages/01` §4 + §8.3 五合一看板）。
 pub const TAB_COUNT: usize = 5;
 
-/// 页签头高度（`pages/01` §6：右栏 Context 页签头 `h = 44px`）。
-pub const TAB_HEADER_HEIGHT_PX: f32 = sizing::TOUCH_HIT_MIN_PX;
+/// 页签头高度：舒适 `32px`（Wave U3-B 收敛为 28–32px 档，子代理细轨同源令牌）。
+pub const TAB_HEADER_HEIGHT_PX: f32 = sizing::SUBAGENT_BAR_HEIGHT_PX;
 
 /// 双栏视图最小宽度：低于该宽度强制回落单栏（`pages/01` §8.3「宽 < 480px 强制 Unified」）。
 pub const SPLIT_MIN_WIDTH_PX: f32 = 480.0;
