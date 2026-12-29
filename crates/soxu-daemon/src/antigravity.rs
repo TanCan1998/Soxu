@@ -67,12 +67,12 @@ pub fn configure_driver(
     driver: NativeDriver,
     node: &Path,
 ) -> anyhow::Result<(NativeDriver, NativeAssetGuard)> {
+    ensure!(
+        driver.prefix().is_empty(),
+        "Antigravity 原生入口不允许携带固定前缀参数"
+    );
     let program = trusted_program(driver.program()).context("Antigravity 原生入口不可用")?;
-    let driver = NativeDriver::with_program(
-        NativeCliKind::Antigravity,
-        program,
-        driver.prefix().iter().cloned(),
-    )?;
+    let driver = NativeDriver::with_program(NativeCliKind::Antigravity, program, [])?;
     let node = trusted_program(node).context("Antigravity 钩子所需的原生 Node 入口不可用")?;
     let parent = root.parent().context("Antigravity 隔离目录缺少父目录")?;
     checked_directory(parent)?;
@@ -329,4 +329,31 @@ fn restrict_windows_root(root: &Path) -> anyhow::Result<()> {
         .status()?;
     ensure!(status.success(), "无法限制 Antigravity 隔离目录的访问权限");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_resolved_entry_with_prefix_before_creating_assets() {
+        let fixture = tempfile::TempDir::new().expect("隔离夹具");
+        let root = fixture.path().join("antigravity");
+        let entry = fixture.path().join("entry.cjs");
+        fs::write(&entry, b"// fixture").expect("JS 入口夹具");
+        let program = trusted_program(&std::env::current_exe().expect("测试程序"))
+            .expect("测试程序满足原生入口要求");
+        let driver = NativeDriver::with_program(
+            NativeCliKind::Antigravity,
+            program.clone(),
+            [entry.into_os_string()],
+        )
+        .expect("模拟解包后的原生程序和 JS 前缀");
+
+        let error = configure_driver(&root, driver, &program)
+            .err()
+            .expect("带前缀的入口必须被拒绝");
+        assert!(error.to_string().contains("固定前缀参数"));
+        assert!(!root.exists());
+    }
 }
