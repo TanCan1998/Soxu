@@ -10,7 +10,9 @@ use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 use super::super::model::PROBE_INTERVAL_CHOICES_SECS;
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, segmented_row, shell_handler};
-use crate::shell::{Load, brand_icon, gateway_label, probe_label};
+use crate::shell::{
+    Load, brand_icon, diagnostics_controls::rescan_button, gateway_label, probe_label,
+};
 use crate::tokens::{sizing, spacing, typography};
 
 const PROBE_LABELS: [LocalizedStr; 3] = [e2::SECONDS_15, e2::SECONDS_30, e2::SECONDS_60];
@@ -27,14 +29,14 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         e2::SETTING_ENVIRONMENT,
         e2::SETTING_ENVIRONMENT,
         Some(e2::ENVIRONMENT_MODE_HINT),
-        div()
-            .debug_selector(|| "settings-agents-rescan".into())
-            .child(
-                Button::new("settings-agents-rescan", e2::DIAGNOSTICS_RESCAN)
-                    .variant(ButtonVariant::Secondary)
-                    .disabled(disabled.is_some())
-                    .on_click(rescan),
-            ),
+        rescan_button(
+            "settings-rescan-trigger",
+            "settings-agents-rescan",
+            Button::new("settings-agents-rescan", e2::DIAGNOSTICS_RESCAN)
+                .variant(ButtonVariant::Secondary)
+                .on_click(rescan),
+            disabled,
+        ),
     ));
     rows.push(render_diagnostics(ctx, disabled).into_any_element());
 

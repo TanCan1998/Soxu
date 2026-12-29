@@ -9,6 +9,7 @@ use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 use super::data::{InspectorData, Load, OverlayContext};
 use super::{Hooks, empty_line, note_line};
 use crate::modals::inspector::redact_home_in_paths;
+use crate::shell::diagnostics_controls::rescan_button;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use soxu_ui::BrandIcon;
@@ -134,13 +135,15 @@ fn render_diagnostics(
                     .flex()
                     .flex_row()
                     .gap(px(spacing::SPACE_1_PX))
-                    .child(
+                    .child(rescan_button(
+                        "inspector-rescan-trigger",
+                        "inspector-diagnostics-rescan",
                         Button::new("inspector-rescan", e2::DIAGNOSTICS_RESCAN)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Md)
-                            .disabled(disabled.is_some())
                             .on_click(rescan),
-                    )
+                        disabled,
+                    ))
                     .child(
                         Button::new("inspector-copy", e2::DIAGNOSTICS_COPY)
                             .variant(ButtonVariant::Secondary)

@@ -58,6 +58,7 @@ pub(crate) mod chrome;
 mod chrome_theme;
 mod composer_events;
 mod daemon_events;
+pub(crate) mod diagnostics_controls;
 mod effects;
 mod helpers;
 mod host_impl;

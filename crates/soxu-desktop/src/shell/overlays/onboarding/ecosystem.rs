@@ -8,7 +8,7 @@ use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
 use super::{Hooks, OverlayContext, note_line};
 use crate::i18n::{MsgKey, tf, tr, wave_e2_text as e2};
 use crate::onboarding::{EcosystemSnapshot, PROMISE_BANNER};
-use crate::shell::Load;
+use crate::shell::{Load, diagnostics_controls::rescan_button};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 use crate::ui::state::WorkbenchAction;
@@ -72,23 +72,32 @@ pub(super) fn render(
                 .child(note_line(text, palette))
         }
     };
-    let retry = if context.connected {
-        Button::new("onboarding-rescan", e2::DIAGNOSTICS_RESCAN)
-            .variant(ButtonVariant::Secondary)
-            .disabled(disabled.is_some())
-            .on_click(hooks.run(|shell, _, cx| shell.load_environment_diagnostics(cx)))
-    } else {
-        Button::new("onboarding-reconnect", crate::i18n::text::shell::RECONNECT)
-            .variant(ButtonVariant::Secondary)
-            .disabled(!context.can_reconnect)
-            .on_click(hooks.chrome().control(WorkbenchAction::ReconnectDaemon))
-    };
+    let controls = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(spacing::SPACE_2_PX))
+        .child(rescan_button(
+            "onboarding-rescan-trigger",
+            "onboarding-diagnostics-rescan",
+            Button::new("onboarding-rescan", e2::DIAGNOSTICS_RESCAN)
+                .variant(ButtonVariant::Secondary)
+                .on_click(hooks.run(|shell, _, cx| shell.load_environment_diagnostics(cx))),
+            disabled,
+        ))
+        .when(!context.connected, |controls| {
+            controls.child(
+                div()
+                    .debug_selector(|| "onboarding-diagnostics-retry".into())
+                    .child(
+                        Button::new("onboarding-reconnect", crate::i18n::text::shell::RECONNECT)
+                            .variant(ButtonVariant::Secondary)
+                            .disabled(!context.can_reconnect)
+                            .on_click(hooks.chrome().control(WorkbenchAction::ReconnectDaemon)),
+                    ),
+            )
+        });
     column
-        .child(
-            div()
-                .debug_selector(|| "onboarding-diagnostics-retry".into())
-                .child(retry),
-        )
+        .child(controls)
         .when(!context.connected && !context.can_reconnect, |column| {
             let text = tr(MsgKey::DiagnosticsReconnectUnavailable.as_str());
             column.child(

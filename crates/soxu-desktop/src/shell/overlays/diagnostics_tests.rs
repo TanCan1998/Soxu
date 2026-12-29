@@ -143,6 +143,26 @@ fn assert_view(visual: &mut VisualTestContext, selector: &'static str) {
     );
 }
 
+fn assert_rescan_tooltip(
+    visual: &mut VisualTestContext,
+    trigger: &'static str,
+    tooltip: &'static str,
+) {
+    use soxu_ui::components::TOOLTIP_DELAY_MS;
+    use std::time::Duration;
+
+    let pointer = visual.debug_bounds(trigger).expect("重扫按钮").center();
+    assert!(visual.debug_bounds(tooltip).is_none());
+    visual.simulate_mouse_move(pointer, None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual
+        .background_executor
+        .advance_clock(Duration::from_millis(TOOLTIP_DELAY_MS + 1));
+    assert_view(visual, tooltip);
+    visual.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, gpui::Modifiers::none());
+    draw(visual);
+}
+
 #[gpui::test]
 fn handshake_diagnostics_once_and_onboarding_reports_each_state(cx: &mut TestAppContext) {
     setup(cx);
@@ -150,6 +170,11 @@ fn handshake_diagnostics_once_and_onboarding_reports_each_state(cx: &mut TestApp
     let handle = cx.open_window(gpui::size(px(1280.), px(720.)), WorkbenchShell::new);
     let visual = VisualTestContext::from_window(*handle, cx).into_mut();
     assert_view(visual, "onboarding-diagnostics:offline:守护进程未连接");
+    assert_rescan_tooltip(
+        visual,
+        "onboarding-diagnostics-rescan",
+        "diagnostics-rescan-tooltip:守护进程未连接",
+    );
     let recovery = [
         "onboarding-reconnect-unavailable:请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
         "onboarding-reconnect-unavailable:Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
@@ -212,7 +237,7 @@ fn handshake_diagnostics_once_and_onboarding_reports_each_state(cx: &mut TestApp
         assert_view(visual, selector);
     }
     let button = visual
-        .debug_bounds("onboarding-diagnostics-retry")
+        .debug_bounds("onboarding-diagnostics-rescan")
         .expect("检测按钮");
     visual.simulate_click(button.center(), gpui::Modifiers::none());
     assert!(next().is_none(), "Loading 禁止重复点击");
@@ -236,7 +261,7 @@ fn handshake_diagnostics_once_and_onboarding_reports_each_state(cx: &mut TestApp
         assert!(next().is_none(), "失败不得循环自动请求");
     }
     let button = visual
-        .debug_bounds("onboarding-diagnostics-retry")
+        .debug_bounds("onboarding-diagnostics-rescan")
         .expect("重试按钮");
     visual.simulate_click(button.center(), gpui::Modifiers::none());
     let retry = next().expect("失败后手动重试");
@@ -385,6 +410,11 @@ fn agents_section_requests_idle_once_renders_failure_and_ready_in_three_locales(
         visual,
         "settings-diagnostics:unavailable:当前守护进程未提供环境诊断能力",
     );
+    assert_rescan_tooltip(
+        visual,
+        "settings-agents-rescan",
+        "diagnostics-rescan-tooltip:当前守护进程未提供环境诊断能力",
+    );
     assert!(next().is_none());
 }
 
@@ -437,6 +467,11 @@ fn inspector_explains_disabled_rescan(cx: &mut TestAppContext) {
         locale(handle, cx, lang);
         assert_view(visual, selector);
     }
+    assert_rescan_tooltip(
+        visual,
+        "inspector-diagnostics-rescan",
+        "diagnostics-rescan-tooltip:正在探測本機環境…",
+    );
 }
 
 #[gpui::test]
