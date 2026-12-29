@@ -3,8 +3,10 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
+use std::{io, thread};
 
 use soxu_protocol::DaemonFeature;
 
@@ -91,7 +93,7 @@ fn log_file() -> Option<File> {
         .ok()
 }
 
-fn launch(endpoint: &DaemonEndpoint) -> Result<Child, LocalizedSource> {
+fn launch(endpoint: &DaemonEndpoint) -> Result<ChildExit, LocalizedSource> {
     let explicit = std::env::var_os(BIN_ENV).map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let path = std::env::var_os("PATH");
@@ -114,17 +116,50 @@ fn launch(endpoint: &DaemonEndpoint) -> Result<Child, LocalizedSource> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command.spawn().map_err(|error| {
+    spawn_reaped(command).map_err(|error| {
         LocalizedSource::new(MsgKey::DaemonAutostartSpawnFailed.as_str())
             .with_raw("error", error.to_string())
     })
 }
 
-/// 每个断连周期至多派生一次；保留子进程句柄以避免显式重试时重复派生仍在启动的进程。
+type ChildExit = Receiver<io::Result<ExitStatus>>;
+
+/// 独立线程负责派生与等待子进程。连接 worker 只同步接收派生结果。
+fn spawn_reaped(mut command: Command) -> io::Result<ChildExit> {
+    let (send_spawn, receive_spawn) = mpsc::channel();
+    let (send_exit, receive_exit) = mpsc::channel();
+    thread::Builder::new()
+        .name("soxu-daemon-reaper".to_owned())
+        .spawn(move || {
+            let mut child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let _ = send_spawn.send(Err(error));
+                    return;
+                }
+            };
+            let _ = send_spawn.send(Ok(()));
+            let pid = child.id();
+            let result = child.wait();
+            match &result {
+                Ok(status) => {
+                    tracing::info!(pid, code = ?status.code(), %status, "soxu-daemon 子进程已回收")
+                }
+                Err(error) => tracing::warn!(pid, %error, "等待 soxu-daemon 子进程失败"),
+            }
+            let _ = send_exit.send(result);
+        })?;
+    receive_spawn
+        .recv()
+        .map_err(|_| io::Error::other("daemon reaper stopped before reporting spawn"))??;
+    Ok(receive_exit)
+}
+
+/// 每个断连周期至多派生一次；仅保留退出通知，不持有子进程或等待线程句柄。
 pub(super) struct Autostart {
     enabled: bool,
     attempted: bool,
-    child: Option<Child>,
+    child_exit: Option<ChildExit>,
     remaining: u8,
     short_attempts: u32,
     notice: Option<LocalizedSource>,
@@ -141,7 +176,7 @@ impl Autostart {
                 std::env::var_os(DISABLE_ENV).as_deref(),
             ),
             attempted: false,
-            child: None,
+            child_exit: None,
             remaining: 0,
             short_attempts: 0,
             notice: None,
@@ -161,13 +196,13 @@ impl Autostart {
         self.on_refused_with(|| launch(endpoint));
     }
 
-    fn on_refused_with(&mut self, launch: impl FnOnce() -> Result<Child, LocalizedSource>) {
+    fn on_refused_with(&mut self, launch: impl FnOnce() -> Result<ChildExit, LocalizedSource>) {
         if !self.enabled {
             return;
         }
-        if let Some(child) = &mut self.child {
-            match child.try_wait() {
-                Ok(None) => {
+        if let Some(exit) = &self.child_exit {
+            match exit.try_recv() {
+                Err(TryRecvError::Empty) => {
                     if !self.attempted {
                         self.attempted = true;
                         self.remaining = STARTUP_RETRIES;
@@ -177,29 +212,28 @@ impl Autostart {
                     }
                     return;
                 }
-                Ok(Some(_)) => {
-                    self.child = None;
+                Ok(Ok(_)) | Err(TryRecvError::Disconnected) => {
                     self.remaining = 0;
                     self.notice =
                         Some(LocalizedSource::new(MsgKey::DaemonAutostartExited.as_str()));
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     self.remaining = 0;
                     self.notice = Some(
                         LocalizedSource::new(MsgKey::DaemonAutostartSpawnFailed.as_str())
                             .with_raw("error", error.to_string()),
                     );
-                    return;
                 }
             }
+            self.child_exit = None;
         }
         if self.attempted {
             return;
         }
         self.attempted = true;
         match launch() {
-            Ok(child) => {
-                self.child = Some(child);
+            Ok(exit) => {
+                self.child_exit = Some(exit);
                 self.remaining = STARTUP_RETRIES;
                 self.notice = Some(LocalizedSource::new(
                     MsgKey::DaemonAutostartWaiting.as_str(),
@@ -314,15 +348,46 @@ mod tests {
     }
 
     #[test]
+    fn fast_exit_is_reaped_without_another_connection_attempt() {
+        #[cfg(windows)]
+        let command = {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new("cmd.exe");
+            command
+                .args(["/D", "/C", "exit /b 17"])
+                .creation_flags(0x0800_0000);
+            command
+        };
+        #[cfg(not(windows))]
+        let command = {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exit 17"]);
+            command
+        };
+        let exit = spawn_reaped(command).expect("启动隔离测试子进程");
+        let status = exit
+            .recv_timeout(Duration::from_secs(5))
+            .expect("未发生第二次拒连也应收到回收通知")
+            .expect("成功回收子进程");
+        assert_eq!(status.code(), Some(17));
+    }
+
+    #[test]
     fn default_features_are_complete_and_explicit_value_is_preserved() {
         let expected = "managed_scripts,schedules,heartbeats,controlled_pty,workspace_diff,workspace_file_tree,workspace_registry,environment_diagnostics,native_history_listing";
         let mut command = Command::new(BIN_NAME);
         configure_features(&mut command, None);
-        assert_eq!(command.get_envs().collect::<Vec<_>>(), [(OsStr::new(FEATURES_ENV), Some(OsStr::new(expected)))]);
+        assert_eq!(
+            command.get_envs().collect::<Vec<_>>(),
+            [(OsStr::new(FEATURES_ENV), Some(OsStr::new(expected)))]
+        );
         for value in ["", "  ", " schedules "] {
             let mut command = Command::new(BIN_NAME);
             configure_features(&mut command, Some(value.into()));
-            assert!(command.get_envs().next().is_none(), "显式值必须原样继承：{value:?}");
+            assert!(
+                command.get_envs().next().is_none(),
+                "显式值必须原样继承：{value:?}"
+            );
         }
     }
 }
