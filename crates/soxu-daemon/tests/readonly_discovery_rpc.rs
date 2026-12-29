@@ -61,6 +61,7 @@ async fn rpc(state: &Arc<DaemonState>, command: RpcCommand) -> RpcResponse {
     let response = build_router(Arc::clone(state))
         .oneshot(
             Request::post("/api/rpc")
+                .header("host", "127.0.0.1:0")
                 .header("content-type", "application/json")
                 .body(Body::from(body))
                 .expect("构造请求"),
@@ -325,6 +326,46 @@ async fn gateway_marker_normalizes_wildcard_and_uses_ipv4_fallback() {
     assert!(result.gateway_reachable);
 }
 
+#[tokio::test]
+async fn gateway_prefers_valid_env_address_and_falls_back_when_it_is_invalid() {
+    let fixture = TempDir::new().expect("隔离网关目录");
+    let magpie = fixture.path().join(PRIVATE).join("magpie");
+    fs::create_dir_all(&magpie).expect("创建 Magpie 夹具");
+    let marker = TcpListener::bind("127.0.0.1:0").expect("标记回环监听器");
+    let explicit = TcpListener::bind("127.0.0.1:0").expect("显式回环监听器");
+    for listener in [&marker, &explicit] {
+        listener.set_nonblocking(true).expect("非阻塞验收连接");
+    }
+    fs::write(
+        magpie.join("gateway.json"),
+        json!({"addr":marker.local_addr().expect("标记地址").to_string(),"pid":1,"serves":"serve"})
+            .to_string(),
+    )
+    .expect("有效网关标记");
+    let gate = FeatureGate::from_features([DaemonFeature::EnvironmentDiagnostics]);
+    for (address, selected, unused) in [
+        (explicit.local_addr().expect("显式地址"), &explicit, &marker),
+        (SocketAddr::from(([127, 0, 0, 1], 0)), &marker, &explicit),
+    ] {
+        let daemon = state(&fixture, gate.clone(), Some(address));
+        let response = rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await;
+        let Some(RpcResultData::EnvironmentDiagnostics(result)) = response.result else {
+            panic!("诊断结果")
+        };
+        assert!(result.environment.magpie_addr);
+        assert!(result.gateway_checked && result.gateway_reachable);
+        assert!(result.gateway_latency_ms.is_some());
+        selected.accept().expect("探活须连接预期的回环监听器");
+        assert_eq!(
+            unused
+                .accept()
+                .expect_err("另一地址不得收到探活连接")
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
 #[test]
 fn configured_catalog_synchronizes_codex_version_and_installation() {
     use soxu_drivers::{DriverError, NativeCliKind, NativeDriver};
@@ -374,17 +415,193 @@ fn configured_catalog_synchronizes_codex_version_and_installation() {
     );
 }
 
-#[tokio::test]
-async fn diagnostics_version_probe_uses_injected_entry_and_caches_result() {
-    let fixture = TempDir::new().expect("隔离夹具");
-    let node = std::env::var_os("SOXU_TEST_NODE")
+fn fixture_node() -> std::path::PathBuf {
+    std::env::var_os("SOXU_TEST_NODE")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             soxu_drivers::resolve_executable_in_path("node", std::env::var_os("PATH").as_deref())
                 .ok()
                 .map(|resolved| resolved.program().to_path_buf())
         })
-        .expect("夹具所需 Node");
+        .expect("夹具所需 Node")
+}
+
+#[tokio::test]
+async fn diagnostics_and_snapshot_project_all_seven_native_drivers() {
+    use soxu_daemon::native_discovery::{discover_driver, probe_version};
+    use soxu_drivers::NativeCliKind;
+    use soxu_protocol::PermissionLevel;
+
+    let fixture = TempDir::new().expect("隔离目录");
+    let root = fixture.path().canonicalize().expect("规范化夹具目录");
+    let home = root.join(PRIVATE);
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).expect("隔离 PATH");
+    let node = fixture_node();
+    let cases = [
+        (
+            NativeCliKind::ClaudeCode,
+            "claude",
+            "CLAUDE",
+            Some(".claude"),
+            "2.1.1",
+        ),
+        (
+            NativeCliKind::Codex,
+            "codex",
+            "CODEX",
+            Some(".codex"),
+            "0.172.0",
+        ),
+        (NativeCliKind::Pi, "pi", "PI", Some(".pi/agent"), "1.2.3"),
+        (
+            NativeCliKind::OpenCode,
+            "opencode",
+            "OPENCODE",
+            Some(".config/opencode"),
+            "1.20.0",
+        ),
+        (
+            NativeCliKind::Antigravity,
+            "agy",
+            "AGY",
+            Some(".gemini/antigravity"),
+            "",
+        ),
+        (
+            NativeCliKind::Copilot,
+            "copilot",
+            "COPILOT",
+            Some(".copilot"),
+            "3.2.1",
+        ),
+        (NativeCliKind::QwenCode, "qwen", "QWEN", None, "4.5.6"),
+    ];
+    let mut env = std::collections::HashMap::from([
+        ("HOME".to_owned(), home.clone().into_os_string()),
+        ("USERPROFILE".to_owned(), home.clone().into_os_string()),
+        ("PATH".to_owned(), bin.into_os_string()),
+    ]);
+    for (kind, id, var, config, version) in cases {
+        if let Some(config) = config {
+            fs::create_dir_all(home.join(config)).expect("配置目录夹具");
+        }
+        if kind == NativeCliKind::Antigravity {
+            env.insert("SOXU_AGY_EXE".into(), node.clone().into_os_string());
+            continue;
+        }
+        let entry = home.join(format!("{id}.cjs"));
+        fs::write(
+            &entry,
+            format!(
+                "if (process.argv[2] !== '--version') process.exit(1); console.log('{version}');"
+            ),
+        )
+        .expect("写入版本夹具");
+        env.insert(format!("SOXU_{var}_NODE"), node.clone().into_os_string());
+        env.insert(format!("SOXU_{var}_ENTRY"), entry.into_os_string());
+    }
+    let get_env = |name: &str| env.get(name).cloned();
+    let agy = discover_driver(NativeCliKind::Antigravity, get_env).expect("发现原生入口");
+    let (agy, guard) = soxu_daemon::antigravity::configure_driver(&root.join("agy"), agy, &node)
+        .expect("装配 Antigravity 私有资产");
+    let agy_version = probe_version(&agy, env.get("PATH").map(OsString::as_os_str))
+        .expect("可信 Node 原生版本夹具");
+    let driver_set: Vec<_> = cases
+        .into_iter()
+        .filter(|(kind, ..)| *kind != NativeCliKind::Antigravity)
+        .map(|(kind, _, _, _, version)| {
+            let driver = discover_driver(kind, get_env)
+                .expect("发现入口")
+                .with_version(Some(version.to_owned()));
+            (kind, Ok(driver))
+        })
+        .chain([(
+            NativeCliKind::Antigravity,
+            Ok(agy.with_version(Some(agy_version.clone()))),
+        )])
+        .collect();
+    let daemon = DaemonState::open_with_environment(
+        None,
+        "http://127.0.0.1:0",
+        false,
+        soxu_magpie::EnvironmentMode::StandaloneNative,
+    )
+    .expect("隔离 Daemon")
+    .with_feature_gate(FeatureGate::from_features([
+        DaemonFeature::EnvironmentDiagnostics,
+    ]))
+    .expect("开启诊断")
+    .with_native_driver_set(root.join("quick"), driver_set)
+    .expect("注册七种驱动")
+    .with_readonly_discovery_environment(Some(home.join("magpie")), move |name| {
+        env.get(name).cloned()
+    });
+    assert!(
+        !daemon
+            .snapshot()
+            .expect("绑定资产前的目录")
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id == "agy")
+            .expect("Antigravity")
+            .installed
+    );
+    let daemon = Arc::new(
+        daemon
+            .with_native_asset_guard(NativeCliKind::Antigravity, guard)
+            .expect("绑定 Antigravity 私有资产"),
+    );
+    let response = rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await;
+    let Some(RpcResultData::EnvironmentDiagnostics(result)) = response.result else {
+        panic!("诊断结果")
+    };
+    let snapshot = daemon.snapshot().expect("读取能力目录");
+    assert_eq!(result.native_clis.len(), cases.len());
+    for (kind, id, _, config, version) in cases {
+        let version = if kind == NativeCliKind::Antigravity {
+            agy_version.as_str()
+        } else {
+            version
+        };
+        let diagnostic = result
+            .native_clis
+            .iter()
+            .find(|agent| agent.agent_id == id)
+            .expect("诊断包含此 CLI");
+        assert!(diagnostic.installed, "{id}");
+        assert_eq!(diagnostic.executable_status, ProbeStatus::Available, "{id}");
+        let config_status = if config.is_some() {
+            ProbeStatus::Available
+        } else {
+            ProbeStatus::Missing
+        };
+        assert_eq!(diagnostic.config_status, config_status, "{id}");
+        assert_eq!(diagnostic.version.as_deref(), Some(version), "{id}");
+
+        let agent = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id == id)
+            .expect("目录包含此驱动");
+        assert!(agent.installed, "{id}");
+        assert_eq!(agent.version.as_deref(), Some(version), "{id}");
+        assert_eq!(
+            agent
+                .permissions
+                .iter()
+                .filter(|option| option.id == PermissionLevel::ReadOnly)
+                .count(),
+            1,
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_version_probe_uses_injected_entry_and_caches_result() {
+    let fixture = TempDir::new().expect("隔离夹具");
+    let node = fixture_node();
     let home = fixture.path().join(PRIVATE);
     fs::create_dir_all(&home).expect("创建隔离目录");
     let entry = home.join("version.cjs");

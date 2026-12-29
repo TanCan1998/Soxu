@@ -384,6 +384,8 @@ console.log('private-second-line');"#;
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn version_probe_reclaims_descendants_on_success_timeout_and_output_limit() {
+        use tokio::io::AsyncWriteExt as _;
+
         let root = TempDir::new().expect("隔离目录");
         let script = root.path().join("tree.cjs");
         std::fs::write(
@@ -392,7 +394,8 @@ console.log('private-second-line');"#;
 const [port, mode] = process.argv.slice(2);
 if (mode === 'descendant') {
     const socket = net.createConnection({host: '127.0.0.1', port: Number(port)});
-    socket.on('connect', () => socket.write('R', () => process.send('ready')));
+    socket.once('connect', () => socket.write('R'));
+    socket.once('data', () => process.send('ready'));
     setTimeout(() => process.exit(0), 15000);
 } else {
     const child = require('node:child_process').fork(__filename, [port, 'descendant'], {
@@ -431,24 +434,29 @@ if (mode === 'descendant') {
                 ],
             )
             .expect("可信入口");
-            let started = std::time::Instant::now();
-            assert_eq!(probe_version(&driver, None).as_deref(), expected, "{mode}");
-            let elapsed = started.elapsed();
-            if mode == "timeout" {
-                assert!(elapsed >= VERSION_TIMEOUT, "{mode}: {elapsed:?}");
-            }
-            assert!(elapsed < Duration::from_secs(5), "{mode}: {elapsed:?}");
-
-            tokio::time::timeout(Duration::from_secs(2), async {
+            let probe = tokio::task::spawn_blocking(move || {
+                let started = std::time::Instant::now();
+                let result = probe_version(&driver, None);
+                (result, started.elapsed())
+            });
+            let (result, elapsed) = tokio::time::timeout(Duration::from_secs(5), async {
                 let (mut connection, _) = listener.accept().await.expect("后代已启动并连接");
                 assert_eq!(connection.read_u8().await.expect("后代发出就绪标记"), b'R');
-                assert_eq!(
-                    connection.read(&mut [0]).await.expect("后代退出关闭连接"),
-                    0
-                );
+                // 先确认连接，再让探针继续，避免强杀进程时丢失尚未读取的标记。
+                connection.write_all(b"R").await.expect("确认后代已启动");
+                match connection.read(&mut [0]).await {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    result => panic!("{mode}: 后代连接应随回收关闭：{result:?}"),
+                }
+                probe.await.expect("探针线程")
             })
             .await
             .unwrap_or_else(|_| panic!("{mode}: 未在时限内观察到后代连接并退出"));
+            assert_eq!(result.as_deref(), expected, "{mode}");
+            if mode == "timeout" {
+                assert!(elapsed >= VERSION_TIMEOUT, "{mode}: {elapsed:?}");
+            }
         }
     }
 
