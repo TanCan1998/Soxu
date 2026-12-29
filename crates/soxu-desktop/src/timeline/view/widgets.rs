@@ -1,7 +1,7 @@
 //! 时间线卡片通用控件：按钮、激活语义、色调映射与 Oryn 图标方块。
 
 use gpui::prelude::*;
-use gpui::{Div, FocusHandle, Hsla, SharedString, div, px};
+use gpui::{Div, FocusHandle, Hsla, MouseButton, SharedString, div, px};
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::assets::Icon;
 use soxu_ui::keynav::ActivationExt;
@@ -152,6 +152,45 @@ pub(super) fn card_button(
         .focus_visible(move |style| style.border_color(focus_ring))
         .a11y_button(label.to_owned())
         .a11y_disabled(!enabled)
+        .child(SharedString::from(label.to_owned()))
+}
+
+/// 卡片标题行内紧凑按钮（工具卡复制键）：高 `28px`（`ButtonSize::Sm`），
+/// 透明底 + 悬停高亮，避免把 `40px` 卡片按钮塞进 `34px` 标题行撑爆单行。
+pub(super) fn compact_card_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl AsRef<str>,
+    tab_order: usize,
+    focus: &gpui::FocusHandle,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    let label = label.as_ref();
+    let fg = palette.text_secondary;
+    let hover_bg = palette.interaction_hover;
+    let pressed_bg = palette.interaction_pressed;
+    let focus_ring = palette.border_focus_ring;
+    let tracked_focus = tab_focus(focus, tab_order as isize, true);
+    div()
+        .id(id)
+        .track_focus(&tracked_focus)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(soxu_ui::components::ButtonSize::Sm.height_px()))
+        .px(px(spacing::SPACE_2_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .bg(transparent_border())
+        .border_1()
+        .border_color(transparent_border())
+        .text_size(px(typography::TEXT_CAPTION_PX))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .active(move |style| style.bg(pressed_bg))
+        .focus_visible(move |style| style.border_color(focus_ring))
+        // 复制键嵌在可点击标题行内：按下阶段即止住冒泡，避免误触发展开/收起。
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .a11y_button(label.to_owned())
         .child(SharedString::from(label.to_owned()))
 }
 

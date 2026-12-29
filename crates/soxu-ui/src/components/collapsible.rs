@@ -3,7 +3,7 @@
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
@@ -52,6 +52,20 @@ impl CollapsibleState {
     pub fn set_measured(&mut self, height: Pixels) {
         if height > px(0.0) {
             self.measured = height;
+        }
+    }
+
+    /// 当前目标展开态。
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// 设置展开目标并记录过渡计时起点（供自定义标题行复用同一状态机）。
+    pub fn set_open(&mut self, open: bool, now: Instant, cx: &mut gpui::Context<Self>) {
+        if self.open != open {
+            self.open = open;
+            self.since = Some(now);
+            cx.notify();
         }
     }
 }
@@ -112,6 +126,7 @@ pub struct Collapsible {
     on_toggle: Option<ToggleHandler>,
     content: Option<AnyElement>,
     controlled: Option<bool>,
+    show_header: bool,
 }
 
 impl Collapsible {
@@ -129,12 +144,19 @@ impl Collapsible {
             on_toggle: None,
             content: None,
             controlled: None,
+            show_header: true,
         }
     }
 
     /// 受控开关：由宿主决定展开状态。
     pub fn open(mut self, open: bool) -> Self {
         self.controlled = Some(open);
+        self
+    }
+
+    /// 仅渲染可过渡的内容槽，标题行由宿主自定义（如工具卡两段式头部）。
+    pub fn headerless(mut self) -> Self {
+        self.show_header = false;
         self
     }
 
@@ -165,11 +187,8 @@ impl RenderOnce for Collapsible {
         if let Some(target) = self.controlled
             && self.state.read(cx).open != target
         {
-            self.state.update(cx, |state, cx| {
-                state.open = target;
-                state.since = Some(now);
-                cx.notify();
-            });
+            self.state
+                .update(cx, |state, cx| state.set_open(target, now, cx));
         }
         let phase = phase(self.state.read(cx), now, reduced);
         let measured = self.state.read(cx).measured;
@@ -190,13 +209,14 @@ impl RenderOnce for Collapsible {
         let open = state.read(cx).open;
         let content_state = state.downgrade();
 
-        div()
+        let mut panel = div()
             .id(self.id.clone())
             .flex()
             .flex_col()
             .w_full()
-            .min_w_0()
-            .child(
+            .min_w_0();
+        if self.show_header {
+            panel = panel.child(
                 div()
                     .id(SharedString::from(format!(
                         "collapsible-header-{:?}",
@@ -211,11 +231,7 @@ impl RenderOnce for Collapsible {
                     .cursor_pointer()
                     .a11y_button(self.title.clone())
                     .hover(|style| style.bg(palette.interaction_hover))
-                    .child(
-                        Icon::ChevronRight
-                            .render(14.0, palette.text_tertiary)
-                            .flex_none(),
-                    )
+                    .child(chevron_icon(open, palette.text_tertiary))
                     .when_some(self.icon, |row, icon| {
                         row.child(icon.render(16.0, palette.text_secondary))
                     })
@@ -228,46 +244,65 @@ impl RenderOnce for Collapsible {
                             .child(self.title.clone()),
                     )
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        let next = !open;
-                        state.update(cx, |state, cx| {
-                            state.open = next;
-                            state.since = Some(cx.background_executor().now());
-                            cx.notify();
+                        let next = state.update(cx, |state, cx| {
+                            let next = !state.open;
+                            state.set_open(next, cx.background_executor().now(), cx);
+                            next
                         });
                         if let Some(handler) = on_toggle.clone() {
                             handler(next, window, cx);
                         }
                     }),
-            )
-            .child(
-                div()
-                    .when_some(clip_height, |slot, height| slot.h(height))
-                    .overflow_hidden()
-                    .w_full()
-                    .min_w_0()
-                    .opacity(opacity)
-                    .when(phase != Phase::Closed, |slot| {
-                        slot.child(
-                            // 内层按自然高度布局；只有外层随动画裁切。
-                            div()
-                                .relative()
-                                .px(px(8.0))
-                                .pb(px(6.0))
-                                .child(self.content.unwrap_or_else(|| div().into_any_element()))
-                                .child(crate::measure::PrepaintMeasure::new(
-                                    move |bounds, _, cx| {
-                                        // 开合过渡本来就请求下一帧；测量缓存不额外触发重绘。
-                                        let _ = content_state.update(cx, |state, _| {
-                                            state.set_measured(bounds.size.height);
-                                        });
-                                    },
-                                )),
-                        )
-                    })
-                    .when(matches!(phase, Phase::Closing(_)), |slot| {
-                        slot.child(inert())
-                    }),
-            )
+            );
+        }
+        panel.child(
+            div()
+                .when_some(clip_height, |slot, height| slot.h(height))
+                .overflow_hidden()
+                .w_full()
+                .min_w_0()
+                .opacity(opacity)
+                .when(phase != Phase::Closed, |slot| {
+                    slot.child(
+                        // 内层按自然高度布局；只有外层随动画裁切。
+                        div()
+                            .relative()
+                            .px(px(8.0))
+                            .pb(px(6.0))
+                            .child(self.content.unwrap_or_else(|| div().into_any_element()))
+                            .child(crate::measure::PrepaintMeasure::new(
+                                move |bounds, _, cx| {
+                                    // 开合过渡本来就请求下一帧；测量缓存不额外触发重绘。
+                                    let _ = content_state.update(cx, |state, _| {
+                                        state.set_measured(bounds.size.height);
+                                    });
+                                },
+                            )),
+                    )
+                })
+                .when(matches!(phase, Phase::Closing(_)), |slot| {
+                    slot.child(inert())
+                }),
+        )
+    }
+}
+
+/// 标题前导箭头旋转角：收起朝右（`0°`），展开顺时针旋转 `90°` 朝下。
+fn chevron_angle(open: bool) -> gpui::Radians {
+    if open {
+        gpui::radians(std::f32::consts::FRAC_PI_2)
+    } else {
+        gpui::radians(0.0)
+    }
+}
+
+/// 标题前导箭头：收起朝右，展开旋转 90° 朝下（静态变换，不额外请求动画帧）。
+fn chevron_icon(open: bool, color: Hsla) -> gpui::Svg {
+    let svg = Icon::ChevronRight.render(14.0, color).flex_none();
+    if open {
+        svg.with_transformation(gpui::Transformation::rotate(chevron_angle(open)))
+    } else {
+        svg
     }
 }
 

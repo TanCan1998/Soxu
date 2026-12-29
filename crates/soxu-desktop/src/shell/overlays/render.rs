@@ -50,6 +50,7 @@ impl Render for OverlayHost {
                     reduce_motion,
                 } => container.child(
                     Dialog::new("workbench-settings")
+                        .flush()
                         .open(open)
                         .initial_focus(self.settings.read(cx).focus_handle(cx))
                         .on_dismiss(self.actions.control(WorkbenchAction::CloseSettings))

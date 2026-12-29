@@ -260,6 +260,9 @@ impl ComposerView {
             },
         )
         .detach();
+        // 全局主题（含 340ms 过渡帧）变化时通知输入舱重绘，避免缓存卡住旧主题色。
+        cx.observe_global::<soxu_ui::ThemeState>(|_, cx| cx.notify())
+            .detach();
         Self {
             editor,
             sessions: BTreeMap::new(),

@@ -20,7 +20,7 @@ pub use self::focus::{focus_after_layout, restore_focus};
 pub use self::menu::{Menu, MenuItem, MenuItemKind, MenuState};
 pub use self::popover::{
     ActivePopover, DismissOutcome, KeyOutcome, POPUP_ENTER_MS, POPUP_EXIT_MS, PopupKey, PopupPhase,
-    PopupState, PopupSurface, ToggleOutcome, activate_popover,
+    PopupRadius, PopupState, PopupSurface, ToggleOutcome, activate_popover,
 };
 
 /// 注册菜单键位上下文（`SoxuMenu` 与 `SoxuMenu > TextInput`）。

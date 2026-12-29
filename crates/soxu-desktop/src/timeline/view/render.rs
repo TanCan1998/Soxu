@@ -45,14 +45,10 @@ impl TimelineView {
             self.scroll_by(offset.as_f32() - self.scroll_offset);
         }
         let rail_layout = rail::layout(self.snapshot.turns().len(), available);
-        // 导航轨与阅读列同排占宽，先扣除再钳制，避免 760px 固定宽度在中栏变窄时两侧溢出被裁。
-        let rail_gutter = if rail_layout.visible {
-            rail::RAIL_WIDTH_PX
-        } else {
-            0.0
-        };
+        // 导航轨是右侧绝对浮层，不再作为独立 flex 列扣除中栏宽度；阅读列与输入舱
+        // `content_width` 同源（同为 `canvas_width - 2 * gutter` 钳制到 760px）。
         let gutter = spacing::SPACE_4_PX;
-        let measure = (canvas_width - rail_gutter - 2.0 * gutter)
+        let measure = (canvas_width - 2.0 * gutter)
             .clamp(0.0, crate::tokens::layout::TRANSCRIPT_MAX_WIDTH_PX);
 
         let at_bottom =
@@ -125,14 +121,15 @@ impl TimelineView {
                 root.child(
                     div()
                         .debug_selector(|| "timeline-rail".into())
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_center()
                         .w(px(rail::RAIL_WIDTH_PX))
-                        .min_w(px(rail::RAIL_WIDTH_PX))
-                        .h_full()
-                        .flex_shrink_0()
                         .child(rail_ticks),
                 )
             })
@@ -196,8 +193,15 @@ impl TimelineView {
             }) {
                 item = item.child(rendered);
             }
+            if index == 0 {
+                // 首行顶部呼吸留白，避免紧贴 TabStrip。
+                item = item.pt(px(spacing::SPACE_4_PX));
+            }
             if index + 1 < total {
                 item = item.pb(px(TURN_GAP_PX));
+            } else {
+                // 末行底部呼吸留白，避免紧贴输入舱。
+                item = item.pb(px(spacing::SPACE_6_PX));
             }
             // 阅读列窄框：`timeline-content` 必须与行同左缘、宽度 = 阅读测量宽。
             div()

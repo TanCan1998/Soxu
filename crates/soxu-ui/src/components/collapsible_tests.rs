@@ -302,6 +302,15 @@ fn phase_opacity_maps_closing_from_one_to_zero(_cx: &mut TestAppContext) {
     }
 }
 
+#[test]
+fn chevron_rotates_ninety_degrees_when_expanded() {
+    assert!(chevron_angle(false).0.abs() < 1e-6, "收起必须朝右");
+    assert!(
+        (chevron_angle(true).0 - std::f32::consts::FRAC_PI_2).abs() < 1e-6,
+        "展开必须顺时针旋转 90° 朝下"
+    );
+}
+
 #[gpui::test]
 fn fresh_collapsed_panel_stays_static_under_normal_motion(cx: &mut TestAppContext) {
     cx.update(|app| {

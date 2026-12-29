@@ -84,7 +84,7 @@ fn search_tab_jumps_sections_without_stealing_focus_or_ime(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn application_reduce_motion_stops_running_sidebar_pulse(cx: &mut gpui::TestAppContext) {
+fn running_sidebar_has_no_overlay_pulse_animation(cx: &mut gpui::TestAppContext) {
     use crate::ui::tree::SidebarRowKind;
     cx.update(|cx| {
         soxu_ui::init(cx);
@@ -126,7 +126,10 @@ fn application_reduce_motion_stops_running_sidebar_pulse(cx: &mut gpui::TestAppC
     for _ in 0..3 {
         frames(visuals);
     }
-    assert!(is_animated(visuals), "运行中的会话应挂载原生场景动画");
+    assert!(
+        !is_animated(visuals),
+        "运行中的会话不再在侧栏顶栏叠放错位的绝对定位脉冲点"
+    );
     let ids = window
         .update(cx, |shell, _, cx| {
             [
@@ -140,7 +143,7 @@ fn application_reduce_motion_stops_running_sidebar_pulse(cx: &mut gpui::TestAppC
         .expect("完整工作台已挂载");
     let initial = ids.map(soxu_ui::redraw::renders);
     for _ in 0..3 {
-        assert_eq!(frames(visuals), 0, "只有场景动画，不应有视图级回调");
+        assert_eq!(frames(visuals), 0, "侧栏运行态不应触发额外补帧回调");
         assert_eq!(ids.map(soxu_ui::redraw::renders), initial);
     }
     window
@@ -151,7 +154,7 @@ fn application_reduce_motion_stops_running_sidebar_pulse(cx: &mut gpui::TestAppC
         })
         .expect("运行中打开应用内减弱动效");
     visuals.run_until_parked();
-    assert!(!is_animated(visuals), "开启偏好后移除原生场景动画");
+    assert!(!is_animated(visuals), "侧栏不再挂载脉冲动画");
     assert_eq!(frames(visuals), 0, "开启偏好后不得继续请求动画帧");
 }
 
@@ -194,6 +197,82 @@ fn theme_frame_updates_all_chrome_and_snaps_when_motion_is_reduced(cx: &mut gpui
             assert_shared(shell, cx, Palette::dark());
         })
         .expect("测试工作台可用");
+}
+
+#[gpui::test]
+fn theme_transition_with_custom_accent_does_not_snap_on_first_frame(cx: &mut gpui::TestAppContext) {
+    use crate::theme::theme_state::ThemeMode;
+    use soxu_protocol::AccentPresetId;
+    use soxu_ui::theme::palette::AccentPreset;
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(false);
+        theme_state::set_preference(ThemeMode::Dark, cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    window
+        .update(cx, |shell, window, cx| {
+            let dark_ocean = Palette::dark().with_accent(AccentPreset::Ocean.dark());
+            let light_ocean = Palette::light().with_accent(AccentPreset::Ocean.light());
+            shell.dispatch_workbench(
+                WorkbenchAction::SetAccentPreset(AccentPresetId::Ocean),
+                window,
+                cx,
+            );
+            assert_eq!(theme_state::current(cx).palette(), dark_ocean);
+            shell.dispatch_workbench(WorkbenchAction::SetTheme(ThemeMode::Light), window, cx);
+            let start = shell.theme_transition.as_ref().expect("应启动过渡").started;
+            assert_eq!(
+                shell
+                    .theme_transition
+                    .as_ref()
+                    .map(|transition| transition.to),
+                Some(light_ocean)
+            );
+            shell.advance_theme_frame(
+                start + Duration::from_millis(crate::ui::easing::THEME_MS / 2),
+                cx,
+            );
+            assert!(
+                shell.theme_transition.is_some(),
+                "启用非默认强调色后，过渡首帧不得因色板比对口径不一致被瞬断"
+            );
+            assert_eq!(
+                theme_state::current(cx).palette(),
+                Palette::lerp(&dark_ocean, &light_ocean, ease_out_expo(0.5)),
+                "过渡中段必须保持插值，而非直接跳到目标色板"
+            );
+        })
+        .expect("测试工作台可用");
+}
+
+#[gpui::test]
+fn composer_redraws_when_global_theme_palette_changes(cx: &mut gpui::TestAppContext) {
+    use crate::theme::theme_state::ThemeMode;
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        theme_state::set_preference(ThemeMode::Dark, cx);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let composer_id = window
+        .update(cx, |shell, _, _| shell.composer.entity_id())
+        .expect("输入舱已挂载");
+    let before = soxu_ui::redraw::renders(composer_id);
+    cx.update(|cx| {
+        cx.update_global::<soxu_ui::ThemeState, _>(|state, _| {
+            state.set_display_palette(Some(Palette::light()));
+        });
+    });
+    visual.run_until_parked();
+    assert!(
+        soxu_ui::redraw::renders(composer_id) > before,
+        "全局主题色板变化（含 340ms 过渡帧）必须通知输入舱重绘"
+    );
 }
 
 #[gpui::test]
@@ -310,5 +389,31 @@ fn settings_keyboard_tab_traverses_controls_but_arrows_change_section(
             .iter()
             .all(|focus| !disabled.contains(&focus.center())),
         "跳过禁用字体控件"
+    );
+}
+
+#[gpui::test]
+fn statusbar_buttons_fit_inside_compact_height(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        soxu_ui::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let refresh = visual
+        .debug_bounds("statusbar-refresh")
+        .expect("状态栏刷新入口");
+    assert!(
+        refresh.size.height <= px(28.0),
+        "30px 状态栏内刷新键必须采用紧凑高度：{refresh:?}"
+    );
+    let viewport = window
+        .update(cx, |_, window, _| window.viewport_size())
+        .expect("窗口可读");
+    assert!(
+        refresh.top() >= viewport.height - px(30.0) && refresh.bottom() <= viewport.height,
+        "刷新键不得被状态栏上下裁切：refresh={refresh:?} viewport={viewport:?}"
     );
 }

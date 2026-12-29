@@ -398,6 +398,29 @@ pub fn activate_popover(cx: &mut App, state: &Entity<PopupState>) {
     });
 }
 
+/// 浮层圆角档位：菜单 `8px`、输入舱提及面板 `12px`、模态级浮层 `18px`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopupRadius {
+    /// 菜单 / 下拉 / 上下文菜单（`RADIUS_SM_PX = 8px`）。
+    #[default]
+    Sm,
+    /// 输入舱 `@` 提及与斜杠面板（`RADIUS_MD_PX = 12px`）。
+    Md,
+    /// 模态级浮层（`RADIUS_LG_PX = 18px`）。
+    Lg,
+}
+
+impl PopupRadius {
+    /// 对应圆角像素值。
+    pub fn px(self) -> Pixels {
+        match self {
+            Self::Sm => px(tokens::radius::RADIUS_SM_PX),
+            Self::Md => px(tokens::radius::RADIUS_MD_PX),
+            Self::Lg => px(tokens::radius::RADIUS_LG_PX),
+        }
+    }
+}
+
 /// 浮层渲染壳：`deferred(anchored(..))` + 四边翻转 + 穿透阻断 + 入退场动画。
 #[derive(gpui::IntoElement)]
 pub struct PopupSurface {
@@ -407,6 +430,7 @@ pub struct PopupSurface {
     size: Size<Pixels>,
     gap: f32,
     priority: usize,
+    radius: PopupRadius,
     panel: PanelRenderer,
     debug: Option<String>,
 }
@@ -429,6 +453,7 @@ impl PopupSurface {
             size,
             gap: 6.0,
             priority: 95,
+            radius: PopupRadius::default(),
             panel: Rc::new(panel),
             debug: None,
         }
@@ -443,6 +468,12 @@ impl PopupSurface {
     /// 绘制层级；菜单 / 下拉默认 95，高于 `Dialog` 的 70。
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
+        self
+    }
+
+    /// 面板圆角档位（默认 [`PopupRadius::Sm`]）。
+    pub fn radius(mut self, radius: PopupRadius) -> Self {
+        self.radius = radius;
         self
     }
 
@@ -512,7 +543,7 @@ impl RenderOnce for PopupSurface {
             .bg(palette.surface_floating)
             .border_1()
             .border_color(palette.border_strong)
-            .rounded(px(tokens::radius::RADIUS_LG_PX))
+            .rounded(self.radius.px())
             .text_color(palette.text_primary)
             .text_size(px(tokens::typography::TEXT_BODY_PX))
             .font_family(ui_family)
@@ -742,6 +773,17 @@ mod tests {
     }
     #[rustfmt::skip]
     thread_local! { static RENDERED_POPUP_FAMILY: std::cell::RefCell<Option<SharedString>> = const { std::cell::RefCell::new(None) }; }
+
+    #[test]
+    fn popup_radius_tiers_follow_design_tokens() {
+        assert_eq!(PopupRadius::default(), PopupRadius::Sm);
+        assert_eq!(PopupRadius::Sm.px(), px(tokens::radius::RADIUS_SM_PX));
+        assert_eq!(PopupRadius::Md.px(), px(tokens::radius::RADIUS_MD_PX));
+        assert_eq!(PopupRadius::Lg.px(), px(tokens::radius::RADIUS_LG_PX));
+        assert_eq!(PopupRadius::Sm.px(), px(8.0));
+        assert_eq!(PopupRadius::Md.px(), px(12.0));
+        assert_eq!(PopupRadius::Lg.px(), px(18.0));
+    }
     #[rustfmt::skip]
     pub(super) fn record_rendered_family(family: &SharedString) { RENDERED_POPUP_FAMILY.with_borrow_mut(|slot| *slot = Some(family.clone())); }
 

@@ -212,6 +212,7 @@ impl Render for TitlebarView {
                     div()
                         .flex_none()
                         .w(px(chrome::BRAND_WIDTH_PX))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(state.brand.clone()),
                 )
             })
@@ -221,6 +222,14 @@ impl Render for TitlebarView {
                         .min_w_0()
                         .max_w(px(chrome::CAPSULE_MAX_WIDTH_PX))
                         .truncate()
+                        .rounded(px(crate::theme::tokens::radius::RADIUS_SM_PX))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.surface_card)
+                        .px(px(crate::theme::tokens::spacing::SPACE_2_PX))
+                        .py(px(crate::theme::tokens::spacing::SPACE_HALF_PX))
+                        .text_size(px(crate::theme::tokens::typography::TEXT_MICRO_PX))
+                        .text_color(palette.text_secondary)
                         .child(
                             state
                                 .workspace
@@ -249,6 +258,9 @@ impl Render for TitlebarView {
                 },
             )
             .variant(soxu_ui::components::ButtonVariant::Secondary)
+            .size(soxu_ui::components::ButtonSize::Md)
+            .bordered(palette.border_subtle)
+            .full_width()
             .focus(self.focus.search_trigger.clone())
             .leading(Icon::Search)
             .kbd(search::open_chord_label(mac_like))

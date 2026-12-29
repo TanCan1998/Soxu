@@ -390,3 +390,31 @@ fn sheet_renders_with_dialog_semantics_and_restores_focus(cx: &mut gpui::TestApp
         "关闭抽屉必须把焦点还给触发源"
     );
 }
+
+#[gpui::test]
+fn dialog_flush_removes_default_padding_ring(cx: &mut gpui::TestAppContext) {
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Dialog::new("flush-modal")
+                    .flush()
+                    .open(true)
+                    .child(div().size(px(200.0)).debug_selector(|| "flush-body".into())),
+            )
+        }
+    }
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (_host, cx) = cx.add_window_view(|_, _| Host);
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("soxu-dialog-panel").expect("对话框面板");
+    let body = cx.debug_bounds("flush-body").expect("对话框正文");
+    assert!(
+        body.left() - panel.left() <= px(2.0) && panel.right() - body.right() <= px(2.0),
+        "flush 模式不得保留默认 16px 外框内边距：panel={panel:?} body={body:?}"
+    );
+    assert!(
+        body.top() - panel.top() <= px(2.0) && panel.bottom() - body.bottom() <= px(2.0),
+        "flush 模式上下也不得保留外框内边距：panel={panel:?} body={body:?}"
+    );
+}

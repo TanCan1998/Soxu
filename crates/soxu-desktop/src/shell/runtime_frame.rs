@@ -244,7 +244,19 @@ impl WorkbenchShell {
             .as_secs_f32()
             * 1000.0;
         let ratio = (elapsed_ms / crate::ui::easing::THEME_MS as f32).clamp(0.0, 1.0);
-        let target = theme_state::current(cx).resolved_palette();
+        // 目标色板必须带上当前强调色：`resolved_palette()` 只给默认强调色的明暗底板，
+        // 直接与含自定义强调色的 `transition.to` 比对会在过渡首帧误判为过期并瞬断动画。
+        let resolved = theme_state::current(cx).resolved_palette();
+        let accent = self
+            .preferences
+            .applied()
+            .theme
+            .map_or(resolved.semantic_accent, |(_, _, accent)| accent);
+        let target = if resolved.semantic_accent == accent {
+            resolved
+        } else {
+            resolved.with_accent(accent)
+        };
         let palette = if ratio >= 1.0
             || cx.reduce_motion()
             || self.state.reduce_motion

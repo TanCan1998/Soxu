@@ -17,6 +17,40 @@ pub enum BadgeTone {
     Danger,
 }
 
+/// 徽标配色：柔底 + 柔和描边 + 语义前景，避免干瘪透明线框。
+fn badge_colors(tone: BadgeTone, palette: &Palette) -> (Hsla, Hsla, Hsla) {
+    match tone {
+        BadgeTone::Neutral => (
+            palette.surface_card_muted,
+            palette.border_subtle,
+            palette.text_secondary,
+        ),
+        BadgeTone::Accent => (
+            palette.semantic_accent_soft,
+            palette.semantic_accent_border,
+            palette.semantic_accent,
+        ),
+        BadgeTone::Success => (
+            palette.semantic_success_soft,
+            Hsla {
+                a: 0.38,
+                ..palette.semantic_success
+            },
+            palette.semantic_success,
+        ),
+        BadgeTone::Warning => (
+            palette.semantic_warning_soft,
+            palette.semantic_warning_border,
+            palette.semantic_warning,
+        ),
+        BadgeTone::Danger => (
+            palette.semantic_danger_soft,
+            palette.semantic_danger_border,
+            palette.semantic_danger,
+        ),
+    }
+}
+
 /// 带文字和语义色调的状态徽标。
 #[derive(gpui::IntoElement)]
 pub struct Badge {
@@ -37,19 +71,15 @@ impl Badge {
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        let color = match self.tone {
-            BadgeTone::Neutral => palette.text_secondary,
-            BadgeTone::Accent => palette.semantic_accent,
-            BadgeTone::Success => palette.semantic_success,
-            BadgeTone::Warning => palette.semantic_warning,
-            BadgeTone::Danger => palette.semantic_danger,
-        };
+        let (bg, border, color) = badge_colors(self.tone, &palette);
         div()
             .id(SharedString::from(format!("badge-{}", self.label)))
             .px(px(6.0))
+            .py(px(tokens::spacing::SPACE_HALF_PX))
             .rounded_full()
             .border_1()
-            .border_color(color)
+            .border_color(border)
+            .bg(bg)
             .text_size(px(tokens::typography::TEXT_MICRO_PX))
             .text_color(color)
             .whitespace_nowrap()
@@ -96,5 +126,48 @@ impl RenderOnce for StatusDot {
                     .text_color(palette.text_secondary)
                     .child(self.label),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_badges_use_soft_fill_and_soft_border_tokens() {
+        for palette in [Palette::dark(), Palette::light()] {
+            let (bg, border, fg) = badge_colors(BadgeTone::Accent, &palette);
+            assert_eq!(bg, palette.semantic_accent_soft);
+            assert_eq!(border, palette.semantic_accent_border);
+            assert_eq!(fg, palette.semantic_accent);
+
+            for (tone, soft, border_token) in [
+                (
+                    BadgeTone::Warning,
+                    palette.semantic_warning_soft,
+                    palette.semantic_warning_border,
+                ),
+                (
+                    BadgeTone::Danger,
+                    palette.semantic_danger_soft,
+                    palette.semantic_danger_border,
+                ),
+            ] {
+                let (bg, border, _) = badge_colors(tone, &palette);
+                assert_eq!(bg, soft);
+                assert_eq!(border, border_token);
+                assert!(bg.a < 1.0 && border.a < 1.0, "柔底与柔边必须保留透明度");
+            }
+
+            let (success_bg, success_border, _) = badge_colors(BadgeTone::Success, &palette);
+            assert_eq!(success_bg, palette.semantic_success_soft);
+            assert!(success_border.a > 0.0 && success_border.a < 1.0);
+
+            let (neutral_bg, neutral_border, neutral_fg) =
+                badge_colors(BadgeTone::Neutral, &palette);
+            assert_eq!(neutral_bg, palette.surface_card_muted);
+            assert_eq!(neutral_border, palette.border_subtle);
+            assert_eq!(neutral_fg, palette.text_secondary);
+        }
     }
 }

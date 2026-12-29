@@ -5,7 +5,7 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::spacing;
 use crate::ui::state::WorkbenchAction;
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, prelude::*};
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant, StatusDot};
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, StatusDot};
 use soxu_ui::sp;
 
 const STATUSBAR_FONT_PX: f32 = 11.5;
@@ -96,6 +96,7 @@ impl Render for StatusbarView {
                     .child(
                         Button::new("statusbar-refresh", copy::REFRESH)
                             .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
                             .on_click(self.actions.control(WorkbenchAction::RefreshSnapshot)),
                     ),
             )
@@ -109,6 +110,7 @@ impl Render for StatusbarView {
                 bar.child(
                     Button::new("statusbar-reconnect", copy::RECONNECT)
                         .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
                         .on_click(self.actions.control(WorkbenchAction::ReconnectDaemon)),
                 )
             });
