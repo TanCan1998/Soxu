@@ -262,7 +262,6 @@ impl WorkbenchShell {
             || self.state.reduce_motion
             || target != transition.to
         {
-            let target = transition.to;
             self.theme_transition = None;
             Some(target)
         } else {

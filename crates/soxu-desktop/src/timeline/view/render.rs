@@ -1,7 +1,7 @@
 //! 帧装配：虚拟窗口、导航轨、悬停预览与选区引用浮层。
 
 use gpui::prelude::*;
-use gpui::{IntoElement, Window, div, point, px};
+use gpui::{IntoElement, MouseButton, Window, div, point, px};
 use soxu_ui::assets::Icon;
 use soxu_ui::measure::PrepaintMeasure;
 use soxu_ui::popup;
@@ -94,6 +94,12 @@ impl TimelineView {
             requested: self.scroll_request.clone(),
         };
 
+        let rail_visible = rail_layout.visible;
+        let scrollbar_right = if rail_visible {
+            px(rail::RAIL_WIDTH_PX)
+        } else {
+            px(0.0)
+        };
         div()
             .debug_selector(|| "timeline-viewport".into())
             .relative()
@@ -115,12 +121,24 @@ impl TimelineView {
                     .items_center()
                     .overflow_hidden()
                     .child(column)
-                    .child(scrollbar::vertical(&scroll_surface, &self.scrollbar)),
+                    .child(
+                        div()
+                            .debug_selector(|| "timeline-scrollbar".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .right(scrollbar_right)
+                            .child(scrollbar::vertical(&scroll_surface, &self.scrollbar)),
+                    ),
             )
-            .when(rail_layout.visible, |root| {
+            .when(rail_visible, |root| {
                 root.child(
                     div()
+                        .id("timeline-rail-hit")
                         .debug_selector(|| "timeline-rail".into())
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .absolute()
                         .top_0()
                         .right_0()

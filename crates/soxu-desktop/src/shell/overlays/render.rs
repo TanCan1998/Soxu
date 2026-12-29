@@ -2,11 +2,12 @@
 
 use crate::i18n::wave_e2_text as e2;
 use gpui::{
-    Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::*, px,
+    Context, Div, Entity, Focusable, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 use soxu_ui::Icon;
-use soxu_ui::components::{Button, ButtonVariant, Dialog, IconButton, Keycap, Sheet, SheetSide};
+use soxu_ui::a11y::A11yExt;
+use soxu_ui::components::{Dialog, IconButton, Sheet, SheetSide};
 use soxu_ui::text_input::TextField;
 
 use super::{
@@ -121,8 +122,9 @@ impl Render for OverlayHost {
                             .offer
                             .ready()
                             .map(|offer| offer.code.six_digit_code.as_str()),
-                        &palette,
                         &hooks,
+                        window,
+                        cx,
                     ))
                 }
                 Layer::InboxTriage => container.child(
@@ -143,7 +145,7 @@ impl Render for OverlayHost {
                     actions: &self.actions,
                     viewport_width: viewport.width.as_f32(),
                 }
-                .render(),
+                .render(window, cx),
             )
         })
     }
@@ -196,6 +198,27 @@ fn render_palette(
     actions: &ChromeActions,
     viewport: gpui::Size<gpui::Pixels>,
 ) -> impl IntoElement {
+    let results = render_palette_results(state, palette, actions);
+    let available =
+        viewport.height * (1.0 - search::PALETTE_TOP_INSET_VH / 100.0) - px(spacing::SPACE_4_PX);
+    div()
+        .debug_selector(|| "palette-panel".into())
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .w(px(search::PALETTE_WIDTH_PX).min(viewport.width - px(spacing::SPACE_4_PX)))
+        .h(px(search::palette_height(state.results())).min(available))
+        .overflow_hidden()
+        .child(render_palette_input(field, palette, actions))
+        .child(results)
+        .child(render_palette_footer(palette))
+}
+
+fn render_palette_results(
+    state: &PaletteState,
+    palette: &Palette,
+    actions: &ChromeActions,
+) -> impl IntoElement {
     let mut results = div()
         .id("palette-results")
         .debug_selector(|| "palette-results".into())
@@ -220,8 +243,15 @@ fn render_palette(
         );
         for item in section.items() {
             let selected = state.active_id() == Some(item.id());
+            let item_id = item.id().to_owned();
+            let row_selector = format!("palette-action:{item_id}");
+            let title = item.title().to_owned();
+            let confirm = actions.confirm_search_item(item.id().to_owned());
             results = results.child(
                 div()
+                    .id(SharedString::from(format!("palette-row:{item_id}")))
+                    .debug_selector(move || row_selector.clone())
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -230,31 +260,48 @@ fn render_palette(
                     .px(px(spacing::SPACE_4_PX))
                     .gap(px(spacing::SPACE_2_PX))
                     .overflow_hidden()
+                    .cursor_pointer()
+                    .a11y_button(title.clone())
                     .when(selected, |row| row.bg(palette.interaction_selected))
-                    .child({
-                        let item_id = item.id().to_owned();
-                        div()
-                            .debug_selector(move || format!("palette-action:{item_id}"))
-                            .child(
-                                Button::new(
-                                    SharedString::from(format!("palette:{}", item.id())),
-                                    item.title().to_owned(),
-                                )
-                                .variant(if selected {
-                                    ButtonVariant::Secondary
-                                } else {
-                                    ButtonVariant::Ghost
-                                })
-                                .on_click(actions.confirm_search_item(item.id().to_owned())),
-                            )
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(palette.interaction_hover))
                     })
+                    .when(selected, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "palette-active-bar".into())
+                                .absolute()
+                                .left_0()
+                                .top(px(spacing::SPACE_1_PX))
+                                .bottom(px(spacing::SPACE_1_PX))
+                                .w(px(2.0))
+                                .rounded_full()
+                                .bg(palette.semantic_accent),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(title),
+                    )
                     .children(item.subtitle().map(|text| {
                         div()
+                            .flex_none()
                             .min_w_0()
                             .truncate()
                             .text_color(palette.text_tertiary)
                             .child(text.to_owned())
-                    })),
+                    }))
+                    .on_click(move |_: &gpui::ClickEvent, window, cx| {
+                        confirm(window, cx);
+                    }),
             );
         }
     }
@@ -266,75 +313,80 @@ fn render_palette(
                 .child(e2::SEARCH_EMPTY),
         );
     }
-    let available =
-        viewport.height * (1.0 - search::PALETTE_TOP_INSET_VH / 100.0) - px(spacing::SPACE_4_PX);
+    results
+}
+
+fn render_palette_input(
+    field: &Entity<TextField>,
+    palette: &Palette,
+    actions: &ChromeActions,
+) -> Div {
+    let actions = actions.clone();
+    let input = field.downgrade();
     div()
-        .debug_selector(|| "palette-panel".into())
         .flex()
-        .flex_col()
-        .min_h_0()
-        .w(px(search::PALETTE_WIDTH_PX).min(viewport.width - px(spacing::SPACE_4_PX)))
-        .h(px(search::palette_height(state.results())).min(available))
-        .overflow_hidden()
+        .items_center()
+        .flex_none()
+        .h(px(search::PALETTE_INPUT_HEIGHT_PX))
+        .gap(px(spacing::SPACE_2_PX))
+        .px(px(spacing::SPACE_4_PX))
+        .border_b_1()
+        .border_color(palette.border_hairline)
+        .child(Icon::Search.render(sizing::ICON_MD_PX, palette.text_tertiary))
         .child(
             div()
-                .flex()
-                .items_center()
-                .flex_none()
-                .h(px(search::PALETTE_INPUT_HEIGHT_PX))
-                .gap(px(spacing::SPACE_2_PX))
-                .px(px(spacing::SPACE_4_PX))
-                .border_b_1()
-                .border_color(palette.border_hairline)
-                .child(Icon::Search.render(sizing::ICON_MD_PX, palette.text_tertiary))
-                .child({
-                    let actions = actions.clone();
-                    let input = field.downgrade();
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .on_key_down(move |event, window, cx| {
-                            let key = &event.keystroke;
-                            if key.key != "tab"
-                                || (gpui::Modifiers {
-                                    shift: false,
-                                    ..key.modifiers
-                                })
-                                .modified()
-                            {
-                                return;
-                            }
-                            let Some(input) = input.upgrade() else {
-                                return;
-                            };
-                            let input = input.read(cx);
-                            if !input.focus_handle(cx).is_focused(window) {
-                                return;
-                            }
-                            if let Some(action) =
-                                crate::ui::keyboard::palette_action(key, true, input.is_composing())
-                            {
-                                actions.send(action, window, cx);
-                            }
-                            cx.stop_propagation();
+                .flex_1()
+                .min_w_0()
+                .on_key_down(move |event, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key != "tab"
+                        || (gpui::Modifiers {
+                            shift: false,
+                            ..key.modifiers
                         })
-                        .child(crate::ui::input_refresh::PlaceholderInput::new(
-                            field,
-                            crate::i18n::text::shell::SEARCH_PLACEHOLDER,
-                            palette,
-                        ))
-                }),
+                        .modified()
+                    {
+                        return;
+                    }
+                    let Some(input) = input.upgrade() else {
+                        return;
+                    };
+                    let input = input.read(cx);
+                    if !input.focus_handle(cx).is_focused(window) {
+                        return;
+                    }
+                    if let Some(action) =
+                        crate::ui::keyboard::palette_action(key, true, input.is_composing())
+                    {
+                        actions.send(action, window, cx);
+                    }
+                    cx.stop_propagation();
+                })
+                .child(crate::ui::input_refresh::PlaceholderInput::new(
+                    field,
+                    crate::i18n::text::shell::SEARCH_PLACEHOLDER,
+                    palette,
+                )),
         )
-        .child(results)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(spacing::SPACE_4_PX))
-                .p(px(spacing::SPACE_2_PX))
-                .debug_selector(|| "palette-footer".into())
-                .h(px(search::FOOTER_HEIGHT_PX))
-                .children(search::FOOTER_HINTS.map(Keycap::new)),
+}
+
+fn render_palette_footer(palette: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(spacing::SPACE_4_PX))
+        .p(px(spacing::SPACE_2_PX))
+        .bg(palette.surface_card)
+        .border_t_1()
+        .border_color(palette.border_hairline)
+        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_color(palette.text_tertiary)
+        .debug_selector(|| "palette-footer".into())
+        .h(px(search::FOOTER_HEIGHT_PX))
+        .children(
+            search::FOOTER_HINTS
+                .into_iter()
+                .map(|hint| search::view::footer_hint(hint.text())),
         )
 }

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
@@ -60,6 +60,7 @@ fn view_with(rows: Vec<TimelineRow>, turns: Vec<TurnSnapshot>) -> TimelineView {
         text_fields: BTreeMap::new(),
         card_focuses: BTreeMap::new(),
         collapsibles: BTreeMap::new(),
+        pending_card_heights: Rc::new(RefCell::new(BTreeMap::new())),
         collapse_started: BTreeMap::new(),
         quote: QuotePopoverState::default(),
         live_steps_expanded: false,
@@ -456,7 +457,7 @@ fn resolved_cards_stop_animating_after_collapse_window(cx: &mut TestAppContext) 
         answers: Vec::new(),
         submitted_at: Utc::now(),
     }));
-    let past = Instant::now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
+    let past = cx.background_executor.now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
     window
         .update(cx, |view, _, cx| {
             assert!(view.apply_snapshot(runtime.timeline_snapshot("s1"), cx));
@@ -1668,4 +1669,227 @@ fn tool_card_uses_two_section_header_and_full_width_collapsible_details(cx: &mut
         output.size.width >= content.size.width - px(32.0),
         "详情区不得被挤进标题行弹性列而变窄：output={output:?} content={content:?}"
     );
+}
+
+#[gpui::test]
+fn tool_copy_summary_emits_copy_without_collapsing_the_card(cx: &mut TestAppContext) {
+    const ROW: RowId = 21;
+    let mut targets = BTreeMap::new();
+    targets.insert(
+        ROW,
+        TimelineRowTarget::Tool(ToolTarget {
+            kind: ToolKind::Terminal,
+            intent: "运行测试".to_owned(),
+            pseudo_lines: vec!["cargo test".to_owned()],
+            summary: "全部通过".to_owned(),
+            preview_lines: vec!["ok 1 passed".to_owned()],
+            ..ToolTarget::default()
+        }),
+    );
+    let snapshot = TimelineSnapshot::new_with_targets(
+        vec![TurnSnapshot::new(1, 0, "工具轮次", 0)],
+        vec![TimelineRow::new(ROW, TimelineRowKind::ToolCard, "终端", 1).expanded(true)],
+        None,
+        targets,
+    );
+    let (window, _) = open_timeline(cx, snapshot, true);
+    let events = capture_timeline_events(&window, cx);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    assert!(
+        visual.debug_bounds("tool-output-content").is_some(),
+        "夹具卡片初始展开"
+    );
+    click_at(visual, "tool-copy-summary:21");
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [TimelineEvent::CopyToolText { text }] if text == "全部通过"
+    ));
+    assert!(
+        visual.debug_bounds("tool-output-content").is_some(),
+        "点击复制摘要不得触发展开/折叠切换"
+    );
+}
+
+#[gpui::test]
+fn resolved_cards_collapse_from_expanded_height_toward_34px(cx: &mut TestAppContext) {
+    let mut runtime = runtime_with_pending(false);
+    let (window, _) = open_timeline(cx, runtime.timeline_snapshot("s1"), false);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    assert!(visual.debug_bounds("approval-reject:a1").is_some());
+    assert!(visual.debug_bounds("ask-option:q1:0").is_some());
+    runtime.apply_event(&DaemonEvent::ApprovalResolved {
+        approval_id: "a1".to_owned(),
+        session_id: "s1".to_owned(),
+        audit: ApprovalAuditRecord {
+            resolution: ApprovalResolutionKind::ApproveOnce,
+            resolved_by: "remote-iphone".to_owned(),
+            guidance_note: None,
+            resolved_at: Utc::now(),
+        },
+    });
+    runtime.apply_event(&DaemonEvent::UserInputSubmitted(PendingUserInputAnswer {
+        request_id: "q1".to_owned(),
+        answers: vec![PendingUserInputAnswerItem {
+            question_id: "q-choice".to_owned(),
+            selected_option_ids: vec!["opt-temp".to_owned()],
+            custom_note: None,
+        }],
+        submitted_at: Utc::now(),
+    }));
+    let mid = cx.background_executor.now() - Duration::from_millis(RESOLVE_COLLAPSE_MS / 2);
+    window
+        .update(cx, |view, _, cx| {
+            assert!(view.apply_snapshot(runtime.timeline_snapshot("s1"), cx));
+            view.collapse_started.insert("a1".to_owned(), mid);
+            view.collapse_started.insert("q1".to_owned(), mid);
+            cx.notify();
+        })
+        .expect("时间线可接收远端消解快照");
+    settle(visual);
+    let approval = visual
+        .debug_bounds("approval-audit:a1")
+        .expect("审批审计行");
+    let ask = visual.debug_bounds("ask-audit:q1").expect("提问审计行");
+    assert!(
+        approval.size.height > px(34.0),
+        "审批卡坍缩中段必须高于 34px（自展开态收拢）：{approval:?}"
+    );
+    assert!(
+        ask.size.height > px(34.0),
+        "提问卡坍缩中段必须高于 34px（自展开态收拢）：{ask:?}"
+    );
+    let past = cx.background_executor.now() - Duration::from_millis(RESOLVE_COLLAPSE_MS + 5);
+    window
+        .update(cx, |view, _, cx| {
+            view.collapse_started.insert("a1".to_owned(), past);
+            view.collapse_started.insert("q1".to_owned(), past);
+            cx.notify();
+        })
+        .expect("推进消解进度");
+    settle(visual);
+    assert_eq!(
+        visual
+            .debug_bounds("approval-audit:a1")
+            .expect("审批审计行终态")
+            .size
+            .height,
+        px(34.0)
+    );
+    assert_eq!(
+        visual
+            .debug_bounds("ask-audit:q1")
+            .expect("提问审计行终态")
+            .size
+            .height,
+        px(34.0)
+    );
+}
+
+fn rail_fixture() -> TimelineSnapshot {
+    let turns = (0..4)
+        .map(|index| TurnSnapshot::new(index as u64 + 1, index, "问题", index * 5))
+        .collect();
+    let rows = (0..20)
+        .map(|index| {
+            TimelineRow::new(index as RowId, TimelineRowKind::AssistantMessage, "助手", 6)
+                .with_subtitle("正文 行 内容 重复 ".repeat(16))
+        })
+        .collect();
+    TimelineSnapshot::new(turns, rows, None)
+}
+
+#[gpui::test]
+fn timeline_scrollbar_avoids_nav_rail_and_rail_blocks_scroll_grabbing(cx: &mut TestAppContext) {
+    let (window, _) = open_timeline(cx, rail_fixture(), true);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    let viewport = visual
+        .debug_bounds("timeline-viewport")
+        .expect("时间线视口");
+    let rail = visual.debug_bounds("timeline-rail").expect("右侧导航轨");
+    let scrollbar = visual.debug_bounds("timeline-scrollbar").expect("滚动条层");
+    assert_eq!(rail.right(), viewport.right());
+    assert!(
+        scrollbar.right() <= rail.left() + px(0.5),
+        "滚动条必须避让 20px 导航轨：scrollbar={scrollbar:?} rail={rail:?}"
+    );
+    let before = window
+        .update(cx, |view, _, _| view.scroll_offset())
+        .expect("滚动偏移可读");
+    let target = gpui::point(rail.right() - px(4.0), rail.top() + px(1.0));
+    visual.simulate_mouse_down(target, gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.scroll_offset(), before, "导航轨按下不得驱动滚动条");
+            assert!(!view.scrollbar.is_grabbed(), "导航轨按下不得抓取滚动条滑块");
+        })
+        .expect("滚动状态可读");
+    visual.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        window
+            .update(cx, |view, _, _| view.metrics.total_height()
+                > view.viewport_height())
+            .expect("夹具可滚动"),
+        "夹具时间线必须具备可滚动余量"
+    );
+}
+
+#[gpui::test]
+fn live_steps_uses_spinner_and_isolated_blue_pulse(cx: &mut TestAppContext) {
+    let snapshot = TimelineSnapshot::new(
+        vec![TurnSnapshot::new(1, 0, "轮次", 0)],
+        vec![
+            TimelineRow::new(1, TimelineRowKind::LiveSteps, "实时步骤焦点 · 1/2", 2)
+                .with_subtitle("步骤一\n步骤二"),
+        ],
+        None,
+    );
+    let (window, entity) = open_timeline(cx, snapshot, false);
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活时间线窗口");
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    assert!(
+        visual.debug_bounds("spinner").is_some(),
+        "运行态必须接线 Spinner"
+    );
+    assert!(
+        visual.debug_bounds("pulse-animated").is_some(),
+        "正常动效下运行态应挂载电光蓝脉冲"
+    );
+    let rendered = soxu_ui::redraw::renders(entity);
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        soxu_ui::redraw::renders(entity),
+        rendered,
+        "LiveSteps 脉冲与旋转必须隔离在微叶实体/场景动画，不得重绘时间线兄弟视图"
+    );
+}
+
+#[gpui::test]
+fn ask_card_mouse_selection_and_submit_work_under_normal_motion(cx: &mut TestAppContext) {
+    let runtime = runtime_with_pending(false);
+    let (window, _) = open_timeline(cx, runtime.timeline_snapshot("s1"), false);
+    let events = capture_timeline_events(&window, cx);
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    settle(visual);
+    click_at(visual, "ask-option:q1:0");
+    click_at(visual, "ask-submit:q1");
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [TimelineEvent::SubmitAsk { request_id, answers }]
+            if request_id == "q1"
+                && answers.len() == 1
+                && answers[0].selected_option_ids == vec!["opt-temp".to_owned()]
+    ));
 }

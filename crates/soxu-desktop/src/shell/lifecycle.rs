@@ -164,6 +164,7 @@ impl WorkbenchShell {
             sidebar_slide,
             left_drawer_slide: PanelSlide::new(0.0),
             left_drawer_leaving: false,
+            right_drawer_leaving: false,
             restore_left_drawer_focus: false,
             panel_drag: None,
             statusbar,

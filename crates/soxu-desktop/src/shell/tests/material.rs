@@ -99,6 +99,11 @@ fn mica_alt_wraps_canvas_and_inspector_in_paper_islands_with_gaps(cx: &mut TestA
 
     // P1-1 几何回归：右栏右缘操作控件必须严格落在纸面浮岛内边缘之内，不得被裁切。
     let right_panel = visual.debug_bounds("right-panel").expect("右栏内容根");
+    assert_eq!(
+        right_panel.size.width,
+        inspector.size.width - border * 2.0,
+        "右栏同步宽度必须扣除纸面左右双边 1px 描边：panel={right_panel:?} inspector={inspector:?}"
+    );
     let full_width = visual
         .debug_bounds("review-full-width")
         .expect("右栏右缘全宽切换键");
@@ -352,4 +357,76 @@ fn settings_material_cards_select_and_persist_surface_material(cx: &mut TestAppC
             .is_some(),
         "键盘激活后选中态迁移到云母卡片"
     );
+}
+
+#[gpui::test]
+fn theme_transition_with_custom_hex_accent_lerps_and_interrupts_to_new_target(
+    cx: &mut TestAppContext,
+) {
+    use crate::theme::theme_state::ThemeMode;
+    use soxu_protocol::{AccentPresetId, SoxuPreferences};
+
+    init_with_material(cx, SurfaceMaterial::Solid);
+    let window = cx.open_window(size(px(1280.0), px(720.0)), WorkbenchShell::new);
+    window
+        .update(cx, |shell, window, cx| {
+            let custom = SoxuPreferences {
+                theme_mode: soxu_protocol::ThemeMode::Dark,
+                accent_preset: AccentPresetId::Custom,
+                custom_accent_hex: "#123456".to_owned(),
+                surface_material: soxu_protocol::SurfaceMaterial::Solid,
+                ..SoxuPreferences::default()
+            };
+            shell.sync_preferences(custom, window, cx);
+            let dark_custom = theme_state::current(cx).palette();
+            assert_ne!(
+                dark_custom.semantic_accent,
+                Palette::dark().semantic_accent,
+                "夹具必须真实启用自定义 hex 强调色"
+            );
+            shell.dispatch_workbench(WorkbenchAction::SetTheme(ThemeMode::Light), window, cx);
+            let transition = shell
+                .theme_transition
+                .as_ref()
+                .expect("自定义强调色下切换主题也必须启动过渡");
+            let from = transition.from;
+            let real_target = transition.to;
+            let started = transition.started;
+            assert_eq!(from, dark_custom);
+            assert_eq!(
+                real_target.semantic_accent, dark_custom.semantic_accent,
+                "自定义强调色不得在明暗切换时被预设色覆盖"
+            );
+            assert_eq!(
+                theme_state::current(cx).palette(),
+                from,
+                "过渡首帧不得瞬断到目标色板"
+            );
+            shell.advance_theme_frame(
+                started + std::time::Duration::from_millis(crate::ui::easing::THEME_MS / 2),
+                cx,
+            );
+            assert!(
+                shell.theme_transition.is_some(),
+                "自定义强调色过渡中段必须持续插值"
+            );
+            assert_eq!(
+                theme_state::current(cx).palette(),
+                Palette::lerp(&from, &real_target, ease_out_expo(0.5))
+            );
+            // 过渡中途目标过期（如偏好被外部改写）：中断分支必须落到新 target，
+            // 而不是退回旧的 `transition.to`。
+            shell.theme_transition.as_mut().expect("仍在过渡中").to = Palette::dark();
+            shell.advance_theme_frame(
+                started + std::time::Duration::from_millis(crate::ui::easing::THEME_MS / 2 + 10),
+                cx,
+            );
+            assert!(shell.theme_transition.is_none(), "中断分支应收敛并清空状态");
+            assert_eq!(
+                theme_state::current(cx).palette(),
+                real_target,
+                "target != transition.to 中断分支必须显示最新 target 色板"
+            );
+        })
+        .expect("自定义强调色主题过渡");
 }

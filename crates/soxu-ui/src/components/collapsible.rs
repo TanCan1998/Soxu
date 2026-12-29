@@ -55,6 +55,15 @@ impl CollapsibleState {
         }
     }
 
+    /// 以指定初始开合态静止起步（首帧不播放展开 / 收起过渡）。
+    pub fn new_with_open(open: bool) -> Self {
+        Self {
+            open,
+            since: None,
+            measured: px(0.0),
+        }
+    }
+
     /// 当前目标展开态。
     pub fn is_open(&self) -> bool {
         self.open

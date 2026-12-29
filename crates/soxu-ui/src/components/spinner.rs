@@ -52,6 +52,7 @@ impl RenderOnce for Spinner {
         let animate = !cx.reduce_motion() && window.is_visible() && window.is_window_active();
         div()
             .id(self.id)
+            .debug_selector(|| "spinner".into())
             .size(px(self.size))
             .flex_none()
             .when(animate, |slot| {

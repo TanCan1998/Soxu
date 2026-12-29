@@ -1,13 +1,30 @@
-//! 独立 Toast 覆盖层的落图。
+//! 独立 Toast 覆盖层的落图：底部居中上移 `24px`，关闭键内置于卡片且不抢焦。
+
+use std::time::Instant;
 
 use super::{ChromeActions, ToastLevel, ToastMessage, WorkbenchAction, sizing, spacing};
-use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
-use soxu_ui::Icon;
-use soxu_ui::components::{IconButton, Toast};
+use gpui::{
+    App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
+};
+use soxu_ui::components::{TOAST_EXIT_MS, Toast};
 
 use crate::theme::theme_state;
 
 const TOAST_MAX_WIDTH_PX: f32 = 360.0;
+/// 距底部状态栏上沿的额外抬高（`24px`）。
+const TOAST_BOTTOM_GAP_PX: f32 = spacing::SPACE_6_PX;
+
+#[derive(Clone)]
+struct ClosingToast {
+    message: ToastMessage,
+    started: Instant,
+    dismiss_scheduled: bool,
+}
+
+#[derive(Default)]
+struct ToastMotionState {
+    closing: Vec<ClosingToast>,
+}
 
 pub(super) struct ToastHost<'a> {
     pub(super) messages: &'a [ToastMessage],
@@ -16,54 +33,110 @@ pub(super) struct ToastHost<'a> {
 }
 
 impl ToastHost<'_> {
-    pub(super) fn render(&self) -> impl IntoElement + use<> {
+    pub(super) fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let max_width =
             (self.viewport_width - 2.0 * spacing::SPACE_4_PX).clamp(0.0, TOAST_MAX_WIDTH_PX);
+        let motion =
+            window.use_keyed_state(SharedString::from("workbench-toast-motion"), cx, |_, _| {
+                ToastMotionState::default()
+            });
+        let now = cx.background_executor().now();
+        let active_ids: Vec<u64> = self.messages.iter().map(|toast| toast.id).collect();
+        motion.update(cx, |state, _| {
+            state
+                .closing
+                .retain(|entry| active_ids.contains(&entry.message.id) || !entry.dismiss_scheduled);
+        });
+        let mut dismiss = Vec::new();
+        motion.update(cx, |state, _| {
+            for entry in &mut state.closing {
+                if !entry.dismiss_scheduled
+                    && now.saturating_duration_since(entry.started).as_millis() as u64
+                        >= TOAST_EXIT_MS
+                {
+                    entry.dismiss_scheduled = true;
+                    dismiss.push(entry.message.id);
+                }
+            }
+        });
+        let actions = self.actions.clone();
+        for id in dismiss {
+            let actions = actions.clone();
+            window.defer(cx, move |window, cx| {
+                actions.send(WorkbenchAction::DismissToast(id), window, cx);
+            });
+        }
+        let closing = motion.read(cx).closing.clone();
+        let motion_state = motion.clone();
+        let mut entries: Vec<(ToastMessage, bool)> = self
+            .messages
+            .iter()
+            .filter(|toast| !closing.iter().any(|entry| entry.message.id == toast.id))
+            .cloned()
+            .map(|toast| (toast, true))
+            .collect();
+        entries.extend(closing.into_iter().map(|entry| (entry.message, false)));
         div()
             .debug_selector(|| "workbench-toasts".into())
             .absolute()
-            .right(px(spacing::SPACE_4_PX))
-            .bottom(px(sizing::STATUSBAR_HEIGHT_PX + spacing::SPACE_3_PX))
+            .left_0()
+            .right_0()
+            .bottom(px(sizing::STATUSBAR_HEIGHT_PX + TOAST_BOTTOM_GAP_PX))
+            .px(px(spacing::SPACE_4_PX))
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(spacing::SPACE_2_PX))
-            .max_w(px(max_width))
-            .min_w_0()
-            .children(self.messages.iter().map(|toast| {
+            .children(entries.into_iter().map(move |(toast, open)| {
                 let mut message = format!("{} · {}", toast.level.label(), toast.title);
                 if let Some(detail) = &toast.detail {
                     message.push('\n');
                     message.push_str(detail);
                 }
+                let mut card = Toast::new(
+                    message,
+                    matches!(toast.level, ToastLevel::Danger | ToastLevel::Warning),
+                )
+                .id(SharedString::from(format!("toast-{}", toast.id)))
+                .open(open)
+                .close_label(crate::i18n::text::shell::DISMISS_TOAST);
+                if open {
+                    let motion = motion_state.clone();
+                    let closing_message = toast.clone();
+                    let close_actions = self.actions.clone();
+                    let close_id = toast.id;
+                    card = card.on_close(move |window, cx| {
+                        if cx.reduce_motion() {
+                            close_actions.send(WorkbenchAction::DismissToast(close_id), window, cx);
+                            return;
+                        }
+                        let motion = motion.clone();
+                        let closing_message = closing_message.clone();
+                        motion.update(cx, |state, cx| {
+                            if !state
+                                .closing
+                                .iter()
+                                .any(|entry| entry.message.id == closing_message.id)
+                            {
+                                state.closing.push(ClosingToast {
+                                    message: closing_message,
+                                    started: cx.background_executor().now(),
+                                    dismiss_scheduled: false,
+                                });
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
                 div()
                     .id(SharedString::from(format!("toast:{}", toast.id)))
                     .debug_selector(|| format!("toast-row:{}", toast.id))
                     .w_full()
+                    .max_w(px(max_width))
                     .min_w_0()
-                    .max_w_full()
                     .flex()
-                    .items_start()
-                    .gap(px(spacing::SPACE_1_PX))
-                    .child(div().flex_auto().min_w_0().max_w_full().child(Toast::new(
-                        message,
-                        matches!(toast.level, ToastLevel::Danger | ToastLevel::Warning),
-                    )))
-                    .child(
-                        div()
-                            .flex_none()
-                            .debug_selector(|| format!("toast-dismiss:{}", toast.id))
-                            .child(
-                                IconButton::new(
-                                    "dismiss",
-                                    Icon::X,
-                                    crate::i18n::text::shell::DISMISS_TOAST,
-                                )
-                                .on_click(
-                                    self.actions
-                                        .control(WorkbenchAction::DismissToast(toast.id)),
-                                ),
-                            ),
-                    )
+                    .justify_center()
+                    .child(div().flex().min_w_0().max_w_full().child(card))
             }))
     }
 }
@@ -230,30 +303,44 @@ mod tests {
     fn assert_toast_layout(
         visual: &mut VisualTestContext,
         viewport: Size<Pixels>,
-        body_selector: &'static str,
     ) -> (Bounds<Pixels>, Bounds<Pixels>) {
         let host = visual.debug_bounds("workbench-toasts").expect("Toast 容器");
         let row = visual.debug_bounds("toast-row:1").expect("Toast 行");
-        let body = visual.debug_bounds(body_selector).expect("Toast 主体");
-        let dismiss = visual.debug_bounds("toast-dismiss:1").expect("关闭按钮");
+        let body = visual.debug_bounds("toast-1").expect("Toast 主体");
+        let close = visual.debug_bounds("toast-1-close").expect("内置关闭键");
         let margin = px(spacing::SPACE_4_PX);
         let tolerance = px(1.0);
-        for bounds in [host, row, body, dismiss] {
+        for bounds in [host, row, body] {
             assert!(bounds.left() >= px(0.0) && bounds.right() <= viewport.width);
             assert!(bounds.top() >= px(0.0) && bounds.bottom() <= viewport.height);
             assert!(bounds.size.width > px(0.0) && bounds.size.height > px(0.0));
-            assert!(bounds.right() <= viewport.width - margin + tolerance);
         }
-        assert!(host.left() >= margin - tolerance);
-        assert!(host.size.width <= px(TOAST_MAX_WIDTH_PX) + tolerance);
-        assert!(host.size.width <= viewport.width - margin * 2.0 + tolerance);
-        assert!(row.left() >= host.left() && row.right() <= host.right());
-        assert!(body.left() >= row.left() && body.right() <= dismiss.left());
-        assert!(!body.intersects(&dismiss));
-        assert_eq!(dismiss.size, size(px(32.0), px(32.0)));
-        assert_eq!(dismiss.top(), row.top());
-        assert!(dismiss.right() <= row.right() && dismiss.bottom() <= row.bottom());
-        (host, dismiss)
+        let expected_center = px(viewport.width.as_f32() / 2.0);
+        assert!(
+            (body.center().x - expected_center).abs() <= px(2.0),
+            "Toast 卡片必须水平居中：body={body:?} center={expected_center:?}"
+        );
+        let expected_bottom =
+            viewport.height - px(sizing::STATUSBAR_HEIGHT_PX + TOAST_BOTTOM_GAP_PX);
+        assert!(
+            (host.bottom() - expected_bottom).abs() <= px(1.5),
+            "Toast 底部间距必须为状态栏 + 24px：host={host:?} bottom={expected_bottom:?}"
+        );
+        assert!(
+            row.left() >= margin - tolerance && row.right() <= viewport.width - margin + tolerance
+        );
+        assert!(body.left() >= row.left() && body.right() <= row.right());
+        assert!(body.size.width <= px(TOAST_MAX_WIDTH_PX) + tolerance);
+        assert!(body.size.width <= viewport.width - margin * 2.0 + tolerance);
+        assert!(
+            close.left() >= body.left()
+                && close.right() <= body.right()
+                && close.top() >= body.top()
+                && close.bottom() <= body.bottom(),
+            "关闭键必须内置于卡片内部：close={close:?} body={body:?}"
+        );
+        assert_eq!(close.size, size(px(20.0), px(20.0)));
+        (body, close)
     }
 
     fn assert_long_error_toast_fits(cx: &mut TestAppContext, viewport: Size<Pixels>) {
@@ -270,7 +357,7 @@ mod tests {
             .expect("推送错误 Toast");
         let mut visual = VisualTestContext::from_window(*handle, cx);
         draw(&mut visual);
-        assert_toast_layout(&mut visual, viewport, LONG_TOAST);
+        assert_toast_layout(&mut visual, viewport);
     }
 
     #[gpui::test]
@@ -287,21 +374,78 @@ mod tests {
     fn short_toast_keeps_intrinsic_width_and_can_be_dismissed(cx: &mut TestAppContext) {
         let viewport = size(px(1280.0), px(720.0));
         let handle = open_workbench(cx, viewport);
+        cx.update(|app| app.set_reduce_motion(false));
         handle
             .update(cx, |shell, _, cx| {
+                shell.state.reduce_motion = false;
                 shell.toasts_push(ToastLevel::Success, "已保存".into(), None, cx);
             })
             .expect("推送成功 Toast");
         let mut visual = VisualTestContext::from_window(*handle, cx);
         draw(&mut visual);
-        let (host, dismiss) = assert_toast_layout(&mut visual, viewport, "toast-成功 · 已保存");
-        assert!(host.size.width < px(TOAST_MAX_WIDTH_PX / 2.0));
+        let (body, dismiss) = assert_toast_layout(&mut visual, viewport);
+        assert!(body.size.width < px(TOAST_MAX_WIDTH_PX / 2.0));
 
         visual.simulate_click(dismiss.center(), Modifiers::none());
         draw(&mut visual);
+        assert!(
+            visual.debug_bounds("toast-row:1").is_some(),
+            "点击关闭后应保留退场窗口而不是立即闪没"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(TOAST_EXIT_MS + 20));
+        for _ in 0..4 {
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+            visual.run_until_parked();
+        }
         handle
             .update(cx, |shell, _, _| assert!(shell.state.toasts.is_empty()))
-            .expect("点击关闭按钮后清空 Toast 队列");
+            .expect("退场结束后清空 Toast 队列");
         assert!(visual.debug_bounds("workbench-toasts").is_none());
+    }
+
+    #[gpui::test]
+    fn stacked_toasts_dismiss_independently_through_unique_close_targets(cx: &mut TestAppContext) {
+        let viewport = size(px(1280.0), px(720.0));
+        let handle = open_workbench(cx, viewport);
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.toasts_push(ToastLevel::Success, "第一条".into(), None, cx);
+                shell.toasts_push(ToastLevel::Info, "第二条".into(), None, cx);
+            })
+            .expect("推送两条同关闭文案 Toast");
+        let mut visual = VisualTestContext::from_window(*handle, cx);
+        draw(&mut visual);
+        let first = visual.debug_bounds("toast-1").expect("第一条主体");
+        let second = visual.debug_bounds("toast-2").expect("第二条主体");
+        let first_close = visual.debug_bounds("toast-1-close").expect("第一条关闭键");
+        let second_close = visual.debug_bounds("toast-2-close").expect("第二条关闭键");
+        assert!(
+            first_close.top() >= first.top()
+                && first_close.bottom() <= first.bottom()
+                && second_close.top() >= second.top()
+                && second_close.bottom() <= second.bottom(),
+            "每条 Toast 的关闭键必须落在各自卡片内"
+        );
+        visual.simulate_click(first_close.center(), Modifiers::none());
+        draw(&mut visual);
+        handle
+            .update(cx, |shell, _, _| {
+                let ids: Vec<u64> = shell.state.toasts.iter().map(|toast| toast.id).collect();
+                assert_eq!(ids, vec![2], "关闭第一条不得误关第二条");
+            })
+            .expect("读取剩余 Toast");
+        assert!(visual.debug_bounds("toast-1").is_none());
+        assert!(visual.debug_bounds("toast-2").is_some());
+        let second_close = visual.debug_bounds("toast-2-close").expect("剩余关闭键");
+        visual.simulate_click(second_close.center(), Modifiers::none());
+        draw(&mut visual);
+        handle
+            .update(cx, |shell, _, _| {
+                assert!(shell.state.toasts.is_empty(), "第二条也应独立关闭");
+            })
+            .expect("读取清空后的 Toast 队列");
     }
 }

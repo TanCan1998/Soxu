@@ -1,7 +1,5 @@
 //! 页签项与侧滑面板：40px 页签条、未读角标与 Sheet 抽屉。
 
-use std::time::Instant;
-
 use super::common::*;
 use crate::assets::Icon;
 use crate::motion::{Presence, PresenceClock};
@@ -10,7 +8,7 @@ use crate::theme::tokens;
 /// 抽屉入场时长。
 pub const SHEET_ENTER_MS: u64 = 220;
 /// 抽屉退场时长。
-pub const SHEET_EXIT_MS: u64 = 150;
+pub const SHEET_EXIT_MS: u64 = 160;
 /// 页签左右内边距。
 const TAB_PADDING_X_PX: f32 = 10.0;
 /// 页签最大宽度（超出后截断标题）。
@@ -265,12 +263,12 @@ impl RenderOnce for Sheet {
             });
         }
 
+        let now = cx.background_executor().now();
         let presence = window.use_keyed_state(
             SharedString::from(format!("sheet-presence-{:?}", self.id)),
             cx,
-            |_, _| PresenceClock::new(self.open, SHEET_ENTER_MS, SHEET_EXIT_MS),
+            |_, _| PresenceClock::new_at(self.open, SHEET_ENTER_MS, SHEET_EXIT_MS, now),
         );
-        let now = Instant::now();
         let reduced = cx.reduce_motion();
         let phase = presence.update(cx, |clock, _| {
             clock.sync(self.open, now);
@@ -286,14 +284,24 @@ impl RenderOnce for Sheet {
         let label = self
             .label
             .unwrap_or_else(|| labels.dialog_aria_label.clone());
+        let amount = phase.amount();
+        let slide = (1.0 - amount) * self.width;
+        let signed_slide = if self.side == SheetSide::Right {
+            slide
+        } else {
+            -slide
+        };
         let panel = div()
             .id(SharedString::from(format!("sheet-panel-{:?}", self.id)))
             .debug_selector(|| "sheet-panel".into())
             .occlude()
             // 面板内点击不得冒泡到遮罩，否则抽屉会被误关。
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .relative()
+            .left(px(signed_slide))
             .flex()
             .flex_col()
+            .flex_none()
             .w(px(self.width))
             .h_full()
             .min_h_0()
@@ -306,14 +314,16 @@ impl RenderOnce for Sheet {
             .tab_group()
             .child(self.pane.unwrap_or_else(|| div().into_any_element()));
 
+        let mut scrim_color = palette.surface_scrim;
+        scrim_color.a *= amount;
         let dismiss = self.on_dismiss;
         let mut scrim = div()
             .id(SharedString::from(format!("sheet-scrim-{:?}", self.id)))
             .absolute()
             .inset_0()
             .flex()
-            .bg(palette.surface_scrim)
-            .opacity(phase.opacity())
+            .overflow_hidden()
+            .bg(scrim_color)
             .occlude()
             .when(self.side == SheetSide::Right, |scrim| scrim.justify_end())
             .child(panel);

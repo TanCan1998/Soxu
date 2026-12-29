@@ -52,9 +52,12 @@ fn select_narrow(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) {
 
 fn wait_exit_window(cx: &mut VisualTestContext) {
     // 模态退场窗口为 150ms（220ms 入 / 150ms 出），期间由 inert 遮罩阻断穿透；
-    // 需要立刻重新触发模态的用例必须等窗口结束后再点击。
-    std::thread::sleep(std::time::Duration::from_millis(170));
-    cx.update(|window, cx| window.simulate_next_frame(cx));
+    // 需要立刻重新触发模态的用例必须推进虚拟时钟越过退场窗口后再点击。
+    cx.update(|window, cx| {
+        cx.background_executor()
+            .advance_clock(std::time::Duration::from_millis(170));
+        window.simulate_next_frame(cx);
+    });
     cx.run_until_parked();
 }
 

@@ -18,6 +18,7 @@
 mod approval_card;
 mod artifact_card;
 mod ask_card;
+mod audit_rows;
 mod checkpoint_row;
 mod focus_guard;
 mod hover;
@@ -28,6 +29,7 @@ mod render;
 mod rows;
 mod scroll;
 mod state;
+mod state_helpers;
 mod tool_card;
 mod widgets;
 
@@ -35,7 +37,7 @@ mod widgets;
 mod tests;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
     time::Instant,
@@ -49,12 +51,22 @@ use soxu_ui::text_input::TextField;
 
 use crate::timeline::cadence::StreamCadence;
 use crate::timeline::focus_scope::CardFocusScope;
-use crate::timeline::model::{
-    RowId, TURN_GAP_PX, TimelineRow, TimelineSnapshot, estimate_height_px,
-};
+use crate::timeline::model::{RowId, TimelineRow, TimelineSnapshot};
 use crate::timeline::window;
 
 pub use self::quote_popover::QuotePopoverState;
+
+#[cfg(test)]
+pub(crate) use state_helpers::{
+    ASSISTANT_LAYOUTS, CARD_CODE_FEATURES, CARD_FONT_SURFACE_APPROVAL_COMMAND,
+    CARD_FONT_SURFACE_TOOL_PREVIEW, CARD_FONT_SURFACE_TOOL_PSEUDO, assistant_layout,
+    card_code_features_probe, clear_card_code_families, record_card_code_family,
+    rendered_card_code_family, rendered_card_code_size,
+};
+pub(super) use state_helpers::{
+    ApprovalUiState, AskUiState, VIEWPORT_HEIGHT_EPSILON_PX, fallback_viewport_height, layout_for,
+    rendered_typography, resolved_code,
+};
 
 /// 时间线卡片对壳层发出的写命令或只读动作。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,72 +88,6 @@ pub enum TimelineEvent {
     CopyToolText { text: String },
     /// 选区引用：壳层把引用芯片注入输入舱（Wave C）。
     QuoteSelection { text: String },
-}
-
-#[derive(Clone, Debug, Default)]
-pub(super) struct ApprovalUiState {
-    pub(super) guidance_open: bool,
-    pub(super) pending: bool,
-    pub(super) pending_action: Option<ApprovalResolutionKind>,
-    pub(super) error: Option<String>,
-    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
-    pub(super) error_source: Option<crate::i18n::LocalizedSource>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(super) struct AskUiState {
-    pub(super) current: usize,
-    pub(super) selections: BTreeMap<String, BTreeSet<String>>,
-    pub(super) pending: bool,
-    pub(super) error: Option<String>,
-    /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
-    pub(super) error_source: Option<crate::i18n::LocalizedSource>,
-}
-
-/// 首帧布局前的保守高度估算。
-///
-/// 输入舱的实际高度会随草稿、队列、状态提示和移交开关变化，只能通过
-/// [`soxu_ui::measure::PrepaintMeasure`] 测量。这里仅用于首帧，且主动
-/// 扣除 Tab 条和默认输入舱，避免在实测值到达前高估虚拟视口。
-pub(super) fn fallback_viewport_height(window_height: f32) -> f32 {
-    (window_height
-        - crate::theme::tokens::sizing::TITLEBAR_HEIGHT_PX
-        - crate::theme::tokens::sizing::STATUSBAR_HEIGHT_PX
-        - crate::theme::tokens::sizing::TABBAR_HEIGHT_PX
-        - 112.0)
-        .max(0.0)
-}
-
-pub(super) const VIEWPORT_HEIGHT_EPSILON_PX: f32 = 0.5;
-
-/// 当前视图展开态下的行高度量与轮次顶部偏移。
-pub(super) fn layout_for(
-    snapshot: &TimelineSnapshot,
-    expanded: &HashMap<RowId, bool>,
-) -> (window::RowMetrics, Vec<f32>) {
-    let rows = snapshot.rows();
-    let metrics = window::RowMetrics::from_heights(
-        rows.iter()
-            .enumerate()
-            .map(|(index, row)| {
-                estimate_height_px(
-                    row.kind,
-                    expanded.get(&row.id).copied().unwrap_or(row.expanded),
-                    row.body_lines,
-                ) + if index + 1 < rows.len() {
-                    TURN_GAP_PX
-                } else {
-                    0.0
-                }
-            })
-            .collect(),
-    );
-    let turn_tops = snapshot
-        .turns()
-        .iter()
-        .map(|turn| metrics.top_of(turn.first_row))
-        .collect();
-    (metrics, turn_tops)
 }
 
 pub use focus_guard::TimelineFocusGuard;
@@ -199,6 +145,8 @@ pub struct TimelineView {
     card_focuses: BTreeMap<String, FocusHandle>,
     /// 工具卡折叠动效状态（`Collapsible` 的跨帧状态）。
     collapsibles: BTreeMap<RowId, Entity<CollapsibleState>>,
+    /// 待决审批 / 提问卡最近一次实测高度（px），供消解审计行自展开态高度收拢。
+    pending_card_heights: Rc<RefCell<BTreeMap<RowId, f32>>>,
     /// 审批/提问卡消解坍缩的起始时刻（`200ms` `ease_in_out`）。
     collapse_started: BTreeMap<String, Instant>,
     /// 选区引用浮层状态（当前选区文本 + 锚点）。
@@ -212,57 +160,28 @@ impl TimelineView {
     ///
     /// 起始时刻只在首次观测到已消解状态时写入一次；后续帧只读该起点，直到
     /// 进度到 `1.0` 后不再请求动画帧，保证远端消解与静置状态都不会持续重绘。
-    pub(super) fn collapse_progress_for(&mut self, key: &str, reduce_motion: bool) -> f32 {
+    pub(super) fn collapse_progress_for(
+        &mut self,
+        key: &str,
+        reduce_motion: bool,
+        now: Instant,
+    ) -> f32 {
         if reduce_motion {
             return 1.0;
         }
-        let started = *self
-            .collapse_started
-            .entry(key.to_owned())
-            .or_insert_with(Instant::now);
-        crate::timeline::gate::collapse_progress(started.elapsed().as_millis() as u64)
+        let started = *self.collapse_started.entry(key.to_owned()).or_insert(now);
+        crate::timeline::gate::collapse_progress(
+            now.saturating_duration_since(started).as_millis() as u64
+        )
+    }
+
+    fn mark_collapse_started(&mut self, key: &str, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.collapse_started.entry(key.to_owned()).or_insert(now);
     }
 }
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
-
-/// 时间线渲染消费的排版签名字段；未消费字段（如 `ui_size_px`）不参与比较。
-#[derive(PartialEq)]
-struct RenderedTypography {
-    ui_family: gpui::SharedString,
-    code_family: gpui::SharedString,
-    ui_line_height: f32,
-    code_size_px: f32,
-    tab_size: u8,
-    code_word_wrap: bool,
-    show_line_numbers: bool,
-    code_ligatures: bool,
-}
-
-fn rendered_typography(cx: &gpui::App) -> RenderedTypography {
-    let typography = soxu_ui::theme::typography::current(cx);
-    let code_family = typography.effective_code_family();
-    RenderedTypography {
-        ui_family: typography.ui_family,
-        code_family,
-        ui_line_height: typography.ui_line_height,
-        code_size_px: typography.code_size_px,
-        tab_size: typography.tab_size,
-        code_word_wrap: typography.code_word_wrap,
-        show_line_numbers: typography.show_line_numbers,
-        code_ligatures: typography.code_ligatures,
-    }
-}
-
-/// 工具卡伪命令行/输出预览与审批命令块共用的已解析代码字体族、字号及连字。
-fn resolved_code(cx: &gpui::App) -> (gpui::SharedString, f32, gpui::FontFeatures) {
-    let typography = soxu_ui::theme::typography::current(cx);
-    (
-        typography.effective_code_family(),
-        typography.code_size_px,
-        typography.code_font_features(),
-    )
-}
 
 impl TimelineView {
     /// 创建空时间线视图（壳层挂载用）。
@@ -317,6 +236,7 @@ impl TimelineView {
             text_fields: BTreeMap::new(),
             card_focuses: BTreeMap::new(),
             collapsibles: BTreeMap::new(),
+            pending_card_heights: Rc::new(RefCell::new(BTreeMap::new())),
             collapse_started: BTreeMap::new(),
             quote: QuotePopoverState::default(),
             live_steps_expanded: false,
@@ -371,9 +291,7 @@ impl TimelineView {
         state.error = error;
         state.error_source = None;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(approval_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(approval_id, cx);
         }
         cx.notify();
     }
@@ -385,9 +303,7 @@ impl TimelineView {
         state.error = error;
         state.error_source = None;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(request_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(request_id, cx);
         }
         cx.notify();
     }
@@ -405,9 +321,7 @@ impl TimelineView {
         state.error = source.as_ref().map(crate::i18n::LocalizedSource::render);
         state.error_source = source;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(approval_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(approval_id, cx);
         }
         cx.notify();
     }
@@ -424,9 +338,7 @@ impl TimelineView {
         state.error = source.as_ref().map(crate::i18n::LocalizedSource::render);
         state.error_source = source;
         if state.error.is_none() {
-            self.collapse_started
-                .entry(request_id.to_owned())
-                .or_insert_with(Instant::now);
+            self.mark_collapse_started(request_id, cx);
         }
         cx.notify();
     }
@@ -480,17 +392,17 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// 取（必要时创建）某行的折叠动效状态。
+    /// 取（必要时创建）某行的折叠动效状态；首帧按所在行当前展开态静止起步。
     pub(super) fn collapsible_for(
         &mut self,
         row_id: RowId,
-        _open: bool,
+        open: bool,
         cx: &mut Context<Self>,
     ) -> Entity<CollapsibleState> {
         if let Some(state) = self.collapsibles.get(&row_id) {
             return state.clone();
         }
-        let state = cx.new(|_| CollapsibleState::default());
+        let state = cx.new(|_| CollapsibleState::new_with_open(open));
         self.collapsibles.insert(row_id, state.clone());
         state
     }
@@ -574,96 +486,6 @@ impl TimelineView {
             cx.notify();
         }
     }
-}
-
-#[cfg(test)]
-type AssistantLayout = (
-    gpui::Point<gpui::Pixels>,
-    gpui::Bounds<gpui::Pixels>,
-    gpui::Bounds<gpui::Pixels>,
-);
-
-#[cfg(test)]
-thread_local! {
-    static ASSISTANT_LAYOUTS: std::cell::RefCell<BTreeMap<RowId, AssistantLayout>> =
-        const { std::cell::RefCell::new(BTreeMap::new()) };
-}
-
-#[cfg(test)]
-pub(crate) fn assistant_layout(row_id: RowId) -> Option<AssistantLayout> {
-    ASSISTANT_LAYOUTS.with_borrow(|rows| rows.get(&row_id).copied())
-}
-
-#[cfg(test)]
-pub(super) const CARD_FONT_SURFACE_TOOL_PSEUDO: &str = "tool-pseudo";
-#[cfg(test)]
-pub(super) const CARD_FONT_SURFACE_TOOL_PREVIEW: &str = "tool-preview";
-#[cfg(test)]
-pub(super) const CARD_FONT_SURFACE_APPROVAL_COMMAND: &str = "approval-command";
-
-#[cfg(test)]
-thread_local! {
-    /// 测试辅助：记录工具卡/审批卡各代码表面在真实渲染路径里实际采用的字体族与字号。
-    static CARD_CODE_FAMILIES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), String>> =
-        const { std::cell::RefCell::new(BTreeMap::new()) };
-    static CARD_CODE_SIZES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), f32>> =
-        const { std::cell::RefCell::new(BTreeMap::new()) };
-    static CARD_CODE_FEATURES: std::cell::RefCell<BTreeMap<(gpui::EntityId, RowId, &'static str), gpui::FontFeatures>> =
-        const { std::cell::RefCell::new(BTreeMap::new()) };
-}
-
-#[cfg(test)]
-fn card_code_features_probe(
-    view: gpui::EntityId,
-    row_id: RowId,
-    surface: &'static str,
-) -> impl gpui::IntoElement {
-    soxu_ui::measure::PrepaintMeasure::new(move |_, window, _| {
-        CARD_CODE_FEATURES.with_borrow_mut(|features| {
-            features.insert((view, row_id, surface), window.text_style().font_features);
-        });
-    })
-}
-
-#[cfg(test)]
-pub(super) fn record_card_code_family(
-    view: gpui::EntityId,
-    row_id: RowId,
-    surface: &'static str,
-    family: &gpui::SharedString,
-    size_px: f32,
-) {
-    CARD_CODE_FAMILIES.with_borrow_mut(|families| {
-        families.insert((view, row_id, surface), family.to_string());
-    });
-    CARD_CODE_SIZES.with_borrow_mut(|sizes| {
-        sizes.insert((view, row_id, surface), size_px);
-    });
-}
-
-#[cfg(test)]
-pub(crate) fn rendered_card_code_family(
-    view: gpui::EntityId,
-    row_id: RowId,
-    surface: &'static str,
-) -> Option<String> {
-    CARD_CODE_FAMILIES.with_borrow(|families| families.get(&(view, row_id, surface)).cloned())
-}
-
-#[cfg(test)]
-pub(crate) fn rendered_card_code_size(
-    view: gpui::EntityId,
-    row_id: RowId,
-    surface: &'static str,
-) -> Option<f32> {
-    CARD_CODE_SIZES.with_borrow(|sizes| sizes.get(&(view, row_id, surface)).copied())
-}
-
-#[cfg(test)]
-pub(crate) fn clear_card_code_families() {
-    CARD_CODE_FAMILIES.with_borrow_mut(BTreeMap::clear);
-    CARD_CODE_SIZES.with_borrow_mut(BTreeMap::clear);
-    CARD_CODE_FEATURES.with_borrow_mut(BTreeMap::clear);
 }
 
 impl Render for TimelineView {

@@ -114,6 +114,65 @@ fn palette_geometry_and_keyboard_origin(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn palette_footer_renders_keycap_separated_from_label(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let handle = cx.open_window(size(px(1280.), px(720.)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            cx.set_reduce_motion(true);
+            shell
+                .composer
+                .update(cx, |composer, cx| composer.focus_editor(window, cx));
+        })
+        .expect("工作台");
+    visual.simulate_keystrokes("ctrl-k");
+    for _ in 0..4 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    let footer = visual.debug_bounds("palette-footer").expect("命令面板底栏");
+    for (keycap, label) in [
+        (
+            "palette-footer-keycap:上下键",
+            Some("palette-footer-label:选择"),
+        ),
+        (
+            "palette-footer-keycap:回车",
+            Some("palette-footer-label:执行"),
+        ),
+        (
+            "palette-footer-keycap:Tab",
+            Some("palette-footer-label:分区跳转"),
+        ),
+        (
+            "palette-footer-keycap:Esc",
+            Some("palette-footer-label:清空/关闭"),
+        ),
+    ] {
+        let cap = visual
+            .debug_bounds(keycap)
+            .unwrap_or_else(|| panic!("缺少键帽：{keycap}"));
+        assert!(
+            cap.left() >= footer.left()
+                && cap.right() <= footer.right()
+                && cap.top() >= footer.top()
+                && cap.bottom() <= footer.bottom(),
+            "键帽 {keycap} 必须位于底栏内：cap={cap:?} footer={footer:?}"
+        );
+        if let Some(label) = label {
+            let text = visual
+                .debug_bounds(label)
+                .unwrap_or_else(|| panic!("缺少说明文本：{label}"));
+            assert!(
+                text.left() >= cap.right() && text.right() <= footer.right(),
+                "说明文本 {label} 必须位于键帽右侧且在底栏内：cap={cap:?} label={text:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn centered_empty_session_preserves_the_composer_target(cx: &mut TestAppContext) {
     init(cx, TimelineSnapshot::default());
     let handle = cx.open_window(size(px(1280.), px(720.)), WorkbenchShell::new);

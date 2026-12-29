@@ -5,6 +5,7 @@ use gpui::{
 };
 use soxu_protocol::{ComposerChip, ComposerChipKind};
 use soxu_ui::Icon;
+use soxu_ui::components::TooltipExt;
 
 use super::controls::button_base;
 use super::keys::activate_control;
@@ -62,6 +63,11 @@ impl ComposerView {
                 .child(SharedString::from(chip.label.clone()));
 
             let focus = self.focus_for(format!("composer-chip-remove:{chip_id}"), cx);
+            let remove_aria: SharedString = if is_handoff {
+                copy::CHIP_HANDOFF_ARIA.into()
+            } else {
+                format!("{}{}", copy::CHIP_REMOVE_ARIA, chip.label).into()
+            };
             let remove = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "composer-chip-{chip_id}"
@@ -76,11 +82,8 @@ impl ComposerView {
                 .border_color(hsla_transparent())
                 .cursor_pointer()
                 .text_color(palette.text_tertiary)
-                .aria_label(if is_handoff {
-                    copy::CHIP_HANDOFF_ARIA.to_owned()
-                } else {
-                    format!("{}{}", copy::CHIP_REMOVE_ARIA, chip.label)
-                })
+                .aria_label(remove_aria.clone())
+                .with_tooltip(remove_aria)
                 .hover(|style| style.text_color(palette.text_primary))
                 .child(Icon::X.render(spec::INLINE_ICON_PX, palette.text_tertiary));
             pill = pill.child(activate_control(

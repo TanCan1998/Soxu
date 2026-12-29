@@ -202,6 +202,7 @@ pub struct WorkbenchShell {
     sidebar_slide: SidebarSlide,
     left_drawer_slide: PanelSlide,
     left_drawer_leaving: bool,
+    right_drawer_leaving: bool,
     restore_left_drawer_focus: bool,
     panel_drag: Option<PanelDrag>,
     statusbar: Entity<StatusbarView>,

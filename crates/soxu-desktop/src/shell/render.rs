@@ -1,5 +1,6 @@
 //! 四栏骨架渲染落图。
 
+use super::chrome_theme::AnimatedPanel;
 use super::*;
 use crate::composer::ComposerGeometry;
 use crate::i18n::text::shell as copy;
@@ -62,7 +63,6 @@ impl Render for WorkbenchShell {
         }
         self.schedule_theme_frame(window, cx);
         let palette = theme_state::current(cx).palette();
-        // Framed Paper：毛玻璃材质启用时外框保持透明透出 Mica，中栏与并排右栏升级为纸面浮岛。
         let framed = paper::is_framed(palette.material);
         let drawer_open = self.state.overlay.right_drawer_open();
         let geometry =
@@ -71,7 +71,6 @@ impl Render for WorkbenchShell {
         let paper_gap = paper::gap_px(framed, geometry.logical_width);
         let sidebar_docked = self.sidebar_is_docked(plan);
         let left_drawer_open = self.state.overlay.left_drawer_open();
-        // 保留可点击遮罩，并让固定宽度的内层跟随裁剪边界横向滑动。
         let drawer_limit = (geometry.logical_width - crate::tokens::spacing::SPACE_8_PX).max(0.0);
         let drawer_width = self.state.sidebar.width.min(drawer_limit);
         let drawer_extent = self
@@ -87,7 +86,6 @@ impl Render for WorkbenchShell {
         let mount_left_drawer = left_drawer_open || self.left_drawer_leaving;
         if self.restore_left_drawer_focus && !mount_left_drawer {
             let shell = cx.weak_entity();
-            // 与抽屉卸载使用同一帧，等布局提交后再交还可交互焦点。
             window.defer(cx, move |window, cx| {
                 let _ = shell.update(cx, |this, cx| {
                     if this.restore_left_drawer_focus && !this.state.overlay.left_drawer_open() {
@@ -100,19 +98,57 @@ impl Render for WorkbenchShell {
         let inspector_docked = self.inspector_is_docked(plan);
         let (left_width, right_width) =
             self.docked_widths(self.last_viewport.0, sidebar_docked, inspector_docked);
-        let inspector_width = if drawer_open {
-            // 抽屉在最窄窗口也不得超过视口；选择宽度不写回并排偏好。
-            let max = (self.last_viewport.0 - 380.0).max(crate::tokens::layout::INSPECTOR_MIN_PX);
-            self.state
-                .inspector
-                .width
-                .min(max)
-                .min(self.last_viewport.0)
-        } else if framed {
-            // 右栏纸面浮岛扣除右侧呼吸间隙与 1px 纸面描边，内容宽度严格落在内边缘内。
-            (right_width - paper_gap - paper::PAPER_BORDER_PX).max(0.0)
+        let inspector_slot = rendered(plan.inspector) && !drawer_open;
+        let dock_target = if inspector_docked { right_width } else { 0.0 };
+        let dock_immediate =
+            !inspector_slot || self.state.reduce_motion || self.panel_drag.is_some();
+        let dock_slide = window.use_keyed_state(
+            SharedString::from("shell-inspector-dock-slide"),
+            cx,
+            |_, _| AnimatedPanel::new(),
+        );
+        let dock_extent = dock_slide.update(cx, |state, cx| {
+            state.advance(dock_target, dock_immediate, &*window, &*cx)
+        });
+        let dock_last = dock_slide.read(cx).last_target();
+        let dock_mounted = dock_extent > 0.0;
+        let drawer_max =
+            (self.last_viewport.0 - 380.0).max(crate::tokens::layout::INSPECTOR_MIN_PX);
+        let right_drawer_desired = self
+            .state
+            .inspector
+            .width
+            .min(drawer_max)
+            .min(self.last_viewport.0);
+        let right_drawer_target = if drawer_open {
+            right_drawer_desired
         } else {
-            right_width
+            0.0
+        };
+        let right_drawer_immediate = self.state.reduce_motion || rendered(plan.inspector);
+        let right_drawer_slide = window.use_keyed_state(
+            SharedString::from("shell-right-drawer-slide"),
+            cx,
+            |_, _| AnimatedPanel::new(),
+        );
+        let right_drawer_extent = right_drawer_slide.update(cx, |state, cx| {
+            state.advance(right_drawer_target, right_drawer_immediate, &*window, &*cx)
+        });
+        let right_drawer_last = right_drawer_slide.read(cx).last_target();
+        let right_drawer_leaving = !drawer_open && right_drawer_extent > 0.0;
+        self.right_drawer_leaving = right_drawer_leaving;
+        let right_drawer_mounted = drawer_open || right_drawer_leaving;
+        let inspector_width = if right_drawer_mounted {
+            right_drawer_last
+        } else if dock_mounted {
+            if framed {
+                // 右栏纸面浮岛扣除右侧呼吸间隙与左右双边 1px 纸面描边，内容宽度严格落在内边缘内。
+                (dock_last - paper_gap - 2.0 * paper::PAPER_BORDER_PX).max(0.0)
+            } else {
+                dock_last
+            }
+        } else {
+            0.0
         };
         let terminal_gate = self.terminal_gate();
         self.right_panel.update(cx, |panel, cx| {
@@ -239,15 +275,20 @@ impl Render for WorkbenchShell {
 
         let mut inspector_bounds = div().w(px(inspector_width)).h_full().flex_none();
         let inspector_style = inspector_bounds.style().clone();
-        // 纸面容器内由外层弹性分配满宽与剩余高度，避免固定宽度撑破裁切边界。
         let inspector_paper_style = div().w_full().flex_1().min_w_0().min_h_0().style().clone();
-        if inspector_docked {
-            let mut slot = div().relative().w(px(right_width)).h_full().flex_none();
+        if dock_mounted {
+            let mut inner = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(dock_last))
+                .h_full()
+                .flex_none();
             if framed {
                 let paper = paper::paper_surface(&palette)
                     .debug_selector(|| "paper-inspector".into())
                     .child(self.right_panel.clone().cached(inspector_paper_style));
-                slot = slot
+                inner = inner
                     .flex()
                     .flex_col()
                     .pt(px(paper_gap))
@@ -255,13 +296,30 @@ impl Render for WorkbenchShell {
                     .pr(px(paper_gap))
                     .child(paper);
             } else {
-                slot = slot.child(self.right_panel.clone().cached(inspector_style.clone()));
+                inner = inner.child(self.right_panel.clone().cached(inspector_style.clone()));
             }
-            body =
-                body.child(slot.child(self.splitter(PanelId::Inspector, right_width, window, cx)));
+            let mut wrapper = div()
+                .debug_selector(|| "inspector-dock".into())
+                .relative()
+                .w(px(dock_extent))
+                .h_full()
+                .flex_none()
+                .child(
+                    div()
+                        .debug_selector(|| "inspector-dock-clip".into())
+                        .absolute()
+                        .inset_0()
+                        .overflow_hidden()
+                        .child(inner),
+                );
+            if inspector_docked {
+                wrapper = wrapper.child(self.splitter(PanelId::Inspector, right_width, window, cx));
+            } else {
+                wrapper = wrapper.child(soxu_ui::motion::inert());
+            }
+            body = body.child(wrapper);
         }
         root = root.child(body);
-
         if mount_left_drawer {
             let mut sidebar_bounds = div().w(px(drawer_width)).h_full().flex_none();
             let sidebar_style = sidebar_bounds.style().clone();
@@ -319,44 +377,72 @@ impl Render for WorkbenchShell {
                                 );
                             })),
                     )
-                    // 退场保留缓存视图和像素，鼠标不得再触发其中的按钮。
                     .when(self.left_drawer_leaving, |drawer| {
                         drawer.child(soxu_ui::motion::inert())
                     }),
             );
         }
 
-        // 窄屏：右栏以抽屉覆盖层出现（遮罩点击或 Esc 关闭，焦点由覆盖层宿主统一裁决）。
-        if drawer_open {
+        if right_drawer_mounted {
             let close = WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer);
-            root = root.child(
-                div()
-                    .id("right-drawer")
-                    .debug_selector(|| "right-drawer".into())
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .w_full()
-                    .h_full()
-                    .flex()
-                    .flex_row()
-                    .child(
-                        div()
-                            .id("right-drawer-scrim")
-                            .flex_1()
-                            .h_full()
-                            .bg(palette.surface_scrim)
-                            .on_click(cx.listener(
+            let mut scrim = palette.surface_scrim;
+            if right_drawer_last > 0.0 {
+                scrim.a *= (right_drawer_extent / right_drawer_last).clamp(0.0, 1.0);
+            }
+            let panel = div()
+                .debug_selector(|| "right-drawer-clip".into())
+                .relative()
+                .overflow_hidden()
+                .h_full()
+                .w(px(right_drawer_extent))
+                .flex_none()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(right_drawer_last))
+                        .h_full()
+                        .child(self.right_panel.clone().cached(inspector_style.clone())),
+                );
+            let mut drawer = div()
+                .id("right-drawer-root")
+                .debug_selector(|| {
+                    if drawer_open {
+                        "right-drawer".into()
+                    } else {
+                        "right-drawer-leaving".into()
+                    }
+                })
+                .occlude()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w_full()
+                .h_full()
+                .flex()
+                .flex_row()
+                .tab_group()
+                .child(
+                    div()
+                        .id("right-drawer-scrim")
+                        .flex_1()
+                        .h_full()
+                        .bg(scrim)
+                        .when(!right_drawer_leaving, |scrim| {
+                            scrim.on_click(cx.listener(
                                 move |this, _event: &gpui::ClickEvent, window, cx| {
                                     this.dispatch_workbench(close.clone(), window, cx);
                                 },
-                            )),
-                    )
-                    .child(self.right_panel.clone().cached(inspector_style.clone())),
-            );
+                            ))
+                        }),
+                )
+                .child(panel);
+            if right_drawer_leaving {
+                drawer = drawer.child(soxu_ui::motion::inert());
+            }
+            root = root.child(drawer);
         }
-
         let mut statusbar_bounds = div()
             .w_full()
             .h(px(crate::tokens::sizing::STATUSBAR_HEIGHT_PX))
@@ -366,12 +452,8 @@ impl Render for WorkbenchShell {
                 .clone()
                 .cached(statusbar_bounds.style().clone()),
         );
-
         if self.overlay_host.read(cx).is_visible() {
             let mut overlay_bounds = div().absolute().inset_0();
-            // 整层延迟绘制（#384 G1-A）：分隔条与工具坞菜单同样是 deferred，
-            // 优先级分别为 1 与 popover；浮层不提升优先级就会被画在遮罩之上，
-            // 既露在模态外面，也会在命中序里抢走分隔条的拖拽。
             root = root.child(
                 gpui::deferred(
                     self.overlay_host
@@ -382,7 +464,6 @@ impl Render for WorkbenchShell {
             );
         }
 
-        // 调度看板由壳层独立持有（不在浮层宿主的层集合里），同样必须排在分隔条之上。
         root.children(self.schedules_dialog(cx).map(|dialog| {
             gpui::deferred(dialog).with_priority(crate::tokens::z_index::PALETTE as usize)
         }))
@@ -397,6 +478,7 @@ impl Render for WorkbenchShell {
                 && key.modifiers.secondary(cx)
                 && key.modifiers.number_of_modifiers() == 1;
             if (this.schedule_panel.is_none() && this.overlay_host.read(cx).is_leaving())
+                || this.right_drawer_leaving
                 || (this.restore_left_drawer_focus && !toggle)
             {
                 cx.stop_propagation();
@@ -404,6 +486,7 @@ impl Render for WorkbenchShell {
         }))
         .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
             if this.restore_left_drawer_focus
+                || this.right_drawer_leaving
                 || (this.schedule_panel.is_none() && this.overlay_host.read(cx).is_leaving())
             {
                 cx.stop_propagation();
