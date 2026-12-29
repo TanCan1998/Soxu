@@ -15,7 +15,7 @@ use soxu_protocol::{
 
 /// 载入态：区分「尚未请求 / 进行中 / 成功 / 失败」。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(in crate::shell) enum Load<T> {
+pub(crate) enum Load<T> {
     /// 尚未请求。
     #[default]
     Idle,
@@ -36,30 +36,30 @@ pub(in crate::shell) enum Load<T> {
 
 impl<T> Load<T> {
     /// 由结构化 UI 来源构造失败态。
-    pub(in crate::shell) fn localized(source: crate::i18n::LocalizedSource) -> Self {
+    pub(crate) fn localized(source: crate::i18n::LocalizedSource) -> Self {
         let text = source.render();
         Self::Localized { text, source }
     }
 
     /// 语言切换后仅重渲染带显式 UI 来源的失败原因；外部文本逐字保留。
-    pub(in crate::shell) fn relocalize(&mut self) {
+    pub(crate) fn relocalize(&mut self) {
         if let Self::Localized { text, source } = self {
             *text = source.render();
         }
     }
 
     /// 是否从未请求。
-    pub(in crate::shell) fn is_idle(&self) -> bool {
+    pub(crate) fn is_idle(&self) -> bool {
         matches!(self, Self::Idle)
     }
 
     /// 是否请求在途。
-    pub(in crate::shell) fn is_loading(&self) -> bool {
+    pub(crate) fn is_loading(&self) -> bool {
         matches!(self, Self::Loading)
     }
 
     /// 失败原因。
-    pub(in crate::shell) fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason.as_str()),
             Self::Localized { text, .. } => Some(text.as_str()),
@@ -68,7 +68,7 @@ impl<T> Load<T> {
     }
 
     /// 成功载荷。
-    pub(in crate::shell) fn ready(&self) -> Option<&T> {
+    pub(crate) fn ready(&self) -> Option<&T> {
         match self {
             Self::Ready(value) => Some(value),
             _ => None,

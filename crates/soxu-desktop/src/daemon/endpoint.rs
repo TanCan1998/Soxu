@@ -75,6 +75,11 @@ impl DaemonEndpoint {
         self.addr.to_string()
     }
 
+    /// 仅回环 IP 允许自动启动本机守护进程。
+    pub(crate) fn is_loopback(&self) -> bool {
+        self.addr.ip().is_loopback()
+    }
+
     /// WS 端点 URL（协议固定 `/ws`）。
     pub fn ws_url(&self) -> String {
         format!("ws://{}/ws", self.addr)

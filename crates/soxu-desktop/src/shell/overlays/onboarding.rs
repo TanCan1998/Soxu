@@ -8,17 +8,19 @@ use gpui::{
     App, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
     Window, div, px,
 };
-use soxu_protocol::SoxuPreferences;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonVariant};
+use soxu_protocol::{EnvironmentDiagnostics, SoxuPreferences};
+use soxu_ui::components::{Button, ButtonVariant};
 use soxu_ui::motion::{Presence, PresenceClock};
 
-use super::data::OverlayContext;
+use super::data::{Load, OverlayContext};
 use super::{Hooks, note_line};
 use crate::onboarding::{
     CARD_PADDING_PX, CARD_RADIUS_PX, CARD_WIDTH_PX, EcosystemSnapshot, NATIVE_CLIS,
-    OnboardingSignals, OnboardingState, OnboardingStep, PAIRING_URL_PREFIX, PROMISE_BANNER,
-    SHARED_TARGET_HINT, SHORTCUT_CARDS,
+    OnboardingSignals, OnboardingState, OnboardingStep, PAIRING_URL_PREFIX, SHARED_TARGET_HINT,
+    SHORTCUT_CARDS,
 };
+
+mod ecosystem;
 use crate::settings::onboarding_store::OnboardingStore;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -149,7 +151,7 @@ const ONBOARDING_SLIDE_PX: f32 = 6.0;
 
 pub(super) fn render(
     panel: &OnboardingPanel,
-    context: &OverlayContext,
+    (context, diagnostics): (&OverlayContext, &Load<EnvironmentDiagnostics>),
     focus: &gpui::FocusHandle,
     pairing_code: Option<&str>,
     hooks: &Hooks,
@@ -230,7 +232,7 @@ pub(super) fn render(
         .child(render_body(
             step,
             panel,
-            context,
+            (context, diagnostics),
             pairing_code,
             &palette,
             hooks,
@@ -323,53 +325,18 @@ fn render_progress(panel: &OnboardingPanel, palette: &Palette) -> Div {
 fn render_body(
     step: OnboardingStep,
     panel: &OnboardingPanel,
-    context: &OverlayContext,
+    (context, diagnostics): (&OverlayContext, &Load<EnvironmentDiagnostics>),
     pairing_code: Option<&str>,
     palette: &Palette,
     hooks: &Hooks,
 ) -> Div {
     match step {
-        OnboardingStep::Ecosystem => render_ecosystem(panel, palette),
+        OnboardingStep::Ecosystem => {
+            ecosystem::render(&panel.ecosystem, context, diagnostics, palette, hooks)
+        }
         OnboardingStep::Project => render_project(context, palette, hooks),
         OnboardingStep::Pairing => render_pairing(pairing_code, palette),
     }
-}
-
-fn render_ecosystem(panel: &OnboardingPanel, palette: &Palette) -> Div {
-    let magpie = panel.ecosystem.magpie();
-    let mut column = div().flex().flex_col().gap(px(spacing::SPACE_2_PX));
-    column = column.child(Badge::new(
-        match magpie {
-            crate::onboarding::MagpieStatus::Managed => e2::ONBOARDING_MAGPIE,
-            crate::onboarding::MagpieStatus::StandaloneNative => e2::ONBOARDING_STANDALONE,
-        },
-        match magpie {
-            crate::onboarding::MagpieStatus::Managed => BadgeTone::Accent,
-            crate::onboarding::MagpieStatus::StandaloneNative => BadgeTone::Neutral,
-        },
-    ));
-    let clis = panel.ecosystem.clis_in_order();
-    if clis.is_empty() {
-        column = column.child(note_line(e2::ONBOARDING_CLI_EMPTY, palette));
-    } else {
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(spacing::SPACE_1_PX));
-        for cli in clis {
-            row = row.child(Badge::new(cli, BadgeTone::Success));
-        }
-        column = column.child(row);
-    }
-    column.child(
-        div()
-            .p(px(spacing::SPACE_3_PX))
-            .rounded(px(radius::RADIUS_SM_PX))
-            .bg(palette.surface_card_muted)
-            .text_size(px(typography::TEXT_CAPTION_PX))
-            .child(PROMISE_BANNER),
-    )
 }
 
 fn render_project(context: &OverlayContext, palette: &Palette, hooks: &Hooks) -> Div {

@@ -13,8 +13,8 @@ use soxu_ui::text_input::TextField;
 use super::model::{SettingsGeometry, SettingsLayout, SettingsSection};
 use super::sections::{self, SectionCtx};
 use super::state::SettingsDialog;
-use crate::shell::WorkbenchShell;
 use crate::shell::chrome::ChromeActions;
+use crate::shell::{Load, WorkbenchShell};
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
 use crate::tokens::{radius, sizing, spacing, typography};
@@ -26,8 +26,12 @@ pub(crate) struct SettingsHooks<'a> {
     pub(crate) chrome: ChromeActions,
     /// 壳层通道（偏好下发与引导重开）。
     pub(crate) shell: WeakEntity<WorkbenchShell>,
-    /// 最近一次环境诊断（未就绪为 `None`）。
-    pub(crate) diagnostics: Option<&'a EnvironmentDiagnostics>,
+    /// 共享环境诊断状态（含失败原因）。
+    pub(crate) diagnostics: &'a Load<EnvironmentDiagnostics>,
+    /// 守护进程是否在线。
+    pub(crate) connected: bool,
+    /// 当前连接是否支持诊断。
+    pub(crate) diagnostics_supported: bool,
     /// 已配对设备快照。
     pub(crate) devices: &'a [PairedDeviceSummary],
 }
@@ -65,6 +69,8 @@ pub(crate) fn render_interactive(
         chrome: &hooks.chrome,
         shell: &hooks.shell,
         diagnostics: hooks.diagnostics,
+        connected: hooks.connected,
+        diagnostics_supported: hooks.diagnostics_supported,
         devices: hooks.devices,
         palette,
     };

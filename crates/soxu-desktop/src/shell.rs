@@ -68,6 +68,8 @@ mod interrupt_refresh_tests;
 mod keys;
 mod lifecycle;
 mod overlays;
+pub(crate) use overlays::data::Load;
+pub(crate) use overlays::inspector::{brand_icon, gateway_label, probe_label};
 mod panels;
 #[cfg(test)]
 mod panels_tests;

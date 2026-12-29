@@ -64,7 +64,9 @@ impl Render for OverlayHost {
                             &settings::SettingsHooks {
                                 chrome: self.actions.clone(),
                                 shell: self.shell.clone(),
-                                diagnostics: self.inspector.diagnostics.ready(),
+                                diagnostics: &self.inspector.diagnostics,
+                                connected: self.context.connected,
+                                diagnostics_supported: self.context.diagnostics,
                                 devices: &self.context.devices,
                             },
                         )),
@@ -116,7 +118,7 @@ impl Render for OverlayHost {
                     // 引导面板自持焦点捕获与 `Esc` 跳过（不用 Dialog 动画帧，避免扰动壳层局部重绘）。
                     container.child(onboarding::render(
                         &self.onboarding,
-                        &self.context,
+                        (&self.context, &self.inspector.diagnostics),
                         &self.onboarding_focus,
                         self.pairing
                             .offer

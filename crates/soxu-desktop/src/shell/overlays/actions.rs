@@ -55,12 +55,31 @@ impl super::super::WorkbenchShell {
         if !self.environment_capability(cx) {
             return;
         }
-        let (kind, command, context) = self.overlay_host.update(cx, |host, cx| {
-            let planned = host.diagnostics_request();
-            cx.notify();
+        self.request_environment_diagnostics(true, cx);
+    }
+
+    /// 首屏自动探测不依赖当前打开的浮层，也不对缺失能力弹出警告。
+    pub(in crate::shell) fn request_environment_diagnostics(
+        &mut self,
+        manual: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !matches!(self.daemon.status.state, ConnectionState::Online)
+            || !diagnostics_supported(self.daemon.status.capabilities.as_ref())
+        {
+            return;
+        }
+        let planned = self.overlay_host.update(cx, |host, cx| {
+            let planned = host.diagnostics_request(manual);
+            if planned.is_some() {
+                cx.notify();
+            }
             planned
         });
-        self.send_request_with_context(kind, command, Some(context), cx);
+        if let Some((kind, command, context)) = planned {
+            self.send_request_with_context(kind, command, Some(context), cx);
+            self.sync_chrome(cx);
+        }
     }
 
     /// 读取原生历史（`agent` 为空表示全部 CLI）。

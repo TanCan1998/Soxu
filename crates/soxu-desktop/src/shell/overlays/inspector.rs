@@ -53,13 +53,30 @@ pub(super) fn mode_label(mode: EnvironmentMode) -> LocalizedStr {
     }
 }
 
-fn probe_label(status: ProbeStatus) -> (LocalizedStr, BadgeTone) {
+pub(crate) fn probe_label(status: ProbeStatus) -> (LocalizedStr, BadgeTone) {
     match status {
         ProbeStatus::Available => (e2::PROBE_AVAILABLE, BadgeTone::Success),
         ProbeStatus::Missing => (e2::PROBE_MISSING, BadgeTone::Warning),
         ProbeStatus::Unreadable => (e2::PROBE_UNREADABLE, BadgeTone::Warning),
         ProbeStatus::Invalid => (e2::PROBE_INVALID, BadgeTone::Danger),
         ProbeStatus::NotChecked => (e2::PROBE_UNCHECKED, BadgeTone::Neutral),
+    }
+}
+
+/// 两处诊断面板使用相同的网关检查结论与延迟文案。
+pub(crate) fn gateway_label(
+    diagnostics: &soxu_protocol::EnvironmentDiagnostics,
+) -> (String, BadgeTone) {
+    match (diagnostics.gateway_checked, diagnostics.gateway_reachable) {
+        (true, true) => (
+            diagnostics.gateway_latency_ms.map_or_else(
+                || e2::GATEWAY_REACHABLE.to_owned(),
+                e2::gateway_reachable_latency,
+            ),
+            BadgeTone::Success,
+        ),
+        (true, false) => (e2::GATEWAY_UNREACHABLE.to_owned(), BadgeTone::Danger),
+        (false, _) => (e2::GATEWAY_UNCHECKED.to_owned(), BadgeTone::Neutral),
     }
 }
 
@@ -118,7 +135,11 @@ fn render_diagnostics(
                         Button::new("inspector-rescan", e2::DIAGNOSTICS_RESCAN)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Md)
-                            .disabled(!context.diagnostics)
+                            .disabled(
+                                !context.connected
+                                    || !context.diagnostics
+                                    || data.diagnostics.is_loading(),
+                            )
                             .on_click(rescan),
                     )
                     .child(
@@ -140,17 +161,7 @@ fn render_diagnostics(
                 .child(reason.clone()),
         ),
         Load::Ready(diagnostics) => {
-            let gateway = match (diagnostics.gateway_checked, diagnostics.gateway_reachable) {
-                (true, true) => (
-                    diagnostics.gateway_latency_ms.map_or_else(
-                        || e2::GATEWAY_REACHABLE.to_owned(),
-                        e2::gateway_reachable_latency,
-                    ),
-                    BadgeTone::Success,
-                ),
-                (true, false) => (e2::GATEWAY_UNREACHABLE.to_owned(), BadgeTone::Danger),
-                (false, _) => (e2::GATEWAY_UNCHECKED.to_owned(), BadgeTone::Neutral),
-            };
+            let gateway = gateway_label(diagnostics);
             let metrics = [
                 (
                     e2::DIAGNOSTICS_MODE.to_owned(),
@@ -225,7 +236,7 @@ fn render_diagnostics(
 }
 
 /// 原生 CLI 标识 → 官方品牌矢量。
-fn brand_icon(agent_id: &str) -> BrandIcon {
+pub(crate) fn brand_icon(agent_id: &str) -> BrandIcon {
     match agent_id {
         "claude" => BrandIcon::Claude,
         "codex" => BrandIcon::Codex,

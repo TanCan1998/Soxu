@@ -70,6 +70,11 @@ impl OverlayHost {
             ) => {
                 self.inspector.diagnostics = Load::Ready(diagnostics.clone());
             }
+            (PendingRequestKind::EnvironmentDiagnostics, _) => {
+                self.inspector.diagnostics = Load::localized(crate::i18n::LocalizedSource::new(
+                    "legacy.shell.unexpected_rpc_result",
+                ));
+            }
             (PendingRequestKind::NativeHistory, RpcResultData::NativeHistoryListed(listed)) => {
                 let expected = match context {
                     Some(RequestContext::NativeHistory { query }) => query.as_str(),

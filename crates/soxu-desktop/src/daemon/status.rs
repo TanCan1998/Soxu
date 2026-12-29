@@ -42,8 +42,10 @@ pub struct DaemonStatus {
     pub latest_seq: Option<u64>,
     pub last_applied: Option<u64>,
     pub dropped_events: u64,
-    /// 最近一次失败原因（不进入状态栏主文案，供诊断与证据记录）。
+    /// 最近一次失败原因，断连时在状态栏展示。
     pub last_error: Option<String>,
+    /// 自启错误的结构化来源，切换语言时重新渲染。
+    pub last_error_source: Option<crate::i18n::LocalizedSource>,
     /// 本连接握手中守护进程声明的能力位。
     ///
     /// `None` 表示未知/旧版守护进程未声明：一律按「不可用」处理，绝不因连接成功

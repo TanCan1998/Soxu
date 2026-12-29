@@ -3033,8 +3033,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.environment_standalone");
     pub(crate) const ENVIRONMENT_UNKNOWN: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.environment_unknown");
-    pub(crate) const DIAGNOSTICS_UNPROBED: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_unprobed");
     pub(crate) const ENVIRONMENT_MODE_HINT: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.environment_mode_hint");
     pub(crate) const DIAGNOSTICS_RESCAN: crate::i18n::LocalizedStr =
@@ -3045,8 +3043,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.compression_hint");
     pub(crate) const COMPRESSION_READ_ONLY: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.compression_read_only");
-    pub(crate) const DIAGNOSTICS_RESCAN_HINT: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_rescan_hint");
     pub(crate) const DIAGNOSTICS_CLI_EMPTY: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.diagnostics_cli_empty");
     pub(crate) const VERSION_UNKNOWN: crate::i18n::LocalizedStr =
@@ -3575,8 +3571,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.onboarding_magpie");
     pub(crate) const ONBOARDING_STANDALONE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.onboarding_standalone");
-    pub(crate) const ONBOARDING_CLI_EMPTY: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.onboarding_cli_empty");
     pub(crate) const PAIRING_CODE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.pairing_code");
     pub(crate) const PAIRING_LOADING: crate::i18n::LocalizedStr =

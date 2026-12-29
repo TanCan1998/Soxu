@@ -322,12 +322,14 @@ impl OverlayHost {
 
     /// Magpie 是否接管（诊断未就绪时为 `None`）。
     pub(in crate::shell) fn magpie_managed(&self) -> Option<bool> {
-        self.inspector.diagnostics.ready().map(|diagnostics| {
-            matches!(
-                diagnostics.mode,
-                soxu_protocol::EnvironmentMode::MagpieManaged
-            )
-        })
+        self.inspector
+            .diagnostics
+            .ready()
+            .and_then(|diagnostics| match diagnostics.mode {
+                soxu_protocol::EnvironmentMode::MagpieManaged => Some(true),
+                soxu_protocol::EnvironmentMode::StandaloneNative => Some(false),
+                soxu_protocol::EnvironmentMode::Unknown => None,
+            })
     }
 
     /// 已安装可用的原生 CLI 标识。
@@ -556,5 +558,7 @@ pub(super) fn native_history_supported(features: Option<&DaemonFeatureSet>) -> b
     features.is_some_and(|set| set.is_enabled(DaemonFeature::NativeHistoryListing))
 }
 
+#[cfg(test)]
+mod diagnostics_tests;
 #[cfg(test)]
 mod tests;

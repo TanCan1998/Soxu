@@ -124,14 +124,33 @@ impl DaemonConnection {
         Self::start_with_request_timeout(endpoint, retry, REQUEST_TIMEOUT)
     }
 
-    /// 以指定的单请求等待上限启动（集成测试注入毫秒级预算，生产走 [`Self::start`]）。
+    /// 以指定的单请求等待上限启动（集成测试注入毫秒级预算，生产桌面宿主走 [`Self::start_desktop`]）。
     pub fn start_with_request_timeout(
         endpoint: DaemonEndpoint,
         retry: RetryPolicy,
         request_timeout: std::time::Duration,
     ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
+        Self::start_configured(endpoint, retry, request_timeout, false)
+    }
+
+    /// 桌面宿主入口；预览与测试不允许派生真实守护进程。
+    pub(crate) fn start_desktop(
+        endpoint: DaemonEndpoint,
+        retry: RetryPolicy,
+        preview: bool,
+    ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
+        Self::start_configured(endpoint, retry, REQUEST_TIMEOUT, !preview && !cfg!(test))
+    }
+
+    fn start_configured(
+        endpoint: DaemonEndpoint,
+        retry: RetryPolicy,
+        request_timeout: std::time::Duration,
+        autostart: bool,
+    ) -> Result<(Self, mpsc::Receiver<DaemonUpdate>), DaemonConnectionError> {
         let (update_tx, update_rx) = mpsc::channel(UI_CHANNEL_CAPACITY);
-        let connection = Self::spawn_worker(endpoint, retry, request_timeout, update_tx)?;
+        let connection =
+            Self::spawn_worker(endpoint, retry, request_timeout, autostart, update_tx)?;
         Ok((connection, update_rx))
     }
 
@@ -148,6 +167,7 @@ impl DaemonConnection {
             endpoint,
             RetryPolicy::for_tests(),
             REQUEST_TIMEOUT,
+            false,
             send.clone(),
         )
         .expect("启动测试后台线程");
@@ -158,6 +178,7 @@ impl DaemonConnection {
         endpoint: DaemonEndpoint,
         retry: RetryPolicy,
         request_timeout: std::time::Duration,
+        autostart: bool,
         update_tx: mpsc::Sender<DaemonUpdate>,
     ) -> Result<Self, DaemonConnectionError> {
         let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
@@ -168,6 +189,7 @@ impl DaemonConnection {
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
             request_timeout,
+            autostart,
             locale: Arc::clone(&locale),
         };
         let thread = std::thread::Builder::new()

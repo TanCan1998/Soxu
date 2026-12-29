@@ -253,14 +253,15 @@ impl WorkbenchShell {
                 return None;
             }
         };
-        let (connection, updates) = match DaemonConnection::start(endpoint, RetryPolicy::default())
-        {
-            Ok(pair) => pair,
-            Err(error) => {
-                daemon.status.last_error = Some(error.to_string());
-                return None;
-            }
-        };
+        let preview = cx.try_global::<PreviewTimeline>().is_some();
+        let (connection, updates) =
+            match DaemonConnection::start_desktop(endpoint, RetryPolicy::default(), preview) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    daemon.status.last_error = Some(error.to_string());
+                    return None;
+                }
+            };
 
         Self::pump_daemon_updates(updates, window, cx);
         Some(connection)

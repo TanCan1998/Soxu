@@ -1536,6 +1536,15 @@ export const ZH_CN_MESSAGES = {
   "stats.segmentRemaining": "剩余可用",
   "stats.segmentUnavailableValue": "暂无数据",
   "stats.segmentBreakdownUnavailable": "遥测未提供构成明细，仅显示已用与剩余",
+  "daemon.autostart_missing": "找不到 soxu-daemon；请安装或设置 SOXU_DAEMON_BIN",
+  "daemon.autostart_spawn_failed": "启动 soxu-daemon 失败：{error}",
+  "daemon.autostart_exited": "soxu-daemon 启动后退出；请查看 daemon-autostart.log",
+  "daemon.autostart_waiting": "正在启动本地守护进程…",
+  "diagnostics.available_clis": "已检出 {count} 个可用 CLI",
+  "diagnostics.config_status": "配置目录：{status}",
+  "settings.timestamp_format_hint": "切换时间线消息的相对时间与精确时刻显示",
+  "diagnostics.offline": "守护进程未连接",
+  "diagnostics.waiting": "等待探测本机环境",
 } as const;
 
 export type GeneratedI18nKey = keyof typeof ZH_CN_MESSAGES;
@@ -3076,6 +3085,15 @@ export const I18N_KEYS: readonly GeneratedI18nKey[] = [
   "stats.segmentRemaining",
   "stats.segmentUnavailableValue",
   "stats.segmentBreakdownUnavailable",
+  "daemon.autostart_missing",
+  "daemon.autostart_spawn_failed",
+  "daemon.autostart_exited",
+  "daemon.autostart_waiting",
+  "diagnostics.available_clis",
+  "diagnostics.config_status",
+  "settings.timestamp_format_hint",
+  "diagnostics.offline",
+  "diagnostics.waiting",
 ];
 
 export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
@@ -4611,6 +4629,15 @@ export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
   "stats.segmentRemaining": "剩餘可用",
   "stats.segmentUnavailableValue": "暫無資料",
   "stats.segmentBreakdownUnavailable": "遙測未提供構成明細，僅顯示已用與剩餘",
+  "daemon.autostart_missing": "找不到 soxu-daemon；請安裝或設定 SOXU_DAEMON_BIN",
+  "daemon.autostart_spawn_failed": "啟動 soxu-daemon 失敗：{error}",
+  "daemon.autostart_exited": "soxu-daemon 啟動後退出；請查看 daemon-autostart.log",
+  "daemon.autostart_waiting": "正在啟動本機守護程序…",
+  "diagnostics.available_clis": "已檢出 {count} 個可用 CLI",
+  "diagnostics.config_status": "設定目錄：{status}",
+  "settings.timestamp_format_hint": "切換時間軸訊息的相對時間與精確時刻顯示",
+  "diagnostics.offline": "守護程序未連線",
+  "diagnostics.waiting": "等待探測本機環境",
 };
 
 export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
@@ -6146,4 +6173,13 @@ export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
   "stats.segmentRemaining": "Remaining",
   "stats.segmentUnavailableValue": "No data",
   "stats.segmentBreakdownUnavailable": "Telemetry does not provide a breakdown; showing used and remaining only",
+  "daemon.autostart_missing": "soxu-daemon not found; install it or set SOXU_DAEMON_BIN",
+  "daemon.autostart_spawn_failed": "Failed to start soxu-daemon: {error}",
+  "daemon.autostart_exited": "soxu-daemon exited; see daemon-autostart.log",
+  "daemon.autostart_waiting": "Starting local daemon…",
+  "diagnostics.available_clis": "Detected {count} available CLIs",
+  "diagnostics.config_status": "Config directory: {status}",
+  "settings.timestamp_format_hint": "Switch timeline messages between relative and exact timestamps",
+  "diagnostics.offline": "Daemon is not connected",
+  "diagnostics.waiting": "Waiting to detect the local environment",
 };

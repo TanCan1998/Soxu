@@ -149,14 +149,21 @@ impl OverlayHost {
         ))
     }
 
-    /// 强制重扫环境诊断。
-    pub(super) fn diagnostics_request(&mut self) -> Planned {
-        self.inspector.rescan_diagnostics();
-        (
+    /// 自动请求仅在 Idle；手动重扫也不能覆盖在途请求。
+    pub(super) fn diagnostics_request(&mut self, manual: bool) -> Option<Planned> {
+        if manual {
+            if self.inspector.diagnostics.is_loading() {
+                return None;
+            }
+            self.inspector.rescan_diagnostics();
+        } else if !self.inspector.begin_diagnostics() {
+            return None;
+        }
+        Some((
             PendingRequestKind::EnvironmentDiagnostics,
             RpcCommand::GetEnvironmentDiagnostics,
             RequestContext::EnvironmentDiagnostics,
-        )
+        ))
     }
 
     /// 规划本轮应发出的请求，并把对应域置为在途。
@@ -169,15 +176,21 @@ impl OverlayHost {
         if !inputs.connected {
             return plan;
         }
+        let diagnostics_visible = self.open_modal() == Some(ModalKind::Inspector)
+            || self.layers.iter().any(|layer| {
+                matches!(layer,
+                    super::Layer::Settings { dialog, .. }
+                        if dialog.active_section() == crate::settings::SettingsSection::Agents
+                )
+            });
+        if inputs.diagnostics
+            && diagnostics_visible
+            && let Some(request) = self.diagnostics_request(false)
+        {
+            plan.push(request);
+        }
         match self.open_modal() {
             Some(ModalKind::Inspector) => {
-                if inputs.diagnostics && self.inspector.begin_diagnostics() {
-                    plan.push((
-                        PendingRequestKind::EnvironmentDiagnostics,
-                        RpcCommand::GetEnvironmentDiagnostics,
-                        RequestContext::EnvironmentDiagnostics,
-                    ));
-                }
                 if inputs.native_history {
                     let query = self.inspector.history_query.clone();
                     if self.inspector.begin_history(query.clone()) {

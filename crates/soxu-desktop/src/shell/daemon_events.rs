@@ -15,6 +15,7 @@ impl WorkbenchShell {
             DaemonUpdate::Snapshot { snapshot, status } => {
                 self.daemon.status = status;
                 self.apply_authoritative_snapshot(snapshot, SnapshotSource::Handshake, window, cx);
+                self.request_environment_diagnostics(false, cx);
             }
             DaemonUpdate::Events { events, status } => {
                 let mut idle_sessions = Vec::new();

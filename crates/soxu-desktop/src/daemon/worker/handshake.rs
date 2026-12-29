@@ -33,6 +33,8 @@ pub(crate) enum ConnectFailure {
     Pairing(String),
     /// 确定性拒绝（协议不匹配等），不得自动重试。
     Rejected(String),
+    /// TCP 连接被拒绝：仅此类失败可以触发本地自启。
+    Refused(String),
     /// 可重试的传输失败。
     Transient(String),
 }
@@ -133,6 +135,9 @@ pub(crate) fn classify_ws_error(error: WsError) -> ConnectFailure {
             } else {
                 ConnectFailure::Transient(copy::daemon::handshake_http_error(code))
             }
+        }
+        WsError::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+            ConnectFailure::Refused(copy::daemon::connect_failed(error))
         }
         other => ConnectFailure::Transient(copy::daemon::connect_failed(other)),
     }
@@ -344,6 +349,7 @@ pub(crate) async fn open_session(
     status.last_applied = Some(baseline);
     status.dropped_events = 0;
     status.last_error = None;
+    status.last_error_source = None;
     // 能力位由握手权威给出：旧版守护进程缺字段时保持 `None`（= 不可用）。
     status.capabilities = server_hello.capabilities;
 

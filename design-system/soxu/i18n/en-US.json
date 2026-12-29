@@ -1530,5 +1530,14 @@
   "stats.segmentTools": "Tool output",
   "stats.segmentRemaining": "Remaining",
   "stats.segmentUnavailableValue": "No data",
-  "stats.segmentBreakdownUnavailable": "Telemetry does not provide a breakdown; showing used and remaining only"
+  "stats.segmentBreakdownUnavailable": "Telemetry does not provide a breakdown; showing used and remaining only",
+  "daemon.autostart_missing": "soxu-daemon not found; install it or set SOXU_DAEMON_BIN",
+  "daemon.autostart_spawn_failed": "Failed to start soxu-daemon: {error}",
+  "daemon.autostart_exited": "soxu-daemon exited; see daemon-autostart.log",
+  "daemon.autostart_waiting": "Starting local daemon…",
+  "diagnostics.available_clis": "Detected {count} available CLIs",
+  "diagnostics.config_status": "Config directory: {status}",
+  "settings.timestamp_format_hint": "Switch timeline messages between relative and exact timestamps",
+  "diagnostics.offline": "Daemon is not connected",
+  "diagnostics.waiting": "Waiting to detect the local environment"
 }
