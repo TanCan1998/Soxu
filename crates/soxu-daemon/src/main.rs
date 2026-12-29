@@ -33,7 +33,7 @@ const USAGE_EXIT_CODE: i32 = 2;
 /// 用法文本：同时供 `--help`（stdout）与用法错误（stderr）使用。
 const USAGE: &str = "\
 用法:
-  soxu-daemon [--listen <地址>] [--data-dir <目录>] [--desktop-defaults | --features <csv>]
+  soxu-daemon [--listen <地址>] [--data-dir <目录>] [--desktop-defaults] [--features <csv>]
   soxu-daemon --help | --version
 
 选项:

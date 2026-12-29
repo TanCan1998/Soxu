@@ -285,6 +285,7 @@ async fn help_prints_usage_exits_zero_and_never_listens() {
         "取值优先级",
         "SOXU_LISTEN",
         "SOXU_DATA_DIR",
+        "[--desktop-defaults] [--features <csv>]",
         LISTEN_REPORT_PREFIX.trim_end(),
     ] {
         assert!(
