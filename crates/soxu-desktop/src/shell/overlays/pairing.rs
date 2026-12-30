@@ -11,7 +11,7 @@ use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, P
 use soxu_ui::text_input::TextField;
 
 use super::data::{Load, OverlayContext, PairingData};
-use super::inspector::mask_private_ipv4;
+use super::pairing_lifecycle::displayed_url;
 use super::{Hooks, empty_line, note_line};
 use crate::modals::PairingModal;
 use crate::theme::gpui_colors::Palette;
@@ -117,7 +117,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                         .bg(palette.surface_terminal)
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.text_code)
-                        .child(mask_private_ipv4(&offer.code.offer_url)),
+                        .child(displayed_url(&offer.code.offer_url)),
                 )
                 .child(note_line(e2::PAIRING_QR_MATRIX_HINT, palette));
         }
@@ -155,7 +155,7 @@ fn render_qr_matrix(offer: &PairingOffer) -> Div {
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(gpui::black())
-                .child(mask_private_ipv4(&offer.code.offer_url)),
+                .child(displayed_url(&offer.code.offer_url)),
         )
 }
 

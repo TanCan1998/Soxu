@@ -1,7 +1,6 @@
 //! 引导第三步：显示实际下发的有效载荷，凭据仅通过用户明确点击复制完整链接。
 
 use crate::i18n::{MsgKey, tr, wave_e2_text as e2};
-use crate::modals::inspector::MASK;
 use crate::onboarding::SHORTCUT_CARDS;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -11,15 +10,9 @@ use soxu_ui::components::{Button, ButtonVariant};
 use super::super::{
     Hooks,
     data::{Load, PairingData},
-    inspector::mask_private_ipv4,
     note_line,
+    pairing_lifecycle::displayed_url,
 };
-
-/// 保留真实地址结构，但不在可截图文本中暴露一次性令牌。
-fn displayed_url(url: &str) -> String {
-    let base = url.split('#').next().unwrap_or_default();
-    format!("{}#offer={MASK}", mask_private_ipv4(base))
-}
 
 pub(super) fn render(data: &PairingData, connected: bool, palette: &Palette, hooks: &Hooks) -> Div {
     let mut column = div()
@@ -78,7 +71,11 @@ pub(super) fn render(data: &PairingData, connected: bool, palette: &Palette, hoo
                                 .debug_selector(|| "onboarding-pairing-url".into())
                                 .child(displayed_url(&offer.code.offer_url)),
                         )
-                        .child(note_line(e2::ONBOARDING_PAIRING_HINT, palette));
+                        .child(if data.copyable_url().is_some() {
+                            note_line(e2::ONBOARDING_PAIRING_HINT, palette)
+                        } else {
+                            status_line(MsgKey::OnboardingPairingUnreachable, palette)
+                        });
                 }
             }
         }

@@ -1574,11 +1574,12 @@ pub enum MsgKey {
     WorkspaceCloseBatchDirty,
     WorkspaceCloseBatchUnknown,
     WorkspaceCloseBatchHint,
+    OnboardingPairingUnreachable,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1565] = [
+    pub const ALL: [MsgKey; 1566] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3144,6 +3145,7 @@ impl MsgKey {
         MsgKey::WorkspaceCloseBatchDirty,
         MsgKey::WorkspaceCloseBatchUnknown,
         MsgKey::WorkspaceCloseBatchHint,
+        MsgKey::OnboardingPairingUnreachable,
     ];
 
     /// 原始 key 字符串。
@@ -4860,6 +4862,7 @@ impl MsgKey {
             MsgKey::WorkspaceCloseBatchDirty => "workspace.close_batch_dirty",
             MsgKey::WorkspaceCloseBatchUnknown => "workspace.close_batch_unknown",
             MsgKey::WorkspaceCloseBatchHint => "workspace.close_batch_hint",
+            MsgKey::OnboardingPairingUnreachable => "onboarding.pairing_unreachable",
         }
     }
 
@@ -4874,7 +4877,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1565] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1566] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9235,6 +9238,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1565] = [
         MsgKey::OnboardingPairingOffline,
     ),
     ("onboarding.pairing_retry", MsgKey::OnboardingPairingRetry),
+    (
+        "onboarding.pairing_unreachable",
+        MsgKey::OnboardingPairingUnreachable,
+    ),
     ("onboarding.step.cli", MsgKey::OnboardingStepCli),
     (
         "onboarding.step.first_turn",
@@ -9599,7 +9606,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1565] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1565] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1566] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -12383,6 +12390,10 @@ println!(\"{message}\");",
         "onboarding.pairing_retry",
         "申请未成功，请点击重新生成重试。",
     ),
+    (
+        "onboarding.pairing_unreachable",
+        "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，或使用中继，然后重新生成配对链接。",
+    ),
     ("onboarding.step.cli", "检测本机 CLI"),
     ("onboarding.step.first_turn", "开始第一个会话"),
     ("onboarding.step.workspace", "选择本地工作区"),
@@ -12714,7 +12725,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1565] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1566] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -15558,6 +15569,10 @@ println!(\"{message}\");",
         "onboarding.pairing_retry",
         "申請未成功，請點擊重新產生重試。",
     ),
+    (
+        "onboarding.pairing_unreachable",
+        "目前守護進程位址無法跨裝置直達。請設定區域網路可存取的監聽位址與連線端點，或使用中繼，然後重新產生配對連結。",
+    ),
     ("onboarding.step.cli", "偵測本機 CLI"),
     ("onboarding.step.first_turn", "開始第一個工作階段"),
     ("onboarding.step.workspace", "選擇本地工作區"),
@@ -15889,7 +15904,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1565] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1566] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -19362,6 +19377,10 @@ println!(\"{message}\");",
     (
         "onboarding.pairing_retry",
         "Request failed. Select Regenerate to retry.",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, or use a relay, then regenerate the pairing link.",
     ),
     ("onboarding.step.cli", "Detect local CLIs"),
     ("onboarding.step.first_turn", "Start your first session"),

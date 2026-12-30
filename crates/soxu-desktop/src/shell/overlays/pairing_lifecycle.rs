@@ -8,6 +8,9 @@ use crate::ui::state::ToastLevel;
 use gpui::{ClipboardItem, Context};
 use std::time::Duration;
 
+mod address;
+pub(super) use address::displayed_url;
+
 impl OverlayHost {
     pub(super) fn pairing_visible(&self) -> bool {
         self.open_modal() == Some(ModalKind::Pairing) || self.onboarding.pairing_visible()
@@ -64,7 +67,10 @@ impl PairingData {
     /// 只允许复制当前且未过期的真实 URL，避免复制脱敏占位或过期凭据。
     pub(super) fn copyable_url(&self) -> Option<&str> {
         let offer = self.offer.ready()?;
-        (self.seconds_left()? > 0).then_some(offer.code.offer_url.as_str())
+        (self.seconds_left()? > 0
+            && address::phone_host_usable(&offer.code.offer_url)
+            && address::phone_host_usable(&offer.offer.endpoint_url))
+        .then_some(offer.code.offer_url.as_str())
     }
 }
 

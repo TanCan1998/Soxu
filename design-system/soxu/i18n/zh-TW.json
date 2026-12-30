@@ -1563,5 +1563,6 @@
   "workspace.close_unknown": "尚未核實此分頁工作區的未提交變更狀態",
   "workspace.close_batch_dirty": "部分待關閉分頁的工作區有未提交變更",
   "workspace.close_batch_unknown": "尚未核實部分待關閉分頁的未提交變更狀態",
-  "workspace.close_batch_hint": "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。"
+  "workspace.close_batch_hint": "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。",
+  "onboarding.pairing_unreachable": "目前守護進程位址無法跨裝置直達。請設定區域網路可存取的監聽位址與連線端點，或使用中繼，然後重新產生配對連結。"
 }

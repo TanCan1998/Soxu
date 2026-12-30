@@ -123,3 +123,64 @@ fn onboarding_step_three_requests_retries_and_copies_real_offer(cx: &mut TestApp
     );
     assert!(next().is_none());
 }
+
+#[gpui::test]
+fn onboarding_loopback_offer_disables_copy_and_explains_configuration(cx: &mut TestAppContext) {
+    let (handle, mut next) = mount(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            let mut prefs = shell.preferences.current().clone();
+            prefs.locale = "en-US".into();
+            shell.sync_preferences(prefs, window, cx);
+            shell.reopen_onboarding(window, cx);
+            shell.onboarding_next(window, cx);
+            shell.onboarding_next(window, cx);
+            shell.apply_daemon_update(DaemonUpdate::Status(online()), window, cx);
+        })
+        .expect("进入末步并连接");
+    let request = next().expect("真实申请");
+    let expires_at = chrono::Utc::now() + chrono::Duration::minutes(5);
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                response(
+                    request,
+                    RpcResultData::PairingOfferCreated {
+                        offer: PairingOfferPayload {
+                            offer_id: "fixture".into(),
+                            daemon_fingerprint: "fixture".into(),
+                            endpoint_url: "http://127.0.0.1:7698".into(),
+                            transport: PairingTransportMode::LanDirect,
+                            one_time_token: "fixture".into(),
+                            expires_at,
+                        },
+                        code: PairingCodeSnapshot {
+                            code_id: "fixture".into(),
+                            six_digit_code: "123456".into(),
+                            offer_url: "http://127.0.0.1:7698/#offer=fixture".into(),
+                            expires_at,
+                            ttl_seconds: 300,
+                        },
+                    },
+                ),
+                window,
+                cx,
+            );
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            shell.copy_onboarding_offer(cx);
+        })
+        .expect("直接入口也拒绝");
+    draw(visual);
+    assert!(visual.debug_bounds("onboarding-pairing-status:The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, or use a relay, then regenerate the pairing link.").is_some());
+    let copy = visual
+        .debug_bounds("onboarding-pairing-copy")
+        .expect("复制按钮");
+    visual.simulate_click(copy.center(), gpui::Modifiers::none());
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("unchanged")
+    );
+}

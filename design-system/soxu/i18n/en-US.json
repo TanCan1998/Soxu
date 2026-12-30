@@ -1563,5 +1563,6 @@
   "workspace.close_unknown": "This tab’s workspace uncommitted changes have not been verified",
   "workspace.close_batch_dirty": "Some tabs to close have workspaces with uncommitted changes",
   "workspace.close_batch_unknown": "Uncommitted changes for some tabs to close have not been verified",
-  "workspace.close_batch_hint": "Close the same group of tabs again to confirm; changes on disk are not discarded."
+  "workspace.close_batch_hint": "Close the same group of tabs again to confirm; changes on disk are not discarded.",
+  "onboarding.pairing_unreachable": "The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, or use a relay, then regenerate the pairing link."
 }
