@@ -104,6 +104,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import {
   applyPreferencesToDom,
   loadPreferences,
+  mergeRemoteKeybindings,
   savePreferences,
   toggleThemeWithTransition,
   type SoxuPreferences,
@@ -313,6 +314,8 @@ function MobileAppInner({
   const [pairError, setPairError] = useState<string | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const clientRef = useRef<DaemonClient | null>(null);
+  // 快照已覆盖其事件头之前的快捷键变更，追平帧不能回滚该切片。
+  const keybindingsSeqRef = useRef(0);
   const [sessionsState, setSessionsState] = useState<import("@/lib/daemon-protocol").SessionSummary[]>([]);
   const sessionsStateRef = useRef<import("@/lib/daemon-protocol").SessionSummary[]>([]);
   sessionsStateRef.current = sessionsState;
@@ -331,6 +334,13 @@ function MobileAppInner({
    * 卡、提问卡、其它工作区）保持原样；游标在事件应用之后才推进。
    */
   function applyIncomingEvent(env: EventEnvelope) {
+    const payload = env.payload;
+    if (env.seq > keybindingsSeqRef.current &&
+        (payload.event === "preferences_changed" || payload.event === "snapshot_synced")) {
+      keybindingsSeqRef.current = env.seq;
+      const remote = payload.event === "preferences_changed" ? payload.data : payload.data.preferences;
+      setPrefs((current) => mergeRemoteKeybindings(current, remote));
+    }
     const updaters = eventToViewUpdaters(env);
     if (updaters.workspaces) setWorkspaces(updaters.workspaces);
     if (updaters.quickChats) setQuickChats(updaters.quickChats);
@@ -446,6 +456,8 @@ function MobileAppInner({
           setSessionsState(hello.snapshot.sessions);
           setMagpieMode(hello.magpie_detected ? "magpie_managed" : "standalone_native");
           // 以守护进程下发的快照头部为基线；旧版守护进程缺字段时回退 latest_seq
+          keybindingsSeqRef.current = hello.snapshot_seq ?? hello.latest_seq;
+          setPrefs((current) => mergeRemoteKeybindings(current, hello.snapshot.preferences));
           setSeqCursor(hello.snapshot_seq ?? hello.latest_seq);
           const first = pickDefaultSession(hello.snapshot.sessions);
           if (first) {
