@@ -6,7 +6,9 @@ use gpui::prelude::*;
 use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 
-use super::data::{InspectorData, Load, OverlayContext};
+use super::data::{
+    HistoryActionBlocker, InspectorData, Load, OverlayContext, history_action_blocker,
+};
 use super::inspector_summary::{normalize_title, redact_export_text};
 use super::{Hooks, empty_line, note_line};
 use crate::shell::diagnostics_controls::rescan_button;
@@ -373,7 +375,27 @@ fn render_history(
                     ),
             ),
     );
-    block = block.child(note_line(e2::HISTORY_WRITE_UNAVAILABLE, palette));
+    let action_note = if !context.connected {
+        Some(HistoryActionBlocker::Offline.label())
+    } else if !context.native_history_actions {
+        Some(HistoryActionBlocker::CapabilityMissing.label())
+    } else if data.history_action.is_some() {
+        Some(HistoryActionBlocker::InProgress.label())
+    } else {
+        None
+    };
+    if let Some(note) = action_note {
+        block = block.child(note_line(note, palette));
+    }
+    if let Some(error) = &data.history_action_error {
+        let error = redact_export_text(error, context.redact_home);
+        block = block.child(
+            div()
+                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_color(palette.semantic_danger)
+                .child(error),
+        );
+    }
     match &data.history {
         Load::Idle => block.child(note_line(e2::HISTORY_IDLE, palette)),
         Load::Loading => block.child(note_line(e2::HISTORY_LOADING, palette)),
@@ -427,6 +449,26 @@ fn render_history(
                         ),
                 );
                 for entry in group {
+                    let blocker = history_action_blocker(context, data, &entry.entry_id);
+                    let disabled = blocker.is_some();
+                    let resume_id = entry.entry_id.clone();
+                    let fork_id = entry.entry_id.clone();
+                    let resume = hooks.run(move |shell, window, cx| {
+                        shell.native_history_action(
+                            &resume_id,
+                            crate::ui::requests::NativeHistoryAction::Resume,
+                            window,
+                            cx,
+                        )
+                    });
+                    let fork = hooks.run(move |shell, window, cx| {
+                        shell.native_history_action(
+                            &fork_id,
+                            crate::ui::requests::NativeHistoryAction::Fork,
+                            window,
+                            cx,
+                        )
+                    });
                     list = list.child(
                         div()
                             .flex()
@@ -450,6 +492,15 @@ fn render_history(
                             .when(entry.read_only, |row| {
                                 row.child(Badge::new(e2::HISTORY_READ_ONLY, BadgeTone::Neutral))
                             })
+                            .when(
+                                blocker == Some(HistoryActionBlocker::InvalidHandle),
+                                |row| {
+                                    row.child(note_line(
+                                        HistoryActionBlocker::InvalidHandle.label(),
+                                        palette,
+                                    ))
+                                },
+                            )
                             .child(
                                 Button::new(
                                     SharedString::from(format!(
@@ -460,7 +511,8 @@ fn render_history(
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Md)
-                                .disabled(true),
+                                .disabled(disabled)
+                                .on_click(resume),
                             )
                             .child(
                                 Button::new(
@@ -469,7 +521,8 @@ fn render_history(
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Md)
-                                .disabled(true),
+                                .disabled(disabled)
+                                .on_click(fork),
                             ),
                     );
                 }

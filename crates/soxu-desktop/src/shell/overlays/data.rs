@@ -409,6 +409,65 @@ impl PairingData {
     }
 }
 
+/// 原生历史恢复/分叉按钮的禁用原因（按优先级从环境到条目）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum HistoryActionBlocker {
+    /// 守护进程离线。
+    Offline,
+    /// 旧端未声明 `NativeHistoryActions`。
+    CapabilityMissing,
+    /// 已有恢复/分叉请求在途。
+    InProgress,
+    /// 条目标识不是服务端不透明句柄。
+    InvalidHandle,
+}
+
+impl HistoryActionBlocker {
+    /// 展示给用户的本地化原因。
+    pub(in crate::shell) const fn label(self) -> crate::i18n::LocalizedStr {
+        match self {
+            Self::Offline => crate::i18n::LocalizedStr::new("history.action_offline"),
+            Self::CapabilityMissing => {
+                crate::i18n::LocalizedStr::new("history.action_capability_missing")
+            }
+            Self::InProgress => crate::i18n::LocalizedStr::new("history.action_in_progress"),
+            Self::InvalidHandle => crate::i18n::LocalizedStr::new("history.action_invalid_handle"),
+        }
+    }
+}
+
+/// 结合连接/能力/在途状态与条目标识计算禁用原因。
+pub(in crate::shell) fn history_action_blocker(
+    context: &OverlayContext,
+    data: &InspectorData,
+    entry_id: &str,
+) -> Option<HistoryActionBlocker> {
+    if !context.connected {
+        return Some(HistoryActionBlocker::Offline);
+    }
+    if !context.native_history_actions {
+        return Some(HistoryActionBlocker::CapabilityMissing);
+    }
+    if data.history_action.is_some() {
+        return Some(HistoryActionBlocker::InProgress);
+    }
+    if soxu_protocol::NativeHistoryEntryId::try_from(entry_id.to_owned()).is_err() {
+        return Some(HistoryActionBlocker::InvalidHandle);
+    }
+    None
+}
+
+/// 原生历史动作在途记录：同一时刻只允许一个恢复/分叉请求。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct NativeHistoryInFlight {
+    /// 目标脱敏历史条目句柄原文。
+    pub(in crate::shell) entry_id: String,
+    /// 动作种类。
+    pub(in crate::shell) action: crate::ui::requests::NativeHistoryAction,
+    /// 发起时所属的握手代次。
+    pub(in crate::shell) generation: u64,
+}
+
 /// 启动环境透视器状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::shell) struct InspectorData {
@@ -424,9 +483,53 @@ pub(in crate::shell) struct InspectorData {
     pub(in crate::shell) history_query: String,
     /// 是否展开原生历史分组。
     pub(in crate::shell) show_history: bool,
+    /// 在途的原生历史动作。
+    pub(in crate::shell) history_action: Option<NativeHistoryInFlight>,
+    /// 原生历史动作最近失败原因（已脱敏）。
+    pub(in crate::shell) history_action_error: Option<String>,
+    /// 动作失败的显式 UI 来源；外部/服务端文本为 `None`。
+    pub(in crate::shell) history_action_error_source: Option<crate::i18n::LocalizedSource>,
 }
 
 impl InspectorData {
+    /// 登记一笔在途原生历史动作；已有在途动作时拒绝。
+    pub(in crate::shell) fn begin_history_action(
+        &mut self,
+        entry_id: String,
+        action: crate::ui::requests::NativeHistoryAction,
+        generation: u64,
+    ) -> bool {
+        if self.history_action.is_some() {
+            return false;
+        }
+        self.history_action = Some(NativeHistoryInFlight {
+            entry_id,
+            action,
+            generation,
+        });
+        self.history_action_error = None;
+        self.history_action_error_source = None;
+        true
+    }
+
+    /// 结算与在途记录匹配的动作；迟到的旧代次记录不得清掉新请求。
+    pub(in crate::shell) fn finish_history_action(
+        &mut self,
+        entry_id: &str,
+        action: crate::ui::requests::NativeHistoryAction,
+        generation: u64,
+    ) -> bool {
+        let matches = self.history_action.as_ref().is_some_and(|pending| {
+            pending.entry_id == entry_id
+                && pending.action == action
+                && pending.generation == generation
+        });
+        if matches {
+            self.history_action = None;
+        }
+        matches
+    }
+
     /// 申请诊断：仅当未请求或在途时返回 `false`（避免重复请求）。
     pub(in crate::shell) fn begin_diagnostics(&mut self) -> bool {
         // 首屏/显示触发只处理 Idle；失败后由显式重扫或独立周期时钟重试。

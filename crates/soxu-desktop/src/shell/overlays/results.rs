@@ -24,6 +24,83 @@ pub(in crate::shell) enum GitExecuteOutcome {
 }
 
 impl OverlayHost {
+    fn history_action_matches(&self, context: Option<&RequestContext>) -> bool {
+        let Some(RequestContext::NativeHistoryAction {
+            entry_id,
+            action,
+            generation,
+        }) = context
+        else {
+            return false;
+        };
+        *generation == self.inspector.connection_generation
+            && self
+                .inspector
+                .history_action
+                .as_ref()
+                .is_some_and(|pending| {
+                    pending.entry_id == *entry_id
+                        && pending.action == *action
+                        && pending.generation == *generation
+                })
+    }
+
+    /// 原生历史动作是否仍属于当前握手代次与在途条目。
+    pub(in crate::shell) fn current_history_action(
+        &self,
+        context: Option<&RequestContext>,
+    ) -> bool {
+        self.history_action_matches(context)
+    }
+
+    /// 结算原生历史动作：成功返回新会话摘要，供壳层激活；陈旧或失败返回 `None`。
+    pub(in crate::shell) fn apply_native_history_result(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<&RequestContext>,
+        result: &RpcResultData,
+        cx: &mut Context<Self>,
+    ) -> Option<soxu_protocol::SessionSummary> {
+        let Some(RequestContext::NativeHistoryAction {
+            entry_id,
+            action,
+            generation,
+        }) = context
+        else {
+            return None;
+        };
+        let expected_action = match kind {
+            PendingRequestKind::NativeHistoryResume => {
+                crate::ui::requests::NativeHistoryAction::Resume
+            }
+            PendingRequestKind::NativeHistoryFork => crate::ui::requests::NativeHistoryAction::Fork,
+            _ => return None,
+        };
+        if *action != expected_action
+            || !self
+                .inspector
+                .finish_history_action(entry_id, *action, *generation)
+        {
+            return None;
+        }
+        let session = match result {
+            RpcResultData::NativeHistoryActioned(session) => Some(session.clone()),
+            _ => {
+                let source =
+                    crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result");
+                self.inspector.history_action_error = Some(source.render());
+                self.inspector.history_action_error_source = Some(source);
+                None
+            }
+        };
+        if session.is_some() {
+            self.inspector.history_action_error = None;
+            self.inspector.history_action_error_source = None;
+        }
+        cx.notify();
+        session
+    }
+
     fn current_git_request(&self, context: Option<&RequestContext>) -> bool {
         let generation = self.inspector.connection_generation;
         match context {
@@ -235,6 +312,20 @@ impl OverlayHost {
         if kind == PendingRequestKind::EnvironmentDiagnostics {
             self.inspector.last_diagnostics_completed = Some(cx.background_executor().now());
         }
+        if matches!(
+            kind,
+            PendingRequestKind::CommitExecute | PendingRequestKind::RewindExecute
+        ) {
+            let _ = self.apply_git_execute_result(kind, context, result, cx);
+            return true;
+        }
+        if matches!(
+            kind,
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork
+        ) {
+            let _ = self.apply_native_history_result(kind, context, result, cx);
+            return true;
+        }
         match (kind, result) {
             (
                 PendingRequestKind::EnvironmentDiagnostics,
@@ -301,13 +392,6 @@ impl OverlayHost {
                     ))
                 };
             }
-            (PendingRequestKind::RewindExecute, RpcResultData::RewindExecuted(record)) => {
-                self.rewind.invalidate();
-                self.rewind.error =
-                    (!record.summary.trim().is_empty()).then(|| record.summary.clone());
-                self.rewind.error_source = None;
-                self.rewind.checkpoints = Load::Idle;
-            }
             (PendingRequestKind::CommitPreview, RpcResultData::StructuredCommitPreviewed(plan)) => {
                 if !self.current_git_request(context) {
                     return true;
@@ -326,15 +410,6 @@ impl OverlayHost {
                         crate::i18n::wave_e2_text::GIT_TARGET_MISMATCH,
                     ))
                 };
-            }
-            (
-                PendingRequestKind::CommitExecute,
-                RpcResultData::StructuredCommitExecuted(record),
-            ) => {
-                self.commit.preview = Load::Idle;
-                self.commit.error =
-                    (!record.summary.trim().is_empty()).then(|| record.summary.clone());
-                self.commit.error_source = None;
             }
             (PendingRequestKind::GitOperationStatus, RpcResultData::GitOperationStatus(record)) => {
                 if let Some(RequestContext::GitOperationStatus(query)) = context
@@ -410,6 +485,20 @@ impl OverlayHost {
         {
             return false;
         }
+        if matches!(
+            kind,
+            PendingRequestKind::CommitExecute | PendingRequestKind::RewindExecute
+        ) && !self.current_git_execute_request(context)
+        {
+            return false;
+        }
+        if matches!(
+            kind,
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork
+        ) && !self.history_action_matches(context)
+        {
+            return false;
+        }
         if kind == PendingRequestKind::EnvironmentDiagnostics && !self.current_diagnostics(context)
         {
             return true;
@@ -427,6 +516,19 @@ impl OverlayHost {
                     Some(source) => Load::localized(source.clone()),
                     None => Load::Failed(message.to_owned()),
                 };
+            }
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork => {
+                if let Some(RequestContext::NativeHistoryAction {
+                    entry_id,
+                    action,
+                    generation,
+                }) = context
+                {
+                    self.inspector
+                        .finish_history_action(entry_id, *action, *generation);
+                }
+                self.inspector.history_action_error = Some(message.to_owned());
+                self.inspector.history_action_error_source = source.cloned();
             }
             PendingRequestKind::RewindCheckpoints => {
                 self.rewind.checkpoints = match source {

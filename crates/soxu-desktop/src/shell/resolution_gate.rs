@@ -22,6 +22,13 @@ impl WorkbenchShell {
                 !self.environment_diagnostics_available()
                     || !self.overlay_host.read(cx).current_diagnostics(context)
             }
+            PendingRequestKind::CommitExecute | PendingRequestKind::RewindExecute => !self
+                .overlay_host
+                .read(cx)
+                .current_git_execute_request(context),
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork => {
+                !self.overlay_host.read(cx).current_history_action(context)
+            }
             PendingRequestKind::PairingOffer => {
                 let stale = self.daemon.status.state != ConnectionState::Online
                     || !self.overlay_host.read(cx).current_pairing_request(context);

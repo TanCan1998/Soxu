@@ -290,6 +290,9 @@ impl OverlayHost {
         self.inspector.connection_generation = self.inspector.connection_generation.wrapping_add(1);
         self.inspector.diagnostics = data::Load::Idle;
         self.inspector.last_diagnostics_completed = None;
+        self.inspector.history_action = None;
+        self.inspector.history_action_error = None;
+        self.inspector.history_action_error_source = None;
         self.pairing.reset_offer();
         cx.notify();
     }
@@ -469,6 +472,12 @@ impl OverlayHost {
         self.rewind.preview.relocalize();
         self.inspector.diagnostics.relocalize();
         self.inspector.history.relocalize();
+        if let (Some(source), Some(error)) = (
+            &self.inspector.history_action_error_source,
+            &mut self.inspector.history_action_error,
+        ) {
+            *error = source.render();
+        }
         self.pairing.offer.relocalize();
         self.onboarding.relocalize();
         for layer in &mut self.layers {
@@ -561,5 +570,7 @@ mod diagnostics_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod phase2b_tests;
 #[cfg(test)]
 mod phase_b_tests;

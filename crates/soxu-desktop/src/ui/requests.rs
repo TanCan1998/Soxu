@@ -344,6 +344,18 @@ pub enum RequestContext {
     OpenWorkspace { path: String },
     /// 原生历史清单：发起时的过滤词（陈旧响应回校验）。
     NativeHistory { query: String },
+    /// 工作区符号检索：工作区、查询词与输入代次（陈旧响应回校验）。
+    WorkspaceSymbols {
+        workspace_id: String,
+        query: String,
+        generation: u64,
+    },
+    /// 原生历史动作：条目、动作种类与握手代次（陈旧响应回校验）。
+    NativeHistoryAction {
+        entry_id: String,
+        action: NativeHistoryAction,
+        generation: u64,
+    },
     /// 环境诊断：仅接受发起该请求的连接代次返回的结局。
     EnvironmentDiagnostics { generation: u64, periodic: bool },
     /// 回退候选清单：工作区/会话二元组（陈旧响应回校验）。
@@ -404,6 +416,15 @@ pub enum RequestContext {
     },
     /// 新建调度：发起时的工作区（结局只回填该工作区看板）。
     ScheduleCreate { workspace_id: String },
+}
+
+/// 原生历史写动作种类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NativeHistoryAction {
+    /// 原位恢复既有会话。
+    Resume,
+    /// 以新会话分叉。
+    Fork,
 }
 
 /// 认领凭据种类（只用于回执文案，不保存明文）。
