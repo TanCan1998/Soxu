@@ -898,9 +898,9 @@ impl DaemonState {
         // `workspace_lifecycle` 同时被会话创建 / 脚本运行 / 终端打开持有，
         // 因此快照与随后的事务之间不会有人“插队”启动新的活动对象。
         let activity = self.workspace_activity_snapshot(workspace_id);
-        // 先固定已复核状态，再进入事件顺序锁与 SQLite 事务；闭包只消费视图。
-        let worktrees = self.worktree_snapshot()?;
-        let seed = self.snapshot_seed()?;
+        // 事务外固定复核视图与最新作品/模型目录代次，进入事件顺序锁后不再反取任何一把锁。
+        let snapshot_guard = self.lock_snapshot()?;
+        let seed = snapshot_guard.seed();
         self.event_bus.registry_transaction(|conn, events| {
             let workspace = SqliteStore::read_workspace(conn, workspace_id)
                 .map_err(internal_err)?
@@ -957,7 +957,7 @@ impl DaemonState {
                 );
             }
             let mut snapshot = SqliteStore::read_snapshot(conn, seed).map_err(internal_err)?;
-            worktrees.apply(&mut snapshot);
+            snapshot_guard.worktrees.apply(&mut snapshot);
             // 广播与落盘之前统一走外部安全投影；SQLite 内的原生续接 ID 保持原样。
             native_projection::redact_snapshot(&mut snapshot);
             // 故障注入点：行已删除、事件未写入。

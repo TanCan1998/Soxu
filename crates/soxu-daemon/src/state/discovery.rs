@@ -6,10 +6,10 @@ use crate::native_discovery::{discover_driver, probe_version};
 use chrono::{DateTime, Utc};
 use soxu_drivers::{ControlSupport, HistoryEntry, NativeCliKind, discover_history};
 use soxu_protocol::{
-    ActionableError, DaemonEvent, DaemonFeature, EnvironmentDiagnostics, EnvironmentMode,
-    EnvironmentPresence, ErrorCode, ListNativeHistoryRequest, McpDiagnostics, McpRouteMode,
-    NativeCliDiagnostics, NativeHistoryEntry, NativeHistoryListed, ProbeStatus, RpcResponse,
-    RpcResultData, SkillDiagnostics, SkillRouteMode,
+    ActionableError, DaemonFeature, EnvironmentDiagnostics, EnvironmentMode, EnvironmentPresence,
+    ErrorCode, ListNativeHistoryRequest, McpDiagnostics, McpRouteMode, NativeCliDiagnostics,
+    NativeHistoryEntry, NativeHistoryListed, ProbeStatus, RpcResponse, RpcResultData,
+    SkillDiagnostics, SkillRouteMode,
 };
 use std::{
     env,
@@ -140,20 +140,15 @@ impl DaemonState {
         if generation <= *applied {
             return;
         }
-        // 发布也在同一顺序门禁内；不得持编排器锁构建快照或发事件。
-        let changed = if let Ok(mut orchestrator) = self.orchestrator.lock() {
-            orchestrator.sync_gateway_catalog(models)
-        } else {
+        // 目录更新、完整快照构造与事件序号分配共用同一串行发布边界；
+        // 事务闭包与事件顺序锁内永不反向获取 Worktree 生命周期锁。
+        let Ok(mut snapshot) = self.lock_snapshot() else {
             return;
         };
+        let routes = verified_gateway_routes(models.as_deref().unwrap_or_default());
+        let changed = snapshot.orchestrator.sync_gateway_catalog(models, &routes);
         *applied = generation;
-        if changed
-            && notify
-            && self
-                .snapshot()
-                .and_then(|snapshot| self.emit(DaemonEvent::SnapshotSynced(snapshot)))
-                .is_err()
-        {
+        if changed && notify && self.publish_snapshot_serialized(snapshot).is_err() {
             tracing::warn!("无法发布最新模型目录快照");
         }
     }
@@ -549,6 +544,54 @@ fn history_summary(entry: HistoryEntry, get_env: &ReadEnvironment) -> NativeHist
     }
 }
 
+/// 将已探测到的协同模型归属与驱动适配器已核验的网关参数透传能力配对。
+/// 只有 `note == "协同路由"` 且无原生直连归属的模型才参与配对；
+/// 未具备网关透传能力的驱动不会获得任何协同模型。
+fn verified_gateway_routes(
+    models: &[soxu_core::ModelDescriptor],
+) -> Vec<soxu_core::VerifiedGatewayRoute> {
+    let profiles = soxu_core::default_agent_catalog();
+    let capable = profiles
+        .iter()
+        .map(|profile| profile.agent_id.as_str())
+        .filter(|agent_id| {
+            NativeCliKind::ALL.into_iter().any(|kind| {
+                kind.binary_name() == *agent_id && kind.capabilities().gateway_model_routing
+            })
+        });
+    let mut routes = Vec::new();
+    for agent_id in capable {
+        let owned = profiles
+            .iter()
+            .find(|profile| profile.agent_id == agent_id)
+            .map(|profile| profile.supported_models.as_slice())
+            .unwrap_or_default();
+        for model in models.iter().filter(|model| {
+            model.native_direct_only_agent.is_none()
+                && model.note == "协同路由"
+                && soxu_drivers::valid_model_id(&model.model_id)
+        }) {
+            // 目录已声明归属时严格按声明分配；新探测到的 Magpie 路由组仅授予
+            // 具备网关参数透传能力的驱动，未知供应商的模型不凭种类放行。
+            let declared = profiles
+                .iter()
+                .any(|profile| profile.supported_models.contains(&model.model_id));
+            let owned_by_driver = if declared {
+                owned.contains(&model.model_id)
+            } else {
+                model.model_id.starts_with("group/") || model.model_id.starts_with("auto/")
+            };
+            if owned_by_driver {
+                routes.push(soxu_core::VerifiedGatewayRoute::new(
+                    agent_id,
+                    model.model_id.clone(),
+                ));
+            }
+        }
+    }
+    routes
+}
+
 fn discovery_error(code: ErrorCode, summary: &str) -> ActionableError {
     ActionableError::new(
         code,
@@ -561,6 +604,7 @@ fn discovery_error(code: ErrorCode, summary: &str) -> ActionableError {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+    use soxu_protocol::DaemonEvent;
 
     #[test]
     fn older_catalog_completion_cannot_replace_newer_snapshot() {
@@ -593,5 +637,216 @@ mod catalog_tests {
             matches!(rx.try_recv().expect("新代目录事件").payload, DaemonEvent::SnapshotSynced(snapshot) if snapshot.models.contains(&model))
         );
         assert!(rx.try_recv().is_err(), "不得广播被丢弃的旧目录");
+    }
+
+    #[test]
+    fn verified_gateway_routes_require_capability_and_model_ownership() {
+        let owned = soxu_core::default_model_catalog()
+            .into_iter()
+            .find(|model| model.model_id == "group/claude-opus-5.5")
+            .expect("声明归属模型");
+        let mut fresh = owned.clone();
+        fresh.model_id = "group/new-route".into();
+        let mut vendor = owned.clone();
+        vendor.model_id = "vendor/private-route".into();
+        let routes = verified_gateway_routes(&[owned, fresh, vendor]);
+        let agents = |model_id: &str| {
+            routes
+                .iter()
+                .filter(|route| route.model_id == model_id)
+                .map(|route| route.agent_id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(agents("group/claude-opus-5.5"), ["claude"]);
+        assert_eq!(agents("group/new-route"), ["codex", "claude", "pi"]);
+        assert!(agents("vendor/private-route").is_empty());
+    }
+
+    #[test]
+    fn concurrent_catalog_refresh_session_and_registry_transactions_share_publish_boundary() {
+        use crate::scripts::FeatureGate;
+        use soxu_protocol::{
+            DaemonFeature, PermissionLevel, RpcResultData, SessionSummary, SessionTarget,
+            TurnLifecycleState, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+        };
+        use std::sync::{Barrier, mpsc};
+        use std::time::Duration;
+
+        let state = Arc::new(
+            DaemonState::open_with_environment(
+                None,
+                "http://localhost",
+                false,
+                soxu_magpie::EnvironmentMode::StandaloneNative,
+            )
+            .expect("隔离状态")
+            .with_feature_gate(FeatureGate::from_features([
+                DaemonFeature::WorkspaceRegistry,
+            ]))
+            .expect("能力门控"),
+        );
+        let local = WorkspaceSummary {
+            workspace_id: "local:concurrent-publish".into(),
+            project_id: "local-project".into(),
+            project_name: "并发注册夹具".into(),
+            display_path: "fixture".into(),
+            branch: String::new(),
+            isolation: WorkspaceIsolation::Local,
+            agent_id: "codex".into(),
+            model_id: String::new(),
+            bucket: WorkspaceBucket::Done,
+            summary: String::new(),
+            diff_stat: String::new(),
+            label: None,
+            archived: false,
+            needs_recovery: false,
+            recovery_reason: None,
+            updated_at: chrono::Utc::now(),
+        };
+        state
+            .store
+            .upsert_workspace(&local)
+            .expect("登记夹具工作区");
+        let mut rx = state.subscribe_events();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        state.install_snapshot_publish_barrier(Arc::clone(&entered), Arc::clone(&release));
+        let mut route = soxu_core::default_model_catalog().remove(0);
+        route.model_id = "group/concurrent-route".into();
+        let refresh_state = Arc::clone(&state);
+        let refresh_route = route.clone();
+        let refresh = std::thread::spawn(move || {
+            refresh_state.apply_gateway_catalog(3, Some(vec![refresh_route]), true);
+        });
+        entered.wait();
+        // 刷新线程此刻已持有完整发布边界但尚未读取 SQLite；此后的会话写入和注册
+        // 事务都必须在同一序号序列内与快照串行，不得留下较高序号的陈旧快照。
+        let session_id = "sess_concurrent_private".to_owned();
+        let (session_done, session_status) = mpsc::channel();
+        let session_state = Arc::clone(&state);
+        let session = SessionSummary {
+            session_id: session_id.clone(),
+            target: SessionTarget::QuickChat {
+                chat_id: "quick-concurrent".into(),
+            },
+            title: "并发会话".into(),
+            agent_id: "codex".into(),
+            model_id: route.model_id.clone(),
+            thinking: None,
+            permission: PermissionLevel::ReadOnly,
+            lifecycle: TurnLifecycleState::Idle,
+            bucket: WorkspaceBucket::Done,
+            archived: false,
+            native_session_id: Some("11223344-1234-4234-8234-aabbccddeeff".into()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let writer = std::thread::spawn(move || {
+            let result = session_state.upsert_session(session);
+            let _ = session_done.send(result.is_ok());
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while state
+            .store
+            .get_session(&session_id)
+            .ok()
+            .flatten()
+            .is_none()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            state
+                .store
+                .get_session(&session_id)
+                .ok()
+                .flatten()
+                .is_some(),
+            "会话写入应先完成落库，再在事件边界等待"
+        );
+        assert!(
+            session_status.try_recv().is_err(),
+            "刷新持边界期间会话事件不得抢跑"
+        );
+        let (forget_done, forget_result) = mpsc::channel();
+        let forget_state = Arc::clone(&state);
+        let local_id = local.workspace_id.clone();
+        let forgetter = std::thread::spawn(move || {
+            let result = forget_state.forget_workspace(&local_id);
+            let _ = forget_done.send(result);
+        });
+        release.wait();
+        refresh.join().expect("回收目录刷新线程");
+        session_status
+            .recv_timeout(Duration::from_secs(5))
+            .expect("会话更新必须完成")
+            .then_some(())
+            .expect("会话更新成功");
+        writer.join().expect("回收会话线程");
+        let forgotten = forget_result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("注册事务必须在五秒内完成")
+            .expect("移除夹具工作区");
+        assert!(matches!(forgotten, RpcResultData::Ack));
+        forgetter.join().expect("回收注册事务线程");
+        state.clear_snapshot_publish_barrier();
+
+        let mut envelopes = Vec::new();
+        while let Ok(envelope) = rx.try_recv() {
+            envelopes.push(envelope);
+        }
+        assert!(
+            envelopes.len() >= 3,
+            "刷新快照、会话更新、注册快照均须落序：{}",
+            envelopes.len()
+        );
+        assert!(
+            envelopes.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+            "事件序号必须严格递增"
+        );
+        for envelope in &envelopes {
+            if let DaemonEvent::SnapshotSynced(snapshot) = &envelope.payload {
+                assert!(
+                    snapshot.models.contains(&route),
+                    "任何高序号快照都不得倒流到旧目录"
+                );
+                assert!(
+                    snapshot
+                        .sessions
+                        .iter()
+                        .any(|item| item.session_id == session_id),
+                    "高序号快照不得丢失已写入的会话"
+                );
+                assert!(
+                    snapshot
+                        .sessions
+                        .iter()
+                        .all(|item| item.native_session_id.is_none()),
+                    "实时快照不得泄漏原生会话 ID"
+                );
+            }
+        }
+        assert!(
+            envelopes
+                .last()
+                .is_some_and(|event| matches!(&event.payload, DaemonEvent::SnapshotSynced(snapshot)
+                    if !snapshot.workspaces.iter().any(|item| item.workspace_id == local.workspace_id))),
+            "最终高序号快照必须包含已提交的注册移除"
+        );
+        let final_snapshot = state.snapshot().expect("最终快照");
+        assert!(final_snapshot.models.contains(&route));
+        assert!(
+            final_snapshot
+                .sessions
+                .iter()
+                .any(|item| item.session_id == session_id)
+        );
+        assert!(
+            !final_snapshot
+                .workspaces
+                .iter()
+                .any(|item| item.workspace_id == local.workspace_id)
+        );
     }
 }

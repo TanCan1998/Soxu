@@ -18,7 +18,7 @@ pub use capabilities::{
     permission_label_zh, reconcile_capabilities, thinking_label_zh,
 };
 pub use drafts::{DraftSaveOutcome, DraftStore};
-pub use orchestrator::CoreOrchestrator;
+pub use orchestrator::{CoreOrchestrator, VerifiedGatewayRoute};
 #[cfg(windows)]
 pub use process_job::{
     JOB_MEMBER_LIST_LIMIT, JobMembers, ProcessJob, ProcessJobState, tree_job_enabled,

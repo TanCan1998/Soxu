@@ -37,7 +37,7 @@ use soxu_protocol::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -348,6 +348,28 @@ pub struct DaemonState {
     pty_backend: Arc<dyn PtyBackend>,
     data_dir: Option<PathBuf>,
     catch_up_probe: Arc<CatchUpProbe>,
+    #[cfg(test)]
+    snapshot_publish_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+}
+
+/// 固定快照来源的代次：持有 Worktree 只读视图及全部内存目录锁，直到事件落入同一发布边界。
+pub(super) struct SnapshotGuard<'a> {
+    worktrees: worktrees::WorktreeSnapshot<'a>,
+    orchestrator: MutexGuard<'a, CoreOrchestrator>,
+    subagents: MutexGuard<'a, BTreeMap<String, SubagentSummary>>,
+    pending_inputs: MutexGuard<'a, BTreeMap<String, PendingUserInputRequest>>,
+}
+
+impl SnapshotGuard<'_> {
+    fn seed(&self) -> StateSnapshot {
+        StateSnapshot {
+            agents: self.orchestrator.agents().to_vec(),
+            models: self.orchestrator.models().to_vec(),
+            subagents: self.subagents.values().cloned().collect(),
+            pending_inputs: self.pending_inputs.values().cloned().collect(),
+            ..StateSnapshot::default()
+        }
+    }
 }
 
 /// 单轮维护最多执行的删除批数，防止异常超量时长时间占用维护窗口。
@@ -667,6 +689,8 @@ impl DaemonState {
             pty_backend,
             data_dir: data_dir.map(Path::to_path_buf),
             catch_up_probe: Arc::new(CatchUpProbe::default()),
+            #[cfg(test)]
+            snapshot_publish_barrier: Mutex::new(None),
         })
     }
 
@@ -886,16 +910,96 @@ impl DaemonState {
             .map_err(internal_err)
     }
 
-    /// 握手时从同一个 SQLite 读事务确定快照与固定头部 `H`。
-    pub fn snapshot_with_head(&self) -> Result<(StateSnapshot, u64), ActionableError> {
+    /// 固定锁序：Worktree 生命周期 → 编排器 → 子代理/待输入 → 事件顺序锁 → SQLite。
+    fn lock_snapshot(&self) -> Result<SnapshotGuard<'_>, ActionableError> {
         let worktrees = self.worktree_snapshot()?;
+        let orchestrator = self
+            .orchestrator
+            .lock()
+            .map_err(|_| lock_err("orchestrator"))?;
+        let subagents = self.subagents.lock().map_err(|_| lock_err("subagents"))?;
+        let pending_inputs = self
+            .pending_inputs
+            .lock()
+            .map_err(|_| lock_err("pending_inputs"))?;
+        Ok(SnapshotGuard {
+            worktrees,
+            orchestrator,
+            subagents,
+            pending_inputs,
+        })
+    }
+
+    /// 在单一事件顺序边界内读取 SQLite、应用 Worktree 派生门禁与外部脱敏。
+    /// `append_event` 为真时同一临界区完成 `SnapshotSynced` 落盘与广播，序号绝不倒流。
+    fn read_snapshot_serialized(
+        &self,
+        snapshot_guard: &SnapshotGuard<'_>,
+        append_event: bool,
+    ) -> Result<(StateSnapshot, u64), ActionableError> {
+        let _order = self
+            .event_bus
+            .order
+            .lock()
+            .map_err(|_| lock_err("events"))?;
+        let _scope = event_order_guard::scope();
+        #[cfg(test)]
+        if let Some((entered, release)) = self
+            .snapshot_publish_barrier
+            .lock()
+            .ok()
+            .and_then(|hook| hook.clone())
+        {
+            entered.wait();
+            release.wait();
+        }
         let (mut snapshot, head_seq) = self
             .store
-            .snapshot_with_head(self.snapshot_seed()?)
+            .snapshot_with_head(snapshot_guard.seed())
             .map_err(internal_err)?;
-        worktrees.apply(&mut snapshot);
+        snapshot_guard.worktrees.apply(&mut snapshot);
         native_projection::redact_snapshot(&mut snapshot);
+        if append_event {
+            let envelope = self
+                .store
+                .append_event(&DaemonEvent::SnapshotSynced(snapshot.clone()))
+                .map_err(internal_err)?;
+            let _ = self.event_bus.tx.send(envelope);
+        }
         Ok((snapshot, head_seq))
+    }
+
+    /// 目录刷新与完整快照共用同一串行发布边界。
+    pub(super) fn publish_snapshot_serialized(
+        &self,
+        snapshot_guard: SnapshotGuard<'_>,
+    ) -> Result<StateSnapshot, ActionableError> {
+        self.read_snapshot_serialized(&snapshot_guard, true)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_snapshot_publish_barrier(
+        &self,
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+    ) {
+        if let Ok(mut hook) = self.snapshot_publish_barrier.lock() {
+            *hook = Some((entered, release));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_snapshot_publish_barrier(&self) {
+        if let Ok(mut hook) = self.snapshot_publish_barrier.lock() {
+            *hook = None;
+        }
+    }
+
+    /// 握手时从同一个 SQLite 读事务确定快照与固定头部 `H`。
+    pub fn snapshot_with_head(&self) -> Result<(StateSnapshot, u64), ActionableError> {
+        let snapshot_guard = self.lock_snapshot()?;
+        self.read_snapshot_serialized(&snapshot_guard, false)
     }
 
     /// 测试与诊断用：注入/解除「注册写事务在事件写入前失败」。
@@ -949,42 +1053,9 @@ impl DaemonState {
 
     /// 心跳空闲判定只使用持久化快照，避免 Worktree 暂时不可用时周期任务重复失败。
     fn load_persisted_snapshot(&self) -> Result<StateSnapshot, ActionableError> {
-        self.store
-            .snapshot_with_head(self.snapshot_seed()?)
+        let snapshot_guard = self.lock_snapshot()?;
+        self.read_snapshot_serialized(&snapshot_guard, false)
             .map(|(snapshot, _)| snapshot)
-            .map_err(internal_err)
-    }
-
-    /// 先收集内存状态，避免在持有 SQLite 事务时再取编排器等运行态锁。
-    fn snapshot_seed(&self) -> Result<StateSnapshot, ActionableError> {
-        let (agents, models) = {
-            let orch = self
-                .orchestrator
-                .lock()
-                .map_err(|_| lock_err("orchestrator"))?;
-            (orch.agents().to_vec(), orch.models().to_vec())
-        };
-        let subagents = self
-            .subagents
-            .lock()
-            .map_err(|_| lock_err("subagents"))?
-            .values()
-            .cloned()
-            .collect();
-        let pending_inputs = self
-            .pending_inputs
-            .lock()
-            .map_err(|_| lock_err("pending_inputs"))?
-            .values()
-            .cloned()
-            .collect();
-        Ok(StateSnapshot {
-            agents,
-            models,
-            subagents,
-            pending_inputs,
-            ..StateSnapshot::default()
-        })
     }
 
     /// 校验远程设备 Bearer 令牌（含未吊销、存在性及空闲锁定超时检查）。

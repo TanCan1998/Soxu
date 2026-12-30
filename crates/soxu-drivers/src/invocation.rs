@@ -21,6 +21,9 @@ pub struct Capabilities {
     pub discover_history: bool,
     pub resume: bool,
     pub fork: bool,
+    /// 适配器是否已核验可把松散的网关路由组标识透传给原生 CLI。
+    /// 只有在该驱动确实支持网关模型参数时才能声明协同模型。
+    pub gateway_model_routing: bool,
 }
 
 impl NativeCliKind {
@@ -44,6 +47,7 @@ impl NativeCliKind {
                 self,
                 Self::ClaudeCode | Self::Codex | Self::Pi | Self::OpenCode | Self::QwenCode
             ),
+            gateway_model_routing: matches!(self, Self::ClaudeCode | Self::Codex | Self::Pi),
         }
     }
 }

@@ -1318,11 +1318,15 @@ mod tests {
         assert!(result.ok);
         let session = state.snapshot().expect("快照").sessions.remove(0);
         for live in [false, true, false] {
+            let verified = [soxu_core::VerifiedGatewayRoute::new(
+                "codex",
+                route.model_id.clone(),
+            )];
             state
                 .orchestrator
                 .lock()
                 .expect("编排器")
-                .sync_gateway_catalog(live.then(|| vec![route.clone()]));
+                .sync_gateway_catalog(live.then(|| vec![route.clone()]), &verified);
             let mut notices = Vec::new();
             let (model, thinking) = state
                 .native_model_controls(NativeAgent::Codex, &session, &mut notices)
