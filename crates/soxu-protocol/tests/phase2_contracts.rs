@@ -424,13 +424,26 @@ fn workspace_symbol_kinds_and_result_have_exact_stable_wire_shape() {
 
 #[test]
 fn workspace_symbol_paths_reject_absolute_and_escaping_paths() {
+    let long_path = "a".repeat(1025);
     for path in [
         "/etc/passwd",
         "Z:\\isolated\\project\\src\\lib.rs",
+        "C:a",
+        "\\\\server\\share",
+        "src\\lib.rs",
         "src/../../outside.rs",
         "../outside.rs",
+        "src/./lib.rs",
         "src//lib.rs",
+        "src/",
         "",
+        "src/a\0b",
+        "src/a\tb",
+        "src/a\rb",
+        "src/a\nb",
+        "src/a\u{007f}b",
+        "src/a\u{0085}b",
+        &long_path,
     ] {
         let raw = json!({
             "kind": "workspace_symbols",

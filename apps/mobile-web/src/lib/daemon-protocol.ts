@@ -387,7 +387,7 @@ export interface WorkspaceSymbolsRequest {
 export interface WorkspaceSymbolItem {
   name: string;
   kind: WorkspaceSymbolKind;
-  /** 仅工作区相对路径，绝不携带本机绝对路径。 */
+  /** POSIX 工作区相对路径（1–1024 UTF-8 字节，无反斜杠、盘符、空段、越级段或控制字符）。 */
   path: string;
   line: number;
   container?: string | null;
