@@ -11,7 +11,7 @@
 //!   否则普通仓库永远打不开；
 //! - **不 panic**：分支读不到只降级为 `needs_recovery = true` + `recovery_reason`。
 
-use super::{DaemonState, WorkspaceActivity, internal_err, lock_err};
+use super::{DaemonState, WorkspaceActivity, internal_err, lock_err, native_projection};
 use crate::store::SqliteStore;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -958,6 +958,8 @@ impl DaemonState {
             }
             let mut snapshot = SqliteStore::read_snapshot(conn, seed).map_err(internal_err)?;
             worktrees.apply(&mut snapshot);
+            // 广播与落盘之前统一走外部安全投影；SQLite 内的原生续接 ID 保持原样。
+            native_projection::redact_snapshot(&mut snapshot);
             // 故障注入点：行已删除、事件未写入。
             self.registry_commit_probe()?;
             events.push(
