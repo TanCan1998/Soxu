@@ -572,11 +572,14 @@ fn validate_request(
     let workspace_path = workspace_root.path().to_path_buf();
     let source_root = source.root.path();
     let source_common = source.common_dir.path();
-    if path_related(&workspace_path, source_root)
-        || path_related(&workspace_path, source_common)
-        || path_related(source_root, &workspace_path)
-        || path_related(source_common, &workspace_path)
-    {
+    let target = workspace_path.join(request.target_name);
+    if !workspace_isolation_permits(
+        &workspace_path,
+        source_root,
+        source.git_dir.path(),
+        source_common,
+        &target,
+    ) {
         return Err(WorktreeLifecycleError::Unauthorized(
             "工作区根必须与源工作树隔离",
         ));
@@ -597,7 +600,6 @@ fn validate_request(
             ));
         }
     }
-    let target = workspace_path.join(request.target_name);
     if !is_full_oid(request.base_oid.as_bytes()) {
         return Err(WorktreeLifecycleError::InvalidInput(
             "基准必须是完整提交 OID",
@@ -632,6 +634,29 @@ fn validate_request(
             },
         },
     })
+}
+
+fn workspace_isolation_permits(
+    workspace_path: &Path,
+    source_root: &Path,
+    source_git_dir: &Path,
+    source_common: &Path,
+    target: &Path,
+) -> bool {
+    let overlaps_source = path_related(workspace_path, source_root)
+        || path_related(workspace_path, source_common)
+        || path_related(source_root, workspace_path)
+        || path_related(source_common, workspace_path);
+    if !overlaps_source {
+        return true;
+    }
+    // 同级布局以源根父目录作为目标容器；仅当目标不落入源根、Git 目录或公共库时允许。
+    source_root
+        .parent()
+        .is_some_and(|parent| path_components_equivalent(parent, workspace_path))
+        && !path_related(target, source_root)
+        && !path_related(target, source_git_dir)
+        && !path_related(target, source_common)
 }
 
 fn canonical_source_identity(
@@ -1162,6 +1187,7 @@ async fn preflight(
         let path = native_git_path(&path);
         let workspace = native_git_path(plan.workspace_root.path());
         let target = native_git_path(&plan.intent.target);
+        let source_entry = native_git_path(source_root);
         if !path.is_absolute()
             || path
                 .components()
@@ -1174,7 +1200,13 @@ async fn preflight(
                 .parent()
                 .is_some_and(|parent| paths_equivalent(parent, &workspace))
             && !paths_equivalent(&path, &target);
-        if path_related(&target, &path) || (path_related(&workspace, &path) && !sibling) {
+        let source_main = source_root
+            .parent()
+            .is_some_and(|parent| path_components_equivalent(parent, &workspace))
+            && paths_equivalent(&path, &source_entry);
+        if path_related(&target, &path)
+            || (path_related(&workspace, &path) && !sibling && !source_main)
+        {
             return Err(WorktreeLifecycleError::Unauthorized(
                 "工作区根与其他 Git 注册路径重叠",
             ));
@@ -1941,7 +1973,9 @@ fn execution_error_reason(error: &WorktreeLifecycleError) -> &'static str {
 mod request_validation_tests {
     use super::{
         WorktreeLifecycleError, validate_branch_ref, validate_request_id, validate_target_name,
+        workspace_isolation_permits,
     };
+    use std::path::Path;
 
     #[test]
     fn target_name_rejects_traversal_without_running_git() {
@@ -1974,5 +2008,48 @@ mod request_validation_tests {
                 Err(WorktreeLifecycleError::InvalidInput(_))
             ));
         }
+    }
+
+    #[test]
+    fn workspace_isolation_allows_only_direct_sibling_container() {
+        let root = Path::new("/work");
+        let source = Path::new("/work/repo");
+        let git_dir = Path::new("/work/repo/.git");
+        let common = Path::new("/work/repo/.git");
+        assert!(workspace_isolation_permits(
+            root,
+            source,
+            git_dir,
+            common,
+            &root.join("wt-1"),
+        ));
+        assert!(!workspace_isolation_permits(
+            Path::new("/"),
+            source,
+            git_dir,
+            common,
+            &Path::new("/").join("wt-1"),
+        ));
+        assert!(!workspace_isolation_permits(
+            &source.join("workspace"),
+            source,
+            git_dir,
+            common,
+            &source.join("workspace").join("wt-1"),
+        ));
+        assert!(!workspace_isolation_permits(
+            root,
+            source,
+            git_dir,
+            common,
+            &root.join("repo"),
+        ));
+        assert!(!workspace_isolation_permits(
+            &Path::new("/work/repo/.git/sub"),
+            source,
+            git_dir,
+            common,
+            &Path::new("/work/repo/.git/sub").join("wt-1"),
+        ));
     }
 }

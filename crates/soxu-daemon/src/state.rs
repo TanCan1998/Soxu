@@ -55,7 +55,7 @@ mod symbols;
 mod worktrees;
 mod worktrees_manifest;
 
-pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest};
+pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest, WorktreeCreationRequest};
 
 /// 默认本机 Magpie 配置目录探测（优先 `USERPROFILE`，未设置时取 `HOME`）。
 #[must_use]
