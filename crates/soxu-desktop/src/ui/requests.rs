@@ -298,11 +298,12 @@ pub enum RequestContext {
     },
     /// 结构化提问请求。
     SubmitUserInput { request_id: String },
-    /// 工作区 Diff 清单：工作区/会话/基准三元组（陈旧响应回校验）。
+    /// 工作区 Diff 清单：工作区/会话/基准与握手代次（陈旧响应回校验）。
     DiffList {
         workspace_id: String,
         session_id: String,
         base: DiffBase,
+        generation: u64,
     },
     /// 单文件审阅：基准 + 路径（与 request_id 构成三元组）。
     DiffReview {
@@ -310,6 +311,7 @@ pub enum RequestContext {
         session_id: String,
         base: DiffBase,
         path: String,
+        generation: u64,
     },
     /// 目录清单：前缀（`""` 为根）。
     DirectoryListing {

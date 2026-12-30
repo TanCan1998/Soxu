@@ -19,9 +19,10 @@ pub(crate) fn checkpoint_status_line<V: PanelHost>(
     let (text, is_error) = match &diff.checkpoint_load {
         CheckpointListState::Idle => return None,
         CheckpointListState::Loading => (copy::CKPT_LOADING.to_owned(), false),
-        CheckpointListState::Ready if diff.checkpoints.is_empty() => {
-            (copy::CKPT_EMPTY.to_owned(), false)
-        }
+        CheckpointListState::Ready if diff.checkpoints.is_empty() => (
+            crate::i18n::LocalizedStr::new("diff.checkpoint_empty_state").to_owned(),
+            false,
+        ),
         CheckpointListState::Ready => {
             let compare = &diff.compare;
             if let Some(error) = &compare.error {

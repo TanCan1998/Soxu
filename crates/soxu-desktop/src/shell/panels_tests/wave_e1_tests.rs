@@ -8,10 +8,12 @@ use crate::right_panel::{
     ArtifactEntry, ArtifactReviewState, CheckpointListState, DiffBase, RightPanelCommand,
     RightPanelTab,
 };
+use crate::ui::requests::RequestContext;
 use soxu_protocol::{
     CheckpointBaseline, CheckpointCoverageSummary, CheckpointDiffCompareResult,
     CheckpointDiffFileSummary, CheckpointId, CheckpointRecordSummary, CheckpointState,
-    FixedDiffEndpoint, ListCheckpointsResult, SessionTarget,
+    FixedDiffEndpoint, ListCheckpointsResult, SessionTarget, WorkspaceDiffBase,
+    WorkspaceDiffEndpoint, WorkspaceDiffResult,
 };
 
 /// 产物页签能真实渲染（工具栏 + 只读边界说明），并且不影响其它页签数据。
@@ -1024,4 +1026,216 @@ fn checkpoint_compare_sync_send_failures_retry_original_endpoints_from_status_an
             })
             .expect("重发的对比正常结束");
     }
+}
+
+fn wire_diff_base(base: &DiffBase) -> WorkspaceDiffBase {
+    match base {
+        DiffBase::Uncommitted => WorkspaceDiffBase::Uncommitted,
+        DiffBase::BaseRef(reference) => WorkspaceDiffBase::BaseRef {
+            reference: reference.clone(),
+        },
+        DiffBase::Checkpoint(id) => WorkspaceDiffBase::Checkpoint {
+            checkpoint_id: CheckpointId(id.clone()),
+        },
+    }
+}
+
+fn workspace_diff_result(
+    workspace: &str,
+    session: &str,
+    base: &DiffBase,
+    file_path: &str,
+) -> WorkspaceDiffResult {
+    let endpoint = || WorkspaceDiffEndpoint {
+        baseline: None,
+        tree_oid: None,
+        commit_oid: None,
+        coverage: None,
+        omissions: Vec::new(),
+        state: CheckpointState::Complete,
+        untracked_paths: 0,
+    };
+    WorkspaceDiffResult {
+        workspace_id: workspace.into(),
+        session_id: session.into(),
+        base: wire_diff_base(base),
+        from: endpoint(),
+        to: endpoint(),
+        coverage: checkpoint_coverage(),
+        omissions: Vec::new(),
+        incomplete_reason: None,
+        files: vec![CheckpointDiffFileSummary {
+            change: soxu_protocol::GitPathChange {
+                kind: soxu_protocol::GitPathChangeKind::Modified,
+                path: file_path.into(),
+                previous_path: None,
+            },
+            binary: false,
+            added_lines: Some(2),
+            deleted_lines: Some(1),
+            hunks: Vec::new(),
+        }],
+    }
+}
+
+fn take_workspace_diff(
+    next: &mut impl FnMut() -> Option<RecordedRequest>,
+    base: &DiffBase,
+) -> String {
+    let expected = wire_diff_base(base);
+    while let Some(request) = next() {
+        if let WorkerRequest::Rpc(command) = request.operation
+            && let RpcCommand::GetWorkspaceDiff(args) = *command
+            && args.base == expected
+        {
+            assert_eq!(args.workspace_id, "workspace-a");
+            assert_eq!(args.session_id, "session-a");
+            return request.request_id;
+        }
+    }
+    panic!("Shell 必须为基准 {base:?} 派发 GetWorkspaceDiff");
+}
+
+fn select_diff_base(window: ShellWindow, cx: &mut TestAppContext, base: DiffBase) {
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_right_panel_command(
+                RightPanelCommand::SelectDiffBase(base),
+                None,
+                window,
+                cx,
+            );
+        })
+        .expect("经基准选择命令切换 Diff 基准");
+}
+
+#[gpui::test]
+fn diff_base_selector_switches_between_uncommitted_base_ref_and_checkpoints(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    prime_checkpoints(window, cx, &mut next);
+    for (base, file) in [
+        (DiffBase::Uncommitted, "src/uncommitted.rs"),
+        (DiffBase::BaseRef("origin/main".into()), "src/base.rs"),
+        (DiffBase::Checkpoint("cp-1".into()), "src/checkpoint.rs"),
+    ] {
+        select_diff_base(window, cx, base.clone());
+        let request = take_workspace_diff(&mut next, &base);
+        checkpoint_response(
+            window,
+            cx,
+            request,
+            Some(soxu_protocol::RpcResultData::WorkspaceDiff(
+                workspace_diff_result("workspace-a", "session-a", &base, file),
+            )),
+        );
+        window
+            .update(cx, |shell, _, _| {
+                let diff = &shell.state.right_panel.diff;
+                assert_eq!(diff.base, base);
+                assert_eq!(diff.load, DiffLoadState::Ready);
+                assert_eq!(diff.files.len(), 1);
+                assert_eq!(diff.files[0].path(), file);
+                assert!(
+                    diff.base_candidates().contains(&base),
+                    "当前基准必须保持在下拉候选中"
+                );
+            })
+            .expect("基准切换后回填对应 Diff 结果");
+    }
+}
+
+#[gpui::test]
+fn diff_list_discards_response_from_previous_connection_generation(cx: &mut TestAppContext) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    activate_checkpoint_session(window, cx, "session-a");
+    let base = DiffBase::BaseRef("origin/main".into());
+    select_diff_base(window, cx, base.clone());
+    let stale_request = take_workspace_diff(&mut next, &base);
+    window
+        .update(cx, |shell, _, cx| {
+            let context = shell
+                .requests
+                .context_of(&stale_request)
+                .expect("列表请求带上下文")
+                .clone();
+            let RequestContext::DiffList { generation, .. } = context else {
+                panic!("应登记 DiffList 上下文");
+            };
+            assert_eq!(
+                generation,
+                shell.overlay_host.read(cx).connection_generation()
+            );
+            shell
+                .overlay_host
+                .update(cx, |host, cx| host.begin_connection(cx));
+        })
+        .expect("前置连接代次");
+    select_diff_base(window, cx, base.clone());
+    let fresh_request = take_workspace_diff(&mut next, &base);
+    checkpoint_response(
+        window,
+        cx,
+        stale_request,
+        Some(soxu_protocol::RpcResultData::WorkspaceDiff(
+            workspace_diff_result("workspace-a", "session-a", &base, "src/stale.rs"),
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.load, DiffLoadState::Loading);
+            assert!(diff.files.is_empty(), "旧代次响应不得覆盖当前加载态");
+        })
+        .expect("旧代次结果被丢弃");
+    checkpoint_response(
+        window,
+        cx,
+        fresh_request,
+        Some(soxu_protocol::RpcResultData::WorkspaceDiff(
+            workspace_diff_result("workspace-a", "session-a", &base, "src/fresh.rs"),
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.load, DiffLoadState::Ready);
+            assert_eq!(diff.files.len(), 1);
+            assert_eq!(diff.files[0].path(), "src/fresh.rs");
+        })
+        .expect("当前代次结果正常回填");
+}
+
+#[gpui::test]
+fn empty_checkpoint_candidates_keep_base_selector_localized_and_usable(cx: &mut TestAppContext) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    activate_checkpoint_session(window, cx, "session-a");
+    let list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    checkpoint_response(
+        window,
+        cx,
+        list,
+        Some(listed_checkpoints("workspace-a", "session-a", &[])),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.checkpoint_load, CheckpointListState::Ready);
+            assert!(diff.checkpoints.is_empty());
+            let candidates = diff.base_candidates();
+            assert_eq!(
+                candidates,
+                vec![DiffBase::Uncommitted, DiffBase::default_base_ref()]
+            );
+            assert_eq!(
+                crate::i18n::tr("diff.checkpoint_empty_state"),
+                "当前会话还没有检查点，可改用未提交改动或基准分支对比"
+            );
+        })
+        .expect("空检查点列表保留基础基准并加载本地化空态文案");
+    let base = DiffBase::Uncommitted;
+    select_diff_base(window, cx, base.clone());
+    let request = take_workspace_diff(&mut next, &base);
+    assert!(!request.is_empty());
 }

@@ -13,7 +13,7 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         use crate::daemon::inspector;
-        if self.context_is_stale(context) {
+        if self.context_is_stale(context, cx) {
             cx.notify();
             return;
         }
