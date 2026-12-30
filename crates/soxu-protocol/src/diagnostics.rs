@@ -115,6 +115,18 @@ pub struct ListNativeHistoryRequest {
     pub query: Option<String>,
 }
 
+/// 原生会话恢复或分叉请求：只引用脱敏历史条目的不透明标识。
+///
+/// 原始文件系统绝对路径与敏感原生会话 ID 不属于协议线缆，由服务端内部映射表解析。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeHistoryActionRequest {
+    pub entry_id: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NativeHistoryEntry {

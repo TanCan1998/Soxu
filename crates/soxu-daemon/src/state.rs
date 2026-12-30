@@ -1284,6 +1284,21 @@ impl DaemonState {
                 "当前请求未执行，工作树、暂存区和分支均未修改",
                 "请在守护进程接入相应 Git 能力后重试",
             )),
+            // Phase 2-0 仅固化线缆契约：三条新命令无论能力位是否声明都明确拒绝，零副作用。
+            RpcCommand::ResumeNativeHistory(_) | RpcCommand::ForkNativeHistory(_) => {
+                Err(ActionableError::new(
+                    ErrorCode::Unsupported,
+                    "原生历史恢复与分叉尚未接入当前守护进程",
+                    "当前请求未执行，未创建或修改任何会话与事件",
+                    "请等待守护进程接入原生历史动作后重试",
+                ))
+            }
+            RpcCommand::ListWorkspaceSymbols(_) => Err(ActionableError::new(
+                ErrorCode::Unsupported,
+                "工作区符号检索尚未接入当前守护进程",
+                "当前请求未执行，未读取工作区文件或生成符号结果",
+                "请等待守护进程接入工作区符号检索后重试",
+            )),
             // M6 域命令：能力门控 → 工作区解析 → 1:1 转发三域服务（#150 接线）。
             // 折叠关系由 `RpcCommand::into_domain_command` 唯一给出，本层不解释任何字段。
             RpcCommand::ListScripts(_)

@@ -65,7 +65,7 @@ fn locate(
 }
 
 fn default_features() -> OsString {
-    DaemonFeature::ALL
+    DaemonFeature::DESKTOP_DEFAULTS
         .into_iter()
         .map(DaemonFeature::token)
         .collect::<Vec<_>>()

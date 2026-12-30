@@ -2,6 +2,7 @@
 
 use crate::domain::PermissionLevel;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// 主题外观模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -139,6 +140,9 @@ pub struct SoxuPreferences {
     pub redact_home_path: bool,
     pub lan_remote_enabled: bool,
     pub remote_idle_lock_min: u16,
+    /// 用户自定义快捷键绑定；`BTreeMap` 保证线缆序列化键序稳定。
+    #[serde(default)]
+    pub keybindings: BTreeMap<String, String>,
 }
 
 impl Default for SoxuPreferences {
@@ -176,6 +180,7 @@ impl Default for SoxuPreferences {
             redact_home_path: true,
             lan_remote_enabled: true,
             remote_idle_lock_min: 15,
+            keybindings: BTreeMap::new(),
         }
     }
 }
