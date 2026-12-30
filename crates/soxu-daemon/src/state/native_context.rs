@@ -95,7 +95,7 @@ impl TurnInput {
                     chip.path_or_ref.as_deref().ok_or_else(context_error)?,
                     chip.kind == ComposerChipKind::Folder,
                 )?;
-                prompt.push_str("：");
+                prompt.push('：');
                 prompt.push_str(&serde_json::to_string(&path).map_err(|_| context_error())?);
             }
             prompt.push('\n');
