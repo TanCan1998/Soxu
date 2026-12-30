@@ -250,6 +250,34 @@ fn base_fixture() -> Fixture {
 }
 
 #[tokio::test]
+async fn initial_intent_failure_leaves_real_object_store_unchanged() {
+    let fixture = Fixture::new();
+    fixture.write("note.txt", "base\n");
+    fixture.commit_all("base");
+    fixture.write("note.txt", "unique new content\n");
+    let mut policy = fixture.policy();
+    let plan = fixture
+        .plan(&[("note.txt", CommitContentSource::Worktree)], &policy)
+        .await;
+    let tree = fixture.build(&plan, &policy).await;
+    let objects = || {
+        stdout(
+            &fixture.root,
+            &["cat-file", "--batch-all-objects", "--batch-check"],
+        )
+    };
+    let before = objects();
+    let observation = fixture.observe();
+    policy.fault = CommitPublishFault::InitialIntentPersist;
+    assert!(matches!(
+        fixture.publish(&plan, &tree, "fixture", &policy).await,
+        Err(CommitPublishError::Injected("initial_intent_persist"))
+    ));
+    assert_eq!(objects(), before);
+    assert_eq!(fixture.observe(), observation);
+}
+
+#[tokio::test]
 async fn publishes_commit_and_installs_the_successor_index() {
     let fixture = base_fixture();
     let policy = fixture.policy();

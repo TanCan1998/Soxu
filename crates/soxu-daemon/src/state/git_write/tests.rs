@@ -114,6 +114,35 @@ impl Fixture {
     }
 }
 
+fn assert_restart_status(data: &Path, expected: &GitOperationRecord, key: &str) {
+    let state = DaemonState::open(Some(data), "http://127.0.0.1:0", false)
+        .expect("重启守护进程")
+        .with_feature_gate(FeatureGate::from_features([DaemonFeature::GitWrite]))
+        .expect("能力位");
+    for lookup in [
+        GitOperationLookup::OperationId {
+            operation_id: expected.operation_id.clone(),
+        },
+        GitOperationLookup::IdempotencyKey {
+            idempotency_key: key.to_owned(),
+        },
+    ] {
+        let response = state.handle_rpc(RpcRequest {
+            request_id: "restart".to_owned(),
+            command: RpcCommand::GetGitOperationStatus(GitOperationStatusQuery {
+                workspace_id: expected.workspace_id.clone(),
+                session_id: expected.session_id.clone(),
+                kind: expected.stage.kind(),
+                lookup,
+            }),
+        });
+        assert_eq!(
+            response.result,
+            Some(RpcResultData::GitOperationStatus(expected.clone()))
+        );
+    }
+}
+
 fn git_program() -> PathBuf {
     soxu_git::GitProbe::discover()
         .expect("本机 Git")
@@ -297,9 +326,24 @@ fn commit_terminal_record_persist_failure_is_partial_with_prewrite_intent() {
     };
     assert_eq!(
         stored.stage,
-        GitOperationStage::StructuredCommit(CommitStage::Revalidating)
+        GitOperationStage::StructuredCommit(CommitStage::PartialNeedsRecovery)
     );
-    assert_eq!(stored.error_code, None);
+    assert_eq!(stored.error_code, Some(ErrorCode::PartialNeedsRecovery));
+    assert_eq!(stored.unknown.index_paths, ["note.txt"]);
+    assert!(stored.summary.contains("Intent"));
+    let directory = fixture._data_dir.path().join(GIT_STATE_DIR_NAME);
+    let intent = std::fs::read_dir(&directory)
+        .expect("状态目录")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.join("intent.txt").is_file())
+        .expect("发布 Intent 保留");
+    let text = std::fs::read_to_string(intent.join("intent.txt")).expect("读取 Intent");
+    assert!(text.contains(&format!("operation={}", plan.operation_id.0)));
+    assert!(text.contains(&format!("new_oid={head}")));
+    assert!(intent.join("index.backup").is_file());
+    drop(fixture.state);
+    assert_restart_status(fixture._data_dir.path(), &stored, "commit-terminal-fail");
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -399,8 +443,27 @@ fn rewind_terminal_record_persist_failure_is_partial_with_recoverable_intent() {
     };
     assert_eq!(
         stored.stage,
-        GitOperationStage::Rewind(RewindStage::Revalidating)
+        GitOperationStage::Rewind(RewindStage::PartialNeedsRecovery)
     );
+    assert_eq!(stored.error_code, Some(ErrorCode::PartialNeedsRecovery));
+    assert!(
+        stored
+            .unknown
+            .worktree_paths
+            .contains(&"note.txt".to_owned())
+    );
+    let safety = stored.safety.as_ref().expect("恢复 Safety 关联");
+    assert_eq!(
+        Some(safety.safety_id.0.clone()),
+        soxu_git::rewind_consumed_safety(
+            &state_directory,
+            &plan.operation_id.0,
+            "rewind-terminal-fail"
+        )
+        .expect("读取消费关联")
+    );
+    drop(fixture.state);
+    assert_restart_status(fixture._data_dir.path(), &stored, "rewind-terminal-fail");
 }
 
 #[test]

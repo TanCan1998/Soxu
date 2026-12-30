@@ -18,6 +18,7 @@ use crate::{CheckpointSummary, GitError, GitProbe};
 pub use apply::{
     RewindActionOutcome, RewindApplyError, RewindApplyOptions, RewindApplyReport, RewindApplyStage,
     RewindApplyStatus, RewindObservationDrift, RewindObserved, RewindPathOutcome, RewindPathResult,
+    rewind_consumed_safety,
 };
 pub use record::{CheckpointListing, list_checkpoints};
 pub use rewind::{

@@ -36,6 +36,7 @@ const HARD_MAX_PATHS: usize = 10_000;
 const HARD_MAX_MAIN_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CONSUMPTION_BYTES: u64 = 1024 * 1024;
 const CONSUMPTION_MAGIC: &[u8] = b"SOXU-REWIND-CONSUMPTION\0";
+const CONSUMPTION_MAGIC_V2: &[u8] = b"SOXU-REWIND-CONSUMPTION-V2\0";
 const CONSUMPTION_PREFIX: &str = "rewind-consumed";
 /// Safety 捕获写入的主 index 备份文件名；只接受这个受控名。
 const MAIN_INDEX_BACKUP: &str = "main-index";
@@ -373,7 +374,10 @@ async fn apply(
             },
         )
         .await?;
-    let consumed = read_consumptions(&state, &plan.operation_id)?;
+    let consumed = read_consumptions(&state, &plan.operation_id)?
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect::<Vec<_>>();
     let approval = match verify_rewind_approval(plan, &revalidated, ticket, &consumed, Utc::now()) {
         Ok(approval) => approval,
         Err(error) => return Err(reject(report, format!("授权校验未通过：{error}"))),
@@ -485,7 +489,7 @@ async fn apply(
         Ok(indexed) => indexed,
         Err(error) => return Err(reject(report, format!("无法枚举主 index：{error}"))),
     };
-    if let Err(error) = record_consumption(&state, &approval) {
+    if let Err(error) = record_consumption(&state, &approval, &safety.operation_id) {
         return Err(reject(report, format!("无法持久化授权消费：{error}")));
     }
     let context = ApplyContext {
@@ -726,7 +730,7 @@ fn consumption_label(operation_id: &str) -> String {
 fn read_consumptions(
     state: &Directory,
     operation_id: &str,
-) -> Result<Vec<RewindConsumption>, RewindApplyError> {
+) -> Result<Vec<(RewindConsumption, Option<String>)>, RewindApplyError> {
     let label = consumption_label(operation_id);
     match state.entry(Path::new(&label))? {
         Entry::Absent => Ok(Vec::new()),
@@ -739,10 +743,19 @@ fn read_consumptions(
     }
 }
 
-fn decode_consumptions(bytes: &[u8]) -> Result<Vec<RewindConsumption>, RewindApplyError> {
-    let body = bytes
-        .strip_prefix(CONSUMPTION_MAGIC)
-        .ok_or(RewindApplyError::Invalid("消费记录格式无效"))?;
+fn decode_consumptions(
+    bytes: &[u8],
+) -> Result<Vec<(RewindConsumption, Option<String>)>, RewindApplyError> {
+    let (body, has_safety) = if let Some(body) = bytes.strip_prefix(CONSUMPTION_MAGIC_V2) {
+        (body, true)
+    } else {
+        (
+            bytes
+                .strip_prefix(CONSUMPTION_MAGIC)
+                .ok_or(RewindApplyError::Invalid("消费记录格式无效"))?,
+            false,
+        )
+    };
     let mut reader = body;
     let count = take_number(&mut reader)?;
     if count > 64 {
@@ -750,11 +763,23 @@ fn decode_consumptions(bytes: &[u8]) -> Result<Vec<RewindConsumption>, RewindApp
     }
     let mut entries = Vec::new();
     for _ in 0..count {
-        entries.push(RewindConsumption {
+        let entry = RewindConsumption {
             operation_id: take_text(&mut reader)?,
             idempotency_key: take_text(&mut reader)?,
             approval_digest: take_text(&mut reader)?,
-        });
+        };
+        let safety = if has_safety {
+            let id = take_text(&mut reader)?;
+            if id.is_empty() {
+                None
+            } else {
+                validate_segment(&id).map_err(|_| RewindApplyError::Invalid("Safety 标识无效"))?;
+                Some(id)
+            }
+        } else {
+            None
+        };
+        entries.push((entry, safety));
     }
     if !reader.is_empty() {
         return Err(RewindApplyError::Invalid("消费记录存在多余字节"));
@@ -786,26 +811,45 @@ fn take_text(bytes: &mut &[u8]) -> Result<String, RewindApplyError> {
 fn record_consumption(
     state: &Directory,
     approval: &RewindApproval,
+    safety_id: &str,
 ) -> Result<(), RewindApplyError> {
     let mut entries = read_consumptions(state, &approval.operation_id)?;
     let consumption = approval.consumption();
-    if entries.iter().any(|entry| entry == &consumption) {
+    if entries.iter().any(|(entry, _)| entry == &consumption) {
         return Err(RewindApplyError::Invalid("授权票据已被消费"));
     }
-    entries.push(consumption);
-    let mut bytes = CONSUMPTION_MAGIC.to_vec();
+    entries.push((consumption, Some(safety_id.to_owned())));
+    let mut bytes = CONSUMPTION_MAGIC_V2.to_vec();
     bytes.extend_from_slice(&(entries.len() as u64).to_be_bytes());
-    for entry in &entries {
+    for (entry, safety) in &entries {
         for value in [
-            &entry.operation_id,
+            entry.operation_id.as_str(),
             &entry.idempotency_key,
             &entry.approval_digest,
+            safety.as_deref().unwrap_or(""),
         ] {
             bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
             bytes.extend_from_slice(value.as_bytes());
         }
     }
     write_state_payload(state, &consumption_label(&approval.operation_id), &bytes)
+}
+
+/// 查询已消费授权绑定的 durable Safety；旧格式没有 Safety 时返回 None。
+pub fn rewind_consumed_safety(
+    state_directory: &Path,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<Option<String>, RewindApplyError> {
+    validate_segment(operation_id).map_err(|_| RewindApplyError::Invalid("操作标识无效"))?;
+    let state = record::state_directory(state_directory)?;
+    Ok(read_consumptions(&state, operation_id)?
+        .into_iter()
+        .find_map(|(entry, safety)| {
+            (entry.operation_id == operation_id && entry.idempotency_key == idempotency_key)
+                .then_some(safety)
+                .flatten()
+        }))
 }
 
 /// 临时文件 → fsync → 原子替换 → 同步目录；中断只留上一个完整记录。
@@ -1656,7 +1700,10 @@ mod tests {
                 bytes.extend_from_slice(value.as_bytes());
             }
         }
-        assert_eq!(decode_consumptions(&bytes).expect("解码"), entries);
+        assert_eq!(
+            decode_consumptions(&bytes).expect("解码"),
+            vec![(entries[0].clone(), None)]
+        );
         assert!(decode_consumptions(b"SOXU-REWIND-CONSUMPTION\0").is_err());
     }
 

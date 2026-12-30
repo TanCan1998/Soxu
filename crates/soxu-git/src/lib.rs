@@ -27,7 +27,7 @@ pub use checkpoint::{
     RewindWorktreeTarget, SafetyBlockReason, SafetyDomain, SafetyError, SafetyIncomplete,
     SafetyLifecycle, SafetyOptions, SafetyPolicy, SafetyProtectionState, SafetyRetentionPolicy,
     SafetySnapshotRecord, SafetyStage, SafetyUntrackedPolicy, SafetyVerificationState,
-    list_checkpoints, rewind_plan_digest, verify_rewind_approval,
+    list_checkpoints, rewind_consumed_safety, rewind_plan_digest, verify_rewind_approval,
 };
 pub use commit::{
     CommitBlocker, CommitBlockerCode, CommitChangeKind, CommitConfigSource, CommitContentSource,

@@ -386,6 +386,7 @@ fn commit_stage(stage: soxu_git::CommitPublishStage) -> CommitStage {
     use soxu_git::CommitPublishStage as S;
     match stage {
         S::Rejected | S::CasConflict => CommitStage::FailedBeforePublish,
+        S::PreparingObjects => CommitStage::StagingPrivateTree,
         S::Prepared => CommitStage::PublishReady,
         S::RefPublished => CommitStage::RefPublished,
         S::Completed => CommitStage::Completed,
@@ -691,6 +692,70 @@ fn build_rewind_record(
     }
 }
 
+/// 同一写锁内读取持久预写记录：非终态不能被误报为仍在执行。
+fn recover_interrupted_operation(directory: &Path, stored: &mut StoredOperation) {
+    let id = &stored.record.operation_id.0;
+    match stored.record.stage {
+        GitOperationStage::StructuredCommit(
+            CommitStage::Revalidating
+            | CommitStage::StagingPrivateTree
+            | CommitStage::PublishReady
+            | CommitStage::RefPublished
+            | CommitStage::IndexInstalled,
+        ) => {
+            stored.record.stage =
+                GitOperationStage::StructuredCommit(CommitStage::PartialNeedsRecovery);
+            if let Ok(plan) = read_json::<StoredCommitPlan>(
+                directory,
+                &format!("{PLAN_COMMIT_PREFIX}{id}.json"),
+                "找不到计划",
+            ) {
+                stored.record.unknown.index_paths = plan.selected_paths;
+            }
+        }
+        GitOperationStage::Rewind(
+            RewindStage::Revalidating
+            | RewindStage::CapturingSafety
+            | RewindStage::SafetyDurable
+            | RewindStage::Applying
+            | RewindStage::Verifying,
+        ) => {
+            stored.record.stage = GitOperationStage::Rewind(RewindStage::PartialNeedsRecovery);
+            if let Ok(plan) = read_json::<StoredRewindPlan>(
+                directory,
+                &format!("{PLAN_REWIND_PREFIX}{id}.json"),
+                "找不到计划",
+            ) {
+                for scope in plan.plan.actions {
+                    let paths = scope.paths.iter().map(|path| display_path(path));
+                    if matches!(
+                        scope.action,
+                        soxu_git::RewindTargetAction::RestoreIndex { .. }
+                    ) {
+                        stored.record.unknown.index_paths.extend(paths);
+                    } else {
+                        stored.record.unknown.worktree_paths.extend(paths);
+                    }
+                }
+            }
+            if let Ok(Some(id)) =
+                soxu_git::rewind_consumed_safety(directory, id, &stored.idempotency_key)
+            {
+                stored.record.safety = Some(SafetySnapshotHandle {
+                    safety_id: SafetyId(id),
+                    worktree: SafetyProtectionState::Durable,
+                    index: SafetyProtectionState::Durable,
+                    retention: SafetyRetentionPolicy::UntilReleased,
+                    verification: SafetyVerificationState::Verified,
+                });
+            }
+        }
+        _ => return,
+    }
+    stored.record.error_code = Some(ErrorCode::PartialNeedsRecovery);
+    stored.record.summary = "Git 操作终态未持久化，状态未知；请依据预写 Intent 或 Safety 核验仓库现场，确认前不要重放票据".to_owned();
+}
+
 fn converted_ticket_actions_match(
     plan: &soxu_git::RewindPlan,
     ticket: &RewindApprovalTicket,
@@ -848,6 +913,7 @@ impl DaemonState {
             let policy = soxu_git::CommitPolicy {
                 state_directory: policy_directory,
                 fault: publish_fault,
+                retain_completed_intent: true,
                 ..soxu_git::CommitPolicy::default()
             };
             let request = soxu_git::CommitPreviewRequest::new(
@@ -894,6 +960,14 @@ impl DaemonState {
             }
         });
 
+        let completed_report = match &execution {
+            Ok(Ok(report)) | Ok(Err(report))
+                if report.stage == soxu_git::CommitPublishStage::Completed =>
+            {
+                Some(report.clone())
+            }
+            _ => None,
+        };
         let (record, failure_error) = match execution {
             Ok(Ok(report)) | Ok(Err(report)) => {
                 let partial = report.stage == soxu_git::CommitPublishStage::PartialNeedsRecovery;
@@ -958,6 +1032,9 @@ impl DaemonState {
         {
             drop(_serial);
             return Err(terminal_record_persist_error());
+        }
+        if let Some(report) = completed_report {
+            report.release_completed_intent(&state_directory);
         }
         let emitted = self.emit(DaemonEvent::GitOperationProgressed {
             operation: record.clone(),
@@ -1217,7 +1294,13 @@ impl DaemonState {
         }
         self.resolve_workspace_root(&query.workspace_id)?;
         let state_directory = self.git_state_dir()?;
-        let stored = match &query.lookup {
+        // 与写入口共用串行边界：取得锁后仍处于非终态即为中断/终态落盘失败，
+        // 包括进程重启；不依赖仅在内存中存在的故障标志。
+        let _serial = self
+            .git_write_lock
+            .lock()
+            .map_err(|_| lock_err("git write"))?;
+        let mut stored = match &query.lookup {
             GitOperationLookup::OperationId { operation_id } => {
                 let Some(stored) = load_operation(&state_directory, &operation_id.0) else {
                     return Err(ActionableError::new(
@@ -1293,6 +1376,7 @@ impl DaemonState {
                 "请核对工作区、会话与操作类别后重试",
             ));
         }
+        recover_interrupted_operation(&state_directory, &mut stored);
         Ok(RpcResultData::GitOperationStatus(stored.record))
     }
 }
