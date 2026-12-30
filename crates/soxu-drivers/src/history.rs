@@ -189,17 +189,17 @@ fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<His
         if let Some(entry) = &mut entry
             && let Some(text) = user_text(kind, &value)
         {
-            // 超长文本不作为标题；绝不截断后才做隐私检查。
-            if text.len() <= 4096 {
-                entry.first_user_text = Some(text.to_owned());
-            }
+            entry.first_user_text = text.ok();
             break;
         }
     }
     entry
 }
 
-fn user_text(kind: NativeCliKind, value: &Value) -> Option<&str> {
+const MAX_TITLE_CANDIDATE_BYTES: usize = 4096;
+
+/// 外层表示找到了首条可读用户消息，内层错误表示候选超限，必须整体回退。
+fn user_text(kind: NativeCliKind, value: &Value) -> Option<Result<String, ()>> {
     let message = &value["message"];
     let content = match kind {
         NativeCliKind::Codex
@@ -220,16 +220,28 @@ fn user_text(kind: NativeCliKind, value: &Value) -> Option<&str> {
         NativeCliKind::Copilot if value["type"] == "user.message" => &value["data"]["content"],
         _ => return None,
     };
-    content
-        .as_str()
-        .or_else(|| {
-            content.as_array()?.iter().find_map(|part| {
-                (part["type"] == "text")
-                    .then(|| part["text"].as_str())
-                    .flatten()
-            })
-        })
-        .filter(|text| !text.trim().is_empty())
+    if let Some(text) = content.as_str() {
+        return (!text.trim().is_empty()).then(|| {
+            (text.len() <= MAX_TITLE_CANDIDATE_BYTES)
+                .then(|| text.to_owned())
+                .ok_or(())
+        });
+    }
+    let mut combined = String::new();
+    for part in content.as_array()? {
+        let text = part.as_str().or_else(|| match part["type"].as_str() {
+            Some("text" | "input_text") => part["text"].as_str(),
+            _ => None,
+        });
+        if let Some(text) = text {
+            if combined.len().saturating_add(text.len()) > MAX_TITLE_CANDIDATE_BYTES {
+                return Some(Err(()));
+            }
+            // 保留片段边界处的原始拼接，避免被分段的凭据漏检。
+            combined.push_str(text);
+        }
+    }
+    (!combined.trim().is_empty()).then_some(Ok(combined))
 }
 
 fn metadata<'a>(

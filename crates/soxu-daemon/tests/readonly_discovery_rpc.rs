@@ -438,6 +438,161 @@ async fn native_history_projects_repository_names_and_safe_first_messages() {
 }
 
 #[tokio::test]
+async fn native_history_rejects_sensitive_segments_and_project_names_across_drivers() {
+    let fixture = TempDir::new().expect("隔离目录");
+    let home = fixture.path().join(PRIVATE);
+    let daemon = state(
+        &fixture,
+        FeatureGate::from_features([DaemonFeature::NativeHistoryListing]),
+        None,
+    );
+    let long_prefix = "检查构建结果".repeat(20);
+    let oversized = "甲".repeat(1500);
+    // 每份日志都另有一条安全消息，用于断言首条消息拒绝后不会跳到下一条。
+    let cases = [
+        (
+            "PEM",
+            long_prefix.as_str(),
+            " -----BEGIN RSA PRIVATE KEY-----",
+            "private-key",
+        ),
+        (
+            "组合标识",
+            "打开记录",
+            " K7m2-J9v4-R6p8-T3q5",
+            "K7m2-J9v4-R6p8",
+        ),
+        ("短组空白", "打开记录", " K7m2 J9v4 R6p8 T3q5", "repo.trace"),
+        (
+            "无冒号授权",
+            "读取 Autho",
+            "rization fixture",
+            "profile-fixture@example.invalid",
+        ),
+        (
+            "代理授权",
+            "读取结果",
+            " Proxy-Authorization: fixture",
+            "proxy-authorization",
+        ),
+        ("IPv6", "连接状态", " [2001:db8::42]", "192.0.2.42"),
+        (
+            "URL userinfo",
+            "连接状态",
+            " https://fixture:example@example.invalid/",
+            "repo.fixture",
+        ),
+        (
+            "路径和键值",
+            "构建记录",
+            " config=../internal",
+            "local.fixture",
+        ),
+        ("超限", "检查版本", oversized.as_str(), "repo-demo"),
+        ("可读", "运行构建", " 并检查结果", "repo-demo"),
+    ];
+    for (agent, short_title) in [
+        ("codex", "Codex"),
+        ("pi", "Pi"),
+        ("claude", "Claude Code"),
+        ("qwen", "Qwen Code"),
+        ("copilot", "Copilot"),
+    ] {
+        for (index, (_, first, tail, project)) in cases.iter().enumerate() {
+            let id = format!("{index:032x}");
+            let cwd = home.join(project);
+            let segments = json!([
+                {"type":"text", "text":" "},
+                {"type":"text", "text":first},
+                {"type":"image"},
+                {"type":"text", "text":tail}
+            ]);
+            let user = |content| match agent {
+                "codex" => {
+                    json!({"type":"event_msg","payload":{"type":"user_message","message":content}})
+                }
+                "pi" => json!({"type":"message","message":{"role":"user","content":content}}),
+                "copilot" => json!({"type":"user.message","data":{"content":content}}),
+                _ => {
+                    json!({"type":"user","sessionId":id,"cwd":cwd,"uuid":"fixture","message":{"content":content}})
+                }
+            };
+            let (relative, meta) = match agent {
+                "codex" => (
+                    format!("codex-override/sessions/rollout-{id}.jsonl"),
+                    json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+                ),
+                "pi" => (
+                    format!(".pi/agent/sessions/{id}.jsonl"),
+                    json!({"type":"session","id":id,"cwd":cwd}),
+                ),
+                "copilot" => (
+                    format!(".copilot/session-state/{id}/events.jsonl"),
+                    json!({"type":"session.start","data":{"sessionId":id,"context":{"cwd":cwd}}}),
+                ),
+                "claude" => (
+                    format!(".claude/projects/fixture/{id}.jsonl"),
+                    json!({"type":"assistant","sessionId":id,"cwd":cwd}),
+                ),
+                _ => (
+                    format!(".qwen/tmp/fixture/chats/{id}.jsonl"),
+                    json!({"type":"assistant","sessionId":id,"cwd":cwd,"uuid":"fixture"}),
+                ),
+            };
+            let log = home.join(relative);
+            fs::create_dir_all(log.parent().expect("日志父目录")).expect("创建日志目录");
+            fs::write(
+                log,
+                format!(
+                    "{meta}\n{}\n{}\n",
+                    user(segments),
+                    user(json!("下一条安全消息"))
+                ),
+            )
+            .expect("写入多段会话夹具");
+        }
+        let Some(RpcResultData::NativeHistoryListed(list)) = rpc(
+            &daemon,
+            RpcCommand::ListNativeHistory(ListNativeHistoryRequest {
+                agent_id: Some(agent.to_owned()),
+                limit: Some(20),
+                query: None,
+            }),
+        )
+        .await
+        .result
+        else {
+            panic!("获取 {agent} 历史列表");
+        };
+        assert_eq!(list.entries.len(), cases.len(), "{agent}");
+        for (index, (case, _, _, project)) in cases.iter().enumerate() {
+            let id = format!("{index:032x}");
+            let entry = list
+                .entries
+                .iter()
+                .find(|entry| entry.entry_id == id)
+                .expect("匹配夹具");
+            let expected_title = if *case == "可读" {
+                "运行构建 并检查结果".to_owned()
+            } else {
+                format!("{short_title} 会话")
+            };
+            let expected_project = if *project == "repo-demo" {
+                "repo-demo"
+            } else {
+                "本地工作区"
+            };
+            assert_eq!(entry.title, expected_title, "{agent} {case}");
+            assert_eq!(
+                entry.project_label.as_deref(),
+                Some(expected_project),
+                "{agent} {case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn gateway_marker_normalizes_wildcard_and_uses_ipv4_fallback() {
     let fixture = TempDir::new().expect("隔离网关目录");
     let magpie = fixture.path().join(PRIVATE).join("magpie");

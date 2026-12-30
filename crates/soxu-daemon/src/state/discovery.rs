@@ -1,6 +1,7 @@
 //! 只读环境发现与原生历史的脱敏 RPC 投影。
 
 use super::DaemonState;
+use super::privacy::{safe_history_text, safe_project_name};
 use crate::native_discovery::{discover_driver, probe_version};
 use chrono::{DateTime, Utc};
 use soxu_drivers::{ControlSupport, HistoryEntry, NativeCliKind, discover_history};
@@ -507,13 +508,7 @@ fn history_summary(entry: HistoryEntry, get_env: &ReadEnvironment) -> NativeHist
     let project_label = entry.cwd.as_ref().map(|cwd| {
         cwd.file_name()
             .and_then(|name| name.to_str())
-            .filter(|name| {
-                safe_history_text(name, &private_names)
-                    && name.chars().count() <= 80
-                    && name
-                        .chars()
-                        .all(|ch| ch.is_alphanumeric() || " -_.".contains(ch))
-            })
+            .filter(|name| safe_project_name(name, &private_names))
             .unwrap_or("本地工作区")
             .to_owned()
     });
@@ -552,36 +547,6 @@ fn history_summary(entry: HistoryEntry, get_env: &ReadEnvironment) -> NativeHist
         updated_at,
         read_only: true,
     }
-}
-
-/// 只展示低风险短文本；遇到疑似路径、地址、身份或凭据时整体回退。
-fn safe_history_text(text: &str, private_names: &[String]) -> bool {
-    let lower = text.to_lowercase();
-    !text.trim().is_empty()
-        && !text
-            .chars()
-            .any(|ch| ch.is_control() && !ch.is_whitespace() || "/\\:@~=".contains(ch))
-        && !private_names.iter().any(|name| lower.contains(name))
-        && ![
-            "password",
-            "token",
-            "secret",
-            "credential",
-            "api_key",
-            "apikey",
-            "bearer",
-            "密钥",
-            "密码",
-            "凭据",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
-        && !text
-            .split(|ch: char| !ch.is_ascii_digit() && ch != '.')
-            .any(|part| part.matches('.').count() >= 3)
-        && !text
-            .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .any(|part| part.len() >= 24)
 }
 
 fn discovery_error(code: ErrorCode, summary: &str) -> ActionableError {
