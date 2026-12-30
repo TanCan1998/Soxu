@@ -639,6 +639,41 @@ async fn production_worktree_creation_uses_preferences_and_rejects_unsafe_target
     git(&["add", "--", "."]);
     git(&["commit", "-m", "fixture"]);
 
+    // 项目不符、归档或请求身份冲突必须先于 Git 注册与容器创建拒绝。
+    for (project_id, archived, workspace_id) in [
+        ("another-project", false, ""),
+        (PROJECT_ID, true, ""),
+        (PROJECT_ID, false, "worktree:another-request"),
+    ] {
+        let mut workspace = preferences_workspace_template(project_id, &repo);
+        workspace.archived = archived;
+        workspace.workspace_id = workspace_id.to_owned();
+        let error = state
+            .create_worktree(
+                &probe,
+                &WorktreeCreationRequest {
+                    state_root: &registration,
+                    request_id: "identity-conflict",
+                    project_id: PROJECT_ID,
+                    target_name: "identity-conflict",
+                    branch_ref: "refs/heads/soxu/identity-conflict",
+                    environment_mode: soxu_magpie::EnvironmentMode::StandaloneNative,
+                    magpie_config_dir: None,
+                },
+                workspace,
+            )
+            .await
+            .expect_err("身份冲突必须拒绝");
+        assert_eq!(error.code, ErrorCode::ValidationFailed);
+        assert!(!registration.join("intents").exists());
+        assert!(!data_dir.join("worktrees").exists());
+        assert!(!dir.path().join("identity-conflict").exists());
+        assert!(
+            !git(&["branch", "--list", "soxu/identity-conflict"]).contains("identity-conflict")
+        );
+        assert!(state.snapshot().expect("快照").workspaces.is_empty());
+    }
+
     // 目标容器内已有 symlink/reparse point 时必须在任何 Git 写入前拒绝。
     let outside = dir.path().join("outside");
     std::fs::create_dir_all(&outside).expect("外部目录");

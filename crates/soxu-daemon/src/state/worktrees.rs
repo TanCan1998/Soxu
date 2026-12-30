@@ -15,7 +15,8 @@ use soxu_magpie::{
     prepare_worktree_context,
 };
 use soxu_protocol::{
-    ActionableError, ErrorCode, StateSnapshot, WorkspaceIsolation, WorkspaceSummary,
+    ActionableError, ErrorCode, SoxuPreferences, StateSnapshot, WorkspaceIsolation,
+    WorkspaceSummary,
 };
 use std::path::{Path, PathBuf};
 use std::{
@@ -135,16 +136,19 @@ impl DaemonState {
         source_root: &Path,
         project_default: Option<&str>,
     ) -> Result<String, super::ActionableError> {
-        let first = self.default_branch_preference(project_default)?;
         let preferences = self.store.load_preferences().map_err(super::internal_err)?;
-        let mut candidates = vec![first];
-        for candidate in
-            super::preferences::default_branch_candidates(&preferences, project_default)
-        {
-            if !candidates.contains(&candidate) {
-                candidates.push(candidate);
-            }
-        }
+        Self::resolve_default_branch_from_snapshot(git, source_root, project_default, &preferences)
+            .await
+    }
+
+    async fn resolve_default_branch_from_snapshot(
+        git: &GitProbe,
+        source_root: &Path,
+        project_default: Option<&str>,
+        preferences: &SoxuPreferences,
+    ) -> Result<String, ActionableError> {
+        let candidates =
+            super::preferences::default_branch_candidates(preferences, project_default);
         for candidate in &candidates {
             match git.resolve_commit_ref(source_root, candidate).await {
                 Ok(Some(oid)) => return Ok(oid),
@@ -176,8 +180,16 @@ impl DaemonState {
         source_root: &Path,
     ) -> Result<PathBuf, super::ActionableError> {
         let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        self.worktree_container_from_snapshot(source_root, &preferences)
+    }
+
+    fn worktree_container_from_snapshot(
+        &self,
+        source_root: &Path,
+        preferences: &SoxuPreferences,
+    ) -> Result<PathBuf, ActionableError> {
         let central = self.data_dir.as_ref().map(|dir| dir.join("worktrees"));
-        super::preferences::worktree_workspace_root(&preferences, source_root, central.as_deref())
+        super::preferences::worktree_workspace_root(preferences, source_root, central.as_deref())
             .map_err(|reason| {
                 super::ActionableError::new(
                     super::ErrorCode::ValidationFailed,
@@ -196,7 +208,14 @@ impl DaemonState {
         target_name: &str,
     ) -> Result<PathBuf, super::ActionableError> {
         let container = self.worktree_container_root(source_root)?;
-        super::preferences::worktree_target_path(&container, target_name).map_err(|reason| {
+        Self::target_in_container(&container, target_name)
+    }
+
+    fn target_in_container(
+        container: &Path,
+        target_name: &str,
+    ) -> Result<PathBuf, ActionableError> {
+        super::preferences::worktree_target_path(container, target_name).map_err(|reason| {
             super::ActionableError::new(
                 super::ErrorCode::ValidationFailed,
                 "Worktree 目标目录名不合法",
@@ -214,6 +233,25 @@ impl DaemonState {
         request: &WorktreeCreationRequest<'_>,
         workspace: WorkspaceSummary,
     ) -> Result<WorktreeAdmission, ActionableError> {
+        let _guard = self.worktree_admission_lock.lock().await;
+        validate_creation_request_id(request.request_id)?;
+        let workspace_id = format!("worktree:{}", request.request_id);
+        if workspace.project_id != request.project_id
+            || workspace.archived
+            || (!workspace.workspace_id.is_empty() && workspace.workspace_id != workspace_id)
+            || self
+                .store
+                .get_workspace(&workspace_id)
+                .map_err(internal_err)?
+                .is_some()
+        {
+            return Err(worktree_policy_error(
+                ErrorCode::ValidationFailed,
+                "Worktree 项目、归档状态或请求身份不匹配",
+                "请使用未登记的创建请求与所属项目的未归档工作区后重试",
+            ));
+        }
+        let preferences = self.store.load_preferences().map_err(internal_err)?;
         let project = self
             .store
             .get_project(request.project_id)
@@ -225,14 +263,17 @@ impl DaemonState {
                     "请先登记项目并确认项目标识后重试",
                 )
             })?;
-        validate_creation_request_id(request.request_id)?;
         let branch = validate_creation_branch_ref(request.branch_ref)?;
         let source_root = Path::new(&project.root_path);
-        let base_oid = self
-            .resolve_default_branch_oid(git, source_root, project.default_branch.as_deref())
-            .await?;
-        let container = self.worktree_container_root(source_root)?;
-        let target = self.resolve_worktree_target(source_root, request.target_name)?;
+        let container = self.worktree_container_from_snapshot(source_root, &preferences)?;
+        let target = Self::target_in_container(&container, request.target_name)?;
+        let base_oid = Self::resolve_default_branch_from_snapshot(
+            git,
+            source_root,
+            project.default_branch.as_deref(),
+            &preferences,
+        )
+        .await?;
         reject_link_or_reparse_target(&target)?;
         match std::fs::symlink_metadata(&target) {
             Ok(_) => {
@@ -318,7 +359,7 @@ impl DaemonState {
         let mut workspace = workspace;
         workspace.branch = branch;
         let admission = self
-            .admit_worktree(
+            .admit_worktree_inner(
                 git,
                 &WorktreeAdmissionRequest {
                     state_root: request.state_root,
@@ -328,6 +369,8 @@ impl DaemonState {
                     magpie_config_dir: request.magpie_config_dir,
                 },
                 workspace,
+                workspace_id,
+                None,
             )
             .await
             .map_err(|_| {
@@ -1150,6 +1193,59 @@ mod tests {
                 .expect("复核"),
             WorktreeAdmission::Ready { .. }
         ));
+    }
+
+    #[test]
+    fn creation_snapshot_survives_concurrent_preference_update() {
+        use soxu_protocol::{RpcCommand, RpcRequest, WorktreeLocationMode};
+        let (fixture, state, source, _, _) = worktree_fixture();
+        let mut state = state;
+        state.data_dir = Some(fixture.path().join("data"));
+        let mut prefs = state.store.load_preferences().expect("读取偏好");
+        prefs.worktree_location = WorktreeLocationMode::Central;
+        prefs.default_branch = "old-branch".to_owned();
+        let update = |prefs| {
+            assert!(
+                state
+                    .handle_rpc(RpcRequest {
+                        request_id: "snapshot-update".to_owned(),
+                        command: RpcCommand::UpdatePreferences(prefs),
+                    })
+                    .ok
+            )
+        };
+        update(prefs.clone());
+        let snapshot = state.store.load_preferences().expect("固定偏好");
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    prefs.worktree_location = WorktreeLocationMode::Sibling;
+                    prefs.default_branch = "new-branch".to_owned();
+                    update(prefs);
+                })
+                .join()
+                .expect("并发更新");
+        });
+        let container = state
+            .worktree_container_from_snapshot(&source, &snapshot)
+            .expect("固定容器");
+        assert_eq!(container, fixture.path().join("data/worktrees"));
+        assert_eq!(
+            DaemonState::target_in_container(&container, "target").expect("固定目标"),
+            container.join("target")
+        );
+        assert_eq!(
+            super::super::preferences::default_branch(&snapshot, None),
+            "old-branch"
+        );
+        assert_eq!(
+            state.default_branch_preference(None).expect("新偏好"),
+            "new-branch"
+        );
+        assert_ne!(
+            state.worktree_container_root(&source).expect("新容器"),
+            container
+        );
     }
 
     #[test]
