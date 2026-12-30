@@ -7,6 +7,8 @@ import {
   normalizeKeybindings,
   normalizePreferences,
   savePreferences,
+  toggleThemeWithTransition,
+  updatePreferencesPatch,
 } from "../src/lib/preferences.ts";
 
 const valid = { "a.open": "ctrl+o", "m.search": "ctrl+shift+f" };
@@ -67,4 +69,38 @@ test("remote snapshot merge preserves local settings and distinguishes missing a
     assert.equal(merged.locale, "en-US");
   }
   assert.deepEqual(current.keybindings, valid);
+});
+
+test("delayed theme transition preserves newly synced remote keybindings", (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  let finishTransition;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      documentElement: {},
+      startViewTransition: (update) => { finishTransition = update; },
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
+
+  let current = normalizePreferences({ themeMode: "dark", keybindings: valid });
+  const setPrefs = (update) => { current = update(current); };
+  updatePreferencesPatch(setPrefs, { themeMode: "light" }, (commit) => {
+    toggleThemeWithTransition(null, false, commit);
+  });
+  assert.equal(current.themeMode, "dark");
+  assert.equal(typeof finishTransition, "function");
+
+  // 过渡回调挂起期间，先提交远端同步与一次普通的本地偏好更新。
+  const remoteKeybindings = { "a.open": "alt+o", "panel.toggle": "alt+p" };
+  setPrefs((prev) => mergeRemoteKeybindings(prev, { keybindings: remoteKeybindings }));
+  updatePreferencesPatch(setPrefs, { density: "comfortable" });
+  assert.deepEqual(current.keybindings, remoteKeybindings);
+  finishTransition();
+  assert.equal(current.themeMode, "light");
+  assert.equal(current.density, "comfortable");
+  assert.deepEqual(current.keybindings, remoteKeybindings);
 });

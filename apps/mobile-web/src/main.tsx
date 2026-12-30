@@ -34,7 +34,8 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { StrictMode, useEffect, useMemo, useRef, useState } from "react";
+import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AgentIcon } from "@/components/AgentIcon";
 import { CodeDiffView, CodeSnippetView } from "@/components/CodeBlockView";
@@ -107,6 +108,7 @@ import {
   mergeRemoteKeybindings,
   savePreferences,
   toggleThemeWithTransition,
+  updatePreferencesPatch,
   type SoxuPreferences,
 } from "@/lib/preferences";
 import { formatShortcut, isImeComposing, useAdaptiveViewport } from "@/lib/useAdaptiveViewport";
@@ -362,9 +364,11 @@ function MobileAppInner({
   // 6 位码配对目标端点：默认当前页面来源（经 rust-embed 伺服时即 daemon 本身），可手动改写
   const [daemonEndpoint, setDaemonEndpoint] = useState<string>(() => window.location.origin);
 
+  useLayoutEffect(() => {
+    setResolvedTheme(applyPreferencesToDom(prefs));
+  }, [prefs]);
+
   useEffect(() => {
-    const resolved = applyPreferencesToDom(prefs);
-    setResolvedTheme(resolved);
     savePreferences(prefs);
   }, [prefs]);
 
@@ -509,24 +513,18 @@ function MobileAppInner({
   }
 
   function updatePrefs(patch: Partial<SoxuPreferences>, originEl?: HTMLElement | null) {
-    const nextPrefs: SoxuPreferences = { ...prefs, ...patch };
-    if (patch.themeMode && patch.themeMode !== prefs.themeMode && originEl) {
-      toggleThemeWithTransition(originEl, prefs.reduceMotion, () => {
-        setResolvedTheme(applyPreferencesToDom(nextPrefs));
-        setPrefs(nextPrefs);
+    if (patch.themeMode && patch.themeMode !== prefs.themeMode && originEl !== undefined) {
+      updatePreferencesPatch(setPrefs, patch, (commit) => {
+        // 浏览器在过渡回调结束后截取新画面；先提交状态和布局副作用。
+        toggleThemeWithTransition(originEl, prefs.reduceMotion, () => flushSync(commit));
       });
       return;
     }
-    setPrefs(nextPrefs);
+    updatePreferencesPatch(setPrefs, patch);
   }
 
   function handleToggleTheme(originEl: HTMLElement | null) {
-    const nextMode = resolvedTheme === "dark" ? "light" : "dark";
-    const nextPrefs: SoxuPreferences = { ...prefs, themeMode: nextMode };
-    toggleThemeWithTransition(originEl, prefs.reduceMotion, () => {
-      setResolvedTheme(applyPreferencesToDom(nextPrefs));
-      setPrefs(nextPrefs);
-    });
+    updatePrefs({ themeMode: resolvedTheme === "dark" ? "light" : "dark" }, originEl);
   }
 
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId) ?? workspaces[0];

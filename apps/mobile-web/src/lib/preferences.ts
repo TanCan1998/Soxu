@@ -237,6 +237,15 @@ export function mergeRemoteKeybindings(current: SoxuPreferences, remote: unknown
   return { ...current, keybindings: normalizeKeybindings(remote.keybindings) };
 }
 
+/** 即使提交由主题过渡延迟，也只将本次补丁合入提交时的最新偏好。 */
+export function updatePreferencesPatch(
+  setPrefs: (update: (current: SoxuPreferences) => SoxuPreferences) => void,
+  patch: Partial<SoxuPreferences>,
+  schedule: (commit: () => void) => void = (commit) => commit(),
+): void {
+  schedule(() => setPrefs((current) => ({ ...current, ...patch })));
+}
+
 export function loadPreferences(): SoxuPreferences {
   if (typeof window === "undefined") return normalizePreferences(undefined);
   try {
