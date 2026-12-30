@@ -21,9 +21,38 @@ impl OverlayHost {
         context: Option<&RequestContext>,
     ) -> bool {
         self.context.connected
-            && self.pairing.offer.is_loading()
             && matches!(context, Some(RequestContext::PairingOffer { transport, generation })
-                if self.pairing.requested == Some(*transport) && self.pairing.generation == *generation)
+                if self.pairing.in_flight == Some((*transport, *generation))
+                    && self.pairing.desired == Some(*transport)
+                    && self.pairing.generation == *generation)
+    }
+
+    pub(super) fn finish_current_pairing_request(
+        &mut self,
+        context: Option<&RequestContext>,
+    ) -> bool {
+        if !self.current_pairing_request(context) {
+            return false;
+        }
+        self.pairing.in_flight = None;
+        true
+    }
+
+    pub(in crate::shell) fn release_stale_pairing(
+        &mut self,
+        context: Option<&RequestContext>,
+    ) -> bool {
+        if self.current_pairing_request(context) {
+            return false;
+        }
+        if matches!(context, Some(RequestContext::PairingOffer { transport, generation })
+            if self.pairing.in_flight == Some((*transport, *generation)))
+        {
+            self.pairing.in_flight = None;
+            self.pairing.offer = super::data::Load::Idle;
+            return true;
+        }
+        false
     }
 
     fn pairing_countdown_running(&self) -> bool {
@@ -79,7 +108,7 @@ impl super::super::WorkbenchShell {
         let host = self.overlay_host.read(cx);
         let url = if host.context.connected
             && host.onboarding.pairing_visible()
-            && host.pairing.requested == Some(host.context.pairing_transport)
+            && host.pairing.desired == Some(host.context.pairing_transport)
         {
             host.pairing.copyable_url().map(str::to_owned)
         } else {

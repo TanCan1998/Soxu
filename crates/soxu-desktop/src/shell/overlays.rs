@@ -483,6 +483,8 @@ impl OverlayHost {
         }
         if self.context.connected && !context.connected {
             self.pairing.reset_offer();
+        } else if context.connected && self.context.pairing_transport != context.pairing_transport {
+            self.pairing.select_transport(context.pairing_transport);
         }
         self.context = context;
         if !self.layers.is_empty() {

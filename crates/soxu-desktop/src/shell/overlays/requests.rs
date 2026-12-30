@@ -245,7 +245,7 @@ impl OverlayHost {
             Some(ModalKind::Pairing) | None => {}
         }
         if self.pairing_visible() && self.pairing.retarget(self.context.pairing_transport) {
-            plan.push(self.pairing_request());
+            plan.extend(self.pairing_request());
         }
         plan
     }
@@ -258,18 +258,18 @@ impl OverlayHost {
         {
             return None;
         }
-        Some(self.pairing_request())
+        self.pairing_request()
     }
 
-    fn pairing_request(&self) -> Planned {
-        let transport = self.context.pairing_transport;
-        (
+    fn pairing_request(&self) -> Option<Planned> {
+        let (transport, generation) = self.pairing.in_flight?;
+        Some((
             PendingRequestKind::PairingOffer,
             RpcCommand::CreatePairingOffer { transport },
             RequestContext::PairingOffer {
                 transport,
-                generation: self.pairing.generation,
+                generation,
             },
-        )
+        ))
     }
 }

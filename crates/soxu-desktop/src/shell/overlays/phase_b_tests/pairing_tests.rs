@@ -184,3 +184,158 @@ fn onboarding_loopback_offer_disables_copy_and_explains_configuration(cx: &mut T
         Some("unchanged")
     );
 }
+
+fn fixture_offer(transport: PairingTransportMode) -> RpcResultData {
+    let expires_at = chrono::Utc::now() + chrono::Duration::minutes(5);
+    RpcResultData::PairingOfferCreated {
+        offer: PairingOfferPayload {
+            offer_id: "fixture".into(),
+            daemon_fingerprint: "fixture".into(),
+            endpoint_url: "http://192.168.1.2:7698".into(),
+            transport,
+            one_time_token: "fixture".into(),
+            expires_at,
+        },
+        code: PairingCodeSnapshot {
+            code_id: "fixture".into(),
+            six_digit_code: "123456".into(),
+            offer_url: "http://192.168.1.2:7698/#offer=fixture".into(),
+            expires_at,
+            ttl_seconds: 300,
+        },
+    }
+}
+
+#[gpui::test]
+fn pairing_stale_success_and_failure_release_only_matching_request(cx: &mut TestAppContext) {
+    use PairingTransportMode::{EncryptedRelay, LanDirect};
+    let (handle, mut next) = mount(cx);
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(online()), window, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+        })
+        .expect("open pairing modal");
+    let initial = next().expect("initial offer");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::SetPairingMode(EncryptedRelay), window, cx);
+            assert!(shell.overlay_host.read(cx).pairing.offer.ready().is_none());
+        })
+        .expect("switch to relay");
+    assert!(next().is_none());
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(response(initial, fixture_offer(LanDirect)), window, cx);
+            assert!(shell.overlay_host.read(cx).pairing.offer.is_loading());
+        })
+        .expect("settle stale success");
+    let relay = next().expect("relay after stale success");
+    assert_eq!(
+        relay.operation,
+        WorkerRequest::Rpc(Box::new(RpcCommand::CreatePairingOffer {
+            transport: EncryptedRelay
+        }))
+    );
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::SetPairingMode(LanDirect), window, cx);
+            shell.dispatch_workbench(WorkbenchAction::SetPairingMode(EncryptedRelay), window, cx);
+        })
+        .expect("switch away and back");
+    assert!(next().is_none());
+    handle
+        .update(cx, |shell, window, cx| {
+            let before = shell.state.toasts.len();
+            shell.apply_daemon_update(
+                DaemonUpdate::Response {
+                    request_id: relay.request_id,
+                    outcome: RequestOutcome::Failed(Box::new(crate::daemon::transport_error(
+                        "obsolete", "retry",
+                    ))),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(shell.state.toasts.len(), before);
+            assert!(shell.overlay_host.read(cx).pairing.offer.is_loading());
+        })
+        .expect("settle stale failure");
+    let fresh = next().expect("new generation of the same transport");
+    assert_eq!(
+        fresh.operation,
+        WorkerRequest::Rpc(Box::new(RpcCommand::CreatePairingOffer {
+            transport: EncryptedRelay
+        }))
+    );
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(response(fresh, fixture_offer(EncryptedRelay)), window, cx);
+            assert_eq!(
+                shell
+                    .overlay_host
+                    .read(cx)
+                    .pairing
+                    .offer
+                    .ready()
+                    .expect("current relay offer")
+                    .offer
+                    .transport,
+                EncryptedRelay
+            );
+        })
+        .expect("settle current relay offer");
+    assert!(next().is_none());
+}
+
+#[gpui::test]
+fn pairing_reconnect_ignores_previous_connection_result(cx: &mut TestAppContext) {
+    let (handle, mut next) = mount(cx);
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(online()), window, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+        })
+        .expect("open pairing before reconnect");
+    let old = next().expect("previous connection offer");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(DaemonStatus::default()), window, cx);
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(StateSnapshot::default()),
+                    status: online(),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("disconnect and handshake");
+    let current = next().expect("new connection offer");
+    handle
+        .update(cx, |shell, window, cx| {
+            let in_flight = shell.overlay_host.read(cx).pairing.in_flight;
+            let before = shell.state.toasts.len();
+            shell.apply_daemon_update(
+                response(old, fixture_offer(PairingTransportMode::LanDirect)),
+                window,
+                cx,
+            );
+            let data = &shell.overlay_host.read(cx).pairing;
+            assert_eq!(data.in_flight, in_flight);
+            assert!(data.offer.is_loading());
+            assert_eq!(shell.state.toasts.len(), before);
+        })
+        .expect("ignore prior connection offer");
+    assert!(next().is_none());
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                response(current, fixture_offer(PairingTransportMode::LanDirect)),
+                window,
+                cx,
+            );
+            assert!(shell.overlay_host.read(cx).pairing.offer.ready().is_some());
+        })
+        .expect("settle new connection offer");
+}

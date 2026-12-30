@@ -107,7 +107,10 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                                 .join(" "),
                         ),
                 )
-                .child(render_countdown(offer))
+                .child(render_countdown(
+                    offer,
+                    data.seconds_left().unwrap_or_default(),
+                ))
                 .child(note_line(e2::PAIRING_QR_HINT, palette))
                 .child(
                     div()
@@ -159,10 +162,7 @@ fn render_qr_matrix(offer: &PairingOffer) -> Div {
         )
 }
 
-fn render_countdown(offer: &PairingOffer) -> Div {
-    let remaining = (offer.code.expires_at - chrono::Utc::now())
-        .num_seconds()
-        .max(0);
+fn render_countdown(offer: &PairingOffer, remaining: u64) -> Div {
     let percent = if offer.code.ttl_seconds == 0 {
         0.0
     } else {

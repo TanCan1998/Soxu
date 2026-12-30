@@ -304,46 +304,55 @@ impl InboxData {
 pub(in crate::shell) struct PairingData {
     /// 当前传输模式的载荷。
     pub(in crate::shell) offer: Load<super::PairingOffer>,
-    /// 已为哪个传输模式申请过载荷。
-    pub(in crate::shell) requested: Option<soxu_protocol::PairingTransportMode>,
+    /// 当前选择；与在途请求独立。
+    pub(in crate::shell) desired: Option<PairingTransportMode>,
+    /// 当前选择或重新生成的唯一代次。
     pub(in crate::shell) generation: u64,
+    /// 唯一在途请求的模式与发出代次。
+    pub(in crate::shell) in_flight: Option<(PairingTransportMode, u64)>,
     /// 正在吊销的设备标识（在途门控，避免重复下发）。
     pub(in crate::shell) revoking: Option<String>,
 }
 
 impl PairingData {
     /// 传输模式切换后旧载荷立即失效，避免两种模式的码混用。
-    pub(in crate::shell) fn retarget(
-        &mut self,
-        transport: soxu_protocol::PairingTransportMode,
-    ) -> bool {
-        if self.requested == Some(transport) || self.offer.is_loading() {
-            return false;
+    pub(in crate::shell) fn select_transport(&mut self, transport: PairingTransportMode) {
+        if self.desired != Some(transport) {
+            self.generation = self.generation.wrapping_add(1);
+            self.desired = Some(transport);
+            self.offer = if self.in_flight.is_some() {
+                Load::Loading
+            } else {
+                Load::Idle
+            };
         }
-        self.begin_offer(transport)
     }
 
-    /// 显式重新生成：同模式也生成新载荷，但不覆盖任何在途请求。
+    pub(in crate::shell) fn retarget(&mut self, transport: PairingTransportMode) -> bool {
+        self.select_transport(transport);
+        self.offer.is_idle() && self.begin_offer(transport)
+    }
+
     pub(in crate::shell) fn begin_offer(&mut self, transport: PairingTransportMode) -> bool {
-        if self.offer.is_loading() {
+        self.select_transport(transport);
+        if self.in_flight.is_some() {
             return false;
         }
         self.generation = self.generation.wrapping_add(1);
-        self.requested = Some(transport);
+        self.in_flight = Some((transport, self.generation));
         self.offer = Load::Loading;
         true
     }
 
-    /// 断开/新连接后不再展示上一连接的凭据。
     pub(in crate::shell) fn reset_offer(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.requested = None;
+        self.desired = None;
+        self.in_flight = None;
         self.offer = Load::Idle;
     }
 
-    /// 载荷回包必须与当前传输模式一致。
     pub(in crate::shell) fn accept(&mut self, offer: super::PairingOffer) -> bool {
-        if self.offer.is_loading() && self.requested == Some(offer.offer.transport) {
+        if self.offer.is_loading() && self.desired == Some(offer.offer.transport) {
             self.offer = Load::Ready(offer);
             true
         } else {

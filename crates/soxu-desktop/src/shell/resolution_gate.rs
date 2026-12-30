@@ -7,7 +7,11 @@ use crate::daemon::UiTransportError;
 
 impl WorkbenchShell {
     /// 返回是否丢弃该结局，以及是否为静默周期探测。
-    pub(super) fn resolution_gate(&self, resolution: &RequestResolution, cx: &App) -> (bool, bool) {
+    pub(super) fn resolution_gate(
+        &mut self,
+        resolution: &RequestResolution,
+        cx: &mut Context<Self>,
+    ) -> (bool, bool) {
         let context = resolution.context.as_ref();
         let quiet = matches!(
             context,
@@ -19,8 +23,21 @@ impl WorkbenchShell {
                     || !self.overlay_host.read(cx).current_diagnostics(context)
             }
             PendingRequestKind::PairingOffer => {
-                self.daemon.status.state != ConnectionState::Online
-                    || !self.overlay_host.read(cx).current_pairing_request(context)
+                let stale = self.daemon.status.state != ConnectionState::Online
+                    || !self.overlay_host.read(cx).current_pairing_request(context);
+                if stale {
+                    let released = self.overlay_host.update(cx, |host, cx| {
+                        let released = host.release_stale_pairing(context);
+                        if released {
+                            cx.notify();
+                        }
+                        released
+                    });
+                    if released {
+                        self.sync_overlay_data(cx);
+                    }
+                }
+                stale
             }
             _ => false,
         };
