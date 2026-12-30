@@ -2045,7 +2045,7 @@ mod request_validation_tests {
             &root.join("repo"),
         ));
         assert!(!workspace_isolation_permits(
-            &Path::new("/work/repo/.git/sub"),
+            Path::new("/work/repo/.git/sub"),
             source,
             git_dir,
             common,

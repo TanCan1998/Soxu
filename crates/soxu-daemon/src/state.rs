@@ -329,6 +329,11 @@ pub(crate) fn assert_event_order_lock_not_held(what: &str) {
     );
 }
 
+#[cfg(test)]
+type AutoCheckpointHook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+#[cfg(test)]
+type AutoCheckpointDoneHook = Mutex<Option<Box<dyn FnOnce(bool) + Send>>>;
+
 /// 守护进程共享运行时核心。
 pub struct DaemonState {
     store: Arc<SqliteStore>,
@@ -356,9 +361,9 @@ pub struct DaemonState {
     #[cfg(test)]
     snapshot_publish_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     #[cfg(test)]
-    auto_checkpoint_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    auto_checkpoint_hook: AutoCheckpointHook,
     #[cfg(test)]
-    auto_checkpoint_done_hook: Mutex<Option<Box<dyn FnOnce(bool) + Send>>>,
+    auto_checkpoint_done_hook: AutoCheckpointDoneHook,
     /// 测试注入：Git 写操作执行后的终态操作记录落盘强制失败。
     #[cfg(test)]
     fail_git_terminal_save: AtomicBool,
