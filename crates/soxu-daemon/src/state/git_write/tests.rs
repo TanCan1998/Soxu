@@ -1,5 +1,5 @@
-//! B3 负向回归：Git 写后复核/终态落盘失败不得误报“未修改”，
-//! 且写入前必须先持久化可恢复 Intent。
+//! B3/B5 负向回归：Git 写后复核/终态落盘失败与 Rewind 观察值漂移不得误报
+//! “未修改”或 Completed，且写入前必须先持久化可恢复 Intent。
 
 use super::*;
 use crate::state::GIT_STATE_DIR_NAME;
@@ -400,5 +400,99 @@ fn rewind_terminal_record_persist_failure_is_partial_with_recoverable_intent() {
     assert_eq!(
         stored.stage,
         GitOperationStage::Rewind(RewindStage::Revalidating)
+    );
+}
+
+#[test]
+fn rewind_observation_drift_is_recorded_as_partial_with_redacted_detail() {
+    use soxu_git::{
+        RewindApplyReport, RewindApplyStatus, RewindChangeKind, RewindObservationDrift,
+        RewindPathOutcome, RewindPathResult, RewindPlan, RewindPlanBindings,
+    };
+
+    let sensitive = "/private-fixture/repo/note.txt";
+    let report = RewindApplyReport {
+        schema_version: 1,
+        operation_id: "op-rewind-drift".to_owned(),
+        plan_digest: "digest".to_owned(),
+        approval_digest: Some("approval".to_owned()),
+        idempotency_key: "idem-rewind-drift".to_owned(),
+        safety_id: Some("safety-drift".to_owned()),
+        safety_durable: true,
+        // 即使上游错误地仍宣称 Completed，守护进程也必须按漂移强制降级。
+        status: RewindApplyStatus::Completed,
+        actions: Vec::new(),
+        paths: vec![RewindPathResult {
+            action_index: 0,
+            path: b"note.txt".to_vec(),
+            change: RewindChangeKind::Replaced,
+            outcome: RewindPathOutcome::Applied,
+            detail: Some(sensitive.to_owned()),
+            observed_after: None,
+        }],
+        head_before: Some("1".repeat(40)),
+        head_after: Some("2".repeat(40)),
+        index_digest_before: Some("3".repeat(64)),
+        index_digest_after: Some("3".repeat(64)),
+        observation_drift: vec![RewindObservationDrift::HeadChanged],
+        started_at: "2026-01-01T00:00:00Z".to_owned(),
+        finished_at: "2026-01-01T00:00:01Z".to_owned(),
+        detail: Some(format!("原始错误：{sensitive}")),
+    };
+    assert_eq!(
+        effective_rewind_status(&report),
+        RewindApplyStatus::PartialNeedsRecovery
+    );
+    let summary = rewind_partial_summary(&report);
+    assert!(summary.contains("HEAD 在应用期间发生变化"), "{summary}");
+    assert!(
+        !summary.contains("private-fixture") && !summary.contains("原始错误"),
+        "漂移摘要不得透传原始详情或路径：{summary}"
+    );
+
+    let plan = RewindPlan {
+        schema_version: 1,
+        operation_id: report.operation_id.clone(),
+        workspace_id: WORKSPACE_ID.to_owned(),
+        session_id: SESSION_ID.to_owned(),
+        actions: Vec::new(),
+        worktree_changes: Vec::new(),
+        index_changes: Vec::new(),
+        blockers: Vec::new(),
+        estimated_safety_bytes: 0,
+        plan_digest: report.plan_digest.clone(),
+        expires_at: Utc::now(),
+        created_at: Utc::now(),
+        bindings: RewindPlanBindings {
+            worktree_root: PathBuf::from("repo"),
+            git_dir: PathBuf::from("repo/.git"),
+            common_dir: PathBuf::from("repo/.git"),
+            directory_identity: Vec::new(),
+            head_ref: Some(b"refs/heads/main".to_vec()),
+            head_oid: report.head_before.clone(),
+            index_digest: report.index_digest_before.clone(),
+            configuration_digest: "config".to_owned(),
+            platform: "test".to_owned(),
+            policy_version: "1".to_owned(),
+        },
+    };
+    let record = build_rewind_record(
+        &plan,
+        Some(&report),
+        Some(ErrorCode::PartialNeedsRecovery),
+        &summary,
+    );
+    assert_eq!(
+        record.stage,
+        GitOperationStage::Rewind(RewindStage::PartialNeedsRecovery),
+        "带漂移的报告绝不能被映射成 Completed"
+    );
+    assert_eq!(record.error_code, Some(ErrorCode::PartialNeedsRecovery));
+    assert_eq!(record.summary, summary);
+    assert!(record.summary.contains("HEAD 在应用期间发生变化"));
+    assert!(
+        !record.summary.contains("private-fixture") && !record.summary.contains("原始错误"),
+        "操作记录只允许固定脱敏详情：{}",
+        record.summary
     );
 }

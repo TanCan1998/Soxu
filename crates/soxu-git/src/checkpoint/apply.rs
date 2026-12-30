@@ -97,10 +97,35 @@ pub struct RewindPathResult {
 pub enum RewindApplyStatus {
     /// 每个动作都达到 Applied/Skipped，且 index 恢复（若有）已核实。
     Completed,
-    /// 至少一条动作失败或结果未知；必须按报告与 Safety 人工收口。
+    /// 至少一条动作失败/结果未知，或应用后 HEAD、主 index、仓库观察值发生漂移或无法复核；
+    /// 必须按报告与 Safety 人工收口，绝不谎报 Completed。
     PartialNeedsRecovery,
     /// 在任何工作树/index 写入之前被拒绝。
     FailedBeforeApply,
+}
+
+/// 应用后仓库级观察值的漂移类别；只携带固定脱敏类别，不包含路径或原始 Git 输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindObservationDrift {
+    /// 应用期间 HEAD 引用或 OID 发生变化。
+    HeadChanged,
+    /// 主 index 最终摘要与预期不符（非计划内恢复或恢复后被改变）。
+    IndexChanged,
+    /// 应用后无法重新采集仓库观察值，HEAD 与主 index 终态未知。
+    Unverified,
+}
+
+impl RewindObservationDrift {
+    /// 固定脱敏详情短语，可安全写入操作记录或返回给宿主。
+    #[must_use]
+    pub const fn detail_zh(self) -> &'static str {
+        match self {
+            Self::HeadChanged => "HEAD 在应用期间发生变化",
+            Self::IndexChanged => "主 index 在应用期间发生变化",
+            Self::Unverified => "应用后无法复核仓库观察值",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +155,9 @@ pub struct RewindApplyReport {
     pub head_after: Option<String>,
     pub index_digest_before: Option<String>,
     pub index_digest_after: Option<String>,
+    /// 应用后观察值漂移/未知的脱敏类别；非空时状态必为 `PartialNeedsRecovery`。
+    #[serde(default)]
+    pub observation_drift: Vec<RewindObservationDrift>,
     pub started_at: String,
     pub finished_at: String,
     pub detail: Option<String>,
@@ -476,6 +504,8 @@ async fn apply(
 
     let mut results: Vec<RewindPathResult> = Vec::new();
     let mut abort: Option<String> = None;
+    // 计划内 RestoreIndex 成功恢复并核实后的目标摘要；None 表示主 index 预期保持不变。
+    let mut expected_index_after: Option<Option<String>> = None;
     for (action_index, scope) in plan.actions.iter().enumerate() {
         if let Some(detail) = abort.as_deref() {
             push_remaining(scope, action_index, plan, &mut results, detail);
@@ -486,7 +516,15 @@ async fn apply(
                 worktree_action(&context, action_index, scope, plan, &mut results).await
             }
             RewindTargetAction::RestoreIndex { .. } => {
-                index_action(&context, action_index, scope, plan, &mut results).await
+                index_action(
+                    &context,
+                    action_index,
+                    scope,
+                    plan,
+                    &mut results,
+                    &mut expected_index_after,
+                )
+                .await
             }
         };
         if stop.is_some() {
@@ -495,16 +533,33 @@ async fn apply(
     }
 
     // 6) 现场复核：超时或中止后同样执行，绝不返回“已取消且未修改”。
+    // HEAD、主 index 或观察值本身漂移/无法复核时强制降级，绝不允许状态仍为 Completed。
     match capture::observation(&context.git, context.root).await {
         Ok(after) => {
-            report.head_after = head_oid(&after);
+            let after_head = head_oid(&after);
+            let after_ref = split_head(&after.head).0;
+            report.head_after = after_head.clone();
             report.index_digest_after = after.index_digest.clone();
-            if report.head_after != report.head_before {
-                report.detail = Some("HEAD 在应用期间发生变化".to_owned());
+            if after_head != report.head_before || after_ref != plan.bindings.head_ref {
+                report
+                    .observation_drift
+                    .push(RewindObservationDrift::HeadChanged);
+            }
+            let expected_index =
+                expected_index_after.unwrap_or_else(|| report.index_digest_before.clone());
+            if after.index_digest != expected_index {
+                report
+                    .observation_drift
+                    .push(RewindObservationDrift::IndexChanged);
             }
         }
-        Err(error) => {
-            report.detail = Some(format!("应用后无法复核仓库观察值：{error}"));
+        Err(_) => {
+            // 复核失败时不得沿用应用前的值伪装“一致”，明确置为未知并强制部分完成。
+            report.head_after = None;
+            report.index_digest_after = None;
+            report
+                .observation_drift
+                .push(RewindObservationDrift::Unverified);
         }
     }
     for result in &mut results {
@@ -514,13 +569,26 @@ async fn apply(
     }
     report.paths = results;
     report.actions = summarize(plan, &report.paths);
-    report.status = if report.actions.iter().all(|action| {
+    let actions_clean = report.actions.iter().all(|action| {
         action.status == RewindApplyStatus::Completed && action.failed == 0 && action.unknown == 0
-    }) {
-        RewindApplyStatus::Completed
+    });
+    if actions_clean && report.observation_drift.is_empty() {
+        report.status = RewindApplyStatus::Completed;
     } else {
-        RewindApplyStatus::PartialNeedsRecovery
-    };
+        report.status = RewindApplyStatus::PartialNeedsRecovery;
+    }
+    if !report.observation_drift.is_empty() {
+        let drift = report
+            .observation_drift
+            .iter()
+            .map(|item| item.detail_zh())
+            .collect::<Vec<_>>()
+            .join("；");
+        report.detail = Some(match report.detail.take() {
+            Some(existing) => format!("{existing}；{drift}"),
+            None => drift,
+        });
+    }
     if let Some(detail) = abort {
         report.detail = Some(match report.detail {
             Some(existing) => format!("{existing}；{detail}"),
@@ -548,6 +616,7 @@ fn skeleton(plan: &RewindPlan, ticket: &RewindApprovalTicket) -> RewindApplyRepo
         head_after: None,
         index_digest_before: None,
         index_digest_after: None,
+        observation_drift: Vec::new(),
         started_at: stamp.clone(),
         finished_at: stamp,
         detail: None,
@@ -1320,6 +1389,7 @@ async fn index_action(
     scope: &RewindActionScope,
     plan: &RewindPlan,
     results: &mut Vec<RewindPathResult>,
+    expected_index_after: &mut Option<Option<String>>,
 ) -> Option<String> {
     let RewindTargetAction::RestoreIndex { safety_id } = &scope.action else {
         return Some("动作与恢复域不一致".to_owned());
@@ -1365,7 +1435,11 @@ async fn index_action(
     }
     let outcome = match write_index(context, backup.as_deref()) {
         Ok(()) => match main_index_digest(context).await {
-            Ok(current) if current == record.before.index_digest => Attempt::applied(None),
+            Ok(current) if current == record.before.index_digest => {
+                // 仅当计划内恢复已写入且复核一致时，才允许最终摘要偏离应用前的值。
+                *expected_index_after = Some(record.before.index_digest.clone());
+                Attempt::applied(None)
+            }
             Ok(_) => Attempt::failed("index 恢复后复核摘要不一致"),
             Err(detail) => Attempt::failed(detail),
         },

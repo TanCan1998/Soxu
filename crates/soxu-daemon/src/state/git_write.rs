@@ -561,6 +561,36 @@ fn rewind_stage(status: soxu_git::RewindApplyStatus) -> RewindStage {
     }
 }
 
+/// 报告若携带任何应用后漂移/未知类别，强制按部分完成映射，绝不产出 Completed。
+fn effective_rewind_status(report: &soxu_git::RewindApplyReport) -> soxu_git::RewindApplyStatus {
+    if report.status == soxu_git::RewindApplyStatus::Completed
+        && !report.observation_drift.is_empty()
+    {
+        soxu_git::RewindApplyStatus::PartialNeedsRecovery
+    } else {
+        report.status
+    }
+}
+
+/// 只使用固定脱敏短语拼接漂移详情，绝不透传路径或原始 Git 输出。
+fn rewind_observation_drift_detail(report: &soxu_git::RewindApplyReport) -> Option<String> {
+    let mut parts: Vec<&'static str> = Vec::new();
+    for drift in &report.observation_drift {
+        let detail = drift.detail_zh();
+        if !parts.contains(&detail) {
+            parts.push(detail);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("；"))
+}
+
+fn rewind_partial_summary(report: &soxu_git::RewindApplyReport) -> String {
+    match rewind_observation_drift_detail(report) {
+        Some(detail) => format!("Rewind 部分完成，仓库观察值漂移或无法复核：{detail}"),
+        None => "Rewind 部分完成，需要按 Safety 人工收口".to_owned(),
+    }
+}
+
 fn safety_handle(report: &soxu_git::RewindApplyReport) -> Option<SafetySnapshotHandle> {
     let safety_id = report.safety_id.as_ref()?;
     let durable = report.safety_durable;
@@ -600,7 +630,7 @@ fn build_rewind_record(
     let mut stage = RewindStage::FailedBeforeApply;
     let mut safety = None;
     if let Some(report) = report {
-        stage = rewind_stage(report.status);
+        stage = rewind_stage(effective_rewind_status(report));
         safety = safety_handle(report);
         for path in &report.paths {
             let is_index = plan.actions.get(path.action_index).is_some_and(|scope| {
@@ -1069,7 +1099,7 @@ impl DaemonState {
 
         let (record, failure_error) = match execution {
             Ok(Ok(report)) => {
-                let stage = report.status;
+                let stage = effective_rewind_status(&report);
                 match stage {
                     soxu_git::RewindApplyStatus::Completed => {
                         let record = build_rewind_record(
@@ -1081,16 +1111,17 @@ impl DaemonState {
                         (record, None)
                     }
                     soxu_git::RewindApplyStatus::PartialNeedsRecovery => {
+                        let summary = rewind_partial_summary(&report);
                         let error = sanitized_error(
                             ErrorCode::PartialNeedsRecovery,
-                            "Rewind 仅部分完成，需要按 Safety 人工收口",
+                            &summary,
                             "请通过操作状态查询逐路径结果并依据 Safety 快照恢复",
                         );
                         let record = build_rewind_record(
                             &stored.plan,
                             Some(&report),
                             Some(ErrorCode::PartialNeedsRecovery),
-                            "Rewind 部分完成，需要按 Safety 人工收口",
+                            &summary,
                         );
                         (record, Some(error))
                     }
