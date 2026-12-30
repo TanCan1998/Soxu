@@ -684,42 +684,71 @@ impl DaemonState {
                 agent.driver_error(&DriverError::Unsupported("缺少 Antigravity 私有启动资产"))
             );
         }
-        let target = self.native_target(runtime, &session.target, guard)?;
-        let prompt = input.prompt(Some(target.directory()))?;
-        let mut request = RunRequest::new(target, prompt);
-        request.permission = run_permission(session.permission)
+        let permission = run_permission(session.permission)
             .ok_or_else(|| agent.driver_error(&DriverError::Unsupported("permission")))?;
         let mut notices = Vec::new();
         let (model, thinking) = self.native_model_controls(agent, &session, &mut notices)?;
-        request.model = model.clone();
-        request.thinking = thinking.map(thinking_arg).map(str::to_owned);
-        if let Some(id) = &session.native_session_id {
-            request.session = SessionMode::Resume(id.into());
-        }
         let turn_index = self
             .store
             .next_turn_index(&session.session_id)
             .map_err(internal_err)?;
-        let assets = if let Some(guard) = guard {
-            let verify = || -> anyhow::Result<_> {
-                if agent == NativeAgent::Antigravity {
-                    crate::antigravity::verify_config_layout(guard)?;
-                }
-                Ok(guard.hold_launch_assets(request.target.directory())?)
+        let launch = |target: RunTarget, worktree: Option<&soxu_magpie::WorktreeDirectory>| {
+            let prompt = input.prompt(Some(target.directory()))?;
+            let mut request = RunRequest::new(target, prompt);
+            request.permission = permission;
+            request.model = model.clone();
+            request.thinking = thinking.map(thinking_arg).map(str::to_owned);
+            if let Some(id) = &session.native_session_id {
+                request.session = SessionMode::Resume(id.into());
+            }
+            let assets = if let Some(guard) = guard {
+                let verify = || -> anyhow::Result<_> {
+                    if agent == NativeAgent::Antigravity {
+                        crate::antigravity::verify_config_layout(guard)?;
+                    }
+                    Ok(guard.hold_launch_assets(request.target.directory())?)
+                };
+                verify().map_err(|_| {
+                    turn_error(
+                        ErrorCode::DriverUnavailable,
+                        "原生启动资产或快聊目录未通过可信校验",
+                        "请恢复宿主声明的可信资产，并检查隔离目录是否被替换",
+                    )
+                })?
+            } else {
+                Vec::new()
             };
-            verify().map_err(|_| {
-                turn_error(
-                    ErrorCode::DriverUnavailable,
-                    "原生启动资产或快聊目录未通过可信校验",
-                    "请恢复宿主声明的可信资产，并检查隔离目录是否被替换",
-                )
-            })?
-        } else {
-            Vec::new()
+            if let Some(directory) = worktree {
+                directory.recheck().map_err(|_| invalid_directory())?;
+                request.target = RunTarget::Directory(directory.anchored_path());
+            }
+            driver
+                .start_with_assets(request, assets)
+                .map_err(|error| agent.driver_error(&error))
         };
-        let turn = driver
-            .start_with_assets(request, assets)
-            .map_err(|error| agent.driver_error(&error))?;
+        let workspace = if let SessionTarget::Workspace { workspace_id } = &session.target {
+            self.store
+                .get_workspace(workspace_id)
+                .map_err(internal_err)?
+        } else {
+            None
+        };
+        let turn = if let Some(workspace) = workspace
+            .filter(|workspace| matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. }))
+        {
+            self.with_verified_worktree(
+                &workspace.workspace_id,
+                &workspace.display_path,
+                |directory| {
+                    launch(
+                        RunTarget::Directory(directory.path().to_path_buf()),
+                        Some(directory),
+                    )
+                },
+            )?
+        } else {
+            launch(self.native_target(runtime, &session.target, guard)?, None)?
+        };
 
         session.lifecycle = TurnLifecycleState::Running;
         session.bucket = WorkspaceBucket::Running;

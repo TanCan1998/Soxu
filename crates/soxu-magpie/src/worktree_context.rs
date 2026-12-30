@@ -25,6 +25,17 @@ pub enum WorktreeContext {
     },
 }
 
+impl WorktreeContext {
+    /// 生成宿主刚复核过的确切清单字节，不从可能已被替换的文件推导期待值。
+    #[must_use]
+    pub fn expected_manifest(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Prepared { servers, .. } => Some(manifest_bytes(servers)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorktreeContextError {
     #[error("无法确认工作区目录身份")]
@@ -211,13 +222,7 @@ pub fn prepare_worktree_context(
     if !cfg!(any(windows, target_os = "linux")) {
         return Err(WorktreeContextError::UnsafeDirectory);
     }
-    let mut bytes = serde_json::to_vec_pretty(&ContextManifest {
-        version: 1,
-        worktree_root: ".",
-        servers: &servers,
-    })
-    .expect("上下文清单仅含固定的可序列化字段");
-    bytes.push(b'\n');
+    let bytes = manifest_bytes(&servers);
     #[cfg(windows)]
     let _git_file = lock_windows_git_file(root)?;
     publish_manifest(root, &bytes)?;
@@ -225,6 +230,17 @@ pub fn prepare_worktree_context(
         manifest: root.path().join(WORKTREE_CONTEXT_FILE),
         servers,
     })
+}
+
+fn manifest_bytes(servers: &[WorktreeContextServer]) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec_pretty(&ContextManifest {
+        version: 1,
+        worktree_root: ".",
+        servers,
+    })
+    .expect("上下文清单仅含固定的可序列化字段");
+    bytes.push(b'\n');
+    bytes
 }
 
 #[cfg(windows)]

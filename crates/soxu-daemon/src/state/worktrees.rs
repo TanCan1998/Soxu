@@ -1,16 +1,16 @@
 //! 已检出 Worktree 的宿主登记与 direct MCP 上下文准备。
-//! 只读原生会话由 `native.rs` 在首轮、续接与 FIFO 出队前调用 `resolve_ready_worktree_dir` 复核。
+//! 首轮、续接与 FIFO 出队共用原生启动门禁。
 
-use super::{DaemonState, internal_err, lock_err};
+use super::{DaemonState, internal_err, lock_err, worktrees_manifest::CheckedWorktree};
 use anyhow::{Result, anyhow, ensure};
 use soxu_git::{CheckoutStatus, GitProbe, WorktreeHead, WorktreeRegistrationCoordinator};
 use soxu_magpie::{
-    EnvironmentMode, WORKTREE_CONTEXT_FILE, WorktreeContext, WorktreeContextError,
-    WorktreeDirectory, prepare_worktree_context,
+    EnvironmentMode, WorktreeContext, WorktreeContextError, WorktreeDirectory,
+    prepare_worktree_context,
 };
 use soxu_protocol::{ActionableError, ErrorCode, WorkspaceIsolation, WorkspaceSummary};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeMap, sync::Mutex};
 
 /// 宿主授权的一次接入请求。路径和协调域由本机可信调用方指定。
 pub struct WorktreeAdmissionRequest<'a> {
@@ -34,6 +34,37 @@ pub enum WorktreeAdmission {
     },
 }
 
+pub(super) enum WorktreeLifecycle {
+    Preparing,
+    Ready(CheckedWorktree),
+    NeedsRecovery,
+    Starting,
+}
+
+struct Preparation<'a> {
+    states: &'a Mutex<BTreeMap<String, WorktreeLifecycle>>,
+    id: String,
+}
+
+impl Drop for Preparation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut states) = self.states.lock()
+            && matches!(states.get(&self.id), Some(WorktreeLifecycle::Preparing))
+        {
+            states.insert(self.id.clone(), WorktreeLifecycle::NeedsRecovery);
+        }
+    }
+}
+
+fn damaged(summary: &str) -> ActionableError {
+    ActionableError::new(
+        ErrorCode::WorkspaceDamaged,
+        summary,
+        "无法启动该工作区下的原生对话",
+        "请重新核验工作区并重试上下文准备",
+    )
+}
+
 impl DaemonState {
     /// 重验 Git 注册与检出后登记工作区。Git 结果与路由准备各自留痕。
     pub async fn admit_worktree(
@@ -49,6 +80,10 @@ impl DaemonState {
             ensure!(
                 old.project_id == workspace.project_id,
                 "工作区请求的项目已绑定"
+            );
+            ensure!(
+                !old.needs_recovery,
+                "待恢复 Worktree 只能通过 retry_worktree_context 复核"
             );
         }
         let workspace = old.clone().unwrap_or(workspace);
@@ -92,10 +127,7 @@ impl DaemonState {
                 "工作区请求的目标已绑定"
             );
         }
-        self.worktree_ready
-            .lock()
-            .map_err(|_| lock_err("worktree_ready"))?
-            .remove(&workspace_id);
+        let _preparation = self.begin_worktree_preparation(&workspace_id)?;
 
         let project = self
             .store
@@ -136,6 +168,20 @@ impl DaemonState {
         )
     }
 
+    fn begin_worktree_preparation(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Preparation<'_>, ActionableError> {
+        self.worktree_lifecycle
+            .lock()
+            .map_err(|_| lock_err("worktree lifecycle"))?
+            .insert(workspace_id.to_owned(), WorktreeLifecycle::Preparing);
+        Ok(Preparation {
+            states: &self.worktree_lifecycle,
+            id: workspace_id.to_owned(),
+        })
+    }
+
     fn prepare_admitted_worktree(
         &self,
         root: WorktreeDirectory,
@@ -150,24 +196,31 @@ impl DaemonState {
             None
         };
         let preparation =
-            prepare_worktree_context(&root, mode, magpie_config_dir.or(discovered_dir.as_deref()));
+            prepare_worktree_context(&root, mode, magpie_config_dir.or(discovered_dir.as_deref()))
+                .and_then(|context| {
+                    CheckedWorktree::capture(root, &context).map(|checked| (context, checked))
+                });
         if let Err(error) = &preparation {
-            // 错误类型仅包含稳定类别，无配置内容和绝对路径。
             tracing::warn!(%error, "Worktree 上下文准备失败，保留检出及工作区登记，等待复核");
         }
         workspace.needs_recovery = preparation.is_err();
         workspace.recovery_reason = preparation.as_ref().err().map(ToString::to_string);
         workspace.updated_at = chrono::Utc::now();
+        let mut lifecycle = self
+            .worktree_lifecycle
+            .lock()
+            .map_err(|_| lock_err("worktree lifecycle"))?;
         self.persist_workspace(workspace.clone())?;
+        let id = workspace.workspace_id.clone();
         match preparation {
-            Ok(context) => {
-                self.worktree_ready
-                    .lock()
-                    .map_err(|_| lock_err("worktree_ready"))?
-                    .insert(workspace.workspace_id.clone(), root);
+            Ok((context, checked)) => {
+                lifecycle.insert(id, WorktreeLifecycle::Ready(checked));
                 Ok(WorktreeAdmission::Ready { workspace, context })
             }
-            Err(error) => Ok(WorktreeAdmission::ContextFailed { workspace, error }),
+            Err(error) => {
+                lifecycle.insert(id, WorktreeLifecycle::NeedsRecovery);
+                Ok(WorktreeAdmission::ContextFailed { workspace, error })
+            }
         }
     }
 
@@ -207,66 +260,73 @@ impl DaemonState {
         workspace_id: &str,
         expected_display_path: &str,
     ) -> Result<PathBuf, ActionableError> {
-        let damaged = |summary| {
-            ActionableError::new(
-                ErrorCode::WorkspaceDamaged,
-                summary,
-                "无法启动该工作区下的原生对话",
-                "请重新核验工作区并重试上下文准备",
-            )
-        };
-        let ready = self
-            .worktree_ready
+        self.with_verified_worktree(workspace_id, expected_display_path, |directory| {
+            Ok(directory.path().to_path_buf())
+        })
+    }
+
+    /// 锁序：原生 active → Worktree 生命周期 → 存储/事件。接入复核从不申请 active；
+    /// 本闭包只负责校验、派生，不得重入工作树/编排器或启动事件回调。
+    pub(super) fn with_verified_worktree<T>(
+        &self,
+        workspace_id: &str,
+        expected_display_path: &str,
+        launch: impl FnOnce(&WorktreeDirectory) -> Result<T, ActionableError>,
+    ) -> Result<T, ActionableError> {
+        let mut lifecycle = self
+            .worktree_lifecycle
             .lock()
-            .map_err(|_| lock_err("worktree_ready"))?;
-        let directory = ready
-            .get(workspace_id)
-            .ok_or_else(|| damaged("Worktree 尚未通过宿主接入复核"))?;
-        directory
-            .recheck()
-            .map_err(|_| damaged("Worktree 目录复核未通过"))?;
-        if directory.path() != Path::new(expected_display_path) {
-            return Err(damaged("Worktree 目录与持久化路径不一致"));
+            .map_err(|_| lock_err("worktree lifecycle"))?;
+        let Some(slot @ WorktreeLifecycle::Ready(_)) = lifecycle.get_mut(workspace_id) else {
+            return Err(damaged("Worktree 尚未通过宿主接入复核"));
+        };
+        let WorktreeLifecycle::Ready(checked) =
+            std::mem::replace(slot, WorktreeLifecycle::Starting)
+        else {
+            return Err(damaged("Worktree 尚未通过宿主接入复核"));
+        };
+        let workspace = self.store.get_workspace(workspace_id).map_err(internal_err);
+        // 复核失败与启动使用同一生命周期门禁。
+        let valid_workspace = workspace.as_ref().is_ok_and(|workspace| {
+            workspace.as_ref().is_some_and(|workspace| {
+                !workspace.archived
+                    && !workspace.needs_recovery
+                    && workspace.display_path == expected_display_path
+            })
+        });
+        if valid_workspace
+            && checked.directory.path() == Path::new(expected_display_path)
+            && let Ok(_manifest) = checked.recheck()
+        {
+            let result = launch(&checked.directory);
+            *slot = WorktreeLifecycle::Ready(checked);
+            return result;
         }
-
-        // 运行时发现可能在启动后发生变化，不能只依赖启动时的 Magpie 标记。
-        let manifest = directory.anchored_path().join(WORKTREE_CONTEXT_FILE);
-        match fs::symlink_metadata(manifest) {
-            Ok(metadata) if is_link_or_reparse_point(&metadata) => {
-                return Err(damaged("Worktree 上下文清单不能是符号链接或重解析点"));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(damaged("无法复核 Worktree 上下文清单")),
+        *slot = WorktreeLifecycle::NeedsRecovery;
+        let reason = "Worktree 目录或直连清单不再匹配接入复核快照";
+        if let Some(mut workspace) = workspace?
+            && !workspace.archived
+            && !workspace.needs_recovery
+        {
+            workspace.needs_recovery = true;
+            workspace.recovery_reason = Some(reason.to_owned());
+            workspace.updated_at = chrono::Utc::now();
+            self.persist_workspace(workspace)?;
         }
-
-        Ok(directory.path().to_path_buf())
+        Err(damaged(reason))
     }
 
     pub(super) fn worktree_directory_ready(
         &self,
         workspace_id: &str,
     ) -> Result<bool, ActionableError> {
-        Ok(self
-            .worktree_ready
+        let lifecycle = self
+            .worktree_lifecycle
             .lock()
-            .map_err(|_| lock_err("worktree_ready"))?
-            .get(workspace_id)
-            .is_some_and(|directory| directory.recheck().is_ok()))
-    }
-}
-
-fn is_link_or_reparse_point(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_type().is_symlink()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
+            .map_err(|_| lock_err("worktree lifecycle"))?;
+        Ok(
+            matches!(lifecycle.get(workspace_id), Some(WorktreeLifecycle::Ready(checked)) if checked.recheck().is_ok()),
+        )
     }
 }
 
@@ -537,8 +597,13 @@ mod tests {
     use soxu_protocol::WorkspaceBucket;
     use std::fs;
 
-    #[test]
-    fn verified_directory_fixture_only_becomes_ready_after_context_preparation() {
+    fn worktree_fixture() -> (
+        tempfile::TempDir,
+        DaemonState,
+        PathBuf,
+        PathBuf,
+        WorkspaceSummary,
+    ) {
         let fixture = tempfile::tempdir().expect("夹具操作应成功");
         // `WorktreeDirectory::open` 会拒绝含链接的祖先，Unix 上的夹具根须取自真实路径。
         #[cfg(unix)]
@@ -555,8 +620,6 @@ mod tests {
             br#"{"mcpHub":false,"mcp":[{"name":"aoci"}]}"#,
         )
         .expect("夹具操作应成功");
-        let manifest = target.join(WORKTREE_CONTEXT_FILE);
-        fs::write(&manifest, b"user file").expect("夹具操作应成功");
         let workspace_id = "worktree:fixture";
         let state = DaemonState::open_with_environment(
             None,
@@ -587,6 +650,119 @@ mod tests {
             recovery_reason: None,
             updated_at: chrono::Utc::now(),
         };
+        (fixture, state, target, magpie, workspace)
+    }
+
+    fn prepare_fixture(state: &DaemonState, target: &Path, workspace: WorkspaceSummary) {
+        let _preparation = state
+            .begin_worktree_preparation(&workspace.workspace_id)
+            .expect("开始复核");
+        assert!(matches!(
+            state
+                .prepare_admitted_worktree(
+                    WorktreeDirectory::open(target).expect("可信根"),
+                    workspace,
+                    EnvironmentMode::MagpieManaged,
+                    None
+                )
+                .expect("复核"),
+            WorktreeAdmission::Ready { .. }
+        ));
+    }
+
+    #[test]
+    fn replaced_or_missing_manifest_moves_worktree_to_recovery() {
+        for replace in [false, true] {
+            let (_fixture, state, target, _magpie, workspace) = worktree_fixture();
+            prepare_fixture(&state, &target, workspace.clone());
+            let manifest = target.join(WORKTREE_CONTEXT_FILE);
+            fs::remove_file(&manifest).expect("移除清单夹具");
+            if replace {
+                fs::write(&manifest, b"ordinary replacement").expect("普通文件替换");
+            }
+            let error = state
+                .with_verified_worktree(
+                    &workspace.workspace_id,
+                    &workspace.display_path,
+                    |_| -> Result<(), ActionableError> {
+                        panic!("漂移后不得执行启动闭包")
+                    },
+                )
+                .expect_err("复核必须拒绝");
+            assert_eq!(error.code, ErrorCode::WorkspaceDamaged);
+            assert!(
+                state
+                    .store
+                    .get_workspace(&workspace.workspace_id)
+                    .expect("持久摘要")
+                    .expect("工作区")
+                    .needs_recovery
+            );
+        }
+    }
+
+    #[test]
+    fn preparation_and_spawn_are_serialized_by_the_same_gate() {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+        let (_fixture, state, target, _magpie, workspace) = worktree_fixture();
+        prepare_fixture(&state, &target, workspace.clone());
+        let state = Arc::new(state);
+        let copy = Arc::clone(&state);
+        let id = workspace.workspace_id.clone();
+        let path = workspace.display_path.clone();
+        let (launching, launched) = mpsc::channel();
+        let (done, release) = mpsc::channel();
+        let launcher = std::thread::spawn(move || {
+            copy.with_verified_worktree(&id, &path, |_| {
+                launching.send(()).expect("进入派生");
+                release
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("有界派生许可");
+                Ok(())
+            })
+        });
+        launched
+            .recv_timeout(Duration::from_secs(5))
+            .expect("准备派生");
+        assert!(
+            matches!(
+                state.worktree_lifecycle.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "派生期间不得释放门禁给并发复核"
+        );
+        done.send(()).expect("允许运行");
+        launcher.join().expect("等待派生完成").expect("通过门禁");
+        let preparation = state
+            .begin_worktree_preparation(&workspace.workspace_id)
+            .expect("开始再次复核");
+        assert_eq!(
+            state
+                .with_verified_worktree(
+                    &workspace.workspace_id,
+                    &workspace.display_path,
+                    |_| Ok(())
+                )
+                .expect_err("准备中拒绝启动")
+                .code,
+            ErrorCode::WorkspaceDamaged
+        );
+        drop(preparation);
+        assert!(
+            !state
+                .worktree_directory_ready(&workspace.workspace_id)
+                .expect("已取消复核不可启动")
+        );
+    }
+
+    #[test]
+    fn verified_directory_fixture_only_becomes_ready_after_context_preparation() {
+        let (fixture, state, target, magpie, workspace) = worktree_fixture();
+        let fixture_root = fixture.path().canonicalize().expect("可信夹具根");
+        let manifest = target.join(WORKTREE_CONTEXT_FILE);
+        fs::write(&manifest, b"user file").expect("冲突夹具");
+        let workspace_id = workspace.workspace_id.clone();
         let WorktreeAdmission::ContextFailed {
             workspace,
             error: WorktreeContextError::Conflict,
@@ -604,7 +780,7 @@ mod tests {
         assert!(workspace.needs_recovery);
         assert_eq!(
             state
-                .require_workspace_for_session(workspace_id)
+                .require_workspace_for_session(&workspace_id)
                 .expect_err("工作区会话应被拒绝")
                 .code,
             ErrorCode::WorkspaceDamaged
@@ -631,7 +807,7 @@ mod tests {
             state.snapshot().expect("夹具操作应成功").workspaces.len(),
             1
         );
-        assert!(state.require_workspace_for_session(workspace_id).is_ok());
+        assert!(state.require_workspace_for_session(&workspace_id).is_ok());
         assert!(manifest.is_file(), "自动发现的 direct MCP 应生成清单");
 
         let standalone_root = fixture_root.join("standalone");

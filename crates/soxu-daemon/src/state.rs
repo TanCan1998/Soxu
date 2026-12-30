@@ -49,6 +49,7 @@ mod native_projection;
 mod privacy;
 mod registry;
 mod worktrees;
+mod worktrees_manifest;
 
 pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest};
 
@@ -337,7 +338,7 @@ pub struct DaemonState {
     workspace_lifecycle: Mutex<()>,
     registry_probe: Arc<RegistryProbe>,
     worktree_admission_lock: tokio::sync::Mutex<()>,
-    worktree_ready: Mutex<BTreeMap<String, soxu_magpie::WorktreeDirectory>>,
+    worktree_lifecycle: Mutex<BTreeMap<String, worktrees::WorktreeLifecycle>>,
     daemon_fingerprint: String,
     magpie_detected: bool,
     require_auth_for_all: bool,
@@ -656,7 +657,7 @@ impl DaemonState {
             workspace_lifecycle: Mutex::new(()),
             registry_probe: Arc::new(RegistryProbe::default()),
             worktree_admission_lock: tokio::sync::Mutex::new(()),
-            worktree_ready: Mutex::new(BTreeMap::new()),
+            worktree_lifecycle: Mutex::new(BTreeMap::new()),
             daemon_fingerprint,
             magpie_detected,
             require_auth_for_all,
