@@ -21,7 +21,7 @@ impl CheckedWorktree {
         directory: WorktreeDirectory,
         context: &WorktreeContext,
     ) -> Result<Self, WorktreeContextError> {
-        let expected = context.expected_manifest();
+        let expected = context.expected_manifest()?;
         directory.recheck()?;
         let actual = read_manifest(&directory, false)?;
         let seal = match (expected, actual) {

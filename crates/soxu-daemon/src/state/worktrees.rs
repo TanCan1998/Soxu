@@ -1,16 +1,24 @@
 //! 已检出 Worktree 的宿主登记与 direct MCP 上下文准备。
 //! 首轮、续接与 FIFO 出队共用原生启动门禁。
 
-use super::{DaemonState, internal_err, lock_err, worktrees_manifest::CheckedWorktree};
+use super::{
+    DaemonState, assert_event_order_lock_not_held, internal_err, lock_err,
+    worktrees_manifest::CheckedWorktree,
+};
 use anyhow::{Result, anyhow, ensure};
 use soxu_git::{CheckoutStatus, GitProbe, WorktreeHead, WorktreeRegistrationCoordinator};
 use soxu_magpie::{
     EnvironmentMode, WorktreeContext, WorktreeContextError, WorktreeDirectory,
     prepare_worktree_context,
 };
-use soxu_protocol::{ActionableError, ErrorCode, WorkspaceIsolation, WorkspaceSummary};
+use soxu_protocol::{
+    ActionableError, ErrorCode, StateSnapshot, WorkspaceIsolation, WorkspaceSummary,
+};
 use std::path::{Path, PathBuf};
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard},
+};
 
 /// 宿主授权的一次接入请求。路径和协调域由本机可信调用方指定。
 pub struct WorktreeAdmissionRequest<'a> {
@@ -41,6 +49,30 @@ pub(super) enum WorktreeLifecycle {
     Starting,
 }
 
+/// 事务前采集的只读视图。持有门禁使复核代次在快照发布之前保持稳定。
+pub(super) struct WorktreeSnapshot<'a> {
+    _lifecycle: MutexGuard<'a, BTreeMap<String, WorktreeLifecycle>>,
+    ready: BTreeMap<String, PathBuf>,
+}
+
+impl WorktreeSnapshot<'_> {
+    pub(super) fn apply(&self, snapshot: &mut StateSnapshot) {
+        for workspace in &mut snapshot.workspaces {
+            if matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
+                && !workspace.needs_recovery
+                && self
+                    .ready
+                    .get(&workspace.workspace_id)
+                    .map(PathBuf::as_path)
+                    != Some(Path::new(&workspace.display_path))
+            {
+                workspace.needs_recovery = true;
+                workspace.recovery_reason = Some("Worktree 需要重新通过宿主接入复核".to_owned());
+            }
+        }
+    }
+}
+
 struct Preparation<'a> {
     states: &'a Mutex<BTreeMap<String, WorktreeLifecycle>>,
     id: String,
@@ -48,6 +80,7 @@ struct Preparation<'a> {
 
 impl Drop for Preparation<'_> {
     fn drop(&mut self) {
+        assert_event_order_lock_not_held("Worktree 准备收尾");
         if let Ok(mut states) = self.states.lock()
             && matches!(states.get(&self.id), Some(WorktreeLifecycle::Preparing))
         {
@@ -172,6 +205,7 @@ impl DaemonState {
         &self,
         workspace_id: &str,
     ) -> Result<Preparation<'_>, ActionableError> {
+        assert_event_order_lock_not_held("Worktree 开始复核");
         self.worktree_lifecycle
             .lock()
             .map_err(|_| lock_err("worktree lifecycle"))?
@@ -206,6 +240,7 @@ impl DaemonState {
         workspace.needs_recovery = preparation.is_err();
         workspace.recovery_reason = preparation.as_ref().err().map(ToString::to_string);
         workspace.updated_at = chrono::Utc::now();
+        assert_event_order_lock_not_held("Worktree 登记复核结果");
         let mut lifecycle = self
             .worktree_lifecycle
             .lock()
@@ -273,6 +308,7 @@ impl DaemonState {
         expected_display_path: &str,
         launch: impl FnOnce(&WorktreeDirectory) -> Result<T, ActionableError>,
     ) -> Result<T, ActionableError> {
+        assert_event_order_lock_not_held("Worktree 启动");
         let mut lifecycle = self
             .worktree_lifecycle
             .lock()
@@ -316,10 +352,32 @@ impl DaemonState {
         Err(damaged(reason))
     }
 
+    pub(super) fn worktree_snapshot(&self) -> Result<WorktreeSnapshot<'_>, ActionableError> {
+        assert_event_order_lock_not_held("Worktree 快照采集");
+        let lifecycle = self
+            .worktree_lifecycle
+            .lock()
+            .map_err(|_| lock_err("worktree lifecycle"))?;
+        let ready = lifecycle
+            .iter()
+            .filter_map(|(id, state)| match state {
+                WorktreeLifecycle::Ready(checked) if checked.recheck().is_ok() => {
+                    Some((id.clone(), checked.directory.path().to_path_buf()))
+                }
+                _ => None,
+            })
+            .collect();
+        Ok(WorktreeSnapshot {
+            _lifecycle: lifecycle,
+            ready,
+        })
+    }
+
     pub(super) fn worktree_directory_ready(
         &self,
         workspace_id: &str,
     ) -> Result<bool, ActionableError> {
+        assert_event_order_lock_not_held("Worktree 目录复核");
         let lifecycle = self
             .worktree_lifecycle
             .lock()
@@ -753,6 +811,114 @@ mod tests {
             !state
                 .worktree_directory_ready(&workspace.workspace_id)
                 .expect("已取消复核不可启动")
+        );
+    }
+
+    #[test]
+    fn forget_workspace_and_worktree_launch_and_preparation_finish_without_deadlock() {
+        use crate::scripts::FeatureGate;
+        use soxu_protocol::DaemonFeature;
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, Instant};
+
+        let (_fixture, state, target, _magpie, workspace) = worktree_fixture();
+        prepare_fixture(&state, &target, workspace.clone());
+        let state = state
+            .with_feature_gate(FeatureGate::from_features([
+                DaemonFeature::WorkspaceRegistry,
+            ]))
+            .expect("能力门控");
+        let mut local = workspace.clone();
+        local.workspace_id = "local:forget-concurrent".to_owned();
+        local.project_id = "local-project".to_owned();
+        local.project_name = "普通工作区".to_owned();
+        local.display_path = target.to_string_lossy().into_owned();
+        local.isolation = WorkspaceIsolation::Local;
+        state
+            .store
+            .upsert_workspace(&local)
+            .expect("登记普通工作区");
+        let state = Arc::new(state);
+
+        let (entered, entering) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let launcher_state = Arc::clone(&state);
+        let launcher_workspace = workspace.clone();
+        let worktree_id = workspace.workspace_id.clone();
+        let worktree_path = workspace.display_path.clone();
+        let launcher = std::thread::spawn(move || {
+            launcher_state.with_verified_worktree(&worktree_id, &worktree_path, |_| {
+                entered.send(()).expect("进入派生");
+                released
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("有界派生许可");
+                // 原生进程派生期间仍持有 Worktree lifecycle；此处落库并发事件
+                // 正是旧实现与 ForgetWorkspace 写事务互锁的路径。
+                launcher_state.persist_workspace(launcher_workspace)
+            })
+        });
+        entering
+            .recv_timeout(Duration::from_secs(5))
+            .expect("派生已进入");
+
+        let forget_state = Arc::clone(&state);
+        let local_id = local.workspace_id.clone();
+        let (forget_done, forgotten) = mpsc::channel();
+        let forgetter = std::thread::spawn(move || {
+            let result = forget_state.forget_workspace(&local_id);
+            let _ = forget_done.send(result);
+        });
+        // 等 ForgetWorkspace 先持有 workspace_lifecycle，再阻塞于 Worktree 复核门禁。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(
+                state.workspace_lifecycle.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            matches!(
+                state.workspace_lifecycle.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "ForgetWorkspace 应已进入串行边界"
+        );
+        let preparing = {
+            let prepare_state = Arc::clone(&state);
+            let prepare_id = workspace.workspace_id.clone();
+            let (prepared_tx, prepared_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _guard = prepare_state.begin_worktree_preparation(&prepare_id);
+                let _ = prepared_tx.send(());
+                // 保持准备态，直到本阶段结束。
+                std::thread::sleep(Duration::from_millis(220));
+            });
+            prepared_rx
+        };
+
+        release.send(()).expect("放行派生");
+        launcher
+            .join()
+            .expect("回收发动线程")
+            .expect("并发派生落库不得被 ForgetWorkspace 阻塞");
+        forgotten
+            .recv_timeout(Duration::from_secs(5))
+            .expect("ForgetWorkspace 必须在五秒内完成且不得死锁")
+            .expect("移除已登记普通工作区");
+        forgetter.join().expect("回收事务线程");
+        preparing
+            .recv_timeout(Duration::from_secs(5))
+            .expect("并发准备必须完成");
+        assert!(
+            state
+                .store
+                .get_workspace(&local.workspace_id)
+                .expect("读取持久摘要")
+                .is_none(),
+            "事务提交后普通工作区应已移除"
         );
     }
 

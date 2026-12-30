@@ -317,11 +317,11 @@ mod event_order_guard {
     }
 }
 
-/// 供脚本 / 终端域在取自身锁之前自检：禁止在持有事件顺序锁时反向取锁。
+/// 域生命周期在取锁前自检。全局固定从生命周期进入事件顺序锁。
 pub(crate) fn assert_event_order_lock_not_held(what: &str) {
     debug_assert!(
         !event_order_guard::is_held(),
-        "{what} 不得在持有事件顺序锁时调用：order → lifecycle 会与脚本线程形成 ABBA 死锁"
+        "{what} 不得在持有事件顺序锁时获取生命周期锁"
     );
 }
 
@@ -888,11 +888,12 @@ impl DaemonState {
 
     /// 握手时从同一个 SQLite 读事务确定快照与固定头部 `H`。
     pub fn snapshot_with_head(&self) -> Result<(StateSnapshot, u64), ActionableError> {
+        let worktrees = self.worktree_snapshot()?;
         let (mut snapshot, head_seq) = self
             .store
             .snapshot_with_head(self.snapshot_seed()?)
             .map_err(internal_err)?;
-        self.recheck_snapshot_worktrees(&mut snapshot)?;
+        worktrees.apply(&mut snapshot);
         native_projection::redact_snapshot(&mut snapshot);
         Ok((snapshot, head_seq))
     }
@@ -944,22 +945,6 @@ impl DaemonState {
     /// 读取完整状态快照（含 Worktree 宿主复核）。
     pub fn snapshot(&self) -> Result<StateSnapshot, ActionableError> {
         self.snapshot_with_head().map(|(snapshot, _)| snapshot)
-    }
-
-    fn recheck_snapshot_worktrees(
-        &self,
-        snapshot: &mut StateSnapshot,
-    ) -> Result<(), ActionableError> {
-        for workspace in &mut snapshot.workspaces {
-            if matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
-                && !workspace.needs_recovery
-                && !self.worktree_directory_ready(&workspace.workspace_id)?
-            {
-                workspace.needs_recovery = true;
-                workspace.recovery_reason = Some("Worktree 需要重新通过宿主接入复核".to_owned());
-            }
-        }
-        Ok(())
     }
 
     /// 心跳空闲判定只使用持久化快照，避免 Worktree 暂时不可用时周期任务重复失败。

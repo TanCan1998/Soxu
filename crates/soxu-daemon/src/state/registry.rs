@@ -313,6 +313,12 @@ fn untrusted_path_err(raw: &str, error: &WorktreeContextError) -> ActionableErro
             "请修复 Magpie 配置后重试，或改用独立模式启动守护进程",
         )
         .with_diagnostic(format!("probe={status:?}")),
+        WorktreeContextError::ManifestEncoding => ActionableError::new(
+            ErrorCode::InternalError,
+            "无法生成工作区上下文清单",
+            "本次未登记任何项目或工作区，也没有下发事件",
+            "请检查 Magpie 的直连路由声明后重试",
+        ),
     }
 }
 
@@ -892,6 +898,8 @@ impl DaemonState {
         // `workspace_lifecycle` 同时被会话创建 / 脚本运行 / 终端打开持有，
         // 因此快照与随后的事务之间不会有人“插队”启动新的活动对象。
         let activity = self.workspace_activity_snapshot(workspace_id);
+        // 先固定已复核状态，再进入事件顺序锁与 SQLite 事务；闭包只消费视图。
+        let worktrees = self.worktree_snapshot()?;
         let seed = self.snapshot_seed()?;
         self.event_bus.registry_transaction(|conn, events| {
             let workspace = SqliteStore::read_workspace(conn, workspace_id)
@@ -949,7 +957,7 @@ impl DaemonState {
                 );
             }
             let mut snapshot = SqliteStore::read_snapshot(conn, seed).map_err(internal_err)?;
-            self.recheck_snapshot_worktrees(&mut snapshot)?;
+            worktrees.apply(&mut snapshot);
             // 故障注入点：行已删除、事件未写入。
             self.registry_commit_probe()?;
             events.push(
