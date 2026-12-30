@@ -71,7 +71,7 @@ impl DaemonState {
                 limited = true;
                 continue;
             };
-            let Ok(relative) = WorkspaceRelativePath::try_from(path.to_owned()) else {
+            let Some(relative) = symbol_relative_path(path) else {
                 continue;
             };
             if super::privacy::sensitive_path(relative.as_str()) {
@@ -139,6 +139,25 @@ fn symbol_limit(raw: Option<u32>) -> Result<usize, ActionableError> {
             .unwrap_or(MAX_SYMBOL_RESULTS)
             .min(MAX_SYMBOL_RESULTS)),
     }
+}
+
+/// 读取追踪文件前执行与 `WorkspaceSymbolItem.path` 相同的 POSIX 相对路径校验。
+///
+/// 含反斜杠、盘符或任意控制字符（以及空段、`.`、`..`、超长）的路径即使能被
+/// `WorkspaceRelativePath` 接受，也不能作为符号路径回传；提前跳过可避免整次
+/// RPC 在序列化响应时失败。
+fn symbol_relative_path(path: &str) -> Option<WorkspaceRelativePath> {
+    if path.is_empty()
+        || path.len() > soxu_protocol::primitives::WORKSPACE_RELATIVE_PATH_MAX_LEN
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|segment| matches!(segment, "" | "." | ".."))
+    {
+        return None;
+    }
+    WorkspaceRelativePath::try_from(path.to_owned()).ok()
 }
 
 fn symbol_tree_error(error: soxu_git::TreeError) -> ActionableError {
@@ -711,4 +730,47 @@ fn scan_generic(path: &str, text: &str) -> Vec<WorkspaceSymbolItem> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::symbol_relative_path;
+
+    #[test]
+    fn symbol_path_filter_matches_workspace_symbol_item_rules() {
+        let boundary = "a".repeat(1024);
+        let oversized = "a".repeat(1025);
+        for good in [
+            "src/lib.rs",
+            "设计/草案.rs",
+            "a b/.hidden",
+            boundary.as_str(),
+        ] {
+            assert!(symbol_relative_path(good).is_some(), "{good:?} 应被接受");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "src/",
+            "a//b",
+            "src/lib.rs\\",
+            "src\\lib.rs",
+            "\\\\server\\share",
+            "src/a:b",
+            ".",
+            "..",
+            "src/./lib.rs",
+            "src/../../secret",
+            "bad\u{7f}.rs",
+            "src/a\tb",
+            "src/a\nb",
+            "src/a\u{85}b",
+            oversized.as_str(),
+        ] {
+            assert!(
+                symbol_relative_path(bad).is_none(),
+                "{bad:?} 不得进入符号结果"
+            );
+        }
+    }
 }

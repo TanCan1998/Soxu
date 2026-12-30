@@ -14,7 +14,7 @@ use tempfile::TempDir;
 const WORKSPACE_ID: &str = "wks_phase2a_symbols";
 const PROJECT_ID: &str = "project:phase2a_symbols";
 
-fn git_ok(repo: &Path, args: &[&str]) {
+fn git_ok(repo: &Path, args: &[&str]) -> String {
     let program = soxu_git::GitProbe::discover()
         .expect("本机 Git")
         .program()
@@ -34,6 +34,7 @@ fn git_ok(repo: &Path, args: &[&str]) {
         "{args:?} 失败：{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 struct Fixture {
@@ -303,4 +304,96 @@ fn disabled_capability_rejects_before_reading_workspace() {
         .expect_err("未声明能力位必须拒绝");
     assert_eq!(error.code, ErrorCode::Unsupported);
     assert!(error.summary_zh.contains("workspace_symbols"));
+}
+
+#[test]
+fn skips_tracked_paths_with_backslash_or_control_chars_before_reading() {
+    let fixture = Fixture::new(FeatureGate::from_features([
+        DaemonFeature::WorkspaceSymbols,
+    ]));
+
+    // 控制字符路径：Windows 与 Unix 都能创建并被 Git 追踪。
+    let control_name = format!("bad{}.rs", '\u{7f}');
+    std::fs::write(
+        fixture.repo.join(&control_name),
+        "pub fn control_path_symbol() {}\n",
+    )
+    .expect("写入控制字符路径夹具");
+    git_ok(&fixture.repo, &["add", "--", &control_name]);
+    git_ok(&fixture.repo, &["commit", "-m", "add control path fixture"]);
+
+    // 反斜杠索引条目：磁盘上按平台可读取到同内容，但协议符号路径必须拒绝它。
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(fixture.repo.join("bad")).expect("建立夹具目录");
+        std::fs::write(
+            fixture.repo.join("bad").join("name.rs"),
+            "pub fn backslash_path_symbol() {}\n",
+        )
+        .expect("写入反斜杠路径夹具");
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::write(
+            fixture.repo.join("bad\\name.rs"),
+            "pub fn backslash_path_symbol() {}\n",
+        )
+        .expect("写入反斜杠路径夹具");
+    }
+    let blob_source = if cfg!(windows) {
+        "bad/name.rs"
+    } else {
+        "bad\\name.rs"
+    };
+    let blob = git_ok(&fixture.repo, &["hash-object", "-w", "--", blob_source]);
+    git_ok(
+        &fixture.repo,
+        &[
+            "-c",
+            "core.protectNTFS=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},bad\\name.rs"),
+        ],
+    );
+
+    let RpcResultData::WorkspaceSymbols(result) = fixture
+        .symbols(None, Some(200))
+        .expect("非法路径必须提前跳过，不得使整次 RPC 失败")
+    else {
+        panic!("结果类型错误");
+    };
+    assert!(result.symbols.iter().any(|symbol| symbol.name == "Config"));
+    assert!(
+        !result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.name == "control_path_symbol"),
+        "含控制字符路径的符号不得进入结果：{:?}",
+        result.symbols
+    );
+    assert!(
+        !result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.name == "backslash_path_symbol"),
+        "含反斜杠路径的符号不得进入结果：{:?}",
+        result.symbols
+    );
+    serde_json::to_value(&result).expect("符号结果必须可按协议序列化");
+
+    for query in ["control_path_symbol", "backslash_path_symbol"] {
+        let RpcResultData::WorkspaceSymbols(filtered) = fixture
+            .symbols(Some(query), None)
+            .expect("定向查询同样不得因非法路径失败")
+        else {
+            panic!("结果类型错误");
+        };
+        assert!(
+            filtered.symbols.is_empty(),
+            "{query}: {:?}",
+            filtered.symbols
+        );
+    }
 }
