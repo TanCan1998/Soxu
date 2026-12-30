@@ -4,8 +4,8 @@ use axum::{
 };
 use soxu_daemon::{DaemonState, FeatureGate, build_router};
 use soxu_protocol::{
-    ErrorCode, NativeHistoryActionRequest, NativeHistoryEntryId, RpcCommand, RpcRequest,
-    RpcResponse, WorkspaceSymbolsRequest,
+    DaemonEvent, ErrorCode, NativeHistoryActionRequest, NativeHistoryEntryId, RpcCommand,
+    RpcRequest, RpcResponse, RpcResultData, SoxuPreferences, ThemeMode, WorkspaceSymbolsRequest,
 };
 use std::sync::Arc;
 use tokio::sync::broadcast::error::TryRecvError;
@@ -28,6 +28,10 @@ fn state(features: FeatureGate) -> Arc<DaemonState> {
 /// 走真实 HTTP 路由（`/api/rpc` → `handle_transport_rpc`），不直接调用内部替身。
 async fn transport_rpc(state: &Arc<DaemonState>, request: RpcRequest) -> RpcResponse {
     let body = serde_json::to_vec(&request).expect("编码真实线缆请求");
+    transport_rpc_raw(state, body).await
+}
+
+async fn transport_rpc_raw(state: &Arc<DaemonState>, body: Vec<u8>) -> RpcResponse {
     let response = build_router(Arc::clone(state))
         .oneshot(
             Request::post("/api/rpc")
@@ -92,6 +96,103 @@ fn phase2_commands() -> Vec<(&'static str, RpcCommand)> {
             }),
         ),
     ]
+}
+
+#[tokio::test]
+async fn update_preferences_preserves_missing_keybindings_and_explicitly_clears() {
+    let dir = tempfile::TempDir::new().expect("隔离数据目录");
+    let open = || {
+        Arc::new(
+            DaemonState::open_with_environment(
+                Some(dir.path()),
+                "http://127.0.0.1:0",
+                false,
+                soxu_magpie::EnvironmentMode::StandaloneNative,
+            )
+            .expect("打开持久化守护进程")
+            .with_feature_gate(FeatureGate::disabled())
+            .expect("关闭能力位"),
+        )
+    };
+    let state = open();
+    let mut events = state.subscribe_events();
+    let bindings = std::collections::BTreeMap::from([("a.open".to_owned(), "ctrl+o".to_owned())]);
+    let initial = SoxuPreferences {
+        keybindings: Some(bindings.clone()),
+        ..SoxuPreferences::default()
+    };
+    let response = transport_rpc(
+        &state,
+        RpcRequest {
+            request_id: "new-client".to_owned(),
+            command: RpcCommand::UpdatePreferences(initial.clone()),
+        },
+    )
+    .await;
+    assert_eq!(
+        response.result,
+        Some(RpcResultData::PreferencesUpdated(initial.clone()))
+    );
+    assert_eq!(
+        events.try_recv().expect("新偏好事件").payload,
+        DaemonEvent::PreferencesChanged(initial)
+    );
+
+    // 直接发送旧版 JSON，不经过新结构体补齐字段。
+    let raw = br#"{"request_id":"legacy-client","command":{"method":"update_preferences","params":{"themeMode":"light"}}}"#;
+    let response = transport_rpc_raw(&state, raw.to_vec()).await;
+    assert!(response.ok);
+    let expected = SoxuPreferences {
+        theme_mode: ThemeMode::Light,
+        keybindings: Some(bindings),
+        ..SoxuPreferences::default()
+    };
+    assert_eq!(
+        response.result,
+        Some(RpcResultData::PreferencesUpdated(expected.clone()))
+    );
+    assert_eq!(
+        state.snapshot().expect("旧端修改后的快照").preferences,
+        expected
+    );
+    assert_eq!(
+        events.try_recv().expect("旧端更新事件").payload,
+        DaemonEvent::PreferencesChanged(expected.clone())
+    );
+    drop(events);
+    drop(state);
+
+    let state = open();
+    assert_eq!(
+        state.snapshot().expect("重启后的快照").preferences,
+        expected
+    );
+    let mut events = state.subscribe_events();
+    let raw = br#"{"request_id":"clear-client","command":{"method":"update_preferences","params":{"themeMode":"light","keybindings":{}}}}"#;
+    let response = transport_rpc_raw(&state, raw.to_vec()).await;
+    assert!(response.ok);
+    let cleared = SoxuPreferences {
+        keybindings: Some(std::collections::BTreeMap::new()),
+        ..expected
+    };
+    assert_eq!(
+        response.result,
+        Some(RpcResultData::PreferencesUpdated(cleared.clone()))
+    );
+    assert_eq!(
+        state.snapshot().expect("显式清空后的快照").preferences,
+        cleared
+    );
+    assert_eq!(
+        events.try_recv().expect("显式清空事件").payload,
+        DaemonEvent::PreferencesChanged(cleared.clone())
+    );
+    drop(events);
+    drop(state);
+    assert_eq!(
+        open().snapshot().expect("再次重启后的快照").preferences,
+        cleared
+    );
 }
 
 #[tokio::test]

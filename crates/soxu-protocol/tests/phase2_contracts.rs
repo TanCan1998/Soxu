@@ -10,25 +10,36 @@ use std::collections::BTreeMap;
 
 #[test]
 fn legacy_preferences_without_keybindings_remain_lossless() {
-    let mut legacy = serde_json::to_value(SoxuPreferences::default()).expect("序列化默认偏好");
-    let legacy_object = legacy.as_object_mut().expect("偏好应为对象");
-    assert!(legacy_object.remove("keybindings").is_some());
+    let legacy = serde_json::to_value(SoxuPreferences::default()).expect("序列化默认偏好");
+    assert!(
+        !legacy
+            .as_object()
+            .expect("偏好应为对象")
+            .contains_key("keybindings")
+    );
     let decoded: SoxuPreferences =
         serde_json::from_value(legacy).expect("缺少 keybindings 的旧 JSON 必须可反序列化");
     assert_eq!(decoded, SoxuPreferences::default());
-    assert!(decoded.keybindings.is_empty());
+    assert!(decoded.keybindings.is_none());
 
     let custom: SoxuPreferences =
         serde_json::from_str(r#"{"themeMode":"light","locale":"en-US","remoteIdleLockMin":30}"#)
             .expect("旧版本自定义偏好");
-    assert!(custom.keybindings.is_empty());
+    assert!(custom.keybindings.is_none());
     assert_eq!(custom.theme_mode, soxu_protocol::ThemeMode::Light);
     assert_eq!(custom.locale, "en-US");
     assert_eq!(custom.remote_idle_lock_min, 30);
 
     let explicitly_empty: SoxuPreferences =
         serde_json::from_str(r#"{"keybindings":{}}"#).expect("空映射");
-    assert!(explicitly_empty.keybindings.is_empty());
+    assert_eq!(explicitly_empty.keybindings, Some(BTreeMap::new()));
+    assert_eq!(
+        serde_json::to_value(explicitly_empty).expect("显式清空保留在线缆")["keybindings"],
+        json!({})
+    );
+    let null_value: SoxuPreferences =
+        serde_json::from_str(r#"{"keybindings":null}"#).expect("兼容空可选值");
+    assert!(null_value.keybindings.is_none());
 }
 
 #[test]
@@ -38,7 +49,7 @@ fn keybindings_serialize_in_stable_sorted_order() {
     bindings.insert("a.open".to_owned(), "ctrl+o".to_owned());
     bindings.insert("m.search".to_owned(), "ctrl+shift+f".to_owned());
     let prefs = SoxuPreferences {
-        keybindings: bindings,
+        keybindings: Some(bindings),
         ..SoxuPreferences::default()
     };
     let encoded = serde_json::to_string(&prefs).expect("序列化偏好");
@@ -53,6 +64,7 @@ fn keybindings_serialize_in_stable_sorted_order() {
     ] {
         reversed_prefs
             .keybindings
+            .get_or_insert_with(BTreeMap::new)
             .insert(key.to_owned(), value.to_owned());
     }
     assert_eq!(

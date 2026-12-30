@@ -773,15 +773,21 @@ impl SqliteStore {
         }
     }
 
-    pub fn save_preferences(&self, prefs: &SoxuPreferences) -> Result<()> {
-        let conn = self.lock_conn()?;
-        let json = serde_json::to_string(prefs)?;
+    /// 在调用方持有的写事务内合并并持久化偏好，防止旧客户端漏字段清空快捷键。
+    pub(crate) fn write_preferences(
+        conn: &Connection,
+        mut prefs: SoxuPreferences,
+    ) -> Result<SoxuPreferences> {
+        if prefs.keybindings.is_none() {
+            prefs.keybindings = Self::read_preferences(conn)?.keybindings;
+        }
+        let json = serde_json::to_string(&prefs)?;
         conn.execute(
             "INSERT INTO preferences (singleton_id, json) VALUES (1, ?1)
              ON CONFLICT(singleton_id) DO UPDATE SET json = excluded.json",
             params![json],
         )?;
-        Ok(())
+        Ok(prefs)
     }
 
     pub fn load_preferences(&self) -> Result<SoxuPreferences> {

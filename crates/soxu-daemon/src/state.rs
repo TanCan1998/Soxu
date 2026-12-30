@@ -1793,8 +1793,15 @@ impl DaemonState {
                 Ok(RpcResultData::SubagentDetached(detached_session))
             }
             RpcCommand::UpdatePreferences(prefs) => {
-                self.store.save_preferences(&prefs).map_err(internal_err)?;
-                self.emit(DaemonEvent::PreferencesChanged(prefs.clone()))?;
+                // 缺失 keybindings 保留已有值；显式空映射清空。
+                // 合并、偏好写入与事件落库共用串行事务，提交后才广播权威结果。
+                let prefs = self.event_bus.registry_transaction(|conn, envelopes| {
+                    let prefs =
+                        SqliteStore::write_preferences(conn, prefs).map_err(internal_err)?;
+                    let event = DaemonEvent::PreferencesChanged(prefs.clone());
+                    envelopes.push(SqliteStore::write_event(conn, &event).map_err(internal_err)?);
+                    Ok(prefs)
+                })?;
                 Ok(RpcResultData::PreferencesUpdated(prefs))
             }
             RpcCommand::CreatePairingOffer { transport } => {
