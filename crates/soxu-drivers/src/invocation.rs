@@ -77,10 +77,38 @@ pub enum SessionMode {
     Fork(OsString),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunPermission {
+    #[default]
+    ReadOnly,
+    Plan,
+    Ask,
+    AutoEdit,
+    FullAccess,
+}
+
+impl NativeCliKind {
+    /// 仅声明当前无交互适配器可兑现的权限。其他档位必须在启动前拒绝。
+    pub const fn supports_permission(self, permission: RunPermission) -> bool {
+        matches!(
+            (self, permission),
+            (_, RunPermission::ReadOnly)
+                | (Self::Codex | Self::ClaudeCode, RunPermission::AutoEdit)
+                | (Self::ClaudeCode, RunPermission::Plan)
+        )
+    }
+
+    pub const fn supports_thinking(self) -> bool {
+        matches!(self, Self::Codex | Self::ClaudeCode | Self::Pi)
+    }
+}
+
 pub struct RunRequest {
     pub target: RunTarget,
     pub prompt: String,
     pub model: Option<String>,
+    pub permission: RunPermission,
+    pub thinking: Option<String>,
     pub persistence: Persistence,
     pub session: SessionMode,
 }
@@ -91,6 +119,8 @@ impl RunRequest {
             target,
             prompt: prompt.into(),
             model: None,
+            permission: RunPermission::ReadOnly,
+            thinking: None,
             persistence: Persistence::Native,
             session: SessionMode::New,
         }
@@ -140,7 +170,39 @@ pub(crate) fn invocation(
         }
     }
 
+    if !kind.supports_permission(request.permission)
+        || (matches!(request.target, RunTarget::QuickChat(_))
+            && request.permission != RunPermission::ReadOnly)
+    {
+        return Err(DriverError::Unsupported("permission"));
+    }
     let (base, input): (&[&str], _) = match kind {
+        Codex if request.permission == RunPermission::AutoEdit => (
+            &[
+                "--ask-for-approval",
+                "never",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+                "exec",
+            ],
+            Input::Text,
+        ),
+        ClaudeCode if request.permission != RunPermission::ReadOnly => (
+            &[
+                "--print",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--setting-sources",
+                "user",
+                "--strict-mcp-config",
+                "--mcp-config",
+                "{\"mcpServers\":{}}",
+                "--disable-slash-commands",
+            ],
+            Input::Text,
+        ),
         Codex => (
             &[
                 "--ask-for-approval",
@@ -234,11 +296,54 @@ pub(crate) fn invocation(
         ),
     };
     let mut args: Vec<OsString> = base.iter().map(OsString::from).collect();
+    if let Some(thinking) = &request.thinking {
+        if !matches!(
+            thinking.as_str(),
+            "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            return Err(DriverError::InvalidRequest("thinking"));
+        }
+        match kind {
+            Codex => args.extend([
+                "-c".into(),
+                format!("model_reasoning_effort=\"{thinking}\"").into(),
+            ]),
+            ClaudeCode => args.extend(["--effort".into(), thinking.into()]),
+            Pi => args.extend(["--thinking".into(), thinking.into()]),
+            _ => {}
+        }
+    }
+    if kind == ClaudeCode && request.permission != RunPermission::ReadOnly {
+        if request.permission == RunPermission::Plan {
+            args.extend(["--tools", "Read,Grep,Glob"].map(OsString::from));
+        }
+        args.extend(
+            [
+                "--permission-mode",
+                if request.permission == RunPermission::Plan {
+                    "plan"
+                } else {
+                    "acceptEdits"
+                },
+            ]
+            .map(OsString::from),
+        );
+    }
     if kind == Codex {
         args.extend(session.map(|(fork, _)| OsString::from(if fork { "fork" } else { "resume" })));
         args.extend(["--json", "--skip-git-repo-check"].map(OsString::from));
         if session.is_none() {
-            args.extend(["--sandbox", "read-only"].map(OsString::from));
+            args.extend(
+                [
+                    "--sandbox",
+                    if request.permission == RunPermission::AutoEdit {
+                        "workspace-write"
+                    } else {
+                        "read-only"
+                    },
+                ]
+                .map(OsString::from),
+            );
         }
     }
     if ephemeral {
@@ -294,4 +399,122 @@ pub(crate) fn invocation(
         _ => {}
     }
     Ok((args, input))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_permission_matrix_matches_arguments_and_fails_closed() {
+        for kind in NativeCliKind::ALL {
+            for permission in [
+                RunPermission::ReadOnly,
+                RunPermission::Plan,
+                RunPermission::Ask,
+                RunPermission::AutoEdit,
+                RunPermission::FullAccess,
+            ] {
+                let mut request =
+                    RunRequest::new(RunTarget::Directory(PathBuf::from("project")), "fixture");
+                assert_eq!(request.permission, RunPermission::ReadOnly);
+                assert!(request.thinking.is_none());
+                request.permission = permission;
+                let result = invocation(kind, &request);
+                let supported = matches!(
+                    (kind, permission),
+                    (_, RunPermission::ReadOnly)
+                        | (
+                            NativeCliKind::Codex | NativeCliKind::ClaudeCode,
+                            RunPermission::AutoEdit
+                        )
+                        | (NativeCliKind::ClaudeCode, RunPermission::Plan)
+                );
+                assert_eq!(result.is_ok(), supported, "{kind:?}/{permission:?}");
+                if let Ok((args, _)) = result {
+                    match (kind, permission) {
+                        (NativeCliKind::Codex, RunPermission::AutoEdit) => {
+                            assert_eq!(
+                                &args[..5],
+                                [
+                                    "--ask-for-approval",
+                                    "never",
+                                    "-c",
+                                    "sandbox_mode=\"workspace-write\"",
+                                    "exec"
+                                ]
+                            );
+                            assert!(
+                                args.windows(2)
+                                    .any(|pair| pair == ["--sandbox", "workspace-write"])
+                            );
+                        }
+                        (
+                            NativeCliKind::ClaudeCode,
+                            RunPermission::Plan | RunPermission::AutoEdit,
+                        ) => {
+                            let mode = if permission == RunPermission::Plan {
+                                "plan"
+                            } else {
+                                "acceptEdits"
+                            };
+                            assert!(
+                                args.windows(2)
+                                    .any(|pair| pair == ["--permission-mode", mode])
+                            );
+                            assert!(
+                                !args
+                                    .iter()
+                                    .any(|arg| arg == "--dangerously-skip-permissions")
+                            );
+                            if permission == RunPermission::Plan {
+                                assert!(
+                                    args.windows(2)
+                                        .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+                                );
+                            } else {
+                                assert!(!args.iter().any(|arg| arg == "--tools"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                request.target = RunTarget::QuickChat(PathBuf::from("quick"));
+                assert_eq!(
+                    invocation(kind, &request).is_ok(),
+                    permission == RunPermission::ReadOnly
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn model_and_reasoning_are_independent_arguments() {
+        for kind in [
+            NativeCliKind::Codex,
+            NativeCliKind::ClaudeCode,
+            NativeCliKind::Pi,
+        ] {
+            let mut request =
+                RunRequest::new(RunTarget::Directory(PathBuf::from("project")), "fixture");
+            request.model = Some("group/fixture".to_owned());
+            request.thinking = Some("high".to_owned());
+            let (args, _) = invocation(kind, &request).expect("有效参数");
+            assert!(args.iter().any(|arg| arg == "--model=group/fixture"));
+            assert!(match kind {
+                NativeCliKind::Codex => args
+                    .windows(2)
+                    .any(|pair| pair == ["-c", "model_reasoning_effort=\"high\""]),
+                NativeCliKind::ClaudeCode =>
+                    args.windows(2).any(|pair| pair == ["--effort", "high"]),
+                NativeCliKind::Pi => args.windows(2).any(|pair| pair == ["--thinking", "high"]),
+                _ => false,
+            });
+            request.thinking = Some("high\";invalid".to_owned());
+            assert!(matches!(
+                invocation(kind, &request),
+                Err(DriverError::InvalidRequest("thinking"))
+            ));
+        }
+    }
 }
