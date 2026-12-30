@@ -67,6 +67,8 @@ mod inspector;
 mod inspector_results;
 #[cfg(test)]
 mod interrupt_refresh_tests;
+#[cfg(test)]
+mod keybinding_tests;
 mod keys;
 mod lifecycle;
 mod overlays;

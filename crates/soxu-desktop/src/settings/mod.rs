@@ -7,6 +7,7 @@
 //! - `view`：对话框外壳（导航轨、搜索、标题栏）；
 //! - `onboarding_store`：首启引导完成标记（本机 `onboarding.json`）。
 
+mod keybindings;
 mod model;
 pub(crate) mod onboarding_store;
 mod sections;
@@ -20,12 +21,17 @@ pub use model::{
 pub use onboarding_store::OnboardingStore;
 pub use state::{SettingsDialog, SettingsPatch};
 
-pub(crate) use sections::shortcuts::is_recorded_search_chord;
+pub(crate) use keybindings::{
+    SEARCH_OPEN_ACTION, ShortcutSink, install as install_keybindings, is_recorded_search_chord,
+};
 pub(crate) use state::FontPicker;
 pub(crate) use view::{SettingsHooks, render_interactive};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod keybindings_tests;
 
 #[cfg(test)]
 pub(crate) fn last_accent_field_for_test() -> Option<gpui::Entity<soxu_ui::text_input::TextField>> {

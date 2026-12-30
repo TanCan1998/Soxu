@@ -167,6 +167,7 @@ impl WorkbenchShell {
             .adopt_persisted(&preferences);
         let previous_locale = self.i18n.active_locale().to_owned();
         let timestamp_format = preferences.timestamp_format;
+        crate::settings::install_keybindings(preferences.keybindings.as_ref(), cx);
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
         if self.i18n.active_locale() != previous_locale {

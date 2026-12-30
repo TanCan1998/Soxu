@@ -540,6 +540,20 @@ impl super::super::WorkbenchShell {
         }
     }
 
+    /// 设置页录制/重置搜索快捷键：显式写入或清空 `preferences.keybindings`。
+    pub(crate) fn apply_search_shortcut(
+        &mut self,
+        chord: Option<String>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.apply_settings_patch(
+            crate::settings::SettingsPatch::SearchShortcut(chord),
+            window,
+            cx,
+        );
+    }
+
     /// 应用设置补丁：写入草稿后走统一的偏好下发/落盘通道。
     pub(crate) fn apply_settings_patch(
         &mut self,
