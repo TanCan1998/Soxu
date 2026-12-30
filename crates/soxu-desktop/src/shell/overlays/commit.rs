@@ -9,7 +9,7 @@ use soxu_ui::components::{
 };
 use soxu_ui::text_editor::TextEditor;
 
-use super::data::{CommitData, Load};
+use super::data::{CommitData, Load, OverlayContext};
 use super::{Hooks, OverlayFields, empty_line, note_line};
 use crate::modals::{CommitKind, ModalKind, commit::git_write_blocker};
 use crate::theme::gpui_colors::Palette;
@@ -18,6 +18,7 @@ use crate::tokens::{radius, spacing, typography};
 pub(super) fn render(
     data: &CommitData,
     fields: &OverlayFields,
+    context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
     viewport: gpui::Size<gpui::Pixels>,
@@ -82,7 +83,7 @@ pub(super) fn render(
     column = column.child(render_files(data, palette, hooks));
     column = column.child(render_gate(data, palette));
     column = column.child(render_preview(data, palette));
-    column.child(render_footer(data, palette, hooks))
+    column.child(render_footer(data, context, palette, hooks))
 }
 
 fn render_scopes(data: &CommitData, hooks: &Hooks) -> Div {
@@ -314,11 +315,17 @@ fn render_preview(data: &CommitData, palette: &Palette) -> Div {
     }
 }
 
-fn render_footer(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_footer(
+    data: &CommitData,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
     let preview = hooks.run(|shell, window, cx| shell.preview_commit(window, cx));
     let execute = hooks.run(|shell, window, cx| shell.execute_commit(window, cx));
-    let blocker = git_write_blocker(ModalKind::Commit);
+    let blocker = git_write_blocker(ModalKind::Commit, context.connected, context.git_write);
     let can_execute = blocker.is_none()
+        && data.draft.can_submit()
         && data
             .preview
             .ready()
@@ -329,7 +336,8 @@ fn render_footer(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
         .gap(px(spacing::SPACE_2_PX))
         .flex_none();
     if let Some(reason) = blocker {
-        column = column.child(note_line(reason, palette));
+        let selector = format!("commit-git-write-blocker:{reason}");
+        column = column.child(note_line(reason, palette).debug_selector(move || selector.clone()));
     } else if !can_execute {
         column = column.child(NoticeBanner::new(
             "commit-preview-gate-hint",

@@ -10,17 +10,32 @@ use super::{
 use crate::ui::requests::{PendingRequestKind, RequestContext};
 
 use crate::modals::ModalKind;
+use crate::shell::redact_export_text;
+
+/// Git 写操作响应的结算结果（供壳层决定关闭弹窗、刷新或仅展示失败原因）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum GitExecuteOutcome {
+    /// 握手代次或目标已变化，迟到响应一律丢弃。
+    Stale,
+    /// 服务端返回了计划未完成或身份不匹配的结果。
+    Incomplete,
+    /// 写操作已完成，可关闭弹窗并刷新工作区状态。
+    Succeeded,
+}
 
 impl OverlayHost {
     fn current_git_request(&self, context: Option<&RequestContext>) -> bool {
+        let generation = self.inspector.connection_generation;
         match context {
             Some(RequestContext::CommitPreview {
                 workspace_id,
                 message,
                 selected_paths,
                 revision,
+                generation: request_generation,
             }) => {
-                self.open_modal() == Some(ModalKind::Commit)
+                *request_generation == generation
+                    && self.open_modal() == Some(ModalKind::Commit)
                     && self.commit.preview.is_loading()
                     && self.commit.workspace_id.as_ref() == Some(workspace_id)
                     && self.commit.revision == *revision
@@ -43,8 +58,10 @@ impl OverlayHost {
                 session_id,
                 action,
                 revision,
+                generation: request_generation,
             }) => {
-                self.open_modal() == Some(ModalKind::Rewind)
+                *request_generation == generation
+                    && self.open_modal() == Some(ModalKind::Rewind)
                     && self.rewind.preview.is_loading()
                     && self.rewind.workspace_id.as_ref() == Some(workspace_id)
                     && self.rewind.session_id.as_ref() == Some(session_id)
@@ -53,6 +70,154 @@ impl OverlayHost {
             }
             _ => false,
         }
+    }
+
+    /// 提交/回退执行响应是否仍属于当前弹窗、当前计划与当前握手代次。
+    pub(in crate::shell) fn current_git_execute_request(
+        &self,
+        context: Option<&RequestContext>,
+    ) -> bool {
+        let generation = self.inspector.connection_generation;
+        match context {
+            Some(RequestContext::CommitExecute {
+                workspace_id,
+                operation_id,
+                plan_digest,
+                generation: request_generation,
+            }) => {
+                *request_generation == generation
+                    && self.open_modal() == Some(ModalKind::Commit)
+                    && self.commit.workspace_id.as_ref() == Some(workspace_id)
+                    && self.commit.preview.ready().is_some_and(|plan| {
+                        plan.workspace_id == *workspace_id
+                            && plan.operation_id.0 == *operation_id
+                            && plan.plan_digest == *plan_digest
+                    })
+            }
+            Some(RequestContext::RewindExecute {
+                workspace_id,
+                operation_id,
+                plan_digest,
+                generation: request_generation,
+            }) => {
+                *request_generation == generation
+                    && self.open_modal() == Some(ModalKind::Rewind)
+                    && self.rewind.workspace_id.as_ref() == Some(workspace_id)
+                    && self.rewind.is_acknowledged()
+                    && self.rewind.preview.ready().is_some_and(|plan| {
+                        plan.workspace_id == *workspace_id
+                            && plan.operation_id.0 == *operation_id
+                            && plan.plan_digest == *plan_digest
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// 结算提交/回退执行响应：校验连接代次与计划身份，成功清空错误，失败安全脱敏。
+    pub(in crate::shell) fn apply_git_execute_result(
+        &mut self,
+        kind: PendingRequestKind,
+        context: Option<&RequestContext>,
+        result: &RpcResultData,
+        cx: &mut Context<Self>,
+    ) -> GitExecuteOutcome {
+        if !self.current_git_execute_request(context) {
+            return GitExecuteOutcome::Stale;
+        }
+        let redact_home = self.context.redact_home;
+        let unexpected = || crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result");
+        let outcome = match (kind, result, context) {
+            (
+                PendingRequestKind::CommitExecute,
+                RpcResultData::StructuredCommitExecuted(record),
+                Some(RequestContext::CommitExecute {
+                    workspace_id,
+                    operation_id,
+                    ..
+                }),
+            ) if record.workspace_id == *workspace_id
+                && record.operation_id.0 == *operation_id
+                && matches!(
+                    record.stage,
+                    soxu_protocol::GitOperationStage::StructuredCommit(_)
+                ) =>
+            {
+                self.commit.preview = Load::Idle;
+                let succeeded = matches!(
+                    record.stage,
+                    soxu_protocol::GitOperationStage::StructuredCommit(
+                        soxu_protocol::CommitStage::Completed
+                    )
+                ) && record.error_code.is_none();
+                if succeeded {
+                    self.commit.error = None;
+                    self.commit.error_source = None;
+                    GitExecuteOutcome::Succeeded
+                } else {
+                    let summary = redact_export_text(record.summary.trim(), redact_home);
+                    if summary.is_empty() {
+                        let source =
+                            crate::i18n::LocalizedSource::new("git.write.result_incomplete");
+                        self.commit.error = Some(source.render());
+                        self.commit.error_source = Some(source);
+                    } else {
+                        self.commit.error = Some(summary);
+                        self.commit.error_source = None;
+                    }
+                    GitExecuteOutcome::Incomplete
+                }
+            }
+            (
+                PendingRequestKind::RewindExecute,
+                RpcResultData::RewindExecuted(record),
+                Some(RequestContext::RewindExecute {
+                    workspace_id,
+                    operation_id,
+                    ..
+                }),
+            ) if record.workspace_id == *workspace_id
+                && record.operation_id.0 == *operation_id
+                && matches!(record.stage, soxu_protocol::GitOperationStage::Rewind(_)) =>
+            {
+                let succeeded = matches!(
+                    record.stage,
+                    soxu_protocol::GitOperationStage::Rewind(soxu_protocol::RewindStage::Completed)
+                ) && record.error_code.is_none();
+                self.rewind.invalidate();
+                if succeeded {
+                    self.rewind.error = None;
+                    self.rewind.error_source = None;
+                    self.rewind.checkpoints = Load::Idle;
+                    GitExecuteOutcome::Succeeded
+                } else {
+                    let summary = redact_export_text(record.summary.trim(), redact_home);
+                    if summary.is_empty() {
+                        let source =
+                            crate::i18n::LocalizedSource::new("git.write.result_incomplete");
+                        self.rewind.error = Some(source.render());
+                        self.rewind.error_source = Some(source);
+                    } else {
+                        self.rewind.error = Some(summary);
+                        self.rewind.error_source = None;
+                    }
+                    GitExecuteOutcome::Incomplete
+                }
+            }
+            _ => {
+                let source = unexpected();
+                let (error, source_slot) = if kind == PendingRequestKind::CommitExecute {
+                    (&mut self.commit.error, &mut self.commit.error_source)
+                } else {
+                    (&mut self.rewind.error, &mut self.rewind.error_source)
+                };
+                *error = Some(source.render());
+                *source_slot = Some(source);
+                GitExecuteOutcome::Incomplete
+            }
+        };
+        cx.notify();
+        outcome
     }
 
     /// 回填请求结局；返回 `true` 表示该结局已被浮层消费。

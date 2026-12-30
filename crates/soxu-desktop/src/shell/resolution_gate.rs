@@ -55,7 +55,16 @@ impl WorkbenchShell {
         if !quiet {
             if matches!(
                 kind,
-                PendingRequestKind::EnvironmentDiagnostics | PendingRequestKind::NativeHistory
+                PendingRequestKind::EnvironmentDiagnostics
+                    | PendingRequestKind::NativeHistory
+                    | PendingRequestKind::NativeHistoryResume
+                    | PendingRequestKind::NativeHistoryFork
+                    | PendingRequestKind::CommitPreview
+                    | PendingRequestKind::CommitExecute
+                    | PendingRequestKind::RewindPreview
+                    | PendingRequestKind::RewindExecute
+                    | PendingRequestKind::RewindCheckpoints
+                    | PendingRequestKind::GitOperationStatus
             ) {
                 let summary = info.summary.render();
                 let remediation = info.remediation.render();
@@ -92,7 +101,16 @@ impl WorkbenchShell {
         if !quiet {
             if matches!(
                 kind,
-                PendingRequestKind::EnvironmentDiagnostics | PendingRequestKind::NativeHistory
+                PendingRequestKind::EnvironmentDiagnostics
+                    | PendingRequestKind::NativeHistory
+                    | PendingRequestKind::NativeHistoryResume
+                    | PendingRequestKind::NativeHistoryFork
+                    | PendingRequestKind::CommitPreview
+                    | PendingRequestKind::CommitExecute
+                    | PendingRequestKind::RewindPreview
+                    | PendingRequestKind::RewindExecute
+                    | PendingRequestKind::RewindCheckpoints
+                    | PendingRequestKind::GitOperationStatus
             ) {
                 let redact_home = self.preferences.current().redact_home_path;
                 self.push_error_toast_external(

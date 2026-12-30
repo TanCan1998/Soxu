@@ -39,6 +39,7 @@ mod toasts;
 
 use data::{CommitData, InboxData, InspectorData, OverlayContext, RewindData};
 use pairing::PairingOffer;
+pub(in crate::shell) use results::GitExecuteOutcome;
 use toasts::ToastHost;
 
 /// 浮层持有的真实输入控件（由壳层构造并注入）。
@@ -291,6 +292,11 @@ impl OverlayHost {
         self.inspector.last_diagnostics_completed = None;
         self.pairing.reset_offer();
         cx.notify();
+    }
+
+    /// 当前握手代次：写操作与只读浮层请求共用同一单调守卫。
+    pub(in crate::shell) fn connection_generation(&self) -> u64 {
+        self.inspector.connection_generation
     }
 
     pub(in crate::shell) fn current_diagnostics(

@@ -8,7 +8,7 @@ use soxu_ui::components::{
 };
 use soxu_ui::{sp, text_input::TextField};
 
-use super::data::{Load, RewindData, RewindScope};
+use super::data::{Load, OverlayContext, RewindData, RewindScope};
 use super::{Hooks, empty_line, note_line};
 use crate::modals::{ModalKind, commit::git_write_blocker};
 use crate::theme::gpui_colors::Palette;
@@ -17,6 +17,7 @@ use crate::tokens::{radius, spacing, typography};
 pub(super) fn render(
     data: &RewindData,
     safety_field: &Entity<TextField>,
+    context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
     viewport: gpui::Size<gpui::Pixels>,
@@ -43,7 +44,7 @@ pub(super) fn render(
         ))
     };
     column = column.child(render_preview(data, palette, hooks));
-    column.child(render_footer(data, palette, hooks))
+    column.child(render_footer(data, context, palette, hooks))
 }
 
 fn render_scopes(data: &RewindData, hooks: &Hooks) -> Div {
@@ -204,12 +205,17 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
     }
 }
 
-fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_footer(
+    data: &RewindData,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
     let preview = hooks.run(|shell, window, cx| shell.preview_rewind(window, cx));
     let execute = hooks.run(|shell, window, cx| shell.execute_rewind(window, cx));
     let acknowledge = hooks.run(|shell, _, cx| shell.acknowledge_rewind(cx));
     let ready = matches!(data.preview, Load::Ready(_));
-    let blocker = git_write_blocker(ModalKind::Rewind);
+    let blocker = git_write_blocker(ModalKind::Rewind, context.connected, context.git_write);
     let acknowledged = data.is_acknowledged();
     let can_execute = blocker.is_none()
         && acknowledged
@@ -223,7 +229,8 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
         .gap(px(spacing::SPACE_2_PX))
         .flex_none();
     if let Some(reason) = blocker {
-        column = column.child(note_line(reason, palette));
+        let selector = format!("rewind-git-write-blocker:{reason}");
+        column = column.child(note_line(reason, palette).debug_selector(move || selector.clone()));
     }
     if let Some(error) = &data.error {
         column = column.child(

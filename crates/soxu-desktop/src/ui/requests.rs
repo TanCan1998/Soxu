@@ -80,6 +80,12 @@ pub enum PendingRequestKind {
     EnvironmentDiagnostics,
     /// 本机原生 CLI 历史会话只读清单（#359 E2）。
     NativeHistory,
+    /// 工作区只读符号检索（输入舱 `#`，Phase 2-B）。
+    WorkspaceSymbols,
+    /// 原生会话恢复（Phase 2-B）。
+    NativeHistoryResume,
+    /// 原生会话分叉（Phase 2-B）。
+    NativeHistoryFork,
     /// 回退候选检查点清单（#359 E2，与 E1 的 `ListCheckpoints` 语义分开）。
     RewindCheckpoints,
     /// 回退计划预演（#359 E2）。
@@ -153,6 +159,11 @@ impl PendingRequestKind {
             Self::OpenWorkspace => e2::WORKSPACE_OPENED,
             Self::EnvironmentDiagnostics => e2::DIAGNOSTICS_REFRESHED,
             Self::NativeHistory => e2::HISTORY_LOADED,
+            Self::WorkspaceSymbols => {
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashTitle")
+            }
+            Self::NativeHistoryResume => crate::i18n::LocalizedStr::new("history.action_resumed"),
+            Self::NativeHistoryFork => crate::i18n::LocalizedStr::new("history.action_forked"),
             Self::RewindCheckpoints => e2::CHECKPOINTS_LOADED,
             Self::RewindPreview => e2::REWIND_PLAN_CREATED,
             Self::RewindExecute => e2::REWIND_EXECUTED,
@@ -201,6 +212,12 @@ impl PendingRequestKind {
             Self::OpenWorkspace => e2::WORKSPACE_OPEN_FAILED,
             Self::EnvironmentDiagnostics => e2::DIAGNOSTICS_REFRESH_FAILED,
             Self::NativeHistory => e2::HISTORY_LOAD_FAILED,
+            Self::WorkspaceSymbols => {
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashFailed")
+            }
+            Self::NativeHistoryResume | Self::NativeHistoryFork => {
+                crate::i18n::LocalizedStr::new("history.action_failed")
+            }
             Self::RewindCheckpoints => e2::CHECKPOINTS_LOAD_FAILED,
             Self::RewindPreview => e2::REWIND_PLAN_FAILED,
             Self::RewindExecute => e2::REWIND_EXECUTE_FAILED,
@@ -341,12 +358,14 @@ pub enum RequestContext {
         session_id: String,
         action: soxu_protocol::RewindTargetAction,
         revision: u64,
+        generation: u64,
     },
     /// 回退执行：预演的 `operation_id` 与计划摘要（票据只能用于同一计划）。
     RewindExecute {
         workspace_id: String,
         operation_id: String,
         plan_digest: String,
+        generation: u64,
     },
     /// 提交预演：发起时的消息与文件集合（计划只能回填给同一草稿）。
     CommitPreview {
@@ -354,12 +373,14 @@ pub enum RequestContext {
         message: String,
         selected_paths: Vec<String>,
         revision: u64,
+        generation: u64,
     },
     /// 提交执行：预演的 `operation_id` 与计划摘要。
     CommitExecute {
         workspace_id: String,
         operation_id: String,
         plan_digest: String,
+        generation: u64,
     },
     /// 按操作标识回查写入结果，不重发写操作。
     GitOperationStatus(soxu_protocol::GitOperationStatusQuery),

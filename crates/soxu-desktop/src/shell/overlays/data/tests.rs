@@ -8,6 +8,8 @@ fn context() -> OverlayContext {
         can_reconnect: true,
         diagnostics: true,
         native_history: true,
+        git_write: true,
+        native_history_actions: true,
         devices: Vec::new(),
         magpie_managed: Some(true),
         available_clis: vec!["pi".to_owned()],

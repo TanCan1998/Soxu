@@ -168,6 +168,10 @@ pub(in crate::shell) struct OverlayContext {
     pub(in crate::shell) diagnostics: bool,
     /// 是否协商了原生历史能力。
     pub(in crate::shell) native_history: bool,
+    /// 是否协商了受控 Git 写入能力（提交 / 回退执行）。
+    pub(in crate::shell) git_write: bool,
+    /// 是否协商了原生历史动作能力（恢复 / 分叉）。
+    pub(in crate::shell) native_history_actions: bool,
     /// 工作区清单。
     pub(in crate::shell) workspaces: Vec<WorkspaceChoice>,
     /// 会话清单。

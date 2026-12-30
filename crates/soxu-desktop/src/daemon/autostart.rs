@@ -65,7 +65,7 @@ fn locate(
 }
 
 fn default_features() -> OsString {
-    DaemonFeature::DESKTOP_DEFAULTS
+    DaemonFeature::ALL
         .into_iter()
         .map(DaemonFeature::token)
         .collect::<Vec<_>>()
@@ -374,7 +374,16 @@ mod tests {
 
     #[test]
     fn default_features_are_complete_and_explicit_value_is_preserved() {
-        let expected = "managed_scripts,schedules,heartbeats,controlled_pty,workspace_diff,workspace_file_tree,workspace_registry,environment_diagnostics,native_history_listing";
+        let expected = "managed_scripts,schedules,heartbeats,controlled_pty,workspace_diff,workspace_file_tree,workspace_registry,environment_diagnostics,native_history_listing,git_write,native_history_actions,workspace_symbols";
+        assert_eq!(
+            DaemonFeature::ALL.len(),
+            DaemonFeature::ALL
+                .into_iter()
+                .map(DaemonFeature::token)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            "默认自启能力令牌不得重复"
+        );
         let mut command = Command::new(BIN_NAME);
         configure_features(&mut command, None);
         assert_eq!(

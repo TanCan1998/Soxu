@@ -94,6 +94,7 @@ impl Render for OverlayHost {
                         ModalKind::Commit => commit::render(
                             &self.commit,
                             &self.fields,
+                            &self.context,
                             &palette,
                             &hooks,
                             viewport,
@@ -102,6 +103,7 @@ impl Render for OverlayHost {
                         ModalKind::Rewind => rewind::render(
                             &self.rewind,
                             &self.fields.rewind_safety,
+                            &self.context,
                             &palette,
                             &hooks,
                             viewport,

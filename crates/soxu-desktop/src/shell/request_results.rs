@@ -160,7 +160,30 @@ impl WorkbenchShell {
         origin: FailureOrigin<'_>,
         cx: &mut Context<Self>,
     ) {
+        let redact_home = self.preferences.current().redact_home_path;
+        let redact_git = matches!(
+            kind,
+            PendingRequestKind::CommitPreview
+                | PendingRequestKind::CommitExecute
+                | PendingRequestKind::RewindPreview
+                | PendingRequestKind::RewindExecute
+                | PendingRequestKind::RewindCheckpoints
+                | PendingRequestKind::GitOperationStatus
+                | PendingRequestKind::NativeHistory
+                | PendingRequestKind::NativeHistoryResume
+                | PendingRequestKind::NativeHistoryFork
+        );
         let message_source = match origin {
+            FailureOrigin::External if redact_git => copy::error_detail_args(
+                crate::i18n::LocalizedArg::Raw(redact_export_text(
+                    error.summary_zh.trim(),
+                    redact_home,
+                )),
+                crate::i18n::LocalizedArg::Raw(redact_export_text(
+                    error.remediation_zh.trim(),
+                    redact_home,
+                )),
+            ),
             FailureOrigin::External => copy::error_detail_args(
                 crate::i18n::LocalizedArg::Raw(error.summary_zh.trim().to_owned()),
                 crate::i18n::LocalizedArg::Raw(error.remediation_zh.trim().to_owned()),

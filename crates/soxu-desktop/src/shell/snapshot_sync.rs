@@ -337,6 +337,11 @@ impl WorkbenchShell {
                 .daemon
                 .status
                 .supports(DaemonFeature::NativeHistoryListing),
+            git_write: self.daemon.status.supports(DaemonFeature::GitWrite),
+            native_history_actions: self
+                .daemon
+                .status
+                .supports(DaemonFeature::NativeHistoryActions),
             workspaces: snapshot
                 .iter()
                 .flat_map(|snapshot| snapshot.workspaces.iter())

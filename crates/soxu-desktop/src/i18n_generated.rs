@@ -1579,11 +1579,33 @@ pub enum MsgKey {
     WorkspaceCloseBatchUnknown,
     WorkspaceCloseBatchHint,
     OnboardingPairingUnreachable,
+    GitWriteOffline,
+    GitWriteCapabilityMissing,
+    GitWriteResultIncomplete,
+    HistoryActionOffline,
+    HistoryActionCapabilityMissing,
+    HistoryActionInvalidHandle,
+    HistoryActionInProgress,
+    HistoryActionResumed,
+    HistoryActionForked,
+    HistoryActionFailed,
+    ComposerAutocompleteHashOffline,
+    ComposerAutocompleteHashOfflineHint,
+    ComposerAutocompleteHashCapabilityMissing,
+    ComposerAutocompleteHashCapabilityMissingHint,
+    ComposerAutocompleteHashWorkspaceMissing,
+    ComposerAutocompleteHashWorkspaceMissingHint,
+    ComposerAutocompleteHashLoading,
+    ComposerAutocompleteHashLoadingHint,
+    ComposerAutocompleteHashFailed,
+    ComposerAutocompleteHashFailedHint,
+    SettingsShortcutConflict,
+    DiffCheckpointEmptyState,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1570] = [
+    pub const ALL: [MsgKey; 1592] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3154,6 +3176,28 @@ impl MsgKey {
         MsgKey::WorkspaceCloseBatchUnknown,
         MsgKey::WorkspaceCloseBatchHint,
         MsgKey::OnboardingPairingUnreachable,
+        MsgKey::GitWriteOffline,
+        MsgKey::GitWriteCapabilityMissing,
+        MsgKey::GitWriteResultIncomplete,
+        MsgKey::HistoryActionOffline,
+        MsgKey::HistoryActionCapabilityMissing,
+        MsgKey::HistoryActionInvalidHandle,
+        MsgKey::HistoryActionInProgress,
+        MsgKey::HistoryActionResumed,
+        MsgKey::HistoryActionForked,
+        MsgKey::HistoryActionFailed,
+        MsgKey::ComposerAutocompleteHashOffline,
+        MsgKey::ComposerAutocompleteHashOfflineHint,
+        MsgKey::ComposerAutocompleteHashCapabilityMissing,
+        MsgKey::ComposerAutocompleteHashCapabilityMissingHint,
+        MsgKey::ComposerAutocompleteHashWorkspaceMissing,
+        MsgKey::ComposerAutocompleteHashWorkspaceMissingHint,
+        MsgKey::ComposerAutocompleteHashLoading,
+        MsgKey::ComposerAutocompleteHashLoadingHint,
+        MsgKey::ComposerAutocompleteHashFailed,
+        MsgKey::ComposerAutocompleteHashFailedHint,
+        MsgKey::SettingsShortcutConflict,
+        MsgKey::DiffCheckpointEmptyState,
     ];
 
     /// 原始 key 字符串。
@@ -4875,6 +4919,36 @@ impl MsgKey {
             MsgKey::WorkspaceCloseBatchUnknown => "workspace.close_batch_unknown",
             MsgKey::WorkspaceCloseBatchHint => "workspace.close_batch_hint",
             MsgKey::OnboardingPairingUnreachable => "onboarding.pairing_unreachable",
+            MsgKey::GitWriteOffline => "git.write.offline",
+            MsgKey::GitWriteCapabilityMissing => "git.write.capability_missing",
+            MsgKey::GitWriteResultIncomplete => "git.write.result_incomplete",
+            MsgKey::HistoryActionOffline => "history.action_offline",
+            MsgKey::HistoryActionCapabilityMissing => "history.action_capability_missing",
+            MsgKey::HistoryActionInvalidHandle => "history.action_invalid_handle",
+            MsgKey::HistoryActionInProgress => "history.action_in_progress",
+            MsgKey::HistoryActionResumed => "history.action_resumed",
+            MsgKey::HistoryActionForked => "history.action_forked",
+            MsgKey::HistoryActionFailed => "history.action_failed",
+            MsgKey::ComposerAutocompleteHashOffline => "composer.autocomplete.hashOffline",
+            MsgKey::ComposerAutocompleteHashOfflineHint => "composer.autocomplete.hashOfflineHint",
+            MsgKey::ComposerAutocompleteHashCapabilityMissing => {
+                "composer.autocomplete.hashCapabilityMissing"
+            }
+            MsgKey::ComposerAutocompleteHashCapabilityMissingHint => {
+                "composer.autocomplete.hashCapabilityMissingHint"
+            }
+            MsgKey::ComposerAutocompleteHashWorkspaceMissing => {
+                "composer.autocomplete.hashWorkspaceMissing"
+            }
+            MsgKey::ComposerAutocompleteHashWorkspaceMissingHint => {
+                "composer.autocomplete.hashWorkspaceMissingHint"
+            }
+            MsgKey::ComposerAutocompleteHashLoading => "composer.autocomplete.hashLoading",
+            MsgKey::ComposerAutocompleteHashLoadingHint => "composer.autocomplete.hashLoadingHint",
+            MsgKey::ComposerAutocompleteHashFailed => "composer.autocomplete.hashFailed",
+            MsgKey::ComposerAutocompleteHashFailedHint => "composer.autocomplete.hashFailedHint",
+            MsgKey::SettingsShortcutConflict => "settings.shortcut_conflict",
+            MsgKey::DiffCheckpointEmptyState => "diff.checkpoint_empty_state",
         }
     }
 
@@ -4889,7 +4963,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1592] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -5051,6 +5125,14 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
     ("common.search", MsgKey::CommonSearch),
     ("composer.addMore", MsgKey::ComposerAddMore),
     (
+        "composer.autocomplete.hashCapabilityMissing",
+        MsgKey::ComposerAutocompleteHashCapabilityMissing,
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        MsgKey::ComposerAutocompleteHashCapabilityMissingHint,
+    ),
+    (
         "composer.autocomplete.hashEmpty",
         MsgKey::ComposerAutocompleteHashEmpty,
     ),
@@ -5059,8 +5141,40 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
         MsgKey::ComposerAutocompleteHashEmptyHint,
     ),
     (
+        "composer.autocomplete.hashFailed",
+        MsgKey::ComposerAutocompleteHashFailed,
+    ),
+    (
+        "composer.autocomplete.hashFailedHint",
+        MsgKey::ComposerAutocompleteHashFailedHint,
+    ),
+    (
+        "composer.autocomplete.hashLoading",
+        MsgKey::ComposerAutocompleteHashLoading,
+    ),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        MsgKey::ComposerAutocompleteHashLoadingHint,
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        MsgKey::ComposerAutocompleteHashOffline,
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        MsgKey::ComposerAutocompleteHashOfflineHint,
+    ),
+    (
         "composer.autocomplete.hashTitle",
         MsgKey::ComposerAutocompleteHashTitle,
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        MsgKey::ComposerAutocompleteHashWorkspaceMissing,
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        MsgKey::ComposerAutocompleteHashWorkspaceMissingHint,
     ),
     ("composer.cancelQueue", MsgKey::ComposerCancelQueue),
     ("composer.handoff", MsgKey::ComposerHandoff),
@@ -5136,11 +5250,24 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
     ),
     ("diagnostics.waiting", MsgKey::DiagnosticsWaiting),
     ("diff.addComment", MsgKey::DiffAddComment),
+    (
+        "diff.checkpoint_empty_state",
+        MsgKey::DiffCheckpointEmptyState,
+    ),
     ("diff.commentPlaceholder", MsgKey::DiffCommentPlaceholder),
     ("diff.commentSubmit", MsgKey::DiffCommentSubmit),
     ("focus.title", MsgKey::FocusTitle),
     ("footer.daemon", MsgKey::FooterDaemon),
     ("footer.devices", MsgKey::FooterDevices),
+    (
+        "git.write.capability_missing",
+        MsgKey::GitWriteCapabilityMissing,
+    ),
+    ("git.write.offline", MsgKey::GitWriteOffline),
+    (
+        "git.write.result_incomplete",
+        MsgKey::GitWriteResultIncomplete,
+    ),
     ("header.idleWorkbench", MsgKey::HeaderIdleWorkbench),
     ("header.moreTools", MsgKey::HeaderMoreTools),
     ("header.openLeftDrawer", MsgKey::HeaderOpenLeftDrawer),
@@ -5152,6 +5279,22 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
     ("header.settings", MsgKey::HeaderSettings),
     ("header.toggleLeft", MsgKey::HeaderToggleLeft),
     ("header.toggleRight", MsgKey::HeaderToggleRight),
+    (
+        "history.action_capability_missing",
+        MsgKey::HistoryActionCapabilityMissing,
+    ),
+    ("history.action_failed", MsgKey::HistoryActionFailed),
+    ("history.action_forked", MsgKey::HistoryActionForked),
+    (
+        "history.action_in_progress",
+        MsgKey::HistoryActionInProgress,
+    ),
+    (
+        "history.action_invalid_handle",
+        MsgKey::HistoryActionInvalidHandle,
+    ),
+    ("history.action_offline", MsgKey::HistoryActionOffline),
+    ("history.action_resumed", MsgKey::HistoryActionResumed),
     ("inbox.empty", MsgKey::InboxEmpty),
     ("inbox.filterAll", MsgKey::InboxFilterAll),
     ("inbox.filterAttention", MsgKey::InboxFilterAttention),
@@ -9357,6 +9500,10 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
     ("settings.section.magpie", MsgKey::SettingsSectionMagpie),
     ("settings.section.mobile", MsgKey::SettingsSectionMobile),
     ("settings.section.security", MsgKey::SettingsSectionSecurity),
+    (
+        "settings.shortcut_conflict",
+        MsgKey::SettingsShortcutConflict,
+    ),
     ("settings.theme.dark", MsgKey::SettingsThemeDark),
     ("settings.theme.light", MsgKey::SettingsThemeLight),
     ("settings.theme.system", MsgKey::SettingsThemeSystem),
@@ -9625,7 +9772,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1570] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1592] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9708,12 +9855,46 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1570] = [
     ("common.save", "保存"),
     ("common.search", "搜索"),
     ("composer.addMore", "添加上下文或更多操作"),
+    (
+        "composer.autocomplete.hashCapabilityMissing",
+        "当前守护进程未提供工作区符号检索",
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        "请升级守护进程或等待能力协商后重试",
+    ),
     ("composer.autocomplete.hashEmpty", "无匹配文件或符号"),
     (
         "composer.autocomplete.hashEmptyHint",
         "输入文件名或符号名进行模糊筛选",
     ),
+    ("composer.autocomplete.hashFailed", "工作区符号检索失败"),
+    (
+        "composer.autocomplete.hashFailedHint",
+        "请检查连接后继续输入以重试",
+    ),
+    ("composer.autocomplete.hashLoading", "正在检索工作区符号…"),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        "输入符号名继续筛选",
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        "守护进程未连接，无法检索工作区符号",
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        "连接恢复后输入 # 检索真实工作区符号",
+    ),
     ("composer.autocomplete.hashTitle", "文件与符号"),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        "尚未绑定工作区，无法检索符号",
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        "请在左侧选择工作区后再输入 #",
+    ),
     ("composer.cancelQueue", "撤回排队消息"),
     ("composer.handoff", "移交"),
     ("composer.handoffChoose", "选择移交代理、模型与思考强度"),
@@ -9788,11 +9969,27 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1570] = [
     ),
     ("diagnostics.waiting", "等待探测本机环境"),
     ("diff.addComment", "批注此行"),
+    (
+        "diff.checkpoint_empty_state",
+        "当前会话还没有检查点，可改用未提交改动或基准分支对比",
+    ),
     ("diff.commentPlaceholder", "输入评审意见，回车加入输入舱..."),
     ("diff.commentSubmit", "加入输入舱"),
     ("focus.title", "实时步骤焦点"),
     ("footer.daemon", "本地守护服务 {addr} (游标 #{seq})"),
     ("footer.devices", "{count} 台设备在线"),
+    (
+        "git.write.capability_missing",
+        "当前守护进程未声明 Git 写入能力，{action}暂不可用。请升级守护进程后重连",
+    ),
+    (
+        "git.write.offline",
+        "守护进程未连接，{action}暂不可用。请等待连接恢复后重试",
+    ),
+    (
+        "git.write.result_incomplete",
+        "Git 操作尚未完成，请查看详情后重试",
+    ),
     ("header.idleWorkbench", "空闲工作台"),
     ("header.moreTools", "更多工作台工具（悬停自动展开）"),
     ("header.openLeftDrawer", "打开工作区导航抽屉"),
@@ -9804,6 +10001,22 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1570] = [
     ("header.settings", "系统设置"),
     ("header.toggleLeft", "折叠或展开左侧栏"),
     ("header.toggleRight", "折叠或展开右侧栏"),
+    (
+        "history.action_capability_missing",
+        "当前守护进程未声明原生历史动作能力，恢复与分叉暂不可用",
+    ),
+    ("history.action_failed", "原生历史动作失败"),
+    ("history.action_forked", "已分叉原生会话"),
+    ("history.action_in_progress", "正在处理原生历史动作，请稍候"),
+    (
+        "history.action_invalid_handle",
+        "该历史条目不提供可操作的会话句柄",
+    ),
+    (
+        "history.action_offline",
+        "守护进程未连接，恢复与分叉暂不可用",
+    ),
+    ("history.action_resumed", "已恢复原生会话"),
     ("inbox.empty", "当前筛选下暂无待处理事项"),
     ("inbox.filterAll", "全部"),
     ("inbox.filterAttention", "新完成"),
@@ -12516,6 +12729,7 @@ println!(\"{message}\");",
     ("settings.section.magpie", "代理与路由器"),
     ("settings.section.mobile", "移动遥控与配对"),
     ("settings.section.security", "安全与审批红线"),
+    ("settings.shortcut_conflict", "该组合已被其他快捷键占用"),
     ("settings.theme.dark", "纯黑深色"),
     ("settings.theme.light", "纯净浅色"),
     ("settings.theme.system", "跟随系统"),
@@ -12748,7 +12962,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1592] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12831,12 +13045,46 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
     ("common.save", "儲存"),
     ("common.search", "搜尋"),
     ("composer.addMore", "新增上下文或更多操作"),
+    (
+        "composer.autocomplete.hashCapabilityMissing",
+        "目前守護進程未提供工作區符號檢索",
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        "請升級守護進程或等待能力協商後重試",
+    ),
     ("composer.autocomplete.hashEmpty", "沒有符合的檔案或符號"),
     (
         "composer.autocomplete.hashEmptyHint",
         "輸入檔案名稱或符號名稱進行模糊篩選",
     ),
+    ("composer.autocomplete.hashFailed", "工作區符號檢索失敗"),
+    (
+        "composer.autocomplete.hashFailedHint",
+        "請檢查連線後繼續輸入以重試",
+    ),
+    ("composer.autocomplete.hashLoading", "正在檢索工作區符號…"),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        "輸入符號名繼續篩選",
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        "守護進程未連線，無法檢索工作區符號",
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        "連線恢復後輸入 # 檢索真實工作區符號",
+    ),
     ("composer.autocomplete.hashTitle", "檔案與符號"),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        "尚未繫結工作區，無法檢索符號",
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        "請在左側選擇工作區後再輸入 #",
+    ),
     ("composer.cancelQueue", "撤回排隊訊息"),
     ("composer.handoff", "移交"),
     ("composer.handoffChoose", "選擇移交代理、模型與思考強度"),
@@ -12912,6 +13160,10 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
     ("diagnostics.waiting", "等待探測本機環境"),
     ("diff.addComment", "批註此行"),
     (
+        "diff.checkpoint_empty_state",
+        "目前工作階段還沒有檢查點，可改用未提交變更或基準分支比較",
+    ),
+    (
         "diff.commentPlaceholder",
         "輸入評審意見，按 Enter 加入輸入艙...",
     ),
@@ -12919,6 +13171,18 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
     ("focus.title", "即時步驟焦點"),
     ("footer.daemon", "本地守護服務 {addr} (游標 #{seq})"),
     ("footer.devices", "{count} 台裝置在線"),
+    (
+        "git.write.capability_missing",
+        "目前守護進程未宣告 Git 寫入能力，{action}暫不可用。請升級守護進程後重新連線",
+    ),
+    (
+        "git.write.offline",
+        "守護進程未連線，{action}暫不可用。請等待連線恢復後重試",
+    ),
+    (
+        "git.write.result_incomplete",
+        "Git 操作尚未完成，請查看詳情後重試",
+    ),
     ("header.idleWorkbench", "閒置工作台"),
     ("header.moreTools", "更多工作台工具（懸停自動展開）"),
     ("header.openLeftDrawer", "開啟工作區導航抽屜"),
@@ -12933,6 +13197,22 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
     ("header.settings", "系統設定"),
     ("header.toggleLeft", "摺疊或展開左側欄"),
     ("header.toggleRight", "摺疊或展開右側欄"),
+    (
+        "history.action_capability_missing",
+        "目前守護進程未宣告原生歷史動作能力，恢復與分叉暫不可用",
+    ),
+    ("history.action_failed", "原生歷史動作失敗"),
+    ("history.action_forked", "已分叉原生會話"),
+    ("history.action_in_progress", "正在處理原生歷史動作，請稍候"),
+    (
+        "history.action_invalid_handle",
+        "此歷史條目未提供可操作的會話句柄",
+    ),
+    (
+        "history.action_offline",
+        "守護進程未連線，恢復與分叉暫不可用",
+    ),
+    ("history.action_resumed", "已恢復原生會話"),
     ("inbox.empty", "目前篩選條件下無待處理事項"),
     ("inbox.filterAll", "全部"),
     ("inbox.filterAttention", "新完成"),
@@ -15699,6 +15979,7 @@ println!(\"{message}\");",
     ("settings.section.magpie", "代理與路由器"),
     ("settings.section.mobile", "行動遙控與配對"),
     ("settings.section.security", "安全與審批紅線"),
+    ("settings.shortcut_conflict", "此組合已被其他快速鍵佔用"),
     ("settings.theme.dark", "純黑深色"),
     ("settings.theme.light", "純淨淺色"),
     ("settings.theme.system", "跟隨系統"),
@@ -15931,7 +16212,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1592] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -16030,6 +16311,14 @@ pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
     ("common.search", "Search"),
     ("composer.addMore", "Add context or more actions"),
     (
+        "composer.autocomplete.hashCapabilityMissing",
+        "This daemon does not provide workspace symbol search",
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        "Upgrade the daemon or retry after capability negotiation",
+    ),
+    (
         "composer.autocomplete.hashEmpty",
         "No matching files or symbols",
     ),
@@ -16037,7 +16326,39 @@ pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
         "composer.autocomplete.hashEmptyHint",
         "Type a file or symbol name to filter",
     ),
+    (
+        "composer.autocomplete.hashFailed",
+        "Workspace symbol search failed",
+    ),
+    (
+        "composer.autocomplete.hashFailedHint",
+        "Check the connection and keep typing to retry",
+    ),
+    (
+        "composer.autocomplete.hashLoading",
+        "Searching workspace symbols…",
+    ),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        "Keep typing a symbol name to filter",
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        "Daemon offline; workspace symbols cannot be searched",
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        "Reconnect, then type # to search real workspace symbols",
+    ),
     ("composer.autocomplete.hashTitle", "Files & symbols"),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        "No workspace is selected; symbols cannot be searched",
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        "Select a workspace on the left, then type # again",
+    ),
     ("composer.cancelQueue", "Cancel queued prompt"),
     ("composer.handoff", "Handoff"),
     (
@@ -16128,6 +16449,10 @@ pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
     ),
     ("diff.addComment", "Comment on line"),
     (
+        "diff.checkpoint_empty_state",
+        "This session has no checkpoints yet; compare uncommitted changes or a base ref instead",
+    ),
+    (
         "diff.commentPlaceholder",
         "Add inline review note, Enter to attach...",
     ),
@@ -16135,6 +16460,18 @@ pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
     ("focus.title", "Live Focus Steps"),
     ("footer.daemon", "Daemon {addr} (seq #{seq})"),
     ("footer.devices", "{count} devices online"),
+    (
+        "git.write.capability_missing",
+        "The daemon does not declare Git write capability, so {action} is unavailable. Upgrade the daemon and reconnect.",
+    ),
+    (
+        "git.write.offline",
+        "The daemon is offline, so {action} is unavailable. Wait for the connection and try again.",
+    ),
+    (
+        "git.write.result_incomplete",
+        "The Git operation did not complete. Review the details and try again.",
+    ),
     ("header.idleWorkbench", "Idle Workbench"),
     ("header.moreTools", "More workbench tools (hover to expand)"),
     ("header.openLeftDrawer", "Open workspace drawer"),
@@ -16149,6 +16486,25 @@ pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
     ("header.settings", "Settings"),
     ("header.toggleLeft", "Toggle left sidebar"),
     ("header.toggleRight", "Toggle right inspector"),
+    (
+        "history.action_capability_missing",
+        "The daemon does not declare native history actions; resume and fork are unavailable.",
+    ),
+    ("history.action_failed", "Native history action failed"),
+    ("history.action_forked", "Native session forked"),
+    (
+        "history.action_in_progress",
+        "A native history action is already in progress.",
+    ),
+    (
+        "history.action_invalid_handle",
+        "This history entry does not provide an actionable session handle.",
+    ),
+    (
+        "history.action_offline",
+        "The daemon is offline; resume and fork are unavailable.",
+    ),
+    ("history.action_resumed", "Native session resumed"),
     ("inbox.empty", "Nothing waiting under current filter"),
     ("inbox.filterAll", "All"),
     ("inbox.filterAttention", "Ready"),
@@ -19518,6 +19874,10 @@ println!(\"{message}\");",
     ("settings.section.magpie", "Agents & Router"),
     ("settings.section.mobile", "Remote & Pairing"),
     ("settings.section.security", "Security & Guardrails"),
+    (
+        "settings.shortcut_conflict",
+        "That shortcut is already assigned to another action",
+    ),
     ("settings.theme.dark", "Pure Black Dark"),
     ("settings.theme.light", "Clean Light"),
     ("settings.theme.system", "Follow System"),
