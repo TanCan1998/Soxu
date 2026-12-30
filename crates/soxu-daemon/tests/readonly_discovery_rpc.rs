@@ -179,6 +179,101 @@ async fn magpie_discovery_projects_only_redacted_fields() {
 }
 
 #[tokio::test]
+async fn gateway_models_sync_on_startup_and_refresh_then_restore_defaults() {
+    use std::io::{BufRead, BufReader, Write};
+    let fixture = TempDir::new().expect("隔离目录");
+    let magpie = fixture.path().join(PRIVATE).join("magpie");
+    fs::create_dir_all(&magpie).expect("创建目录");
+    let gateway = TcpListener::bind("127.0.0.1:0").expect("回环网关");
+    let address = gateway.local_addr().expect("监听地址");
+    fs::write(
+        magpie.join("gateway.json"),
+        json!({"addr":address.to_string(),"pid":1,"serves":"fixture"}).to_string(),
+    )
+    .expect("网关标记");
+    let daemon = state(
+        &fixture,
+        FeatureGate::from_features([DaemonFeature::EnvironmentDiagnostics]),
+        Some(address),
+    );
+    gateway.set_nonblocking(true).expect("有界接收");
+    let worker = std::thread::spawn(move || {
+        for id in ["group/first", "vendor/second"] {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match gateway.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("网关未收到模型探测：{error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("读超时");
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("请求行");
+            assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).expect("请求头"), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                assert!(!line.to_lowercase().starts_with("authorization:"));
+            }
+            let body = json!({"data":[{"id":id,"reasoning":true,"reasoning_levels":["high","max"],"context_window":9000}]}).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("返回模型");
+        }
+    });
+    daemon.refresh_model_catalog();
+    let snapshot = daemon.snapshot().expect("启动目录");
+    assert!(
+        snapshot
+            .models
+            .iter()
+            .any(|model| model.model_id == "group/first")
+    );
+    for agent in &snapshot.agents {
+        if agent.agent_id == "agy" {
+            assert_eq!(agent.supported_models, ["gemini-4-carbon"]);
+        } else {
+            assert_eq!(agent.supported_models, ["group/first"]);
+        }
+    }
+    assert!(rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await.ok);
+    worker.join().expect("回收网关线程");
+    let snapshot = daemon.snapshot().expect("刷新目录");
+    assert!(
+        snapshot
+            .models
+            .iter()
+            .any(|model| model.model_id == "vendor/second")
+    );
+    assert!(
+        !snapshot
+            .models
+            .iter()
+            .any(|model| model.model_id == "group/first")
+    );
+    assert!(rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await.ok);
+    assert_eq!(
+        daemon.snapshot().expect("降级目录").models,
+        soxu_core::default_model_catalog()
+    );
+}
+
+#[tokio::test]
 async fn standalone_discovery_returns_promptly_when_gateway_is_unreachable() {
     let fixture = TempDir::new().expect("创建夹具目录");
     let closed = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("分配本机端口");

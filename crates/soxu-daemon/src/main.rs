@@ -548,6 +548,7 @@ async fn main() -> anyhow::Result<()> {
     let data_dir = resolve_data_dir(options.data_dir.as_deref());
     let _data_lock = data_dir.as_deref().map(lock_data_dir).transpose()?;
     let state = DaemonState::open(data_dir.as_deref(), &endpoint_url, require_auth_for_all)?;
+    state.refresh_model_catalog();
     let feature_gate =
         resolve_feature_gate(&options, std::env::var(DAEMON_FEATURES_ENV).ok().as_deref());
     let state = state.with_feature_gate(feature_gate)?;

@@ -38,7 +38,7 @@ pub use process_tree::{
 pub use process_tree::{terminate_unix_session_report, unix_kill_program};
 pub use queue::{QueuePromotion, TurnQueueManager};
 pub use redline::{RedlineAssessment, assess_command_safety, validate_approval_resolution};
-pub use soxu_protocol::WorkspaceIsolation;
+pub use soxu_protocol::{ModelDescriptor, ThinkingEffort, WorkspaceIsolation};
 
 use std::collections::BTreeMap;
 

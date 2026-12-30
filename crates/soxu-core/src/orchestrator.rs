@@ -60,6 +60,46 @@ impl CoreOrchestrator {
         self.models = models;
     }
 
+    /// 网关目录覆盖路由模型；原生直连模型继续保留。回退时恢复内建目录。
+    pub fn sync_gateway_catalog(&mut self, gateway: Option<Vec<ModelDescriptor>>) {
+        let defaults = default_model_catalog();
+        let profiles = default_agent_catalog();
+        let active = gateway.filter(|models| !models.is_empty());
+        let dynamic = active.is_some();
+        let mut models = active.unwrap_or_else(|| defaults.clone());
+        if dynamic {
+            for model in defaults
+                .into_iter()
+                .filter(|m| m.native_direct_only_agent.is_some())
+            {
+                models.retain(|m| m.model_id != model.model_id);
+                models.push(model);
+            }
+        }
+        for agent in &mut self.agents {
+            agent.supported_models = if dynamic {
+                models
+                    .iter()
+                    .filter(|model| {
+                        if agent.agent_id == "agy" {
+                            model.native_direct_only_agent.as_deref() == Some("agy")
+                        } else {
+                            model.native_direct_only_agent.is_none()
+                        }
+                    })
+                    .map(|m| m.model_id.clone())
+                    .collect()
+            } else {
+                profiles
+                    .iter()
+                    .find(|p| p.agent_id == agent.agent_id)
+                    .map(|p| p.supported_models.clone())
+                    .unwrap_or_default()
+            };
+        }
+        self.set_model_catalog(models);
+    }
+
     #[must_use]
     pub fn reconcile(&self, req: ReconcileRequest) -> ReconcileOutcome {
         reconcile_capabilities(&self.agents, &self.models, req)

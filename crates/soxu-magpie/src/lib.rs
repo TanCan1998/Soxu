@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::{env, ffi::OsString, path::Path};
 
 mod magpie;
+mod models;
 mod native;
+pub use models::{ModelProbe, probe_models};
 mod worktree_context;
 
 pub use magpie::{GatewayProbeTarget, MagpieDiscovery, RouteSummary, parse_loopback_gateway_addr};

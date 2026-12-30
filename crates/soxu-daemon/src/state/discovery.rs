@@ -70,7 +70,7 @@ impl DaemonState {
         let state = Arc::clone(self);
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            state.discovery.execute(command)
+            state.execute_discovery(command)
         })
         .await
         .unwrap_or_else(|_| {
@@ -90,7 +90,48 @@ impl DaemonState {
         command: DiscoveryCommand,
     ) -> Result<RpcResultData, ActionableError> {
         let _permit = self.reserve_discovery(&command)?;
-        self.discovery.execute(command)
+        self.execute_discovery(command)
+    }
+
+    /// 启动装配时同步目录，不依赖客户端诊断能力位。
+    pub fn refresh_model_catalog(&self) {
+        let (discovery, gateway) = self.discovery.environment_sources();
+        self.sync_gateway_catalog(&discovery, gateway);
+    }
+
+    fn sync_gateway_catalog(
+        &self,
+        discovery: &soxu_magpie::EnvironmentDiscovery,
+        gateway: Option<soxu_magpie::GatewayProbeTarget>,
+    ) -> Option<u64> {
+        let probe = if discovery.mode == soxu_magpie::EnvironmentMode::MagpieManaged {
+            gateway.map(soxu_magpie::probe_models).unwrap_or_default()
+        } else {
+            soxu_magpie::ModelProbe::default()
+        };
+        if let Ok(mut orchestrator) = self.orchestrator.lock() {
+            orchestrator.sync_gateway_catalog(probe.models);
+        }
+        probe.latency_ms
+    }
+
+    fn execute_discovery(
+        &self,
+        command: DiscoveryCommand,
+    ) -> Result<RpcResultData, ActionableError> {
+        match command {
+            DiscoveryCommand::Environment => {
+                let (discovery, gateway) = self.discovery.environment_sources();
+                let latency = self.sync_gateway_catalog(&discovery, gateway);
+                Ok(RpcResultData::EnvironmentDiagnostics(
+                    self.discovery.environment(discovery, gateway, latency),
+                ))
+            }
+            DiscoveryCommand::History(request) => self
+                .discovery
+                .history(request)
+                .map(RpcResultData::NativeHistoryListed),
+        }
     }
 
     fn reserve_discovery(
@@ -118,58 +159,64 @@ pub(super) enum DiscoveryCommand {
 }
 
 impl DiscoverySources {
-    fn execute(&self, command: DiscoveryCommand) -> Result<RpcResultData, ActionableError> {
-        match command {
-            DiscoveryCommand::Environment => {
-                Ok(RpcResultData::EnvironmentDiagnostics(self.environment()))
-            }
-            DiscoveryCommand::History(request) => self
-                .history(request)
-                .map(RpcResultData::NativeHistoryListed),
-        }
-    }
-
-    fn environment(&self) -> EnvironmentDiagnostics {
+    fn environment_sources(
+        &self,
+    ) -> (
+        soxu_magpie::EnvironmentDiscovery,
+        Option<soxu_magpie::GatewayProbeTarget>,
+    ) {
         let (discovery, configured_gateway) = soxu_magpie::discover_environment_with_gateway(
             self.magpie_config_dir.as_deref(),
             &self.get_env,
         );
-        let mode = match discovery.mode {
-            soxu_magpie::EnvironmentMode::MagpieManaged => EnvironmentMode::MagpieManaged,
-            soxu_magpie::EnvironmentMode::StandaloneNative => EnvironmentMode::StandaloneNative,
-        };
         let gateway = (self.get_env)("MAGPIE_ADDR")
             .as_deref()
             .and_then(std::ffi::OsStr::to_str)
             .and_then(soxu_magpie::parse_loopback_gateway_addr)
             .or(configured_gateway);
-        let gateway_latency_ms = gateway.and_then(|target| {
-            let start = Instant::now();
-            for (index, address) in std::iter::once(target.primary)
-                .chain(target.fallback)
-                .enumerate()
-            {
-                let remaining = GATEWAY_TIMEOUT.saturating_sub(start.elapsed());
-                if remaining.is_zero() {
-                    break;
+        (discovery, gateway)
+    }
+
+    fn environment(
+        &self,
+        discovery: soxu_magpie::EnvironmentDiscovery,
+        gateway: Option<soxu_magpie::GatewayProbeTarget>,
+        model_probe_latency: Option<u64>,
+    ) -> EnvironmentDiagnostics {
+        let mode = match discovery.mode {
+            soxu_magpie::EnvironmentMode::MagpieManaged => EnvironmentMode::MagpieManaged,
+            soxu_magpie::EnvironmentMode::StandaloneNative => EnvironmentMode::StandaloneNative,
+        };
+        let gateway_latency_ms = if mode == EnvironmentMode::MagpieManaged {
+            model_probe_latency
+        } else {
+            gateway.and_then(|target| {
+                let start = Instant::now();
+                for (index, address) in std::iter::once(target.primary)
+                    .chain(target.fallback)
+                    .enumerate()
+                {
+                    let remaining = GATEWAY_TIMEOUT.saturating_sub(start.elapsed());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    // 双栈通配为 IPv4 回退保留一半预算，总连接时间仍不超过 250ms。
+                    let timeout = if index == 0 && target.fallback.is_some() {
+                        remaining / 2
+                    } else {
+                        remaining
+                    };
+                    if TcpStream::connect_timeout(&address, timeout).is_ok() {
+                        return u64::try_from(start.elapsed().as_millis()).ok();
+                    }
                 }
-                // 双栈通配为 IPv4 回退保留一半预算，总连接时间仍不超过 250ms。
-                let timeout = if index == 0 && target.fallback.is_some() {
-                    remaining / 2
-                } else {
-                    remaining
-                };
-                if TcpStream::connect_timeout(&address, timeout).is_ok() {
-                    return u64::try_from(start.elapsed().as_millis()).ok();
-                }
-            }
-            None
-        });
+                None
+            })
+        };
         let path = (self.get_env)("PATH");
         let mcp = discovery.magpie.mcp_config;
         let skills = discovery.magpie.skill_config;
         let presence = discovery.environment;
-        let profiles = soxu_core::default_agent_catalog();
         let native_clis = NativeCliKind::ALL
             .into_iter()
             .map(|kind| {
@@ -178,7 +225,6 @@ impl DiscoverySources {
                     .native_clis
                     .iter()
                     .find(|cli| cli.agent.command() == binary);
-                let profile = profiles.iter().find(|profile| profile.agent_id == binary);
                 let driver = discover_driver(kind, &self.get_env);
                 let executable_status = match &driver {
                     Ok(_) => ProbeStatus::Available,
@@ -201,7 +247,7 @@ impl DiscoverySources {
                     executable_status,
                     config_status: cli
                         .map_or(ProbeStatus::NotChecked, |cli| status(cli.config_dir)),
-                    supports_thinking: profile.is_some_and(|profile| profile.supports_thinking),
+                    supports_thinking: kind.supports_thinking(),
                     supports_live_steer: capabilities.steer == ControlSupport::Native,
                     supports_history_listing: capabilities.discover_history,
                 }
