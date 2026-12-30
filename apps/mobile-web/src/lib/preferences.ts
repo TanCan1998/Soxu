@@ -164,6 +164,7 @@ export interface SoxuPreferences {
   remoteIdleLockMin: 5 | 15 | 30 | 0;
   windowChromeStyle?: WindowChromeStyle;
   foldPreviewMode?: FoldPreviewMode;
+  keybindings: Record<string, string>;
 }
 
 export const DEFAULT_PREFERENCES: SoxuPreferences = {
@@ -201,6 +202,7 @@ export const DEFAULT_PREFERENCES: SoxuPreferences = {
   remoteIdleLockMin: 15,
   windowChromeStyle: "auto",
   foldPreviewMode: "auto",
+  keybindings: {},
 };
 
 const STORAGE_KEY = "soxu.preferences.v2";
