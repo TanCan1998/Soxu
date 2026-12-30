@@ -781,6 +781,54 @@ mod linux {
         );
     }
 
+    #[tokio::test]
+    async fn queued_worktree_turn_is_preserved_when_manifest_changes_before_fifo_start() {
+        let fixture = Fixture::new();
+        let stub = NativeStub::new(fixture._temp.path());
+        let (rpc, workspace) = ready_native_worktree(&fixture, &stub).await;
+        let session = create_native_session(&rpc.state, &workspace.workspace_id, "codex");
+        let mut events = rpc.state.subscribe_events();
+        assert!(rpc.submit(&session.session_id, "hold").await.ok);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while stub.invocations().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("首轮进入等待");
+        let Some(RpcResultData::TurnSubmitted {
+            queued_id: Some(queue_id),
+            ..
+        }) = rpc.submit(&session.session_id, "FIFO 冲突").await.result
+        else {
+            panic!("排队")
+        };
+        fs::write(
+            fixture.target.join(WORKTREE_CONTEXT_FILE),
+            b"changed manifest",
+        )
+        .expect("篡改清单夹具");
+        fs::write(&stub.release, b"finish").expect("结束首轮");
+        wait_for_native_event(&mut events, |event| matches!(event, DaemonEvent::ErrorRaised { session_id: Some(id), error } if id == &session.session_id && error.code == ErrorCode::WorkspaceDamaged)).await;
+        assert_eq!(stub.invocations().len(), 1);
+        assert!(
+            rpc.state
+                .snapshot()
+                .expect("工作区快照")
+                .workspaces
+                .iter()
+                .any(|item| item.workspace_id == workspace.workspace_id && item.needs_recovery)
+        );
+        assert!(
+            rpc.call(RpcCommand::CancelQueuedTurn {
+                session_id: session.session_id,
+                queue_id
+            })
+            .await
+            .ok
+        );
+    }
+
     fn replace_worktree_directory(target: &Path) {
         fs::rename(target, target.with_extension("original")).expect("移走原工作树夹具");
         fs::create_dir(target).expect("以新目录替换工作树夹具");

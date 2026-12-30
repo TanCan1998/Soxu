@@ -179,6 +179,109 @@ async fn magpie_discovery_projects_only_redacted_fields() {
 }
 
 #[tokio::test]
+async fn gateway_models_sync_on_startup_and_refresh_then_restore_defaults() {
+    use std::io::{BufRead, BufReader, Write};
+    let fixture = TempDir::new().expect("隔离目录");
+    let magpie = fixture.path().join(PRIVATE).join("magpie");
+    fs::create_dir_all(&magpie).expect("创建目录");
+    let gateway = TcpListener::bind("127.0.0.1:0").expect("回环网关");
+    let address = gateway.local_addr().expect("监听地址");
+    fs::write(
+        magpie.join("gateway.json"),
+        json!({"addr":address.to_string(),"pid":1,"serves":"fixture"}).to_string(),
+    )
+    .expect("网关标记");
+    let daemon = state(
+        &fixture,
+        FeatureGate::from_features([DaemonFeature::EnvironmentDiagnostics]),
+        Some(address),
+    );
+    gateway.set_nonblocking(true).expect("有界接收");
+    let worker = std::thread::spawn(move || {
+        for id in ["group/first", "vendor/second"] {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match gateway.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("网关未收到模型探测：{error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("读超时");
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("请求行");
+            assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).expect("请求头"), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                assert!(!line.to_lowercase().starts_with("authorization:"));
+            }
+            let body = json!({"data":[{"id":id,"reasoning":true,"reasoning_levels":["high","max"],"context_window":9000}]}).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("返回模型");
+        }
+    });
+    daemon.refresh_model_catalog();
+    let snapshot = daemon.snapshot().expect("启动目录");
+    assert!(
+        snapshot
+            .models
+            .iter()
+            .any(|model| model.model_id == "group/first")
+    );
+    for agent in &snapshot.agents {
+        match agent.agent_id.as_str() {
+            "agy" => assert_eq!(agent.supported_models, ["gemini-4-carbon"]),
+            "codex" | "claude" | "pi" => assert_eq!(agent.supported_models, ["group/first"]),
+            _ => assert!(agent.supported_models.is_empty()),
+        }
+    }
+    let mut live = daemon.subscribe_events();
+    assert!(rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await.ok);
+    let changed = live.try_recv().expect("已连接客户端收到目录更新");
+    assert!(
+        matches!(changed.payload, soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) if snapshot.models.iter().any(|model| model.model_id == "vendor/second"))
+    );
+    worker.join().expect("回收网关线程");
+    let snapshot = daemon.snapshot().expect("刷新目录");
+    assert!(
+        snapshot
+            .models
+            .iter()
+            .any(|model| model.model_id == "vendor/second")
+    );
+    assert!(
+        !snapshot
+            .models
+            .iter()
+            .any(|model| model.model_id == "group/first")
+    );
+    assert!(rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await.ok);
+    assert_eq!(
+        daemon.snapshot().expect("降级目录").models,
+        soxu_core::default_model_catalog()
+    );
+    assert!(
+        matches!(live.try_recv().expect("回退通知").payload, soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) if snapshot.models == soxu_core::default_model_catalog())
+    );
+}
+
+#[tokio::test]
 async fn standalone_discovery_returns_promptly_when_gateway_is_unreachable() {
     let fixture = TempDir::new().expect("创建夹具目录");
     let closed = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("分配本机端口");
@@ -271,6 +374,233 @@ async fn native_history_filters_before_truncation_without_importing_or_echoing_p
     assert!(state.snapshot().expect("读取状态快照").sessions.is_empty());
     assert_eq!(state.latest_seq().expect("读取事件头"), 0);
     assert_eq!(fs::read_to_string(pi_file).expect("核对原始会话"), pi_bytes);
+}
+
+#[tokio::test]
+async fn native_history_projects_repository_names_and_safe_first_messages() {
+    let fixture = TempDir::new().expect("隔离目录");
+    let home = fixture.path().join(PRIVATE);
+    let root = home.join("codex-override/sessions");
+    fs::create_dir_all(&root).expect("历史夹具");
+    for (id, directory, text) in [
+        (FIRST, home.join("repo-demo"), "修复构建测试".repeat(20)),
+        (
+            SECOND,
+            home.clone(),
+            format!("检查 {} 和 192.168.1.8", home.display()),
+        ),
+    ] {
+        fs::write(
+            root.join(format!("rollout-{id}.jsonl")),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session_meta","payload":{"id":id,"cwd":directory}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+            ),
+        )
+        .expect("写入历史夹具");
+    }
+    let daemon = state(
+        &fixture,
+        FeatureGate::from_features([DaemonFeature::NativeHistoryListing]),
+        None,
+    );
+    let Some(RpcResultData::NativeHistoryListed(list)) = rpc(
+        &daemon,
+        RpcCommand::ListNativeHistory(ListNativeHistoryRequest::default()),
+    )
+    .await
+    .result
+    else {
+        panic!("历史列表")
+    };
+    let normal = list
+        .entries
+        .iter()
+        .find(|entry| entry.entry_id == FIRST)
+        .expect("正常项目");
+    assert_eq!(normal.project_label.as_deref(), Some("repo-demo"));
+    assert_eq!(
+        normal.title,
+        "修复构建测试"
+            .repeat(20)
+            .chars()
+            .take(80)
+            .collect::<String>()
+    );
+    let private = list
+        .entries
+        .iter()
+        .find(|entry| entry.entry_id == SECOND)
+        .expect("私密项目");
+    assert_eq!(private.project_label.as_deref(), Some("本地工作区"));
+    assert_eq!(private.title, "Codex 会话");
+}
+
+#[tokio::test]
+async fn native_history_rejects_sensitive_segments_and_project_names_across_drivers() {
+    let fixture = TempDir::new().expect("隔离目录");
+    let home = fixture.path().join(PRIVATE);
+    let daemon = state(
+        &fixture,
+        FeatureGate::from_features([DaemonFeature::NativeHistoryListing]),
+        None,
+    );
+    let long_prefix = "检查构建结果".repeat(20);
+    let oversized = "甲".repeat(1500);
+    // 每份日志都另有一条安全消息，用于断言首条消息拒绝后不会跳到下一条。
+    let cases = [
+        (
+            "PEM",
+            long_prefix.as_str(),
+            " -----BEGIN RSA PRIVATE KEY-----",
+            "private-key",
+        ),
+        (
+            "组合标识",
+            "打开记录",
+            " K7m2-J9v4-R6p8-T3q5",
+            "K7m2-J9v4-R6p8",
+        ),
+        ("短组空白", "打开记录", " K7m2 J9v4 R6p8 T3q5", "repo.trace"),
+        (
+            "无冒号授权",
+            "读取 Autho",
+            "rization fixture",
+            "profile-fixture@example.invalid",
+        ),
+        (
+            "代理授权",
+            "读取结果",
+            " Proxy-Authorization: fixture",
+            "proxy-authorization",
+        ),
+        ("IPv6", "连接状态", " [2001:db8::42]", "192.0.2.42"),
+        (
+            "URL userinfo",
+            "连接状态",
+            " https://fixture:example@example.invalid/",
+            "repo.fixture",
+        ),
+        (
+            "路径和键值",
+            "构建记录",
+            " config=../internal",
+            "local.fixture",
+        ),
+        ("超限", "检查版本", oversized.as_str(), "repo-demo"),
+        ("未知非文本块", "运行构建", " 并检查结果", "repo-demo"),
+        ("缺失类型块", "运行构建", " 并检查结果", "repo-demo"),
+        ("可读", "运行构建", " 并检查结果", "repo-demo"),
+    ];
+    for (agent, short_title) in [
+        ("codex", "Codex"),
+        ("pi", "Pi"),
+        ("claude", "Claude Code"),
+        ("qwen", "Qwen Code"),
+        ("copilot", "Copilot"),
+    ] {
+        for (index, (case, first, tail, project)) in cases.iter().enumerate() {
+            let id = format!("{index:032x}");
+            let cwd = home.join(project);
+            let unknown_block = match *case {
+                "未知非文本块" => Some(json!({"type":"custom_widget","value":"fixture"})),
+                "缺失类型块" => Some(json!({"source":{"data":"fixture"}})),
+                _ => None,
+            };
+            let mut segments = vec![
+                json!({"type":"text", "text":" "}),
+                json!({"type":"text", "text":first}),
+                json!({"type":"image"}),
+            ];
+            if let Some(block) = unknown_block {
+                segments.push(block);
+            }
+            segments.push(json!({"type":"text", "text":tail}));
+            let segments = json!(segments);
+            let user = |content| match agent {
+                "codex" => {
+                    json!({"type":"event_msg","payload":{"type":"user_message","message":content}})
+                }
+                "pi" => json!({"type":"message","message":{"role":"user","content":content}}),
+                "copilot" => json!({"type":"user.message","data":{"content":content}}),
+                _ => {
+                    json!({"type":"user","sessionId":id,"cwd":cwd,"uuid":"fixture","message":{"content":content}})
+                }
+            };
+            let (relative, meta) = match agent {
+                "codex" => (
+                    format!("codex-override/sessions/rollout-{id}.jsonl"),
+                    json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+                ),
+                "pi" => (
+                    format!(".pi/agent/sessions/{id}.jsonl"),
+                    json!({"type":"session","id":id,"cwd":cwd}),
+                ),
+                "copilot" => (
+                    format!(".copilot/session-state/{id}/events.jsonl"),
+                    json!({"type":"session.start","data":{"sessionId":id,"context":{"cwd":cwd}}}),
+                ),
+                "claude" => (
+                    format!(".claude/projects/fixture/{id}.jsonl"),
+                    json!({"type":"assistant","sessionId":id,"cwd":cwd}),
+                ),
+                _ => (
+                    format!(".qwen/tmp/fixture/chats/{id}.jsonl"),
+                    json!({"type":"assistant","sessionId":id,"cwd":cwd,"uuid":"fixture"}),
+                ),
+            };
+            let log = home.join(relative);
+            fs::create_dir_all(log.parent().expect("日志父目录")).expect("创建日志目录");
+            fs::write(
+                log,
+                format!(
+                    "{meta}\n{}\n{}\n",
+                    user(segments),
+                    user(json!("下一条安全消息"))
+                ),
+            )
+            .expect("写入多段会话夹具");
+        }
+        let Some(RpcResultData::NativeHistoryListed(list)) = rpc(
+            &daemon,
+            RpcCommand::ListNativeHistory(ListNativeHistoryRequest {
+                agent_id: Some(agent.to_owned()),
+                limit: Some(20),
+                query: None,
+            }),
+        )
+        .await
+        .result
+        else {
+            panic!("获取 {agent} 历史列表");
+        };
+        assert_eq!(list.entries.len(), cases.len(), "{agent}");
+        for (index, (case, _, _, project)) in cases.iter().enumerate() {
+            let id = format!("{index:032x}");
+            let entry = list
+                .entries
+                .iter()
+                .find(|entry| entry.entry_id == id)
+                .expect("匹配夹具");
+            let expected_title = if *case == "可读" {
+                "运行构建 并检查结果".to_owned()
+            } else {
+                format!("{short_title} 会话")
+            };
+            let expected_project = if *project == "repo-demo" {
+                "repo-demo"
+            } else {
+                "本地工作区"
+            };
+            assert_eq!(entry.title, expected_title, "{agent} {case}");
+            assert_eq!(
+                entry.project_label.as_deref(),
+                Some(expected_project),
+                "{agent} {case}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

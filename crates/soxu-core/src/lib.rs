@@ -18,7 +18,7 @@ pub use capabilities::{
     permission_label_zh, reconcile_capabilities, thinking_label_zh,
 };
 pub use drafts::{DraftSaveOutcome, DraftStore};
-pub use orchestrator::CoreOrchestrator;
+pub use orchestrator::{CoreOrchestrator, VerifiedGatewayRoute};
 #[cfg(windows)]
 pub use process_job::{
     JOB_MEMBER_LIST_LIMIT, JobMembers, ProcessJob, ProcessJobState, tree_job_enabled,
@@ -38,7 +38,7 @@ pub use process_tree::{
 pub use process_tree::{terminate_unix_session_report, unix_kill_program};
 pub use queue::{QueuePromotion, TurnQueueManager};
 pub use redline::{RedlineAssessment, assess_command_safety, validate_approval_resolution};
-pub use soxu_protocol::WorkspaceIsolation;
+pub use soxu_protocol::{ModelDescriptor, ThinkingEffort, WorkspaceIsolation};
 
 use std::collections::BTreeMap;
 

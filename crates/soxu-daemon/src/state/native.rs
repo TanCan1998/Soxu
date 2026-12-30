@@ -1,17 +1,19 @@
-//! 将本机只读回合接入既有会话与事件流。
+//! 将本机原生回合接入既有会话与事件流。
 
+use super::native_context::{HandoffContext, TurnInput, validate_prompt};
+use super::native_projection::{ToolProjection, TurnUsage, accumulate, settle_tools, stats};
 use super::{DaemonState, internal_err, lock_err, not_found_err};
 use crate::NativeAssetGuard;
 use chrono::Utc;
 use soxu_drivers::{
     Control, ControlSupport, DriverError, DriverEvent, NativeCliKind, NativeDriver, Outcome,
-    RunRequest, RunTarget, RunningTurn, SessionMode, TurnControl,
+    RunPermission, RunRequest, RunTarget, RunningTurn, SessionMode, Telemetry, TurnControl,
 };
 use soxu_protocol::{
     ActionableError, ActiveTurnBehavior, DaemonEvent, ErrorCode, LostControlNotice,
     PermissionLevel, PermissionOptionMeta, PermissionTone, QueuedMessageItem, RpcCommand,
-    RpcRequest, RpcResponse, RpcResultData, SessionSummary, SessionTarget, TurnLifecycleState,
-    TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation,
+    RpcRequest, RpcResponse, RpcResultData, SessionSummary, SessionTarget, ThinkingEffort,
+    TurnLifecycleState, TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -20,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
-const MAX_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,11 +31,13 @@ pub(super) struct NativeTurns {
     drivers: HashMap<NativeCliKind, Result<NativeDriver, DriverError>>,
     asset_guards: HashMap<NativeCliKind, NativeAssetGuard>,
     active: Mutex<ActiveTurns>,
+    telemetry: Mutex<HashMap<String, Telemetry>>,
+    queued_handoff: Mutex<HashMap<String, HandoffContext>>,
     control_sequence: AtomicU64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadOnlyAgent {
+enum NativeAgent {
     Codex,
     Pi,
     Claude,
@@ -44,9 +47,23 @@ enum ReadOnlyAgent {
     Antigravity,
 }
 
-impl ReadOnlyAgent {
+impl NativeAgent {
     fn for_session(session: &SessionSummary) -> Result<Self, ActionableError> {
-        if !session.archived && session.permission == PermissionLevel::ReadOnly {
+        let workspace = matches!(session.target, SessionTarget::Workspace { .. });
+        let permitted = run_permission(session.permission).is_some_and(|permission| {
+            NativeCliKind::ALL
+                .into_iter()
+                .find(|kind| {
+                    kind.binary_name() == session.agent_id
+                        || (*kind == NativeCliKind::Antigravity
+                            && session.agent_id == "antigravity")
+                })
+                .is_some_and(|kind| {
+                    kind.supports_permission(permission)
+                        && (workspace || permission == RunPermission::ReadOnly)
+                })
+        });
+        if !session.archived && permitted {
             match session.agent_id.as_str() {
                 "codex" => return Ok(Self::Codex),
                 "pi" => return Ok(Self::Pi),
@@ -89,8 +106,8 @@ impl ReadOnlyAgent {
         }
         Err(turn_error(
             ErrorCode::DriverUnavailable,
-            "目前支持 Codex、Pi、Claude Code、Qwen Code、Copilot、OpenCode 与 Antigravity 的未归档只读会话",
-            "请选择已配置的代理与只读权限，或新建只读快速对话",
+            "当前原生代理或目标不支持所选权限（人工审批尚未接入）",
+            "请选择该代理支持的工作区权限，或新建只读快速对话",
         ))
     }
 
@@ -155,6 +172,17 @@ impl ReadOnlyAgent {
     }
 }
 
+fn run_permission(level: PermissionLevel) -> Option<RunPermission> {
+    Some(match level {
+        PermissionLevel::ReadOnly => RunPermission::ReadOnly,
+        PermissionLevel::Plan => RunPermission::Plan,
+        PermissionLevel::Ask => RunPermission::Ask,
+        PermissionLevel::AutoEdit => RunPermission::AutoEdit,
+        PermissionLevel::FullAccess => RunPermission::FullAccess,
+        PermissionLevel::Turbo => return None,
+    })
+}
+
 type ActiveTurns = BTreeMap<String, ActiveTurn>;
 
 struct ActiveTurn {
@@ -209,14 +237,28 @@ impl DaemonState {
         }
         if !self.require_auth_for_all {
             for kind in NativeCliKind::ALL {
-                let (Some(driver), Some(agent)) = (
-                    drivers.get(&kind),
-                    agents
-                        .iter_mut()
-                        .find(|agent| agent.agent_id == kind.binary_name()),
-                ) else {
+                let driver = drivers.get(&kind).and_then(|driver| driver.as_ref().ok());
+                let Some(agent) = agents
+                    .iter_mut()
+                    .find(|agent| agent.agent_id == kind.binary_name())
+                else {
                     continue;
                 };
+                agent.permissions.retain(|option| {
+                    run_permission(option.id)
+                        .is_some_and(|permission| kind.supports_permission(permission))
+                });
+                for option in &mut agent.permissions {
+                    if option.id == PermissionLevel::AutoEdit {
+                        option.description = if kind == NativeCliKind::Codex {
+                            "沙箱允许工作区内写入和命令，需额外审批的操作由 CLI 拒绝"
+                        } else {
+                            "自动接受编辑，需额外审批的操作由 CLI 拒绝"
+                        }
+                        .to_owned();
+                    }
+                }
+                agent.supports_thinking = kind.supports_thinking();
                 if !agent
                     .permissions
                     .iter()
@@ -234,22 +276,21 @@ impl DaemonState {
                         tone: PermissionTone::Neutral,
                     });
                 }
-                agent.version = driver
-                    .as_ref()
-                    .ok()
-                    .and_then(|driver| driver.version())
-                    .map(str::to_owned);
-                agent.supports_live_steer = kind == NativeCliKind::Pi && driver.is_ok();
-                agent.installed = kind != NativeCliKind::Antigravity && driver.is_ok();
+                agent.version = driver.and_then(NativeDriver::version).map(str::to_owned);
+                agent.supports_live_steer = kind == NativeCliKind::Pi && driver.is_some();
+                agent.installed = kind != NativeCliKind::Antigravity && driver.is_some();
             }
         }
         orchestrator.set_agent_catalog(agents);
         for mut session in self.store.interrupted_native_sessions()? {
-            if session.agent_id == "pi" {
-                for message in self.store.list_session_messages(&session.session_id)? {
-                    if message.steer_badge.as_deref() == Some("纠偏待确认") {
-                        self.publish_steer_result(message, None);
-                    }
+            for mut message in self.store.list_session_messages(&session.session_id)? {
+                if settle_tools(&mut message.tools, false) {
+                    self.store.upsert_message(&message)?;
+                    self.emit(DaemonEvent::TurnMessageUpserted(message.clone()))?;
+                }
+                if session.agent_id == "pi" && message.steer_badge.as_deref() == Some("纠偏待确认")
+                {
+                    self.publish_steer_result(message, None);
                 }
             }
             session.lifecycle = TurnLifecycleState::Idle;
@@ -272,6 +313,8 @@ impl DaemonState {
             drivers,
             asset_guards: HashMap::new(),
             active: Mutex::new(BTreeMap::new()),
+            telemetry: Mutex::new(HashMap::new()),
+            queued_handoff: Mutex::new(HashMap::new()),
             control_sequence: AtomicU64::new(1),
         });
         Ok(self)
@@ -366,20 +409,43 @@ impl DaemonState {
                         "请在本机使用回环地址启动守护进程",
                     ));
                 }
-                if !chips.is_empty() || handoff.is_some() || handoff_scope.is_some() {
-                    return Err(turn_error(
-                        ErrorCode::ValidationFailed,
-                        "只读原生对话暂未接入附件与移交",
-                        "请提交纯文本消息",
-                    ));
-                }
                 validate_prompt(&text)?;
                 let session = self
                     .store
                     .get_session(&session_id)
                     .map_err(internal_err)?
                     .ok_or_else(|| not_found_err("会话"))?;
-                let agent = ReadOnlyAgent::for_session(&session)?;
+                let agent = NativeAgent::for_session(&session)?;
+                if matches!(session.target, SessionTarget::QuickChat { .. })
+                    && (!chips.is_empty() || handoff.is_some() || handoff_scope.is_some())
+                {
+                    return Err(turn_error(
+                        ErrorCode::ValidationFailed,
+                        "快速对话仅接受纯文本",
+                        "请使用工作区会话提交附件或移交上下文",
+                    ));
+                }
+                let mut input = TurnInput {
+                    text,
+                    chips,
+                    handoff: HandoffContext {
+                        selection: handoff,
+                        scope: handoff_scope,
+                    },
+                };
+                let context_target = if input.has_context() {
+                    Some(self.native_target(runtime, &session.target, None)?)
+                } else {
+                    None
+                };
+                let root = context_target.as_ref().map(RunTarget::directory);
+                let available = if input.has_context() {
+                    self.native_target_directory()
+                } else {
+                    Vec::new()
+                };
+                input.normalize(root)?;
+                let prompt = input.prompt(root, &available)?;
                 if let Some(running) = active.get(&session_id)
                     && (running.stopping || behavior == ActiveTurnBehavior::Interrupt)
                 {
@@ -389,7 +455,7 @@ impl DaemonState {
                         "请使用 StopTurn，待会话空闲后重新发送",
                     ));
                 }
-                if agent == ReadOnlyAgent::Pi
+                if agent == NativeAgent::Pi
                     && behavior == ActiveTurnBehavior::Steer
                     && let Some(running) = active.get_mut(&session_id)
                     && running.control.is_active()
@@ -407,11 +473,12 @@ impl DaemonState {
                         running.turn_index,
                         TurnMessageRole::User,
                         "你",
-                        text.clone(),
+                        input.text.clone(),
                     );
+                    message.chips = input.chips.clone();
                     message.steer_badge = Some("纠偏待确认".to_owned());
                     self.store.upsert_message(&message).map_err(internal_err)?;
-                    match running.control.send(id, Control::Steer(text)) {
+                    match running.control.send(id, Control::Steer(prompt.clone())) {
                         Ok(ControlSupport::Native) => {}
                         _ => {
                             message.steer_badge = Some("纠偏未发送".to_owned());
@@ -442,6 +509,13 @@ impl DaemonState {
                 };
                 if queued {
                     let queue_id = format!("q_{}", Uuid::new_v4().simple());
+                    if input.handoff.selection.is_some() || input.handoff.scope.is_some() {
+                        runtime
+                            .queued_handoff
+                            .lock()
+                            .map_err(|_| lock_err("queued handoff"))?
+                            .insert(queue_id.clone(), input.handoff);
+                    }
                     let queued = self
                         .orchestrator
                         .lock()
@@ -449,8 +523,8 @@ impl DaemonState {
                         .enqueue_turn(QueuedMessageItem {
                             queue_id: queue_id.clone(),
                             session_id: session_id.clone(),
-                            text,
-                            chips,
+                            text: input.text,
+                            chips: input.chips,
                             behavior: ActiveTurnBehavior::Queue,
                             created_at: Utc::now(),
                         });
@@ -474,8 +548,23 @@ impl DaemonState {
                     }
                     return Ok(submitted(session_id, Some(queue_id)));
                 }
-                self.start_native(runtime, &mut active, session, text)?;
+                self.start_native(runtime, &mut active, session, input)?;
                 Ok(submitted(session_id, None))
+            }
+            RpcCommand::CancelQueuedTurn {
+                session_id,
+                queue_id,
+            } => {
+                let data = self.dispatch_command(RpcCommand::CancelQueuedTurn {
+                    session_id,
+                    queue_id: queue_id.clone(),
+                })?;
+                runtime
+                    .queued_handoff
+                    .lock()
+                    .map_err(|_| lock_err("queued handoff"))?
+                    .remove(&queue_id);
+                Ok(data)
             }
             RpcCommand::StopTurn { session_id } => {
                 self.store
@@ -593,57 +682,103 @@ impl DaemonState {
         runtime: &NativeTurns,
         active: &mut ActiveTurns,
         mut session: SessionSummary,
-        text: String,
+        input: TurnInput,
     ) -> Result<(), ActionableError> {
-        let agent = ReadOnlyAgent::for_session(&session)?;
+        let agent = NativeAgent::for_session(&session)?;
         let driver = agent.driver(runtime)?;
         let guard = runtime.asset_guards.get(&agent.kind());
-        if agent == ReadOnlyAgent::Antigravity && !guard.is_some_and(NativeAssetGuard::is_private) {
+        if agent == NativeAgent::Antigravity && !guard.is_some_and(NativeAssetGuard::is_private) {
             return Err(
                 agent.driver_error(&DriverError::Unsupported("缺少 Antigravity 私有启动资产"))
             );
         }
-        let target = self.native_target(runtime, &session.target, guard)?;
-        let mut request = RunRequest::new(target, text.clone());
-        if let Some(id) = &session.native_session_id {
-            request.session = SessionMode::Resume(id.into());
-        }
+        let permission = run_permission(session.permission)
+            .ok_or_else(|| agent.driver_error(&DriverError::Unsupported("permission")))?;
+        let mut notices = Vec::new();
+        let (model, thinking) = self.native_model_controls(agent, &session, &mut notices)?;
+        let available = self.native_target_directory();
         let turn_index = self
             .store
             .next_turn_index(&session.session_id)
             .map_err(internal_err)?;
-        let assets = if let Some(guard) = guard {
-            let verify = || -> anyhow::Result<_> {
-                if agent == ReadOnlyAgent::Antigravity {
-                    crate::antigravity::verify_config_layout(guard)?;
-                }
-                Ok(guard.hold_launch_assets(request.target.directory())?)
+        let launch = |target: RunTarget, worktree: Option<&soxu_magpie::WorktreeDirectory>| {
+            let prompt = input.prompt(Some(target.directory()), &available)?;
+            let mut request = RunRequest::new(target, prompt);
+            request.permission = permission;
+            request.model = model.clone();
+            request.thinking = thinking.map(thinking_arg).map(str::to_owned);
+            if let Some(id) = &session.native_session_id {
+                request.session = SessionMode::Resume(id.into());
+            }
+            let assets = if let Some(guard) = guard {
+                let verify = || -> anyhow::Result<_> {
+                    if agent == NativeAgent::Antigravity {
+                        crate::antigravity::verify_config_layout(guard)?;
+                    }
+                    Ok(guard.hold_launch_assets(request.target.directory())?)
+                };
+                verify().map_err(|_| {
+                    turn_error(
+                        ErrorCode::DriverUnavailable,
+                        "原生启动资产或快聊目录未通过可信校验",
+                        "请恢复宿主声明的可信资产，并检查隔离目录是否被替换",
+                    )
+                })?
+            } else {
+                Vec::new()
             };
-            verify().map_err(|_| {
-                turn_error(
-                    ErrorCode::DriverUnavailable,
-                    "原生启动资产或快聊目录未通过可信校验",
-                    "请恢复宿主声明的可信资产，并检查隔离目录是否被替换",
-                )
-            })?
-        } else {
-            Vec::new()
+            if let Some(directory) = worktree {
+                directory.recheck().map_err(|_| invalid_directory())?;
+                request.target = RunTarget::Directory(directory.anchored_path());
+            }
+            driver
+                .start_with_assets(request, assets)
+                .map_err(|error| agent.driver_error(&error))
         };
-        let turn = driver
-            .start_with_assets(request, assets)
-            .map_err(|error| agent.driver_error(&error))?;
+        let workspace = if let SessionTarget::Workspace { workspace_id } = &session.target {
+            self.store
+                .get_workspace(workspace_id)
+                .map_err(internal_err)?
+        } else {
+            None
+        };
+        let turn = if let Some(workspace) = workspace
+            .filter(|workspace| matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. }))
+        {
+            self.with_verified_worktree(
+                &workspace.workspace_id,
+                &workspace.display_path,
+                |directory| {
+                    launch(
+                        RunTarget::Directory(directory.path().to_path_buf()),
+                        Some(directory),
+                    )
+                },
+            )?
+        } else {
+            launch(self.native_target(runtime, &session.target, guard)?, None)?
+        };
 
         session.lifecycle = TurnLifecycleState::Running;
         session.bucket = WorkspaceBucket::Running;
         session.updated_at = Utc::now();
-        let user = turn_message(&session, turn_index, TurnMessageRole::User, "你", text);
-        let assistant = turn_message(
+        let mut user = turn_message(
+            &session,
+            turn_index,
+            TurnMessageRole::User,
+            "你",
+            input.text,
+        );
+        user.chips = input.chips;
+        let mut assistant = turn_message(
             &session,
             turn_index,
             TurnMessageRole::Assistant,
             agent.name(),
             String::new(),
         );
+        assistant.model_id = model;
+        assistant.thinking = thinking;
         self.store
             .begin_native_turn(&session, &user, &assistant)
             .map_err(internal_err)?;
@@ -661,27 +796,122 @@ impl DaemonState {
         self.publish_native(DaemonEvent::TurnMessageUpserted(assistant.clone()));
         self.publish_native(DaemonEvent::SessionUpdated(session.clone()));
         self.record_target_bucket(&session.target, WorkspaceBucket::Running);
-        self.publish_native(DaemonEvent::CapabilitiesLostControls {
-            session_id: session.session_id,
-            notices: vec![LostControlNotice {
-                field: "model".to_owned(),
-                previous_value: session.model_id,
-                fallback_value: format!("{} 本机默认模型", agent.name()),
-                reason_zh: "本轮使用本机配置中的默认模型和思考设置".to_owned(),
-            }],
-        });
+        if !notices.is_empty() {
+            self.publish_native(DaemonEvent::CapabilitiesLostControls {
+                session_id: session.session_id,
+                notices,
+            });
+        }
 
         let state = Arc::clone(self);
         tokio::spawn(async move { state.drive_native(agent, turn, assistant).await });
         Ok(())
     }
 
+    /// 从当前编排器目录读取可用 `(agent_id, model_id)` 对；只接受目录内成员。
+    fn native_target_directory(&self) -> Vec<(String, String)> {
+        let Ok(orchestrator) = self.orchestrator.lock() else {
+            return Vec::new();
+        };
+        let models = orchestrator.models();
+        let mut available = Vec::new();
+        for agent in orchestrator.agents() {
+            for model_id in &agent.supported_models {
+                let listed = models.iter().any(|descriptor| {
+                    descriptor.model_id == *model_id
+                        && descriptor
+                            .native_direct_only_agent
+                            .as_deref()
+                            .is_none_or(|owner| owner == agent.agent_id)
+                });
+                if listed && soxu_drivers::valid_model_id(model_id) {
+                    available.push((agent.agent_id.clone(), model_id.clone()));
+                }
+            }
+        }
+        available
+    }
+
+    fn native_model_controls(
+        &self,
+        agent: NativeAgent,
+        session: &SessionSummary,
+        notices: &mut Vec<LostControlNotice>,
+    ) -> Result<(Option<String>, Option<ThinkingEffort>), ActionableError> {
+        let orch = self
+            .orchestrator
+            .lock()
+            .map_err(|_| lock_err("orchestrator"))?;
+        let descriptor = orch
+            .models()
+            .iter()
+            .find(|model| model.model_id == session.model_id);
+        let supported = orch.agents().iter().any(|profile| {
+            profile.agent_id == agent.kind().binary_name()
+                && profile.supported_models.contains(&session.model_id)
+        });
+        let supports_model = matches!(
+            agent,
+            NativeAgent::Codex | NativeAgent::Claude | NativeAgent::Pi
+        );
+        let valid_model = soxu_drivers::valid_model_id(&session.model_id);
+        let executable_model = descriptor.is_some_and(|model| {
+            if let Some(owner) = &model.native_direct_only_agent {
+                owner == agent.kind().binary_name()
+            } else {
+                orch.gateway_catalog_verified()
+            }
+        });
+        let model = (supports_model && valid_model && supported && executable_model)
+            .then(|| session.model_id.clone());
+        if model.is_none() && !session.model_id.is_empty() {
+            notices.push(LostControlNotice {
+                field: "model".to_owned(),
+                previous_value: session.model_id.clone(),
+                fallback_value: format!("{} 本机默认模型", agent.name()),
+                reason_zh: if !supports_model {
+                    "目标驱动未接入模型参数透传"
+                } else if !orch.gateway_catalog_verified() {
+                    "协同网关目录未验证，保留本机默认模型"
+                } else {
+                    "当前模型不在目标驱动的可用目录中"
+                }
+                .to_owned(),
+            });
+        }
+        let thinking = session.thinking.filter(|effort| {
+            model.is_some()
+                && agent.kind().supports_thinking()
+                && descriptor.is_some_and(|d| d.thinking_options.contains(effort))
+        });
+        if let Some(previous) = session.thinking.filter(|_| thinking.is_none()) {
+            notices.push(LostControlNotice {
+                field: "thinking".to_owned(),
+                previous_value: thinking_arg(previous).to_owned(),
+                fallback_value: "本机默认设置".to_owned(),
+                reason_zh: "当前模型或驱动未确认支持该思考档位".to_owned(),
+            });
+        }
+        Ok((model, thinking))
+    }
+
     async fn drive_native(
         self: Arc<Self>,
-        agent: ReadOnlyAgent,
+        agent: NativeAgent,
         mut turn: RunningTurn,
         mut assistant: TurnMessageSnapshot,
     ) {
+        let Some(runtime) = &self.native_turns else {
+            return;
+        };
+        let baseline = runtime
+            .telemetry
+            .lock()
+            .ok()
+            .and_then(|totals| totals.get(&assistant.session_id).cloned())
+            .unwrap_or_default();
+        let mut usage = TurnUsage::default();
+        let mut tools = ToolProjection::default();
         let result = tokio::time::timeout(TURN_TIMEOUT, async {
             let mut pending_id = None;
             while let Some(event) = turn.next_event().await {
@@ -690,7 +920,7 @@ impl DaemonState {
                         self.complete_native_steer(&assistant.session_id, id, Some(accepted));
                     }
                     DriverEvent::Session { id } if agent.valid_session_id(&id) => match agent {
-                        ReadOnlyAgent::Codex => self
+                        NativeAgent::Codex => self
                             .record_native_session_id(&assistant.session_id, id)
                             .map_err(|_| "原生会话标识无法落盘".to_owned())?,
                         _ => pending_id = Some(id),
@@ -710,17 +940,56 @@ impl DaemonState {
                             reasoning_delta: None,
                         });
                     }
+                    DriverEvent::Usage {
+                        scope,
+                        tool_id,
+                        telemetry,
+                    } => {
+                        usage.update(scope, tool_id, &telemetry);
+                        let mut total = baseline.clone();
+                        accumulate(&mut total, &usage.total());
+                        runtime
+                            .telemetry
+                            .lock()
+                            .map_err(|_| "会话遥测状态不可用".to_owned())?
+                            .insert(assistant.session_id.clone(), total.clone());
+                        self.publish_native(DaemonEvent::SessionTelemetryUpdated {
+                            session_id: assistant.session_id.clone(),
+                            stats: stats(&total),
+                        });
+                    }
+                    DriverEvent::Tool {
+                        id,
+                        name,
+                        finished,
+                        succeeded,
+                    } => {
+                        if tools.update(
+                            &mut assistant.tools,
+                            id,
+                            name.as_deref(),
+                            finished,
+                            succeeded,
+                        ) {
+                            self.store
+                                .upsert_message(&assistant)
+                                .map_err(|_| "原生工具摘要无法落盘".to_owned())?;
+                            self.publish_native(DaemonEvent::TurnMessageUpserted(
+                                assistant.clone(),
+                            ));
+                        }
+                    }
                     DriverEvent::Finished(Outcome::Succeeded) => {
-                        if agent != ReadOnlyAgent::Codex {
+                        if agent != NativeAgent::Codex {
                             let id = pending_id.ok_or_else(|| {
                                 format!("{} 未返回有效原生会话标识", agent.name())
                             })?;
                             self.record_native_session_id(&assistant.session_id, id)
                                 .map_err(|_| "原生会话标识无法落盘".to_owned())?;
                         }
-                        return Ok(());
+                        return Ok(Outcome::Succeeded);
                     }
-                    DriverEvent::Finished(Outcome::Cancelled) => return Ok(()),
+                    DriverEvent::Finished(Outcome::Cancelled) => return Ok(Outcome::Cancelled),
                     DriverEvent::Finished(_) => {
                         return Err(format!("{} 原生回合失败", agent.name()));
                     }
@@ -744,7 +1013,19 @@ impl DaemonState {
             .await;
         }
         drop(turn);
-        self.finish_native(&assistant.session_id, result);
+        let result = result.map(|outcome| outcome == Outcome::Cancelled);
+        let result = if settle_tools(&mut assistant.tools, result == Ok(true)) {
+            match self.store.upsert_message(&assistant) {
+                Ok(()) => {
+                    self.publish_native(DaemonEvent::TurnMessageUpserted(assistant.clone()));
+                    result
+                }
+                Err(_) => Err("原生工具终态无法落盘".to_owned()),
+            }
+        } else {
+            result
+        };
+        self.finish_native(&assistant.session_id, result.map(|_| ()));
     }
 
     fn record_native_session_id(
@@ -888,15 +1169,41 @@ impl DaemonState {
         session: SessionSummary,
     ) -> Result<bool, ActionableError> {
         let session_id = session.session_id.clone();
-        let mut orchestrator = self
+        let orchestrator = self
             .orchestrator
             .lock()
             .map_err(|_| lock_err("orchestrator"))?;
         let Some(item) = orchestrator.queued_turns(&session_id).into_iter().next() else {
             return Ok(false);
         };
-        self.start_native(runtime, active, session, item.text)?;
-        let queued = orchestrator.cancel_queued_turn(&session_id, &item.queue_id)?;
+        drop(orchestrator);
+        let handoff = runtime
+            .queued_handoff
+            .lock()
+            .map_err(|_| lock_err("queued handoff"))?
+            .get(&item.queue_id)
+            .cloned()
+            .unwrap_or_default();
+        self.start_native(
+            runtime,
+            active,
+            session,
+            TurnInput {
+                text: item.text,
+                chips: item.chips,
+                handoff,
+            },
+        )?;
+        runtime
+            .queued_handoff
+            .lock()
+            .map_err(|_| lock_err("queued handoff"))?
+            .remove(&item.queue_id);
+        let queued = self
+            .orchestrator
+            .lock()
+            .map_err(|_| lock_err("orchestrator"))?
+            .cancel_queued_turn(&session_id, &item.queue_id)?;
         self.publish_native(DaemonEvent::QueueUpdated { session_id, queued });
         Ok(true)
     }
@@ -948,15 +1255,14 @@ fn turn_message(
     }
 }
 
-fn validate_prompt(text: &str) -> Result<(), ActionableError> {
-    if text.trim().is_empty() || text.contains('\0') || text.len() > MAX_PROMPT_BYTES {
-        return Err(turn_error(
-            ErrorCode::ValidationFailed,
-            "原生消息内容或长度无效",
-            "请输入不超过 128 KiB 的非空文本",
-        ));
+fn thinking_arg(effort: ThinkingEffort) -> &'static str {
+    match effort {
+        ThinkingEffort::Low => "low",
+        ThinkingEffort::Medium => "medium",
+        ThinkingEffort::High => "high",
+        ThinkingEffort::Xhigh => "xhigh",
+        ThinkingEffort::Max => "max",
     }
-    Ok(())
 }
 
 fn submitted(session_id: String, queued_id: Option<String>) -> RpcResultData {
@@ -970,11 +1276,94 @@ fn submitted(session_id: String, queued_id: Option<String>) -> RpcResultData {
 fn invalid_directory() -> ActionableError {
     turn_error(
         ErrorCode::WorkspaceDamaged,
-        "只读原生对话无法使用该工作目录",
+        "原生对话无法使用该工作目录",
         "请恢复快速对话目录或选择一个有效的本地绑定目录",
     )
 }
 
 fn turn_error(code: ErrorCode, summary: impl Into<String>, advice: &str) -> ActionableError {
     ActionableError::new(code, summary, "仅影响当前原生对话", advice)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn non_loopback_rejects_native_turns_even_before_session_lookup() {
+        let state = Arc::new(
+            DaemonState::open_with_environment(
+                None,
+                "http://localhost",
+                true,
+                soxu_magpie::EnvironmentMode::StandaloneNative,
+            )
+            .expect("非回环夹具")
+            .with_native_driver_set(
+                PathBuf::from("unused"),
+                [(NativeCliKind::Codex, Err(DriverError::BinaryNotFound))],
+            )
+            .expect("驱动夹具"),
+        );
+        let error = state
+            .dispatch_native(
+                state.native_turns.as_ref().expect("运行时"),
+                RpcCommand::SubmitTurn {
+                    session_id: "unregistered".into(),
+                    text: "fixture".into(),
+                    chips: Vec::new(),
+                    behavior: ActiveTurnBehavior::Queue,
+                    handoff: None,
+                    handoff_scope: None,
+                },
+            )
+            .expect_err("非回环必须拒绝");
+        assert_eq!(error.code, ErrorCode::Unauthorized);
+    }
+
+    #[test]
+    fn model_controls_require_live_gateway_and_fall_back_after_loss() {
+        let state = DaemonState::open_with_environment(
+            None,
+            "http://localhost",
+            false,
+            soxu_magpie::EnvironmentMode::StandaloneNative,
+        )
+        .expect("隔离状态");
+        let models = soxu_core::default_model_catalog();
+        let route = models
+            .iter()
+            .find(|model| model.model_id == "group/gpt-6.2-astra")
+            .expect("展示模型")
+            .clone();
+        let result = state.handle_rpc(RpcRequest {
+            request_id: "fixture".into(),
+            command: RpcCommand::CreateQuickChat {
+                title: None,
+                agent_id: "codex".into(),
+                model_id: Some(route.model_id.clone()),
+                thinking: Some(ThinkingEffort::High),
+                permission: Some(PermissionLevel::ReadOnly),
+            },
+        });
+        assert!(result.ok);
+        let session = state.snapshot().expect("快照").sessions.remove(0);
+        for live in [false, true, false] {
+            let verified = [soxu_core::VerifiedGatewayRoute::new(
+                "codex",
+                route.model_id.clone(),
+            )];
+            state
+                .orchestrator
+                .lock()
+                .expect("编排器")
+                .sync_gateway_catalog(live.then(|| vec![route.clone()]), &verified);
+            let mut notices = Vec::new();
+            let (model, thinking) = state
+                .native_model_controls(NativeAgent::Codex, &session, &mut notices)
+                .expect("模型控制");
+            assert_eq!(model.as_deref(), live.then_some(route.model_id.as_str()));
+            assert_eq!(thinking, live.then_some(ThinkingEffort::High));
+            assert_eq!(notices.is_empty(), live);
+        }
+    }
 }

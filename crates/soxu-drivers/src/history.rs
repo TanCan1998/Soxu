@@ -14,6 +14,10 @@ pub struct HistoryEntry {
     pub id: String,
     pub cwd: Option<PathBuf>,
     pub started_at: Option<String>,
+    /// 首条用户文本候选，未经脱敏，不得直接投影到远端。
+    pub first_user_text: Option<String>,
+    /// 首条用户消息含有无法识别的非文本块或候选超限，投影层必须回退通用标题。
+    pub first_user_uncertain: bool,
     pub modified: Option<SystemTime>,
     pub source: PathBuf,
 }
@@ -159,16 +163,19 @@ fn candidate(kind: NativeCliKind, path: &Path) -> bool {
 fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<HistoryEntry> {
     let mut reader = BufReader::new(File::open(&path).ok()?.take(256 * 1024));
     let mut bytes = Vec::new();
+    let mut entry = None;
     for _ in 0..64 {
         bytes.clear();
         if reader.read_until(b'\n', &mut bytes).ok()? == 0 {
-            return None;
+            break;
         }
         let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
-        if let Some((id, cwd, time)) = metadata(kind, &path, &value) {
-            return Some(HistoryEntry {
+        if entry.is_none()
+            && let Some((id, cwd, time)) = metadata(kind, &path, &value)
+        {
+            entry = Some(HistoryEntry {
                 kind,
                 id: id.to_owned(),
                 cwd: cwd
@@ -176,12 +183,114 @@ fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<His
                     .map(PathBuf::from)
                     .filter(|cwd| cwd.is_absolute()),
                 started_at: time.as_str().map(str::to_owned),
+                first_user_text: None,
+                first_user_uncertain: false,
                 modified: meta.modified().ok(),
-                source: path,
+                source: path.clone(),
             });
         }
+        if let Some(entry) = &mut entry
+            && let Some(text) = user_text(kind, &value)
+        {
+            match text {
+                UserText::Safe(text) => {
+                    entry.first_user_text = Some(text);
+                    entry.first_user_uncertain = false;
+                }
+                UserText::Uncertain => {
+                    entry.first_user_text = None;
+                    entry.first_user_uncertain = true;
+                }
+            }
+            break;
+        }
     }
-    None
+    entry
+}
+
+const MAX_TITLE_CANDIDATE_BYTES: usize = 4096;
+
+enum UserText {
+    Safe(String),
+    Uncertain,
+}
+
+/// 外层表示找到了首条用户消息；含无法识别的块或超限时整体标记不确定。
+fn user_text(kind: NativeCliKind, value: &Value) -> Option<UserText> {
+    let message = &value["message"];
+    let content = match kind {
+        NativeCliKind::Codex
+            if value["type"] == "event_msg" && value["payload"]["type"] == "user_message" =>
+        {
+            &value["payload"]["message"]
+        }
+        NativeCliKind::Pi if value["type"] == "message" && message["role"] == "user" => {
+            &message["content"]
+        }
+        NativeCliKind::ClaudeCode | NativeCliKind::QwenCode
+            if value["type"] == "user"
+                && value["isSidechain"] != true
+                && value["isMeta"] != true =>
+        {
+            &message["content"]
+        }
+        NativeCliKind::Copilot if value["type"] == "user.message" => &value["data"]["content"],
+        _ => return None,
+    };
+    if let Some(text) = content.as_str() {
+        if text.trim().is_empty() {
+            return None;
+        }
+        return Some(if text.len() <= MAX_TITLE_CANDIDATE_BYTES {
+            UserText::Safe(text.to_owned())
+        } else {
+            UserText::Uncertain
+        });
+    }
+    let Some(parts) = content.as_array() else {
+        return Some(UserText::Uncertain);
+    };
+    let mut combined = String::new();
+    let mut uncertain = false;
+    for part in parts {
+        let text = part.as_str().or_else(|| {
+            if let Some(kind) = part["type"].as_str() {
+                return match kind {
+                    "text" | "input_text" => part["text"].as_str(),
+                    // 已知且不含文本语义的附件块可以安全忽略其内容。
+                    "image" | "input_image" | "image_url" | "tool_result" | "tool_use" => None,
+                    _ => {
+                        uncertain = true;
+                        None
+                    }
+                };
+            }
+            uncertain = true;
+            None
+        });
+        if let Some(text) = text {
+            if combined.len().saturating_add(text.len()) > MAX_TITLE_CANDIDATE_BYTES {
+                uncertain = true;
+                break;
+            }
+            // 保留片段边界处的原始拼接，避免被分段的凭据漏检。
+            combined.push_str(text);
+        } else if let Some(object) = part.as_object()
+            && matches!(
+                object.get("type").and_then(Value::as_str),
+                Some("text" | "input_text")
+            )
+        {
+            uncertain = true;
+        } else if !part.is_string() && part.get("type").and_then(Value::as_str).is_none() {
+            uncertain = true;
+        }
+    }
+    if uncertain {
+        Some(UserText::Uncertain)
+    } else {
+        (!combined.trim().is_empty()).then_some(UserText::Safe(combined))
+    }
 }
 
 fn metadata<'a>(
