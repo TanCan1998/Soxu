@@ -1,6 +1,6 @@
 //! 原生附件是结构化引用，不是授权、命令、文件内容或移交指令。
 
-use super::privacy::sensitive_fragment;
+use super::privacy::{sensitive_fragment, sensitive_path};
 use soxu_protocol::{
     ActionableError, ComposerChip, ComposerChipKind, ErrorCode, HandoffScopeOptions,
     HandoffSelection,
@@ -13,6 +13,9 @@ use std::{
 pub(super) const MAX_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_CHIPS: usize = 64;
 const MAX_VALUE: usize = 1024;
+/// 未在当前可用目录核验的移交目标不得回显原文，固定降级为安全说明。
+pub(super) const HANDOFF_FALLBACK: &str =
+    "移交说明：目标代理或模型未在当前可用目录中核验，保留当前会话默认设置\n";
 
 #[derive(Clone, Default)]
 pub(super) struct HandoffContext {
@@ -77,7 +80,12 @@ impl TurnInput {
     }
 
     /// 出队和纠偏均使用相同的根校验，只投影允许的字段。
-    pub fn prompt(&self, root: Option<&Path>) -> Result<String, ActionableError> {
+    /// `available` 是当前编排器核验过的可用 `(agent_id, model_id)` 目录成员。
+    pub fn prompt(
+        &self,
+        root: Option<&Path>,
+        available: &[(String, String)],
+    ) -> Result<String, ActionableError> {
         validate_prompt(&self.text)?;
         if !self.has_context() {
             return Ok(self.text.clone());
@@ -101,30 +109,20 @@ impl TurnInput {
             prompt.push('\n');
         }
         if let Some(handoff) = &self.handoff.selection {
-            check_value(&handoff.target_agent)?;
-            check_value(&handoff.target_model)?;
-            if !handoff
-                .target_agent
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || handoff.target_agent.is_empty()
-                || !soxu_drivers::valid_model_id(&handoff.target_model)
-                || !handoff
-                    .target_model
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:/[]".contains(&b))
-            {
-                return Err(context_error());
+            match verified_handoff_target(handoff, available) {
+                Some((agent, model)) => {
+                    prompt.push_str("移交说明：");
+                    prompt.push_str(agent);
+                    prompt.push_str(" / ");
+                    prompt.push_str(model);
+                    if let Some(thinking) = handoff.target_thinking {
+                        prompt.push_str(" / ");
+                        prompt.push_str(soxu_core::thinking_label_zh(thinking));
+                    }
+                    prompt.push('\n');
+                }
+                None => prompt.push_str(HANDOFF_FALLBACK),
             }
-            prompt.push_str("移交说明：");
-            prompt.push_str(&handoff.target_agent);
-            prompt.push_str(" / ");
-            prompt.push_str(&handoff.target_model);
-            if let Some(thinking) = handoff.target_thinking {
-                prompt.push_str(" / ");
-                prompt.push_str(soxu_core::thinking_label_zh(thinking));
-            }
-            prompt.push('\n');
         }
         if let Some(scope) = self.handoff.scope {
             // 不接入执行移交、建 Worktree 或读取 diff，仅保留范围提示。
@@ -139,6 +137,32 @@ impl TurnInput {
         validate_prompt(&prompt)?;
         Ok(prompt)
     }
+}
+
+fn verified_handoff_target<'a>(
+    handoff: &HandoffSelection,
+    available: &'a [(String, String)],
+) -> Option<(&'a str, &'a str)> {
+    // 只作目录精确匹配；含路径字符、超长、控制字符或未知成员均不进入提示词。
+    let agent_safe = !handoff.target_agent.is_empty()
+        && handoff.target_agent.len() <= MAX_VALUE
+        && handoff
+            .target_agent
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let model_safe = handoff.target_model.len() <= MAX_VALUE
+        && soxu_drivers::valid_model_id(&handoff.target_model)
+        && handoff
+            .target_model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/[]".contains(&b));
+    if !agent_safe || !model_safe {
+        return None;
+    }
+    available
+        .iter()
+        .find(|(agent, model)| agent == &handoff.target_agent && model == &handoff.target_model)
+        .map(|(agent, model)| (agent.as_str(), model.as_str()))
 }
 
 fn kind_label(kind: ComposerChipKind) -> &'static str {
@@ -163,6 +187,9 @@ fn check_value(value: &str) -> Result<(), ActionableError> {
 
 fn checked_reference(root: &Path, raw: &str, directory: bool) -> Result<String, ActionableError> {
     check_value(raw)?;
+    if sensitive_path(raw) {
+        return Err(context_error());
+    }
     if raw
         .split(['/', '\\'])
         .any(|part| matches!(part, ".." | "."))
@@ -262,15 +289,15 @@ mod tests {
         fs::write(root.join("source.rs"), "").expect("文件夹具");
         let mut input = file("source.rs");
         input.normalize(Some(&root)).expect("验证附件");
-        let prefix = input.prompt(Some(&root)).expect("上下文").len() - input.text.len();
+        let prefix = input.prompt(Some(&root), &[]).expect("上下文").len() - input.text.len();
         input.text = "b".repeat(MAX_PROMPT_BYTES - prefix);
-        let prompt = input.prompt(Some(&root)).expect("精确边界");
+        let prompt = input.prompt(Some(&root), &[]).expect("精确边界");
         assert_eq!(prompt.len(), MAX_PROMPT_BYTES);
         assert!(prompt.contains("source.rs") && prompt.ends_with(&input.text));
         assert!(!prompt.contains("ignored-id"));
         input.text.push('x');
         assert_eq!(
-            input.prompt(Some(&root)).expect_err("超出一字节").code,
+            input.prompt(Some(&root), &[]).expect_err("超出一字节").code,
             ErrorCode::ValidationFailed
         );
     }
@@ -344,6 +371,121 @@ mod tests {
                 .expect_err("不跟随链接")
                 .code,
             ErrorCode::ValidationFailed
+        );
+    }
+    #[test]
+    fn handoff_target_requires_catalog_member_and_degrades_safely() {
+        let available = vec![
+            ("codex".to_owned(), "group/gpt-6.2-astra".to_owned()),
+            ("claude".to_owned(), "group/claude-opus-5.5".to_owned()),
+        ];
+        let handoff = |agent: &str, model: &str| TurnInput {
+            text: "fixture".into(),
+            chips: Vec::new(),
+            handoff: HandoffContext {
+                selection: Some(HandoffSelection {
+                    target_agent: agent.into(),
+                    target_model: model.into(),
+                    target_thinking: Some(soxu_protocol::ThinkingEffort::High),
+                }),
+                scope: None,
+            },
+        };
+        let prompt = handoff("codex", "group/gpt-6.2-astra")
+            .prompt(None, &available)
+            .expect("目录成员允许移交提示");
+        assert!(prompt.contains("移交说明：codex / group/gpt-6.2-astra / 高"));
+        for (agent, model) in [
+            ("codex", "group/claude-opus-5.5"),
+            ("codex", "unknown/model"),
+            ("codex", "../group/gpt-6.2-astra"),
+            ("codex", "group/gpt-6.2-astra/../outside"),
+            ("../codex", "group/gpt-6.2-astra"),
+            ("codex", "api_key=fixture"),
+        ] {
+            let prompt = handoff(agent, model)
+                .prompt(None, &available)
+                .expect("未核验目标不得报错中断");
+            assert!(prompt.contains(HANDOFF_FALLBACK), "{agent} / {model}");
+            assert!(!prompt.contains(agent), "{agent} / {model}");
+            assert!(!prompt.contains(model), "{agent} / {model}");
+            assert!(!prompt.contains(" / 高\n"), "{agent} / {model}");
+        }
+    }
+
+    #[test]
+    fn file_and_folder_references_reject_sensitive_names_and_relative_paths() {
+        let dir = tempfile::tempdir().expect("夹具");
+        let root = dir.path().canonicalize().expect("可信路径");
+        fs::create_dir_all(root.join(".git")).expect("git 目录");
+        fs::create_dir_all(root.join(".aws")).expect("凭据目录");
+        fs::create_dir_all(root.join("config")).expect("配置目录");
+        fs::create_dir_all(root.join("keys")).expect("键目录");
+        fs::write(root.join("source.rs"), "").expect("普通文件");
+        for path in [
+            ".env",
+            ".env.local",
+            "config/.env.production",
+            "id_rsa",
+            "id_ed25519",
+            ".ssh/id_ed25519",
+            "keys/client.pem",
+            "keys/service.key",
+            "credentials.json",
+            "redact.key",
+            "daemon-keypair.json",
+            "local-credential",
+            ".git/config",
+            ".aws/credentials",
+        ] {
+            let absolute = root.join(path);
+            if let Some(parent) = absolute.parent() {
+                fs::create_dir_all(parent).expect("父目录");
+            }
+            fs::write(&absolute, "").expect("敏感夹具");
+            assert_eq!(
+                file(path)
+                    .normalize(Some(&root))
+                    .expect_err("归一化必须拒绝敏感路径")
+                    .code,
+                ErrorCode::ValidationFailed,
+                "{path}"
+            );
+            assert_eq!(
+                file(path)
+                    .prompt(Some(&root), &[])
+                    .expect_err("投影必须拒绝敏感路径")
+                    .code,
+                ErrorCode::ValidationFailed,
+                "{path}"
+            );
+            assert_eq!(
+                TurnInput {
+                    text: "fixture".into(),
+                    chips: vec![ComposerChip {
+                        id: "ignored".into(),
+                        kind: ComposerChipKind::Folder,
+                        label: "目录".into(),
+                        path_or_ref: Some(path.into()),
+                        target_agent: None,
+                        target_model: None,
+                        target_thinking: None,
+                    }],
+                    handoff: HandoffContext::default(),
+                }
+                .normalize(Some(&root))
+                .expect_err("目录也必须复用敏感策略")
+                .code,
+                ErrorCode::ValidationFailed
+            );
+        }
+        let mut ordinary = file("source.rs");
+        ordinary.normalize(Some(&root)).expect("普通文件放行");
+        assert!(
+            ordinary
+                .prompt(Some(&root), &[])
+                .expect("普通文件投影")
+                .contains("source.rs")
         );
     }
 }

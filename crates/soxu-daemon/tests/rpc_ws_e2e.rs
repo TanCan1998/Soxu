@@ -1974,57 +1974,184 @@ async fn native_pi_steer_and_fifo_project_context_without_polluting_display() {
         },
     )
     .await;
-    assert!(
-        post_rpc(addr, submit_native(&session.session_id, "fresh"))
-            .await
-            .ok
-    );
+    let submit =
+        |text: &str, behavior, path: &str, agent: &str, model: &str| RpcCommand::SubmitTurn {
+            session_id: session.session_id.clone(),
+            text: text.into(),
+            behavior,
+            chips: vec![ComposerChip {
+                id: "unprojected-chip-id".into(),
+                kind: ComposerChipKind::File,
+                label: "源文件".into(),
+                path_or_ref: Some(path.into()),
+                target_agent: None,
+                target_model: None,
+                target_thinking: None,
+            }],
+            handoff: Some(HandoffSelection {
+                target_agent: agent.into(),
+                target_model: model.into(),
+                target_thinking: None,
+            }),
+            handoff_scope: None,
+        };
     let done = |event: &DaemonEvent| matches!(event, DaemonEvent::SessionUpdated(updated) if updated.session_id == session.session_id && updated.bucket == WorkspaceBucket::Done);
+
+    // 首发敏感文件必须拒绝，未核验目标模型降级为固定文案且不回显输入。
+    assert_eq!(
+        post_rpc(
+            addr,
+            submit(
+                "first-sensitive",
+                ActiveTurnBehavior::Queue,
+                ".env",
+                "codex",
+                "group/gpt-6.2-astra"
+            )
+        )
+        .await
+        .error
+        .expect("敏感文件首发拒绝")
+        .code,
+        ErrorCode::ValidationFailed
+    );
+    assert!(
+        state
+            .list_session_messages(&session.session_id)
+            .expect("历史")
+            .is_empty()
+    );
+    assert!(
+        post_rpc(
+            addr,
+            submit(
+                "first-negative",
+                ActiveTurnBehavior::Queue,
+                "source.rs",
+                "codex",
+                "../escape-model"
+            )
+        )
+        .await
+        .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta.starts_with("Pi [只读上下文引用") && text_delta.ends_with("first-negative"))).await;
     wait_for_ws_event(&mut ws, done).await;
+
     assert!(
         post_rpc(addr, submit_native(&session.session_id, "hold"))
             .await
             .ok
     );
     wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta == "Pi hold")).await;
-    let submit = |text: &str, behavior| RpcCommand::SubmitTurn {
-        session_id: session.session_id.clone(),
-        text: text.into(),
-        behavior,
-        chips: vec![ComposerChip {
-            id: "unprojected-chip-id".into(),
-            kind: ComposerChipKind::File,
-            label: "源文件".into(),
-            path_or_ref: Some("source.rs".into()),
-            target_agent: None,
-            target_model: None,
-            target_thinking: None,
-        }],
-        handoff: Some(HandoffSelection {
-            target_agent: "codex".into(),
-            target_model: "group/fixture".into(),
-            target_thinking: None,
-        }),
-        handoff_scope: None,
-    };
-    assert!(
-        post_rpc(addr, submit("context-queued", ActiveTurnBehavior::Queue))
+
+    // 排队与 Pi Steer 都必须复用同一敏感文件策略。
+    for (behavior, path) in [
+        (ActiveTurnBehavior::Queue, ".git/config"),
+        (ActiveTurnBehavior::Steer, "id_rsa"),
+    ] {
+        assert_eq!(
+            post_rpc(
+                addr,
+                submit(
+                    "sensitive-context",
+                    behavior,
+                    path,
+                    "codex",
+                    "group/gpt-6.2-astra"
+                )
+            )
             .await
-            .ok
+            .error
+            .expect("敏感文件必须拒绝")
+            .code,
+            ErrorCode::ValidationFailed
+        );
+    }
+
+    assert!(
+        post_rpc(
+            addr,
+            submit(
+                "context-queued",
+                ActiveTurnBehavior::Queue,
+                "source.rs",
+                "codex",
+                "group/gpt-6.2-astra"
+            )
+        )
+        .await
+        .ok
     );
     wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::QueueUpdated { queued, .. } if queued.len() == 1 && queued[0].text == "context-queued" && queued[0].chips.len() == 1)).await;
     assert!(
-        post_rpc(addr, submit("context-steer", ActiveTurnBehavior::Steer))
-            .await
-            .ok
+        post_rpc(
+            addr,
+            submit(
+                "context-steer",
+                ActiveTurnBehavior::Steer,
+                "source.rs",
+                "codex",
+                "group/gpt-6.2-astra"
+            )
+        )
+        .await
+        .ok
     );
     wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnMessageUpserted(message) if message.text == "context-steer" && message.steer_badge.as_deref() == Some("纠偏已接收"))).await;
     wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta.contains("Pi [只读上下文引用") && text_delta.ends_with("context-queued"))).await;
     wait_for_ws_event(&mut ws, done).await;
+
+    // FIFO 与 Pi Steer 的未知/路径字符目标同样降级为固定安全文案。
+    assert!(
+        post_rpc(addr, submit_native(&session.session_id, "hold"))
+            .await
+            .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta == "Pi hold")).await;
+    assert!(
+        post_rpc(
+            addr,
+            submit(
+                "fifo-negative",
+                ActiveTurnBehavior::Queue,
+                "source.rs",
+                "codex",
+                "../escape-model"
+            )
+        )
+        .await
+        .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::QueueUpdated { queued, .. } if queued.len() == 1 && queued[0].text == "fifo-negative")).await;
+    assert!(
+        post_rpc(
+            addr,
+            submit(
+                "steer-negative",
+                ActiveTurnBehavior::Steer,
+                "source.rs",
+                "codex",
+                "../escape-model"
+            )
+        )
+        .await
+        .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnMessageUpserted(message) if message.text == "steer-negative" && message.steer_badge.as_deref() == Some("纠偏已接收"))).await;
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta.contains("Pi [只读上下文引用") && text_delta.ends_with("fifo-negative"))).await;
+    wait_for_ws_event(&mut ws, done).await;
+
     let messages = state
         .list_session_messages(&session.session_id)
         .expect("消息历史");
-    for text in ["context-steer", "context-queued"] {
+    for text in [
+        "first-negative",
+        "context-steer",
+        "context-queued",
+        "fifo-negative",
+        "steer-negative",
+    ] {
         let message = messages
             .iter()
             .find(|message| message.role == TurnMessageRole::User && message.text == text)

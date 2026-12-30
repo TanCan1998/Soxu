@@ -439,8 +439,13 @@ impl DaemonState {
                     None
                 };
                 let root = context_target.as_ref().map(RunTarget::directory);
+                let available = if input.has_context() {
+                    self.native_target_directory()
+                } else {
+                    Vec::new()
+                };
                 input.normalize(root)?;
-                let prompt = input.prompt(root)?;
+                let prompt = input.prompt(root, &available)?;
                 if let Some(running) = active.get(&session_id)
                     && (running.stopping || behavior == ActiveTurnBehavior::Interrupt)
                 {
@@ -691,12 +696,13 @@ impl DaemonState {
             .ok_or_else(|| agent.driver_error(&DriverError::Unsupported("permission")))?;
         let mut notices = Vec::new();
         let (model, thinking) = self.native_model_controls(agent, &session, &mut notices)?;
+        let available = self.native_target_directory();
         let turn_index = self
             .store
             .next_turn_index(&session.session_id)
             .map_err(internal_err)?;
         let launch = |target: RunTarget, worktree: Option<&soxu_magpie::WorktreeDirectory>| {
-            let prompt = input.prompt(Some(target.directory()))?;
+            let prompt = input.prompt(Some(target.directory()), &available)?;
             let mut request = RunRequest::new(target, prompt);
             request.permission = permission;
             request.model = model.clone();
@@ -800,6 +806,30 @@ impl DaemonState {
         let state = Arc::clone(self);
         tokio::spawn(async move { state.drive_native(agent, turn, assistant).await });
         Ok(())
+    }
+
+    /// 从当前编排器目录读取可用 `(agent_id, model_id)` 对；只接受目录内成员。
+    fn native_target_directory(&self) -> Vec<(String, String)> {
+        let Ok(orchestrator) = self.orchestrator.lock() else {
+            return Vec::new();
+        };
+        let models = orchestrator.models();
+        let mut available = Vec::new();
+        for agent in orchestrator.agents() {
+            for model_id in &agent.supported_models {
+                let listed = models.iter().any(|descriptor| {
+                    descriptor.model_id == *model_id
+                        && descriptor
+                            .native_direct_only_agent
+                            .as_deref()
+                            .is_none_or(|owner| owner == agent.agent_id)
+                });
+                if listed && soxu_drivers::valid_model_id(model_id) {
+                    available.push((agent.agent_id.clone(), model_id.clone()));
+                }
+            }
+        }
+        available
     }
 
     fn native_model_controls(

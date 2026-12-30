@@ -36,6 +36,15 @@ input.on("line", (line) => {
       setTimeout(() => emit({ type: "response", id: command.id, success: true }), 100);
       return;
     }
+    if (command.message.endsWith("\n\nsteer-negative")) {
+      assert(command.message.startsWith("[只读上下文引用"));
+      assert(command.message.includes('文件引用："source.rs"'));
+      assert(command.message.includes("移交说明：目标代理或模型未在当前可用目录中核验，保留当前会话默认设置"));
+      assert(!command.message.includes("../escape-model"));
+      emit({ type: "response", id: command.id, success: true });
+      settle();
+      return;
+    }
     if (command.message.endsWith("\n\ncontext-steer")) {
       assert(command.message.startsWith("[只读上下文引用"));
       assert(command.message.includes('文件引用："source.rs"'));
@@ -60,7 +69,14 @@ input.on("line", (line) => {
   if (prompt.endsWith("\n\ncontext-queued")) {
     assert(prompt.startsWith("[只读上下文引用"));
     assert(prompt.includes('文件引用："source.rs"'));
-    assert(prompt.includes("移交说明：codex / group/fixture"));
+    assert(prompt.includes("移交说明：codex / group/gpt-6.2-astra"));
+    assert(!prompt.includes("unprojected-chip-id"));
+  }
+  if (prompt.endsWith("\n\nfirst-negative") || prompt.endsWith("\n\nfifo-negative")) {
+    assert(prompt.startsWith("[只读上下文引用"));
+    assert(prompt.includes('文件引用："source.rs"'));
+    assert(prompt.includes("移交说明：目标代理或模型未在当前可用目录中核验，保留当前会话默认设置"));
+    assert(!prompt.includes("../escape-model"));
     assert(!prompt.includes("unprojected-chip-id"));
   }
   const tail = args.slice(readOnlyArgs.length);
@@ -73,7 +89,8 @@ input.on("line", (line) => {
     assert.match(tail[1], /^[A-Za-z0-9_./:\[\]-]+$/);
     tail.splice(0, 2);
   }
-  assert.deepEqual(tail, ["fresh", "invalid"].includes(prompt) ? [] : ["--session", session]);
+  const initialPrompt = ["fresh", "invalid"].includes(prompt) || prompt.endsWith("\n\nfirst-negative");
+  assert.deepEqual(tail, initialPrompt ? [] : ["--session", session]);
   emit({
     type: "response", id: "state", success: true,
     data: { sessionId: prompt === "invalid" ? "/untrusted/session.jsonl" : session },
