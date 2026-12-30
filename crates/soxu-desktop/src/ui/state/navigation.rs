@@ -67,20 +67,16 @@ impl WorkbenchState {
                 self.tabs.open(tab);
                 Vec::new()
             }
-            WorkbenchAction::CloseTab(session_id) => {
-                if self.allow_close_tab(&session_id, ctx) {
-                    self.tabs.close(&session_id);
-                }
-                Vec::new()
-            }
-            WorkbenchAction::CloseActiveTab => {
-                if let Some(id) = self.tabs.active_id().map(str::to_owned)
-                    && self.allow_close_tab(&id, ctx)
-                {
-                    self.tabs.close(&id);
-                }
-                Vec::new()
-            }
+            WorkbenchAction::CloseTab(session_id) => self.close_tabs(vec![session_id], ctx),
+            WorkbenchAction::CloseTabs(ids) => self.close_tabs(ids, ctx),
+            WorkbenchAction::CloseActiveTab => self.close_tabs(
+                self.tabs
+                    .active_id()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                ctx,
+            ),
             WorkbenchAction::CycleTab(delta) => {
                 self.tabs.cycle_active(delta);
                 Vec::new()
@@ -88,6 +84,15 @@ impl WorkbenchState {
             WorkbenchAction::RefreshSnapshot => vec![Effect::ResyncSnapshot],
             _ => unreachable!("action routed to the wrong domain"),
         }
+    }
+
+    fn close_tabs(&mut self, ids: Vec<String>, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        if self.allow_close_tabs(&ids, ctx) {
+            for id in ids {
+                self.tabs.close(&id);
+            }
+        }
+        Vec::new()
     }
 
     pub(super) fn toggle_sidebar_drawer(&mut self, now_ms: u64) -> Vec<Effect> {

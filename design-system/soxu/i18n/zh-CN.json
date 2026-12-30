@@ -1544,7 +1544,7 @@
   "settings.probe_interval_hint": "窗口激活且连接支持环境诊断时，按此周期自动刷新；后台暂停。",
   "settings.default_permission_hint": "新建会话与快速对话的默认权限；不支持时由守护进程协商回退。",
   "settings.redact_home_hint": "折叠环境摘要及历史中可用的主目录路径；不还原服务端已脱敏的内容，凭据始终隐藏。",
-  "settings.close_warning_hint": "当前未提交 Diff 有变更时，关闭关联页签或移除工作区前需再次确认。",
+  "settings.close_warning_hint": "关闭关联页签或移除工作区时，若有未提交变更或尚未核实状态，需再次确认。",
   "settings.commit_emoji_hint": "控制提交首行预览和预演请求中的 Emoji 前缀。",
   "settings.lan_loopback_hint": "当前连接为本机回环。开关仅保存偏好；局域网接入须以 --listen 0.0.0.0:7698 启动守护进程，并连接非回环地址。",
   "settings.lan_non_loopback_hint": "当前连接为非回环地址。此开关仅保存偏好；实际局域网接入取决于守护进程监听与防火墙（如 --listen 0.0.0.0:7698）。",
@@ -1558,5 +1558,10 @@
   "onboarding.pairing_expired": "配对载荷已过期，请重新生成。",
   "onboarding.pairing_copy": "复制完整配对链接",
   "onboarding.pairing_copied": "已复制完整配对链接",
-  "workspace.forget_action": "移除工作区登记"
+  "workspace.forget_action": "移除工作区登记",
+  "workspace.forget_unknown": "尚未核实工作区的未提交变更状态",
+  "workspace.close_unknown": "尚未核实此页签工作区的未提交变更状态",
+  "workspace.close_batch_dirty": "部分待关闭页签的工作区有未提交变更",
+  "workspace.close_batch_unknown": "尚未核实部分待关闭页签的未提交变更状态",
+  "workspace.close_batch_hint": "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。"
 }

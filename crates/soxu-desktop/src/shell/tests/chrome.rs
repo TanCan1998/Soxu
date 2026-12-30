@@ -1237,7 +1237,7 @@ fn tab_strip_context_menu_supports_close_others_and_switch(cx: &mut gpui::TestAp
         .update(cx, |shell, _, _| {
             assert!(
                 shell.bus.history().any(
-                    |action| matches!(action, WorkbenchAction::CloseTab(id) if id == "tab-two")
+                    |action| matches!(action, WorkbenchAction::CloseTabs(ids) if ids == &["tab-two"])
                 ),
                 "关闭其他页签必须关闭其余页签"
             );

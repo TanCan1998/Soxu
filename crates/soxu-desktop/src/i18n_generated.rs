@@ -1569,11 +1569,16 @@ pub enum MsgKey {
     OnboardingPairingCopy,
     OnboardingPairingCopied,
     WorkspaceForgetAction,
+    WorkspaceForgetUnknown,
+    WorkspaceCloseUnknown,
+    WorkspaceCloseBatchDirty,
+    WorkspaceCloseBatchUnknown,
+    WorkspaceCloseBatchHint,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1560] = [
+    pub const ALL: [MsgKey; 1565] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3134,6 +3139,11 @@ impl MsgKey {
         MsgKey::OnboardingPairingCopy,
         MsgKey::OnboardingPairingCopied,
         MsgKey::WorkspaceForgetAction,
+        MsgKey::WorkspaceForgetUnknown,
+        MsgKey::WorkspaceCloseUnknown,
+        MsgKey::WorkspaceCloseBatchDirty,
+        MsgKey::WorkspaceCloseBatchUnknown,
+        MsgKey::WorkspaceCloseBatchHint,
     ];
 
     /// 原始 key 字符串。
@@ -4845,6 +4855,11 @@ impl MsgKey {
             MsgKey::OnboardingPairingCopy => "onboarding.pairing_copy",
             MsgKey::OnboardingPairingCopied => "onboarding.pairing_copied",
             MsgKey::WorkspaceForgetAction => "workspace.forget_action",
+            MsgKey::WorkspaceForgetUnknown => "workspace.forget_unknown",
+            MsgKey::WorkspaceCloseUnknown => "workspace.close_unknown",
+            MsgKey::WorkspaceCloseBatchDirty => "workspace.close_batch_dirty",
+            MsgKey::WorkspaceCloseBatchUnknown => "workspace.close_batch_unknown",
+            MsgKey::WorkspaceCloseBatchHint => "workspace.close_batch_hint",
         }
     }
 
@@ -4859,7 +4874,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1560] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1565] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9556,21 +9571,35 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1560] = [
     ("timeline.time.just_now", MsgKey::TimelineTimeJustNow),
     ("timeline.time.minutes_ago", MsgKey::TimelineTimeMinutesAgo),
     ("turn.branchSession", MsgKey::TurnBranchSession),
+    (
+        "workspace.close_batch_dirty",
+        MsgKey::WorkspaceCloseBatchDirty,
+    ),
+    (
+        "workspace.close_batch_hint",
+        MsgKey::WorkspaceCloseBatchHint,
+    ),
+    (
+        "workspace.close_batch_unknown",
+        MsgKey::WorkspaceCloseBatchUnknown,
+    ),
     ("workspace.close_dirty", MsgKey::WorkspaceCloseDirty),
     (
         "workspace.close_dirty_hint",
         MsgKey::WorkspaceCloseDirtyHint,
     ),
+    ("workspace.close_unknown", MsgKey::WorkspaceCloseUnknown),
     ("workspace.forget_action", MsgKey::WorkspaceForgetAction),
     ("workspace.forget_dirty", MsgKey::WorkspaceForgetDirty),
     (
         "workspace.forget_dirty_hint",
         MsgKey::WorkspaceForgetDirtyHint,
     ),
+    ("workspace.forget_unknown", MsgKey::WorkspaceForgetUnknown),
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1560] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1565] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -12381,7 +12410,7 @@ println!(\"{message}\");",
     ("schedules.title", "定时任务"),
     (
         "settings.close_warning_hint",
-        "当前未提交 Diff 有变更时，关闭关联页签或移除工作区前需再次确认。",
+        "关闭关联页签或移除工作区时，若有未提交变更或尚未核实状态，需再次确认。",
     ),
     (
         "settings.commit_emoji_hint",
@@ -12654,10 +12683,26 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "刚刚"),
     ("timeline.time.minutes_ago", "{minutes} 分钟前"),
     ("turn.branchSession", "分叉会话"),
+    (
+        "workspace.close_batch_dirty",
+        "部分待关闭页签的工作区有未提交变更",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "尚未核实部分待关闭页签的未提交变更状态",
+    ),
     ("workspace.close_dirty", "此页签的工作区仍有未提交变更"),
     (
         "workspace.close_dirty_hint",
         "再次关闭同一页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    (
+        "workspace.close_unknown",
+        "尚未核实此页签工作区的未提交变更状态",
     ),
     ("workspace.forget_action", "移除工作区登记"),
     ("workspace.forget_dirty", "工作区仍有未提交变更"),
@@ -12665,10 +12710,11 @@ println!(\"{message}\");",
         "workspace.forget_dirty_hint",
         "再次点击同一工作区的移除操作以确认；不会删除磁盘文件。",
     ),
+    ("workspace.forget_unknown", "尚未核实工作区的未提交变更状态"),
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1560] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1565] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -15539,7 +15585,7 @@ println!(\"{message}\");",
     ("schedules.title", "排程任務"),
     (
         "settings.close_warning_hint",
-        "目前未提交 Diff 有變更時，關閉相關分頁或移除工作區前需再次確認。",
+        "關閉關聯分頁或移除工作區時，若有未提交變更或尚未核實狀態，需再次確認。",
     ),
     (
         "settings.commit_emoji_hint",
@@ -15812,10 +15858,26 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "剛剛"),
     ("timeline.time.minutes_ago", "{minutes} 分鐘前"),
     ("turn.branchSession", "分叉會話"),
+    (
+        "workspace.close_batch_dirty",
+        "部分待關閉分頁的工作區有未提交變更",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "尚未核實部分待關閉分頁的未提交變更狀態",
+    ),
     ("workspace.close_dirty", "此分頁的工作區仍有未提交變更"),
     (
         "workspace.close_dirty_hint",
         "再次關閉同一分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    (
+        "workspace.close_unknown",
+        "尚未核實此分頁工作區的未提交變更狀態",
     ),
     ("workspace.forget_action", "移除工作區登記"),
     ("workspace.forget_dirty", "工作區仍有未提交變更"),
@@ -15823,10 +15885,11 @@ println!(\"{message}\");",
         "workspace.forget_dirty_hint",
         "再次點擊同一工作區的移除操作以確認；不會刪除磁碟檔案。",
     ),
+    ("workspace.forget_unknown", "尚未核實工作區的未提交變更狀態"),
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1560] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1565] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -19333,7 +19396,7 @@ println!(\"{message}\");",
     ("schedules.title", "Schedules"),
     (
         "settings.close_warning_hint",
-        "Confirm again before closing a related tab or removing a workspace with changes in the current uncommitted diff.",
+        "Confirm again before closing related tabs or removing a workspace when uncommitted changes exist or their status is unverified.",
     ),
     (
         "settings.commit_emoji_hint",
@@ -19616,12 +19679,28 @@ println!(\"{message}\");",
     ("timeline.time.minutes_ago", "{minutes}m ago"),
     ("turn.branchSession", "Branch"),
     (
+        "workspace.close_batch_dirty",
+        "Some tabs to close have workspaces with uncommitted changes",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "Close the same group of tabs again to confirm; changes on disk are not discarded.",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "Uncommitted changes for some tabs to close have not been verified",
+    ),
+    (
         "workspace.close_dirty",
         "This tab’s workspace has uncommitted changes",
     ),
     (
         "workspace.close_dirty_hint",
         "Close the same tab again to confirm; changes on disk are not discarded.",
+    ),
+    (
+        "workspace.close_unknown",
+        "This tab’s workspace uncommitted changes have not been verified",
     ),
     ("workspace.forget_action", "Remove workspace registration"),
     (
@@ -19631,6 +19710,10 @@ println!(\"{message}\");",
     (
         "workspace.forget_dirty_hint",
         "Choose Remove again for the same workspace to confirm; files on disk are not deleted.",
+    ),
+    (
+        "workspace.forget_unknown",
+        "Workspace uncommitted changes have not been verified",
     ),
 ];
 

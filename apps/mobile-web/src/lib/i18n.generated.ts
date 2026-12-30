@@ -1549,7 +1549,7 @@ export const ZH_CN_MESSAGES = {
   "settings.probe_interval_hint": "窗口激活且连接支持环境诊断时，按此周期自动刷新；后台暂停。",
   "settings.default_permission_hint": "新建会话与快速对话的默认权限；不支持时由守护进程协商回退。",
   "settings.redact_home_hint": "折叠环境摘要及历史中可用的主目录路径；不还原服务端已脱敏的内容，凭据始终隐藏。",
-  "settings.close_warning_hint": "当前未提交 Diff 有变更时，关闭关联页签或移除工作区前需再次确认。",
+  "settings.close_warning_hint": "关闭关联页签或移除工作区时，若有未提交变更或尚未核实状态，需再次确认。",
   "settings.commit_emoji_hint": "控制提交首行预览和预演请求中的 Emoji 前缀。",
   "settings.lan_loopback_hint": "当前连接为本机回环。开关仅保存偏好；局域网接入须以 --listen 0.0.0.0:7698 启动守护进程，并连接非回环地址。",
   "settings.lan_non_loopback_hint": "当前连接为非回环地址。此开关仅保存偏好；实际局域网接入取决于守护进程监听与防火墙（如 --listen 0.0.0.0:7698）。",
@@ -1564,6 +1564,11 @@ export const ZH_CN_MESSAGES = {
   "onboarding.pairing_copy": "复制完整配对链接",
   "onboarding.pairing_copied": "已复制完整配对链接",
   "workspace.forget_action": "移除工作区登记",
+  "workspace.forget_unknown": "尚未核实工作区的未提交变更状态",
+  "workspace.close_unknown": "尚未核实此页签工作区的未提交变更状态",
+  "workspace.close_batch_dirty": "部分待关闭页签的工作区有未提交变更",
+  "workspace.close_batch_unknown": "尚未核实部分待关闭页签的未提交变更状态",
+  "workspace.close_batch_hint": "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。",
 } as const;
 
 export type GeneratedI18nKey = keyof typeof ZH_CN_MESSAGES;
@@ -3132,6 +3137,11 @@ export const I18N_KEYS: readonly GeneratedI18nKey[] = [
   "onboarding.pairing_copy",
   "onboarding.pairing_copied",
   "workspace.forget_action",
+  "workspace.forget_unknown",
+  "workspace.close_unknown",
+  "workspace.close_batch_dirty",
+  "workspace.close_batch_unknown",
+  "workspace.close_batch_hint",
 ];
 
 export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
@@ -4680,7 +4690,7 @@ export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
   "settings.probe_interval_hint": "視窗啟用且連線支援環境診斷時，按此週期自動重新整理；背景暫停。",
   "settings.default_permission_hint": "新增工作階段與快速對話的預設權限；不支援時由守護進程協商退回。",
   "settings.redact_home_hint": "折疊環境摘要及歷史中可用的主目錄路徑；不還原服務端已去識別化的內容，憑證始終隱藏。",
-  "settings.close_warning_hint": "目前未提交 Diff 有變更時，關閉相關分頁或移除工作區前需再次確認。",
+  "settings.close_warning_hint": "關閉關聯分頁或移除工作區時，若有未提交變更或尚未核實狀態，需再次確認。",
   "settings.commit_emoji_hint": "控制提交首行預覽和預演請求中的 Emoji 前綴。",
   "settings.lan_loopback_hint": "目前連線為本機回環。開關僅儲存偏好；區域網路存取須以 --listen 0.0.0.0:7698 啟動守護進程，並連線非回環位址。",
   "settings.lan_non_loopback_hint": "目前連線為非回環位址。此開關僅儲存偏好；實際區域網路存取取決於守護進程監聽與防火牆（如 --listen 0.0.0.0:7698）。",
@@ -4695,6 +4705,11 @@ export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
   "onboarding.pairing_copy": "複製完整配對連結",
   "onboarding.pairing_copied": "已複製完整配對連結",
   "workspace.forget_action": "移除工作區登記",
+  "workspace.forget_unknown": "尚未核實工作區的未提交變更狀態",
+  "workspace.close_unknown": "尚未核實此分頁工作區的未提交變更狀態",
+  "workspace.close_batch_dirty": "部分待關閉分頁的工作區有未提交變更",
+  "workspace.close_batch_unknown": "尚未核實部分待關閉分頁的未提交變更狀態",
+  "workspace.close_batch_hint": "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。",
 };
 
 export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
@@ -6243,7 +6258,7 @@ export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
   "settings.probe_interval_hint": "Refresh diagnostics at this interval while the window is active and the connection supports them; paused in the background.",
   "settings.default_permission_hint": "Default permission for new sessions and quick chats; the daemon negotiates a supported fallback.",
   "settings.redact_home_hint": "Fold available home paths in environment summaries and history; server-side redaction is not reversed and credentials always stay hidden.",
-  "settings.close_warning_hint": "Confirm again before closing a related tab or removing a workspace with changes in the current uncommitted diff.",
+  "settings.close_warning_hint": "Confirm again before closing related tabs or removing a workspace when uncommitted changes exist or their status is unverified.",
   "settings.commit_emoji_hint": "Controls the emoji prefix in the commit first-line preview and preview request.",
   "settings.lan_loopback_hint": "Current connection is loopback. This toggle saves a preference only; LAN access requires starting the daemon with --listen 0.0.0.0:7698 and connecting to a non-loopback address.",
   "settings.lan_non_loopback_hint": "Current endpoint is non-loopback. This toggle saves a preference only; LAN access depends on the daemon listener and firewall (e.g. --listen 0.0.0.0:7698).",
@@ -6258,4 +6273,9 @@ export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
   "onboarding.pairing_copy": "Copy full pairing link",
   "onboarding.pairing_copied": "Full pairing link copied",
   "workspace.forget_action": "Remove workspace registration",
+  "workspace.forget_unknown": "Workspace uncommitted changes have not been verified",
+  "workspace.close_unknown": "This tab’s workspace uncommitted changes have not been verified",
+  "workspace.close_batch_dirty": "Some tabs to close have workspaces with uncommitted changes",
+  "workspace.close_batch_unknown": "Uncommitted changes for some tabs to close have not been verified",
+  "workspace.close_batch_hint": "Close the same group of tabs again to confirm; changes on disk are not discarded.",
 };

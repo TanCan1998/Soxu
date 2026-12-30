@@ -244,6 +244,7 @@ impl WorkbenchShell {
 
     /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
     pub(super) fn sync_chrome(&mut self, cx: &mut Context<Self>) {
+        context_projection::reconcile_close_confirmation(self);
         if (self.state.reduce_motion || cx.reduce_motion())
             && let Some(transition) = self.theme_transition.take()
         {

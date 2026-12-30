@@ -1544,7 +1544,7 @@
   "settings.probe_interval_hint": "Refresh diagnostics at this interval while the window is active and the connection supports them; paused in the background.",
   "settings.default_permission_hint": "Default permission for new sessions and quick chats; the daemon negotiates a supported fallback.",
   "settings.redact_home_hint": "Fold available home paths in environment summaries and history; server-side redaction is not reversed and credentials always stay hidden.",
-  "settings.close_warning_hint": "Confirm again before closing a related tab or removing a workspace with changes in the current uncommitted diff.",
+  "settings.close_warning_hint": "Confirm again before closing related tabs or removing a workspace when uncommitted changes exist or their status is unverified.",
   "settings.commit_emoji_hint": "Controls the emoji prefix in the commit first-line preview and preview request.",
   "settings.lan_loopback_hint": "Current connection is loopback. This toggle saves a preference only; LAN access requires starting the daemon with --listen 0.0.0.0:7698 and connecting to a non-loopback address.",
   "settings.lan_non_loopback_hint": "Current endpoint is non-loopback. This toggle saves a preference only; LAN access depends on the daemon listener and firewall (e.g. --listen 0.0.0.0:7698).",
@@ -1558,5 +1558,10 @@
   "onboarding.pairing_expired": "Pairing offer expired. Select Regenerate.",
   "onboarding.pairing_copy": "Copy full pairing link",
   "onboarding.pairing_copied": "Full pairing link copied",
-  "workspace.forget_action": "Remove workspace registration"
+  "workspace.forget_action": "Remove workspace registration",
+  "workspace.forget_unknown": "Workspace uncommitted changes have not been verified",
+  "workspace.close_unknown": "This tab’s workspace uncommitted changes have not been verified",
+  "workspace.close_batch_dirty": "Some tabs to close have workspaces with uncommitted changes",
+  "workspace.close_batch_unknown": "Uncommitted changes for some tabs to close have not been verified",
+  "workspace.close_batch_hint": "Close the same group of tabs again to confirm; changes on disk are not discarded."
 }

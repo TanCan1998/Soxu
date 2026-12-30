@@ -108,6 +108,8 @@ fn closing_last_tab_keeps_state_consistent() {
     );
     assert_eq!(state.tabs.len(), 1);
     state.dispatch(WorkbenchAction::CloseActiveTab, &context);
+    assert!(!state.tabs.is_empty(), "未知工作区状态需确认");
+    state.dispatch(WorkbenchAction::CloseActiveTab, &context);
     assert!(state.tabs.is_empty());
     assert_eq!(state.tabs.active_id(), None);
 }

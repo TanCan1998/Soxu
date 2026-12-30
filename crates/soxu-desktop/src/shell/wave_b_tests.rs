@@ -30,6 +30,15 @@ fn shell_mutations_keep_authoritative_state_on_failure(cx: &mut TestAppContext) 
             );
         })
         .expect("安装记录连接");
+    handle
+        .update(cx, |shell, _, _| {
+            shell
+                .state
+                .overlay
+                .settings_mut()
+                .apply_patch(crate::settings::SettingsPatch::ToggleWarnUncommitted)
+        })
+        .expect("本测试仅验证请求结局");
     let target = SessionTarget::QuickChat {
         chat_id: "original".into(),
     };

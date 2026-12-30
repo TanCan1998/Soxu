@@ -13,6 +13,7 @@ impl WorkbenchShell {
     ) {
         match update {
             DaemonUpdate::Snapshot { snapshot, status } => {
+                self.state.cancel_close_confirmation();
                 self.overlay_host
                     .update(cx, |host, cx| host.begin_connection(cx));
                 self.daemon.status = status;

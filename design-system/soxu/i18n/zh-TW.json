@@ -1544,7 +1544,7 @@
   "settings.probe_interval_hint": "視窗啟用且連線支援環境診斷時，按此週期自動重新整理；背景暫停。",
   "settings.default_permission_hint": "新增工作階段與快速對話的預設權限；不支援時由守護進程協商退回。",
   "settings.redact_home_hint": "折疊環境摘要及歷史中可用的主目錄路徑；不還原服務端已去識別化的內容，憑證始終隱藏。",
-  "settings.close_warning_hint": "目前未提交 Diff 有變更時，關閉相關分頁或移除工作區前需再次確認。",
+  "settings.close_warning_hint": "關閉關聯分頁或移除工作區時，若有未提交變更或尚未核實狀態，需再次確認。",
   "settings.commit_emoji_hint": "控制提交首行預覽和預演請求中的 Emoji 前綴。",
   "settings.lan_loopback_hint": "目前連線為本機回環。開關僅儲存偏好；區域網路存取須以 --listen 0.0.0.0:7698 啟動守護進程，並連線非回環位址。",
   "settings.lan_non_loopback_hint": "目前連線為非回環位址。此開關僅儲存偏好；實際區域網路存取取決於守護進程監聽與防火牆（如 --listen 0.0.0.0:7698）。",
@@ -1558,5 +1558,10 @@
   "onboarding.pairing_expired": "配對載荷已過期，請重新產生。",
   "onboarding.pairing_copy": "複製完整配對連結",
   "onboarding.pairing_copied": "已複製完整配對連結",
-  "workspace.forget_action": "移除工作區登記"
+  "workspace.forget_action": "移除工作區登記",
+  "workspace.forget_unknown": "尚未核實工作區的未提交變更狀態",
+  "workspace.close_unknown": "尚未核實此分頁工作區的未提交變更狀態",
+  "workspace.close_batch_dirty": "部分待關閉分頁的工作區有未提交變更",
+  "workspace.close_batch_unknown": "尚未核實部分待關閉分頁的未提交變更狀態",
+  "workspace.close_batch_hint": "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。"
 }
