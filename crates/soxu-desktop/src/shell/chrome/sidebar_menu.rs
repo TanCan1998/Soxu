@@ -7,7 +7,7 @@ use gpui::{
 use soxu_ui::Icon;
 use soxu_ui::popup::{ContextMenu, MenuItem, MenuState, PopupState, activate_popover};
 
-use crate::i18n::LocalizedStr;
+use crate::i18n::{LocalizedStr, MsgKey};
 use crate::shell::chrome::ChromeActions;
 use crate::ui::state::WorkbenchAction;
 use crate::ui::tree::{SidebarRow, SidebarRowKind};
@@ -39,6 +39,7 @@ pub(super) struct SidebarMenuTarget {
     pub(super) row: SidebarRow,
     pub(super) position: Point<Pixels>,
     pub(super) pinned: bool,
+    forget_reason: Option<MsgKey>,
 }
 
 /// 非归档工作区的稳定标识（置顶集合键）。
@@ -61,7 +62,11 @@ fn menu_entry(id: &'static str, label: LocalizedStr, icon: Icon) -> MenuItem {
 }
 
 /// 为树行构造上下文菜单条目（按行语义给出可用动作，空行/分组不提供菜单）。
-pub(super) fn menu_items(row: &SidebarRow, pinned: bool) -> Vec<MenuItem> {
+pub(super) fn menu_items(
+    row: &SidebarRow,
+    pinned: bool,
+    forget_reason: Option<MsgKey>,
+) -> Vec<MenuItem> {
     match &row.kind {
         SidebarRowKind::Workspace { .. } => {
             let pin = if pinned {
@@ -69,7 +74,7 @@ pub(super) fn menu_items(row: &SidebarRow, pinned: bool) -> Vec<MenuItem> {
             } else {
                 menu_entry(PIN_ID, PIN_ACTION, Icon::Star)
             };
-            vec![
+            let mut items = vec![
                 pin,
                 menu_entry(OPEN_ID, OPEN_SESSION_ACTION, Icon::GitBranch),
                 menu_entry(ARCHIVE_ID, ARCHIVE_ACTION, Icon::Archive),
@@ -79,8 +84,13 @@ pub(super) fn menu_items(row: &SidebarRow, pinned: bool) -> Vec<MenuItem> {
                     FORGET_ID,
                     LocalizedStr::new(crate::i18n::MsgKey::WorkspaceForgetAction.as_str()),
                     Icon::Trash2,
-                ),
-            ]
+                )
+                .disabled(forget_reason.is_some()),
+            ];
+            if let Some(reason) = forget_reason {
+                items.push(MenuItem::header(crate::i18n::tr(reason.as_str())));
+            }
+            items
         }
         SidebarRowKind::Project { .. } => vec![
             menu_entry(TOGGLE_ID, OPEN_TREE_ACTION, Icon::Folder),
@@ -178,10 +188,11 @@ pub(super) fn render_context_menu(
     actions: &ChromeActions,
     weak: &WeakEntity<SidebarView>,
 ) -> AnyElement {
-    let items = menu_items(&target.row, target.pinned);
+    let items = menu_items(&target.row, target.pinned, target.forget_reason);
     let popup_for_menu = popup.clone();
     let popup = popup.clone();
     let row = target.row.clone();
+    let forget_enabled = target.forget_reason.is_none();
     let actions = actions.clone();
     let weak_action = weak.clone();
     ContextMenu::new("sidebar-context-menu", &popup_for_menu, menu_state, items)
@@ -206,7 +217,7 @@ pub(super) fn render_context_menu(
                             actions.send(action, window, app);
                         }
                     }
-                    FORGET_ID => {
+                    FORGET_ID if forget_enabled => {
                         if let Some(id) = workspace_id(&row) {
                             actions.send(
                                 WorkbenchAction::ForgetWorkspace(id.to_owned()),
@@ -240,7 +251,18 @@ pub(super) fn render_context_menu(
 }
 
 impl SidebarView {
-    /// 打开树行上下文菜单并取焦到浮层，记录原焦点供关闭后归还。
+    pub(in crate::shell) fn sync_forget_reasons(
+        &mut self,
+        reasons: std::collections::BTreeMap<String, Option<MsgKey>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.forget_reasons != reasons {
+            self.forget_reasons = reasons;
+            self.close_context_menu(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn open_context_menu(
         &mut self,
         row: SidebarRow,
@@ -249,11 +271,18 @@ impl SidebarView {
         restore: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
-        let items = menu_items(&row, pinned);
+        let forget_reason = workspace_id(&row).and_then(|id| {
+            self.forget_reasons
+                .get(id)
+                .copied()
+                .unwrap_or(Some(MsgKey::WorkspaceForgetMissing))
+        });
+        let items = menu_items(&row, pinned, forget_reason);
         self.menu_target = Some(SidebarMenuTarget {
             row,
             position,
             pinned,
+            forget_reason,
         });
         self.menu_state.update(cx, |menu, cx| {
             menu.reset(&items);
@@ -338,76 +367,5 @@ fn workspace_id_of(row: &SidebarRow) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::tabs::TabStatus;
-
-    fn workspace_row(workspace_id: &str, label: &str, archived: bool) -> SidebarRow {
-        SidebarRow {
-            kind: SidebarRowKind::Workspace {
-                workspace_id: workspace_id.to_owned(),
-                project_id: "project".to_owned(),
-            },
-            label: label.to_owned(),
-            subtitle: None,
-            intent: None,
-            status: TabStatus::Idle,
-            depth: 1,
-            expandable: false,
-            expanded: false,
-            badge: None,
-            active: false,
-            archived,
-            needs_recovery: false,
-            recovery_reason: None,
-        }
-    }
-
-    fn archived_workspace_row(workspace_id: &str) -> SidebarRow {
-        SidebarRow {
-            kind: SidebarRowKind::ArchivedWorkspace {
-                workspace_id: workspace_id.to_owned(),
-            },
-            label: workspace_id.to_owned(),
-            subtitle: None,
-            intent: None,
-            status: TabStatus::Idle,
-            depth: 1,
-            expandable: false,
-            expanded: false,
-            badge: None,
-            active: false,
-            archived: true,
-            needs_recovery: false,
-            recovery_reason: None,
-        }
-    }
-
-    #[test]
-    fn workspace_menu_exposes_registration_removal() {
-        let items = menu_items(&workspace_row("local", "fixture", false), false);
-        assert!(
-            items
-                .iter()
-                .any(|item| element_id_name(&item.id) == Some(FORGET_ID) && !item.disabled)
-        );
-    }
-
-    #[test]
-    fn sync_pinned_rows_drops_archived_and_deleted_workspaces() {
-        let pinned = vec![
-            workspace_row("w-active", "旧标签", false),
-            workspace_row("w-archived", "已归档", false),
-            workspace_row("w-deleted", "已删除", false),
-        ];
-        let rows = vec![
-            workspace_row("w-active", "新标签", false),
-            archived_workspace_row("w-archived"),
-        ];
-        let synced = sync_pinned_rows(&rows, pinned);
-        assert_eq!(synced.len(), 1, "已归档与快照中已删除的置顶项必须剔除");
-        assert_eq!(workspace_id(&synced[0]), Some("w-active"));
-        assert_eq!(synced[0].label, "新标签", "保留项应刷新为快照最新标签");
-        assert_eq!(synced[0].depth, 0, "置顶行始终以根层级展示");
-    }
-}
+#[path = "sidebar_menu_tests.rs"]
+mod tests;

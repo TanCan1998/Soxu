@@ -60,15 +60,21 @@ impl WorkbenchState {
                 self.set_archived(target, archived, ctx)
             }
             WorkbenchAction::ForgetWorkspace(workspace_id) => {
-                if !ctx.connected {
+                let workspace = ctx.snapshot.and_then(|snapshot| {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .find(|workspace| workspace.workspace_id == workspace_id)
+                });
+                if let Some(reason) =
+                    forget_workspace_reason(ctx.connected, ctx.capabilities, workspace)
+                {
                     self.toasts.push_ui(
                         ToastLevel::Danger,
-                        crate::i18n::LocalizedSource::from_localized(
-                            crate::i18n::text::FORGET_OFFLINE,
+                        crate::i18n::LocalizedSource::new(
+                            crate::i18n::MsgKey::WorkspaceForgetAction.as_str(),
                         ),
-                        Some(crate::i18n::LocalizedSource::from_localized(
-                            crate::i18n::text::OFFLINE_HINT,
-                        )),
+                        Some(crate::i18n::LocalizedSource::new(reason.as_str())),
                         ctx.now_ms,
                     );
                     return Vec::new();

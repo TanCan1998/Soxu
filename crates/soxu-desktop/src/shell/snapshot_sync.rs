@@ -312,7 +312,9 @@ impl WorkbenchShell {
                 })
                 .collect()
         });
+        let forget_reasons = context_projection::forget_reasons(self);
         self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.sync_forget_reasons(forget_reasons, cx);
             sidebar.sync(
                 &self.sidebar_rows,
                 self.state.density,

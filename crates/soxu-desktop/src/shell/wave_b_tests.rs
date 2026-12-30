@@ -13,7 +13,11 @@ fn shell_mutations_keep_authoritative_state_on_failure(cx: &mut TestAppContext) 
     });
     let handle = cx.open_window(gpui::size(px(1280.0), px(720.0)), WorkbenchShell::new);
     let (connection, mut next) = DaemonConnection::recording();
-    let snapshot = Arc::new(tests::refresh_fixture("original"));
+    let mut snapshot = tests::refresh_fixture("original");
+    snapshot
+        .workspaces
+        .push(tests::workspace_fixture("original", "workspace"));
+    let snapshot = Arc::new(snapshot);
     handle
         .update(cx, |shell, window, cx| {
             shell.connection = Some(connection);
@@ -22,6 +26,9 @@ fn shell_mutations_keep_authoritative_state_on_failure(cx: &mut TestAppContext) 
                     snapshot: Arc::clone(&snapshot),
                     status: DaemonStatus {
                         state: ConnectionState::Online,
+                        capabilities: Some(soxu_protocol::DaemonFeatureSet::from_features([
+                            soxu_protocol::DaemonFeature::WorkspaceRegistry,
+                        ])),
                         ..DaemonStatus::default()
                     },
                 },

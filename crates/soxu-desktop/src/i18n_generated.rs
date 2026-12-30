@@ -1568,6 +1568,10 @@ pub enum MsgKey {
     OnboardingPairingExpired,
     OnboardingPairingCopy,
     OnboardingPairingCopied,
+    WorkspaceForgetOffline,
+    WorkspaceForgetUnsupported,
+    WorkspaceForgetManaged,
+    WorkspaceForgetMissing,
     WorkspaceForgetAction,
     WorkspaceForgetUnknown,
     WorkspaceCloseUnknown,
@@ -1579,7 +1583,7 @@ pub enum MsgKey {
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1566] = [
+    pub const ALL: [MsgKey; 1570] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3139,6 +3143,10 @@ impl MsgKey {
         MsgKey::OnboardingPairingExpired,
         MsgKey::OnboardingPairingCopy,
         MsgKey::OnboardingPairingCopied,
+        MsgKey::WorkspaceForgetOffline,
+        MsgKey::WorkspaceForgetUnsupported,
+        MsgKey::WorkspaceForgetManaged,
+        MsgKey::WorkspaceForgetMissing,
         MsgKey::WorkspaceForgetAction,
         MsgKey::WorkspaceForgetUnknown,
         MsgKey::WorkspaceCloseUnknown,
@@ -4856,6 +4864,10 @@ impl MsgKey {
             MsgKey::OnboardingPairingExpired => "onboarding.pairing_expired",
             MsgKey::OnboardingPairingCopy => "onboarding.pairing_copy",
             MsgKey::OnboardingPairingCopied => "onboarding.pairing_copied",
+            MsgKey::WorkspaceForgetOffline => "workspace.forget_offline",
+            MsgKey::WorkspaceForgetUnsupported => "workspace.forget_unsupported",
+            MsgKey::WorkspaceForgetManaged => "workspace.forget_managed",
+            MsgKey::WorkspaceForgetMissing => "workspace.forget_missing",
             MsgKey::WorkspaceForgetAction => "workspace.forget_action",
             MsgKey::WorkspaceForgetUnknown => "workspace.forget_unknown",
             MsgKey::WorkspaceCloseUnknown => "workspace.close_unknown",
@@ -4877,7 +4889,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1566] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9602,11 +9614,18 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1566] = [
         "workspace.forget_dirty_hint",
         MsgKey::WorkspaceForgetDirtyHint,
     ),
+    ("workspace.forget_managed", MsgKey::WorkspaceForgetManaged),
+    ("workspace.forget_missing", MsgKey::WorkspaceForgetMissing),
+    ("workspace.forget_offline", MsgKey::WorkspaceForgetOffline),
     ("workspace.forget_unknown", MsgKey::WorkspaceForgetUnknown),
+    (
+        "workspace.forget_unsupported",
+        MsgKey::WorkspaceForgetUnsupported,
+    ),
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1566] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1570] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -12721,11 +12740,15 @@ println!(\"{message}\");",
         "workspace.forget_dirty_hint",
         "再次点击同一工作区的移除操作以确认；不会删除磁盘文件。",
     ),
+    ("workspace.forget_managed", "受控 Worktree 不可移除"),
+    ("workspace.forget_missing", "工作区已不存在"),
+    ("workspace.forget_offline", "守护进程未连接"),
     ("workspace.forget_unknown", "尚未核实工作区的未提交变更状态"),
+    ("workspace.forget_unsupported", "守护进程不支持登记管理"),
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1566] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -15900,11 +15923,15 @@ println!(\"{message}\");",
         "workspace.forget_dirty_hint",
         "再次點擊同一工作區的移除操作以確認；不會刪除磁碟檔案。",
     ),
+    ("workspace.forget_managed", "受控 Worktree 不可移除"),
+    ("workspace.forget_missing", "工作區已不存在"),
+    ("workspace.forget_offline", "守護進程未連線"),
     ("workspace.forget_unknown", "尚未核實工作區的未提交變更狀態"),
+    ("workspace.forget_unsupported", "守護進程不支援登記管理"),
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1566] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -19731,8 +19758,18 @@ println!(\"{message}\");",
         "Choose Remove again for the same workspace to confirm; files on disk are not deleted.",
     ),
     (
+        "workspace.forget_managed",
+        "Managed worktree cannot be removed",
+    ),
+    ("workspace.forget_missing", "Workspace no longer exists"),
+    ("workspace.forget_offline", "Daemon is offline"),
+    (
         "workspace.forget_unknown",
         "Workspace uncommitted changes have not been verified",
+    ),
+    (
+        "workspace.forget_unsupported",
+        "Daemon lacks registry support",
     ),
 ];
 

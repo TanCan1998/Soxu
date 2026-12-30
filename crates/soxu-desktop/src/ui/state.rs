@@ -51,6 +51,7 @@ pub use helpers::theme_label;
 use helpers::{focus_effect, now_dt, theme_mode_to_protocol};
 pub use model::WorkbenchState;
 pub use panels::{Density, PanelId, PanelState};
+pub(crate) use registry::forget_workspace_reason;
 use registry::workspace_registry_available;
 pub use toast::{Toast, ToastLevel, ToastQueue};
 

@@ -269,8 +269,19 @@ fn close_and_forget_require_second_click_only_when_enabled(cx: &mut TestAppConte
     let (handle, mut next) = mount(cx);
     handle
         .update(cx, |shell, window, cx| {
-            shell.daemon.status = online();
+            shell.daemon.status = DaemonStatus {
+                capabilities: Some(DaemonFeatureSet::from_features([
+                    DaemonFeature::WorkspaceRegistry,
+                ])),
+                ..online()
+            };
             let mut snapshot = crate::shell::tests::refresh_fixture("session");
+            snapshot
+                .workspaces
+                .push(crate::shell::tests::workspace_fixture(
+                    "session",
+                    "workspace",
+                ));
             snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
                 workspace_id: "workspace".into(),
             };
