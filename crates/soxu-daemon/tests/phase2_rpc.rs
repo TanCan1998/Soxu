@@ -2,13 +2,16 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use futures_util::{SinkExt, StreamExt};
 use soxu_daemon::{DaemonState, FeatureGate, build_router};
 use soxu_protocol::{
-    DaemonEvent, ErrorCode, NativeHistoryActionRequest, NativeHistoryEntryId, RpcCommand,
-    RpcRequest, RpcResponse, RpcResultData, SoxuPreferences, ThemeMode, WorkspaceSymbolsRequest,
+    ClientHello, ClientKind, DaemonEvent, ErrorCode, NativeHistoryActionRequest,
+    NativeHistoryEntryId, PROTOCOL_VERSION, RpcCommand, RpcRequest, RpcResponse, RpcResultData,
+    ServerHello, SoxuPreferences, ThemeMode, WorkspaceSymbolsRequest,
 };
-use std::sync::Arc;
-use tokio::sync::broadcast::error::TryRecvError;
+use std::{sync::Arc, time::Duration};
+use tokio::{net::TcpListener, sync::broadcast::error::TryRecvError, time::timeout};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
 fn state(features: FeatureGate) -> Arc<DaemonState> {
@@ -254,5 +257,108 @@ async fn phase2_rpcs_are_unconditionally_unsupported_through_sync_and_transport_
             matches!(events.try_recv(), Err(TryRecvError::Empty)),
             "{scenario}: 订阅者不得收到副作用广播"
         );
+    }
+}
+
+#[tokio::test]
+async fn phase2_rpcs_are_unconditionally_unsupported_over_real_websocket() {
+    for (scenario, features) in [
+        ("disabled", FeatureGate::disabled()),
+        (
+            "declared",
+            FeatureGate::from_csv("git_write,native_history_actions,workspace_symbols"),
+        ),
+    ] {
+        let dir = tempfile::TempDir::new().expect("隔离数据目录");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("监听测试端口");
+        let addr = listener.local_addr().expect("读取测试端口");
+        let state = Arc::new(
+            DaemonState::open_with_environment(
+                Some(dir.path()),
+                &format!("http://{addr}"),
+                false,
+                soxu_magpie::EnvironmentMode::StandaloneNative,
+            )
+            .expect("打开隔离守护进程")
+            .with_feature_gate(features)
+            .expect("注入能力门控"),
+        );
+        let baseline_seq = state.latest_seq().expect("读取基线事件头");
+        let baseline_snapshot = state.snapshot().expect("读取基线快照");
+        let mut events = state.subscribe_events();
+        let router = build_router(Arc::clone(&state));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("启动测试服务");
+        });
+
+        // 握手和 RPC 均走真实 TCP / WebSocket，拒绝意外的增量事件帧。
+        let result = timeout(Duration::from_secs(10), async {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+                .await
+                .expect("连接真实 WebSocket");
+            let hello = ClientHello {
+                client_kind: ClientKind::Desktop,
+                client_version: "fixture".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                after_seq: None,
+                device_id: None,
+            };
+            ws.send(WsMessage::Text(
+                serde_json::to_string(&hello).expect("编码握手").into(),
+            ))
+            .await
+            .expect("发送握手");
+            let frame = ws.next().await.expect("握手帧").expect("有效帧");
+            let WsMessage::Text(frame) = frame else {
+                panic!("{scenario}: 应收到握手文本帧");
+            };
+            let hello: ServerHello = serde_json::from_str(&frame).expect("解码握手响应");
+            assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
+            assert_eq!(
+                hello.capabilities.as_ref(),
+                Some(state.feature_gate().declared())
+            );
+            assert_eq!(hello.snapshot_seq, Some(baseline_seq));
+            assert_eq!(hello.latest_seq, baseline_seq);
+            assert_eq!(hello.snapshot, baseline_snapshot);
+
+            for (method, command) in phase2_commands() {
+                let request_id = format!("{scenario}-{method}-ws");
+                let request = RpcRequest {
+                    request_id: request_id.clone(),
+                    command,
+                };
+                ws.send(WsMessage::Text(
+                    serde_json::to_string(&request)
+                        .expect("编码线缆请求")
+                        .into(),
+                ))
+                .await
+                .expect("发送 RPC");
+                let frame = ws.next().await.expect("RPC 响应帧").expect("有效帧");
+                let WsMessage::Text(frame) = frame else {
+                    panic!("{request_id}: 应收到 RPC 文本帧");
+                };
+                let response: RpcResponse = serde_json::from_str(&frame).expect("仅允许 RPC 响应");
+                assert_actionable_unsupported(&response, &request_id, &request_id);
+            }
+            ws.close(None).await.expect("关闭测试连接");
+        })
+        .await;
+        server.abort();
+        let _ = server.await;
+        result.expect("真实 WebSocket 握手和 RPC 须在限时内完成");
+
+        assert_eq!(state.latest_seq().expect("读取事件头"), baseline_seq);
+        assert!(
+            state
+                .events_page(baseline_seq, 64)
+                .expect("读取新增事件")
+                .is_empty()
+        );
+        assert_eq!(state.snapshot().expect("读取操作后快照"), baseline_snapshot);
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     }
 }
