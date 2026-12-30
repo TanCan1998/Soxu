@@ -6,7 +6,8 @@ use gpui::{Keystroke, OperatingSystem, PlatformInfo, PlatformTarget, TestAppCont
 
 use super::keybindings::{
     SEARCH_OPEN_ACTION, ShortcutRejection, install, is_recorded_search_chord, parse_stored_chord,
-    search_chord, search_shortcut_label, serialize_chord, validate_search_chord,
+    search_chord, search_shortcut_label, serialize_chord, validate_candidate,
+    validate_search_chord,
 };
 use super::state::{SettingsDialog, SettingsPatch};
 
@@ -91,5 +92,70 @@ fn chord_serialization_roundtrip_and_validation_conflicts(cx: &mut TestAppContex
             search_shortcut_label(app),
             chord.unparse(OperatingSystem::Windows)
         );
+    });
+}
+
+#[gpui::test]
+fn legacy_invalid_and_reserved_bindings_are_rejected_at_install_and_dispatch(
+    cx: &mut TestAppContext,
+) {
+    cx.set_platform_info(windows_info());
+    let forbidden = vec!["p", "ctrl-p", "ctrl-alt-shift-p", "ctrl+a", "ctrl+shift+a"];
+    // 保留组合独立于安装集合：裸字母、缺主修饰键、额外修饰键和保留字母均不可装入。
+    cx.update(|app| {
+        assert_eq!(
+            validate_candidate(
+                &Keystroke::parse("p").expect("可解析"),
+                OperatingSystem::Windows
+            ),
+            Err(ShortcutRejection::Invalid)
+        );
+        assert_eq!(
+            validate_candidate(
+                &Keystroke::parse("ctrl-shift-a").expect("可解析"),
+                OperatingSystem::Windows
+            ),
+            Err(ShortcutRejection::Conflict)
+        );
+        assert_eq!(
+            validate_candidate(
+                &Keystroke::parse("ctrl-a").expect("可解析"),
+                OperatingSystem::Windows
+            ),
+            Err(ShortcutRejection::Invalid)
+        );
+        for raw in forbidden {
+            let mut bindings = BTreeMap::new();
+            bindings.insert(SEARCH_OPEN_ACTION.to_owned(), raw.to_owned());
+            install(Some(&bindings), app);
+            let chord = parse_stored_chord(raw, OperatingSystem::Windows).expect("可解析");
+            assert!(!is_recorded_search_chord(&chord, app), "拒绝 {raw}");
+            assert_eq!(search_chord(app), None, "拒绝 {raw} 后回退默认");
+        }
+        let mut conflict = BTreeMap::new();
+        conflict.insert(SEARCH_OPEN_ACTION.to_owned(), "ctrl-shift-p".to_owned());
+        conflict.insert("other.open".to_owned(), "ctrl-shift-p".to_owned());
+        install(Some(&conflict), app);
+        assert_eq!(search_chord(app), None);
+        assert_eq!(
+            validate_search_chord(&Keystroke::parse("ctrl-shift-p").expect("可解析"), app),
+            Err(ShortcutRejection::Conflict)
+        );
+        // 未通过 install 的脏全局映射也必须被分发层拒绝。
+        let mut dirty = BTreeMap::new();
+        for (action, chord) in [(SEARCH_OPEN_ACTION, "p"), ("other.open", "ctrl-shift-p")] {
+            dirty.insert(action.to_owned(), Keystroke::parse(chord).expect("可解析"));
+        }
+        app.set_global(super::WorkspaceShortcuts::unvalidated(dirty));
+        assert!(!is_recorded_search_chord(
+            &Keystroke::parse("ctrl-shift-p").expect("可解析"),
+            app
+        ));
+        assert!(!is_recorded_search_chord(
+            &Keystroke::parse("p").expect("可解析"),
+            app
+        ));
+        install(None, app);
+        assert_eq!(search_chord(app), None, "清空后回退内建默认快捷键");
     });
 }

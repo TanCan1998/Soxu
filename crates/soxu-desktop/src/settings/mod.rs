@@ -21,6 +21,8 @@ pub use model::{
 pub use onboarding_store::OnboardingStore;
 pub use state::{SettingsDialog, SettingsPatch};
 
+#[cfg(test)]
+pub(crate) use keybindings::WorkspaceShortcuts;
 pub(crate) use keybindings::{
     SEARCH_OPEN_ACTION, ShortcutSink, install as install_keybindings, is_recorded_search_chord,
 };

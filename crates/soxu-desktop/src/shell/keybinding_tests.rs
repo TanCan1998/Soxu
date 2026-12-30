@@ -204,3 +204,101 @@ fn settings_shortcut_recorder_writes_through_to_preferences_map(cx: &mut TestApp
     let cleared = take_preferences(&mut next);
     assert_eq!(cleared.keybindings, Some(std::collections::BTreeMap::new()));
 }
+
+#[gpui::test]
+fn focused_input_receives_plain_letters_even_with_reserved_legacy_bindings(
+    cx: &mut TestAppContext,
+) {
+    let (handle, _next) = mount(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.daemon.status = DaemonStatus {
+                state: ConnectionState::Online,
+                capabilities: Some(DaemonFeatureSet::disabled()),
+                ..Default::default()
+            };
+            let mut legacy = std::collections::BTreeMap::new();
+            legacy.insert("search.open".into(), "ctrl-shift-a".into());
+            legacy.insert("other.open".into(), "ctrl-shift-p".into());
+            crate::settings::install_keybindings(Some(&legacy), cx);
+            shell.sync_chrome(cx);
+            // 安装层已拒绝保留组合；再绕过安装入口写入脏全局，验证分发守卫。
+            let mut dirty = std::collections::BTreeMap::new();
+            dirty.insert(
+                "search.open".into(),
+                gpui::Keystroke::parse("p").expect("裸字母"),
+            );
+            dirty.insert(
+                "other.open".into(),
+                gpui::Keystroke::parse("ctrl-shift-p").expect("冲突组合"),
+            );
+            cx.set_global(crate::settings::WorkspaceShortcuts::unvalidated(dirty));
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+            shell.dispatch_workbench(
+                WorkbenchAction::SelectSettingsSection(crate::settings::SettingsSection::Shortcuts),
+                window,
+                cx,
+            );
+        })
+        .expect("拒绝旧偏好与脏全局");
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds("settings-search-recorder")
+        .expect("设置中的输入控件");
+    visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    for ch in ['p', 'a', 'n'] {
+        let raw: &'static str = match ch {
+            'p' => "p",
+            'a' => "a",
+            _ => "n",
+        };
+        let mut key = gpui::Keystroke::parse(raw).expect("普通字符");
+        key.key_char = Some(ch.to_string());
+        visual.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: key,
+                    is_held: false,
+                    prefer_character_input: true,
+                }),
+                cx,
+            )
+        });
+    }
+    visual.run_until_parked();
+    handle
+        .read_with(visual, |shell, _| {
+            assert!(
+                !shell.state.overlay.palette().is_open(),
+                "聚焦输入框时裸字母不得触发搜索"
+            );
+        })
+        .expect("普通字符不被劫持");
+    let mut conflict = gpui::Keystroke::parse("ctrl-shift-p").expect("冲突组合");
+    conflict.key_char = Some("p".into());
+    visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: conflict,
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        )
+    });
+    handle
+        .read_with(visual, |shell, _| {
+            assert!(
+                !shell.state.overlay.palette().is_open(),
+                "脏全局冲突映射不得打开面板"
+            );
+        })
+        .expect("保留组合不被劫持");
+    cx.update(|app| crate::settings::install_keybindings(None, app));
+}
