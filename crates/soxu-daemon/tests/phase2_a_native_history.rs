@@ -429,6 +429,17 @@ fn rewritten_or_replaced_history_source_rejects_resume_and_fork_without_side_eff
         rewritten
     );
 
+    // 重新扫描会淘汰旧版本，同一原生选择器必须签发不同句柄。
+    let refreshed = list_entries(&state)
+        .into_iter()
+        .find(|entry| entry.title == "篡改内容")
+        .expect("新历史");
+    let new_handle = NativeHistoryEntryId::try_from(refreshed.entry_id).expect("新句柄");
+    assert_ne!(new_handle, handle);
+    assert_history_pair(&state, &handle, &new_handle);
+    let baseline_seq = state.latest_seq().expect("事件头");
+    let baseline_snapshot = state.snapshot().expect("快照");
+
     // 替换源文件（新文件覆盖同一路径）同样拒绝且零副作用。
     let replacement = home.join("replacement-history.tmp");
     fs::write(
@@ -454,7 +465,7 @@ fn rewritten_or_replaced_history_source_rejects_resume_and_fork_without_side_eff
             title: None,
         }),
         RpcCommand::ForkNativeHistory(NativeHistoryActionRequest {
-            entry_id: handle,
+            entry_id: new_handle.clone(),
             workspace_id: None,
             title: None,
         }),
@@ -463,5 +474,51 @@ fn rewritten_or_replaced_history_source_rejects_resume_and_fork_without_side_eff
         assert_eq!(error.code, ErrorCode::NotFound);
         assert_eq!(state.latest_seq().expect("事件头"), baseline_seq);
         assert_eq!(state.snapshot().expect("快照"), baseline_snapshot);
+    }
+    let replaced = list_entries(&state)
+        .into_iter()
+        .find(|entry| entry.title == "替换后的标题")
+        .expect("替换历史");
+    let replacement_handle = NativeHistoryEntryId::try_from(replaced.entry_id).expect("替换句柄");
+    assert_ne!(replacement_handle, new_handle);
+    assert_history_pair(&state, &new_handle, &replacement_handle);
+    drop(state);
+    // 冷启动不先 List：旧句柄触发的重扫描也不得重新签发旧版本，新句柄仍可用。
+    let reopened = open_state(&data_dir, &home, features());
+    assert_history_pair(&reopened, &handle, &replacement_handle);
+    assert_history_pair(&reopened, &new_handle, &replacement_handle);
+}
+
+fn assert_history_pair(
+    state: &DaemonState,
+    old: &NativeHistoryEntryId,
+    new: &NativeHistoryEntryId,
+) {
+    let request = |entry_id: &NativeHistoryEntryId| NativeHistoryActionRequest {
+        entry_id: entry_id.clone(),
+        workspace_id: None,
+        title: None,
+    };
+    let seq = state.latest_seq().expect("事件头");
+    let snapshot = state.snapshot().expect("快照");
+    for command in [
+        RpcCommand::ResumeNativeHistory(request(old)),
+        RpcCommand::ForkNativeHistory(request(old)),
+    ] {
+        assert_eq!(
+            rpc(state, command).expect_err("旧句柄必须持续拒绝").code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(state.latest_seq().expect("事件头"), seq);
+        assert_eq!(state.snapshot().expect("快照"), snapshot);
+    }
+    for command in [
+        RpcCommand::ResumeNativeHistory(request(new)),
+        RpcCommand::ForkNativeHistory(request(new)),
+    ] {
+        assert!(matches!(
+            rpc(state, command).expect("新句柄可用"),
+            RpcResultData::NativeHistoryActioned(_)
+        ));
     }
 }

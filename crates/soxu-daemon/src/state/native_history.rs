@@ -146,14 +146,41 @@ pub(super) enum NativeBindingKind {
     Fork,
 }
 
-/// 由驱动与选择器派生确定性不透明句柄：`nh_` + 32 位小写十六进制。
+/// 由驱动、选择器与源指纹派生确定性不透明句柄：`nh_` + 32 位小写十六进制。
 #[must_use]
-pub(super) fn history_handle_id(agent_id: &str, selector: &str) -> String {
+pub(super) fn history_handle_id(
+    agent_id: &str,
+    selector: &str,
+    fingerprint: &SourceFingerprint,
+) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"soxu-native-history-v1\0");
+    hasher.update(b"soxu-native-history-v2\0");
     hasher.update(agent_id.as_bytes());
     hasher.update(b"\0");
+    hasher.update((selector.len() as u64).to_le_bytes());
     hasher.update(selector.as_bytes());
+    hasher.update(fingerprint.len.to_le_bytes());
+    match fingerprint.modified {
+        Some(time) => {
+            let (tag, duration) = match time.duration_since(SystemTime::UNIX_EPOCH) {
+                Ok(duration) => (1u8, duration),
+                Err(error) => (2u8, error.duration()),
+            };
+            hasher.update([tag]);
+            hasher.update(duration.as_secs().to_le_bytes());
+            hasher.update(duration.subsec_nanos().to_le_bytes());
+        }
+        None => hasher.update([0]),
+    }
+    match fingerprint.identity {
+        Some((first, second)) => {
+            hasher.update([1]);
+            hasher.update(first.to_le_bytes());
+            hasher.update(second.to_le_bytes());
+        }
+        None => hasher.update([0]),
+    }
+    hasher.update(fingerprint.digest);
     let digest = hasher.finalize();
     let mut id = String::from("nh_");
     for byte in digest.iter().take(16) {

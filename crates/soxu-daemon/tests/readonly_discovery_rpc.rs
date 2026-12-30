@@ -52,22 +52,6 @@ fn state(
     )
 }
 
-/// 与守护进程同源的确定性句柄派生（用于按原生 ID 定位测试条目）。
-fn expected_history_handle(agent: &str, selector: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"soxu-native-history-v1\0");
-    hasher.update(agent.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(selector.as_bytes());
-    let digest = hasher.finalize();
-    let mut id = String::from("nh_");
-    for byte in digest.iter().take(16) {
-        id.push_str(&format!("{byte:02x}"));
-    }
-    id
-}
-
 async fn rpc(state: &Arc<DaemonState>, command: RpcCommand) -> RpcResponse {
     let body = serde_json::to_vec(&RpcRequest {
         request_id: "fixture".into(),
@@ -366,7 +350,26 @@ async fn native_history_filters_before_truncation_without_importing_or_echoing_p
     assert!(page.limited);
     assert_eq!(page.entries.len(), 1);
 
-    let second_handle = expected_history_handle("codex", SECOND);
+    let RpcResultData::NativeHistoryListed(all) = rpc(
+        &state,
+        RpcCommand::ListNativeHistory(ListNativeHistoryRequest {
+            agent_id: Some("codex".into()),
+            limit: Some(20),
+            ..ListNativeHistoryRequest::default()
+        }),
+    )
+    .await
+    .result
+    .expect("完整历史列表") else {
+        panic!("结果类型错误")
+    };
+    let second_handle = all
+        .entries
+        .iter()
+        .find(|entry| entry.entry_id != page.entries[0].entry_id)
+        .expect("另一条 Codex 历史")
+        .entry_id
+        .clone();
     assert!(
         soxu_protocol::NativeHistoryEntryId::try_from(second_handle.clone()).is_ok(),
         "列表标识必须是合法动作句柄格式"
@@ -435,12 +438,10 @@ async fn native_history_projects_repository_names_and_safe_first_messages() {
     else {
         panic!("历史列表")
     };
-    let first_handle = expected_history_handle("codex", FIRST);
-    let second_handle = expected_history_handle("codex", SECOND);
     let normal = list
         .entries
         .iter()
-        .find(|entry| entry.entry_id == first_handle)
+        .find(|entry| entry.project_label.as_deref() == Some("repo-demo"))
         .expect("正常项目");
     assert_eq!(normal.project_label.as_deref(), Some("repo-demo"));
     assert_eq!(
@@ -454,7 +455,7 @@ async fn native_history_projects_repository_names_and_safe_first_messages() {
     let private = list
         .entries
         .iter()
-        .find(|entry| entry.entry_id == second_handle)
+        .find(|entry| entry.project_label.as_deref() == Some("本地工作区"))
         .expect("私密项目");
     assert_eq!(private.project_label.as_deref(), Some("本地工作区"));
     assert_eq!(private.title, "Codex 会话");
@@ -599,41 +600,43 @@ async fn native_history_rejects_sensitive_segments_and_project_names_across_driv
             panic!("获取 {agent} 历史列表");
         };
         assert_eq!(list.entries.len(), cases.len(), "{agent}");
-        for (index, (case, _, _, project)) in cases.iter().enumerate() {
-            let id = format!("{index:032x}");
-            let selector = if agent == "pi" {
-                home.join(".pi/agent")
-                    .join("sessions")
-                    .join(format!("{id}.jsonl"))
-                    .to_str()
-                    .expect("UTF-8 夹具路径")
-                    .to_owned()
-            } else {
-                id.clone()
-            };
-            let handle = expected_history_handle(agent, &selector);
-            let entry = list
-                .entries
-                .iter()
-                .find(|entry| entry.entry_id == handle)
-                .expect("匹配夹具");
-            let expected_title = if *case == "可读" {
-                "运行构建 并检查结果".to_owned()
-            } else {
-                format!("{short_title} 会话")
-            };
-            let expected_project = if *project == "repo-demo" {
-                "repo-demo"
-            } else {
-                "本地工作区"
-            };
-            assert_eq!(entry.title, expected_title, "{agent} {case}");
-            assert_eq!(
-                entry.project_label.as_deref(),
-                Some(expected_project),
-                "{agent} {case}"
-            );
-        }
+        let mut actual: Vec<(&str, &str)> = list
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.title.as_str(),
+                    entry.project_label.as_deref().expect("已脱敏项目标签"),
+                )
+            })
+            .collect();
+        let expected_titles: Vec<String> = cases
+            .iter()
+            .map(|(case, _, _, _)| {
+                if *case == "可读" {
+                    "运行构建 并检查结果".to_owned()
+                } else {
+                    format!("{short_title} 会话")
+                }
+            })
+            .collect();
+        let mut expected: Vec<(&str, &str)> = cases
+            .iter()
+            .zip(expected_titles.iter())
+            .map(|((_, _, _, project), title)| {
+                (
+                    title.as_str(),
+                    if *project == "repo-demo" {
+                        "repo-demo"
+                    } else {
+                        "本地工作区"
+                    },
+                )
+            })
+            .collect();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{agent} 历史脱敏投影");
     }
 }
 

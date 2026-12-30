@@ -664,8 +664,8 @@ fn history_handle_for(entry: &HistoryEntry) -> Option<HistoryEntryHandle> {
     } else {
         entry.id.clone()
     };
-    let entry_id = history_handle_id(entry.kind.binary_name(), &selector);
     let fingerprint = capture_source_fingerprint(&entry.source)?;
+    let entry_id = history_handle_id(entry.kind.binary_name(), &selector, &fingerprint);
     Some(HistoryEntryHandle {
         entry_id,
         agent_id: entry.kind.binary_name().to_owned(),
@@ -1178,6 +1178,87 @@ mod native_handle_cache_tests {
             can_fork: true,
             fingerprint: fingerprint.clone(),
         }
+    }
+
+    #[test]
+    fn evicted_history_handle_rehydrates_only_matching_source_fingerprint() {
+        let fixture = tempfile::tempdir().expect("隔离历史目录");
+        let home = fixture.path().to_path_buf();
+        let sessions = home.join("sessions");
+        fs::create_dir(&sessions).expect("历史目录");
+        let source = sessions.join("rollout-a0000000000000000000000000000001.jsonl");
+        let write_history = |title: &str| {
+            fs::write(&source, format!("{}\n{}\n",
+            serde_json::json!({"type":"session_meta", "payload":{"id":"a0000000000000000000000000000001", "cwd":fixture.path(), "timestamp":"2026-12-30T08:00:00Z"}}),
+            serde_json::json!({"type":"event_msg", "payload":{"type":"user_message", "message":title}}),
+        )).expect("写入历史")
+        };
+        write_history("first");
+        let sources = DiscoverySources {
+            get_env: Box::new(move |name| {
+                (name == "CODEX_HOME").then(|| home.clone().into_os_string())
+            }),
+            ..DiscoverySources::default()
+        };
+        sources.rescan_native_handles();
+        let old = sources
+            .native_handles
+            .lock()
+            .expect("句柄表")
+            .values()
+            .next()
+            .expect("原历史")
+            .handle
+            .clone();
+        let evict = || {
+            sources
+                .store_scanned_handles(
+                    &["pi"],
+                    (0..MAX_NATIVE_HANDLES)
+                        .map(|i| {
+                            cached_handle(
+                                &format!("nh_fixture_{i}"),
+                                "pi",
+                                &source,
+                                &old.fingerprint,
+                            )
+                        })
+                        .collect(),
+                )
+                .expect("容量淘汰");
+            assert!(
+                !sources
+                    .native_handles
+                    .lock()
+                    .expect("句柄表")
+                    .contains_key(&old.entry_id)
+            );
+        };
+        evict();
+        assert_eq!(
+            sources
+                .native_handle(&old.entry_id)
+                .expect("未变源可重新解析")
+                .entry_id,
+            old.entry_id
+        );
+        evict();
+        write_history("other");
+        assert!(
+            sources.native_handle(&old.entry_id).is_none(),
+            "改写后不能重新解析旧句柄"
+        );
+        let new = sources
+            .native_handles
+            .lock()
+            .expect("句柄表")
+            .values()
+            .find(|entry| entry.handle.agent_id == "codex")
+            .expect("新历史")
+            .handle
+            .clone();
+        assert_ne!(new.entry_id, old.entry_id);
+        assert!(sources.native_handle(&new.entry_id).is_some());
     }
 
     #[test]
