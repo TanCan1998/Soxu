@@ -355,6 +355,10 @@ pub struct DaemonState {
     catch_up_probe: Arc<CatchUpProbe>,
     #[cfg(test)]
     snapshot_publish_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    #[cfg(test)]
+    auto_checkpoint_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    auto_checkpoint_done_hook: Mutex<Option<Box<dyn FnOnce(bool) + Send>>>,
 }
 
 /// 固定快照来源的代次：持有 Worktree 只读视图及全部内存目录锁，直到事件落入同一发布边界。
@@ -697,6 +701,10 @@ impl DaemonState {
             catch_up_probe: Arc::new(CatchUpProbe::default()),
             #[cfg(test)]
             snapshot_publish_barrier: Mutex::new(None),
+            #[cfg(test)]
+            auto_checkpoint_hook: Mutex::new(None),
+            #[cfg(test)]
+            auto_checkpoint_done_hook: Mutex::new(None),
         })
     }
 
@@ -998,6 +1006,30 @@ impl DaemonState {
     #[cfg(test)]
     pub(super) fn clear_snapshot_publish_barrier(&self) {
         if let Ok(mut hook) = self.snapshot_publish_barrier.lock() {
+            *hook = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_auto_checkpoint_hooks(
+        &self,
+        before: impl FnOnce() + Send + 'static,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
+            *hook = Some(Box::new(before));
+        }
+        if let Ok(mut hook) = self.auto_checkpoint_done_hook.lock() {
+            *hook = Some(Box::new(done));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_auto_checkpoint_hooks(&self) {
+        if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
+            *hook = None;
+        }
+        if let Ok(mut hook) = self.auto_checkpoint_done_hook.lock() {
             *hook = None;
         }
     }
