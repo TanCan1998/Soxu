@@ -119,7 +119,8 @@ struct DomainEventBus {
 
 impl DomainEventBus {
     /// 与 [`DaemonState::emit`] 完全同一条路径：同一把顺序锁、同一 `seq` 序列。
-    fn emit(&self, event: DaemonEvent) -> Result<EventEnvelope<DaemonEvent>, ActionableError> {
+    fn emit(&self, mut event: DaemonEvent) -> Result<EventEnvelope<DaemonEvent>, ActionableError> {
+        native_projection::redact_event(&mut event);
         let _order = self.order.lock().map_err(|_| lock_err("events"))?;
         let _scope = event_order_guard::scope();
         let envelope = self.store.append_event(&event).map_err(internal_err)?;
@@ -833,7 +834,7 @@ impl DaemonState {
             .query_events_after(after_seq, limit)
             .map_err(internal_err)?;
         let latest = self.store.latest_seq().map_err(internal_err)?;
-        Ok((events, latest))
+        Ok((native_projection::redact_events(events), latest))
     }
 
     /// 构造 `CatchUpEvents` 的协议响应：事件 + 显式裁剪边界事实（#277）。
@@ -852,7 +853,7 @@ impl DaemonState {
         let latest_seq = self.store.latest_seq().map_err(internal_err)?;
         let truncated = page.truncated();
         Ok(RpcResultData::Events {
-            events: page.events,
+            events: native_projection::redact_events(page.events),
             latest_seq,
             earliest_seq: page.earliest_seq,
             clamped_from: page.clamped_from,
@@ -881,6 +882,7 @@ impl DaemonState {
         }
         self.store
             .query_events_after(after_seq, limit)
+            .map(native_projection::redact_events)
             .map_err(internal_err)
     }
 
@@ -891,6 +893,7 @@ impl DaemonState {
             .snapshot_with_head(self.snapshot_seed()?)
             .map_err(internal_err)?;
         self.recheck_snapshot_worktrees(&mut snapshot)?;
+        native_projection::redact_snapshot(&mut snapshot);
         Ok((snapshot, head_seq))
     }
 
@@ -1574,6 +1577,7 @@ impl DaemonState {
                         notices: outcome.lost_controls.clone(),
                     })?;
                 }
+                session.native_session_id = None;
                 Ok(RpcResultData::CapabilitiesSwitched {
                     session,
                     lost_controls: outcome.lost_controls,

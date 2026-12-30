@@ -1,7 +1,7 @@
 //! 将本机原生回合接入既有会话与事件流。
 
 use super::native_context::{HandoffContext, TurnInput, validate_prompt};
-use super::native_projection::{ToolProjection, TurnUsage, accumulate, stats};
+use super::native_projection::{ToolProjection, TurnUsage, accumulate, settle_tools, stats};
 use super::{DaemonState, internal_err, lock_err, not_found_err};
 use crate::NativeAssetGuard;
 use chrono::Utc;
@@ -283,11 +283,14 @@ impl DaemonState {
         }
         orchestrator.set_agent_catalog(agents);
         for mut session in self.store.interrupted_native_sessions()? {
-            if session.agent_id == "pi" {
-                for message in self.store.list_session_messages(&session.session_id)? {
-                    if message.steer_badge.as_deref() == Some("纠偏待确认") {
-                        self.publish_steer_result(message, None);
-                    }
+            for mut message in self.store.list_session_messages(&session.session_id)? {
+                if settle_tools(&mut message.tools, false) {
+                    self.store.upsert_message(&message)?;
+                    self.emit(DaemonEvent::TurnMessageUpserted(message.clone()))?;
+                }
+                if session.agent_id == "pi" && message.steer_badge.as_deref() == Some("纠偏待确认")
+                {
+                    self.publish_steer_result(message, None);
                 }
             }
             session.lifecycle = TurnLifecycleState::Idle;
@@ -907,8 +910,12 @@ impl DaemonState {
                             reasoning_delta: None,
                         });
                     }
-                    DriverEvent::Usage { scope, telemetry } => {
-                        usage.update(scope, &telemetry);
+                    DriverEvent::Usage {
+                        scope,
+                        tool_id,
+                        telemetry,
+                    } => {
+                        usage.update(scope, tool_id, &telemetry);
                         let mut total = baseline.clone();
                         accumulate(&mut total, &usage.total());
                         runtime
@@ -950,9 +957,9 @@ impl DaemonState {
                             self.record_native_session_id(&assistant.session_id, id)
                                 .map_err(|_| "原生会话标识无法落盘".to_owned())?;
                         }
-                        return Ok(());
+                        return Ok(Outcome::Succeeded);
                     }
-                    DriverEvent::Finished(Outcome::Cancelled) => return Ok(()),
+                    DriverEvent::Finished(Outcome::Cancelled) => return Ok(Outcome::Cancelled),
                     DriverEvent::Finished(_) => {
                         return Err(format!("{} 原生回合失败", agent.name()));
                     }
@@ -976,7 +983,19 @@ impl DaemonState {
             .await;
         }
         drop(turn);
-        self.finish_native(&assistant.session_id, result);
+        let result = result.map(|outcome| outcome == Outcome::Cancelled);
+        let result = if settle_tools(&mut assistant.tools, result == Ok(true)) {
+            match self.store.upsert_message(&assistant) {
+                Ok(()) => {
+                    self.publish_native(DaemonEvent::TurnMessageUpserted(assistant.clone()));
+                    result
+                }
+                Err(_) => Err("原生工具终态无法落盘".to_owned()),
+            }
+        } else {
+            result
+        };
+        self.finish_native(&assistant.session_id, result.map(|_| ()));
     }
 
     fn record_native_session_id(

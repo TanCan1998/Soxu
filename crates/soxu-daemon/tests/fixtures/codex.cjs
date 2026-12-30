@@ -12,7 +12,7 @@ assert.deepEqual(args.slice(0, 5), [
 ]);
 // 模型控制可以随目录协商变化，但不允许额外的权限或沙箱参数。
 const tail = args.slice(5);
-const fresh = prompt === "hold" || prompt === "directory";
+const fresh = ["hold", "directory", "fresh-tools", "hold-tools"].includes(prompt);
 if (!fresh) assert.equal(tail.shift(), "resume");
 assert.deepEqual(tail.splice(0, 2), ["--json", "--skip-git-repo-check"]);
 if (tail[0] === "--effort") {
@@ -35,7 +35,18 @@ if (prompt === "directory") {
 
 emit({ type: "thread.started", thread_id: session });
 emit({ type: "turn.started" });
-if (prompt === "fail") {
+if (prompt.endsWith("-tools")) {
+  const complete = { type: "command_execution", id: "fixture-completed", exit_code: 0 };
+  emit({ type: "item.completed", item: complete });
+  emit({ type: "item.started", item: { type: "command_execution", id: "fixture-pending" } });
+  switch (prompt) {
+    case "hold-tools": setInterval(() => {}, 1000); break;
+    case "native-fail-tools": emit({ type: "turn.failed" }); break;
+    case "process-fail-tools": process.exitCode = 7; break;
+    case "eof-tools": break;
+    default: emit({ type: "turn.completed", usage: { output_tokens: 3 } });
+  }
+} else if (prompt === "fail") {
   process.stderr.write("private diagnostic\n");
   emit({ type: "turn.failed", error: { message: "private diagnostic" } });
   process.exitCode = 7;

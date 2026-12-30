@@ -1,6 +1,9 @@
 //! 原生事件的有界脱敏投影；原始工具参数与输出不进入守护进程事件。
 use soxu_drivers::{Telemetry, UsageScope};
-use soxu_protocol::{SessionTelemetryStats, ToolCallCategory, ToolCallStatus, ToolCardSnapshot};
+use soxu_protocol::{
+    DaemonEvent, EventEnvelope, SessionTelemetryStats, StateSnapshot, ToolCallCategory,
+    ToolCallStatus, ToolCardSnapshot,
+};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -66,6 +69,49 @@ impl ToolProjection {
     }
 }
 
+/// 回合结束时，没有原生结果的工具不能被标记为成功。
+pub(super) fn settle_tools(cards: &mut [ToolCardSnapshot], cancelled: bool) -> bool {
+    let mut changed = false;
+    for card in cards
+        .iter_mut()
+        .filter(|card| card.status == ToolCallStatus::Running)
+    {
+        (card.status, card.summary) = if cancelled {
+            (ToolCallStatus::Cancelled, "工具随原生回合停止".to_owned())
+        } else {
+            (
+                ToolCallStatus::Failed,
+                "原生回合已结束，工具结果未确认".to_owned(),
+            )
+        };
+        changed = true;
+    }
+    changed
+}
+
+pub(super) fn redact_snapshot(snapshot: &mut StateSnapshot) {
+    for session in &mut snapshot.sessions {
+        session.native_session_id = None;
+    }
+}
+
+pub(super) fn redact_event(event: &mut DaemonEvent) {
+    match event {
+        DaemonEvent::SessionUpdated(session) => session.native_session_id = None,
+        DaemonEvent::SnapshotSynced(snapshot) => redact_snapshot(snapshot),
+        _ => {}
+    }
+}
+
+pub(super) fn redact_events(
+    mut events: Vec<EventEnvelope<DaemonEvent>>,
+) -> Vec<EventEnvelope<DaemonEvent>> {
+    for envelope in &mut events {
+        redact_event(&mut envelope.payload);
+    }
+    events
+}
+
 fn tool_title(name: Option<&str>) -> (ToolCallCategory, &'static str) {
     use ToolCallCategory::*;
     match name
@@ -91,37 +137,68 @@ fn tool_title(name: Option<&str>) -> (ToolCallCategory, &'static str) {
 pub(super) struct TurnUsage {
     context: Telemetry,
     steps: Telemetry,
-    tools: Telemetry,
+    tool_durations: HashMap<String, f64>,
     turns: Telemetry,
     run: Telemetry,
 }
 
 impl TurnUsage {
-    pub(super) fn update(&mut self, scope: UsageScope, usage: &Telemetry) {
-        let mut normalized = usage.clone();
-        normalized.total_tokens = normalized.total_tokens.or_else(|| {
-            normalized
-                .input_tokens?
-                .checked_add(normalized.output_tokens?)
-        });
-        let usage = &normalized;
+    pub(super) fn update(&mut self, scope: UsageScope, tool_id: Option<String>, usage: &Telemetry) {
         match scope {
-            UsageScope::Context => overlay(&mut self.context, usage),
+            UsageScope::Context => {
+                self.context.used_context_tokens = usage
+                    .used_context_tokens
+                    .or(self.context.used_context_tokens);
+                self.context.context_window_limit = usage
+                    .context_window_limit
+                    .or(self.context.context_window_limit);
+            }
             UsageScope::ModelStep => accumulate(&mut self.steps, usage),
-            UsageScope::ToolCall => accumulate(&mut self.tools, usage),
+            UsageScope::ToolCall => {
+                if let Some((id, duration)) = tool_id.zip(usage.tool_duration_sec)
+                    && id.len() <= 512
+                    && (self.tool_durations.len() < MAX_TOOLS
+                        || self.tool_durations.contains_key(&id))
+                {
+                    self.tool_durations.insert(id, duration);
+                }
+            }
             UsageScope::Turn => accumulate(&mut self.turns, usage),
-            UsageScope::Run => overlay(&mut self.run, usage),
+            UsageScope::Run => overlay_summary(&mut self.run, usage),
         }
     }
 
-    /// 上层汇总对同一指标覆盖下层增量；未报告的字段保留下层证据。
+    /// 子进程内采用范围最宽的已报告指标，同一会话的不同子进程再累加。
     pub(super) fn total(&self) -> Telemetry {
         let mut total = self.steps.clone();
-        overlay(&mut total, &self.tools);
-        overlay(&mut total, &self.turns);
-        overlay(&mut total, &self.run);
+        if !self.tool_durations.is_empty() {
+            total.tool_duration_sec = Some(self.tool_durations.values().sum::<f64>().min(f64::MAX));
+        }
+        overlay_summary(&mut total, &self.turns);
+        overlay_summary(&mut total, &self.run);
         overlay(&mut total, &self.context);
         total
+    }
+}
+
+fn reported_total(usage: &Telemetry) -> Option<u64> {
+    usage.total_tokens.or_else(|| {
+        (usage.input_tokens.is_some() || usage.output_tokens.is_some()).then(|| {
+            usage
+                .input_tokens
+                .unwrap_or_default()
+                .saturating_add(usage.output_tokens.unwrap_or_default())
+        })
+    })
+}
+
+/// 任一 token 指标更新时，按该报告覆盖整组，防止混入旧总计或更细范围的分项。
+fn overlay_summary(target: &mut Telemetry, source: &Telemetry) {
+    overlay(target, source);
+    if let Some(total) = reported_total(source) {
+        target.total_tokens = Some(total);
+        target.input_tokens = source.input_tokens;
+        target.output_tokens = source.output_tokens;
     }
 }
 
@@ -160,12 +237,18 @@ pub(super) fn accumulate(target: &mut Telemetry, source: &Telemetry) {
     counts!(
         turns,
         steps,
-        total_tokens,
         input_tokens,
         output_tokens,
         cache_read_tokens,
         cache_write_tokens
     );
+    if let Some(delta) = reported_total(source) {
+        result.total_tokens = Some(
+            reported_total(target)
+                .unwrap_or_default()
+                .saturating_add(delta),
+        );
+    }
     floats!(api_cost_usd, model_duration_sec, tool_duration_sec);
     *target = result;
 }
@@ -176,10 +259,7 @@ pub(super) fn stats(total: &Telemetry) -> SessionTelemetryStats {
         steps: total.steps.unwrap_or_default(),
         used_context_tokens: total.used_context_tokens.unwrap_or_default(),
         context_window_limit: total.context_window_limit.unwrap_or_default(),
-        total_tokens: total
-            .total_tokens
-            .or_else(|| total.input_tokens?.checked_add(total.output_tokens?))
-            .unwrap_or_default(),
+        total_tokens: reported_total(total).unwrap_or_default(),
         api_cost_usd: total.api_cost_usd.unwrap_or_default(),
         avg_speed_tps: total.avg_speed_tps.unwrap_or_default(),
         peak_speed_tps: total.peak_speed_tps.unwrap_or_default(),
@@ -206,6 +286,7 @@ mod tests {
         for _ in 0..2 {
             usage.update(
                 UsageScope::ModelStep,
+                None,
                 &Telemetry {
                     total_tokens: Some(5),
                     steps: Some(1),
@@ -215,6 +296,7 @@ mod tests {
         }
         usage.update(
             UsageScope::ToolCall,
+            Some("tool-a".to_owned()),
             &Telemetry {
                 tool_duration_sec: Some(2.0),
                 ..Telemetry::default()
@@ -222,6 +304,7 @@ mod tests {
         );
         usage.update(
             UsageScope::Run,
+            None,
             &Telemetry {
                 total_tokens: Some(12),
                 turns: Some(1),
@@ -230,6 +313,7 @@ mod tests {
         );
         usage.update(
             UsageScope::Context,
+            None,
             &Telemetry {
                 used_context_tokens: Some(7),
                 ..Telemetry::default()
@@ -247,6 +331,98 @@ mod tests {
         );
         assert_eq!(total.tool_duration_sec, 2.0);
     }
+    #[test]
+    fn partial_token_reports_recompute_turn_and_session_totals() {
+        let mut usage = TurnUsage::default();
+        usage.update(
+            UsageScope::ModelStep,
+            None,
+            &Telemetry {
+                total_tokens: Some(90),
+                ..Telemetry::default()
+            },
+        );
+        usage.update(
+            UsageScope::Turn,
+            None,
+            &Telemetry {
+                input_tokens: Some(5),
+                ..Telemetry::default()
+            },
+        );
+        usage.update(
+            UsageScope::Turn,
+            None,
+            &Telemetry {
+                output_tokens: Some(8),
+                ..Telemetry::default()
+            },
+        );
+        assert_eq!(usage.total().total_tokens, Some(13));
+        usage.update(
+            UsageScope::Run,
+            None,
+            &Telemetry {
+                total_tokens: Some(100),
+                ..Telemetry::default()
+            },
+        );
+        usage.update(
+            UsageScope::Run,
+            None,
+            &Telemetry {
+                output_tokens: Some(7),
+                ..Telemetry::default()
+            },
+        );
+        assert_eq!(usage.total().total_tokens, Some(7));
+        assert_eq!(usage.total().input_tokens, None);
+        let mut session = Telemetry {
+            total_tokens: Some(100),
+            ..Telemetry::default()
+        };
+        accumulate(&mut session, &usage.total());
+        assert_eq!(stats(&session).total_tokens, 107);
+        accumulate(
+            &mut session,
+            &Telemetry {
+                input_tokens: Some(6),
+                ..Telemetry::default()
+            },
+        );
+        assert_eq!(stats(&session).total_tokens, 113);
+    }
+
+    #[test]
+    fn repeated_tool_duration_replaces_value_by_native_id() {
+        let mut usage = TurnUsage::default();
+        for (id, duration) in [
+            (Some("a"), 2.0),
+            (Some("b"), 3.0),
+            (Some("a"), 2.5),
+            (None, 40.0),
+        ] {
+            usage.update(
+                UsageScope::ToolCall,
+                id.map(str::to_owned),
+                &Telemetry {
+                    tool_duration_sec: Some(duration),
+                    ..Telemetry::default()
+                },
+            );
+        }
+        assert_eq!(usage.total().tool_duration_sec, Some(5.5));
+        usage.update(
+            UsageScope::Run,
+            None,
+            &Telemetry {
+                tool_duration_sec: Some(5.0),
+                ..Telemetry::default()
+            },
+        );
+        assert_eq!(usage.total().tool_duration_sec, Some(5.0));
+    }
+
     #[test]
     fn tool_updates_same_card_without_raw_id() {
         let mut projection = ToolProjection::default();

@@ -647,8 +647,15 @@ impl SqliteStore {
         load_table_json(
             &conn,
             "SELECT json FROM sessions
-             WHERE json_extract(json, '$.agent_id') IN ('codex', 'pi', 'claude', 'qwen', 'copilot', 'opencode')
-               AND json_extract(json, '$.permission') = 'read-only'
+             WHERE json_extract(json, '$.agent_id') IN
+                ('codex', 'pi', 'claude', 'qwen', 'copilot', 'opencode', 'agy', 'antigravity')
+               AND (
+                   json_extract(json, '$.permission') = 'read-only'
+                   OR (json_extract(json, '$.agent_id') IN ('codex', 'claude')
+                       AND json_extract(json, '$.permission') = 'auto-edit')
+                   OR (json_extract(json, '$.agent_id') = 'claude'
+                       AND json_extract(json, '$.permission') = 'plan')
+               )
                AND json_extract(json, '$.lifecycle') = 'running'",
         )
     }

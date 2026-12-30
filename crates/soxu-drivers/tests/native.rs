@@ -197,6 +197,7 @@ async fn codex_streams_both_targets_and_preserves_unknown_telemetry() {
                 DriverEvent::Usage {
                     scope: UsageScope::Turn,
                     telemetry,
+                    ..
                 } => Some(telemetry),
                 _ => None,
             })
@@ -353,7 +354,7 @@ async fn pi_acknowledges_native_controls_including_abort_after_settled() {
     }
     assert!(events.iter().any(|event| matches!(
         event,
-        DriverEvent::Usage { scope: UsageScope::Context, telemetry }
+        DriverEvent::Usage { scope: UsageScope::Context, telemetry, .. }
             if telemetry.used_context_tokens == Some(123)
     )));
     assert_eq!(
@@ -571,6 +572,7 @@ fn assert_codex_turn(events: Vec<DriverEvent>, expected: &str) -> String {
             DriverEvent::Usage {
                 scope: UsageScope::Turn,
                 telemetry,
+                ..
             } => Some(telemetry),
             _ => None,
         })
@@ -615,6 +617,7 @@ async fn signed_in_codex_streams_both_targets() {
                     DriverEvent::Usage {
                         scope: UsageScope::Turn,
                         telemetry,
+                        ..
                     } => {
                         usage |=
                             telemetry.input_tokens.is_some() && telemetry.output_tokens.is_some();

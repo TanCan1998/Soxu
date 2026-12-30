@@ -12,9 +12,9 @@ use soxu_protocol::{
     ClaimPairingRequest, ClientHello, ClientKind, DaemonEvent, DraftSnapshot, ErrorCode,
     EventEnvelope, PairingCredentialInput, PairingTransportMode, PendingUserInputAnswer,
     PendingUserInputAnswerItem, PendingUserInputQuestion, PendingUserInputRequest, PermissionLevel,
-    ProjectSummary, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello, SessionTarget,
-    SubagentStatus, SubagentSummary, ThinkingEffort, TurnLifecycleState, TurnMessageRole,
-    WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+    ProjectSummary, RpcCommand, RpcRequest, RpcResponse, RpcResultData, ServerHello,
+    SessionSummary, SessionTarget, SubagentStatus, SubagentSummary, ThinkingEffort, ToolCallStatus,
+    TurnLifecycleState, TurnMessageRole, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -110,6 +110,14 @@ fn native_fixture(kind: NativeCliKind, name: &str) -> NativeDriver {
         [script.into_os_string()],
     )
     .expect("set native fixture")
+}
+
+fn stored_session(dir: &TempDir, session_id: &str) -> SessionSummary {
+    SqliteStore::open(&dir.path().join("soxu-daemon.db"))
+        .expect("open fixture database")
+        .get_session(session_id)
+        .expect("read private session")
+        .expect("find private session")
 }
 
 fn submit_native(session_id: &str, text: &str) -> RpcCommand {
@@ -263,8 +271,11 @@ async fn native_codex_http_ws_fifo_stop_failure_and_persistence() {
     let session = &snapshot.sessions[0];
     assert_eq!(session.bucket, WorkspaceBucket::Failed);
     assert_eq!(session.lifecycle, TurnLifecycleState::Idle);
+    assert!(session.native_session_id.is_none());
     assert_eq!(
-        session.native_session_id.as_deref(),
+        stored_session(&dir, &session_id)
+            .native_session_id
+            .as_deref(),
         Some("aabbccdd-1234-4234-8234-aabbccddeeff")
     );
     let messages = restored
@@ -277,6 +288,205 @@ async fn native_codex_http_ws_fifo_stop_failure_and_persistence() {
         .map(|msg| msg.text.as_str())
         .collect();
     assert_eq!(replies, ["回复 hold", "回复 queued", "回复 after-stop", ""]);
+}
+
+#[tokio::test]
+async fn native_tool_cards_settle_after_all_driver_exit_kinds() {
+    let dir = TempDir::new().expect("fixture directory");
+    let (addr, state, handle) = spawn_daemon(&dir, Some(codex_fixture())).await;
+    assert!(
+        post_rpc(
+            addr,
+            RpcCommand::CreateQuickChat {
+                title: None,
+                agent_id: "codex".to_owned(),
+                model_id: None,
+                permission: Some(PermissionLevel::ReadOnly),
+                thinking: None,
+            }
+        )
+        .await
+        .ok
+    );
+    let (mut ws, hello) = connect_ws(addr, catch_up_hello(state.latest_seq().expect("head"))).await;
+    let session_id = &hello.snapshot.sessions[0].session_id;
+    for (prompt, expected_status, expected_bucket) in [
+        (
+            "hold-tools",
+            ToolCallStatus::Cancelled,
+            WorkspaceBucket::Done,
+        ),
+        (
+            "native-fail-tools",
+            ToolCallStatus::Failed,
+            WorkspaceBucket::Failed,
+        ),
+        (
+            "process-fail-tools",
+            ToolCallStatus::Failed,
+            WorkspaceBucket::Failed,
+        ),
+        ("eof-tools", ToolCallStatus::Failed, WorkspaceBucket::Failed),
+        ("ok-tools", ToolCallStatus::Failed, WorkspaceBucket::Done),
+    ] {
+        assert!(
+            post_rpc(addr, submit_native(session_id, prompt)).await.ok,
+            "{prompt}"
+        );
+        wait_for_ws_event(&mut ws, |event| {
+            matches!(event, DaemonEvent::TurnMessageUpserted(message)
+            if message.tools.len() == 2 && message.tools[1].status == ToolCallStatus::Running)
+        })
+        .await;
+        if prompt == "hold-tools" {
+            assert!(
+                post_rpc(
+                    addr,
+                    RpcCommand::StopTurn {
+                        session_id: session_id.clone()
+                    }
+                )
+                .await
+                .ok
+            );
+        }
+        wait_for_ws_event(&mut ws, |event| {
+            matches!(event, DaemonEvent::TurnMessageUpserted(message)
+            if message.tools.len() == 2 && message.tools[1].status == expected_status)
+        })
+        .await;
+        wait_for_ws_event(&mut ws, |event| {
+            matches!(event, DaemonEvent::SessionUpdated(session)
+            if session.lifecycle == TurnLifecycleState::Idle && session.bucket == expected_bucket)
+        })
+        .await;
+        let messages = state
+            .list_session_messages(session_id)
+            .expect("stored tool cards");
+        let cards = &messages.last().expect("assistant reply").tools;
+        assert_eq!(cards[0].status, ToolCallStatus::Succeeded, "{prompt}");
+        assert_eq!(cards[1].status, expected_status, "{prompt}");
+    }
+
+    // 模拟进程意外终止，留下旧数据库中的运行中工具卡和会话。
+    drop(ws);
+    handle.abort();
+    let _ = handle.await;
+    let store =
+        SqliteStore::open(&dir.path().join("soxu-daemon.db")).expect("open fixture database");
+    let mut interrupted = stored_session(&dir, session_id);
+    interrupted.lifecycle = TurnLifecycleState::Running;
+    interrupted.bucket = WorkspaceBucket::Running;
+    store
+        .upsert_session(&interrupted)
+        .expect("seed interrupted session");
+    let mut message = store
+        .list_session_messages(session_id)
+        .expect("load messages")
+        .pop()
+        .expect("reply");
+    message.tools[1].status = ToolCallStatus::Running;
+    store
+        .upsert_message(&message)
+        .expect("seed running tool card");
+    drop(state);
+    let (_, restored, reopener) = spawn_daemon(&dir, Some(codex_fixture())).await;
+    let messages = restored
+        .list_session_messages(session_id)
+        .expect("restored tools");
+    let cards = &messages.last().expect("restored assistant reply").tools;
+    assert_eq!(cards[0].status, ToolCallStatus::Succeeded);
+    assert_eq!(cards[1].status, ToolCallStatus::Failed);
+    reopener.abort();
+}
+
+#[tokio::test]
+async fn native_session_id_stays_private_in_live_and_legacy_projections() {
+    let dir = TempDir::new().expect("fixture directory");
+    let (addr, state, handle) = spawn_daemon(&dir, Some(codex_fixture())).await;
+    assert!(
+        post_rpc(
+            addr,
+            RpcCommand::CreateQuickChat {
+                title: None,
+                agent_id: "codex".to_owned(),
+                model_id: None,
+                permission: Some(PermissionLevel::ReadOnly),
+                thinking: None,
+            }
+        )
+        .await
+        .ok
+    );
+    let (mut ws, hello) = connect_ws(addr, catch_up_hello(state.latest_seq().expect("head"))).await;
+    let id = &hello.snapshot.sessions[0].session_id;
+    assert!(post_rpc(addr, submit_native(id, "fresh-tools")).await.ok);
+    let native_id = "aabbccdd-1234-4234-8234-aabbccddeeff";
+    loop {
+        let raw = tokio::time::timeout(Duration::from_secs(15), next_text_frame(&mut ws))
+            .await
+            .expect("receive live frame");
+        assert!(!raw.contains(native_id));
+        if matches!(serde_json::from_str::<EventEnvelope<DaemonEvent>>(&raw), Ok(envelope)
+            if matches!(&envelope.payload, DaemonEvent::SessionUpdated(session) if session.bucket == WorkspaceBucket::Done))
+        {
+            break;
+        }
+    }
+    let private = stored_session(&dir, id);
+    assert_eq!(private.native_session_id.as_deref(), Some(native_id));
+
+    let base = state.latest_seq().expect("legacy replay cursor");
+    let store =
+        SqliteStore::open(&dir.path().join("soxu-daemon.db")).expect("open fixture database");
+    let mut legacy_snapshot = state.snapshot().expect("snapshot");
+    legacy_snapshot.sessions = vec![private.clone()];
+    store
+        .append_event(&DaemonEvent::SessionUpdated(private))
+        .expect("seed legacy session event");
+    store
+        .append_event(&DaemonEvent::SnapshotSynced(legacy_snapshot))
+        .expect("seed legacy snapshot event");
+    let snapshot = post_rpc(addr, RpcCommand::GetStateSnapshot).await;
+    assert!(
+        matches!(&snapshot.result, Some(RpcResultData::StateSnapshot(snapshot))
+        if snapshot.sessions.len() == 1 && snapshot.sessions[0].native_session_id.is_none())
+    );
+    let (events, _) = state.events_after(base, 10).expect("local event replay");
+    assert_eq!(events.len(), 2);
+    assert!(
+        !serde_json::to_string(&events)
+            .expect("serialize events")
+            .contains(native_id)
+    );
+    let catchup = post_rpc(
+        addr,
+        RpcCommand::CatchUpEvents {
+            after_seq: base,
+            limit: Some(10),
+        },
+    )
+    .await;
+    assert!(
+        matches!(&catchup.result, Some(RpcResultData::Events { events, .. }) if events.len() == 2)
+    );
+    assert!(
+        !serde_json::to_string(&catchup)
+            .expect("serialize replay")
+            .contains(native_id)
+    );
+    let (mut replay, hello) = connect_ws(addr, catch_up_hello(base)).await;
+    assert!(hello.snapshot.sessions[0].native_session_id.is_none());
+    for seq in [base + 1, base + 2] {
+        let raw = tokio::time::timeout(Duration::from_secs(15), next_text_frame(&mut replay))
+            .await
+            .expect("receive replay frame");
+        let envelope: EventEnvelope<DaemonEvent> =
+            serde_json::from_str(&raw).expect("decode legacy event");
+        assert_eq!(envelope.seq, seq);
+        assert!(!raw.contains(native_id));
+    }
+    handle.abort();
 }
 
 async fn spawn_guarded_daemon(
@@ -601,14 +811,7 @@ async fn antigravity_quick_chat_requires_read_only_and_intact_assets() {
                 if session.session_id == id && session.bucket == WorkspaceBucket::Done)
             })
             .await;
-            assert!(
-                state
-                    .snapshot()
-                    .expect("读取完成后的会话快照")
-                    .sessions
-                    .iter()
-                    .any(|session| session.session_id == id && session.native_session_id.is_some())
-            );
+            assert!(stored_session(&dir, &id).native_session_id.is_some());
         } else {
             assert_eq!(
                 reply.error.expect("获取权限拒绝错误").code,
@@ -791,9 +994,8 @@ async fn antigravity_real_quick_chat_http_ws_loopback() {
             if session.session_id == id && session.bucket == WorkspaceBucket::Done)
         })
         .await;
-        let native_id = state.snapshot().expect("读取真机会话快照").sessions[0]
+        let native_id = stored_session(&dir, &id)
             .native_session_id
-            .clone()
             .expect("取得原生会话标识");
         if let Some(first) = &first_id {
             assert_eq!(first, &native_id);
@@ -1385,9 +1587,7 @@ async fn native_pi_real_loopback_steer_queue_resume_and_stop() {
     };
     assert!(post_rpc(addr, submit_native(&session_id, "fresh")).await.ok);
     wait_for_ws_event(&mut ws, done).await;
-    let native_id = state.snapshot().expect("snapshot").sessions[0]
-        .native_session_id
-        .clone();
+    let native_id = stored_session(&dir, &session_id).native_session_id;
     assert!(native_id.is_some());
     assert!(post_rpc(addr, submit_native(&session_id, "hold")).await.ok);
     wait_for_ws_event(&mut ws, |event| {
@@ -1427,7 +1627,7 @@ async fn native_pi_real_loopback_steer_queue_resume_and_stop() {
     }
     wait_for_ws_event(&mut ws, done).await;
     assert_eq!(
-        state.snapshot().expect("snapshot").sessions[0].native_session_id,
+        stored_session(&dir, &session_id).native_session_id,
         native_id
     );
     assert!(post_rpc(addr, submit_native(&session_id, "stop")).await.ok);
@@ -1556,7 +1756,7 @@ async fn assert_read_only_rpc_flow(
     })
     .await;
     assert!(
-        state.snapshot().expect("native snapshot").sessions[0]
+        stored_session(&dir, &session_id)
             .native_session_id
             .is_none()
     );
@@ -1617,11 +1817,7 @@ async fn assert_read_only_rpc_flow(
     })
     .await;
 
-    let mut interrupted = state
-        .snapshot()
-        .expect("native snapshot")
-        .sessions
-        .remove(0);
+    let mut interrupted = stored_session(&dir, &session_id);
     let native_id = interrupted.native_session_id.clone();
     assert_eq!(native_id.as_deref(), Some(expected_id));
     assert_eq!(interrupted.bucket, WorkspaceBucket::Failed);
@@ -1640,7 +1836,11 @@ async fn assert_read_only_rpc_flow(
     let snapshot = reopened.snapshot().expect("restore native snapshot");
     assert_eq!(snapshot.sessions[0].bucket, WorkspaceBucket::Failed);
     assert_eq!(snapshot.sessions[0].lifecycle, TurnLifecycleState::Idle);
-    assert_eq!(snapshot.sessions[0].native_session_id, native_id);
+    assert!(snapshot.sessions[0].native_session_id.is_none());
+    assert_eq!(
+        stored_session(&dir, &session_id).native_session_id,
+        native_id
+    );
     let messages = reopened
         .list_session_messages(&session_id)
         .expect("restore native messages");
@@ -2184,13 +2384,7 @@ async fn native_codex_uses_bound_directory_and_rejects_unimplemented_ask() {
     assert_eq!(messages[1].text, "回复 directory");
     handle.abort();
     let _ = handle.await;
-    let mut interrupted = state
-        .snapshot()
-        .expect("read session before restart")
-        .sessions
-        .into_iter()
-        .find(|item| item.session_id == session.session_id)
-        .expect("completed session");
+    let mut interrupted = stored_session(&dir, &session.session_id);
     interrupted.bucket = WorkspaceBucket::Running;
     interrupted.lifecycle = TurnLifecycleState::Running;
     SqliteStore::open(&dir.path().join("soxu-daemon.db"))
@@ -2207,7 +2401,11 @@ async fn native_codex_uses_bound_directory_and_rejects_unimplemented_ask() {
         .expect("interrupted session");
     assert_eq!(recovered.lifecycle, TurnLifecycleState::Idle);
     assert_eq!(recovered.bucket, WorkspaceBucket::Failed);
-    assert_eq!(recovered.native_session_id, interrupted.native_session_id);
+    assert!(recovered.native_session_id.is_none());
+    assert_eq!(
+        stored_session(&dir, &session.session_id).native_session_id,
+        interrupted.native_session_id
+    );
     assert_eq!(restored.workspaces[0].bucket, WorkspaceBucket::Failed);
     reopened_handle.abort();
 }
@@ -2273,7 +2471,11 @@ async fn native_codex_executable_smoke() {
             "{:?}",
             completed.target
         );
-        assert!(completed.native_session_id.is_some());
+        assert!(
+            stored_session(&dir, &session_id)
+                .native_session_id
+                .is_some()
+        );
         let messages = state
             .list_session_messages(&session_id)
             .expect("load real messages");
