@@ -295,23 +295,21 @@ impl DiscoverySources {
                 .map_err(|_| discovery_error(ErrorCode::InternalError, "读取原生历史目录失败"))?;
             result.skipped += listing.skipped;
             result.limited |= listing.limited;
-            result
-                .entries
-                .extend(
-                    listing
-                        .entries
-                        .into_iter()
-                        .map(history_summary)
-                        .filter(|entry| {
-                            query.is_empty()
-                                || entry.title.to_lowercase().contains(&query)
-                                || entry.entry_id.to_lowercase().contains(&query)
-                                || entry
-                                    .project_label
-                                    .as_ref()
-                                    .is_some_and(|label| label.to_lowercase().contains(&query))
-                        }),
-                );
+            result.entries.extend(
+                listing
+                    .entries
+                    .into_iter()
+                    .map(|entry| history_summary(entry, &self.get_env))
+                    .filter(|entry| {
+                        query.is_empty()
+                            || entry.title.to_lowercase().contains(&query)
+                            || entry.entry_id.to_lowercase().contains(&query)
+                            || entry
+                                .project_label
+                                .as_ref()
+                                .is_some_and(|label| label.to_lowercase().contains(&query))
+                    }),
+            );
         }
         result.entries.sort_unstable_by(|a, b| {
             b.updated_at
@@ -381,7 +379,59 @@ fn status(status: soxu_magpie::ProbeStatus) -> ProbeStatus {
     }
 }
 
-fn history_summary(entry: HistoryEntry) -> NativeHistoryEntry {
+fn history_summary(entry: HistoryEntry, get_env: &ReadEnvironment) -> NativeHistoryEntry {
+    let mut private_names = Vec::new();
+    for variable in ["USERNAME", "USER", "LOGNAME", "HOME", "USERPROFILE"] {
+        if let Some(value) = get_env(variable) {
+            let path = PathBuf::from(value);
+            if let Some(name) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|s| !s.is_empty())
+            {
+                private_names.push(name.to_lowercase());
+            }
+        }
+    }
+    if let Some(cwd) = &entry.cwd {
+        let mut parts = cwd
+            .components()
+            .filter_map(|part| part.as_os_str().to_str());
+        while let Some(part) = parts.next() {
+            if part.eq_ignore_ascii_case("users") || part.eq_ignore_ascii_case("home") {
+                if let Some(name) = parts.next() {
+                    private_names.push(name.to_lowercase());
+                }
+                break;
+            }
+        }
+    }
+    let project_label = entry.cwd.as_ref().map(|cwd| {
+        cwd.file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| {
+                safe_history_text(name, &private_names)
+                    && name.chars().count() <= 80
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || " -_.".contains(ch))
+            })
+            .unwrap_or("本地工作区")
+            .to_owned()
+    });
+    let title = entry
+        .first_user_text
+        .as_deref()
+        .filter(|text| safe_history_text(text, &private_names))
+        .map(|text| {
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect::<String>()
+        })
+        .unwrap_or_else(|| format!("{} 会话", display_name(entry.kind)));
     let updated_at = entry
         .modified
         .and_then(|time| {
@@ -397,14 +447,43 @@ fn history_summary(entry: HistoryEntry) -> NativeHistoryEntry {
                 .map(|time| time.with_timezone(&Utc))
         });
     NativeHistoryEntry {
-        title: format!("{} 会话", display_name(entry.kind)),
+        title,
         entry_id: entry.id,
         agent_id: entry.kind.binary_name().to_owned(),
-        // 目录名也可能恰好是用户名或凭据。只投影目录是否存在于元数据中。
-        project_label: entry.cwd.map(|_| "本地工作区".to_owned()),
+        project_label,
         updated_at,
         read_only: true,
     }
+}
+
+/// 只展示低风险短文本；遇到疑似路径、地址、身份或凭据时整体回退。
+fn safe_history_text(text: &str, private_names: &[String]) -> bool {
+    let lower = text.to_lowercase();
+    !text.trim().is_empty()
+        && !text
+            .chars()
+            .any(|ch| ch.is_control() && !ch.is_whitespace() || "/\\:@~=".contains(ch))
+        && !private_names.iter().any(|name| lower.contains(name))
+        && ![
+            "password",
+            "token",
+            "secret",
+            "credential",
+            "api_key",
+            "apikey",
+            "bearer",
+            "密钥",
+            "密码",
+            "凭据",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        && !text
+            .split(|ch: char| !ch.is_ascii_digit() && ch != '.')
+            .any(|part| part.matches('.').count() >= 3)
+        && !text
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|part| part.len() >= 24)
 }
 
 fn discovery_error(code: ErrorCode, summary: &str) -> ActionableError {

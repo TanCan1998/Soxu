@@ -274,6 +274,67 @@ async fn native_history_filters_before_truncation_without_importing_or_echoing_p
 }
 
 #[tokio::test]
+async fn native_history_projects_repository_names_and_safe_first_messages() {
+    let fixture = TempDir::new().expect("隔离目录");
+    let home = fixture.path().join(PRIVATE);
+    let root = home.join("codex-override/sessions");
+    fs::create_dir_all(&root).expect("历史夹具");
+    for (id, directory, text) in [
+        (FIRST, home.join("repo-demo"), "修复构建测试".repeat(20)),
+        (
+            SECOND,
+            home.clone(),
+            format!("检查 {} 和 192.168.1.8", home.display()),
+        ),
+    ] {
+        fs::write(
+            root.join(format!("rollout-{id}.jsonl")),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session_meta","payload":{"id":id,"cwd":directory}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+            ),
+        )
+        .expect("写入历史夹具");
+    }
+    let daemon = state(
+        &fixture,
+        FeatureGate::from_features([DaemonFeature::NativeHistoryListing]),
+        None,
+    );
+    let Some(RpcResultData::NativeHistoryListed(list)) = rpc(
+        &daemon,
+        RpcCommand::ListNativeHistory(ListNativeHistoryRequest::default()),
+    )
+    .await
+    .result
+    else {
+        panic!("历史列表")
+    };
+    let normal = list
+        .entries
+        .iter()
+        .find(|entry| entry.entry_id == FIRST)
+        .expect("正常项目");
+    assert_eq!(normal.project_label.as_deref(), Some("repo-demo"));
+    assert_eq!(
+        normal.title,
+        "修复构建测试"
+            .repeat(20)
+            .chars()
+            .take(80)
+            .collect::<String>()
+    );
+    let private = list
+        .entries
+        .iter()
+        .find(|entry| entry.entry_id == SECOND)
+        .expect("私密项目");
+    assert_eq!(private.project_label.as_deref(), Some("本地工作区"));
+    assert_eq!(private.title, "Codex 会话");
+}
+
+#[tokio::test]
 async fn gateway_marker_normalizes_wildcard_and_uses_ipv4_fallback() {
     let fixture = TempDir::new().expect("隔离网关目录");
     let magpie = fixture.path().join(PRIVATE).join("magpie");

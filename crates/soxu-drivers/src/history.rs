@@ -14,6 +14,8 @@ pub struct HistoryEntry {
     pub id: String,
     pub cwd: Option<PathBuf>,
     pub started_at: Option<String>,
+    /// 首条用户文本候选，未经脱敏，不得直接投影到远端。
+    pub first_user_text: Option<String>,
     pub modified: Option<SystemTime>,
     pub source: PathBuf,
 }
@@ -159,16 +161,19 @@ fn candidate(kind: NativeCliKind, path: &Path) -> bool {
 fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<HistoryEntry> {
     let mut reader = BufReader::new(File::open(&path).ok()?.take(256 * 1024));
     let mut bytes = Vec::new();
+    let mut entry = None;
     for _ in 0..64 {
         bytes.clear();
         if reader.read_until(b'\n', &mut bytes).ok()? == 0 {
-            return None;
+            break;
         }
         let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
-        if let Some((id, cwd, time)) = metadata(kind, &path, &value) {
-            return Some(HistoryEntry {
+        if entry.is_none()
+            && let Some((id, cwd, time)) = metadata(kind, &path, &value)
+        {
+            entry = Some(HistoryEntry {
                 kind,
                 id: id.to_owned(),
                 cwd: cwd
@@ -176,12 +181,55 @@ fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<His
                     .map(PathBuf::from)
                     .filter(|cwd| cwd.is_absolute()),
                 started_at: time.as_str().map(str::to_owned),
+                first_user_text: None,
                 modified: meta.modified().ok(),
-                source: path,
+                source: path.clone(),
             });
         }
+        if let Some(entry) = &mut entry
+            && let Some(text) = user_text(kind, &value)
+        {
+            // 超长文本不作为标题；绝不截断后才做隐私检查。
+            if text.len() <= 4096 {
+                entry.first_user_text = Some(text.to_owned());
+            }
+            break;
+        }
     }
-    None
+    entry
+}
+
+fn user_text(kind: NativeCliKind, value: &Value) -> Option<&str> {
+    let message = &value["message"];
+    let content = match kind {
+        NativeCliKind::Codex
+            if value["type"] == "event_msg" && value["payload"]["type"] == "user_message" =>
+        {
+            &value["payload"]["message"]
+        }
+        NativeCliKind::Pi if value["type"] == "message" && message["role"] == "user" => {
+            &message["content"]
+        }
+        NativeCliKind::ClaudeCode | NativeCliKind::QwenCode
+            if value["type"] == "user"
+                && value["isSidechain"] != true
+                && value["isMeta"] != true =>
+        {
+            &message["content"]
+        }
+        NativeCliKind::Copilot if value["type"] == "user.message" => &value["data"]["content"],
+        _ => return None,
+    };
+    content
+        .as_str()
+        .or_else(|| {
+            content.as_array()?.iter().find_map(|part| {
+                (part["type"] == "text")
+                    .then(|| part["text"].as_str())
+                    .flatten()
+            })
+        })
+        .filter(|text| !text.trim().is_empty())
 }
 
 fn metadata<'a>(
