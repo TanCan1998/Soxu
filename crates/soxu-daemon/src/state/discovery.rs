@@ -427,12 +427,47 @@ impl DiscoverySources {
             {
                 continue;
             }
-            scanned_agents.push(kind.binary_name());
-            let Some(root) = self.history_root(kind)? else {
-                continue;
+            let root = match self.history_root(kind) {
+                Ok(Some(root)) => root,
+                Ok(None) => {
+                    scanned_agents.push(kind.binary_name());
+                    continue;
+                }
+                Err(error) => {
+                    if agent.is_some() {
+                        return Err(error);
+                    }
+                    // 全量列举时单个代理的配置或历史根不可用不得拖垮其他代理；
+                    // 不登记为已扫描代理，保留其既有句柄缓存，避免误清空无关状态。
+                    result.skipped += 1;
+                    tracing::debug!(
+                        agent = kind.binary_name(),
+                        "原生历史根目录不可用，跳过该代理"
+                    );
+                    continue;
+                }
             };
-            let listing = discover_history(kind, &root)
-                .map_err(|_| discovery_error(ErrorCode::InternalError, "读取原生历史目录失败"))?;
+            let listing = match discover_history(kind, &root) {
+                Ok(listing) => listing,
+                Err(error) => {
+                    if agent.is_some() {
+                        return Err(discovery_error(
+                            ErrorCode::InternalError,
+                            "读取原生历史目录失败",
+                        ));
+                    }
+                    // 与安全边界一致：拒绝符号链接/junction 根目录等错误只在全量扫描中
+                    // 隔离到当前代理，绝不向其他代理扩散，也不放宽扫描层校验。
+                    result.skipped += 1;
+                    tracing::debug!(
+                        agent = kind.binary_name(),
+                        error_kind = ?error.kind(),
+                        "原生历史目录扫描失败，跳过该代理"
+                    );
+                    continue;
+                }
+            };
+            scanned_agents.push(kind.binary_name());
             result.skipped += listing.skipped;
             result.limited |= listing.limited;
             for entry in listing.entries {
@@ -491,13 +526,14 @@ impl DiscoverySources {
             if !kind.capabilities().discover_history {
                 continue;
             }
-            scanned_agents.push(kind.binary_name());
             let Ok(Some(root)) = self.history_root(kind) else {
                 continue;
             };
             let Ok(listing) = discover_history(kind, &root) else {
                 continue;
             };
+            // 仅成功扫描的代理才参与句柄代次清理，失败代理的既有缓存原样保留。
+            scanned_agents.push(kind.binary_name());
             discovered.extend(listing.entries.iter().filter_map(history_handle_for));
         }
         let _ = self.store_scanned_handles(&scanned_agents, discovered);

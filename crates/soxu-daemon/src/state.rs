@@ -408,7 +408,7 @@ pub struct RetentionPassReport {
     pub batches: u32,
     /// `wal_checkpoint` 返回的 `(busy, log_frames, checkpointed_frames)`。
     pub checkpoint: Option<(i64, i64, i64)>,
-    /// 是否执行了显式磁盘回收。
+    /// 是否执行了磁盘回收（显式强制或阈值自动触发）。
     pub vacuumed: bool,
     /// 维护后的页级统计。
     pub stats: Option<StorageStats>,
@@ -802,7 +802,7 @@ impl DaemonState {
     }
 
     /// 一次完整的留存维护窗口：推进并发布 `P` → 分批删行 → `PASSIVE` checkpoint
-    /// →（显式开关）`VACUUM` 回收磁盘。
+    /// →（显式强制或空闲页阈值 + 冷却满足时）`VACUUM` 回收磁盘。
     ///
     /// 每批删除之间 `yield` 一次：单批 ≤ `batch_rows` 行，批间其他写入可以拿到连接锁，
     /// 避免一次大裁剪把事件追加挡在长事务后面。
@@ -856,6 +856,15 @@ impl DaemonState {
                     report.checkpoint = Some(triple);
                 }
                 Err(error) => tracing::warn!(%error, "事件日志 VACUUM 回收失败"),
+            }
+        } else if config.auto_vacuum {
+            match self.store.auto_vacuum_if_needed() {
+                Ok(Some(triple)) => {
+                    report.vacuumed = true;
+                    report.checkpoint = Some(triple);
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "事件日志自动 VACUUM 回收失败"),
             }
         }
         match self.store.storage_stats() {
