@@ -25,10 +25,11 @@ pub(super) mod data;
 pub(super) mod inbox;
 pub(super) mod inspector;
 mod inspector_env;
-mod inspector_summary;
+pub(crate) mod inspector_summary;
 pub(super) mod onboarding;
 mod onboarding_actions;
 pub(super) mod pairing;
+mod pairing_lifecycle;
 mod render;
 mod requests;
 mod results;
@@ -245,43 +246,6 @@ impl OverlayHost {
         }
     }
 
-    /// 配对倒计时自驱：载荷有效且配对模态在场时每秒重绘一次。
-    fn tick_pairing_countdown(&mut self, cx: &mut Context<Self>) {
-        let running = self.open_modal() == Some(ModalKind::Pairing)
-            && self
-                .pairing
-                .seconds_left()
-                .is_some_and(|seconds| seconds > 0);
-        if !running {
-            self.pairing_countdown = None;
-            return;
-        }
-        if self.pairing_countdown.is_some() {
-            return;
-        }
-        self.pairing_countdown = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
-                let alive = this.update(cx, |host, cx| {
-                    let keep = host.open_modal() == Some(ModalKind::Pairing)
-                        && host
-                            .pairing
-                            .seconds_left()
-                            .is_some_and(|seconds| seconds > 0);
-                    if keep {
-                        cx.notify();
-                    }
-                    keep
-                });
-                if !matches!(alive, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-    }
-
     /// 诊断域可变入口。
     pub(in crate::shell) fn inspector_mut(&mut self) -> &mut InspectorData {
         &mut self.inspector
@@ -324,6 +288,8 @@ impl OverlayHost {
     pub(in crate::shell) fn begin_connection(&mut self, cx: &mut Context<Self>) {
         self.inspector.connection_generation = self.inspector.connection_generation.wrapping_add(1);
         self.inspector.diagnostics = data::Load::Idle;
+        self.inspector.last_diagnostics_completed = None;
+        self.pairing.reset_offer();
         cx.notify();
     }
 
@@ -331,7 +297,7 @@ impl OverlayHost {
         &self,
         context: Option<&crate::ui::requests::RequestContext>,
     ) -> bool {
-        matches!(context, Some(crate::ui::requests::RequestContext::EnvironmentDiagnostics { generation })
+        matches!(context, Some(crate::ui::requests::RequestContext::EnvironmentDiagnostics { generation, .. })
             if *generation == self.inspector.connection_generation)
     }
 
@@ -369,8 +335,8 @@ impl OverlayHost {
     }
 
     /// 脱敏后的环境摘要（诊断未就绪时为空）。
-    pub(in crate::shell) fn environment_summary(&self) -> String {
-        inspector_summary::summary(&self.inspector)
+    pub(in crate::shell) fn environment_summary(&self, redact_home: bool) -> String {
+        inspector_summary::summary(&self.inspector, redact_home)
     }
 
     /// 调度表单控件（名称、节奏取值、目标 agent、触发指令）。
@@ -403,6 +369,12 @@ impl OverlayHost {
         palette: Palette,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .commit
+            .sync_emoji_prefix(state.settings().preferences().commit_emoji_prefix)
+        {
+            cx.notify();
+        }
         let mut layers = Vec::new();
         if state.overlay.palette().is_open() {
             layers.push(Layer::Search(state.overlay.palette().clone()));
@@ -509,6 +481,11 @@ impl OverlayHost {
         if self.context == context {
             return;
         }
+        if self.context.connected && !context.connected {
+            self.pairing.reset_offer();
+        } else if context.connected && self.context.pairing_transport != context.pairing_transport {
+            self.pairing.select_transport(context.pairing_transport);
+        }
         self.context = context;
         if !self.layers.is_empty() {
             cx.notify();
@@ -577,3 +554,6 @@ pub(super) fn native_history_supported(features: Option<&DaemonFeatureSet>) -> b
 mod diagnostics_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod phase_b_tests;

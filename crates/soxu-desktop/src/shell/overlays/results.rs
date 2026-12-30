@@ -67,6 +67,9 @@ impl OverlayHost {
         {
             return true;
         }
+        if kind == PendingRequestKind::EnvironmentDiagnostics {
+            self.inspector.last_diagnostics_completed = Some(cx.background_executor().now());
+        }
         match (kind, result) {
             (
                 PendingRequestKind::EnvironmentDiagnostics,
@@ -185,13 +188,25 @@ impl OverlayHost {
                 PendingRequestKind::PairingOffer,
                 RpcResultData::PairingOfferCreated { offer, code },
             ) => {
-                let expected = matches!(context, Some(RequestContext::PairingOffer { transport }) if *transport == offer.transport);
-                if expected {
-                    self.pairing.accept(PairingOffer {
-                        offer: offer.clone(),
-                        code: code.clone(),
-                    });
+                if !self.finish_current_pairing_request(context) {
+                    return true;
                 }
+                if !self.pairing.accept(PairingOffer {
+                    offer: offer.clone(),
+                    code: code.clone(),
+                }) {
+                    self.pairing.offer = Load::localized(crate::i18n::LocalizedSource::new(
+                        "legacy.shell.unexpected_rpc_result",
+                    ));
+                }
+            }
+            (PendingRequestKind::PairingOffer, _) => {
+                if !self.finish_current_pairing_request(context) {
+                    return true;
+                }
+                self.pairing.offer = Load::localized(crate::i18n::LocalizedSource::new(
+                    "legacy.shell.unexpected_rpc_result",
+                ));
             }
             _ => return false,
         }
@@ -236,6 +251,7 @@ impl OverlayHost {
         }
         match kind {
             PendingRequestKind::EnvironmentDiagnostics => {
+                self.inspector.last_diagnostics_completed = Some(cx.background_executor().now());
                 self.inspector.diagnostics = match source {
                     Some(source) => Load::localized(source.clone()),
                     None => Load::Failed(message.to_owned()),
@@ -274,11 +290,14 @@ impl OverlayHost {
                 self.commit.error_source = source.cloned();
             }
             PendingRequestKind::PairingOffer => {
+                if !self.finish_current_pairing_request(context) {
+                    return true;
+                }
                 self.pairing.offer = match source {
                     Some(source) => Load::localized(source.clone()),
                     None => Load::Failed(message.to_owned()),
                 };
-                self.pairing.requested = None;
+                // 失败保留请求目标，直到用户显式重试或切换模式。
             }
             _ => return false,
         }

@@ -17,6 +17,7 @@ impl super::super::WorkbenchShell {
             (error, source)
         });
         self.release_onboarding_focus(window, cx);
+        self.sync_chrome(cx);
         self.report_onboarding_persist(error, source, cx);
     }
 
@@ -26,6 +27,7 @@ impl super::super::WorkbenchShell {
             host.onboarding_mut().retreat();
             cx.notify();
         });
+        self.sync_chrome(cx);
     }
 
     /// 跳过引导（同时落盘完成标记，写失败必须可见）。

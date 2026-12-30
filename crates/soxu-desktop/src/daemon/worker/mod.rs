@@ -42,8 +42,8 @@ mod session;
 mod tests;
 
 use deliver::{
-    FailureDelivery, StatusDelivery, deliver_failures, deliver_outcomes, send_status,
-    send_status_reliable,
+    FailureDelivery, InvalidationDelivery, StatusDelivery, deliver_failures, deliver_outcomes,
+    invalidate_before_flush, send_status, send_status_reliable,
 };
 use handshake::{ConnectFailure, open_session};
 use session::{DisconnectReason, SessionOutcome};
@@ -141,13 +141,14 @@ async fn connect_loop(
             return;
         }
 
+        let mut session_delay = None;
         match open_session(&config, &mut status, updates, &mut last_sent, commands).await {
             Ok((mut session, connected_at)) => {
                 autostart.reset();
                 let outcome = session.run(commands, updates).await;
                 ladder.note_connection_closed(connected_at.elapsed());
                 status = session.take_status();
-                // 会话结束：先交付已排队但未投递的结局，再把剩余在途请求收口为断线失败。
+                // 会话结束：先可靠送出非在线状态使当前连接/配对代次失效，再交付旧会话结局与断线失败。
                 let reason = match &outcome {
                     SessionOutcome::Shutdown => {
                         DisconnectReason::ui_const(copy::daemon::REASON_APP_SHUTDOWN)
@@ -161,8 +162,53 @@ async fn connect_loop(
                     Some(source) => disconnected_outcome_source(source),
                     None => disconnected_outcome(&reason.text),
                 };
-                let flushed = session.take_outcomes();
-                let mut reconnect_requested = false;
+                let mut retry_delay = None;
+                match &outcome {
+                    SessionOutcome::Shutdown => {
+                        status.state = ConnectionState::Offline;
+                    }
+                    SessionOutcome::Reconnect => {
+                        ladder.reset();
+                        autostart.reset();
+                        status.last_error = None;
+                        status.last_error_source = None;
+                        let delay = autostart
+                            .retry_delay()
+                            .unwrap_or_else(|| ladder.next_delay());
+                        retry_delay = Some(delay);
+                        status.state = ConnectionState::Reconnecting {
+                            attempt: ladder.attempt().saturating_add(autostart.short_attempts()),
+                            next_in: delay,
+                        };
+                    }
+                    SessionOutcome::Disconnect(reason) => {
+                        status.last_error = Some(reason.text.clone());
+                        status.last_error_source = reason.source.clone();
+                        let delay = autostart
+                            .retry_delay()
+                            .unwrap_or_else(|| ladder.next_delay());
+                        retry_delay = Some(delay);
+                        status.state = ConnectionState::Reconnecting {
+                            attempt: ladder.attempt().saturating_add(autostart.short_attempts()),
+                            next_in: delay,
+                        };
+                    }
+                }
+                let (mut reconnect_requested, deferred_requests) =
+                    match invalidate_before_flush(updates, &status, &mut last_sent, commands).await
+                    {
+                        InvalidationDelivery::Delivered {
+                            reconnect,
+                            deferred_requests,
+                        } => (reconnect, deferred_requests),
+                        InvalidationDelivery::Stop => return,
+                    };
+                let mut flushed = session.take_outcomes();
+                flushed.extend(
+                    deferred_requests
+                        .into_iter()
+                        .map(|request_id| (request_id, not_connected_outcome())),
+                );
                 if !flushed.is_empty() {
                     match deliver_outcomes(updates, commands, flushed).await {
                         FailureDelivery::Delivered { reconnect } => {
@@ -185,22 +231,16 @@ async fn connect_loop(
                     status.last_error_source = None;
                     continue;
                 }
-                match outcome {
-                    SessionOutcome::Shutdown => {
-                        let _ = send_status(updates, &status, &mut last_sent);
-                        return;
-                    }
-                    SessionOutcome::Reconnect => {
-                        ladder.reset();
-                        autostart.reset();
-                        status.last_error = None;
-                        status.last_error_source = None;
-                    }
-                    SessionOutcome::Disconnect(reason) => {
-                        status.last_error = Some(reason.text);
-                        status.last_error_source = reason.source;
-                    }
+                if matches!(outcome, SessionOutcome::Shutdown) {
+                    return;
                 }
+                let Some(delay) = retry_delay else {
+                    return;
+                };
+                if !send_status(updates, &status, &mut last_sent) {
+                    return;
+                }
+                session_delay = Some(delay);
             }
             Err(ConnectFailure::Closed) => return,
             Err(ConnectFailure::ReconnectRequested) => {
@@ -258,16 +298,22 @@ async fn connect_loop(
             Err(ConnectFailure::Transient(source)) => status.set_error_source(source),
         }
 
-        let delay = autostart
-            .retry_delay()
-            .unwrap_or_else(|| ladder.next_delay());
-        status.state = ConnectionState::Reconnecting {
-            attempt: ladder.attempt().saturating_add(autostart.short_attempts()),
-            next_in: delay,
+        let delay = match session_delay {
+            Some(delay) => delay,
+            None => {
+                let delay = autostart
+                    .retry_delay()
+                    .unwrap_or_else(|| ladder.next_delay());
+                status.state = ConnectionState::Reconnecting {
+                    attempt: ladder.attempt().saturating_add(autostart.short_attempts()),
+                    next_in: delay,
+                };
+                if !send_status(updates, &status, &mut last_sent) {
+                    return;
+                }
+                delay
+            }
         };
-        if !send_status(updates, &status, &mut last_sent) {
-            return;
-        }
         // 退避等待期间到达的请求无法被服务：逐个立即失败，不排队等到下一轮。
         let deadline = Instant::now() + delay;
         loop {

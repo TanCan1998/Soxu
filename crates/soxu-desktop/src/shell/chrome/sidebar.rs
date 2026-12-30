@@ -37,6 +37,7 @@ pub(in crate::shell) struct SidebarView {
     popup: Entity<PopupState>,
     menu_state: Entity<MenuState>,
     menu_target: Option<SidebarMenuTarget>,
+    forget_reasons: std::collections::BTreeMap<String, Option<crate::i18n::MsgKey>>,
     pinned: Vec<SidebarRow>,
     _popup_sub: Subscription,
 }
@@ -63,6 +64,7 @@ impl SidebarView {
             popup,
             menu_state: cx.new(|_| MenuState::new()),
             menu_target: None,
+            forget_reasons: Default::default(),
             pinned: Vec::new(),
             _popup_sub: popup_sub,
         }

@@ -160,6 +160,8 @@ pub enum WorkbenchAction {
     OpenTab(SessionTab),
     /// 关闭一个页签。
     CloseTab(String),
+    /// 原子关闭一组页签（确认目标不随循环覆盖）。
+    CloseTabs(Vec<String>),
     /// 关闭当前页签。
     CloseActiveTab,
     /// 打开工作区（#322）：弹出目录选择器，选中后用 `open_workspace` 登记。

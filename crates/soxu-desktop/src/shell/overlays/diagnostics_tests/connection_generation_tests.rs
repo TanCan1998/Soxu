@@ -70,7 +70,10 @@ fn loading_ignores_late_offline_and_previous_generation_responses(cx: &mut TestA
     handle
         .update(cx, |shell, window, cx| {
             let generation = shell.overlay_host.read(cx).inspector.connection_generation;
-            let context = RequestContext::EnvironmentDiagnostics { generation };
+            let context = RequestContext::EnvironmentDiagnostics {
+                generation,
+                periodic: false,
+            };
             shell.apply_daemon_update(DaemonUpdate::Status(DaemonStatus::offline()), window, cx);
             shell.requests.begin_with_context(
                 "offline-late",

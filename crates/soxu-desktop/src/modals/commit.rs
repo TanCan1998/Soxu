@@ -183,8 +183,10 @@ impl CommitGate {
 }
 
 /// 提交草稿：类型、范围、简述、正文与文件勾选状态。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDraft {
+    /// 是否在提交首行添加 Emoji 前缀。
+    pub emoji_prefix: bool,
     /// 提交类型。
     pub kind: CommitKind,
     /// 提交范围（空字符串表示「无范围」）。
@@ -195,6 +197,19 @@ pub struct CommitDraft {
     pub body: String,
     /// 待提交文件列表。
     pub files: Vec<CommitFile>,
+}
+
+impl Default for CommitDraft {
+    fn default() -> Self {
+        Self {
+            emoji_prefix: true,
+            kind: CommitKind::default(),
+            scope: String::new(),
+            summary: String::new(),
+            body: String::new(),
+            files: Vec::new(),
+        }
+    }
 }
 
 impl CommitDraft {
@@ -208,21 +223,15 @@ impl CommitDraft {
     /// 无范围时省略括号段（与仓库提交规范一致）。
     pub fn first_line(&self) -> String {
         let scope = self.scope.trim();
-        if scope.is_empty() {
-            format!(
-                "{} {}: {}",
-                self.kind.emoji(),
-                self.kind.type_name(),
-                self.summary.trim()
-            )
+        let kind = if self.emoji_prefix {
+            self.kind.label()
         } else {
-            format!(
-                "{} {}({}): {}",
-                self.kind.emoji(),
-                self.kind.type_name(),
-                scope,
-                self.summary.trim()
-            )
+            self.kind.type_name().to_owned()
+        };
+        if scope.is_empty() {
+            format!("{kind}: {}", self.summary.trim())
+        } else {
+            format!("{kind}({scope}): {}", self.summary.trim())
         }
     }
 
@@ -342,6 +351,11 @@ mod tests {
         assert!(draft.scope.is_empty());
         draft.kind = CommitKind::Fix;
         assert_eq!(draft.first_line(), "🐛 fix: 落地右栏审阅与设置模态");
+        draft.emoji_prefix = false;
+        assert_eq!(draft.first_line(), "fix: 落地右栏审阅与设置模态");
+        draft.set_scope_preset("desktop");
+        assert_eq!(draft.first_line(), "fix(desktop): 落地右栏审阅与设置模态");
+        assert_eq!(draft.message(), draft.first_line());
     }
 
     /// 类型映射表与 `AGENTS.md` 标准一致。

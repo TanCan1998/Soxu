@@ -158,6 +158,10 @@ pub(in crate::shell) struct InboxItem {
 pub(in crate::shell) struct OverlayContext {
     /// 守护进程是否在线。
     pub(in crate::shell) connected: bool,
+    /// 当前目标是否为回环地址；未知时不得宣称局域网可达。
+    pub(in crate::shell) endpoint_loopback: Option<bool>,
+    /// 是否折叠诊断与历史中的主目录。
+    pub(in crate::shell) redact_home: bool,
     /// 是否持有可投递重连命令的连接句柄。
     pub(in crate::shell) can_reconnect: bool,
     /// 是否协商了环境诊断能力。
@@ -300,29 +304,55 @@ impl InboxData {
 pub(in crate::shell) struct PairingData {
     /// 当前传输模式的载荷。
     pub(in crate::shell) offer: Load<super::PairingOffer>,
-    /// 已为哪个传输模式申请过载荷。
-    pub(in crate::shell) requested: Option<soxu_protocol::PairingTransportMode>,
+    /// 当前选择；与在途请求独立。
+    pub(in crate::shell) desired: Option<PairingTransportMode>,
+    /// 当前选择或重新生成的唯一代次。
+    pub(in crate::shell) generation: u64,
+    /// 唯一在途请求的模式与发出代次。
+    pub(in crate::shell) in_flight: Option<(PairingTransportMode, u64)>,
     /// 正在吊销的设备标识（在途门控，避免重复下发）。
     pub(in crate::shell) revoking: Option<String>,
 }
 
 impl PairingData {
     /// 传输模式切换后旧载荷立即失效，避免两种模式的码混用。
-    pub(in crate::shell) fn retarget(
-        &mut self,
-        transport: soxu_protocol::PairingTransportMode,
-    ) -> bool {
-        if self.requested == Some(transport) {
+    pub(in crate::shell) fn select_transport(&mut self, transport: PairingTransportMode) {
+        if self.desired != Some(transport) {
+            self.generation = self.generation.wrapping_add(1);
+            self.desired = Some(transport);
+            self.offer = if self.in_flight.is_some() {
+                Load::Loading
+            } else {
+                Load::Idle
+            };
+        }
+    }
+
+    pub(in crate::shell) fn retarget(&mut self, transport: PairingTransportMode) -> bool {
+        self.select_transport(transport);
+        self.offer.is_idle() && self.begin_offer(transport)
+    }
+
+    pub(in crate::shell) fn begin_offer(&mut self, transport: PairingTransportMode) -> bool {
+        self.select_transport(transport);
+        if self.in_flight.is_some() {
             return false;
         }
-        self.requested = Some(transport);
+        self.generation = self.generation.wrapping_add(1);
+        self.in_flight = Some((transport, self.generation));
         self.offer = Load::Loading;
         true
     }
 
-    /// 载荷回包必须与当前传输模式一致。
+    pub(in crate::shell) fn reset_offer(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.desired = None;
+        self.in_flight = None;
+        self.offer = Load::Idle;
+    }
+
     pub(in crate::shell) fn accept(&mut self, offer: super::PairingOffer) -> bool {
-        if self.requested == Some(offer.offer.transport) {
+        if self.offer.is_loading() && self.desired == Some(offer.offer.transport) {
             self.offer = Load::Ready(offer);
             true
         } else {
@@ -365,10 +395,12 @@ impl PairingData {
     /// 剩余秒数，用于自驱倒计时。
     pub(in crate::shell) fn seconds_left(&self) -> Option<u64> {
         self.offer.ready().map(|offer| {
-            (offer.code.expires_at - chrono::Utc::now())
-                .num_seconds()
+            let expires = offer.code.expires_at.min(offer.offer.expires_at);
+            (expires - chrono::Utc::now())
+                .num_milliseconds()
                 .max(0)
                 .unsigned_abs()
+                .div_ceil(1000)
         })
     }
 }
@@ -378,6 +410,8 @@ impl PairingData {
 pub(in crate::shell) struct InspectorData {
     /// 环境诊断。
     pub(in crate::shell) diagnostics: Load<EnvironmentDiagnostics>,
+    /// 最近一次当前连接诊断的完成时刻（单调时钟）。
+    pub(in crate::shell) last_diagnostics_completed: Option<std::time::Instant>,
     /// 最近一次握手的代次；不随手动重扫推进。
     pub(in crate::shell) connection_generation: u64,
     /// 原生历史。
@@ -391,7 +425,7 @@ pub(in crate::shell) struct InspectorData {
 impl InspectorData {
     /// 申请诊断：仅当未请求或在途时返回 `false`（避免重复请求）。
     pub(in crate::shell) fn begin_diagnostics(&mut self) -> bool {
-        // 失败是稳定终态：只有用户显式重扫才能重新进入在途，避免死循环重发。
+        // 首屏/显示触发只处理 Idle；失败后由显式重扫或独立周期时钟重试。
         if !self.diagnostics.is_idle() {
             return false;
         }

@@ -153,6 +153,7 @@ impl WorkbenchShell {
             overlay_trigger: None,
             theme_frame_pending: false,
             now_ms: 0,
+            periodic_probe_enabled: !isolated,
             last_viewport: (geometry.logical_width, geometry.logical_height),
             pending_terminal_size: None,
             pending_focus: None,
@@ -195,12 +196,18 @@ impl WorkbenchShell {
         shell.rebind_input_subscriptions(window, cx);
 
         // 时钟：Toast 自动消退 + 命令面板 90ms 防抖推进。
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(120))
                     .await;
-                if this.update(cx, |shell, cx| shell.tick(cx)).is_err() {
+                if this
+                    .update_in(cx, |shell, window, cx| {
+                        shell.tick(cx);
+                        shell.tick_periodic_probe(window.is_window_active(), cx);
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }

@@ -140,12 +140,10 @@ pub(super) fn render_tab_context_menu<V: WorkbenchHost>(
                             });
                         }
                         CLOSE_OTHERS_ID => {
-                            for other in &others {
-                                let action = WorkbenchAction::CloseTab(other.clone());
-                                let _ = weak_action.update(app, |shell, cx| {
-                                    shell.dispatch_workbench(action.clone(), window, cx);
-                                });
-                            }
+                            let action = WorkbenchAction::CloseTabs(others.clone());
+                            let _ = weak_action.update(app, |shell, cx| {
+                                shell.dispatch_workbench(action.clone(), window, cx);
+                            });
                         }
                         COPY_TITLE_ID => {
                             app.write_to_clipboard(ClipboardItem::new_string(title.clone()));

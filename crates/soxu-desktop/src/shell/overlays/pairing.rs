@@ -11,7 +11,7 @@ use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, P
 use soxu_ui::text_input::TextField;
 
 use super::data::{Load, OverlayContext, PairingData};
-use super::inspector::mask_private_ipv4;
+use super::pairing_lifecycle::displayed_url;
 use super::{Hooks, empty_line, note_line};
 use crate::modals::PairingModal;
 use crate::theme::gpui_colors::Palette;
@@ -48,11 +48,11 @@ pub(super) fn render(
         .flex_row()
         .gap(px(spacing::SPACE_4_PX))
         .min_h_0()
-        .child(render_offer(data, palette, hooks))
+        .child(render_offer(data, context.connected, palette, hooks))
         .child(render_actions(state, field, data, context, palette, hooks))
 }
 
-fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &Hooks) -> Div {
     let regenerate = hooks.run(|shell, _, cx| shell.refresh_pairing_offer(cx));
     let mut column = div()
         .flex()
@@ -107,7 +107,10 @@ fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
                                 .join(" "),
                         ),
                 )
-                .child(render_countdown(offer))
+                .child(render_countdown(
+                    offer,
+                    data.seconds_left().unwrap_or_default(),
+                ))
                 .child(note_line(e2::PAIRING_QR_HINT, palette))
                 .child(
                     div()
@@ -117,7 +120,7 @@ fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
                         .bg(palette.surface_terminal)
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.text_code)
-                        .child(mask_private_ipv4(&offer.code.offer_url)),
+                        .child(displayed_url(&offer.code.offer_url)),
                 )
                 .child(note_line(e2::PAIRING_QR_MATRIX_HINT, palette));
         }
@@ -126,6 +129,7 @@ fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
         Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Md)
+            .disabled(!connected || data.offer.is_loading())
             .on_click(regenerate),
     )
 }
@@ -154,14 +158,11 @@ fn render_qr_matrix(offer: &PairingOffer) -> Div {
             div()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(gpui::black())
-                .child(mask_private_ipv4(&offer.code.offer_url)),
+                .child(displayed_url(&offer.code.offer_url)),
         )
 }
 
-fn render_countdown(offer: &PairingOffer) -> Div {
-    let remaining = (offer.code.expires_at - chrono::Utc::now())
-        .num_seconds()
-        .max(0);
+fn render_countdown(offer: &PairingOffer, remaining: u64) -> Div {
     let percent = if offer.code.ttl_seconds == 0 {
         0.0
     } else {

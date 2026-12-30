@@ -20,6 +20,21 @@ pub fn create_quick_chat() -> RpcCommand {
     }
 }
 
+/// 为新建会话补齐缺省权限；守护进程的 reconcile 负责能力回退。
+pub(crate) fn with_default_permission(
+    mut command: RpcCommand,
+    default: PermissionLevel,
+) -> RpcCommand {
+    match &mut command {
+        RpcCommand::CreateSession { permission, .. }
+        | RpcCommand::CreateQuickChat { permission, .. } => {
+            permission.get_or_insert(default);
+        }
+        _ => {}
+    }
+    command
+}
+
 /// 提交新回合，或按运行中投递方式发送 Queue / Steer / Interrupt。
 #[allow(clippy::too_many_arguments)]
 pub fn submit_turn(
@@ -125,6 +140,32 @@ mod tests {
             target_model: None,
             target_thinking: None,
         }
+    }
+
+    #[test]
+    fn creation_defaults_preserve_explicit_permission() {
+        let quick = with_default_permission(create_quick_chat(), PermissionLevel::ReadOnly);
+        assert!(matches!(
+            quick,
+            RpcCommand::CreateQuickChat {
+                permission: Some(PermissionLevel::ReadOnly),
+                ..
+            }
+        ));
+        let create = RpcCommand::CreateSession {
+            target: soxu_protocol::SessionTarget::Workspace {
+                workspace_id: "fixture".into(),
+            },
+            title: None,
+            agent_id: "claude".into(),
+            model_id: None,
+            permission: Some(PermissionLevel::Plan),
+            thinking: None,
+        };
+        assert_eq!(
+            with_default_permission(create.clone(), PermissionLevel::AutoEdit),
+            create
+        );
     }
 
     #[test]

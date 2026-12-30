@@ -52,6 +52,15 @@ impl CommitData {
         true
     }
 
+    pub(in crate::shell) fn sync_emoji_prefix(&mut self, enabled: bool) -> bool {
+        if self.draft.emoji_prefix == enabled {
+            return false;
+        }
+        self.draft.emoji_prefix = enabled;
+        self.invalidate();
+        true
+    }
+
     pub(in crate::shell) fn sync_text(&mut self, summary: &str, scope: &str, body: &str) -> bool {
         if self.draft.summary == summary && self.draft.scope == scope && self.draft.body == body {
             return false;

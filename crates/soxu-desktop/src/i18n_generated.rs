@@ -1551,11 +1551,39 @@ pub enum MsgKey {
     DiagnosticsOffline,
     DiagnosticsReconnectUnavailable,
     DiagnosticsWaiting,
+    SettingsProbeIntervalHint,
+    SettingsDefaultPermissionHint,
+    SettingsRedactHomeHint,
+    SettingsCloseWarningHint,
+    SettingsCommitEmojiHint,
+    SettingsLanLoopbackHint,
+    SettingsLanNonLoopbackHint,
+    SettingsLanUnknownHint,
+    WorkspaceForgetDirty,
+    WorkspaceForgetDirtyHint,
+    WorkspaceCloseDirty,
+    WorkspaceCloseDirtyHint,
+    OnboardingPairingOffline,
+    OnboardingPairingRetry,
+    OnboardingPairingExpired,
+    OnboardingPairingCopy,
+    OnboardingPairingCopied,
+    WorkspaceForgetOffline,
+    WorkspaceForgetUnsupported,
+    WorkspaceForgetManaged,
+    WorkspaceForgetMissing,
+    WorkspaceForgetAction,
+    WorkspaceForgetUnknown,
+    WorkspaceCloseUnknown,
+    WorkspaceCloseBatchDirty,
+    WorkspaceCloseBatchUnknown,
+    WorkspaceCloseBatchHint,
+    OnboardingPairingUnreachable,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1542] = [
+    pub const ALL: [MsgKey; 1570] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3098,6 +3126,34 @@ impl MsgKey {
         MsgKey::DiagnosticsOffline,
         MsgKey::DiagnosticsReconnectUnavailable,
         MsgKey::DiagnosticsWaiting,
+        MsgKey::SettingsProbeIntervalHint,
+        MsgKey::SettingsDefaultPermissionHint,
+        MsgKey::SettingsRedactHomeHint,
+        MsgKey::SettingsCloseWarningHint,
+        MsgKey::SettingsCommitEmojiHint,
+        MsgKey::SettingsLanLoopbackHint,
+        MsgKey::SettingsLanNonLoopbackHint,
+        MsgKey::SettingsLanUnknownHint,
+        MsgKey::WorkspaceForgetDirty,
+        MsgKey::WorkspaceForgetDirtyHint,
+        MsgKey::WorkspaceCloseDirty,
+        MsgKey::WorkspaceCloseDirtyHint,
+        MsgKey::OnboardingPairingOffline,
+        MsgKey::OnboardingPairingRetry,
+        MsgKey::OnboardingPairingExpired,
+        MsgKey::OnboardingPairingCopy,
+        MsgKey::OnboardingPairingCopied,
+        MsgKey::WorkspaceForgetOffline,
+        MsgKey::WorkspaceForgetUnsupported,
+        MsgKey::WorkspaceForgetManaged,
+        MsgKey::WorkspaceForgetMissing,
+        MsgKey::WorkspaceForgetAction,
+        MsgKey::WorkspaceForgetUnknown,
+        MsgKey::WorkspaceCloseUnknown,
+        MsgKey::WorkspaceCloseBatchDirty,
+        MsgKey::WorkspaceCloseBatchUnknown,
+        MsgKey::WorkspaceCloseBatchHint,
+        MsgKey::OnboardingPairingUnreachable,
     ];
 
     /// 原始 key 字符串。
@@ -4791,6 +4847,34 @@ impl MsgKey {
             MsgKey::DiagnosticsOffline => "diagnostics.offline",
             MsgKey::DiagnosticsReconnectUnavailable => "diagnostics.reconnect_unavailable",
             MsgKey::DiagnosticsWaiting => "diagnostics.waiting",
+            MsgKey::SettingsProbeIntervalHint => "settings.probe_interval_hint",
+            MsgKey::SettingsDefaultPermissionHint => "settings.default_permission_hint",
+            MsgKey::SettingsRedactHomeHint => "settings.redact_home_hint",
+            MsgKey::SettingsCloseWarningHint => "settings.close_warning_hint",
+            MsgKey::SettingsCommitEmojiHint => "settings.commit_emoji_hint",
+            MsgKey::SettingsLanLoopbackHint => "settings.lan_loopback_hint",
+            MsgKey::SettingsLanNonLoopbackHint => "settings.lan_non_loopback_hint",
+            MsgKey::SettingsLanUnknownHint => "settings.lan_unknown_hint",
+            MsgKey::WorkspaceForgetDirty => "workspace.forget_dirty",
+            MsgKey::WorkspaceForgetDirtyHint => "workspace.forget_dirty_hint",
+            MsgKey::WorkspaceCloseDirty => "workspace.close_dirty",
+            MsgKey::WorkspaceCloseDirtyHint => "workspace.close_dirty_hint",
+            MsgKey::OnboardingPairingOffline => "onboarding.pairing_offline",
+            MsgKey::OnboardingPairingRetry => "onboarding.pairing_retry",
+            MsgKey::OnboardingPairingExpired => "onboarding.pairing_expired",
+            MsgKey::OnboardingPairingCopy => "onboarding.pairing_copy",
+            MsgKey::OnboardingPairingCopied => "onboarding.pairing_copied",
+            MsgKey::WorkspaceForgetOffline => "workspace.forget_offline",
+            MsgKey::WorkspaceForgetUnsupported => "workspace.forget_unsupported",
+            MsgKey::WorkspaceForgetManaged => "workspace.forget_managed",
+            MsgKey::WorkspaceForgetMissing => "workspace.forget_missing",
+            MsgKey::WorkspaceForgetAction => "workspace.forget_action",
+            MsgKey::WorkspaceForgetUnknown => "workspace.forget_unknown",
+            MsgKey::WorkspaceCloseUnknown => "workspace.close_unknown",
+            MsgKey::WorkspaceCloseBatchDirty => "workspace.close_batch_dirty",
+            MsgKey::WorkspaceCloseBatchUnknown => "workspace.close_batch_unknown",
+            MsgKey::WorkspaceCloseBatchHint => "workspace.close_batch_hint",
+            MsgKey::OnboardingPairingUnreachable => "onboarding.pairing_unreachable",
         }
     }
 
@@ -4805,7 +4889,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1570] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9155,6 +9239,21 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("mobile.scrollToBottom", MsgKey::MobileScrollToBottom),
     ("mobile.viewSwitch", MsgKey::MobileViewSwitch),
     ("onboarding.cta", MsgKey::OnboardingCta),
+    ("onboarding.pairing_copied", MsgKey::OnboardingPairingCopied),
+    ("onboarding.pairing_copy", MsgKey::OnboardingPairingCopy),
+    (
+        "onboarding.pairing_expired",
+        MsgKey::OnboardingPairingExpired,
+    ),
+    (
+        "onboarding.pairing_offline",
+        MsgKey::OnboardingPairingOffline,
+    ),
+    ("onboarding.pairing_retry", MsgKey::OnboardingPairingRetry),
+    (
+        "onboarding.pairing_unreachable",
+        MsgKey::OnboardingPairingUnreachable,
+    ),
     ("onboarding.step.cli", MsgKey::OnboardingStepCli),
     (
         "onboarding.step.first_turn",
@@ -9183,6 +9282,18 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("schedules.empty", MsgKey::SchedulesEmpty),
     ("schedules.heartbeat", MsgKey::SchedulesHeartbeat),
     ("schedules.title", MsgKey::SchedulesTitle),
+    (
+        "settings.close_warning_hint",
+        MsgKey::SettingsCloseWarningHint,
+    ),
+    (
+        "settings.commit_emoji_hint",
+        MsgKey::SettingsCommitEmojiHint,
+    ),
+    (
+        "settings.default_permission_hint",
+        MsgKey::SettingsDefaultPermissionHint,
+    ),
     ("settings.description", MsgKey::SettingsDescription),
     ("settings.font.code_family", MsgKey::SettingsFontCodeFamily),
     ("settings.font.code_size", MsgKey::SettingsFontCodeSize),
@@ -9194,6 +9305,15 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("settings.font.ui_family", MsgKey::SettingsFontUiFamily),
     ("settings.font.ui_size", MsgKey::SettingsFontUiSize),
     ("settings.font.wrap", MsgKey::SettingsFontWrap),
+    (
+        "settings.lan_loopback_hint",
+        MsgKey::SettingsLanLoopbackHint,
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        MsgKey::SettingsLanNonLoopbackHint,
+    ),
+    ("settings.lan_unknown_hint", MsgKey::SettingsLanUnknownHint),
     ("settings.language", MsgKey::SettingsLanguage),
     ("settings.material.acrylic", MsgKey::SettingsMaterialAcrylic),
     (
@@ -9222,6 +9342,11 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("settings.material.title", MsgKey::SettingsMaterialTitle),
     ("settings.motion.enter", MsgKey::SettingsMotionEnter),
     ("settings.motion.reduce", MsgKey::SettingsMotionReduce),
+    (
+        "settings.probe_interval_hint",
+        MsgKey::SettingsProbeIntervalHint,
+    ),
+    ("settings.redact_home_hint", MsgKey::SettingsRedactHomeHint),
     ("settings.section.about", MsgKey::SettingsSectionAbout),
     (
         "settings.section.appearance",
@@ -9465,10 +9590,42 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("timeline.time.just_now", MsgKey::TimelineTimeJustNow),
     ("timeline.time.minutes_ago", MsgKey::TimelineTimeMinutesAgo),
     ("turn.branchSession", MsgKey::TurnBranchSession),
+    (
+        "workspace.close_batch_dirty",
+        MsgKey::WorkspaceCloseBatchDirty,
+    ),
+    (
+        "workspace.close_batch_hint",
+        MsgKey::WorkspaceCloseBatchHint,
+    ),
+    (
+        "workspace.close_batch_unknown",
+        MsgKey::WorkspaceCloseBatchUnknown,
+    ),
+    ("workspace.close_dirty", MsgKey::WorkspaceCloseDirty),
+    (
+        "workspace.close_dirty_hint",
+        MsgKey::WorkspaceCloseDirtyHint,
+    ),
+    ("workspace.close_unknown", MsgKey::WorkspaceCloseUnknown),
+    ("workspace.forget_action", MsgKey::WorkspaceForgetAction),
+    ("workspace.forget_dirty", MsgKey::WorkspaceForgetDirty),
+    (
+        "workspace.forget_dirty_hint",
+        MsgKey::WorkspaceForgetDirtyHint,
+    ),
+    ("workspace.forget_managed", MsgKey::WorkspaceForgetManaged),
+    ("workspace.forget_missing", MsgKey::WorkspaceForgetMissing),
+    ("workspace.forget_offline", MsgKey::WorkspaceForgetOffline),
+    ("workspace.forget_unknown", MsgKey::WorkspaceForgetUnknown),
+    (
+        "workspace.forget_unsupported",
+        MsgKey::WorkspaceForgetUnsupported,
+    ),
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1542] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1570] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -10540,11 +10697,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie 已接管"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "尚未生成配对码；打开配对弹窗即可生成",
+        "等待申请配对载荷。",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话",
+        "复制完整链接并在手机浏览器打开，或使用有效的 6 位配对码；界面隐藏一次性令牌。",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -11029,7 +11186,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "扫码用手机遥控；五个最常用快捷键先熟悉一遍",
+        "通过配对链接或动态码连接手机，并熟悉五个常用快捷键",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -12241,6 +12398,21 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "回到底部"),
     ("mobile.viewSwitch", "切换视图"),
     ("onboarding.cta", "开始使用 Soxu"),
+    ("onboarding.pairing_copied", "已复制完整配对链接"),
+    ("onboarding.pairing_copy", "复制完整配对链接"),
+    ("onboarding.pairing_expired", "配对载荷已过期，请重新生成。"),
+    (
+        "onboarding.pairing_offline",
+        "守护进程未连接；连接成功后会自动申请配对载荷。",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "申请未成功，请点击重新生成重试。",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，然后重新生成配对链接。",
+    ),
     ("onboarding.step.cli", "检测本机 CLI"),
     ("onboarding.step.first_turn", "开始第一个会话"),
     ("onboarding.step.workspace", "选择本地工作区"),
@@ -12267,6 +12439,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "心跳巡检"),
     ("schedules.title", "定时任务"),
     (
+        "settings.close_warning_hint",
+        "关闭关联页签或移除工作区时，若有未提交变更或尚未核实状态，需再次确认。",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "控制提交首行预览和预演请求中的 Emoji 前缀。",
+    ),
+    (
+        "settings.default_permission_hint",
+        "新建会话与快速对话的默认权限；不支持时由守护进程协商回退。",
+    ),
+    (
         "settings.description",
         "细化调整界面外观、多语言与主题色、开源双字体排版、代理调度、工作树及移动遥控",
     ),
@@ -12277,6 +12461,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "界面字体"),
     ("settings.font.ui_size", "界面字号"),
     ("settings.font.wrap", "代码自动换行"),
+    (
+        "settings.lan_loopback_hint",
+        "当前连接为本机回环。开关仅保存偏好；局域网接入须以 --listen 0.0.0.0:7698 启动守护进程，并连接非回环地址。",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "当前连接为非回环地址。此开关仅保存偏好；实际局域网接入取决于守护进程监听与防火墙（如 --listen 0.0.0.0:7698）。",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "尚无连接端点。开关仅保存偏好；局域网接入须以非回环方式监听（如 --listen 0.0.0.0:7698）。",
+    ),
     ("settings.language", "界面语言"),
     ("settings.material.acrylic", "亚克力毛玻璃"),
     (
@@ -12305,6 +12501,14 @@ println!(\"{message}\");",
     ("settings.material.title", "表面材质"),
     ("settings.motion.enter", "入场动效时长"),
     ("settings.motion.reduce", "减弱界面动画"),
+    (
+        "settings.probe_interval_hint",
+        "窗口激活且连接支持环境诊断时，按此周期自动刷新；后台暂停。",
+    ),
+    (
+        "settings.redact_home_hint",
+        "折叠环境摘要及历史中可用的主目录路径；不还原服务端已脱敏的内容，凭据始终隐藏。",
+    ),
     ("settings.section.about", "快捷键与关于"),
     ("settings.section.appearance", "外观与布局"),
     ("settings.section.fonts", "字体与代码排版"),
@@ -12509,10 +12713,42 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "刚刚"),
     ("timeline.time.minutes_ago", "{minutes} 分钟前"),
     ("turn.branchSession", "分叉会话"),
+    (
+        "workspace.close_batch_dirty",
+        "部分待关闭页签的工作区有未提交变更",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "尚未核实部分待关闭页签的未提交变更状态",
+    ),
+    ("workspace.close_dirty", "此页签的工作区仍有未提交变更"),
+    (
+        "workspace.close_dirty_hint",
+        "再次关闭同一页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    (
+        "workspace.close_unknown",
+        "尚未核实此页签工作区的未提交变更状态",
+    ),
+    ("workspace.forget_action", "移除工作区登记"),
+    ("workspace.forget_dirty", "工作区仍有未提交变更"),
+    (
+        "workspace.forget_dirty_hint",
+        "再次点击同一工作区的移除操作以确认；不会删除磁盘文件。",
+    ),
+    ("workspace.forget_managed", "受控 Worktree 不可移除"),
+    ("workspace.forget_missing", "工作区已不存在"),
+    ("workspace.forget_offline", "守护进程未连接"),
+    ("workspace.forget_unknown", "尚未核实工作区的未提交变更状态"),
+    ("workspace.forget_unsupported", "守护进程不支持登记管理"),
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1542] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1570] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -13596,11 +13832,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie 已接管"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "尚未產生配對碼；開啟配對彈窗即可產生",
+        "等待申請配對載荷。",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "在配對彈窗產生二維碼與 6 位碼後，手機掃碼即可遙控本機工作階段",
+        "複製完整連結並在手機瀏覽器開啟，或使用有效的 6 位配對碼；介面隱藏一次性權杖。",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -14100,7 +14336,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "掃碼用行動裝置遙控；先熟悉五個最常用快速鍵",
+        "透過配對連結或動態碼連線手機，並熟悉五個常用快捷鍵",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -15345,6 +15581,21 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "捲動到底部"),
     ("mobile.viewSwitch", "切換檢視"),
     ("onboarding.cta", "開始使用 Soxu"),
+    ("onboarding.pairing_copied", "已複製完整配對連結"),
+    ("onboarding.pairing_copy", "複製完整配對連結"),
+    ("onboarding.pairing_expired", "配對載荷已過期，請重新產生。"),
+    (
+        "onboarding.pairing_offline",
+        "守護進程未連線；連線成功後會自動申請配對載荷。",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "申請未成功，請點擊重新產生重試。",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "目前守護進程位址無法跨裝置直達。請設定區域網路可存取的監聽位址與連線端點，然後重新產生配對連結。",
+    ),
     ("onboarding.step.cli", "偵測本機 CLI"),
     ("onboarding.step.first_turn", "開始第一個工作階段"),
     ("onboarding.step.workspace", "選擇本地工作區"),
@@ -15371,6 +15622,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "心跳巡檢"),
     ("schedules.title", "排程任務"),
     (
+        "settings.close_warning_hint",
+        "關閉關聯分頁或移除工作區時，若有未提交變更或尚未核實狀態，需再次確認。",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "控制提交首行預覽和預演請求中的 Emoji 前綴。",
+    ),
+    (
+        "settings.default_permission_hint",
+        "新增工作階段與快速對話的預設權限；不支援時由守護進程協商退回。",
+    ),
+    (
         "settings.description",
         "細緻調整介面外觀、多語言與主題色、開源雙字體排版、代理調度、工作樹與行動遙控",
     ),
@@ -15381,6 +15644,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "介面字體"),
     ("settings.font.ui_size", "介面字號"),
     ("settings.font.wrap", "程式碼自動換行"),
+    (
+        "settings.lan_loopback_hint",
+        "目前連線為本機回環。開關僅儲存偏好；區域網路存取須以 --listen 0.0.0.0:7698 啟動守護進程，並連線非回環位址。",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "目前連線為非回環位址。此開關僅儲存偏好；實際區域網路存取取決於守護進程監聽與防火牆（如 --listen 0.0.0.0:7698）。",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "尚無連線端點。開關僅儲存偏好；區域網路存取須以非回環方式監聽（如 --listen 0.0.0.0:7698）。",
+    ),
     ("settings.language", "介面語言"),
     ("settings.material.acrylic", "壓克力毛玻璃"),
     (
@@ -15409,6 +15684,14 @@ println!(\"{message}\");",
     ("settings.material.title", "表面材質"),
     ("settings.motion.enter", "入場動效時長"),
     ("settings.motion.reduce", "減弱介面動畫"),
+    (
+        "settings.probe_interval_hint",
+        "視窗啟用且連線支援環境診斷時，按此週期自動重新整理；背景暫停。",
+    ),
+    (
+        "settings.redact_home_hint",
+        "折疊環境摘要及歷史中可用的主目錄路徑；不還原服務端已去識別化的內容，憑證始終隱藏。",
+    ),
     ("settings.section.about", "快捷鍵與關於"),
     ("settings.section.appearance", "外觀與版面"),
     ("settings.section.fonts", "字體與程式碼排版"),
@@ -15613,10 +15896,42 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "剛剛"),
     ("timeline.time.minutes_ago", "{minutes} 分鐘前"),
     ("turn.branchSession", "分叉會話"),
+    (
+        "workspace.close_batch_dirty",
+        "部分待關閉分頁的工作區有未提交變更",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "尚未核實部分待關閉分頁的未提交變更狀態",
+    ),
+    ("workspace.close_dirty", "此分頁的工作區仍有未提交變更"),
+    (
+        "workspace.close_dirty_hint",
+        "再次關閉同一分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    (
+        "workspace.close_unknown",
+        "尚未核實此分頁工作區的未提交變更狀態",
+    ),
+    ("workspace.forget_action", "移除工作區登記"),
+    ("workspace.forget_dirty", "工作區仍有未提交變更"),
+    (
+        "workspace.forget_dirty_hint",
+        "再次點擊同一工作區的移除操作以確認；不會刪除磁碟檔案。",
+    ),
+    ("workspace.forget_managed", "受控 Worktree 不可移除"),
+    ("workspace.forget_missing", "工作區已不存在"),
+    ("workspace.forget_offline", "守護進程未連線"),
+    ("workspace.forget_unknown", "尚未核實工作區的未提交變更狀態"),
+    ("workspace.forget_unsupported", "守護進程不支援登記管理"),
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1542] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1570] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -16910,11 +17225,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie active"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "No pairing code yet; open the pairing dialog to generate one",
+        "Waiting to request a pairing offer.",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "Generate a QR code and 6-digit code in the pairing dialog, then scan with your phone to control local sessions",
+        "Copy the full link and open it in your phone browser, or use the valid six-digit code. The one-time token is hidden on screen.",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -17594,7 +17909,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "Scan to control from your phone; get familiar with the five most-used shortcuts",
+        "Connect your phone using the pairing link or dynamic code, and learn the five most-used shortcuts",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -19076,6 +19391,24 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "Scroll to bottom"),
     ("mobile.viewSwitch", "Switch view"),
     ("onboarding.cta", "Start Using Soxu"),
+    ("onboarding.pairing_copied", "Full pairing link copied"),
+    ("onboarding.pairing_copy", "Copy full pairing link"),
+    (
+        "onboarding.pairing_expired",
+        "Pairing offer expired. Select Regenerate.",
+    ),
+    (
+        "onboarding.pairing_offline",
+        "Daemon is offline; a pairing offer will be requested automatically when connected.",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "Request failed. Select Regenerate to retry.",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, then regenerate the pairing link.",
+    ),
     ("onboarding.step.cli", "Detect local CLIs"),
     ("onboarding.step.first_turn", "Start your first session"),
     ("onboarding.step.workspace", "Choose a local workspace"),
@@ -19108,6 +19441,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "Heartbeats"),
     ("schedules.title", "Schedules"),
     (
+        "settings.close_warning_hint",
+        "Confirm again before closing related tabs or removing a workspace when uncommitted changes exist or their status is unverified.",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "Controls the emoji prefix in the commit first-line preview and preview request.",
+    ),
+    (
+        "settings.default_permission_hint",
+        "Default permission for new sessions and quick chats; the daemon negotiates a supported fallback.",
+    ),
+    (
         "settings.description",
         "Configure appearance, language, accent palette, open-source fonts, agent routing, git worktrees, and remote pairing",
     ),
@@ -19118,6 +19463,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "UI font"),
     ("settings.font.ui_size", "UI font size"),
     ("settings.font.wrap", "Wrap code"),
+    (
+        "settings.lan_loopback_hint",
+        "Current connection is loopback. This toggle saves a preference only; LAN access requires starting the daemon with --listen 0.0.0.0:7698 and connecting to a non-loopback address.",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "Current endpoint is non-loopback. This toggle saves a preference only; LAN access depends on the daemon listener and firewall (e.g. --listen 0.0.0.0:7698).",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "No connection endpoint yet. This toggle saves a preference only; LAN access requires a non-loopback listener (e.g. --listen 0.0.0.0:7698).",
+    ),
     ("settings.language", "Interface language"),
     ("settings.material.acrylic", "Acrylic"),
     (
@@ -19146,6 +19503,14 @@ println!(\"{message}\");",
     ("settings.material.title", "Surface Material"),
     ("settings.motion.enter", "Enter motion duration"),
     ("settings.motion.reduce", "Reduce motion"),
+    (
+        "settings.probe_interval_hint",
+        "Refresh diagnostics at this interval while the window is active and the connection supports them; paused in the background.",
+    ),
+    (
+        "settings.redact_home_hint",
+        "Fold available home paths in environment summaries and history; server-side redaction is not reversed and credentials always stay hidden.",
+    ),
     ("settings.section.about", "Shortcuts & About"),
     ("settings.section.appearance", "Appearance & Layout"),
     ("settings.section.fonts", "Fonts & Code Typography"),
@@ -19359,6 +19724,53 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "just now"),
     ("timeline.time.minutes_ago", "{minutes}m ago"),
     ("turn.branchSession", "Branch"),
+    (
+        "workspace.close_batch_dirty",
+        "Some tabs to close have workspaces with uncommitted changes",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "Close the same group of tabs again to confirm; changes on disk are not discarded.",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "Uncommitted changes for some tabs to close have not been verified",
+    ),
+    (
+        "workspace.close_dirty",
+        "This tab’s workspace has uncommitted changes",
+    ),
+    (
+        "workspace.close_dirty_hint",
+        "Close the same tab again to confirm; changes on disk are not discarded.",
+    ),
+    (
+        "workspace.close_unknown",
+        "This tab’s workspace uncommitted changes have not been verified",
+    ),
+    ("workspace.forget_action", "Remove workspace registration"),
+    (
+        "workspace.forget_dirty",
+        "Workspace has uncommitted changes",
+    ),
+    (
+        "workspace.forget_dirty_hint",
+        "Choose Remove again for the same workspace to confirm; files on disk are not deleted.",
+    ),
+    (
+        "workspace.forget_managed",
+        "Managed worktree cannot be removed",
+    ),
+    ("workspace.forget_missing", "Workspace no longer exists"),
+    ("workspace.forget_offline", "Daemon is offline"),
+    (
+        "workspace.forget_unknown",
+        "Workspace uncommitted changes have not been verified",
+    ),
+    (
+        "workspace.forget_unsupported",
+        "Daemon lacks registry support",
+    ),
 ];
 
 /// 取某 locale 的排序文案表；未知 locale 返回 `None`。

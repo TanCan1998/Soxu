@@ -45,6 +45,7 @@ pub(super) struct SectionCtx<'a> {
     pub(super) diagnostics: &'a Load<EnvironmentDiagnostics>,
     /// 守护进程是否在线。
     pub(super) connected: bool,
+    pub(super) endpoint_loopback: Option<bool>,
     /// 当前连接是否支持诊断。
     pub(super) diagnostics_supported: bool,
     /// 已配对设备快照。

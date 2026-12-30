@@ -164,6 +164,7 @@ impl OverlayHost {
             RpcCommand::GetEnvironmentDiagnostics,
             RequestContext::EnvironmentDiagnostics {
                 generation: self.inspector.connection_generation,
+                periodic: false,
             },
         ))
     }
@@ -241,30 +242,34 @@ impl OverlayHost {
                     ));
                 }
             }
-            Some(ModalKind::Pairing) => {
-                let transport = self.context.pairing_transport;
-                if self.pairing.requested != Some(transport) {
-                    self.pairing.retarget(transport);
-                    plan.push((
-                        PendingRequestKind::PairingOffer,
-                        RpcCommand::CreatePairingOffer { transport },
-                        RequestContext::PairingOffer { transport },
-                    ));
-                }
-            }
-            None => {}
+            Some(ModalKind::Pairing) | None => {}
+        }
+        if self.pairing_visible() && self.pairing.retarget(self.context.pairing_transport) {
+            plan.extend(self.pairing_request());
         }
         plan
     }
 
     /// 重新申请配对载荷（用户点击「重新生成」）。
     pub(in crate::shell) fn request_pairing_offer(&mut self) -> Option<Planned> {
-        let transport = self.context.pairing_transport;
-        self.pairing.retarget(transport);
+        if !self.context.connected
+            || !self.pairing_visible()
+            || !self.pairing.begin_offer(self.context.pairing_transport)
+        {
+            return None;
+        }
+        self.pairing_request()
+    }
+
+    fn pairing_request(&self) -> Option<Planned> {
+        let (transport, generation) = self.pairing.in_flight?;
         Some((
             PendingRequestKind::PairingOffer,
             RpcCommand::CreatePairingOffer { transport },
-            RequestContext::PairingOffer { transport },
+            RequestContext::PairingOffer {
+                transport,
+                generation,
+            },
         ))
     }
 }

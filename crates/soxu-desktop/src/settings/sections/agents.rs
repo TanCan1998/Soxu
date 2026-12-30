@@ -12,6 +12,7 @@ use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, segmented_row, shell_handler};
 use crate::shell::{
     Load, brand_icon, diagnostics_controls::rescan_button, gateway_label, probe_label,
+    redact_export_text,
 };
 use crate::tokens::{sizing, spacing, typography};
 
@@ -48,7 +49,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_PROBE_INTERVAL,
         e2::SETTING_PROBE_INTERVAL,
-        Some(e2::PERSISTENCE_ONLY),
+        Some(crate::i18n::LocalizedStr::new(
+            crate::i18n::MsgKey::SettingsProbeIntervalHint.as_str(),
+        )),
         &PROBE_LABELS,
         selected,
         56.0,
@@ -82,12 +85,18 @@ fn render_diagnostics(ctx: &SectionCtx<'_>, disabled: Option<(&str, &str)>) -> D
         .p(px(spacing::SPACE_3_PX))
         .text_size(px(typography::TEXT_CAPTION_PX));
     let (state, text, danger) = match (disabled, ctx.diagnostics) {
-        (Some((state, text)), _) => (state, text, false),
+        (Some((state, text)), _) => (state, text.to_owned(), false),
         (None, Load::Ready(data)) => return block.child(render_ready(ctx, data)),
-        (None, Load::Failed(reason) | Load::Localized { text: reason, .. }) => {
-            ("failed", reason.as_str(), true)
-        }
-        _ => ("idle", tr(MsgKey::DiagnosticsWaiting.as_str()), false),
+        (None, Load::Failed(reason) | Load::Localized { text: reason, .. }) => (
+            "failed",
+            redact_export_text(reason, ctx.dialog.preferences().redact_home_path),
+            true,
+        ),
+        _ => (
+            "idle",
+            tr(MsgKey::DiagnosticsWaiting.as_str()).to_owned(),
+            false,
+        ),
     };
     let selector = format!("settings-diagnostics:{state}:{text}");
     block
@@ -97,7 +106,7 @@ fn render_diagnostics(ctx: &SectionCtx<'_>, disabled: Option<(&str, &str)>) -> D
         } else {
             ctx.palette.text_secondary
         })
-        .child(text.to_owned())
+        .child(text)
 }
 
 fn render_ready(ctx: &SectionCtx<'_>, data: &EnvironmentDiagnostics) -> Div {
@@ -147,10 +156,14 @@ fn render_cli(ctx: &SectionCtx<'_>, cli: &NativeCliDiagnostics) -> Div {
         MsgKey::DiagnosticsConfigStatus.as_str(),
         &[("status", config.to_owned())],
     );
-    let version = cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN.text());
+    let redact_home = ctx.dialog.preferences().redact_home_path;
+    let version = redact_export_text(
+        cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN.text()),
+        redact_home,
+    );
     let selector = format!(
         "settings-diagnostics-cli:{}:{version}:{config}",
-        cli.agent_id
+        redact_export_text(&cli.agent_id, redact_home)
     );
     div()
         .debug_selector(move || selector)
@@ -165,13 +178,18 @@ fn render_cli(ctx: &SectionCtx<'_>, cli: &NativeCliDiagnostics) -> Div {
                 .items_center()
                 .gap(px(spacing::SPACE_2_PX))
                 .child(brand_icon(&cli.agent_id).render_in(sizing::ICON_MD_PX, ctx.palette))
-                .child(div().min_w_0().truncate().child(cli.display_name.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(redact_export_text(&cli.display_name, redact_home)),
+                )
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_color(ctx.palette.text_secondary)
-                        .child(version.to_owned()),
+                        .child(version),
                 )
                 .child(Badge::new(
                     if cli.installed {

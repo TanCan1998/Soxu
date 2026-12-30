@@ -12,15 +12,15 @@ use soxu_protocol::{EnvironmentDiagnostics, SoxuPreferences};
 use soxu_ui::components::{Button, ButtonVariant};
 use soxu_ui::motion::{Presence, PresenceClock};
 
-use super::data::{Load, OverlayContext};
+use super::data::{Load, OverlayContext, PairingData};
 use super::{Hooks, note_line};
 use crate::onboarding::{
     CARD_PADDING_PX, CARD_RADIUS_PX, CARD_WIDTH_PX, EcosystemSnapshot, NATIVE_CLIS,
-    OnboardingSignals, OnboardingState, OnboardingStep, PAIRING_URL_PREFIX, SHARED_TARGET_HINT,
-    SHORTCUT_CARDS,
+    OnboardingSignals, OnboardingState, OnboardingStep, SHARED_TARGET_HINT,
 };
 
 mod ecosystem;
+mod pairing_step;
 use crate::settings::onboarding_store::OnboardingStore;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -89,6 +89,10 @@ impl OnboardingPanel {
         self.state.is_visible()
     }
 
+    pub(super) fn pairing_visible(&self) -> bool {
+        self.state.is_visible() && self.state.step() == OnboardingStep::Pairing
+    }
+
     /// 重新打开（设置 → 快捷键与关于）。失败时返回可见原因。
     pub(super) fn reopen(&mut self) -> Option<String> {
         let persisted = self.store.reset();
@@ -153,7 +157,7 @@ pub(super) fn render(
     panel: &OnboardingPanel,
     (context, diagnostics): (&OverlayContext, &Load<EnvironmentDiagnostics>),
     focus: &gpui::FocusHandle,
-    pairing_code: Option<&str>,
+    pairing: &PairingData,
     hooks: &Hooks,
     window: &mut Window,
     cx: &mut App,
@@ -233,7 +237,7 @@ pub(super) fn render(
             step,
             panel,
             (context, diagnostics),
-            pairing_code,
+            pairing,
             &palette,
             hooks,
         ))
@@ -326,7 +330,7 @@ fn render_body(
     step: OnboardingStep,
     panel: &OnboardingPanel,
     (context, diagnostics): (&OverlayContext, &Load<EnvironmentDiagnostics>),
-    pairing_code: Option<&str>,
+    pairing: &PairingData,
     palette: &Palette,
     hooks: &Hooks,
 ) -> Div {
@@ -335,7 +339,7 @@ fn render_body(
             ecosystem::render(&panel.ecosystem, context, diagnostics, palette, hooks)
         }
         OnboardingStep::Project => render_project(context, palette, hooks),
-        OnboardingStep::Pairing => render_pairing(pairing_code, palette),
+        OnboardingStep::Pairing => pairing_step::render(pairing, context.connected, palette, hooks),
     }
 }
 
@@ -402,62 +406,4 @@ fn render_project(context: &OverlayContext, palette: &Palette, hooks: &Hooks) ->
         }
     }
     column.child(note_line(SHARED_TARGET_HINT, palette))
-}
-
-fn render_pairing(pairing_code: Option<&str>, palette: &Palette) -> Div {
-    let column = div()
-        .flex()
-        .flex_col()
-        .gap(px(spacing::SPACE_2_PX))
-        .child(
-            div()
-                .p(px(spacing::SPACE_3_PX))
-                .rounded(px(radius::RADIUS_XS_PX))
-                .bg(palette.surface_terminal)
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_code)
-                .child(PAIRING_URL_PREFIX),
-        )
-        .child(note_line(
-            match pairing_code {
-                Some(code) => e2::onboarding_pairing_code(code),
-                None => e2::ONBOARDING_PAIRING_CODE_EMPTY.to_owned(),
-            },
-            palette,
-        ))
-        .child(note_line(e2::ONBOARDING_PAIRING_HINT, palette));
-    let mut row = div().flex().flex_row().gap(px(spacing::SPACE_1_PX));
-    for (chord, label) in SHORTCUT_CARDS {
-        let chord_label = if cfg!(target_os = "macos") {
-            chord.to_owned()
-        } else {
-            chord.replace('⌘', "Ctrl+").replace('⏎', "Enter")
-        };
-        let chord_selector = format!("onboarding-chord:{chord_label}");
-        row = row.child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(spacing::SPACE_HALF_PX))
-                .px(px(spacing::SPACE_2_PX))
-                .py(px(spacing::SPACE_1_PX))
-                .rounded(px(radius::RADIUS_XS_PX))
-                .bg(palette.surface_card_muted)
-                .child(
-                    div()
-                        .debug_selector(move || chord_selector)
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_primary)
-                        .child(chord_label),
-                )
-                .child(
-                    div()
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_tertiary)
-                        .child(label),
-                ),
-        );
-    }
-    column.child(row)
 }

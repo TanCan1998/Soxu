@@ -66,6 +66,7 @@ impl Render for OverlayHost {
                                 shell: self.shell.clone(),
                                 diagnostics: &self.inspector.diagnostics,
                                 connected: self.context.connected,
+                                endpoint_loopback: self.context.endpoint_loopback,
                                 diagnostics_supported: self.context.diagnostics,
                                 devices: &self.context.devices,
                             },
@@ -120,10 +121,7 @@ impl Render for OverlayHost {
                         &self.onboarding,
                         (&self.context, &self.inspector.diagnostics),
                         &self.onboarding_focus,
-                        self.pairing
-                            .offer
-                            .ready()
-                            .map(|offer| offer.code.six_digit_code.as_str()),
+                        &self.pairing,
                         &hooks,
                         window,
                         cx,

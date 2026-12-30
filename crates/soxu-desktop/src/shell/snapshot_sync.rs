@@ -5,7 +5,6 @@ use crate::i18n::text::shell as copy;
 
 #[path = "snapshot_sync_inputs.rs"]
 mod inputs;
-
 impl WorkbenchShell {
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
     ///
@@ -245,6 +244,7 @@ impl WorkbenchShell {
 
     /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
     pub(super) fn sync_chrome(&mut self, cx: &mut Context<Self>) {
+        context_projection::reconcile_close_confirmation(self);
         if (self.state.reduce_motion || cx.reduce_motion())
             && let Some(transition) = self.theme_transition.take()
         {
@@ -312,7 +312,9 @@ impl WorkbenchShell {
                 })
                 .collect()
         });
+        let forget_reasons = context_projection::forget_reasons(self);
         self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.sync_forget_reasons(forget_reasons, cx);
             sidebar.sync(
                 &self.sidebar_rows,
                 self.state.density,
@@ -324,14 +326,13 @@ impl WorkbenchShell {
                 cx,
             );
         });
-        let diagnostics = self.environment_diagnostics_available();
-        let context = overlays::data::OverlayContext {
+        let mut context = overlays::data::OverlayContext {
             connected: matches!(self.daemon.status.state, ConnectionState::Online),
             can_reconnect: self
                 .connection
                 .as_ref()
                 .is_some_and(DaemonConnection::can_reconnect),
-            diagnostics,
+            diagnostics: self.environment_diagnostics_available(),
             native_history: self
                 .daemon
                 .status
@@ -388,13 +389,15 @@ impl WorkbenchShell {
                 .map(|snapshot| snapshot.paired_devices.clone())
                 .unwrap_or_default(),
             magpie_managed: self.current_magpie_mode(cx),
-            available_clis: if diagnostics {
+            available_clis: if self.environment_diagnostics_available() {
                 self.overlay_host.read(cx).available_clis()
             } else {
                 Vec::new()
             },
             pairing_transport: self.state.pairing.mode,
+            ..Default::default()
         };
+        context_projection::attach_connection_context(&mut context, self);
         self.overlay_host
             .update(cx, |host, cx| host.sync_context(context, cx));
         self.overlay_host

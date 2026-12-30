@@ -224,6 +224,30 @@ pub(super) fn refresh_fixture(id: &str) -> StateSnapshot {
     }
 }
 
+pub(super) fn workspace_fixture(
+    project_id: &str,
+    workspace_id: &str,
+) -> soxu_protocol::WorkspaceSummary {
+    soxu_protocol::WorkspaceSummary {
+        workspace_id: workspace_id.into(),
+        project_id: project_id.into(),
+        project_name: project_id.into(),
+        display_path: "~/fixture/workspace".into(),
+        branch: "main".into(),
+        isolation: soxu_protocol::WorkspaceIsolation::Local,
+        agent_id: "pi".into(),
+        model_id: String::new(),
+        bucket: soxu_protocol::WorkspaceBucket::Done,
+        summary: String::new(),
+        diff_stat: String::new(),
+        label: None,
+        archived: false,
+        needs_recovery: false,
+        recovery_reason: None,
+        updated_at: Utc::now(),
+    }
+}
+
 fn reconciled_response(
     request: crate::daemon::RecordedRequest,
     snapshot: StateSnapshot,

@@ -7,15 +7,15 @@ use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 
 use super::data::{InspectorData, Load, OverlayContext};
+use super::inspector_summary::{normalize_title, redact_export_text};
 use super::{Hooks, empty_line, note_line};
-use crate::modals::inspector::redact_home_in_paths;
 use crate::shell::diagnostics_controls::rescan_button;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use soxu_ui::BrandIcon;
 use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant};
 
-/// 内网 IPv4 折叠：把 `10/8`、`192.168/16`、`172.16/12` 段替换为占位词。
+/// 非公网 IPv4 折叠，保留地址后的标点。
 pub(super) fn mask_private_ipv4(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -26,16 +26,18 @@ pub(super) fn mask_private_ipv4(text: &str) -> String {
             .find(|character: char| !(character.is_ascii_digit() || character == '.'))
             .unwrap_or(tail.len());
         let candidate = &tail[..end];
-        let octets: Vec<&str> = candidate.split('.').collect();
-        let private = octets.len() == 4 && octets[0] == "10"
-            || (octets.len() == 4 && octets[0] == "192" && octets[1] == "168")
-            || (octets.len() == 4
-                && octets[0] == "172"
-                && octets[1]
-                    .parse::<u8>()
-                    .is_ok_and(|value| (16..=31).contains(&value)));
-        if private && octets.iter().all(|octet| octet.parse::<u8>().is_ok()) {
+        let address = candidate.trim_end_matches('.');
+        let private = address.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+            let [a, b, ..] = ip.octets();
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || (a == 100 && (64..=127).contains(&b))
+        });
+        if private {
             out.push_str(e2::LAN_ADDRESS_REDACTED.text());
+            out.push_str(&candidate[address.len()..]);
         } else {
             out.push_str(candidate);
         }
@@ -159,12 +161,17 @@ fn render_diagnostics(
     }
     match &data.diagnostics {
         Load::Idle | Load::Loading => block.child(note_line(e2::DIAGNOSTICS_IDLE, palette)),
-        Load::Failed(reason) | Load::Localized { text: reason, .. } => block.child(
-            div()
-                .text_size(px(typography::TEXT_CAPTION_PX))
-                .text_color(palette.semantic_danger)
-                .child(reason.clone()),
-        ),
+        Load::Failed(reason) | Load::Localized { text: reason, .. } => {
+            let reason = redact_export_text(reason, context.redact_home);
+            let selector = format!("inspector-diagnostics:failed:{reason}");
+            block.child(
+                div()
+                    .debug_selector(move || selector)
+                    .text_size(px(typography::TEXT_CAPTION_PX))
+                    .text_color(palette.semantic_danger)
+                    .child(reason),
+            )
+        }
         Load::Ready(diagnostics) => {
             let gateway = gateway_label(diagnostics);
             let metrics = [
@@ -230,7 +237,11 @@ fn render_diagnostics(
                         Badge::new(e2::inspector_skill_entries(label), tone)
                     }),
             );
-            block = block.child(render_cli_health(&diagnostics.native_clis, palette));
+            block = block.child(render_cli_health(
+                &diagnostics.native_clis,
+                context.redact_home,
+                palette,
+            ));
             block = block.child(super::inspector_env::render_env_presence(
                 &diagnostics.environment,
                 palette,
@@ -253,7 +264,7 @@ pub(crate) fn brand_icon(agent_id: &str) -> BrandIcon {
         _ => BrandIcon::Soxu,
     }
 }
-fn render_cli_health(clis: &[NativeCliDiagnostics], palette: &Palette) -> Div {
+fn render_cli_health(clis: &[NativeCliDiagnostics], redact_home: bool, palette: &Palette) -> Div {
     if clis.is_empty() {
         return note_line(e2::DIAGNOSTICS_CLI_EMPTY, palette);
     }
@@ -289,13 +300,13 @@ fn render_cli_health(clis: &[NativeCliDiagnostics], palette: &Palette) -> Div {
                             } else {
                                 palette.text_tertiary
                             })
-                            .child(cli.display_name.clone()),
+                            .child(redact_export_text(&cli.display_name, redact_home)),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
                             .text_color(palette.text_tertiary)
-                            .child(version.to_owned()),
+                            .child(redact_export_text(version, redact_home)),
                     )
                     .child(Badge::new(status, tone))
                     .when(cli.supports_thinking, |cell| {
@@ -370,7 +381,7 @@ fn render_history(
             div()
                 .text_size(px(typography::TEXT_CAPTION_PX))
                 .text_color(palette.semantic_danger)
-                .child(reason.clone()),
+                .child(redact_export_text(reason, context.redact_home)),
         ),
         Load::Ready(entries) if entries.is_empty() => {
             block.child(empty_line(e2::HISTORY_EMPTY, palette))
@@ -408,7 +419,7 @@ fn render_history(
                         .py(px(spacing::SPACE_HALF_PX))
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.text_secondary)
-                        .child(redact_home_in_paths(project))
+                        .child(redact_export_text(project, context.redact_home))
                         .child(
                             div()
                                 .text_color(palette.text_tertiary)
@@ -433,7 +444,7 @@ fn render_history(
                                     .min_w_0()
                                     .truncate()
                                     .text_color(palette.text_primary)
-                                    .child(normalize_title(&entry.title)),
+                                    .child(normalize_title(&entry.title, context.redact_home)),
                             )
                             .child(Badge::new(entry.agent_id.clone(), BadgeTone::Neutral))
                             .when(entry.read_only, |row| {
@@ -467,11 +478,6 @@ fn render_history(
         }
     }
 }
-/// 标题脱敏归一：折叠内网地址并压缩空白。
-fn normalize_title(title: &str) -> String {
-    let masked = mask_private_ipv4(title);
-    SharedString::from(masked.split_whitespace().collect::<Vec<_>>().join(" ")).to_string()
-}
 
 #[cfg(test)]
 mod tests {
@@ -487,13 +493,5 @@ mod tests {
         assert_eq!(mask_private_ipv4("172.20.3.4"), "内网地址已折叠");
         assert_eq!(mask_private_ipv4("203.0.113.9"), "203.0.113.9");
         assert_eq!(mask_private_ipv4("版本 1.2.3"), "版本 1.2.3");
-    }
-
-    #[test]
-    fn titles_are_normalized() {
-        assert_eq!(
-            normalize_title("  项目   192.168.0.2  "),
-            "项目 内网地址已折叠"
-        );
     }
 }

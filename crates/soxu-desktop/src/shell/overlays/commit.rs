@@ -118,7 +118,11 @@ fn render_types(data: &CommitData, palette: &Palette, hooks: &Hooks) -> Div {
         row = row.child(
             Button::new(
                 SharedString::from(format!("commit-kind:{}", kind.type_name())),
-                kind.label(),
+                if data.draft.emoji_prefix {
+                    kind.label()
+                } else {
+                    kind.type_name().to_owned()
+                },
             )
             .variant(if selected {
                 ButtonVariant::Secondary

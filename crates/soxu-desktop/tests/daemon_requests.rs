@@ -286,6 +286,96 @@ async fn response_arriving_with_disconnect_is_still_delivered() {
     server.await.expect("stub 任务应正常结束");
 }
 
+/// 回归：真实断线交付顺序必须先失效连接，再交付旧会话排队成功与在途失败。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_invalidation_precedes_queued_success_and_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定回环端口");
+    let endpoint = endpoint_for(&listener);
+
+    let server = tokio::spawn(async move {
+        let mut socket = accept(&listener).await;
+        let _ = expect_client_hello(&mut socket).await;
+        send_json(&mut socket, &server_hello(0, 0)).await;
+        let queued = next_request(&mut socket).await;
+        let _pending = next_request(&mut socket).await;
+        // 灌满 UI 通道，令成功响应滞留会话队列直到断线清理阶段。
+        for seq in 1..=220u64 {
+            if send_json_checked(&mut socket, &event(seq)).await.is_err() {
+                break;
+            }
+        }
+        let _ = send_json_checked(
+            &mut socket,
+            &RpcResponse::ok(queued.request_id, RpcResultData::Ack),
+        )
+        .await;
+        drop(socket);
+    });
+
+    let (connection, mut updates) =
+        DaemonConnection::start(endpoint, RetryPolicy::for_tests()).expect("连接线程应能启动");
+    wait_online(&mut updates).await;
+    let queued_id = connection
+        .request(RpcCommand::GetStateSnapshot)
+        .expect("请求应被接受");
+    let pending_id = connection
+        .request(RpcCommand::GetStateSnapshot)
+        .expect("请求应被接受");
+
+    // 暂不排空，确保响应与断线失败在队列背压下到达。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut order = Vec::new();
+    let collect = async {
+        while let Some(update) = updates.recv().await {
+            match update {
+                DaemonUpdate::Status(status)
+                    if matches!(
+                        status.state,
+                        ConnectionState::Reconnecting { .. } | ConnectionState::Offline
+                    ) =>
+                {
+                    order.push("invalidated");
+                }
+                DaemonUpdate::Response {
+                    request_id,
+                    outcome,
+                } if request_id == queued_id => {
+                    assert_eq!(order, ["invalidated"], "旧成功结局前必须先送达失效状态");
+                    assert!(outcome.is_ok(), "断线前已排队响应仍应交付成功");
+                    order.push("response");
+                }
+                DaemonUpdate::RequestsFailed {
+                    request_ids,
+                    outcome,
+                } if request_ids.iter().any(|id| id == &pending_id) => {
+                    assert_eq!(
+                        order,
+                        ["invalidated", "response"],
+                        "断线失败前必须先送达失效状态与已排队成功"
+                    );
+                    assert!(!outcome.is_ok(), "在途请求应以断线失败结案");
+                    order.push("failure");
+                }
+                _ => {}
+            }
+            if order == ["invalidated", "response", "failure"] {
+                return;
+            }
+        }
+        panic!("通道在预算内关闭");
+    };
+    tokio::time::timeout(TEST_BUDGET, collect)
+        .await
+        .expect("应在预算内收齐断线交付序列");
+    assert_eq!(order, ["invalidated", "response", "failure"]);
+
+    drop(connection);
+    server.await.expect("stub 任务应正常结束");
+}
+
 /// 用例 3：追平（catch-up）期间到达的 UI 请求以 busy 明确结案，且不触发整条重连。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_during_catch_up_fails_explicitly_without_reconnect() {
