@@ -1568,5 +1568,5 @@
   "workspace.close_batch_dirty": "部分待关闭页签的工作区有未提交变更",
   "workspace.close_batch_unknown": "尚未核实部分待关闭页签的未提交变更状态",
   "workspace.close_batch_hint": "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。",
-  "onboarding.pairing_unreachable": "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，或使用中继，然后重新生成配对链接。"
+  "onboarding.pairing_unreachable": "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，然后重新生成配对链接。"
 }

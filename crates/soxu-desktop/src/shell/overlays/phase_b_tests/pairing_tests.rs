@@ -172,7 +172,7 @@ fn onboarding_loopback_offer_disables_copy_and_explains_configuration(cx: &mut T
         })
         .expect("直接入口也拒绝");
     draw(visual);
-    assert!(visual.debug_bounds("onboarding-pairing-status:The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, or use a relay, then regenerate the pairing link.").is_some());
+    assert!(visual.debug_bounds("onboarding-pairing-status:The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, then regenerate the pairing link.").is_some());
     let copy = visual
         .debug_bounds("onboarding-pairing-copy")
         .expect("复制按钮");

@@ -1573,7 +1573,7 @@ export const ZH_CN_MESSAGES = {
   "workspace.close_batch_dirty": "部分待关闭页签的工作区有未提交变更",
   "workspace.close_batch_unknown": "尚未核实部分待关闭页签的未提交变更状态",
   "workspace.close_batch_hint": "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。",
-  "onboarding.pairing_unreachable": "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，或使用中继，然后重新生成配对链接。",
+  "onboarding.pairing_unreachable": "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，然后重新生成配对链接。",
 } as const;
 
 export type GeneratedI18nKey = keyof typeof ZH_CN_MESSAGES;
@@ -4724,7 +4724,7 @@ export const ZH_TW_MESSAGES: Record<GeneratedI18nKey, string> = {
   "workspace.close_batch_dirty": "部分待關閉分頁的工作區有未提交變更",
   "workspace.close_batch_unknown": "尚未核實部分待關閉分頁的未提交變更狀態",
   "workspace.close_batch_hint": "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。",
-  "onboarding.pairing_unreachable": "目前守護進程位址無法跨裝置直達。請設定區域網路可存取的監聽位址與連線端點，或使用中繼，然後重新產生配對連結。",
+  "onboarding.pairing_unreachable": "目前守護進程位址無法跨裝置直達。請設定區域網路可存取的監聽位址與連線端點，然後重新產生配對連結。",
 };
 
 export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
@@ -6297,5 +6297,5 @@ export const EN_US_MESSAGES: Record<GeneratedI18nKey, string> = {
   "workspace.close_batch_dirty": "Some tabs to close have workspaces with uncommitted changes",
   "workspace.close_batch_unknown": "Uncommitted changes for some tabs to close have not been verified",
   "workspace.close_batch_hint": "Close the same group of tabs again to confirm; changes on disk are not discarded.",
-  "onboarding.pairing_unreachable": "The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, or use a relay, then regenerate the pairing link.",
+  "onboarding.pairing_unreachable": "The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, then regenerate the pairing link.",
 };
