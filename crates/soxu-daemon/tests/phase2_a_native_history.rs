@@ -351,3 +351,35 @@ fn fork_without_workspace_creates_quick_chat_session_and_keeps_projection_redact
         .expect("会话行");
     assert_eq!(internal.native_session_id, None);
 }
+
+#[test]
+fn deleted_history_source_makes_handle_stale_and_rejects_without_side_effects() {
+    let fixture = TempDir::new().expect("夹具目录");
+    let home = fixture.path().join(PRIVATE);
+    let repo = home.join("repo");
+    fs::create_dir_all(&repo).expect("创建仓库目录");
+    let source = write_codex_history(&home, NATIVE_ID, &repo, "会被删除的历史");
+    let data_dir = fixture.path().join("data");
+    let state = open_state(&data_dir, &home, features());
+    let entries = list_entries(&state);
+    let entry = entries
+        .iter()
+        .find(|entry| entry.title == "会被删除的历史")
+        .expect("历史条目");
+    let handle = NativeHistoryEntryId::try_from(entry.entry_id.clone()).expect("句柄");
+    fs::remove_file(&source).expect("删除历史文件");
+    let baseline_seq = state.latest_seq().expect("事件头");
+    let baseline_snapshot = state.snapshot().expect("快照");
+    let error = rpc(
+        &state,
+        RpcCommand::ResumeNativeHistory(NativeHistoryActionRequest {
+            entry_id: handle,
+            workspace_id: None,
+            title: None,
+        }),
+    )
+    .expect_err("已删除历史条目的句柄必须失效");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(state.latest_seq().expect("事件头"), baseline_seq);
+    assert_eq!(state.snapshot().expect("快照"), baseline_snapshot);
+}

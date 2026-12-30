@@ -22,6 +22,7 @@ pub(super) struct HistoryEntryHandle {
     pub native_id: String,
     pub selector: String,
     pub directory: Option<PathBuf>,
+    pub source: PathBuf,
     pub title: String,
     pub can_fork: bool,
 }
@@ -156,10 +157,11 @@ impl DaemonState {
         let handle = self
             .discovery
             .native_handle(request.entry_id.as_str())
+            .filter(|handle| handle.source.is_file())
             .ok_or_else(|| {
                 history_action_error(
                     ErrorCode::NotFound,
-                    "找不到该原生历史条目",
+                    "找不到该原生历史条目或条目已失效",
                     "请重新列出原生历史后选择仍可用的条目再重试",
                 )
             })?;

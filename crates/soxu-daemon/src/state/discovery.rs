@@ -612,6 +612,7 @@ fn history_handle_for(entry: &HistoryEntry) -> Option<HistoryEntryHandle> {
         native_id: entry.id.clone(),
         selector,
         directory: verified_history_directory(entry.cwd.as_deref()),
+        source: entry.source.clone(),
         title: String::new(),
         can_fork: entry.kind.capabilities().fork,
     })
