@@ -24,7 +24,7 @@ use soxu_protocol::{
     FileTreeIncomplete, FixedDiffEndpoint, GitOperationId, GitPathChange, GitPathChangeKind,
     GitPlanBlocker, HandoffAnchorCard, HealthSnapshot, ListCheckpointsRequest,
     ListCheckpointsResult, PROTOCOL_VERSION, PairedDeviceSummary, PendingUserInputRequest,
-    ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary,
+    PermissionLevel, ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary,
     ReadDiffReviewRequest, RewindActionScope, RewindPathPreview, RewindPlanPreview,
     RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcDomainCommand,
     RpcRequest, RpcResponse, RpcResultData, SafetyId, ScheduleEvent, ScheduleRunResult,
@@ -44,6 +44,7 @@ use uuid::Uuid;
 
 mod discovery;
 mod native;
+mod native_projection;
 mod registry;
 mod worktrees;
 
@@ -1295,7 +1296,12 @@ impl DaemonState {
                     agent_id: reconciled.agent_id,
                     model_id: reconciled.model,
                     thinking: reconciled.thinking,
-                    permission: reconciled.permission,
+                    // 不把客户端显式要求的未知权限静默切换成另一档，原生启动必须重新拒绝。
+                    permission: if self.native_turns.is_some() {
+                        permission.unwrap_or(PermissionLevel::ReadOnly)
+                    } else {
+                        reconciled.permission
+                    },
                     lifecycle: TurnLifecycleState::Idle,
                     bucket: WorkspaceBucket::Done,
                     archived: false,
@@ -1364,7 +1370,12 @@ impl DaemonState {
                     agent_id: reconciled.agent_id,
                     model_id: reconciled.model,
                     thinking: reconciled.thinking,
-                    permission: reconciled.permission,
+                    // 不把客户端显式要求的未知权限静默切换成另一档，原生启动必须重新拒绝。
+                    permission: if self.native_turns.is_some() {
+                        permission.unwrap_or(PermissionLevel::ReadOnly)
+                    } else {
+                        reconciled.permission
+                    },
                     lifecycle: TurnLifecycleState::Idle,
                     bucket: WorkspaceBucket::Done,
                     archived: false,
@@ -1522,7 +1533,7 @@ impl DaemonState {
                     .get_session(&session_id)
                     .map_err(internal_err)?
                     .ok_or_else(|| not_found_err("会话"))?;
-                let outcome = {
+                let mut outcome = {
                     let orch = self
                         .orchestrator
                         .lock()
@@ -1535,12 +1546,21 @@ impl DaemonState {
                         current_behavior: behavior,
                     })
                 };
+                if self.native_turns.is_some() {
+                    outcome
+                        .lost_controls
+                        .retain(|notice| notice.field != "permission");
+                }
                 if session.agent_id != outcome.agent_id {
                     session.native_session_id = None;
                 }
                 session.agent_id = outcome.agent_id;
                 session.model_id = outcome.model;
-                session.permission = outcome.permission;
+                session.permission = if self.native_turns.is_some() {
+                    permission.unwrap_or(session.permission)
+                } else {
+                    outcome.permission
+                };
                 session.thinking = outcome.thinking;
                 session.updated_at = Utc::now();
                 self.store.upsert_session(&session).map_err(internal_err)?;

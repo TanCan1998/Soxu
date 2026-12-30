@@ -1734,7 +1734,284 @@ async fn assert_bound_directory_rejected(kind: NativeCliKind, fixture: &str) {
 }
 
 #[tokio::test]
-async fn native_codex_uses_bound_directory_and_requires_read_only() {
+async fn native_workspace_permissions_models_context_tools_and_usage() {
+    use soxu_protocol::{ComposerChip, ComposerChipKind, HandoffSelection, ToolCallStatus};
+    let dir = TempDir::new().expect("隔离夹具");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("RPC 回环");
+    let addr = listener.local_addr().expect("RPC 地址");
+    let gateway = TcpListener::bind("127.0.0.1:0").await.expect("模型回环");
+    let gateway_addr = gateway.local_addr().expect("模型地址");
+    let magpie = dir.path().join("magpie");
+    std::fs::create_dir(&magpie).expect("配置夹具");
+    std::fs::write(magpie.join("library.json"), "{}").expect("配置标记");
+    let model_server = tokio::spawn(async move {
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), gateway.accept())
+            .await
+            .expect("探测期限")
+            .expect("连接");
+        let mut request = Vec::new();
+        loop {
+            let byte = socket.read_u8().await.expect("请求字节");
+            request.push(byte);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+            assert!(request.len() < 4096);
+        }
+        assert!(request.starts_with(b"GET /v1/models HTTP/1.1\r\n"));
+        let body = r#"{"data":[{"id":"group/phase-fixture","reasoning":true,"reasoning_levels":["high"]}]}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("模型列表");
+    });
+    let state = DaemonState::open_with_environment(
+        Some(dir.path()),
+        &format!("http://{addr}"),
+        false,
+        soxu_magpie::EnvironmentMode::MagpieManaged,
+    )
+    .expect("隔离守护进程")
+    .with_readonly_discovery_environment(Some(magpie), move |name| {
+        (name == "MAGPIE_ADDR").then(|| gateway_addr.to_string().into())
+    })
+    .with_native_driver_set(
+        dir.path().join("quick-chats"),
+        [
+            NativeCliKind::Codex,
+            NativeCliKind::ClaudeCode,
+            NativeCliKind::Pi,
+        ]
+        .map(|kind| (kind, Ok(native_fixture(kind, "phase-native.cjs")))),
+    )
+    .expect("注册夹具驱动");
+    let state = tokio::task::spawn_blocking(move || {
+        state.refresh_model_catalog();
+        Arc::new(state)
+    })
+    .await
+    .expect("启动模型同步");
+    model_server.await.expect("模型服务退出");
+    let target = bind_local_fixture(&dir, &state);
+    let router = build_router(Arc::clone(&state));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let (mut ws, hello) = connect_ws(
+        addr,
+        ClientHello {
+            client_kind: ClientKind::Desktop,
+            client_version: "test".into(),
+            protocol_version: soxu_protocol::PROTOCOL_VERSION,
+            after_seq: None,
+            device_id: None,
+        },
+    )
+    .await;
+    for (id, allowed) in [
+        (
+            "codex",
+            vec![PermissionLevel::ReadOnly, PermissionLevel::AutoEdit],
+        ),
+        (
+            "claude",
+            vec![
+                PermissionLevel::ReadOnly,
+                PermissionLevel::Plan,
+                PermissionLevel::AutoEdit,
+            ],
+        ),
+        ("pi", vec![PermissionLevel::ReadOnly]),
+    ] {
+        let agent = hello
+            .snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id == id)
+            .expect("代理目录");
+        assert_eq!(agent.permissions.len(), allowed.len());
+        assert!(allowed.iter().all(|permission| {
+            agent
+                .permissions
+                .iter()
+                .any(|option| option.id == *permission)
+        }));
+    }
+    for (agent, permission) in [
+        ("codex", PermissionLevel::AutoEdit),
+        ("claude", PermissionLevel::Plan),
+        ("claude", PermissionLevel::AutoEdit),
+    ] {
+        let Some(RpcResultData::SessionCreated(session)) = post_rpc(
+            addr,
+            RpcCommand::CreateSession {
+                target: target.clone(),
+                title: None,
+                agent_id: agent.into(),
+                model_id: Some("group/phase-fixture".into()),
+                permission: Some(permission),
+                thinking: Some(ThinkingEffort::High),
+            },
+        )
+        .await
+        .result
+        else {
+            panic!("创建工作区会话")
+        };
+        let submit = |text: String| RpcCommand::SubmitTurn {
+            session_id: session.session_id.clone(),
+            text,
+            chips: vec![ComposerChip {
+                id: "reference".into(),
+                kind: ComposerChipKind::File,
+                label: "source.rs".into(),
+                path_or_ref: Some("source.rs".into()),
+                target_agent: None,
+                target_model: None,
+                target_thinking: None,
+            }],
+            behavior: ActiveTurnBehavior::Queue,
+            handoff: Some(HandoffSelection {
+                target_agent: "pi".into(),
+                target_model: "group/phase-fixture".into(),
+                target_thinking: Some(ThinkingEffort::High),
+            }),
+            handoff_scope: None,
+        };
+        assert_eq!(
+            post_rpc(addr, submit("a".repeat(128 * 1024)))
+                .await
+                .error
+                .expect("附件长度超限")
+                .code,
+            ErrorCode::ValidationFailed
+        );
+        assert!(
+            state
+                .list_session_messages(&session.session_id)
+                .expect("历史")
+                .is_empty()
+        );
+        assert!(
+            post_rpc(
+                addr,
+                submit(
+                    if permission == PermissionLevel::Plan {
+                        "phase-task-plan"
+                    } else {
+                        "phase-task"
+                    }
+                    .into()
+                )
+            )
+            .await
+            .ok
+        );
+        wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::SessionTelemetryUpdated { session_id, stats } if session_id == &session.session_id && stats.total_tokens == 15)).await;
+        wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::SessionUpdated(updated) if updated.session_id == session.session_id && updated.bucket == WorkspaceBucket::Done)).await;
+        let messages = state
+            .list_session_messages(&session.session_id)
+            .expect("落盘消息");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, TurnMessageRole::User);
+        assert_eq!(
+            messages[0].text,
+            if permission == PermissionLevel::Plan {
+                "phase-task-plan"
+            } else {
+                "phase-task"
+            }
+        );
+        assert_eq!(messages[0].chips.len(), 1);
+        assert_eq!(messages[0].chips[0].label, "source.rs");
+        let assistant = &messages[1];
+        assert_eq!(assistant.text, "phase-ok");
+        assert_eq!(assistant.model_id.as_deref(), Some("group/phase-fixture"));
+        assert_eq!(assistant.thinking, Some(ThinkingEffort::High));
+        if agent == "codex" {
+            assert_eq!(assistant.tools.len(), 1);
+            assert_eq!(assistant.tools[0].status, ToolCallStatus::Succeeded);
+            assert!(!format!("{:?}", assistant.tools).contains("private-fixture-content"));
+        }
+    }
+    let created = post_rpc(
+        addr,
+        RpcCommand::CreateQuickChat {
+            title: Some("权限边界夹具".into()),
+            agent_id: "codex".into(),
+            model_id: None,
+            permission: Some(PermissionLevel::AutoEdit),
+            thinking: None,
+        },
+    )
+    .await;
+    assert!(created.ok);
+    let quick = state
+        .snapshot()
+        .expect("快聊快照")
+        .sessions
+        .into_iter()
+        .find(|session| session.title == "权限边界夹具")
+        .expect("快聊会话");
+    assert_eq!(
+        post_rpc(addr, submit_native(&quick.session_id, "phase-task"))
+            .await
+            .error
+            .expect("非只读快聊禁止")
+            .code,
+        ErrorCode::DriverUnavailable
+    );
+    assert!(
+        state
+            .list_session_messages(&quick.session_id)
+            .expect("未写入快聊")
+            .is_empty()
+    );
+    let workspace_session = state
+        .snapshot()
+        .expect("工作区快照")
+        .sessions
+        .into_iter()
+        .find(|session| session.target == target)
+        .expect("工作区会话");
+    let mut workspace = state.snapshot().expect("工作区快照").workspaces.remove(0);
+    for (archived, needs_recovery) in [(true, false), (false, true)] {
+        workspace.archived = archived;
+        workspace.needs_recovery = needs_recovery;
+        state
+            .upsert_workspace(workspace.clone())
+            .expect("模拟不可用工作区");
+        assert_eq!(
+            post_rpc(
+                addr,
+                submit_native(&workspace_session.session_id, "phase-task")
+            )
+            .await
+            .error
+            .expect("损坏或归档工作区禁止")
+            .code,
+            ErrorCode::WorkspaceDamaged
+        );
+        assert_eq!(
+            state
+                .list_session_messages(&workspace_session.session_id)
+                .expect("不新增消息")
+                .len(),
+            2
+        );
+    }
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn native_codex_uses_bound_directory_and_rejects_unimplemented_ask() {
     let dir = TempDir::new().expect("create test data dir");
     let (addr, state, handle) = spawn_daemon(&dir, Some(codex_fixture())).await;
     let target = bind_local_fixture(&dir, &state);

@@ -49,10 +49,15 @@ input.on("line", (line) => {
   assert.equal(command.type, "prompt");
   const prompt = command.message;
   currentPrompt = prompt;
-  assert.deepEqual(
-    args.slice(readOnlyArgs.length),
-    ["fresh", "invalid"].includes(prompt) ? [] : ["--session", session],
-  );
+  const tail = args.slice(readOnlyArgs.length);
+  if (tail[0] === "--thinking") {
+    assert.match(tail[1], /^(?:low|medium|high|xhigh|max)$/);
+    tail.splice(0, 2);
+  }
+  if (tail[0]?.startsWith("--model=")) {
+    assert.match(tail.shift(), /^--model=[A-Za-z0-9_./:\[\]-]+$/);
+  }
+  assert.deepEqual(tail, ["fresh", "invalid"].includes(prompt) ? [] : ["--session", session]);
   emit({
     type: "response", id: "state", success: true,
     data: { sessionId: prompt === "invalid" ? "/untrusted/session.jsonl" : session },

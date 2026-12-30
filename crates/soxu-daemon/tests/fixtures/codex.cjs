@@ -10,12 +10,20 @@ const emit = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
 assert.deepEqual(args.slice(0, 5), [
   "--ask-for-approval", "never", "-c", 'sandbox_mode="read-only"', "exec",
 ]);
-if (prompt === "hold" || prompt === "directory") {
-  assert.deepEqual(args.slice(-3), ["--sandbox", "read-only", "-"]);
-} else {
-  assert.equal(args[5], "resume");
-  assert.deepEqual(args.slice(-2), [session, "-"]);
+// 模型控制可以随目录协商变化，但不允许额外的权限或沙箱参数。
+const tail = args.slice(5);
+if (tail[0] === "-c") {
+  assert.match(tail[1], /^model_reasoning_effort="(?:low|medium|high|xhigh|max)"$/);
+  tail.splice(0, 2);
 }
+const fresh = prompt === "hold" || prompt === "directory";
+if (!fresh) assert.equal(tail.shift(), "resume");
+assert.deepEqual(tail.splice(0, 2), ["--json", "--skip-git-repo-check"]);
+if (fresh) assert.deepEqual(tail.splice(0, 2), ["--sandbox", "read-only"]);
+if (tail[0]?.startsWith("--model=")) {
+  assert.match(tail.shift(), /^--model=[A-Za-z0-9_./:\[\]-]+$/);
+}
+assert.deepEqual(tail, fresh ? ["-"] : [session, "-"]);
 if (prompt === "directory") {
   assert.equal(path.basename(process.cwd()), "project-fixture");
 } else {

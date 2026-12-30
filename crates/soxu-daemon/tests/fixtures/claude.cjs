@@ -10,10 +10,15 @@ const readOnlyArgs = [
   "--safe-mode", "--restricted", "--disable-slash-commands",
 ];
 assert.deepEqual(args.slice(0, readOnlyArgs.length), readOnlyArgs);
-assert.deepEqual(
-  args.slice(readOnlyArgs.length),
-  ["fresh", "invalid"].includes(prompt) ? [] : ["--resume", session],
-);
+const tail = args.slice(readOnlyArgs.length);
+if (tail[0] === "--effort") {
+  assert.match(tail[1], /^(?:low|medium|high|xhigh|max)$/);
+  tail.splice(0, 2);
+}
+if (tail[0]?.startsWith("--model=")) {
+  assert.match(tail.shift(), /^--model=[A-Za-z0-9_./:\[\]-]+$/);
+}
+assert.deepEqual(tail, ["fresh", "invalid"].includes(prompt) ? [] : ["--resume", session]);
 
 const sessionId = prompt === "invalid" ? "/untrusted/session.jsonl" : session;
 const emit = (record) => process.stdout.write(`${JSON.stringify({ session_id: sessionId, ...record })}\n`);
