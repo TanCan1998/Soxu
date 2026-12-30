@@ -26,6 +26,16 @@ impl WorkbenchShell {
                 .overlay_host
                 .read(cx)
                 .current_git_execute_request(context),
+            PendingRequestKind::WorkspaceDiff => context.is_some_and(|context| {
+                self.context_is_stale(context, cx) || matches!(context, RequestContext::DiffList { base, .. }
+                    if !self.state.right_panel.diff.list_request_is_current(base, Some(&resolution.request_id)))
+            }),
+            PendingRequestKind::CheckpointsList => context.is_none_or(|context| {
+                self.context_is_stale(context, cx) || self.checkpoint_failure_is_stale(context, Some(&resolution.request_id))
+            }),
+            PendingRequestKind::CheckpointsCompare => context.is_none_or(|context| {
+                self.context_is_stale(context, cx) || !self.checkpoint_compare_is_current(context, Some(&resolution.request_id))
+            }),
             PendingRequestKind::GitOperationStatus => {
                 context.is_none_or(|context| self.context_is_stale(context, cx))
             }

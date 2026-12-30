@@ -66,6 +66,7 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
+                None,
                 crate::right_panel::DiffLoadState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::DIFF_UNAVAILABLE,
@@ -80,6 +81,7 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
+                None,
                 crate::right_panel::DiffLoadState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::NO_WORKSPACE,
@@ -95,6 +97,7 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
+                None,
                 crate::right_panel::DiffLoadState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::CHECKPOINT_SESSION_REQUIRED,
@@ -389,6 +392,14 @@ impl WorkbenchShell {
             | RequestContext::DiffReview {
                 generation: request_generation,
                 ..
+            }
+            | RequestContext::CheckpointList {
+                generation: request_generation,
+                ..
+            }
+            | RequestContext::CheckpointCompare {
+                generation: request_generation,
+                ..
             } => *request_generation != generation,
             _ => false,
         }
@@ -427,7 +438,10 @@ impl WorkbenchShell {
                     Some(text) => crate::right_panel::DiffLoadState::Localized(text.clone()),
                     None => inspector::diff_load_state(error),
                 };
-                self.state.right_panel.diff.fail_list(base, state);
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_list(base, request_id, state);
             }
             RequestContext::DiffReview { base, path, .. } => {
                 let state = match source {

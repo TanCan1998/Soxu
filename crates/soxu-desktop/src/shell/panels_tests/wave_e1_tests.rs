@@ -1239,3 +1239,142 @@ fn empty_checkpoint_candidates_keep_base_selector_localized_and_usable(cx: &mut 
     let request = take_workspace_diff(&mut next, &base);
     assert!(!request.is_empty());
 }
+
+#[gpui::test]
+fn diff_list_aba_late_failure_cannot_settle_current_token(cx: &mut TestAppContext) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    prime_checkpoints(window, cx, &mut next);
+    let a = DiffBase::BaseRef("origin/main".into());
+    let b = DiffBase::Uncommitted;
+    select_diff_base(window, cx, a.clone());
+    let old_a = take_workspace_diff(&mut next, &a);
+    select_diff_base(window, cx, b.clone());
+    let _ = take_workspace_diff(&mut next, &b);
+    select_diff_base(window, cx, a.clone());
+    let new_a = take_workspace_diff(&mut next, &a);
+    checkpoint_response(window, cx, old_a, None);
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.load, DiffLoadState::Loading);
+            assert_eq!(
+                diff.list_token
+                    .as_ref()
+                    .map(|token| token.request_id.as_str()),
+                Some(new_a.as_str())
+            );
+        })
+        .expect("旧 A 失败不得清除新 A 令牌");
+    checkpoint_response(
+        window,
+        cx,
+        new_a,
+        Some(RpcResultData::WorkspaceDiff(workspace_diff_result(
+            "workspace-a",
+            "session-a",
+            &a,
+            "src/new.rs",
+        ))),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.load, DiffLoadState::Ready);
+            assert_eq!(diff.files[0].path(), "src/new.rs");
+            assert!(diff.list_token.is_none());
+        })
+        .expect("新 A 正常完成");
+}
+
+#[gpui::test]
+fn checkpoint_requests_discard_both_old_connection_outcomes(cx: &mut TestAppContext) {
+    let (window, mut next) = mount_checkpoint_shell(cx);
+    prime_checkpoints(window, cx, &mut next);
+    select_checkpoint(window, cx, "cp-1");
+    let old_compare =
+        take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+    select_checkpoint(window, cx, "cp-1");
+    let failed_compare =
+        take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+    window
+        .update(cx, |shell, _, cx| {
+            shell.request_checkpoints(cx);
+            shell.request_checkpoints(cx);
+        })
+        .expect("发出两笔旧清单");
+    let old_list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    let failed_list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    window
+        .update(cx, |shell, window, cx| {
+            let snapshot = shell.daemon.projection.snapshot().expect("原快照").clone();
+            let status = shell.daemon.status.clone();
+            shell.apply_daemon_update(DaemonUpdate::Snapshot { snapshot, status }, window, cx);
+            assert!(shell.state.right_panel.diff.compare.token.is_none());
+            assert!(shell.state.right_panel.diff.checkpoints.is_empty());
+            shell.ensure_inspector_data(cx);
+        })
+        .expect("同工作区重连");
+    let fresh_list = take_checkpoint_list(&mut next, "workspace-a", "session-a");
+    checkpoint_response(
+        window,
+        cx,
+        old_list,
+        Some(listed_checkpoints("workspace-a", "session-a", &["old"])),
+    );
+    checkpoint_response(window, cx, failed_list, None);
+    window
+        .update(cx, |shell, _, _| {
+            let diff = &shell.state.right_panel.diff;
+            assert_eq!(diff.checkpoint_token.as_deref(), Some(fresh_list.as_str()));
+            assert_eq!(diff.checkpoint_load, CheckpointListState::Loading);
+        })
+        .expect("旧清单成功与失败均隔离");
+    checkpoint_response(
+        window,
+        cx,
+        fresh_list,
+        Some(listed_checkpoints(
+            "workspace-a",
+            "session-a",
+            &["cp-1", "cp-2"],
+        )),
+    );
+    select_checkpoint(window, cx, "cp-1");
+    let fresh_compare =
+        take_checkpoint_compare(&mut next, "workspace-a", "session-a", "cp-1", "cp-2");
+    checkpoint_response(
+        window,
+        cx,
+        old_compare,
+        Some(compared_checkpoints(
+            "workspace-a",
+            "session-a",
+            "cp-1",
+            "cp-2",
+        )),
+    );
+    checkpoint_response(window, cx, failed_compare, None);
+    window
+        .update(cx, |shell, _, _| {
+            let compare = &shell.state.right_panel.diff.compare;
+            assert!(compare.loading && compare.error.is_none());
+            assert_eq!(compare.token.as_deref(), Some(fresh_compare.as_str()));
+        })
+        .expect("旧对比成功与失败均隔离");
+    checkpoint_response(
+        window,
+        cx,
+        fresh_compare,
+        Some(compared_checkpoints(
+            "workspace-a",
+            "session-a",
+            "cp-1",
+            "cp-2",
+        )),
+    );
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.state.right_panel.diff.compare.files, 1)
+        })
+        .expect("新连接对比正常完成");
+}

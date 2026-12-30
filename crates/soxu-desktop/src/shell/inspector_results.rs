@@ -71,6 +71,7 @@ impl WorkbenchShell {
             RequestContext::CheckpointList {
                 workspace_id,
                 session_id,
+                ..
             } => {
                 if self.checkpoint_failure_is_stale(context, Some(request_id)) {
                     return;
@@ -109,6 +110,7 @@ impl WorkbenchShell {
                 session_id,
                 from,
                 to,
+                ..
             } => {
                 use super::inspector::checkpoints::checkpoint_endpoint;
                 if !self.checkpoint_compare_is_current(context, Some(request_id)) {

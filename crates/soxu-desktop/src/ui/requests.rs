@@ -322,11 +322,13 @@ pub enum RequestContext {
     CheckpointList {
         workspace_id: String,
         session_id: String,
+        generation: u64,
     },
     /// 检查点对比：端点 ID 对（陈旧响应回校验）。
     CheckpointCompare {
         workspace_id: String,
         session_id: String,
+        generation: u64,
         from: String,
         to: String,
     },

@@ -291,9 +291,10 @@ impl crate::right_panel::diff::model::DiffState {
             Option<crate::right_panel::widgets::LocalizedNoticeText>,
         )>,
     ) -> bool {
-        if self.list_token.as_ref() != Some(token) || self.base != token.base {
+        if !self.list_request_is_current(&token.base, Some(&token.request_id)) {
             return false;
         }
+        self.list_token = None;
         self.load = DiffLoadState::Ready;
         self.menu.invalidate();
         let (notice, notice_source) =
@@ -318,9 +319,29 @@ impl crate::right_panel::diff::model::DiffState {
         true
     }
 
-    /// 应用列表失败；只在「仍是当前基准且仍处于加载态」时生效，避免旧错误盖掉新结果。
-    pub fn fail_list(&mut self, base: &DiffBase, load: DiffLoadState) -> bool {
-        if &self.base != base || self.load != DiffLoadState::Loading {
+    /// 成功和失败共用精确令牌；None 仅对应尚未拿到请求 ID 的同步失败。
+    pub(crate) fn list_request_is_current(
+        &self,
+        base: &DiffBase,
+        request_id: Option<&str>,
+    ) -> bool {
+        &self.base == base
+            && self.load == DiffLoadState::Loading
+            && match (&self.list_token, request_id) {
+                (Some(token), Some(id)) => &token.base == base && token.request_id == id,
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    /// 应用列表失败；只在基准及在途请求标识完全匹配时生效。
+    pub fn fail_list(
+        &mut self,
+        base: &DiffBase,
+        request_id: Option<&str>,
+        load: DiffLoadState,
+    ) -> bool {
+        if !self.list_request_is_current(base, request_id) {
             return false;
         }
         self.reset_view_interaction();
