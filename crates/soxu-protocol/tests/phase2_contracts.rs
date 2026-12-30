@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use soxu_protocol::{
-    DaemonFeature, DaemonFeatureSet, NativeHistoryActionRequest, PROTOCOL_VERSION, PermissionLevel,
-    RpcCommand, RpcRequest, RpcResponse, RpcResultData, SessionSummary, SessionTarget,
-    SoxuPreferences, TurnLifecycleState, WorkspaceBucket, WorkspaceSymbolItem, WorkspaceSymbolKind,
-    WorkspaceSymbolsRequest, WorkspaceSymbolsResult,
+    DaemonFeature, DaemonFeatureSet, NativeHistoryActionRequest, NativeHistoryEntryId,
+    PROTOCOL_VERSION, PermissionLevel, RpcCommand, RpcRequest, RpcResponse, RpcResultData,
+    SessionSummary, SessionTarget, SoxuPreferences, TurnLifecycleState, WorkspaceBucket,
+    WorkspaceSymbolItem, WorkspaceSymbolKind, WorkspaceSymbolsRequest, WorkspaceSymbolsResult,
 };
 use std::collections::BTreeMap;
 
@@ -127,7 +127,8 @@ fn native_history_action_requests_have_exact_stable_wire_shape() {
     let resume = RpcRequest {
         request_id: "req_resume".to_owned(),
         command: RpcCommand::ResumeNativeHistory(NativeHistoryActionRequest {
-            entry_id: "entry_01".to_owned(),
+            entry_id: NativeHistoryEntryId::try_from("nh_0123456789abcdef".to_owned())
+                .expect("有效句柄"),
             workspace_id: Some("wks_01".to_owned()),
             title: Some("恢复排查".to_owned()),
         }),
@@ -137,7 +138,7 @@ fn native_history_action_requests_have_exact_stable_wire_shape() {
         "command": {
             "method": "resume_native_history",
             "params": {
-                "entry_id": "entry_01",
+                "entry_id": "nh_0123456789abcdef",
                 "workspace_id": "wks_01",
                 "title": "恢复排查"
             }
@@ -155,7 +156,8 @@ fn native_history_action_requests_have_exact_stable_wire_shape() {
     let fork = RpcRequest {
         request_id: "req_fork".to_owned(),
         command: RpcCommand::ForkNativeHistory(NativeHistoryActionRequest {
-            entry_id: "entry_02".to_owned(),
+            entry_id: NativeHistoryEntryId::try_from("nh_fedcba9876543210".to_owned())
+                .expect("有效句柄"),
             workspace_id: None,
             title: None,
         }),
@@ -165,7 +167,7 @@ fn native_history_action_requests_have_exact_stable_wire_shape() {
         "command": {
             "method": "fork_native_history",
             "params": {
-                "entry_id": "entry_02",
+                "entry_id": "nh_fedcba9876543210",
                 "workspace_id": null,
                 "title": null
             }
@@ -184,13 +186,14 @@ fn native_history_action_requests_have_exact_stable_wire_shape() {
 #[test]
 fn native_history_action_accepts_optional_fields_and_requires_entry_id() {
     let fork: RpcRequest = serde_json::from_str(
-        r#"{"request_id":"req_fork","command":{"method":"fork_native_history","params":{"entry_id":"entry_02"}}}"#,
+        r#"{"request_id":"req_fork","command":{"method":"fork_native_history","params":{"entry_id":"nh_fedcba9876543210"}}}"#,
     )
     .expect("缺省可选字段必须可解析");
     assert_eq!(
         fork.command,
         RpcCommand::ForkNativeHistory(NativeHistoryActionRequest {
-            entry_id: "entry_02".to_owned(),
+            entry_id: NativeHistoryEntryId::try_from("nh_fedcba9876543210".to_owned())
+                .expect("有效句柄"),
             workspace_id: None,
             title: None,
         })
@@ -202,6 +205,50 @@ fn native_history_action_accepts_optional_fields_and_requires_entry_id() {
         .is_err(),
         "entry_id 必填"
     );
+}
+
+#[test]
+fn native_history_entry_id_rejects_non_opaque_wire_values() {
+    for suffix in ["a".repeat(16), "0123456789abcdef".repeat(4)] {
+        let raw = format!("nh_{suffix}");
+        let id = serde_json::from_value::<NativeHistoryEntryId>(json!(raw)).expect("有效句柄");
+        assert_eq!(id.as_str(), raw);
+        assert_eq!(serde_json::to_value(id).expect("透明字符串"), json!(raw));
+    }
+    for raw in [
+        "".to_owned(),
+        "nh_".to_owned(),
+        format!("nh_{}", "a".repeat(15)),
+        format!("nh_{}", "a".repeat(65)),
+        "nh_0123456789abcdeF".to_owned(),
+        "nh_0123456789abcdeg".to_owned(),
+        "0123456789abcdef".to_owned(),
+        "12345678-1234-1234-1234-123456789abc".to_owned(),
+        "ses_fixture".to_owned(),
+        "/etc/passwd".to_owned(),
+        "Z:\\fixture\\history".to_owned(),
+        "nh_0123456789abcdef/../x".to_owned(),
+        "nh_0123456789abcdef\\x".to_owned(),
+        "nh_0123456789abcdef:x".to_owned(),
+        "nh_0123456789abcdef..".to_owned(),
+        "nh_0123456789abcdef ".to_owned(),
+        "nh_0123456789abcdef\t".to_owned(),
+        "nh_0123456789abcdef\0".to_owned(),
+    ] {
+        assert!(
+            NativeHistoryEntryId::try_from(raw.clone()).is_err(),
+            "{raw:?}"
+        );
+        assert!(
+            serde_json::from_value::<NativeHistoryEntryId>(json!(raw)).is_err(),
+            "{raw:?}"
+        );
+        for method in ["resume_native_history", "fork_native_history"] {
+            assert!(serde_json::from_value::<RpcRequest>(json!({
+                "request_id": "invalid", "command": {"method": method, "params": {"entry_id": raw}}
+            })).is_err(), "{method}: {raw:?}");
+        }
+    }
 }
 
 #[test]

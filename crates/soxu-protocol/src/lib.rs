@@ -26,7 +26,8 @@ pub use capabilities::{
 pub use diagnostics::{
     EnvironmentDiagnostics, EnvironmentMode, EnvironmentPresence, ListNativeHistoryRequest,
     McpDiagnostics, McpRouteMode, NativeCliDiagnostics, NativeHistoryActionRequest,
-    NativeHistoryEntry, NativeHistoryListed, ProbeStatus, SkillDiagnostics, SkillRouteMode,
+    NativeHistoryEntry, NativeHistoryEntryId, NativeHistoryListed, ProbeStatus, SkillDiagnostics,
+    SkillRouteMode,
 };
 pub use domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,

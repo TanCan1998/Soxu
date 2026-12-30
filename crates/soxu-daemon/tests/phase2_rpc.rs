@@ -4,8 +4,8 @@ use axum::{
 };
 use soxu_daemon::{DaemonState, FeatureGate, build_router};
 use soxu_protocol::{
-    ErrorCode, NativeHistoryActionRequest, RpcCommand, RpcRequest, RpcResponse,
-    WorkspaceSymbolsRequest,
+    ErrorCode, NativeHistoryActionRequest, NativeHistoryEntryId, RpcCommand, RpcRequest,
+    RpcResponse, WorkspaceSymbolsRequest,
 };
 use std::sync::Arc;
 use tokio::sync::broadcast::error::TryRecvError;
@@ -66,12 +66,14 @@ fn assert_actionable_unsupported(response: &RpcResponse, request_id: &str, label
 
 fn phase2_commands() -> Vec<(&'static str, RpcCommand)> {
     let resume = NativeHistoryActionRequest {
-        entry_id: "opaque_entry_01".to_owned(),
+        entry_id: NativeHistoryEntryId::try_from("nh_0123456789abcdef".to_owned())
+            .expect("有效句柄"),
         workspace_id: Some("wks_fixture".to_owned()),
         title: Some("恢复历史".to_owned()),
     };
     let fork = NativeHistoryActionRequest {
-        entry_id: "opaque_entry_02".to_owned(),
+        entry_id: NativeHistoryEntryId::try_from("nh_fedcba9876543210".to_owned())
+            .expect("有效句柄"),
         workspace_id: None,
         title: None,
     };

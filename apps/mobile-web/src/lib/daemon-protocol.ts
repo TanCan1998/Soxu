@@ -360,7 +360,7 @@ export interface ActionableError {
 // ---------- diagnostics.rs / symbols.rs：原生历史动作与工作区符号检索 ----------
 
 export interface NativeHistoryActionRequest {
-  /** 只引用脱敏历史条目的不透明标识，不携带原始路径或原生会话 ID。 */
+  /** 服务端签发的 nh_ + 16–64 位小写十六进制句柄；不得直接使用旧列表标识、原始路径或原生会话 ID。 */
   entry_id: string;
   workspace_id?: string | null;
   title?: string | null;

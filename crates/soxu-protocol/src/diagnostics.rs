@@ -115,12 +115,51 @@ pub struct ListNativeHistoryRequest {
     pub query: Option<String>,
 }
 
+/// 原生历史动作的不透明句柄：`nh_` 加 16–64 位小写十六进制字符。
+///
+/// Phase 2-A 必须由服务端签发并通过内部映射表查验；格式合法不代表句柄存在或已获授权。
+/// 使用 `try_from` / `into` 保持透明字符串线缆：Serde 的 `transparent` 会优先于
+/// `try_from` 反序列化，不能同时使用，否则可能绕过校验。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct NativeHistoryEntryId(String);
+
+impl NativeHistoryEntryId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for NativeHistoryEntryId {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let valid = value.strip_prefix("nh_").is_some_and(|suffix| {
+            (16..=64).contains(&suffix.len())
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        });
+        if !valid {
+            return Err("原生历史句柄必须为 nh_ 加 16–64 位小写十六进制字符");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<NativeHistoryEntryId> for String {
+    fn from(value: NativeHistoryEntryId) -> Self {
+        value.0
+    }
+}
+
 /// 原生会话恢复或分叉请求：只引用脱敏历史条目的不透明标识。
 ///
 /// 原始文件系统绝对路径与敏感原生会话 ID 不属于协议线缆，由服务端内部映射表解析。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeHistoryActionRequest {
-    pub entry_id: String,
+    pub entry_id: NativeHistoryEntryId,
     #[serde(default)]
     pub workspace_id: Option<String>,
     #[serde(default)]
@@ -130,6 +169,8 @@ pub struct NativeHistoryActionRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NativeHistoryEntry {
+    /// 既有只读列表标识保持 v1 兼容；不保证满足动作句柄格式。
+    /// Phase 2-A 须签发 `NativeHistoryEntryId` 格式的句柄后才开放动作能力。
     pub entry_id: String,
     pub agent_id: String,
     pub title: String,
