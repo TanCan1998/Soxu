@@ -31,6 +31,12 @@ pub enum SymbolKind {
     Enum,
     /// 特征 / 接口。
     Trait,
+    /// 类。
+    Class,
+    /// 接口。
+    Interface,
+    /// 类型别名 / 类型参数。
+    Type,
     /// 模块。
     Module,
     /// 常量。
@@ -41,16 +47,36 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     /// 全部种类。
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Function,
         Self::Method,
         Self::Struct,
         Self::Enum,
         Self::Trait,
+        Self::Class,
+        Self::Interface,
+        Self::Type,
         Self::Module,
         Self::Constant,
         Self::Macro,
     ];
+
+    /// 协议层符号种类 → 桌面端展示种类。
+    pub const fn from_protocol(kind: soxu_protocol::WorkspaceSymbolKind) -> Self {
+        use soxu_protocol::WorkspaceSymbolKind as Wire;
+        match kind {
+            Wire::Function => Self::Function,
+            Wire::Method => Self::Method,
+            Wire::Struct => Self::Struct,
+            Wire::Enum => Self::Enum,
+            Wire::Trait => Self::Trait,
+            Wire::Class => Self::Class,
+            Wire::Interface => Self::Interface,
+            Wire::Type => Self::Type,
+            Wire::Module => Self::Module,
+            Wire::Const => Self::Constant,
+        }
+    }
 
     /// Lucide 图标名。
     pub const fn icon(self) -> &'static str {
@@ -59,6 +85,7 @@ impl SymbolKind {
             Self::Struct => "box",
             Self::Enum => "list",
             Self::Trait => "layout-template",
+            Self::Class | Self::Interface | Self::Type => "shapes",
             Self::Module => "package",
             Self::Constant => "hash",
             Self::Macro => "wand-sparkles",
@@ -73,6 +100,9 @@ impl SymbolKind {
             Self::Struct => "struct",
             Self::Enum => "enum",
             Self::Trait => "trait",
+            Self::Class => "class",
+            Self::Interface => "iface",
+            Self::Type => "type",
             Self::Module => "mod",
             Self::Constant => "const",
             Self::Macro => "macro",
@@ -86,18 +116,30 @@ pub struct SymbolEntry {
     name: String,
     kind: SymbolKind,
     path: String,
+    line: u32,
     lower_name: String,
 }
 
 impl SymbolEntry {
-    /// 构造一条符号项。
+    /// 构造一条符号项（无行号信息时 `line = 0`）。
     pub fn new(name: impl Into<String>, kind: SymbolKind, path: impl Into<String>) -> Self {
+        Self::with_location(name, kind, path, 0)
+    }
+
+    /// 构造带仓库相对行号的符号项。
+    pub fn with_location(
+        name: impl Into<String>,
+        kind: SymbolKind,
+        path: impl Into<String>,
+        line: u32,
+    ) -> Self {
         let name = name.into();
         let lower_name = name.to_lowercase();
         Self {
             name,
             kind,
             path: path.into(),
+            line,
             lower_name,
         }
     }
@@ -117,15 +159,25 @@ impl SymbolEntry {
         &self.path
     }
 
+    /// 所在仓库相对行号（`0` 表示未知）。
+    pub fn line(&self) -> u32 {
+        self.line
+    }
+
     /// 小写符号名（匹配用）。
     fn lower_name(&self) -> &str {
         &self.lower_name
     }
 
-    /// 落到检索 `FILES` 分区的一条结果（标题=符号名，摘要=`path · kind`）。
+    /// 落到检索 `FILES` 分区的一条结果（标题=符号名，摘要=`path[:line] · kind`）。
     pub fn to_search_item(&self) -> SearchItem {
+        let location = if self.line > 0 {
+            format!("{}:{}", self.path, self.line)
+        } else {
+            self.path.clone()
+        };
         SearchItem::new(
-            format!("symbol:{}@{}", self.name, self.path),
+            format!("symbol:{}@{}", self.name, location),
             SearchSection::Files,
             self.name.clone(),
             SearchAction::InsertSymbol {
@@ -133,9 +185,20 @@ impl SymbolEntry {
                 path: self.path.clone(),
             },
         )
-        .with_subtitle(format!("{} · {}", self.path, self.kind.badge()))
+        .with_subtitle(format!("{location} · {}", self.kind.badge()))
         .with_keywords(&[self.kind.badge()])
     }
+}
+
+/// 仓库相对路径防御校验（协议已校验，这里避免异常服务端把绝对路径带入 UI）。
+fn is_safe_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
 /// 前缀命中的分档（小者更优）。
@@ -157,6 +220,23 @@ impl SymbolCatalog {
     /// 空目录。
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// 由 `ListWorkspaceSymbols` 结果构造目录：只接受 POSIX 仓库相对路径，丢弃异常项。
+    pub fn from_protocol(items: &[soxu_protocol::WorkspaceSymbolItem]) -> Self {
+        let entries = items
+            .iter()
+            .filter(|item| is_safe_relative_path(&item.path))
+            .map(|item| {
+                SymbolEntry::with_location(
+                    item.name.clone(),
+                    SymbolKind::from_protocol(item.kind),
+                    item.path.clone(),
+                    item.line,
+                )
+            })
+            .collect();
+        Self { entries }
     }
 
     /// 全部符号项（目录声明序）。
@@ -340,5 +420,80 @@ mod tests {
             SearchAction::InsertSymbol { name, path }
                 if name == "build_results" && path == "src/search/rank.rs"
         ));
+    }
+}
+
+#[cfg(test)]
+mod protocol_projection_tests {
+    use super::*;
+    use soxu_protocol::{WorkspaceSymbolItem, WorkspaceSymbolKind};
+
+    #[test]
+    fn protocol_symbols_keep_kind_line_and_reject_absolute_paths() {
+        let items = vec![
+            WorkspaceSymbolItem {
+                name: "render_timeline".into(),
+                kind: WorkspaceSymbolKind::Function,
+                path: "src/timeline.rs".into(),
+                line: 42,
+                container: None,
+            },
+            WorkspaceSymbolItem {
+                name: "Secret".into(),
+                kind: WorkspaceSymbolKind::Struct,
+                path: "C:/Users/example/secret.rs".into(),
+                line: 1,
+                container: None,
+            },
+            WorkspaceSymbolItem {
+                name: "Absolute".into(),
+                kind: WorkspaceSymbolKind::Type,
+                path: "/etc/passwd".into(),
+                line: 1,
+                container: None,
+            },
+            WorkspaceSymbolItem {
+                name: "Traversal".into(),
+                kind: WorkspaceSymbolKind::Class,
+                path: "src/../secret.rs".into(),
+                line: 1,
+                container: None,
+            },
+        ];
+        let catalog = SymbolCatalog::from_protocol(&items);
+        assert_eq!(catalog.len(), 1);
+        let entry = &catalog.entries()[0];
+        assert_eq!(entry.name(), "render_timeline");
+        assert_eq!(entry.kind(), SymbolKind::Function);
+        assert_eq!(entry.path(), "src/timeline.rs");
+        assert_eq!(entry.line(), 42);
+        assert_eq!(
+            entry.to_search_item().subtitle(),
+            Some("src/timeline.rs:42 · fn")
+        );
+    }
+
+    #[test]
+    fn protocol_kind_mapping_covers_all_wire_kinds() {
+        let pairs = [
+            (WorkspaceSymbolKind::Function, SymbolKind::Function, "fn"),
+            (WorkspaceSymbolKind::Struct, SymbolKind::Struct, "struct"),
+            (WorkspaceSymbolKind::Enum, SymbolKind::Enum, "enum"),
+            (WorkspaceSymbolKind::Trait, SymbolKind::Trait, "trait"),
+            (WorkspaceSymbolKind::Class, SymbolKind::Class, "class"),
+            (
+                WorkspaceSymbolKind::Interface,
+                SymbolKind::Interface,
+                "iface",
+            ),
+            (WorkspaceSymbolKind::Method, SymbolKind::Method, "met"),
+            (WorkspaceSymbolKind::Const, SymbolKind::Constant, "const"),
+            (WorkspaceSymbolKind::Type, SymbolKind::Type, "type"),
+            (WorkspaceSymbolKind::Module, SymbolKind::Module, "mod"),
+        ];
+        for (wire, expected, badge) in pairs {
+            assert_eq!(SymbolKind::from_protocol(wire), expected);
+            assert_eq!(expected.badge(), badge);
+        }
     }
 }

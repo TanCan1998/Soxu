@@ -16,7 +16,7 @@ impl WorkbenchShell {
         let quiet = matches!(
             context,
             Some(RequestContext::EnvironmentDiagnostics { periodic: true, .. })
-        );
+        ) || resolution.kind == PendingRequestKind::WorkspaceSymbols;
         let skip = match resolution.kind {
             PendingRequestKind::EnvironmentDiagnostics => {
                 !self.environment_diagnostics_available()

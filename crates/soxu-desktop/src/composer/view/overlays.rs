@@ -23,6 +23,7 @@ use super::{ComposerMenu, ComposerView};
 use crate::composer::Autocomplete;
 use crate::composer::autocomplete::AutocompleteKind;
 use crate::composer::spec;
+#[cfg(test)]
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
@@ -185,19 +186,20 @@ impl ComposerView {
             );
         if !selectable {
             // `#` 空态只是说明块：不可聚焦、不可确认，也不吞掉 `Enter`。
-            let aria = if auto.kind == AutocompleteKind::HashUnavailable {
-                format!(
-                    "{} · {}",
-                    copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
-                    copy::AUTOCOMPLETE_HASH_HINT
-                )
+            let value = auto
+                .rows
+                .first()
+                .map(|(value, _)| value.as_str())
+                .unwrap_or_default();
+            let detail = auto
+                .rows
+                .first()
+                .map(|(_, detail)| detail.as_str())
+                .unwrap_or_default();
+            let aria = if auto.kind.is_hash_placeholder() {
+                format!("{value} · {detail}")
             } else {
-                let detail = auto
-                    .rows
-                    .first()
-                    .map(|(_, detail)| detail.as_str())
-                    .unwrap_or_default();
-                format!("{} · {detail}", auto.kind.title())
+                format!("{} · {value}", auto.kind.title())
             };
             return row.role(gpui::Role::Label).aria_value(aria);
         }
@@ -349,9 +351,7 @@ fn sigil_icon(kind: AutocompleteKind) -> Icon {
     match kind {
         AutocompleteKind::Slash => Icon::Slash,
         AutocompleteKind::Agent => Icon::AtSign,
-        AutocompleteKind::Hash
-        | AutocompleteKind::HashEmpty
-        | AutocompleteKind::HashUnavailable => Icon::Hash,
+        _ => Icon::Hash,
     }
 }
 

@@ -257,6 +257,12 @@ impl WorkbenchShell {
                 // 服务端状态未被改动：只用快照重对齐，不做本地回滚猜测。
                 self.dispatch_action(WorkbenchAction::RefreshSnapshot, cx);
             }
+            (
+                PendingRequestKind::WorkspaceSymbols,
+                Some(context @ RequestContext::WorkspaceSymbols { .. }),
+            ) => {
+                self.apply_symbol_search_failure(Some(&context), cx);
+            }
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 self.interrupts.stop_failed(&request.session_id);
                 let source = copy::interrupt_prepare_failed_source(message_source);
@@ -358,6 +364,64 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            kind,
+            PendingRequestKind::CommitExecute | PendingRequestKind::RewindExecute
+        ) {
+            let outcome = self.overlay_host.update(cx, |host, cx| {
+                host.apply_git_execute_result(kind, context.as_ref(), result, cx)
+            });
+            if outcome == crate::shell::overlays::GitExecuteOutcome::Succeeded {
+                self.dispatch_workbench(WorkbenchAction::CloseModal, window, cx);
+                self.toasts_push_ui(
+                    ToastLevel::Success,
+                    crate::i18n::LocalizedSource::from_localized(kind.success_label()),
+                    None,
+                    cx,
+                );
+                self.resync_snapshot(cx);
+                self.dispatch_workbench(WorkbenchAction::RetryDiff, window, cx);
+            }
+            self.sync_chrome(cx);
+            return;
+        }
+        if kind == PendingRequestKind::WorkspaceSymbols {
+            self.apply_symbol_search_result(context.as_ref(), result, cx);
+            return;
+        }
+        if matches!(
+            kind,
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork
+        ) {
+            let session = self.overlay_host.update(cx, |host, cx| {
+                host.apply_native_history_result(kind, context.as_ref(), result, cx)
+            });
+            if let Some(session) = session {
+                self.state
+                    .tabs
+                    .open(crate::ui::tabs::SessionTab::from_summary(&session));
+                if let soxu_protocol::SessionTarget::Workspace { workspace_id } = &session.target {
+                    self.dispatch_workbench(
+                        WorkbenchAction::ActivateWorkspace(workspace_id.clone()),
+                        window,
+                        cx,
+                    );
+                }
+                if self.state.overlay.modals().kind() == Some(crate::modals::ModalKind::Inspector) {
+                    self.dispatch_workbench(WorkbenchAction::CloseModal, window, cx);
+                }
+                self.resync_snapshot(cx);
+                self.toasts_push_ui(
+                    ToastLevel::Success,
+                    crate::i18n::LocalizedSource::from_localized(kind.success_label()),
+                    None,
+                    cx,
+                );
+            }
+            self.sync_chrome(cx);
+            self.publish_right_panel(cx);
+            return;
+        }
         if self.apply_overlay_result(kind, context.as_ref(), result, cx) {
             self.sync_chrome(cx);
             return;

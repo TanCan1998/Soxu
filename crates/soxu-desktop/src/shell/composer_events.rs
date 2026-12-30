@@ -11,6 +11,9 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         match event {
+            ComposerEvent::SymbolQuery { query } => {
+                self.on_symbol_query(query.clone(), cx);
+            }
             ComposerEvent::SubmitQuickChat { text, chips } => {
                 self.submit_first_message(text.clone(), chips.clone(), cx);
             }

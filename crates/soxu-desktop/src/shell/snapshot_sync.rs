@@ -410,6 +410,7 @@ impl WorkbenchShell {
         self.sync_overlay_data(cx);
         self.sync_statusbar(cx);
         self.sync_timeline_preferences_and_times(cx);
+        self.sync_symbol_search_state(cx);
     }
 
     /// 把偏好时间戳格式与当前会话消息时刻同步到时间线视图（纯内存投影）。

@@ -13,6 +13,33 @@ use crate::composer::chips::{AUTOCOMPLETE_MAX_ROWS, filter_slash_commands};
 use crate::i18n::LocalizedStr;
 use crate::i18n::composer_text as copy;
 
+/// `#` 符号检索可用性状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SymbolSearchState {
+    /// 尚未接线（兼容旧夹具与无上下文调用）。
+    #[default]
+    Unavailable,
+    /// 守护进程离线。
+    Offline,
+    /// 旧端未声明 `workspace_symbols` 能力。
+    CapabilityMissing,
+    /// 当前没有绑定工作区。
+    WorkspaceMissing,
+    /// 请求防抖或在途。
+    Loading,
+    /// 已有真实符号结果。
+    Ready,
+    /// 最近一次检索失败。
+    Failed,
+}
+
+impl SymbolSearchState {
+    /// 是否允许展示真实文件/符号候选。
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
 /// 补全类别。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutocompleteKind {
@@ -26,6 +53,16 @@ pub enum AutocompleteKind {
     HashEmpty,
     /// `#` 文件索引尚未接通（空态说明，不可确认）。
     HashUnavailable,
+    /// `#` 守护进程离线。
+    HashOffline,
+    /// `#` 旧端缺 `workspace_symbols` 能力。
+    HashCapabilityMissing,
+    /// `#` 未绑定工作区。
+    HashWorkspaceMissing,
+    /// `#` 符号检索在途。
+    HashLoading,
+    /// `#` 符号检索失败。
+    HashFailed,
 }
 
 impl AutocompleteKind {
@@ -34,7 +71,14 @@ impl AutocompleteKind {
         match self {
             Self::Slash => "slash",
             Self::Agent => "at-sign",
-            Self::Hash | Self::HashEmpty | Self::HashUnavailable => "hash",
+            Self::Hash
+            | Self::HashEmpty
+            | Self::HashUnavailable
+            | Self::HashOffline
+            | Self::HashCapabilityMissing
+            | Self::HashWorkspaceMissing
+            | Self::HashLoading
+            | Self::HashFailed => "hash",
         }
     }
 
@@ -43,11 +87,32 @@ impl AutocompleteKind {
         match self {
             Self::Slash => copy::AUTOCOMPLETE_SLASH_TITLE,
             Self::Agent => copy::AUTOCOMPLETE_AGENT_TITLE,
-            Self::Hash | Self::HashEmpty => {
-                crate::i18n::LocalizedStr::new("composer.autocomplete.hashTitle")
+            Self::Hash | Self::HashEmpty | Self::HashLoading | Self::HashFailed => {
+                LocalizedStr::new("composer.autocomplete.hashTitle")
             }
             Self::HashUnavailable => copy::AUTOCOMPLETE_HASH_UNAVAILABLE,
+            Self::HashOffline => LocalizedStr::new("composer.autocomplete.hashOffline"),
+            Self::HashCapabilityMissing => {
+                LocalizedStr::new("composer.autocomplete.hashCapabilityMissing")
+            }
+            Self::HashWorkspaceMissing => {
+                LocalizedStr::new("composer.autocomplete.hashWorkspaceMissing")
+            }
         }
+    }
+
+    /// 是否属于 `#` 说明性空态（不可键盘确认）。
+    pub const fn is_hash_placeholder(self) -> bool {
+        matches!(
+            self,
+            Self::HashEmpty
+                | Self::HashUnavailable
+                | Self::HashOffline
+                | Self::HashCapabilityMissing
+                | Self::HashWorkspaceMissing
+                | Self::HashLoading
+                | Self::HashFailed
+        )
     }
 
     /// 是否可键盘确认。
@@ -74,8 +139,12 @@ pub enum AutocompleteTarget {
     Symbol {
         /// 符号名。
         name: String,
+        /// 符号种类。
+        kind: crate::search::SymbolKind,
         /// 所在文件路径。
         path: String,
+        /// 所在仓库相对行号。
+        line: u32,
     },
 }
 
@@ -88,6 +157,8 @@ pub struct AutocompleteIndex {
     pub skills: Vec<(String, String)>,
     /// 符号目录（只读 `SymbolCatalog`）。
     pub symbols: crate::search::SymbolCatalog,
+    /// `#` 符号检索可用性状态。
+    pub symbol_state: SymbolSearchState,
 }
 
 /// 一次补全会话：类别、查询串、选中下标与行集合（`(值, 说明)`）。
@@ -215,17 +286,61 @@ fn slash_autocomplete(token: &str, index: &AutocompleteIndex) -> Option<Autocomp
 }
 
 fn hash_autocomplete(token: &str, index: &AutocompleteIndex) -> Autocomplete {
-    if index.files.is_empty() && index.symbols.is_empty() {
-        return Autocomplete {
-            kind: AutocompleteKind::HashUnavailable,
+    let placeholder =
+        |kind: AutocompleteKind, value_key: &'static str, hint_key: &'static str| Autocomplete {
+            kind,
             query: token.to_owned(),
             selected: 0,
             rows: vec![(
-                copy::AUTOCOMPLETE_HASH_UNAVAILABLE.to_owned(),
-                copy::AUTOCOMPLETE_HASH_HINT.to_owned(),
+                crate::i18n::LocalizedStr::new(value_key).to_owned(),
+                crate::i18n::LocalizedStr::new(hint_key).to_owned(),
             )],
             targets: Vec::new(),
         };
+    match index.symbol_state {
+        SymbolSearchState::Unavailable => {
+            return placeholder(
+                AutocompleteKind::HashUnavailable,
+                copy::AUTOCOMPLETE_HASH_UNAVAILABLE.key(),
+                copy::AUTOCOMPLETE_HASH_HINT.key(),
+            );
+        }
+        SymbolSearchState::Offline => {
+            return placeholder(
+                AutocompleteKind::HashOffline,
+                "composer.autocomplete.hashOffline",
+                "composer.autocomplete.hashOfflineHint",
+            );
+        }
+        SymbolSearchState::CapabilityMissing => {
+            return placeholder(
+                AutocompleteKind::HashCapabilityMissing,
+                "composer.autocomplete.hashCapabilityMissing",
+                "composer.autocomplete.hashCapabilityMissingHint",
+            );
+        }
+        SymbolSearchState::WorkspaceMissing => {
+            return placeholder(
+                AutocompleteKind::HashWorkspaceMissing,
+                "composer.autocomplete.hashWorkspaceMissing",
+                "composer.autocomplete.hashWorkspaceMissingHint",
+            );
+        }
+        SymbolSearchState::Loading => {
+            return placeholder(
+                AutocompleteKind::HashLoading,
+                "composer.autocomplete.hashLoading",
+                "composer.autocomplete.hashLoadingHint",
+            );
+        }
+        SymbolSearchState::Failed => {
+            return placeholder(
+                AutocompleteKind::HashFailed,
+                "composer.autocomplete.hashFailed",
+                "composer.autocomplete.hashFailedHint",
+            );
+        }
+        SymbolSearchState::Ready => {}
     }
     let needle = token.trim_start_matches('#').to_lowercase();
     let mut rows = Vec::new();
@@ -242,13 +357,20 @@ fn hash_autocomplete(token: &str, index: &AutocompleteIndex) -> Autocomplete {
     let remaining = AUTOCOMPLETE_MAX_ROWS.saturating_sub(rows.len());
     if remaining > 0 {
         for entry in index.symbols.prefix_matches(&needle, remaining) {
+            let location = if entry.line() > 0 {
+                format!("{}:{}", entry.path(), entry.line())
+            } else {
+                entry.path().to_owned()
+            };
             rows.push((
                 entry.name().to_owned(),
-                format!("{} ({})", entry.path(), entry.kind().badge()),
+                format!("{} · {location}", entry.kind().badge()),
             ));
             targets.push(AutocompleteTarget::Symbol {
                 name: entry.name().to_owned(),
+                kind: entry.kind(),
                 path: entry.path().to_owned(),
+                line: entry.line(),
             });
         }
     }
@@ -271,6 +393,12 @@ fn hash_autocomplete(token: &str, index: &AutocompleteIndex) -> Autocomplete {
         rows,
         targets,
     }
+}
+
+/// 当前草稿末尾 `#` 查询词（去掉前导 `#`）；非 `#` 查询返回 `None`。
+pub fn hash_query(text: &str) -> Option<String> {
+    let token = text.split_whitespace().last().unwrap_or_default();
+    token.strip_prefix('#').map(|query| query.to_owned())
 }
 
 /// 过滤已安装代理：`@co` 命中 `codex`，空查询列出全部已安装代理。
@@ -323,9 +451,7 @@ pub fn replace_last_token(current: &str, kind: AutocompleteKind, value: &str) ->
     let replacement = match kind {
         AutocompleteKind::Slash => format!("{value} "),
         AutocompleteKind::Agent => format!("@{value} "),
-        AutocompleteKind::Hash
-        | AutocompleteKind::HashEmpty
-        | AutocompleteKind::HashUnavailable => return None,
+        _ => return None,
     };
     let range = last_token_range(current)?;
     Some(format!(
@@ -425,12 +551,14 @@ mod tests {
                 "crates/soxu-desktop/src/timeline/view/mod.rs".to_owned(),
                 "docs/guide.md".to_owned(),
             ],
-            symbols: SymbolCatalog::new(vec![SymbolEntry::new(
+            symbols: SymbolCatalog::new(vec![SymbolEntry::with_location(
                 "render_timeline",
                 SymbolKind::Function,
                 "crates/soxu-desktop/src/timeline/view/render.rs",
+                42,
             )]),
             skills: Vec::new(),
+            symbol_state: SymbolSearchState::Ready,
         };
         let files = compute_with_index("#timeline", &agents, &index).expect("must match file");
         assert_eq!(files.kind, AutocompleteKind::Hash);
@@ -450,7 +578,9 @@ mod tests {
             symbols.selected_target(),
             Some(&AutocompleteTarget::Symbol {
                 name: "render_timeline".to_owned(),
+                kind: SymbolKind::Function,
                 path: "crates/soxu-desktop/src/timeline/view/render.rs".to_owned(),
+                line: 42,
             })
         );
         let empty = compute_with_index("#zzz-no-hit", &agents, &index).expect("empty state");
@@ -494,5 +624,43 @@ mod tests {
             targets: Vec::new(),
         };
         assert!(!empty_slash.is_selectable(), "空行斜杠候选项不得被确认");
+    }
+}
+
+#[cfg(test)]
+mod symbol_state_tests {
+    use super::*;
+
+    #[test]
+    fn hash_popup_reports_unavailable_states_honestly() {
+        for (state, kind) in [
+            (
+                SymbolSearchState::Unavailable,
+                AutocompleteKind::HashUnavailable,
+            ),
+            (SymbolSearchState::Offline, AutocompleteKind::HashOffline),
+            (
+                SymbolSearchState::CapabilityMissing,
+                AutocompleteKind::HashCapabilityMissing,
+            ),
+            (
+                SymbolSearchState::WorkspaceMissing,
+                AutocompleteKind::HashWorkspaceMissing,
+            ),
+            (SymbolSearchState::Loading, AutocompleteKind::HashLoading),
+            (SymbolSearchState::Failed, AutocompleteKind::HashFailed),
+        ] {
+            let index = AutocompleteIndex {
+                symbol_state: state,
+                ..AutocompleteIndex::default()
+            };
+            let auto = compute_with_index("#missing", &[], &index).expect("说明浮层");
+            assert_eq!(auto.kind, kind, "{state:?}");
+            assert!(!auto.is_selectable(), "{state:?}");
+            assert_eq!(auto.rows.len(), 1);
+            assert!(!auto.rows[0].0.is_empty());
+            assert!(!auto.rows[0].1.is_empty());
+            assert_eq!(hash_query("#abc"), Some("abc".into()));
+        }
     }
 }

@@ -9,8 +9,10 @@ use soxu_protocol::{ComposerChip, ComposerChipKind};
 use super::{CacheSlot, ComposerView};
 use crate::composer::autocomplete::{
     self as autocomplete_model, Autocomplete, AutocompleteIndex, AutocompleteTarget,
+    SymbolSearchState,
 };
 use crate::composer::spec;
+use crate::composer::view::ComposerEvent;
 use crate::search::SymbolCatalog;
 
 /// 补全目标 → 引用芯片（文件/符号共用工坊文件芯片类型）。
@@ -25,15 +27,27 @@ pub(super) fn chip_from_target(target: &AutocompleteTarget) -> Option<ComposerCh
             target_model: None,
             target_thinking: None,
         }),
-        AutocompleteTarget::Symbol { name, path } => Some(ComposerChip {
-            id: format!("autocomplete:symbol:{name}@{path}"),
-            kind: ComposerChipKind::File,
-            label: format!("{name} ({path})"),
-            path_or_ref: Some(path.clone()),
-            target_agent: None,
-            target_model: None,
-            target_thinking: None,
-        }),
+        AutocompleteTarget::Symbol {
+            name,
+            kind: _,
+            path,
+            line,
+        } => {
+            let location = if *line > 0 {
+                format!("{path}:{line}")
+            } else {
+                path.clone()
+            };
+            Some(ComposerChip {
+                id: format!("autocomplete:symbol:{name}@{location}"),
+                kind: ComposerChipKind::File,
+                label: format!("{name} ({location})"),
+                path_or_ref: Some(path.clone()),
+                target_agent: None,
+                target_model: None,
+                target_thinking: None,
+            })
+        }
         _ => None,
     }
 }
@@ -82,6 +96,48 @@ impl ComposerView {
         }
         self.index.skills = skills;
         self.refresh_autocomplete(cx);
+    }
+
+    /// 更新 `#` 符号检索可用性状态；变化时重算当前补全。
+    pub fn set_symbol_search_state(&mut self, state: SymbolSearchState, cx: &mut Context<Self>) {
+        if self.index.symbol_state == state {
+            return;
+        }
+        self.index.symbol_state = state;
+        self.refresh_autocomplete(cx);
+    }
+
+    /// 一次写入符号结果与检索状态，避免中间态触发重复重算。
+    pub fn set_symbol_search_result(
+        &mut self,
+        state: SymbolSearchState,
+        symbols: Option<SymbolCatalog>,
+        cx: &mut Context<Self>,
+    ) {
+        let next_symbols = symbols.unwrap_or_else(|| self.index.symbols.clone());
+        if self.index.symbol_state == state && self.index.symbols == next_symbols {
+            return;
+        }
+        self.index.symbol_state = state;
+        self.index.symbols = next_symbols;
+        self.refresh_autocomplete(cx);
+    }
+
+    /// 把当前草稿末尾的 `#` 查询变化通知壳层；非 `#` 文本不产生事件。
+    pub(crate) fn emit_symbol_query(&mut self, text: &str, cx: &mut Context<Self>) {
+        let query = autocomplete_model::hash_query(text);
+        if query.is_some() || self.symbol_query_active {
+            self.symbol_query_active = query.is_some();
+            cx.emit(ComposerEvent::SymbolQuery { query });
+        }
+    }
+
+    /// 离开 `#` 查询态时只发一次取消事件（避免普通输入污染事件流）。
+    pub(crate) fn clear_symbol_query(&mut self, cx: &mut Context<Self>) {
+        if self.symbol_query_active {
+            self.symbol_query_active = false;
+            cx.emit(ComposerEvent::SymbolQuery { query: None });
+        }
     }
 
     /// 全局快捷键 `Ctrl/Cmd+Shift+A`：打开并聚焦代理选择器。
