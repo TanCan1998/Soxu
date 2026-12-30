@@ -12,16 +12,18 @@ assert.deepEqual(args.slice(0, 5), [
 ]);
 // 模型控制可以随目录协商变化，但不允许额外的权限或沙箱参数。
 const tail = args.slice(5);
-if (tail[0] === "-c") {
-  assert.match(tail[1], /^model_reasoning_effort="(?:low|medium|high|xhigh|max)"$/);
-  tail.splice(0, 2);
-}
 const fresh = prompt === "hold" || prompt === "directory";
 if (!fresh) assert.equal(tail.shift(), "resume");
 assert.deepEqual(tail.splice(0, 2), ["--json", "--skip-git-repo-check"]);
+if (tail[0] === "--effort") {
+  assert.match(tail[1], /^(?:low|medium|high|xhigh|max)$/);
+  tail.splice(0, 2);
+}
 if (fresh) assert.deepEqual(tail.splice(0, 2), ["--sandbox", "read-only"]);
-if (tail[0]?.startsWith("--model=")) {
-  assert.match(tail.shift(), /^--model=[A-Za-z0-9_./:\[\]-]+$/);
+assert(!args.some(arg => arg.startsWith("--model=")));
+if (tail[0] === "--model") {
+  assert.match(tail[1], /^[A-Za-z0-9_./:\[\]-]+$/);
+  tail.splice(0, 2);
 }
 assert.deepEqual(tail, fresh ? ["-"] : [session, "-"]);
 if (prompt === "directory") {

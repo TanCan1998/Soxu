@@ -1847,6 +1847,7 @@ async fn native_workspace_permissions_models_context_tools_and_usage() {
         ("codex", PermissionLevel::AutoEdit),
         ("claude", PermissionLevel::Plan),
         ("claude", PermissionLevel::AutoEdit),
+        ("pi", PermissionLevel::ReadOnly),
     ] {
         let Some(RpcResultData::SessionCreated(session)) = post_rpc(
             addr,

@@ -13,6 +13,7 @@ pub use executable::{ResolvedExecutable, resolve_executable, resolve_executable_
 pub use history::{HistoryEntry, HistoryListing, discover_history};
 pub use invocation::{
     Capabilities, ControlSupport, Persistence, RunPermission, RunRequest, RunTarget, SessionMode,
+    valid_model_id,
 };
 pub use process::{Control, DriverError, NativeDriver, RunningTurn, TurnControl};
 

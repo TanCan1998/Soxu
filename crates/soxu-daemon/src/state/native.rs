@@ -761,17 +761,15 @@ impl DaemonState {
             agent,
             NativeAgent::Codex | NativeAgent::Claude | NativeAgent::Pi
         );
-        let valid_model = session.model_id.len() <= 256
-            && session
-                .model_id
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"_./".contains(&byte))
-            && session
-                .model_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:[]".contains(&byte));
-        let model = (supports_model && valid_model && supported && descriptor.is_some())
+        let valid_model = soxu_drivers::valid_model_id(&session.model_id);
+        let executable_model = descriptor.is_some_and(|model| {
+            if let Some(owner) = &model.native_direct_only_agent {
+                owner == agent.kind().binary_name()
+            } else {
+                orch.gateway_catalog_verified()
+            }
+        });
+        let model = (supports_model && valid_model && supported && executable_model)
             .then(|| session.model_id.clone());
         if model.is_none() && !session.model_id.is_empty() {
             notices.push(LostControlNotice {
@@ -780,6 +778,8 @@ impl DaemonState {
                 fallback_value: format!("{} 本机默认模型", agent.name()),
                 reason_zh: if !supports_model {
                     "目标驱动未接入模型参数透传"
+                } else if !orch.gateway_catalog_verified() {
+                    "协同网关目录未验证，保留本机默认模型"
                 } else {
                     "当前模型不在目标驱动的可用目录中"
                 }
@@ -1263,6 +1263,49 @@ mod tests {
             )
             .expect_err("非回环必须拒绝");
         assert_eq!(error.code, ErrorCode::Unauthorized);
+    }
+
+    #[test]
+    fn model_controls_require_live_gateway_and_fall_back_after_loss() {
+        let state = DaemonState::open_with_environment(
+            None,
+            "http://localhost",
+            false,
+            soxu_magpie::EnvironmentMode::StandaloneNative,
+        )
+        .expect("隔离状态");
+        let models = soxu_core::default_model_catalog();
+        let route = models
+            .iter()
+            .find(|model| model.model_id == "group/gpt-6.2-astra")
+            .expect("展示模型")
+            .clone();
+        let result = state.handle_rpc(RpcRequest {
+            request_id: "fixture".into(),
+            command: RpcCommand::CreateQuickChat {
+                title: None,
+                agent_id: "codex".into(),
+                model_id: Some(route.model_id.clone()),
+                thinking: Some(ThinkingEffort::High),
+                permission: Some(PermissionLevel::ReadOnly),
+            },
+        });
+        assert!(result.ok);
+        let session = state.snapshot().expect("快照").sessions.remove(0);
+        for live in [false, true, false] {
+            state
+                .orchestrator
+                .lock()
+                .expect("编排器")
+                .sync_gateway_catalog(live.then(|| vec![route.clone()]));
+            let mut notices = Vec::new();
+            let (model, thinking) = state
+                .native_model_controls(NativeAgent::Codex, &session, &mut notices)
+                .expect("模型控制");
+            assert_eq!(model.as_deref(), live.then_some(route.model_id.as_str()));
+            assert_eq!(thinking, live.then_some(ThinkingEffort::High));
+            assert_eq!(notices.is_empty(), live);
+        }
     }
 
     #[test]

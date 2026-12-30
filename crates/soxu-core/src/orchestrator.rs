@@ -21,6 +21,7 @@ use soxu_protocol::{
 pub struct CoreOrchestrator {
     agents: Vec<AgentCapabilityDescriptor>,
     models: Vec<ModelDescriptor>,
+    gateway_catalog_verified: bool,
     drafts: DraftStore,
     queues: TurnQueueManager,
 }
@@ -37,6 +38,7 @@ impl CoreOrchestrator {
         Self {
             agents: default_agent_catalog(),
             models: default_model_catalog(),
+            gateway_catalog_verified: false,
             drafts: DraftStore::new(),
             queues: TurnQueueManager::new(),
         }
@@ -58,6 +60,7 @@ impl CoreOrchestrator {
 
     pub fn set_model_catalog(&mut self, models: Vec<ModelDescriptor>) {
         self.models = models;
+        self.gateway_catalog_verified = false;
     }
 
     /// 网关目录覆盖路由模型；原生直连模型继续保留。回退时恢复内建目录。
@@ -98,6 +101,13 @@ impl CoreOrchestrator {
             };
         }
         self.set_model_catalog(models);
+        self.gateway_catalog_verified = dynamic;
+    }
+
+    /// 内建目录仅供展示，不证明协同模型可执行。
+    #[must_use]
+    pub fn gateway_catalog_verified(&self) -> bool {
+        self.gateway_catalog_verified
     }
 
     #[must_use]

@@ -133,6 +133,16 @@ pub(crate) enum Input {
     Argument,
 }
 
+/// CLI 模型值必须是单个受限参数，不能解释为选项。
+pub fn valid_model_id(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 256
+        && !model.starts_with('-')
+        && !model
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
 pub(crate) fn invocation(
     kind: NativeCliKind,
     request: &RunRequest,
@@ -304,10 +314,8 @@ pub(crate) fn invocation(
             return Err(DriverError::InvalidRequest("thinking"));
         }
         match kind {
-            Codex => args.extend([
-                "-c".into(),
-                format!("model_reasoning_effort=\"{thinking}\"").into(),
-            ]),
+            // Codex 的 --effort 属于 exec/resume 子命令，在确定子命令后再添加。
+            Codex => {}
             ClaudeCode => args.extend(["--effort".into(), thinking.into()]),
             Pi => args.extend(["--thinking".into(), thinking.into()]),
             _ => {}
@@ -332,6 +340,9 @@ pub(crate) fn invocation(
     if kind == Codex {
         args.extend(session.map(|(fork, _)| OsString::from(if fork { "fork" } else { "resume" })));
         args.extend(["--json", "--skip-git-repo-check"].map(OsString::from));
+        if let Some(thinking) = &request.thinking {
+            args.extend(["--effort".into(), thinking.into()]);
+        }
         if session.is_none() {
             args.extend(
                 [
@@ -360,10 +371,14 @@ pub(crate) fn invocation(
         );
     }
     if let Some(model) = &request.model {
-        if model.is_empty() || model.contains('\0') {
+        if !valid_model_id(model) {
             return Err(DriverError::InvalidRequest("model"));
         }
-        args.push(format!("--model={model}").into());
+        if matches!(kind, Codex | ClaudeCode | Pi) {
+            args.extend(["--model".into(), model.into()]);
+        } else {
+            args.push(format!("--model={model}").into());
+        }
     }
     if let Some((fork, id)) = session {
         let flag = match kind {
@@ -500,16 +515,53 @@ mod tests {
             request.model = Some("group/fixture".to_owned());
             request.thinking = Some("high".to_owned());
             let (args, _) = invocation(kind, &request).expect("有效参数");
-            assert!(args.iter().any(|arg| arg == "--model=group/fixture"));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--model", "group/fixture"])
+            );
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg.to_string_lossy().starts_with("--model="))
+            );
             assert!(match kind {
-                NativeCliKind::Codex => args
-                    .windows(2)
-                    .any(|pair| pair == ["-c", "model_reasoning_effort=\"high\""]),
+                NativeCliKind::Codex => args.windows(2).any(|pair| pair == ["--effort", "high"]),
                 NativeCliKind::ClaudeCode =>
                     args.windows(2).any(|pair| pair == ["--effort", "high"]),
                 NativeCliKind::Pi => args.windows(2).any(|pair| pair == ["--thinking", "high"]),
                 _ => false,
             });
+            if kind == NativeCliKind::Codex {
+                request.session = SessionMode::Resume("fixture-session".into());
+                let (resume, _) = invocation(kind, &request).expect("续接参数");
+                assert_eq!(
+                    &resume[5..],
+                    [
+                        "resume",
+                        "--json",
+                        "--skip-git-repo-check",
+                        "--effort",
+                        "high",
+                        "--model",
+                        "group/fixture",
+                        "fixture-session",
+                        "-"
+                    ]
+                );
+            }
+            for invalid in ["", "-flag", "with space", "with\nnewline", "nul\0", "tab\t"] {
+                request.model = Some(invalid.into());
+                assert!(matches!(
+                    invocation(kind, &request),
+                    Err(DriverError::InvalidRequest("model"))
+                ));
+            }
+            request.model = Some("a".repeat(257));
+            assert!(matches!(
+                invocation(kind, &request),
+                Err(DriverError::InvalidRequest("model"))
+            ));
+            request.model = Some("group/fixture".into());
             request.thinking = Some("high\";invalid".to_owned());
             assert!(matches!(
                 invocation(kind, &request),

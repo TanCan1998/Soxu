@@ -54,8 +54,10 @@ input.on("line", (line) => {
     assert.match(tail[1], /^(?:low|medium|high|xhigh|max)$/);
     tail.splice(0, 2);
   }
-  if (tail[0]?.startsWith("--model=")) {
-    assert.match(tail.shift(), /^--model=[A-Za-z0-9_./:\[\]-]+$/);
+  assert(!args.some(arg => arg.startsWith("--model=")));
+  if (tail[0] === "--model") {
+    assert.match(tail[1], /^[A-Za-z0-9_./:\[\]-]+$/);
+    tail.splice(0, 2);
   }
   assert.deepEqual(tail, ["fresh", "invalid"].includes(prompt) ? [] : ["--session", session]);
   emit({
