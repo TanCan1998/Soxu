@@ -1,5 +1,39 @@
 //! 原生元数据的保守准入规则。仅作拒绝判定，不回显命中的值。
 
+/// 显式凭据文件名与相对路径准入；仅按路径片段与完整 token 判定，不回显原文。
+pub(super) fn sensitive_path(value: &str) -> bool {
+    let normalized = value.replace('\\', "/").to_lowercase();
+    let parts: Vec<&str> = normalized
+        .split(|ch: char| ch.is_whitespace() || "/\"'`()[]{}<>,;".contains(ch))
+        .map(|part| part.trim_end_matches('.'))
+        .filter(|part| !part.is_empty())
+        .collect();
+    for (index, part) in parts.iter().enumerate() {
+        if *part == ".env"
+            || part.starts_with(".env.")
+            || *part == "id_rsa"
+            || *part == "id_ed25519"
+            || part.starts_with("id_rsa.")
+            || part.starts_with("id_ed25519.")
+            || *part == "credentials.json"
+            || *part == "redact.key"
+            || *part == "daemon-keypair.json"
+            || *part == "local-credential"
+            || part.ends_with(".pem")
+            || part.ends_with(".key")
+        {
+            return true;
+        }
+        if parts.get(index.wrapping_sub(1)) == Some(&".git") && *part == "config" {
+            return true;
+        }
+        if parts.get(index.wrapping_sub(1)) == Some(&".aws") && *part == "credentials" {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn sensitive_fragment(value: &str) -> bool {
     let lower = value.to_lowercase();
     [
@@ -26,6 +60,7 @@ pub(super) fn sensitive_fragment(value: &str) -> bool {
     .iter()
     .any(|marker| lower.contains(marker))
         || value.contains(['@', '='])
+        || sensitive_path(value)
         || value.chars().any(hidden_control)
         || address_like(value)
         || opaque_value(value)
@@ -97,4 +132,51 @@ pub(super) fn safe_project_name(name: &str, private_names: &[String]) -> bool {
             .all(|ch| ch.is_alphanumeric() || " -_".contains(ch))
         && name.trim() == name
         && safe_history_text(name, private_names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_path_blocks_explicit_secret_files_and_relative_paths() {
+        for value in [
+            ".env",
+            ".env.local",
+            "./.env.production",
+            "config/.env",
+            "id_rsa",
+            "~/.ssh/id_rsa",
+            "id_ed25519",
+            "keys/id_ed25519.pub",
+            "certs/client.pem",
+            "keystore/service.key",
+            "config/credentials.json",
+            "redact.key",
+            "daemon-keypair.json",
+            "local-credential",
+            "repo/.git/config",
+            "home/.aws/credentials",
+            r"windows\repo\.git\config",
+        ] {
+            assert!(sensitive_path(value), "必须拒绝敏感路径 {value}");
+            assert!(
+                sensitive_fragment(value),
+                "统一准入必须拒绝敏感路径 {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn sensitive_path_keeps_ordinary_source_references() {
+        for value in [
+            "source.rs",
+            "crates/soxu-daemon/src/lib.rs",
+            "docs/.gitignore",
+            "fixtures/credentials.json.example",
+            "README.md",
+        ] {
+            assert!(!sensitive_path(value), "普通路径不得被误拒 {value}");
+        }
+    }
 }

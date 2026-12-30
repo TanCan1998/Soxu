@@ -489,6 +489,8 @@ async fn native_history_rejects_sensitive_segments_and_project_names_across_driv
             "local.fixture",
         ),
         ("超限", "检查版本", oversized.as_str(), "repo-demo"),
+        ("未知非文本块", "运行构建", " 并检查结果", "repo-demo"),
+        ("缺失类型块", "运行构建", " 并检查结果", "repo-demo"),
         ("可读", "运行构建", " 并检查结果", "repo-demo"),
     ];
     for (agent, short_title) in [
@@ -498,15 +500,24 @@ async fn native_history_rejects_sensitive_segments_and_project_names_across_driv
         ("qwen", "Qwen Code"),
         ("copilot", "Copilot"),
     ] {
-        for (index, (_, first, tail, project)) in cases.iter().enumerate() {
+        for (index, (case, first, tail, project)) in cases.iter().enumerate() {
             let id = format!("{index:032x}");
             let cwd = home.join(project);
-            let segments = json!([
-                {"type":"text", "text":" "},
-                {"type":"text", "text":first},
-                {"type":"image"},
-                {"type":"text", "text":tail}
-            ]);
+            let unknown_block = match *case {
+                "未知非文本块" => Some(json!({"type":"custom_widget","value":"fixture"})),
+                "缺失类型块" => Some(json!({"source":{"data":"fixture"}})),
+                _ => None,
+            };
+            let mut segments = vec![
+                json!({"type":"text", "text":" "}),
+                json!({"type":"text", "text":first}),
+                json!({"type":"image"}),
+            ];
+            if let Some(block) = unknown_block {
+                segments.push(block);
+            }
+            segments.push(json!({"type":"text", "text":tail}));
+            let segments = json!(segments);
             let user = |content| match agent {
                 "codex" => {
                     json!({"type":"event_msg","payload":{"type":"user_message","message":content}})

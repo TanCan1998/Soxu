@@ -16,6 +16,8 @@ pub struct HistoryEntry {
     pub started_at: Option<String>,
     /// 首条用户文本候选，未经脱敏，不得直接投影到远端。
     pub first_user_text: Option<String>,
+    /// 首条用户消息含有无法识别的非文本块或候选超限，投影层必须回退通用标题。
+    pub first_user_uncertain: bool,
     pub modified: Option<SystemTime>,
     pub source: PathBuf,
 }
@@ -182,6 +184,7 @@ fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<His
                     .filter(|cwd| cwd.is_absolute()),
                 started_at: time.as_str().map(str::to_owned),
                 first_user_text: None,
+                first_user_uncertain: false,
                 modified: meta.modified().ok(),
                 source: path.clone(),
             });
@@ -189,7 +192,16 @@ fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<His
         if let Some(entry) = &mut entry
             && let Some(text) = user_text(kind, &value)
         {
-            entry.first_user_text = text.ok();
+            match text {
+                UserText::Safe(text) => {
+                    entry.first_user_text = Some(text);
+                    entry.first_user_uncertain = false;
+                }
+                UserText::Uncertain => {
+                    entry.first_user_text = None;
+                    entry.first_user_uncertain = true;
+                }
+            }
             break;
         }
     }
@@ -198,8 +210,13 @@ fn read_entry(kind: NativeCliKind, path: PathBuf, meta: &Metadata) -> Option<His
 
 const MAX_TITLE_CANDIDATE_BYTES: usize = 4096;
 
-/// 外层表示找到了首条可读用户消息，内层错误表示候选超限，必须整体回退。
-fn user_text(kind: NativeCliKind, value: &Value) -> Option<Result<String, ()>> {
+enum UserText {
+    Safe(String),
+    Uncertain,
+}
+
+/// 外层表示找到了首条用户消息；含无法识别的块或超限时整体标记不确定。
+fn user_text(kind: NativeCliKind, value: &Value) -> Option<UserText> {
     let message = &value["message"];
     let content = match kind {
         NativeCliKind::Codex
@@ -221,27 +238,59 @@ fn user_text(kind: NativeCliKind, value: &Value) -> Option<Result<String, ()>> {
         _ => return None,
     };
     if let Some(text) = content.as_str() {
-        return (!text.trim().is_empty()).then(|| {
-            (text.len() <= MAX_TITLE_CANDIDATE_BYTES)
-                .then(|| text.to_owned())
-                .ok_or(())
+        if text.trim().is_empty() {
+            return None;
+        }
+        return Some(if text.len() <= MAX_TITLE_CANDIDATE_BYTES {
+            UserText::Safe(text.to_owned())
+        } else {
+            UserText::Uncertain
         });
     }
+    let Some(parts) = content.as_array() else {
+        return Some(UserText::Uncertain);
+    };
     let mut combined = String::new();
-    for part in content.as_array()? {
-        let text = part.as_str().or_else(|| match part["type"].as_str() {
-            Some("text" | "input_text") => part["text"].as_str(),
-            _ => None,
+    let mut uncertain = false;
+    for part in parts {
+        let text = part.as_str().or_else(|| {
+            if let Some(kind) = part["type"].as_str() {
+                return match kind {
+                    "text" | "input_text" => part["text"].as_str(),
+                    // 已知且不含文本语义的附件块可以安全忽略其内容。
+                    "image" | "input_image" | "image_url" | "tool_result" | "tool_use" => None,
+                    _ => {
+                        uncertain = true;
+                        None
+                    }
+                };
+            }
+            uncertain = true;
+            None
         });
         if let Some(text) = text {
             if combined.len().saturating_add(text.len()) > MAX_TITLE_CANDIDATE_BYTES {
-                return Some(Err(()));
+                uncertain = true;
+                break;
             }
             // 保留片段边界处的原始拼接，避免被分段的凭据漏检。
             combined.push_str(text);
+        } else if let Some(object) = part.as_object()
+            && matches!(
+                object.get("type").and_then(Value::as_str),
+                Some("text" | "input_text")
+            )
+        {
+            uncertain = true;
+        } else if !part.is_string() && part.get("type").and_then(Value::as_str).is_none() {
+            uncertain = true;
         }
     }
-    (!combined.trim().is_empty()).then_some(Ok(combined))
+    if uncertain {
+        Some(UserText::Uncertain)
+    } else {
+        (!combined.trim().is_empty()).then_some(UserText::Safe(combined))
+    }
 }
 
 fn metadata<'a>(

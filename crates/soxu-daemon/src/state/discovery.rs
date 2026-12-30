@@ -15,7 +15,7 @@ use std::{
     env,
     ffi::OsString,
     net::TcpStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -164,11 +164,37 @@ impl DaemonState {
                     self.discovery.environment(discovery, gateway, latency),
                 ))
             }
-            DiscoveryCommand::History(request) => self
-                .discovery
-                .history(request)
-                .map(RpcResultData::NativeHistoryListed),
+            DiscoveryCommand::History(request) => {
+                let trusted = self.trusted_history_project_names();
+                self.discovery
+                    .history(request, &trusted)
+                    .map(RpcResultData::NativeHistoryListed)
+            }
         }
+    }
+
+    /// 只读取已登记工作区/项目作为历史项目名候选；不可信路径不能借历史探测回显。
+    fn trusted_history_project_names(&self) -> Vec<(PathBuf, String)> {
+        let Ok(snapshot) = self.snapshot() else {
+            return Vec::new();
+        };
+        let mut trusted = Vec::new();
+        for workspace in &snapshot.workspaces {
+            if !workspace.display_path.starts_with('~') {
+                trusted.push((
+                    PathBuf::from(&workspace.display_path),
+                    workspace
+                        .label
+                        .as_deref()
+                        .unwrap_or(&workspace.project_name)
+                        .to_owned(),
+                ));
+            }
+        }
+        for project in &snapshot.projects {
+            trusted.push((PathBuf::from(&project.root_path), project.name.clone()));
+        }
+        trusted
     }
 
     fn reserve_discovery(
@@ -349,6 +375,7 @@ impl DiscoverySources {
     fn history(
         &self,
         request: ListNativeHistoryRequest,
+        trusted: &[(PathBuf, String)],
     ) -> Result<NativeHistoryListed, ActionableError> {
         let agent = request.agent_id.as_deref();
         if let Some(agent) = agent {
@@ -393,7 +420,7 @@ impl DiscoverySources {
                 listing
                     .entries
                     .into_iter()
-                    .map(|entry| history_summary(entry, &self.get_env))
+                    .map(|entry| history_summary(entry, &self.get_env, trusted))
                     .filter(|entry| {
                         query.is_empty()
                             || entry.title.to_lowercase().contains(&query)
@@ -473,11 +500,71 @@ fn status(status: soxu_magpie::ProbeStatus) -> ProbeStatus {
     }
 }
 
-fn history_summary(entry: HistoryEntry, get_env: &ReadEnvironment) -> NativeHistoryEntry {
+const PERSONAL_DIRECTORIES: &[&str] = &[
+    "desktop",
+    "documents",
+    "downloads",
+    "pictures",
+    "music",
+    "videos",
+    "appdata",
+    "application data",
+    "contacts",
+    "favorites",
+    "links",
+    "onedrive",
+    "saved games",
+    "searches",
+    "templates",
+    "3d objects",
+    "my documents",
+];
+
+fn same_project_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (left.canonicalize(), right.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+fn unregistered_project_is_private(cwd: &Path, homes: &[PathBuf]) -> bool {
+    for home in homes {
+        if same_project_path(cwd, home) {
+            return true;
+        }
+        if let Ok(relative) = cwd.strip_prefix(home) {
+            for component in relative.components() {
+                let Some(part) = component.as_os_str().to_str() else {
+                    return true;
+                };
+                let lower = part.to_lowercase();
+                if lower.starts_with('.')
+                    || PERSONAL_DIRECTORIES
+                        .iter()
+                        .any(|directory| *directory == lower)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn history_summary(
+    entry: HistoryEntry,
+    get_env: &ReadEnvironment,
+    trusted: &[(PathBuf, String)],
+) -> NativeHistoryEntry {
     let mut private_names = Vec::new();
+    let mut homes = Vec::new();
     for variable in ["USERNAME", "USER", "LOGNAME", "HOME", "USERPROFILE"] {
         if let Some(value) = get_env(variable) {
             let path = PathBuf::from(value);
+            if matches!(variable, "HOME" | "USERPROFILE") && path.is_absolute() {
+                homes.push(path.clone());
+            }
             if let Some(name) = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -501,15 +588,24 @@ fn history_summary(entry: HistoryEntry, get_env: &ReadEnvironment) -> NativeHist
         }
     }
     let project_label = entry.cwd.as_ref().map(|cwd| {
-        cwd.file_name()
-            .and_then(|name| name.to_str())
+        trusted
+            .iter()
+            .find(|(registered, _)| same_project_path(cwd, registered))
+            .map(|(_, name)| name.as_str())
             .filter(|name| safe_project_name(name, &private_names))
+            .or_else(|| {
+                (!unregistered_project_is_private(cwd, &homes))
+                    .then(|| cwd.file_name().and_then(|name| name.to_str()))
+                    .flatten()
+                    .filter(|name| safe_project_name(name, &private_names))
+            })
             .unwrap_or("本地工作区")
             .to_owned()
     });
     let title = entry
         .first_user_text
         .as_deref()
+        .filter(|_| !entry.first_user_uncertain)
         .filter(|text| safe_history_text(text, &private_names))
         .map(|text| {
             text.split_whitespace()
@@ -848,5 +944,83 @@ mod catalog_tests {
                 .iter()
                 .any(|item| item.workspace_id == local.workspace_id)
         );
+    }
+}
+
+#[cfg(test)]
+mod history_summary_tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    fn entry(cwd: Option<PathBuf>, text: Option<&str>, uncertain: bool) -> HistoryEntry {
+        HistoryEntry {
+            kind: NativeCliKind::Codex,
+            id: "fixture".to_owned(),
+            cwd,
+            started_at: None,
+            first_user_text: text.map(str::to_owned),
+            first_user_uncertain: uncertain,
+            modified: Some(SystemTime::UNIX_EPOCH),
+            source: PathBuf::from("fixture/session.jsonl"),
+        }
+    }
+
+    fn environment(home: &Path) -> impl Fn(&str) -> Option<OsString> + 'static {
+        let home = home.as_os_str().to_os_string();
+        move |name| match name {
+            "HOME" | "USERPROFILE" => Some(home.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn registered_project_name_takes_priority_and_unregistered_personal_paths_stay_generic() {
+        let home = std::env::temp_dir()
+            .join("soxu-fixture-root")
+            .join("alice-private");
+        let repository = home.join("repo-demo");
+        let trusted = vec![(repository.clone(), "可信项目".to_owned())];
+        let environment = environment(&home);
+
+        let registered = history_summary(
+            entry(Some(repository.clone()), None, false),
+            &environment,
+            &trusted,
+        );
+        assert_eq!(registered.project_label.as_deref(), Some("可信项目"));
+
+        for cwd in [
+            home.clone(),
+            home.join("Desktop").join("repo-demo"),
+            home.join("Documents").join("repo-demo"),
+            home.join(".config").join("repo-demo"),
+        ] {
+            let summary = history_summary(
+                entry(Some(cwd.clone()), None, false),
+                &environment,
+                &trusted,
+            );
+            assert_eq!(
+                summary.project_label.as_deref(),
+                Some("本地工作区"),
+                "未登记个人路径必须回退通用标签：{}",
+                cwd.display()
+            );
+        }
+    }
+
+    #[test]
+    fn uncertain_first_message_falls_back_even_when_a_safe_text_candidate_exists() {
+        let home = std::env::temp_dir()
+            .join("soxu-fixture-root")
+            .join("alice-private");
+        let environment = environment(&home);
+        let summary = history_summary(
+            entry(Some(home.join("repo-demo")), Some("运行构建"), true),
+            &environment,
+            &[],
+        );
+        assert_eq!(summary.title, "Codex 会话");
+        assert_eq!(summary.project_label.as_deref(), Some("repo-demo"));
     }
 }
