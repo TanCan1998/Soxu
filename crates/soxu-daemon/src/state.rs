@@ -359,6 +359,12 @@ pub struct DaemonState {
     auto_checkpoint_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     auto_checkpoint_done_hook: Mutex<Option<Box<dyn FnOnce(bool) + Send>>>,
+    /// 测试注入：Git 写操作执行后的终态操作记录落盘强制失败。
+    #[cfg(test)]
+    fail_git_terminal_save: AtomicBool,
+    /// 测试注入：结构化提交发布阶段故障点（不影响生产默认路径）。
+    #[cfg(test)]
+    commit_publish_fault: Mutex<soxu_git::CommitPublishFault>,
 }
 
 /// 固定快照来源的代次：持有 Worktree 只读视图及全部内存目录锁，直到事件落入同一发布边界。
@@ -705,6 +711,10 @@ impl DaemonState {
             auto_checkpoint_hook: Mutex::new(None),
             #[cfg(test)]
             auto_checkpoint_done_hook: Mutex::new(None),
+            #[cfg(test)]
+            fail_git_terminal_save: AtomicBool::new(false),
+            #[cfg(test)]
+            commit_publish_fault: Mutex::new(soxu_git::CommitPublishFault::None),
         })
     }
 

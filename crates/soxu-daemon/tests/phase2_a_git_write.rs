@@ -504,3 +504,42 @@ fn commit_with_hook_is_rejected_fail_closed_without_publishing() {
     assert!(record.published_commit.is_none());
     assert!(!record.ref_published_index_pending);
 }
+
+#[test]
+fn commit_intent_persist_failure_blocks_git_write_before_side_effects() {
+    let fixture = Fixture::new(FeatureGate::from_features([DaemonFeature::GitWrite]));
+    std::fs::write(fixture.repo.join("note.txt"), b"changed\n").expect("改动夹具文件");
+    let before_head = git_text(&fixture.repo, &["rev-parse", "HEAD"]);
+    let before_index = std::fs::read(fixture.repo.join(".git").join("index")).expect("主 index");
+    let plan = preview_commit(&fixture, &["note.txt"]);
+    let state_directory = fixture
+        ._data_dir
+        .path()
+        .join(soxu_daemon::state::GIT_STATE_DIR_NAME);
+    let blocker = state_directory.join(format!("operation-{}.json", plan.operation_id.0));
+    std::fs::create_dir(&blocker).expect("阻挡写前 Intent 落盘");
+
+    let error = fixture
+        .rpc(RpcCommand::ExecuteStructuredCommit(commit_ticket(
+            &plan,
+            "blocked-intent-key",
+        )))
+        .expect_err("写前 Intent 无法持久化必须拒绝执行");
+    assert_eq!(error.code, ErrorCode::InternalError);
+    assert!(
+        error.impact_scope_zh.contains("未修改"),
+        "写前失败才允许声明仓库未修改：{}",
+        error.impact_scope_zh
+    );
+    assert!(blocker.is_dir(), "阻挡目标不应被替换");
+    // 写前 Intent 落盘失败时，Git 写副作用必须为零。
+    assert_eq!(git_text(&fixture.repo, &["rev-parse", "HEAD"]), before_head);
+    assert_eq!(
+        std::fs::read(fixture.repo.join(".git").join("index")).expect("主 index"),
+        before_index
+    );
+    assert_eq!(
+        std::fs::read(fixture.repo.join("note.txt")).expect("工作树文件"),
+        b"changed\n"
+    );
+}

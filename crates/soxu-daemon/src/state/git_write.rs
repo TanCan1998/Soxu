@@ -78,12 +78,24 @@ fn write_json_atomic<T: Serialize>(
         std::process::id(),
         NEXT_FILE_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&temp, bytes)
-        .map_err(|error| write_error("无法写入 Git 计划或操作记录", error))?;
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temp)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(write_error("无法写入 Git 计划或操作记录", error));
+    }
     std::fs::rename(&temp, &target).map_err(|error| {
         let _ = std::fs::remove_file(&temp);
         write_error("无法提交 Git 计划或操作记录", error)
-    })
+    })?;
+    #[cfg(unix)]
+    if let Ok(directory) = std::fs::File::open(directory) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
 }
 
 fn write_error(summary: &str, error: std::io::Error) -> ActionableError {
@@ -94,6 +106,27 @@ fn write_error(summary: &str, error: std::io::Error) -> ActionableError {
         "请检查守护进程数据目录权限后重试",
     )
     .with_diagnostic(format!("io_kind={:?}", error.kind()))
+}
+
+/// 写后终态持久化失败：Git 写入可能已经发生，绝不能复用“未修改”文案与错误码。
+fn terminal_record_persist_error() -> ActionableError {
+    ActionableError::new(
+        ErrorCode::PartialNeedsRecovery,
+        "Git 操作已执行，但最终操作记录未能持久化",
+        "Git 写入或发布可能已部分或全部生效，ref、主 index 与工作树状态需按仓库现场及既有 Intent 核验",
+        "请先核验仓库状态与操作记录中的预写 Intent，确认前不要重复提交同一票据",
+    )
+    .with_diagnostic("terminal_operation_record_persist_failed")
+}
+
+fn terminal_event_persist_error() -> ActionableError {
+    ActionableError::new(
+        ErrorCode::PartialNeedsRecovery,
+        "Git 操作终态已记录，但状态事件未能持久化",
+        "Git 写入或发布可能已生效，客户端事件流与本机操作记录可能暂未一致",
+        "请通过操作状态查询确认终态结果，以仓库现场与查询结果为准",
+    )
+    .with_diagnostic("terminal_operation_event_persist_failed")
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(
@@ -394,19 +427,32 @@ fn build_commit_record(
         };
     };
     let stage = commit_stage(report.stage);
-    let published = matches!(
-        report.stage,
-        soxu_git::CommitPublishStage::RefPublished
-            | soxu_git::CommitPublishStage::Completed
-            | soxu_git::CommitPublishStage::PartialNeedsRecovery
-    ) && report.new_oid.is_some();
+    let partial = report.stage == soxu_git::CommitPublishStage::PartialNeedsRecovery;
     let index_installed = report.index.state == soxu_git::CommitIndexInstallState::Installed;
-    let applied_index = if index_installed {
+    let published = match report.stage {
+        soxu_git::CommitPublishStage::RefPublished | soxu_git::CommitPublishStage::Completed => {
+            report.new_oid.is_some()
+        }
+        // CAS 命令结果未知（索引尚未尝试安装）时不能声称 ref 已发布；
+        // 其余部分完成状态均以已产生发布副作用或未知影响记录。
+        soxu_git::CommitPublishStage::PartialNeedsRecovery => {
+            report.new_oid.is_some()
+                && report.index.state != soxu_git::CommitIndexInstallState::NotAttempted
+        }
+        _ => false,
+    };
+    let final_verify_unknown = partial && index_installed;
+    let applied_index = if index_installed && !final_verify_unknown {
         selected_paths.to_vec()
     } else {
         Vec::new()
     };
     let pending_index = if published && !index_installed {
+        selected_paths.to_vec()
+    } else {
+        Vec::new()
+    };
+    let unknown_index = if partial && (!published || final_verify_unknown) {
         selected_paths.to_vec()
     } else {
         Vec::new()
@@ -432,11 +478,28 @@ fn build_commit_record(
         },
         unknown: GitOperationPathScope {
             worktree_paths: Vec::new(),
-            index_paths: Vec::new(),
+            index_paths: unknown_index,
         },
         safety: None,
         ref_published_index_pending: published && !index_installed,
         summary: summary.to_owned(),
+    }
+}
+
+fn commit_partial_detail(report: &soxu_git::CommitPublishReport) -> (&'static str, &'static str) {
+    match report.index.state {
+        soxu_git::CommitIndexInstallState::Installed => (
+            "结构化提交已发布但最终核验未完成，状态未知，需要按 Intent 恢复",
+            "请通过操作状态查询确认已发布提交与主 index 的真实状态后收口",
+        ),
+        soxu_git::CommitIndexInstallState::NotAttempted => (
+            "结构化提交发布结果未知，需要按 Intent 核验 ref 与主 index",
+            "请通过操作状态查询并核对仓库 ref、主 index 与 Intent，确认前不要重复提交",
+        ),
+        soxu_git::CommitIndexInstallState::Failed => (
+            "结构化提交已发布但主 index 未完成，需要按 Intent 恢复",
+            "请通过操作状态查询确认已发布提交并恢复主 index",
+        ),
     }
 }
 
@@ -630,6 +693,32 @@ fn converted_ticket_actions_match(
 }
 
 impl DaemonState {
+    fn commit_publish_fault(&self) -> soxu_git::CommitPublishFault {
+        #[cfg(test)]
+        {
+            self.commit_publish_fault
+                .lock()
+                .map(|fault| *fault)
+                .unwrap_or(soxu_git::CommitPublishFault::None)
+        }
+        #[cfg(not(test))]
+        {
+            soxu_git::CommitPublishFault::None
+        }
+    }
+
+    fn save_terminal_operation(
+        &self,
+        state_directory: &Path,
+        stored: &StoredOperation,
+    ) -> Result<(), ActionableError> {
+        #[cfg(test)]
+        if self.fail_git_terminal_save.load(Ordering::SeqCst) {
+            return Err(terminal_record_persist_error());
+        }
+        save_operation(state_directory, stored).map_err(|_| terminal_record_persist_error())
+    }
+
     pub(super) fn execute_structured_commit(
         &self,
         ticket: CommitApprovalTicket,
@@ -723,10 +812,12 @@ impl DaemonState {
         let message = stored.message.clone();
         let policy_directory = state_directory.clone();
         let ticket_expires_at = ticket.expires_at;
+        let publish_fault = self.commit_publish_fault();
         let execution = run_git_plane(move |runtime| {
             let probe = super::discover_git_probe()?;
             let policy = soxu_git::CommitPolicy {
                 state_directory: policy_directory,
+                fault: publish_fault,
                 ..soxu_git::CommitPolicy::default()
             };
             let request = soxu_git::CommitPreviewRequest::new(
@@ -787,18 +878,16 @@ impl DaemonState {
                     );
                     (record, None)
                 } else if partial {
-                    let error = sanitized_error(
-                        ErrorCode::PartialNeedsRecovery,
-                        "ref 已发布但主 index 未完成，需要按 Intent 恢复",
-                        "请通过操作状态查询确认已发布提交并恢复主 index",
-                    );
+                    let (summary, remediation) = commit_partial_detail(&report);
+                    let error =
+                        sanitized_error(ErrorCode::PartialNeedsRecovery, summary, remediation);
                     let record = build_commit_record(
                         &ticket.operation_id.0,
                         &ticket.workspace_id,
                         &selected_paths_for_closure,
                         Some(&report),
                         Some(ErrorCode::PartialNeedsRecovery),
-                        "结构化提交已发布但主 index 待恢复",
+                        summary,
                     );
                     (record, Some(error))
                 } else {
@@ -833,12 +922,21 @@ impl DaemonState {
         };
 
         initial_stored.record = record.clone();
-        save_operation(&state_directory, &initial_stored)?;
-        drop(_serial);
-        self.emit(DaemonEvent::GitOperationProgressed {
+        if self
+            .save_terminal_operation(&state_directory, &initial_stored)
+            .is_err()
+        {
+            drop(_serial);
+            return Err(terminal_record_persist_error());
+        }
+        let emitted = self.emit(DaemonEvent::GitOperationProgressed {
             operation: record.clone(),
             error: failure_error.clone(),
-        })?;
+        });
+        drop(_serial);
+        if emitted.is_err() {
+            return Err(terminal_event_persist_error());
+        }
         match record.stage {
             GitOperationStage::StructuredCommit(CommitStage::Completed)
             | GitOperationStage::StructuredCommit(CommitStage::PartialNeedsRecovery) => {
@@ -1045,12 +1143,21 @@ impl DaemonState {
             }
         };
         stored_operation.record = record.clone();
-        save_operation(&state_directory, &stored_operation)?;
-        drop(_serial);
-        self.emit(DaemonEvent::GitOperationProgressed {
+        if self
+            .save_terminal_operation(&state_directory, &stored_operation)
+            .is_err()
+        {
+            drop(_serial);
+            return Err(terminal_record_persist_error());
+        }
+        let emitted = self.emit(DaemonEvent::GitOperationProgressed {
             operation: record.clone(),
             error: failure_error.clone(),
-        })?;
+        });
+        drop(_serial);
+        if emitted.is_err() {
+            return Err(terminal_event_persist_error());
+        }
         match record.stage {
             GitOperationStage::Rewind(RewindStage::Completed)
             | GitOperationStage::Rewind(RewindStage::PartialNeedsRecovery) => {
@@ -1158,3 +1265,6 @@ impl DaemonState {
         Ok(RpcResultData::GitOperationStatus(stored.record))
     }
 }
+
+#[cfg(test)]
+mod tests;

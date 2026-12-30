@@ -1,0 +1,404 @@
+//! B3 负向回归：Git 写后复核/终态落盘失败不得误报“未修改”，
+//! 且写入前必须先持久化可恢复 Intent。
+
+use super::*;
+use crate::state::GIT_STATE_DIR_NAME;
+use crate::{DaemonState, FeatureGate};
+use chrono::Utc;
+use soxu_git::CommitPublishFault;
+use soxu_protocol::{
+    CommitPlanPreview, CommitPreviewRequest, GitOperationKind, GitOperationStatusQuery,
+    ProjectSummary, RewindApprovalTicket, RewindPreviewRequest, RewindTargetAction,
+    RewindWorktreeTarget, RpcCommand, RpcRequest, RpcResultData, WorkspaceBucket,
+    WorkspaceIsolation, WorkspaceSummary,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tempfile::TempDir;
+
+const WORKSPACE_ID: &str = "workspace:phase2a_git_unit";
+const SESSION_ID: &str = "sess_phase2a_git_unit";
+const PROJECT_ID: &str = "project:phase2a_git_unit";
+
+struct Fixture {
+    _repo_dir: TempDir,
+    _data_dir: TempDir,
+    repo: PathBuf,
+    state: Arc<DaemonState>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let repo_dir = TempDir::new().expect("夹具仓库目录");
+        let data_dir = TempDir::new().expect("夹具数据目录");
+        let repo = repo_dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("建立夹具仓库");
+        git_ok(&repo, &["init", "--initial-branch=main"]);
+        git_ok(&repo, &["config", "user.name", "Fixture"]);
+        git_ok(&repo, &["config", "user.email", "fixture@soxu.invalid"]);
+        git_ok(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("note.txt"), b"baseline\n").expect("写入夹具文件");
+        std::fs::write(repo.join("other.txt"), b"other\n").expect("写入夹具文件");
+        git_ok(&repo, &["add", "--", "."]);
+        git_ok(&repo, &["commit", "-m", "fixture"]);
+        let state = Arc::new(
+            DaemonState::open(Some(data_dir.path()), "http://127.0.0.1:0", false)
+                .expect("打开守护进程")
+                .with_feature_gate(FeatureGate::from_features([DaemonFeature::GitWrite]))
+                .expect("注入能力位"),
+        );
+        state
+            .upsert_project(ProjectSummary {
+                project_id: PROJECT_ID.to_owned(),
+                name: "Phase2A 单测夹具".to_owned(),
+                display_path: "~/phase2a-unit".to_owned(),
+                root_path: repo.to_string_lossy().into_owned(),
+                is_git_repo: true,
+                default_branch: Some("main".to_owned()),
+                aggregated_bucket: WorkspaceBucket::Done,
+                workspace_count: 1,
+            })
+            .expect("登记项目");
+        state
+            .upsert_workspace(WorkspaceSummary {
+                workspace_id: WORKSPACE_ID.to_owned(),
+                project_id: PROJECT_ID.to_owned(),
+                project_name: "Phase2A 单测夹具".to_owned(),
+                display_path: repo.to_string_lossy().into_owned(),
+                branch: "main".to_owned(),
+                isolation: WorkspaceIsolation::Local,
+                agent_id: "codex".to_owned(),
+                model_id: "codex-default".to_owned(),
+                bucket: WorkspaceBucket::Done,
+                summary: String::new(),
+                diff_stat: String::new(),
+                label: None,
+                archived: false,
+                needs_recovery: false,
+                recovery_reason: None,
+                updated_at: Utc::now(),
+            })
+            .expect("登记工作区");
+        Self {
+            _repo_dir: repo_dir,
+            _data_dir: data_dir,
+            repo,
+            state,
+        }
+    }
+
+    fn rpc(&self, command: RpcCommand) -> Result<RpcResultData, ActionableError> {
+        let response = self.state.handle_rpc(RpcRequest {
+            request_id: "unit".to_owned(),
+            command,
+        });
+        if response.ok {
+            Ok(response.result.expect("成功响应必须带结果"))
+        } else {
+            Err(response.error.expect("失败响应必须带三要素错误"))
+        }
+    }
+
+    fn set_commit_publish_fault(&self, fault: CommitPublishFault) {
+        *self
+            .state
+            .commit_publish_fault
+            .lock()
+            .expect("发布故障钩子锁") = fault;
+    }
+
+    fn fail_terminal_save(&self) {
+        self.state
+            .fail_git_terminal_save
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn git_program() -> PathBuf {
+    soxu_git::GitProbe::discover()
+        .expect("本机 Git")
+        .program()
+        .to_path_buf()
+}
+
+fn git_ok(repo: &Path, args: &[&str]) -> Vec<u8> {
+    let output = std::process::Command::new(git_program())
+        .current_dir(repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .args(args)
+        .output()
+        .expect("运行夹具 Git");
+    assert!(
+        output.status.success(),
+        "{args:?} 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn git_text(repo: &Path, args: &[&str]) -> String {
+    String::from_utf8_lossy(&git_ok(repo, args))
+        .trim()
+        .to_owned()
+}
+
+fn preview_commit(fixture: &Fixture, paths: &[&str]) -> CommitPlanPreview {
+    let RpcResultData::StructuredCommitPreviewed(plan) = fixture
+        .rpc(RpcCommand::PreviewStructuredCommit(CommitPreviewRequest {
+            workspace_id: WORKSPACE_ID.to_owned(),
+            selected_paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            message: "feat: phase2a unit".to_owned(),
+        }))
+        .expect("结构化提交预览")
+    else {
+        panic!("结果类型错误");
+    };
+    plan
+}
+
+fn commit_ticket(plan: &CommitPlanPreview, key: &str) -> CommitApprovalTicket {
+    CommitApprovalTicket {
+        operation_id: plan.operation_id.clone(),
+        workspace_id: plan.workspace_id.clone(),
+        selected_paths: plan.selected_paths.clone(),
+        plan_digest: plan.plan_digest.clone(),
+        idempotency_key: key.to_owned(),
+        expires_at: plan.expires_at,
+    }
+}
+
+#[test]
+fn final_ref_verify_failure_is_recorded_as_partial_with_unknown_scope() {
+    let fixture = Fixture::new();
+    let before = git_text(&fixture.repo, &["rev-parse", "HEAD"]);
+    std::fs::write(fixture.repo.join("note.txt"), b"changed\n").expect("改动夹具文件");
+    let plan = preview_commit(&fixture, &["note.txt"]);
+    fixture.set_commit_publish_fault(CommitPublishFault::FinalVerify);
+
+    let RpcResultData::StructuredCommitExecuted(record) = fixture
+        .rpc(RpcCommand::ExecuteStructuredCommit(commit_ticket(
+            &plan,
+            "commit-final-verify",
+        )))
+        .expect("写后复核失败仍返回可恢复记录")
+    else {
+        panic!("结果类型错误");
+    };
+    assert_eq!(
+        record.stage,
+        GitOperationStage::StructuredCommit(CommitStage::PartialNeedsRecovery)
+    );
+    assert_eq!(record.error_code, Some(ErrorCode::PartialNeedsRecovery));
+    assert!(record.summary.contains("状态未知"), "{}", record.summary);
+    assert!(
+        !record.summary.contains("未执行")
+            && !record.summary.contains("未修改")
+            && !record.summary.contains("未改变")
+            && !record.summary.contains("未发布"),
+        "{}",
+        record.summary
+    );
+    let published = record.published_commit.as_ref().expect("已发布提交");
+    assert_eq!(published.paths, vec!["note.txt".to_owned()]);
+    let head = git_text(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_ne!(head, before);
+    assert_eq!(published.commit_oid, head);
+    assert_eq!(
+        git_text(&fixture.repo, &["show", "HEAD:note.txt"]),
+        "changed"
+    );
+    assert!(record.applied.index_paths.is_empty());
+    assert_eq!(record.unknown.index_paths, vec!["note.txt".to_owned()]);
+    assert!(record.pending_recovery.index_paths.is_empty());
+    assert!(!record.ref_published_index_pending);
+
+    let RpcResultData::GitOperationStatus(queried) = fixture
+        .rpc(RpcCommand::GetGitOperationStatus(GitOperationStatusQuery {
+            workspace_id: WORKSPACE_ID.to_owned(),
+            session_id: None,
+            kind: GitOperationKind::StructuredCommit,
+            lookup: GitOperationLookup::OperationId {
+                operation_id: GitOperationId(plan.operation_id.0.clone()),
+            },
+        }))
+        .expect("按操作 ID 查询")
+    else {
+        panic!("结果类型错误");
+    };
+    assert_eq!(queried, record);
+
+    // 同一票据不得被当作“未执行”再次重放。
+    let replay = fixture
+        .rpc(RpcCommand::ExecuteStructuredCommit(commit_ticket(
+            &plan,
+            "commit-final-verify",
+        )))
+        .expect_err("已执行操作重放必须拒绝");
+    assert_eq!(replay.code, ErrorCode::Conflict);
+    assert_eq!(git_text(&fixture.repo, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn commit_terminal_record_persist_failure_is_partial_with_prewrite_intent() {
+    let fixture = Fixture::new();
+    let before = git_text(&fixture.repo, &["rev-parse", "HEAD"]);
+    std::fs::write(fixture.repo.join("note.txt"), b"changed\n").expect("改动夹具文件");
+    let plan = preview_commit(&fixture, &["note.txt"]);
+    fixture.fail_terminal_save();
+
+    let error = fixture
+        .rpc(RpcCommand::ExecuteStructuredCommit(commit_ticket(
+            &plan,
+            "commit-terminal-fail",
+        )))
+        .expect_err("终态落盘失败必须返回部分完成/未知");
+    assert_eq!(error.code, ErrorCode::PartialNeedsRecovery);
+    assert!(
+        error.summary_zh.contains("未能持久化"),
+        "{}",
+        error.summary_zh
+    );
+    assert!(
+        error.impact_scope_zh.contains("可能已"),
+        "{}",
+        error.impact_scope_zh
+    );
+    assert!(
+        !error.impact_scope_zh.contains("未修改")
+            && !error.impact_scope_zh.contains("未改变")
+            && !error.summary_zh.contains("未执行"),
+        "{}",
+        error.impact_scope_zh
+    );
+    // 副作用真实发生，说明不能误报“未修改”。
+    let head = git_text(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_ne!(head, before);
+    assert_eq!(
+        git_text(&fixture.repo, &["show", "HEAD:note.txt"]),
+        "changed"
+    );
+    // 终态落盘失败后，写前持久化的 Intent/操作记录仍可查询。
+    let RpcResultData::GitOperationStatus(stored) = fixture
+        .rpc(RpcCommand::GetGitOperationStatus(GitOperationStatusQuery {
+            workspace_id: WORKSPACE_ID.to_owned(),
+            session_id: None,
+            kind: GitOperationKind::StructuredCommit,
+            lookup: GitOperationLookup::OperationId {
+                operation_id: GitOperationId(plan.operation_id.0.clone()),
+            },
+        }))
+        .expect("写前操作记录必须存在")
+    else {
+        panic!("结果类型错误");
+    };
+    assert_eq!(
+        stored.stage,
+        GitOperationStage::StructuredCommit(CommitStage::Revalidating)
+    );
+    assert_eq!(stored.error_code, None);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn rewind_terminal_record_persist_failure_is_partial_with_recoverable_intent() {
+    use soxu_git::{CheckpointOptions, CheckpointPolicy, CheckpointScope, GitProbe};
+
+    let fixture = Fixture::new();
+    let state_directory = fixture._data_dir.path().join(GIT_STATE_DIR_NAME);
+    let probe = GitProbe::discover().expect("本机 Git");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("测试运行时");
+    let checkpoint = runtime
+        .block_on(probe.capture_checkpoint(
+            &fixture.repo,
+            &CheckpointOptions {
+                state_directory: state_directory.clone(),
+                scope: CheckpointScope::from_ids(WORKSPACE_ID, SESSION_ID).expect("作用域"),
+                turn_index: 1,
+                policy: CheckpointPolicy::default(),
+            },
+        ))
+        .expect("捕获 Checkpoint");
+    std::fs::write(fixture.repo.join("note.txt"), b"after checkpoint\n").expect("改动夹具文件");
+
+    let RpcResultData::RewindPreviewed(plan) = fixture
+        .rpc(RpcCommand::PreviewRewind(RewindPreviewRequest {
+            workspace_id: WORKSPACE_ID.to_owned(),
+            session_id: SESSION_ID.to_owned(),
+            actions: vec![RewindTargetAction::RestoreWorktree {
+                target: RewindWorktreeTarget::Checkpoint {
+                    checkpoint_id: soxu_protocol::CheckpointId(checkpoint.checkpoint_id),
+                },
+            }],
+        }))
+        .expect("Rewind 预览")
+    else {
+        panic!("结果类型错误");
+    };
+    let ticket = RewindApprovalTicket {
+        operation_id: plan.operation_id.clone(),
+        workspace_id: plan.workspace_id.clone(),
+        session_id: plan.session_id.clone(),
+        approved_actions: plan.actions.clone(),
+        plan_digest: plan.plan_digest.clone(),
+        idempotency_key: "rewind-terminal-fail".to_owned(),
+        expires_at: plan.expires_at,
+    };
+    fixture.fail_terminal_save();
+
+    let error = fixture
+        .rpc(RpcCommand::ExecuteRewind(ticket))
+        .expect_err("终态落盘失败必须返回部分完成/未知");
+    assert_eq!(error.code, ErrorCode::PartialNeedsRecovery);
+    assert!(
+        error.summary_zh.contains("未能持久化"),
+        "{}",
+        error.summary_zh
+    );
+    assert!(
+        error.impact_scope_zh.contains("可能已"),
+        "{}",
+        error.impact_scope_zh
+    );
+    assert!(
+        !error.impact_scope_zh.contains("未修改")
+            && !error.impact_scope_zh.contains("未改变")
+            && !error.summary_zh.contains("未执行"),
+        "{}",
+        error.impact_scope_zh
+    );
+    assert_eq!(
+        std::fs::read(fixture.repo.join("note.txt")).expect("读取恢复文件"),
+        b"baseline\n",
+        "工作树恢复副作用已经发生"
+    );
+    assert!(
+        state_directory
+            .join(format!("rewind-consumed-{}", plan.operation_id.0))
+            .is_file(),
+        "写入前持久化的授权消费/恢复记录必须存在"
+    );
+    let RpcResultData::GitOperationStatus(stored) = fixture
+        .rpc(RpcCommand::GetGitOperationStatus(GitOperationStatusQuery {
+            workspace_id: WORKSPACE_ID.to_owned(),
+            session_id: Some(SESSION_ID.to_owned()),
+            kind: GitOperationKind::Rewind,
+            lookup: GitOperationLookup::OperationId {
+                operation_id: plan.operation_id.clone(),
+            },
+        }))
+        .expect("写前 Rewind 操作记录必须存在")
+    else {
+        panic!("结果类型错误");
+    };
+    assert_eq!(
+        stored.stage,
+        GitOperationStage::Rewind(RewindStage::Revalidating)
+    );
+}

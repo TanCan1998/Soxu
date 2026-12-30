@@ -3249,6 +3249,11 @@ pub enum CommitPublishFault {
     CasConflict,
     /// 在 CAS 成功之后强制主 index 安装失败：必须返回部分完成并保留 Intent。
     IndexInstall,
+    /// 在 CAS 与主 index 安装完成后、最终 ref 核验查询时强制失败：
+    /// 必须返回部分完成/未知并保留 Intent，不得误报“未发布”。
+    FinalVerify,
+    /// 在完成阶段持久化 Intent 前强制失败：不得报告完成或清理恢复产物。
+    FinalIntentPersist,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -3544,11 +3549,34 @@ impl GitProbe {
                 });
             }
         }
-        let cas = publish
+        let cas = match publish
             .update_ref(&target_ref_arg, &commit_oid, &parent)
-            .await?;
+            .await
+        {
+            Ok(cas) => cas,
+            Err(_) => {
+                let _ = lock.take();
+                return Err(partial_after_write(
+                    &mut report,
+                    &intent_path,
+                    &mut intent,
+                    "分支更新命令结果未知，需要按 Intent 核验 ref 与主 index",
+                ));
+            }
+        };
         if !cas.status.success() {
-            let actual = publish.optional_oid(&target_ref_arg).await?;
+            let actual = match publish.optional_oid(&target_ref_arg).await {
+                Ok(actual) => actual,
+                Err(_) => {
+                    let _ = lock.take();
+                    return Err(partial_after_write(
+                        &mut report,
+                        &intent_path,
+                        &mut intent,
+                        "分支更新后复核查询失败，ref 与主 index 状态未知",
+                    ));
+                }
+            };
             let _ = lock.take();
             if actual.as_deref() != Some(parent.as_str()) {
                 // 外部已推进或删除分支：CAS 冲突，ref、主 index 与工作树保持原样，
@@ -3603,7 +3631,22 @@ impl GitProbe {
         }
 
         // 最终核验：ref 仍指向 `H'`，否则状态未知，不自动恢复也不重复提交。
-        let final_ref = publish.optional_oid(&target_ref_arg).await?;
+        let final_ref = if policy.fault == CommitPublishFault::FinalVerify {
+            Err(CommitPublishError::Timeout)
+        } else {
+            publish.optional_oid(&target_ref_arg).await
+        };
+        let final_ref = match final_ref {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(partial_after_write(
+                    &mut report,
+                    &intent_path,
+                    &mut intent,
+                    "发布后最终核验查询失败，ref 与 index 状态未知",
+                ));
+            }
+        };
         if final_ref.as_deref() != Some(commit_oid.as_str()) {
             report.stage = CommitPublishStage::PartialNeedsRecovery;
             report.index.state = CommitIndexInstallState::Failed;
@@ -3617,8 +3660,20 @@ impl GitProbe {
             return Err(CommitPublishError::PartialNeedsRecovery(Box::new(report)));
         }
 
+        let completed_persist = if policy.fault == CommitPublishFault::FinalIntentPersist {
+            Err(io::Error::other("注入的完成阶段 Intent 持久化失败"))
+        } else {
+            persist_stage(&intent_path, &mut intent, CommitPublishStage::Completed)
+        };
+        if completed_persist.is_err() {
+            return Err(partial_after_write(
+                &mut report,
+                &intent_path,
+                &mut intent,
+                "完成阶段 Intent 未能持久化，需要按 Intent 核验",
+            ));
+        }
         report.stage = CommitPublishStage::Completed;
-        let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::Completed);
         // 完成后 Intent 使命结束；只清理状态目录，不碰 ref、主 index 或工作树。
         cleanup_publish_artifacts(&work, &successor_path);
         Ok(report)
@@ -4332,6 +4387,25 @@ fn persist_stage(
 ) -> io::Result<()> {
     intent.stage = stage;
     write_synced(path, &encode_intent(intent))
+}
+
+/// Git 发布/写入副作用已开始后的失败统一收口为部分完成/未知：
+/// 保留 Intent、备份与后继 index 候选，绝不报告“未发布”或清理恢复产物。
+fn partial_after_write(
+    report: &mut CommitPublishReport,
+    intent_path: &Path,
+    intent: &mut CommitPublishIntent,
+    detail: &'static str,
+) -> CommitPublishError {
+    report.stage = CommitPublishStage::PartialNeedsRecovery;
+    report.index.detail = Some(detail.to_owned());
+    report.intent_path = Some(intent_path.to_path_buf());
+    let _ = persist_stage(
+        intent_path,
+        intent,
+        CommitPublishStage::PartialNeedsRecovery,
+    );
+    CommitPublishError::PartialNeedsRecovery(Box::new(report.clone()))
 }
 
 /// Intent 的确定性文本编码：二进制字段用十六进制，便于人工审阅与后续恢复切片解析。
