@@ -51,8 +51,8 @@ description: 多人或多 Agent 分工、核验任务书、处置阻塞及回收
 
 ### 工作树完工与过期清理
 
-- **完工即清**：任务合入 `main`、工作树干净、分支差异已完全吸收且关联子会话已归档无活动进程后，按用户授权边界及时执行 `git worktree remove <path>`（连同树内独立 `target/` 释放磁盘）与 `git branch -d <branch>`，并复核 `git worktree list`。安全删除失败时立即上报。
-- **过期清理**：定期盘点已过期、被替代、关联任务已关闭或长时间闲置的旧工作树与失联记录。先核验无未合并重要改动、无未提交脏文件且无活动构建/代理进程占用，再按授权边界清理过期工作树（`git worktree remove` / `git worktree prune`）及闲置构建缓存（优先使用 `scripts/clean-targets.ps1`，保留主仓 `target/preview-evidence/`），及时释放磁盘空间。
-- **安全红线**：遇到脏工作树、未合并提交、受保护分支或活动进程占用时停止清理并上报裁决，禁止静默强删或使用 `-D` / `--force`。
+- **完工即清（免审批）**：任务合入 `main`、工作树干净、分支差异已完全吸收且关联子会话已归档无活动进程后，直接执行 `git worktree remove <path>`（连同树内独立 `target/` 释放磁盘）与 `git branch -d <branch>`，并复核 `git worktree list`。安全删除失败时立即上报。
+- **过期清理（免审批）**：定期盘点已过期、被替代、关联任务已关闭或失联的旧工作树及其树内 `target/`。核验无未合并重要改动、无未提交脏文件且无活动构建/代理进程占用后，直接清理过期工作树目录、`target/` 与失联记录（`git worktree remove` / `git worktree prune` / `scripts/clean-targets.ps1`，保留主仓 `target/preview-evidence/`），及时释放磁盘空间。
+- **保留红线**：清理已完工或过期工作树及其树内 `target/` 属用户预授权操作，不受高危审批停点约束；但遇到脏工作树、未合并提交、受保护分支、主仓保护目录或活动进程占用时仍必须暂停并上报裁决，禁止静默强删或使用 `-D` / `--force`。
 
 停止进程前核对 PID、出生时间、路径、端口和所有权。保护用户守护进程和活动构建，清理闲置 target 前先确认范围与授权。
