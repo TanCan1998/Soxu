@@ -75,9 +75,6 @@ impl WorkbenchShell {
                 ),
                 RequestOutcome::TransportLocalized(info)
                 | RequestOutcome::FailedLocalized(info) => {
-                    if transport_uncertain {
-                        self.query_git_operation_status(resolution.context.as_ref(), cx);
-                    }
                     let error = info.current_error();
                     let text = crate::i18n::LocalizedErrorText::new(
                         info.summary.clone(),
@@ -85,28 +82,31 @@ impl WorkbenchShell {
                     );
                     self.on_request_failed_ui(
                         resolution.kind,
-                        resolution.context,
+                        resolution.context.clone(),
                         Some(&resolution.request_id),
                         &error,
                         &text,
                         cx,
                     );
                     self.report_ui_failure(quiet, resolution.kind, &info, cx);
-                }
-                RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
                     if transport_uncertain {
                         self.query_git_operation_status(resolution.context.as_ref(), cx);
                     }
+                }
+                RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
                     let error = localized_actionable_error(&error);
                     self.on_request_failed(
                         resolution.kind,
-                        resolution.context,
+                        resolution.context.clone(),
                         Some(&resolution.request_id),
                         &error,
                         cx,
                     );
                     // 外部/协议错误字段逐字保留；仅 UI 标题与分隔符随语言切换。
                     self.report_external_failure(quiet, resolution.kind, &error, cx);
+                    if transport_uncertain {
+                        self.query_git_operation_status(resolution.context.as_ref(), cx);
+                    }
                 }
             }
         }
@@ -188,6 +188,24 @@ impl WorkbenchShell {
                 crate::i18n::LocalizedArg::Raw(error.summary_zh.trim().to_owned()),
                 crate::i18n::LocalizedArg::Raw(error.remediation_zh.trim().to_owned()),
             ),
+            FailureOrigin::Ui(text)
+                if redact_git
+                    && (redact_export_text(&text.summary_source.render(), redact_home)
+                        != text.summary_source.render()
+                        || redact_export_text(&text.remediation_source.render(), redact_home)
+                            != text.remediation_source.render()) =>
+            {
+                copy::error_detail_args(
+                    crate::i18n::LocalizedArg::Raw(redact_export_text(
+                        &text.summary_source.render(),
+                        redact_home,
+                    )),
+                    crate::i18n::LocalizedArg::Raw(redact_export_text(
+                        &text.remediation_source.render(),
+                        redact_home,
+                    )),
+                )
+            }
             FailureOrigin::Ui(text) => copy::error_detail_source(
                 text.summary_source.clone(),
                 text.remediation_source.clone(),

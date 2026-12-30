@@ -34,7 +34,7 @@ pub(super) fn render(
     if data.execution.is_some() {
         return column
             .child(note_line(data.message(), palette))
-            .child(render_preview(data, palette))
+            .child(render_preview(data, palette, context.redact_home))
             .child(render_footer(data, context, palette, hooks));
     }
     column = column.child(render_types(data, palette, hooks));
@@ -88,7 +88,7 @@ pub(super) fn render(
     );
     column = column.child(render_files(data, palette, hooks));
     column = column.child(render_gate(data, palette));
-    column = column.child(render_preview(data, palette));
+    column = column.child(render_preview(data, palette, context.redact_home));
     column.child(render_footer(data, context, palette, hooks))
 }
 
@@ -256,7 +256,7 @@ fn render_gate(data: &CommitData, palette: &Palette) -> Div {
     )
 }
 
-fn render_preview(data: &CommitData, palette: &Palette) -> Div {
+fn render_preview(data: &CommitData, palette: &Palette, redact_home: bool) -> Div {
     match &data.preview {
         Load::Idle => note_line(e2::COMMIT_PLAN_IDLE, palette),
         Load::Loading => note_line(e2::COMMIT_PLAN_LOADING, palette),
@@ -291,7 +291,10 @@ fn render_preview(data: &CommitData, palette: &Palette) -> Div {
                         div()
                             .text_size(px(typography::TEXT_MICRO_PX))
                             .text_color(palette.semantic_warning)
-                            .child(e2::plan_blocker(&blocker.summary)),
+                            .child(e2::plan_blocker(&crate::shell::redact_export_text(
+                                &blocker.summary,
+                                redact_home,
+                            ))),
                     );
                 }
                 block = block.child(list);

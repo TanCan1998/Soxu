@@ -372,6 +372,16 @@ impl WorkbenchShell {
         }
         let generation = self.overlay_host.read(cx).connection_generation();
         match context {
+            RequestContext::GitOperationStatus { query, .. } => {
+                self.active_workspace_id().as_ref() != Some(&query.workspace_id)
+                    || (query.session_id.is_some()
+                        && self
+                            .active_workspace_session()
+                            .as_ref()
+                            .map(|(_, session)| session)
+                            != query.session_id.as_ref())
+                    || !self.overlay_host.read(cx).current_git_status(Some(context))
+            }
             RequestContext::DiffList {
                 generation: request_generation,
                 ..

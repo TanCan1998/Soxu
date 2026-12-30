@@ -354,6 +354,7 @@ pub enum RequestContext {
     },
     /// 原生历史动作：条目、动作种类与握手代次（陈旧响应回校验）。
     NativeHistoryAction {
+        workspace_id: Option<String>,
         entry_id: String,
         action: NativeHistoryAction,
         generation: u64,
@@ -377,6 +378,7 @@ pub enum RequestContext {
     /// 回退执行：预演的 `operation_id` 与计划摘要（票据只能用于同一计划）。
     RewindExecute {
         workspace_id: String,
+        session_id: String,
         operation_id: String,
         plan_digest: String,
         generation: u64,
@@ -397,7 +399,11 @@ pub enum RequestContext {
         generation: u64,
     },
     /// 按操作标识回查写入结果，不重发写操作。
-    GitOperationStatus(soxu_protocol::GitOperationStatusQuery),
+    GitOperationStatus {
+        query: soxu_protocol::GitOperationStatusQuery,
+        generation: u64,
+        revision: u64,
+    },
     /// 配对载荷：发起时的传输模式。
     PairingOffer {
         transport: soxu_protocol::PairingTransportMode,

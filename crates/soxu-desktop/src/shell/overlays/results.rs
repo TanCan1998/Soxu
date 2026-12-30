@@ -29,6 +29,7 @@ impl OverlayHost {
             entry_id,
             action,
             generation,
+            ..
         }) = context
         else {
             return false;
@@ -65,6 +66,7 @@ impl OverlayHost {
             entry_id,
             action,
             generation,
+            ..
         }) = context
         else {
             return None;
@@ -175,6 +177,7 @@ impl OverlayHost {
             }
             Some(RequestContext::RewindExecute {
                 workspace_id,
+                session_id,
                 operation_id,
                 plan_digest,
                 generation: request_generation,
@@ -184,6 +187,7 @@ impl OverlayHost {
                         id == operation_id && epoch == request_generation
                     })
                     && self.rewind.workspace_id.as_ref() == Some(workspace_id)
+                    && self.rewind.session_id.as_ref() == Some(session_id)
                     && self.rewind.is_acknowledged()
                     && self.rewind.preview.ready().is_some_and(|plan| {
                         plan.workspace_id == *workspace_id
@@ -196,6 +200,37 @@ impl OverlayHost {
     }
 
     /// 结算提交/回退执行响应：校验连接代次与计划身份，成功清空错误，失败安全脱敏。
+    /// 回查只属于发起时的弹窗、连接与草稿代次；重新预演会推进 revision。
+    pub(in crate::shell) fn current_git_status(&self, context: Option<&RequestContext>) -> bool {
+        let Some(RequestContext::GitOperationStatus {
+            query,
+            generation,
+            revision,
+        }) = context
+        else {
+            return false;
+        };
+        if *generation != self.connection_generation() || !self.context.connected {
+            return false;
+        }
+        match query.kind {
+            soxu_protocol::GitOperationKind::StructuredCommit => {
+                self.open_modal() == Some(ModalKind::Commit)
+                    && self.commit.workspace_id.as_ref() == Some(&query.workspace_id)
+                    && self.commit.revision == *revision
+                    && self.commit.execution.is_none()
+            }
+            soxu_protocol::GitOperationKind::Rewind => {
+                self.open_modal() == Some(ModalKind::Rewind)
+                    && self.rewind.workspace_id.as_ref() == Some(&query.workspace_id)
+                    && self.rewind.session_id == query.session_id
+                    && self.rewind.revision == *revision
+                    && self.rewind.execution.is_none()
+            }
+            _ => false,
+        }
+    }
+
     fn release_git_execution(&mut self, context: Option<&RequestContext>) {
         if self.current_git_execute_request(context) {
             match context {
@@ -430,16 +465,28 @@ impl OverlayHost {
                 };
             }
             (PendingRequestKind::GitOperationStatus, RpcResultData::GitOperationStatus(record)) => {
-                if let Some(RequestContext::GitOperationStatus(query)) = context
+                if self.current_git_status(context)
+                    && let Some(RequestContext::GitOperationStatus { query, .. }) = context
                     && let soxu_protocol::GitOperationLookup::OperationId { operation_id } =
                         &query.lookup
                     && &record.operation_id == operation_id
                     && record.workspace_id == query.workspace_id
+                    && record.session_id == query.session_id
                     && record.stage.kind() == query.kind
-                    && self.commit.workspace_id.as_ref() == Some(&query.workspace_id)
                 {
-                    self.commit.error = Some(record.summary.clone());
-                    self.commit.error_source = None;
+                    let summary =
+                        redact_export_text(record.summary.trim(), self.context.redact_home);
+                    match query.kind {
+                        soxu_protocol::GitOperationKind::StructuredCommit => {
+                            self.commit.error = Some(summary);
+                            self.commit.error_source = None;
+                        }
+                        soxu_protocol::GitOperationKind::Rewind => {
+                            self.rewind.error = Some(summary);
+                            self.rewind.error_source = None;
+                        }
+                        _ => {}
+                    }
                 }
             }
             (
@@ -521,7 +568,28 @@ impl OverlayHost {
         {
             return true;
         }
+        if kind == PendingRequestKind::GitOperationStatus && !self.current_git_status(context) {
+            return false;
+        }
         match kind {
+            PendingRequestKind::GitOperationStatus => {
+                let Some(RequestContext::GitOperationStatus { query, .. }) = context else {
+                    return false;
+                };
+                let safe = redact_export_text(message, self.context.redact_home);
+                let safe_source = (safe == message).then(|| source.cloned()).flatten();
+                match query.kind {
+                    soxu_protocol::GitOperationKind::StructuredCommit => {
+                        self.commit.error = Some(safe);
+                        self.commit.error_source = safe_source;
+                    }
+                    soxu_protocol::GitOperationKind::Rewind => {
+                        self.rewind.error = Some(safe);
+                        self.rewind.error_source = safe_source;
+                    }
+                    _ => return false,
+                }
+            }
             PendingRequestKind::EnvironmentDiagnostics => {
                 self.inspector.last_diagnostics_completed = Some(cx.background_executor().now());
                 self.inspector.diagnostics = match source {
@@ -540,6 +608,7 @@ impl OverlayHost {
                     entry_id,
                     action,
                     generation,
+                    ..
                 }) = context
                 {
                     self.inspector

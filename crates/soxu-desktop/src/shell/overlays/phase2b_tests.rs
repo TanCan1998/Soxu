@@ -754,3 +754,139 @@ fn phase2b_request_contexts_carry_generation() {
     };
     let _ = StateSnapshot::default();
 }
+
+#[gpui::test]
+fn rewind_transport_uncertainty_queries_status_and_rejects_old_connection(cx: &mut TestAppContext) {
+    let (handle, mut next) = mount(cx);
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.daemon.status = online_with(&[DaemonFeature::GitWrite]);
+            let mut snapshot = crate::shell::tests::refresh_fixture("session-1");
+            snapshot.sessions[0].target = soxu_protocol::SessionTarget::Workspace {
+                workspace_id: "workbench".into(),
+            };
+            shell
+                .state
+                .tabs
+                .open(crate::ui::tabs::SessionTab::from_summary(
+                    &snapshot.sessions[0],
+                ));
+            shell
+                .daemon
+                .projection
+                .apply_snapshot(std::sync::Arc::new(snapshot));
+            dirty_workspace(shell, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Rewind), window, cx);
+            shell.overlay_host.update(cx, |host, _| {
+                host.rewind.set_target(Some(("workbench", "session-1")));
+                host.rewind.select("cp-1");
+                host.rewind.preview = Load::Ready(rewind_plan("workbench", "session-1"));
+                assert!(host.rewind.acknowledge());
+            });
+            shell.execute_rewind(window, cx);
+        })
+        .expect("发送回退");
+    let sent = std::iter::from_fn(&mut next).find(|request| matches!(&request.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::ExecuteRewind(_)))).expect("回退请求");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Response {
+                    request_id: sent.request_id,
+                    outcome: RequestOutcome::Transport(Box::new(crate::daemon::transport_error(
+                        "网络失败",
+                        "回查",
+                    ))),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("传输不确定");
+    let status = std::iter::from_fn(&mut next).find(|request| matches!(&request.operation, WorkerRequest::Rpc(command) if matches!(command.as_ref(), RpcCommand::GetGitOperationStatus(query) if query.kind == soxu_protocol::GitOperationKind::Rewind && query.session_id.as_deref() == Some("session-1")))).expect("回退必须按操作与会话回查");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell
+                .overlay_host
+                .update(cx, |host, cx| host.begin_connection(cx));
+            let mut record = git_record(
+                "op-rewind",
+                "workbench",
+                GitOperationStage::Rewind(RewindStage::Completed),
+                "迟到状态",
+            );
+            record.session_id = Some("session-1".into());
+            shell.apply_daemon_update(
+                response(status, RpcResultData::GitOperationStatus(record)),
+                window,
+                cx,
+            );
+            assert!(shell.overlay_host.read(cx).rewind.error.is_none());
+        })
+        .expect("旧连接回查不得覆盖新状态");
+}
+
+#[gpui::test]
+fn git_status_projects_external_text_for_both_privacy_modes(cx: &mut TestAppContext) {
+    let (handle, _) = mount(cx);
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.daemon.status = online_with(&[DaemonFeature::GitWrite]);
+            dirty_workspace(shell, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Commit), window, cx);
+            seed_commit(shell, cx);
+            shell.overlay_host.update(cx, |host, cx| {
+                let query = soxu_protocol::GitOperationStatusQuery {
+                    workspace_id: "workbench".into(),
+                    session_id: None,
+                    kind: soxu_protocol::GitOperationKind::StructuredCommit,
+                    lookup: soxu_protocol::GitOperationLookup::OperationId {
+                        operation_id: GitOperationId("op-commit".into()),
+                    },
+                };
+                let context = RequestContext::GitOperationStatus {
+                    query,
+                    generation: host.connection_generation(),
+                    revision: host.commit.revision,
+                };
+                for redact_home in [true, false] {
+                    host.context.redact_home = redact_home;
+                    for (summary, forbidden) in [
+                        (
+                            &format!("https://fixture:{}@example.invalid/path", "fixture-value"),
+                            "fixture-value",
+                        ),
+                        (&"连接 192.168.0.42".to_owned(), "192.168.0.42"),
+                        (
+                            &["/home", "fixture", "project"].join("/"),
+                            "fixture/project",
+                        ),
+                    ] {
+                        let record = git_record(
+                            "op-commit",
+                            "workbench",
+                            GitOperationStage::StructuredCommit(CommitStage::Completed),
+                            summary,
+                        );
+                        assert!(host.apply_result(
+                            PendingRequestKind::GitOperationStatus,
+                            Some(&context),
+                            &RpcResultData::GitOperationStatus(record),
+                            cx
+                        ));
+                        let text = host.commit.error.as_deref().expect("状态回填");
+                        assert_eq!(text, crate::shell::redact_export_text(summary, redact_home));
+                        assert_eq!(
+                            text.contains(forbidden),
+                            !redact_home && summary.starts_with("/home/")
+                        );
+                    }
+                }
+                host.commit.invalidate();
+                assert!(
+                    !host.current_git_status(Some(&context)),
+                    "换草稿后状态回查失效"
+                );
+            });
+        })
+        .expect("双态隐私投影");
+}

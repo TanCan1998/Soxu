@@ -160,9 +160,10 @@ impl super::super::WorkbenchShell {
             );
             return;
         }
+        let workspace_id = self.active_workspace_id();
         let action_request = soxu_protocol::NativeHistoryActionRequest {
             entry_id: handle,
-            workspace_id: self.active_workspace_id(),
+            workspace_id: workspace_id.clone(),
             title: None,
         };
         let (kind, command) = match action {
@@ -179,6 +180,7 @@ impl super::super::WorkbenchShell {
             kind,
             command,
             Some(RequestContext::NativeHistoryAction {
+                workspace_id,
                 entry_id: entry_id.to_owned(),
                 action,
                 generation,
@@ -602,29 +604,60 @@ impl super::super::WorkbenchShell {
         context: Option<&RequestContext>,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(RequestContext::CommitExecute {
-            workspace_id,
-            operation_id,
-            ..
-        }) = context
-        else {
-            return;
+        use soxu_protocol::{
+            GitOperationId, GitOperationKind, GitOperationLookup, GitOperationStatusQuery,
         };
-        if self.active_workspace_id().as_ref() != Some(workspace_id) || self.connection.is_none() {
-            return;
-        }
-        let query = soxu_protocol::GitOperationStatusQuery {
+        let host = self.overlay_host.read(cx);
+        let (workspace_id, session_id, operation_id, generation, kind, revision) = match context {
+            Some(RequestContext::CommitExecute {
+                workspace_id,
+                operation_id,
+                generation,
+                ..
+            }) => (
+                workspace_id,
+                None,
+                operation_id,
+                generation,
+                GitOperationKind::StructuredCommit,
+                host.commit.revision,
+            ),
+            Some(RequestContext::RewindExecute {
+                workspace_id,
+                session_id,
+                operation_id,
+                generation,
+                ..
+            }) => (
+                workspace_id,
+                Some(session_id.clone()),
+                operation_id,
+                generation,
+                GitOperationKind::Rewind,
+                host.rewind.revision,
+            ),
+            _ => return,
+        };
+        let query = GitOperationStatusQuery {
             workspace_id: workspace_id.clone(),
-            session_id: None,
-            kind: soxu_protocol::GitOperationKind::StructuredCommit,
-            lookup: soxu_protocol::GitOperationLookup::OperationId {
-                operation_id: soxu_protocol::GitOperationId(operation_id.clone()),
+            session_id,
+            kind,
+            lookup: GitOperationLookup::OperationId {
+                operation_id: GitOperationId(operation_id.clone()),
             },
         };
+        let context = RequestContext::GitOperationStatus {
+            query: query.clone(),
+            generation: *generation,
+            revision,
+        };
+        if self.connection.is_none() || self.context_is_stale(&context, cx) {
+            return;
+        }
         self.send_request_with_context(
             PendingRequestKind::GitOperationStatus,
-            RpcCommand::GetGitOperationStatus(query.clone()),
-            Some(RequestContext::GitOperationStatus(query)),
+            RpcCommand::GetGitOperationStatus(query),
+            Some(context),
             cx,
         );
     }

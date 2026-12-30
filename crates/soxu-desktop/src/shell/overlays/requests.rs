@@ -151,6 +151,7 @@ impl OverlayHost {
             RpcCommand::ExecuteRewind(ticket),
             RequestContext::RewindExecute {
                 workspace_id: plan.workspace_id.clone(),
+                session_id: plan.session_id.clone(),
                 operation_id: plan.operation_id.0.clone(),
                 plan_digest: plan.plan_digest.clone(),
                 generation: self.connection_generation(),

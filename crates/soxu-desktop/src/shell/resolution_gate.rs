@@ -26,8 +26,29 @@ impl WorkbenchShell {
                 .overlay_host
                 .read(cx)
                 .current_git_execute_request(context),
+            PendingRequestKind::GitOperationStatus => {
+                context.is_none_or(|context| self.context_is_stale(context, cx))
+            }
             PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork => {
-                !self.overlay_host.read(cx).current_history_action(context)
+                let current = self.overlay_host.read(cx).current_history_action(context);
+                if current
+                    && let Some(RequestContext::NativeHistoryAction {
+                        workspace_id,
+                        entry_id,
+                        action,
+                        generation,
+                    }) = context
+                    && *workspace_id != self.active_workspace_id()
+                {
+                    self.overlay_host.update(cx, |host, cx| {
+                        host.inspector_mut()
+                            .finish_history_action(entry_id, *action, *generation);
+                        cx.notify();
+                    });
+                    true
+                } else {
+                    !current
+                }
             }
             PendingRequestKind::PairingOffer => {
                 let stale = self.daemon.status.state != ConnectionState::Online

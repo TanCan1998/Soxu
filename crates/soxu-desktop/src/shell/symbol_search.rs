@@ -136,6 +136,13 @@ impl WorkbenchShell {
         if self.symbol_search.generation != generation {
             return;
         }
+        if self.symbol_search.connection_generation
+            != self.overlay_host.read(cx).connection_generation()
+            || self.symbol_search.workspace_id != self.active_workspace_id()
+        {
+            self.sync_symbol_search_state(cx);
+            return;
+        }
         let Some(query) = self.symbol_search.pending_query.take() else {
             return;
         };
@@ -184,10 +191,12 @@ impl WorkbenchShell {
         else {
             return;
         };
-        if *generation != self.symbol_search.generation
+        if self.symbol_search.connection_generation
+            != self.overlay_host.read(cx).connection_generation()
+            || self.active_workspace_id().as_deref() != Some(workspace_id.as_str())
+            || *generation != self.symbol_search.generation
             || self.symbol_search.in_flight.as_ref() != Some(&(query.clone(), *generation))
             || self.symbol_search.workspace_id.as_deref() != Some(workspace_id.as_str())
-            || self.active_workspace_id().as_deref() != Some(workspace_id.as_str())
         {
             return;
         }
@@ -225,7 +234,10 @@ impl WorkbenchShell {
         else {
             return;
         };
-        if *generation != self.symbol_search.generation
+        if self.symbol_search.connection_generation
+            != self.overlay_host.read(cx).connection_generation()
+            || self.active_workspace_id().as_deref() != Some(workspace_id.as_str())
+            || *generation != self.symbol_search.generation
             || self.symbol_search.in_flight.as_ref() != Some(&(query.clone(), *generation))
             || self.symbol_search.workspace_id.as_deref() != Some(workspace_id.as_str())
         {

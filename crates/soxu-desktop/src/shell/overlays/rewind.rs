@@ -35,7 +35,7 @@ pub(super) fn render(
     ));
     if data.execution.is_some() {
         return column
-            .child(render_preview(data, palette, hooks))
+            .child(render_preview(data, palette, hooks, context.redact_home))
             .child(render_footer(data, context, palette, hooks));
     }
     column = column.child(render_scopes(data, hooks));
@@ -48,7 +48,7 @@ pub(super) fn render(
             palette,
         ))
     };
-    column = column.child(render_preview(data, palette, hooks));
+    column = column.child(render_preview(data, palette, hooks, context.redact_home));
     column.child(render_footer(data, context, palette, hooks))
 }
 
@@ -147,7 +147,7 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
     }
 }
 
-fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
+fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks, redact_home: bool) -> Div {
     match &data.preview {
         Load::Idle => note_line(e2::REWIND_PLAN_IDLE, palette),
         Load::Loading => note_line(e2::REWIND_PLAN_LOADING, palette),
@@ -189,7 +189,10 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
                     div()
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.semantic_warning)
-                        .child(e2::plan_blocker(&blocker.summary)),
+                        .child(e2::plan_blocker(&crate::shell::redact_export_text(
+                            &blocker.summary,
+                            redact_home,
+                        ))),
                 );
             }
             for change in plan.worktree_changes.iter().take(8) {
