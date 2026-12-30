@@ -11,8 +11,29 @@ use soxu_protocol::{
     NativeHistoryActionRequest, PermissionLevel, QuickChatSummary, RpcResultData, SessionSummary,
     SessionTarget, TurnLifecycleState, WorkspaceBucket,
 };
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use uuid::Uuid;
+
+/// 内容前段指纹上限：与驱动历史发现读取上限一致，避免为历史列表做无界磁盘读取。
+const SOURCE_FINGERPRINT_PREFIX_BYTES: u64 = 256 * 1024;
+
+/// 原生历史源文件指纹：大小、修改时间、平台文件身份与内容前段 SHA-256。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SourceFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+    identity: Option<(u64, u64)>,
+    digest: [u8; 32],
+}
+
+impl SourceFingerprint {
+    /// 重新读取磁盘现场并比对指纹；任何缺失、替换、链接或内容变化均视为失效。
+    pub(super) fn matches_source(&self, path: &Path) -> bool {
+        capture_source_fingerprint(path).is_some_and(|current| current == *self)
+    }
+}
 
 /// 进程内已签发历史句柄对应的内部绑定（绝不跨线缆）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +46,87 @@ pub(super) struct HistoryEntryHandle {
     pub source: PathBuf,
     pub title: String,
     pub can_fork: bool,
+    pub fingerprint: SourceFingerprint,
+}
+
+fn metadata_is_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn metadata_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // 稳定元数据：创建时间与最后写入时间；替换文件会改变该组合。
+        Some((metadata.creation_time(), metadata.last_write_time()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+/// 捕获历史源文件指纹；符号链接、重解析点、非普通文件或读取期间被改写均拒绝。
+pub(super) fn capture_source_fingerprint(path: &Path) -> Option<SourceFingerprint> {
+    let before = std::fs::symlink_metadata(path).ok()?;
+    if !before.is_file() || metadata_is_link(&before) {
+        return None;
+    }
+    let len = before.len();
+    let modified = before.modified().ok();
+    let identity = metadata_identity(&before);
+    let file = std::fs::File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file()
+        || metadata_is_link(&opened)
+        || opened.len() != len
+        || opened.modified().ok() != modified
+        || metadata_identity(&opened) != identity
+    {
+        return None;
+    }
+    let mut prefix =
+        Vec::with_capacity(usize::try_from(len.min(SOURCE_FINGERPRINT_PREFIX_BYTES)).unwrap_or(0));
+    file.take(SOURCE_FINGERPRINT_PREFIX_BYTES)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    // 读取后再次核对路径元数据，避免把并发改写中的混合内容记为稳定指纹。
+    let after = std::fs::symlink_metadata(path).ok()?;
+    if !after.is_file()
+        || metadata_is_link(&after)
+        || after.len() != len
+        || after.modified().ok() != modified
+        || metadata_identity(&after) != identity
+    {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"soxu-native-history-source-v1\0");
+    hasher.update(len.to_le_bytes());
+    hasher.update((prefix.len() as u64).to_le_bytes());
+    hasher.update(&prefix);
+    let digest: [u8; 32] = hasher.finalize().into();
+    Some(SourceFingerprint {
+        len,
+        modified,
+        identity,
+        digest,
+    })
 }
 
 /// SQLite 内部原生绑定：恢复或分叉模式及驱动使用的选择器。
@@ -157,7 +259,7 @@ impl DaemonState {
         let handle = self
             .discovery
             .native_handle(request.entry_id.as_str())
-            .filter(|handle| handle.source.is_file())
+            .filter(|handle| handle.fingerprint.matches_source(&handle.source))
             .ok_or_else(|| {
                 history_action_error(
                     ErrorCode::NotFound,

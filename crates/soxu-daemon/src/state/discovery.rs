@@ -1,7 +1,9 @@
 //! 只读环境发现与原生历史的脱敏 RPC 投影。
 
 use super::DaemonState;
-use super::native_history::{HistoryEntryHandle, history_handle_id, verified_history_directory};
+use super::native_history::{
+    HistoryEntryHandle, capture_source_fingerprint, history_handle_id, verified_history_directory,
+};
 use super::privacy::{safe_history_text, safe_project_name};
 use crate::native_discovery::{discover_driver, probe_version};
 use chrono::{DateTime, Utc};
@@ -13,7 +15,7 @@ use soxu_protocol::{
     SkillDiagnostics, SkillRouteMode,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     net::TcpStream,
@@ -30,8 +32,15 @@ const GATEWAY_TIMEOUT: Duration = Duration::from_millis(250);
 const DEFAULT_HISTORY_LIMIT: u32 = 100;
 const MAX_HISTORY_LIMIT: u32 = 200;
 const MAX_QUERY_BYTES: usize = 256;
+/// 进程内历史句柄表硬上限：防止长期扫描/异常目录导致内存无界增长。
+const MAX_NATIVE_HANDLES: usize = 4096;
 
 type ReadEnvironment = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
+struct CachedNativeHandle {
+    handle: HistoryEntryHandle,
+    generation: u64,
+}
 
 pub(super) struct DiscoverySources {
     magpie_config_dir: Option<PathBuf>,
@@ -39,8 +48,9 @@ pub(super) struct DiscoverySources {
     workers: Arc<Semaphore>,
     next_catalog_generation: AtomicU64,
     applied_catalog_generation: Mutex<u64>,
+    next_handle_generation: AtomicU64,
     /// 已签发的不透明历史句柄 → 内部原生绑定。仅在进程内使用，绝不回显原始路径。
-    native_handles: Mutex<HashMap<String, HistoryEntryHandle>>,
+    native_handles: Mutex<HashMap<String, CachedNativeHandle>>,
 }
 
 impl Default for DiscoverySources {
@@ -51,6 +61,7 @@ impl Default for DiscoverySources {
             workers: Arc::new(Semaphore::new(2)),
             next_catalog_generation: AtomicU64::new(1),
             applied_catalog_generation: Mutex::new(0),
+            next_handle_generation: AtomicU64::new(1),
             native_handles: Mutex::new(HashMap::new()),
         }
     }
@@ -408,12 +419,15 @@ impl DiscoverySources {
             .unwrap_or(DEFAULT_HISTORY_LIMIT)
             .clamp(1, MAX_HISTORY_LIMIT) as usize;
         let mut result = NativeHistoryListed::default();
+        let mut scanned_agents: Vec<&'static str> = Vec::new();
+        let mut fresh_handles: Vec<HistoryEntryHandle> = Vec::new();
         for kind in NativeCliKind::ALL {
             if !kind.capabilities().discover_history
                 || agent.is_some_and(|agent| agent != kind.binary_name())
             {
                 continue;
             }
+            scanned_agents.push(kind.binary_name());
             let Some(root) = self.history_root(kind)? else {
                 continue;
             };
@@ -421,10 +435,6 @@ impl DiscoverySources {
                 .map_err(|_| discovery_error(ErrorCode::InternalError, "读取原生历史目录失败"))?;
             result.skipped += listing.skipped;
             result.limited |= listing.limited;
-            let mut handles = self
-                .native_handles
-                .lock()
-                .map_err(|_| discovery_error(ErrorCode::InternalError, "历史句柄表不可用"))?;
             for entry in listing.entries {
                 let Some(handle) = history_handle_for(&entry) else {
                     result.skipped += 1;
@@ -434,7 +444,7 @@ impl DiscoverySources {
                 let summary = history_summary(entry, &self.get_env, trusted, &entry_id);
                 let mut handle = handle;
                 handle.title = summary.title.clone();
-                handles.insert(entry_id, handle);
+                fresh_handles.push(handle);
                 if query.is_empty()
                     || summary.title.to_lowercase().contains(&query)
                     || summary.entry_id.to_lowercase().contains(&query)
@@ -447,6 +457,7 @@ impl DiscoverySources {
                 }
             }
         }
+        self.store_scanned_handles(&scanned_agents, fresh_handles)?;
         result.entries.sort_unstable_by(|a, b| {
             b.updated_at
                 .cmp(&a.updated_at)
@@ -461,20 +472,26 @@ impl DiscoverySources {
     /// 按不透明句柄解析内部历史绑定；进程中未命中时重新扫描 trusted 历史根补齐。
     pub(super) fn native_handle(&self, entry_id: &str) -> Option<HistoryEntryHandle> {
         if let Ok(handles) = self.native_handles.lock()
-            && let Some(handle) = handles.get(entry_id)
+            && let Some(cached) = handles.get(entry_id)
         {
-            return Some(handle.clone());
+            return Some(cached.handle.clone());
         }
         self.rescan_native_handles();
-        self.native_handles.lock().ok()?.get(entry_id).cloned()
+        self.native_handles
+            .lock()
+            .ok()?
+            .get(entry_id)
+            .map(|cached| cached.handle.clone())
     }
 
     fn rescan_native_handles(&self) {
         let mut discovered = Vec::new();
+        let mut scanned_agents: Vec<&'static str> = Vec::new();
         for kind in NativeCliKind::ALL {
             if !kind.capabilities().discover_history {
                 continue;
             }
+            scanned_agents.push(kind.binary_name());
             let Ok(Some(root)) = self.history_root(kind) else {
                 continue;
             };
@@ -483,11 +500,35 @@ impl DiscoverySources {
             };
             discovered.extend(listing.entries.iter().filter_map(history_handle_for));
         }
-        if let Ok(mut handles) = self.native_handles.lock() {
-            for handle in discovered {
-                handles.insert(handle.entry_id.clone(), handle);
-            }
+        let _ = self.store_scanned_handles(&scanned_agents, discovered);
+    }
+
+    /// 以单次扫描代次原子替换已扫描驱动的句柄：消失条目被清理，其他驱动条目保留，
+    /// 超出硬上限时按最旧代次驱逐。
+    fn store_scanned_handles(
+        &self,
+        scanned_agents: &[&str],
+        fresh: Vec<HistoryEntryHandle>,
+    ) -> Result<(), ActionableError> {
+        let generation = self.next_handle_generation.fetch_add(1, Ordering::Relaxed);
+        let fresh_ids: HashSet<String> =
+            fresh.iter().map(|handle| handle.entry_id.clone()).collect();
+        let mut handles = self
+            .native_handles
+            .lock()
+            .map_err(|_| discovery_error(ErrorCode::InternalError, "历史句柄表不可用"))?;
+        handles.retain(|entry_id, cached| {
+            !scanned_agents.contains(&cached.handle.agent_id.as_str())
+                || fresh_ids.contains(entry_id)
+        });
+        for handle in fresh {
+            handles.insert(
+                handle.entry_id.clone(),
+                CachedNativeHandle { handle, generation },
+            );
         }
+        enforce_native_handle_bound(&mut handles);
+        Ok(())
     }
 
     fn history_root(&self, kind: NativeCliKind) -> Result<Option<PathBuf>, ActionableError> {
@@ -599,6 +640,24 @@ fn unregistered_project_is_private(cwd: &Path, homes: &[PathBuf]) -> bool {
     false
 }
 
+fn enforce_native_handle_bound(handles: &mut HashMap<String, CachedNativeHandle>) {
+    while handles.len() > MAX_NATIVE_HANDLES {
+        let Some(victim) = handles
+            .iter()
+            .min_by(|left, right| {
+                left.1
+                    .generation
+                    .cmp(&right.1.generation)
+                    .then_with(|| left.0.cmp(right.0))
+            })
+            .map(|(entry_id, _)| entry_id.clone())
+        else {
+            break;
+        };
+        handles.remove(&victim);
+    }
+}
+
 fn history_handle_for(entry: &HistoryEntry) -> Option<HistoryEntryHandle> {
     let selector = if entry.kind == NativeCliKind::Pi {
         entry.source.to_str()?.to_owned()
@@ -606,6 +665,7 @@ fn history_handle_for(entry: &HistoryEntry) -> Option<HistoryEntryHandle> {
         entry.id.clone()
     };
     let entry_id = history_handle_id(entry.kind.binary_name(), &selector);
+    let fingerprint = capture_source_fingerprint(&entry.source)?;
     Some(HistoryEntryHandle {
         entry_id,
         agent_id: entry.kind.binary_name().to_owned(),
@@ -615,6 +675,7 @@ fn history_handle_for(entry: &HistoryEntry) -> Option<HistoryEntryHandle> {
         source: entry.source.clone(),
         title: String::new(),
         can_fork: entry.kind.capabilities().fork,
+        fingerprint,
     })
 }
 
@@ -1092,5 +1153,88 @@ mod history_summary_tests {
         );
         assert_eq!(summary.title, "Codex 会话");
         assert_eq!(summary.project_label.as_deref(), Some("repo-demo"));
+    }
+}
+
+#[cfg(test)]
+mod native_handle_cache_tests {
+    use super::*;
+    use std::fs;
+
+    fn cached_handle(
+        entry_id: &str,
+        agent_id: &str,
+        source: &Path,
+        fingerprint: &super::super::native_history::SourceFingerprint,
+    ) -> HistoryEntryHandle {
+        HistoryEntryHandle {
+            entry_id: entry_id.to_owned(),
+            agent_id: agent_id.to_owned(),
+            native_id: entry_id.to_owned(),
+            selector: entry_id.to_owned(),
+            directory: None,
+            source: source.to_path_buf(),
+            title: String::new(),
+            can_fork: true,
+            fingerprint: fingerprint.clone(),
+        }
+    }
+
+    #[test]
+    fn scan_generation_prunes_disappeared_handles_and_enforces_hard_bound() {
+        let fixture = tempfile::NamedTempFile::new().expect("临时源文件");
+        fs::write(fixture.path(), b"source-history-content").expect("写入源文件");
+        let fingerprint = capture_source_fingerprint(fixture.path()).expect("捕获源指纹");
+
+        let sources = DiscoverySources::default();
+        sources
+            .store_scanned_handles(
+                &["codex"],
+                vec![
+                    cached_handle("nh_a", "codex", fixture.path(), &fingerprint),
+                    cached_handle("nh_b", "codex", fixture.path(), &fingerprint),
+                    cached_handle("nh_pi", "pi", fixture.path(), &fingerprint),
+                ],
+            )
+            .expect("首轮登记");
+        assert_eq!(sources.native_handles.lock().expect("句柄表").len(), 3);
+
+        // 再次扫描 codex 仅见 nh_b：消失的 nh_a 被清理，未扫描的 pi 条目保留。
+        sources
+            .store_scanned_handles(
+                &["codex"],
+                vec![cached_handle("nh_b", "codex", fixture.path(), &fingerprint)],
+            )
+            .expect("代次清理");
+        let handles = sources.native_handles.lock().expect("句柄表");
+        assert!(handles.contains_key("nh_b"));
+        assert!(!handles.contains_key("nh_a"));
+        assert!(handles.contains_key("nh_pi"));
+        drop(handles);
+
+        // 扫描 pi 返回空：消失的 pi 条目也被清理。
+        sources
+            .store_scanned_handles(&["pi"], Vec::new())
+            .expect("清理 pi");
+        assert_eq!(sources.native_handles.lock().expect("句柄表").len(), 1);
+
+        // 超量扫描结果被硬上限截断，不随扫描次数无界增长。
+        let fresh: Vec<HistoryEntryHandle> = (0..(MAX_NATIVE_HANDLES + 32))
+            .map(|index| {
+                cached_handle(
+                    &format!("nh_{index:08x}"),
+                    "codex",
+                    fixture.path(),
+                    &fingerprint,
+                )
+            })
+            .collect();
+        sources
+            .store_scanned_handles(&["codex"], fresh)
+            .expect("有界登记");
+        let handles = sources.native_handles.lock().expect("句柄表");
+        assert_eq!(handles.len(), MAX_NATIVE_HANDLES);
+        assert!(!handles.contains_key("nh_b"));
+        assert!(handles.contains_key(&format!("nh_{:08x}", MAX_NATIVE_HANDLES + 31)));
     }
 }

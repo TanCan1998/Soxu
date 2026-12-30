@@ -383,3 +383,85 @@ fn deleted_history_source_makes_handle_stale_and_rejects_without_side_effects() 
     assert_eq!(state.latest_seq().expect("事件头"), baseline_seq);
     assert_eq!(state.snapshot().expect("快照"), baseline_snapshot);
 }
+
+#[test]
+fn rewritten_or_replaced_history_source_rejects_resume_and_fork_without_side_effects() {
+    let fixture = TempDir::new().expect("夹具目录");
+    let home = fixture.path().join(PRIVATE);
+    let repo = home.join("repo");
+    fs::create_dir_all(&repo).expect("创建仓库目录");
+    let source = write_codex_history(&home, NATIVE_ID, &repo, "原版标题");
+    let data_dir = fixture.path().join("data");
+    let state = open_state(&data_dir, &home, features());
+    let entries = list_entries(&state);
+    let entry = entries
+        .iter()
+        .find(|entry| entry.title == "原版标题")
+        .expect("历史条目");
+    let handle = NativeHistoryEntryId::try_from(entry.entry_id.clone()).expect("句柄");
+
+    // 原位改写为不同内容，但保持文件字节长度不变，确保不是仅靠大小变化拒绝。
+    let original = fs::read_to_string(&source).expect("读取原始历史");
+    let rewritten = original.replace("原版标题", "篡改内容");
+    assert_eq!(rewritten.len(), original.len());
+    fs::write(&source, &rewritten).expect("原位改写历史文件");
+    let baseline_seq = state.latest_seq().expect("事件头");
+    let baseline_snapshot = state.snapshot().expect("快照");
+    for command in [
+        RpcCommand::ResumeNativeHistory(NativeHistoryActionRequest {
+            entry_id: handle.clone(),
+            workspace_id: None,
+            title: None,
+        }),
+        RpcCommand::ForkNativeHistory(NativeHistoryActionRequest {
+            entry_id: handle.clone(),
+            workspace_id: None,
+            title: None,
+        }),
+    ] {
+        let error = rpc(&state, command).expect_err("原位改写后的句柄必须失效");
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(state.latest_seq().expect("事件头"), baseline_seq);
+        assert_eq!(state.snapshot().expect("快照"), baseline_snapshot);
+    }
+    assert_eq!(
+        fs::read_to_string(&source).expect("历史文件保持现场"),
+        rewritten
+    );
+
+    // 替换源文件（新文件覆盖同一路径）同样拒绝且零副作用。
+    let replacement = home.join("replacement-history.tmp");
+    fs::write(
+        &replacement,
+        format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "type": "session_meta",
+                "payload": {"id": NATIVE_ID, "cwd": &repo, "timestamp": "2026-12-30T08:00:00Z"},
+            }),
+            serde_json::json!({
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "替换后的标题"},
+            }),
+        ),
+    )
+    .expect("写入替换历史");
+    fs::rename(&replacement, &source).expect("替换历史源文件");
+    for command in [
+        RpcCommand::ResumeNativeHistory(NativeHistoryActionRequest {
+            entry_id: handle.clone(),
+            workspace_id: None,
+            title: None,
+        }),
+        RpcCommand::ForkNativeHistory(NativeHistoryActionRequest {
+            entry_id: handle,
+            workspace_id: None,
+            title: None,
+        }),
+    ] {
+        let error = rpc(&state, command).expect_err("替换后的句柄必须失效");
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(state.latest_seq().expect("事件头"), baseline_seq);
+        assert_eq!(state.snapshot().expect("快照"), baseline_snapshot);
+    }
+}
