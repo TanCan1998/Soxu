@@ -2763,9 +2763,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.schedule_agent_placeholder");
     pub(crate) const SCHEDULE_PROMPT_PLACEHOLDER: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.schedule_prompt_placeholder");
-    pub(crate) const GIT_WRITE_PROTOCOL_UNAVAILABLE: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.git_write_protocol_unavailable");
-
     pub(crate) const COMMIT_SCOPE_NONE: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.commit_scope_none");
     pub(crate) const SCHEDULE_INTERVAL: crate::i18n::LocalizedStr =
@@ -3862,8 +3859,6 @@ pub mod wave_e2_text {
         crate::i18n::LocalizedStr::new("legacy.e2.history_resume");
     pub(crate) const HISTORY_FORK: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.history_fork");
-    pub(crate) const HISTORY_WRITE_UNAVAILABLE: crate::i18n::LocalizedStr =
-        crate::i18n::LocalizedStr::new("legacy.e2.history_write_unavailable");
     pub(crate) const HISTORY_READ_ONLY: crate::i18n::LocalizedStr =
         crate::i18n::LocalizedStr::new("legacy.e2.permission_read");
 

@@ -46,7 +46,7 @@ impl WorkbenchShell {
         let quiet = matches!(
             context,
             Some(RequestContext::EnvironmentDiagnostics { periodic: true, .. })
-        );
+        ) || kind == PendingRequestKind::WorkspaceSymbols;
         let Some(connection) = &self.connection else {
             let summary = crate::i18n::LocalizedSource::from_localized(copy::DAEMON_THREAD_MISSING);
             let remediation =

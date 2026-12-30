@@ -67,6 +67,8 @@ mod inspector;
 mod inspector_results;
 #[cfg(test)]
 mod interrupt_refresh_tests;
+#[cfg(test)]
+mod keybinding_tests;
 mod keys;
 mod lifecycle;
 mod overlays;
@@ -89,6 +91,7 @@ mod schedules;
 pub mod snapshot_events;
 mod snapshot_sync;
 mod subagents;
+mod symbol_search;
 mod terminal;
 #[cfg(test)]
 mod wave_b_tests;
@@ -155,6 +158,10 @@ pub struct WorkbenchShell {
     catalog: SearchCatalog,
     /// 只读符号目录（供输入舱 `#` 补全桥接）。
     symbol_catalog: crate::search::SymbolCatalog,
+    /// `#` 符号检索防抖/代次状态。
+    symbol_search: symbol_search::SymbolSearchRuntime,
+    /// 符号检索防抖任务（新查询覆盖旧任务即取消）。
+    symbol_search_task: Option<gpui::Task<()>>,
     /// 守护进程只读投影。
     daemon: DaemonViewState,
     /// 连接句柄；夹具预览路径为 `None`。

@@ -16,11 +16,49 @@ impl WorkbenchShell {
         let quiet = matches!(
             context,
             Some(RequestContext::EnvironmentDiagnostics { periodic: true, .. })
-        );
+        ) || resolution.kind == PendingRequestKind::WorkspaceSymbols;
         let skip = match resolution.kind {
             PendingRequestKind::EnvironmentDiagnostics => {
                 !self.environment_diagnostics_available()
                     || !self.overlay_host.read(cx).current_diagnostics(context)
+            }
+            PendingRequestKind::CommitExecute | PendingRequestKind::RewindExecute => !self
+                .overlay_host
+                .read(cx)
+                .current_git_execute_request(context),
+            PendingRequestKind::WorkspaceDiff => context.is_some_and(|context| {
+                self.context_is_stale(context, cx) || matches!(context, RequestContext::DiffList { base, .. }
+                    if !self.state.right_panel.diff.list_request_is_current(base, Some(&resolution.request_id)))
+            }),
+            PendingRequestKind::CheckpointsList => context.is_none_or(|context| {
+                self.context_is_stale(context, cx) || self.checkpoint_failure_is_stale(context, Some(&resolution.request_id))
+            }),
+            PendingRequestKind::CheckpointsCompare => context.is_none_or(|context| {
+                self.context_is_stale(context, cx) || !self.checkpoint_compare_is_current(context, Some(&resolution.request_id))
+            }),
+            PendingRequestKind::GitOperationStatus => {
+                context.is_none_or(|context| self.context_is_stale(context, cx))
+            }
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork => {
+                let current = self.overlay_host.read(cx).current_history_action(context);
+                if current
+                    && let Some(RequestContext::NativeHistoryAction {
+                        workspace_id,
+                        entry_id,
+                        action,
+                        generation,
+                    }) = context
+                    && *workspace_id != self.active_workspace_id()
+                {
+                    self.overlay_host.update(cx, |host, cx| {
+                        host.inspector_mut()
+                            .finish_history_action(entry_id, *action, *generation);
+                        cx.notify();
+                    });
+                    true
+                } else {
+                    !current
+                }
             }
             PendingRequestKind::PairingOffer => {
                 let stale = self.daemon.status.state != ConnectionState::Online
@@ -55,7 +93,16 @@ impl WorkbenchShell {
         if !quiet {
             if matches!(
                 kind,
-                PendingRequestKind::EnvironmentDiagnostics | PendingRequestKind::NativeHistory
+                PendingRequestKind::EnvironmentDiagnostics
+                    | PendingRequestKind::NativeHistory
+                    | PendingRequestKind::NativeHistoryResume
+                    | PendingRequestKind::NativeHistoryFork
+                    | PendingRequestKind::CommitPreview
+                    | PendingRequestKind::CommitExecute
+                    | PendingRequestKind::RewindPreview
+                    | PendingRequestKind::RewindExecute
+                    | PendingRequestKind::RewindCheckpoints
+                    | PendingRequestKind::GitOperationStatus
             ) {
                 let summary = info.summary.render();
                 let remediation = info.remediation.render();
@@ -92,7 +139,16 @@ impl WorkbenchShell {
         if !quiet {
             if matches!(
                 kind,
-                PendingRequestKind::EnvironmentDiagnostics | PendingRequestKind::NativeHistory
+                PendingRequestKind::EnvironmentDiagnostics
+                    | PendingRequestKind::NativeHistory
+                    | PendingRequestKind::NativeHistoryResume
+                    | PendingRequestKind::NativeHistoryFork
+                    | PendingRequestKind::CommitPreview
+                    | PendingRequestKind::CommitExecute
+                    | PendingRequestKind::RewindPreview
+                    | PendingRequestKind::RewindExecute
+                    | PendingRequestKind::RewindCheckpoints
+                    | PendingRequestKind::GitOperationStatus
             ) {
                 let redact_home = self.preferences.current().redact_home_path;
                 self.push_error_toast_external(

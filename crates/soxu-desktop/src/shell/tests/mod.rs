@@ -35,6 +35,7 @@ mod keys;
 mod locale_switch;
 mod material;
 mod panels;
+mod phase2b_symbols_tests;
 mod placeholder_inputs_r3;
 mod remote_repaint;
 mod replay;

@@ -141,6 +141,8 @@ pub enum ComposerEvent {
     Notice { message: LocalizedStr },
     /// 断线时无法发送的操作，连接提示仍由连接状态派生。
     OfflineNotice { message: LocalizedStr },
+    /// 草稿末尾 `#` 查询变化（`None` 表示当前不在符号查询态）。
+    SymbolQuery { query: Option<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +225,7 @@ pub struct ComposerView {
     pub(crate) menu: ComposerMenu,
     pub(crate) autocomplete: Option<Autocomplete>,
     pub(crate) index: AutocompleteIndex,
+    pub(crate) symbol_query_active: bool,
     pub(crate) connected: bool,
     pub(crate) switch_pending: BTreeSet<String>,
     pub(crate) inline_status: Option<(bool, String)>,
@@ -279,6 +282,7 @@ impl ComposerView {
             menu: ComposerMenu::None,
             autocomplete: None,
             index: AutocompleteIndex::default(),
+            symbol_query_active: false,
             connected: false,
             switch_pending: BTreeSet::new(),
             inline_status: None,
@@ -465,6 +469,7 @@ impl ComposerView {
         });
         self.autocomplete = None;
         self.menu = ComposerMenu::None;
+        self.clear_symbol_query(cx);
         self.clear_lost_controls();
         self.draft.cancel();
         cx.notify();
@@ -479,6 +484,7 @@ impl ComposerView {
         self.autocomplete = self.autocomplete_for(&value);
         self.clear_inline_status();
         self.note_draft_changed(window, cx);
+        self.emit_symbol_query(&value, cx);
         cx.notify();
     }
 }

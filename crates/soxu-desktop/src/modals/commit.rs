@@ -14,18 +14,30 @@
 
 use super::ModalKind;
 use crate::i18n::LocalizedStr;
-use crate::i18n::{text::state as copy, wave_e2_text as e2};
+use crate::i18n::wave_e2_text as e2;
 
-/// 当前协议对提交和回退的执行门禁，与界面及 RPC 入口共用。
-pub(crate) fn git_write_blocker(kind: ModalKind) -> Option<String> {
-    match kind {
-        ModalKind::Commit | ModalKind::Rewind => Some(format!(
-            "{}。{}{}",
-            copy::read_only_modal(kind.label()),
-            e2::GIT_WRITE_PROTOCOL_UNAVAILABLE,
-            copy::READ_ONLY_MODAL_HINT,
-        )),
-        ModalKind::Inspector | ModalKind::Pairing => None,
+/// 提交与回退的执行门禁：由连接状态与已协商的 `GitWrite` 能力共同决定。
+///
+/// 只覆盖写入口；提交/回退的只读预演仍可单独使用。离线、旧端未声明
+/// `GitWrite` 或进入非 Git 写弹窗时不阻塞，但前两种会返回可展示的本地化原因。
+pub(crate) fn git_write_blocker(
+    kind: ModalKind,
+    connected: bool,
+    git_write: bool,
+) -> Option<String> {
+    if !matches!(kind, ModalKind::Commit | ModalKind::Rewind) {
+        return None;
+    }
+    let action = kind.label().text().to_owned();
+    if !connected {
+        Some(crate::i18n::tf("git.write.offline", &[("action", action)]))
+    } else if !git_write {
+        Some(crate::i18n::tf(
+            "git.write.capability_missing",
+            &[("action", action)],
+        ))
+    } else {
+        None
     }
 }
 

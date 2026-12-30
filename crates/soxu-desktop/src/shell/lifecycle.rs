@@ -132,6 +132,8 @@ impl WorkbenchShell {
             sidebar_rows: Vec::new(),
             catalog: SearchCatalog::seeded(),
             symbol_catalog: crate::search::SymbolCatalog::empty(),
+            symbol_search: symbol_search::SymbolSearchRuntime::default(),
+            symbol_search_task: None,
             daemon,
             connection,
             requests: RequestTracker::new(),
@@ -193,6 +195,9 @@ impl WorkbenchShell {
             }
         });
         shell._subscriptions = vec![cancel_drag, composer_sub, timeline_sub];
+        let shortcut_sink = cx.weak_entity();
+        cx.set_global(crate::settings::ShortcutSink(Some(shortcut_sink)));
+        crate::settings::install_keybindings(shell.preferences.current().keybindings.as_ref(), cx);
         shell.rebind_input_subscriptions(window, cx);
 
         // 时钟：Toast 自动消退 + 命令面板 90ms 防抖推进。

@@ -39,6 +39,7 @@ mod toasts;
 
 use data::{CommitData, InboxData, InspectorData, OverlayContext, RewindData};
 use pairing::PairingOffer;
+pub(in crate::shell) use results::GitExecuteOutcome;
 use toasts::ToastHost;
 
 /// 浮层持有的真实输入控件（由壳层构造并注入）。
@@ -287,10 +288,24 @@ impl OverlayHost {
     /// 新握手快照应用前先撤销上一连接的诊断结果。
     pub(in crate::shell) fn begin_connection(&mut self, cx: &mut Context<Self>) {
         self.inspector.connection_generation = self.inspector.connection_generation.wrapping_add(1);
+        self.commit.execution = None;
+        self.rewind.execution = None;
+        self.commit.invalidate();
+        self.rewind.invalidate();
+        self.rewind.checkpoints = data::Load::Idle;
+        self.rewind.target_generation = self.rewind.target_generation.wrapping_add(1);
         self.inspector.diagnostics = data::Load::Idle;
         self.inspector.last_diagnostics_completed = None;
+        self.inspector.history_action = None;
+        self.inspector.history_action_error = None;
+        self.inspector.history_action_error_source = None;
         self.pairing.reset_offer();
         cx.notify();
+    }
+
+    /// 当前握手代次：写操作与只读浮层请求共用同一单调守卫。
+    pub(in crate::shell) fn connection_generation(&self) -> u64 {
+        self.inspector.connection_generation
     }
 
     pub(in crate::shell) fn current_diagnostics(
@@ -463,6 +478,12 @@ impl OverlayHost {
         self.rewind.preview.relocalize();
         self.inspector.diagnostics.relocalize();
         self.inspector.history.relocalize();
+        if let (Some(source), Some(error)) = (
+            &self.inspector.history_action_error_source,
+            &mut self.inspector.history_action_error,
+        ) {
+            *error = source.render();
+        }
         self.pairing.offer.relocalize();
         self.onboarding.relocalize();
         for layer in &mut self.layers {
@@ -483,6 +504,8 @@ impl OverlayHost {
         }
         if self.context.connected && !context.connected {
             self.pairing.reset_offer();
+            self.commit.invalidate();
+            self.rewind.invalidate();
         } else if context.connected && self.context.pairing_transport != context.pairing_transport {
             self.pairing.select_transport(context.pairing_transport);
         }
@@ -555,5 +578,7 @@ mod diagnostics_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod phase2b_tests;
 #[cfg(test)]
 mod phase_b_tests;

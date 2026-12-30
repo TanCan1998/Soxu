@@ -48,6 +48,7 @@ impl ComposerView {
             }
             self.push_reference_chips(vec![chip]);
             self.autocomplete = None;
+            self.clear_symbol_query(cx);
             self.set_inline_status_source(true, copy::chips_added_source(1), cx);
             cx.notify();
             return true;
@@ -116,6 +117,7 @@ impl ComposerView {
             return;
         }
         if self.autocomplete.take().is_some() {
+            self.clear_symbol_query(cx);
             cx.notify();
         }
     }

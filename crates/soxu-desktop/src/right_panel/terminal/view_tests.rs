@@ -328,3 +328,74 @@ fn terminal_sgr_paints_backgrounds_and_underline_in_both_themes(cx: &mut gpui::T
         });
     }
 }
+
+#[test]
+fn extended_colors_map_xterm_palette_and_truecolor() {
+    let dark_palette = Palette::dark();
+    assert_eq!(
+        term_bg_color(TermColor::Indexed(1), &dark_palette),
+        solid_hsla(dark::ANSI_RED),
+        "0–15 色索引继续跟随主题 ANSI 令牌"
+    );
+    assert_eq!(
+        term_bg_color(TermColor::Indexed(196), &dark_palette),
+        solid_hsla(0xff0000),
+        "6x6x6 色立方映射"
+    );
+    assert_eq!(
+        term_bg_color(TermColor::Indexed(16 + 36 + 12 + 3), &dark_palette),
+        solid_hsla((95 << 16) | (135 << 8) | 175)
+    );
+    assert_eq!(
+        term_bg_color(TermColor::Indexed(232), &dark_palette),
+        solid_hsla(0x080808),
+        "灰度阶梯映射"
+    );
+    assert_eq!(
+        term_bg_color(TermColor::Rgb24(0x12, 0x34, 0x56), &dark_palette),
+        solid_hsla(0x123456)
+    );
+}
+
+#[gpui::test]
+fn terminal_inverse_and_extended_colors_paint_in_window(cx: &mut gpui::TestAppContext) {
+    let mut state = RightPanelState::default();
+    state.terminal.activate("extended-color-fixture");
+    state
+        .terminal
+        .active_mut()
+        .expect("活动终端")
+        .buffer
+        .append(
+            0,
+            "\x1b[7;38;2;10;20;30mInv\x1b[27m\x1b[38;2;1;2;3;48;5;196mColor\x1b[4;3;9mStyles",
+        );
+    let palette = Palette::dark();
+    let window = cx.open_window(gpui::size(px(480.0), px(200.0)), |_, cx| TerminalFixture {
+        state,
+        palette,
+        focus: cx.focus_handle(),
+        list: ListScroll::default(),
+        scroll: PanelScroll::default(),
+    });
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    visual.update(|window, _| {
+        let quads = window.painted_quads();
+        let scale = window.scale_factor();
+        let (inv_bounds, inv_foreground) = span_paint("Inv");
+        assert_eq!(inv_foreground, palette.surface_terminal);
+        let inverse_bg = gpui::solid_background(solid_hsla((10 << 16) | (20 << 8) | 30));
+        assert!(quads.iter().any(|quad| {
+            quad.background == inverse_bg && covers_horizontal_span(quad.bounds, inv_bounds, scale)
+        }));
+        let (color_bounds, color_foreground) = span_paint("Color");
+        assert_eq!(color_foreground, solid_hsla((1 << 16) | (2 << 8) | 3));
+        let indexed_bg = gpui::solid_background(solid_hsla(0xff0000));
+        assert!(quads.iter().any(|quad| {
+            quad.background == indexed_bg
+                && covers_horizontal_span(quad.bounds, color_bounds, scale)
+        }));
+        assert!(span_paint("Styles").0.size.width > px(0.0));
+    });
+}

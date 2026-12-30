@@ -75,9 +75,6 @@ impl WorkbenchShell {
                 ),
                 RequestOutcome::TransportLocalized(info)
                 | RequestOutcome::FailedLocalized(info) => {
-                    if transport_uncertain {
-                        self.query_git_operation_status(resolution.context.as_ref(), cx);
-                    }
                     let error = info.current_error();
                     let text = crate::i18n::LocalizedErrorText::new(
                         info.summary.clone(),
@@ -85,28 +82,31 @@ impl WorkbenchShell {
                     );
                     self.on_request_failed_ui(
                         resolution.kind,
-                        resolution.context,
+                        resolution.context.clone(),
                         Some(&resolution.request_id),
                         &error,
                         &text,
                         cx,
                     );
                     self.report_ui_failure(quiet, resolution.kind, &info, cx);
-                }
-                RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
                     if transport_uncertain {
                         self.query_git_operation_status(resolution.context.as_ref(), cx);
                     }
+                }
+                RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
                     let error = localized_actionable_error(&error);
                     self.on_request_failed(
                         resolution.kind,
-                        resolution.context,
+                        resolution.context.clone(),
                         Some(&resolution.request_id),
                         &error,
                         cx,
                     );
                     // 外部/协议错误字段逐字保留；仅 UI 标题与分隔符随语言切换。
                     self.report_external_failure(quiet, resolution.kind, &error, cx);
+                    if transport_uncertain {
+                        self.query_git_operation_status(resolution.context.as_ref(), cx);
+                    }
                 }
             }
         }
@@ -160,11 +160,52 @@ impl WorkbenchShell {
         origin: FailureOrigin<'_>,
         cx: &mut Context<Self>,
     ) {
+        let redact_home = self.preferences.current().redact_home_path;
+        let redact_git = matches!(
+            kind,
+            PendingRequestKind::CommitPreview
+                | PendingRequestKind::CommitExecute
+                | PendingRequestKind::RewindPreview
+                | PendingRequestKind::RewindExecute
+                | PendingRequestKind::RewindCheckpoints
+                | PendingRequestKind::GitOperationStatus
+                | PendingRequestKind::NativeHistory
+                | PendingRequestKind::NativeHistoryResume
+                | PendingRequestKind::NativeHistoryFork
+        );
         let message_source = match origin {
+            FailureOrigin::External if redact_git => copy::error_detail_args(
+                crate::i18n::LocalizedArg::Raw(redact_export_text(
+                    error.summary_zh.trim(),
+                    redact_home,
+                )),
+                crate::i18n::LocalizedArg::Raw(redact_export_text(
+                    error.remediation_zh.trim(),
+                    redact_home,
+                )),
+            ),
             FailureOrigin::External => copy::error_detail_args(
                 crate::i18n::LocalizedArg::Raw(error.summary_zh.trim().to_owned()),
                 crate::i18n::LocalizedArg::Raw(error.remediation_zh.trim().to_owned()),
             ),
+            FailureOrigin::Ui(text)
+                if redact_git
+                    && (redact_export_text(&text.summary_source.render(), redact_home)
+                        != text.summary_source.render()
+                        || redact_export_text(&text.remediation_source.render(), redact_home)
+                            != text.remediation_source.render()) =>
+            {
+                copy::error_detail_args(
+                    crate::i18n::LocalizedArg::Raw(redact_export_text(
+                        &text.summary_source.render(),
+                        redact_home,
+                    )),
+                    crate::i18n::LocalizedArg::Raw(redact_export_text(
+                        &text.remediation_source.render(),
+                        redact_home,
+                    )),
+                )
+            }
             FailureOrigin::Ui(text) => copy::error_detail_source(
                 text.summary_source.clone(),
                 text.remediation_source.clone(),
@@ -233,6 +274,12 @@ impl WorkbenchShell {
             ) => {
                 // 服务端状态未被改动：只用快照重对齐，不做本地回滚猜测。
                 self.dispatch_action(WorkbenchAction::RefreshSnapshot, cx);
+            }
+            (
+                PendingRequestKind::WorkspaceSymbols,
+                Some(context @ RequestContext::WorkspaceSymbols { .. }),
+            ) => {
+                self.apply_symbol_search_failure(Some(&context), cx);
             }
             (PendingRequestKind::StopTurn, Some(RequestContext::InterruptStop { request })) => {
                 self.interrupts.stop_failed(&request.session_id);
@@ -335,6 +382,70 @@ impl WorkbenchShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            kind,
+            PendingRequestKind::CommitExecute | PendingRequestKind::RewindExecute
+        ) {
+            let outcome = self.overlay_host.update(cx, |host, cx| {
+                host.apply_git_execute_result(kind, context.as_ref(), result, cx)
+            });
+            if outcome == crate::shell::overlays::GitExecuteOutcome::Succeeded {
+                let modal = match kind {
+                    PendingRequestKind::CommitExecute => crate::modals::ModalKind::Commit,
+                    _ => crate::modals::ModalKind::Rewind,
+                };
+                if self.state.overlay.modals().kind() == Some(modal) {
+                    self.dispatch_workbench(WorkbenchAction::CloseModal, window, cx);
+                }
+                self.toasts_push_ui(
+                    ToastLevel::Success,
+                    crate::i18n::LocalizedSource::from_localized(kind.success_label()),
+                    None,
+                    cx,
+                );
+                self.resync_snapshot(cx);
+                self.dispatch_workbench(WorkbenchAction::RetryDiff, window, cx);
+            }
+            self.sync_chrome(cx);
+            return;
+        }
+        if kind == PendingRequestKind::WorkspaceSymbols {
+            self.apply_symbol_search_result(context.as_ref(), result, cx);
+            return;
+        }
+        if matches!(
+            kind,
+            PendingRequestKind::NativeHistoryResume | PendingRequestKind::NativeHistoryFork
+        ) {
+            let session = self.overlay_host.update(cx, |host, cx| {
+                host.apply_native_history_result(kind, context.as_ref(), result, cx)
+            });
+            if let Some(session) = session {
+                self.state
+                    .tabs
+                    .open(crate::ui::tabs::SessionTab::from_summary(&session));
+                if let soxu_protocol::SessionTarget::Workspace { workspace_id } = &session.target {
+                    self.dispatch_workbench(
+                        WorkbenchAction::ActivateWorkspace(workspace_id.clone()),
+                        window,
+                        cx,
+                    );
+                }
+                if self.state.overlay.modals().kind() == Some(crate::modals::ModalKind::Inspector) {
+                    self.dispatch_workbench(WorkbenchAction::CloseModal, window, cx);
+                }
+                self.resync_snapshot(cx);
+                self.toasts_push_ui(
+                    ToastLevel::Success,
+                    crate::i18n::LocalizedSource::from_localized(kind.success_label()),
+                    None,
+                    cx,
+                );
+            }
+            self.sync_chrome(cx);
+            self.publish_right_panel(cx);
+            return;
+        }
         if self.apply_overlay_result(kind, context.as_ref(), result, cx) {
             self.sync_chrome(cx);
             return;

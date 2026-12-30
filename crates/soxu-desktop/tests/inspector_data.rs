@@ -818,7 +818,7 @@ async fn unsupported_capability_degrades_to_actionable_empty_state() {
     assert!(
         state
             .diff
-            .fail_list(&base, inspector::diff_load_state(error))
+            .fail_list(&base, None, inspector::diff_load_state(error))
     );
     match &state.diff.load {
         DiffLoadState::Unavailable {
@@ -889,7 +889,7 @@ async fn disconnect_fails_pending_inspector_request() {
     assert!(
         state
             .diff
-            .fail_list(&base, inspector::diff_load_state(error)),
+            .fail_list(&base, None, inspector::diff_load_state(error)),
         "加载中的清单必须能被失败结局收口"
     );
     assert!(

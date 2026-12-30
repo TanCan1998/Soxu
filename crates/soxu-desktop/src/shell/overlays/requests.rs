@@ -22,6 +22,7 @@ impl OverlayHost {
         let workspace_id = self.commit.workspace_id.clone()?;
         let selected_paths = self.commit.selected_paths();
         let message = self.commit.message();
+        let generation = self.connection_generation();
         self.commit.begin_preview();
         Some((
             PendingRequestKind::CommitPreview,
@@ -35,17 +36,30 @@ impl OverlayHost {
                 message,
                 selected_paths,
                 revision: self.commit.revision,
+                generation,
             },
         ))
     }
 
     /// 提交执行请求：只接受服务端预演返回的票据字段。
     pub(super) fn commit_execute_request(&self) -> Option<Planned> {
-        if git_write_blocker(ModalKind::Commit).is_some() {
+        if git_write_blocker(
+            ModalKind::Commit,
+            self.context.connected,
+            self.context.git_write,
+        )
+        .is_some()
+        {
+            return None;
+        }
+        if self.commit.execution.is_some() {
             return None;
         }
         let plan = self.commit.preview.ready()?;
         if !self.context.connected
+            || !self.context.git_write
+            || !self.commit.draft.can_submit()
+            || self.commit.workspace_id.as_deref() != Some(plan.workspace_id.as_str())
             || !plan.blockers.is_empty()
             || plan.expires_at <= chrono::Utc::now()
         {
@@ -67,6 +81,7 @@ impl OverlayHost {
                 workspace_id,
                 operation_id: plan.operation_id.0.clone(),
                 plan_digest: plan.plan_digest.clone(),
+                generation: self.connection_generation(),
             },
         ))
     }
@@ -79,6 +94,7 @@ impl OverlayHost {
         let workspace_id = self.rewind.workspace_id.clone()?;
         let session_id = self.rewind.session_id.clone()?;
         let action = self.rewind.action()?;
+        let generation = self.connection_generation();
         self.rewind.begin_preview();
         Some((
             PendingRequestKind::RewindPreview,
@@ -92,17 +108,28 @@ impl OverlayHost {
                 session_id,
                 action,
                 revision: self.rewind.revision,
+                generation,
             },
         ))
     }
 
     /// 回退执行请求：票据字段原样取自预演计划。
     pub(super) fn rewind_execute_request(&self) -> Option<Planned> {
-        if git_write_blocker(ModalKind::Rewind).is_some() {
+        if git_write_blocker(
+            ModalKind::Rewind,
+            self.context.connected,
+            self.context.git_write,
+        )
+        .is_some()
+        {
+            return None;
+        }
+        if self.rewind.execution.is_some() {
             return None;
         }
         let plan = self.rewind.preview.ready()?;
         if !self.context.connected
+            || !self.context.git_write
             || !self.rewind.is_acknowledged()
             || !plan.blockers.is_empty()
             || plan.expires_at <= chrono::Utc::now()
@@ -124,8 +151,10 @@ impl OverlayHost {
             RpcCommand::ExecuteRewind(ticket),
             RequestContext::RewindExecute {
                 workspace_id: plan.workspace_id.clone(),
+                session_id: plan.session_id.clone(),
                 operation_id: plan.operation_id.0.clone(),
                 plan_digest: plan.plan_digest.clone(),
+                generation: self.connection_generation(),
             },
         ))
     }
@@ -213,7 +242,9 @@ impl OverlayHost {
                 if let Some(workspace_id) = &inputs.workspace_id {
                     self.commit
                         .prepare(workspace_id, inputs.commit_files.clone());
-                } else if self.commit.workspace_id.take().is_some() {
+                } else if self.commit.execution.is_none()
+                    && self.commit.workspace_id.take().is_some()
+                {
                     self.commit.draft.files.clear();
                     self.commit.invalidate();
                 }

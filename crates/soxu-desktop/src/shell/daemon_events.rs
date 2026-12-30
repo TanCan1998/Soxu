@@ -16,6 +16,7 @@ impl WorkbenchShell {
                 self.state.cancel_close_confirmation();
                 self.overlay_host
                     .update(cx, |host, cx| host.begin_connection(cx));
+                self.state.right_panel.diff.reset_checkpoints();
                 self.daemon.status = status;
                 self.apply_authoritative_snapshot(snapshot, SnapshotSource::Handshake, window, cx);
                 self.request_environment_diagnostics(false, cx);

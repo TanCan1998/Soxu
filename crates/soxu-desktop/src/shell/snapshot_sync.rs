@@ -167,6 +167,7 @@ impl WorkbenchShell {
             .adopt_persisted(&preferences);
         let previous_locale = self.i18n.active_locale().to_owned();
         let timestamp_format = preferences.timestamp_format;
+        crate::settings::install_keybindings(preferences.keybindings.as_ref(), cx);
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
         if self.i18n.active_locale() != previous_locale {
@@ -337,6 +338,11 @@ impl WorkbenchShell {
                 .daemon
                 .status
                 .supports(DaemonFeature::NativeHistoryListing),
+            git_write: self.daemon.status.supports(DaemonFeature::GitWrite),
+            native_history_actions: self
+                .daemon
+                .status
+                .supports(DaemonFeature::NativeHistoryActions),
             workspaces: snapshot
                 .iter()
                 .flat_map(|snapshot| snapshot.workspaces.iter())
@@ -405,6 +411,7 @@ impl WorkbenchShell {
         self.sync_overlay_data(cx);
         self.sync_statusbar(cx);
         self.sync_timeline_preferences_and_times(cx);
+        self.sync_symbol_search_state(cx);
     }
 
     /// 把偏好时间戳格式与当前会话消息时刻同步到时间线视图（纯内存投影）。

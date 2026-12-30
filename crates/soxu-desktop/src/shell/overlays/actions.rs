@@ -2,7 +2,7 @@
 
 use crate::i18n::wave_e2_text as e2;
 use gpui::ClipboardItem;
-use soxu_protocol::{RpcCommand, RpcResultData};
+use soxu_protocol::{DaemonFeature, RpcCommand, RpcResultData};
 
 use super::data::{InboxFilter, RewindScope};
 use super::{RequestInputs, diagnostics_supported, native_history_supported};
@@ -102,6 +102,93 @@ impl super::super::WorkbenchShell {
         }
     }
 
+    /// 原生历史恢复/分叉：离线、缺能力、非法句柄或在途时显式拒绝并提示原因。
+    pub(crate) fn native_history_action(
+        &mut self,
+        entry_id: &str,
+        action: crate::ui::requests::NativeHistoryAction,
+        _window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::i18n::LocalizedSource;
+        let reason = if !matches!(self.daemon.status.state, ConnectionState::Online) {
+            Some((
+                LocalizedSource::new("history.action_offline"),
+                Some(LocalizedSource::from_localized(e2::CAPABILITY_HINT)),
+            ))
+        } else if !self
+            .daemon
+            .status
+            .supports(DaemonFeature::NativeHistoryActions)
+        {
+            Some((
+                LocalizedSource::new("history.action_capability_missing"),
+                Some(LocalizedSource::from_localized(e2::CAPABILITY_HINT)),
+            ))
+        } else {
+            None
+        };
+        if let Some((summary, detail)) = reason {
+            self.toasts_push_ui(ToastLevel::Warning, summary, detail, cx);
+            return;
+        }
+        let Ok(handle) = soxu_protocol::NativeHistoryEntryId::try_from(entry_id.to_owned()) else {
+            self.toasts_push_ui(
+                ToastLevel::Warning,
+                LocalizedSource::new("history.action_invalid_handle"),
+                None,
+                cx,
+            );
+            return;
+        };
+        let generation = self.overlay_host.read(cx).connection_generation();
+        let accepted = self.overlay_host.update(cx, |host, cx| {
+            let accepted =
+                host.inspector_mut()
+                    .begin_history_action(entry_id.to_owned(), action, generation);
+            if accepted {
+                cx.notify();
+            }
+            accepted
+        });
+        if !accepted {
+            self.toasts_push_ui(
+                ToastLevel::Warning,
+                LocalizedSource::new("history.action_in_progress"),
+                None,
+                cx,
+            );
+            return;
+        }
+        let workspace_id = self.active_workspace_id();
+        let action_request = soxu_protocol::NativeHistoryActionRequest {
+            entry_id: handle,
+            workspace_id: workspace_id.clone(),
+            title: None,
+        };
+        let (kind, command) = match action {
+            crate::ui::requests::NativeHistoryAction::Resume => (
+                PendingRequestKind::NativeHistoryResume,
+                RpcCommand::ResumeNativeHistory(action_request),
+            ),
+            crate::ui::requests::NativeHistoryAction::Fork => (
+                PendingRequestKind::NativeHistoryFork,
+                RpcCommand::ForkNativeHistory(action_request),
+            ),
+        };
+        self.send_request_with_context(
+            kind,
+            command,
+            Some(RequestContext::NativeHistoryAction {
+                workspace_id,
+                entry_id: entry_id.to_owned(),
+                action,
+                generation,
+            }),
+            cx,
+        );
+    }
+
     /// 环境诊断能力门控：手动重扫与自动计划共用同一判据。
     fn environment_capability(&mut self, cx: &mut gpui::Context<Self>) -> bool {
         let allowed = matches!(self.daemon.status.state, ConnectionState::Online)
@@ -167,7 +254,7 @@ impl super::super::WorkbenchShell {
     ) {
         self.overlay_host.update(cx, |host, cx| {
             let commit = host.commit_mut();
-            if commit.draft.kind != kind {
+            if commit.execution.is_none() && commit.draft.kind != kind {
                 commit.draft.kind = kind;
                 commit.invalidate();
                 cx.notify();
@@ -185,6 +272,9 @@ impl super::super::WorkbenchShell {
     }
 
     pub(crate) fn set_commit_scope(&mut self, scope: &str, cx: &mut gpui::Context<Self>) {
+        if self.overlay_host.read(cx).commit.execution.is_some() {
+            return;
+        }
         let field = self.overlay_host.read(cx).fields.commit_scope.clone();
         field.update(cx, |field, cx| field.set_value(scope, cx));
     }
@@ -224,7 +314,19 @@ impl super::super::WorkbenchShell {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let planned = self.overlay_host.read(cx).commit_execute_request();
+        let planned = self.overlay_host.update(cx, |host, cx| {
+            let planned = host.commit_execute_request()?;
+            if let RequestContext::CommitExecute {
+                operation_id,
+                generation,
+                ..
+            } = &planned.2
+            {
+                host.commit.execution = Some((operation_id.clone(), *generation));
+            }
+            cx.notify();
+            Some(planned)
+        });
         match planned {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
@@ -298,7 +400,19 @@ impl super::super::WorkbenchShell {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let planned = self.overlay_host.read(cx).rewind_execute_request();
+        let planned = self.overlay_host.update(cx, |host, cx| {
+            let planned = host.rewind_execute_request()?;
+            if let RequestContext::RewindExecute {
+                operation_id,
+                generation,
+                ..
+            } = &planned.2
+            {
+                host.rewind.execution = Some((operation_id.clone(), *generation));
+            }
+            cx.notify();
+            Some(planned)
+        });
         match planned {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
@@ -455,6 +569,20 @@ impl super::super::WorkbenchShell {
         }
     }
 
+    /// 设置页录制/重置搜索快捷键：显式写入或清空 `preferences.keybindings`。
+    pub(crate) fn apply_search_shortcut(
+        &mut self,
+        chord: Option<String>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.apply_settings_patch(
+            crate::settings::SettingsPatch::SearchShortcut(chord),
+            window,
+            cx,
+        );
+    }
+
     /// 应用设置补丁：写入草稿后走统一的偏好下发/落盘通道。
     pub(crate) fn apply_settings_patch(
         &mut self,
@@ -476,29 +604,60 @@ impl super::super::WorkbenchShell {
         context: Option<&RequestContext>,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(RequestContext::CommitExecute {
-            workspace_id,
-            operation_id,
-            ..
-        }) = context
-        else {
-            return;
+        use soxu_protocol::{
+            GitOperationId, GitOperationKind, GitOperationLookup, GitOperationStatusQuery,
         };
-        if self.active_workspace_id().as_ref() != Some(workspace_id) || self.connection.is_none() {
-            return;
-        }
-        let query = soxu_protocol::GitOperationStatusQuery {
+        let host = self.overlay_host.read(cx);
+        let (workspace_id, session_id, operation_id, generation, kind, revision) = match context {
+            Some(RequestContext::CommitExecute {
+                workspace_id,
+                operation_id,
+                generation,
+                ..
+            }) => (
+                workspace_id,
+                None,
+                operation_id,
+                generation,
+                GitOperationKind::StructuredCommit,
+                host.commit.revision,
+            ),
+            Some(RequestContext::RewindExecute {
+                workspace_id,
+                session_id,
+                operation_id,
+                generation,
+                ..
+            }) => (
+                workspace_id,
+                Some(session_id.clone()),
+                operation_id,
+                generation,
+                GitOperationKind::Rewind,
+                host.rewind.revision,
+            ),
+            _ => return,
+        };
+        let query = GitOperationStatusQuery {
             workspace_id: workspace_id.clone(),
-            session_id: None,
-            kind: soxu_protocol::GitOperationKind::StructuredCommit,
-            lookup: soxu_protocol::GitOperationLookup::OperationId {
-                operation_id: soxu_protocol::GitOperationId(operation_id.clone()),
+            session_id,
+            kind,
+            lookup: GitOperationLookup::OperationId {
+                operation_id: GitOperationId(operation_id.clone()),
             },
         };
+        let context = RequestContext::GitOperationStatus {
+            query: query.clone(),
+            generation: *generation,
+            revision,
+        };
+        if self.connection.is_none() || self.context_is_stale(&context, cx) {
+            return;
+        }
         self.send_request_with_context(
             PendingRequestKind::GitOperationStatus,
-            RpcCommand::GetGitOperationStatus(query.clone()),
-            Some(RequestContext::GitOperationStatus(query)),
+            RpcCommand::GetGitOperationStatus(query),
+            Some(context),
             cx,
         );
     }
