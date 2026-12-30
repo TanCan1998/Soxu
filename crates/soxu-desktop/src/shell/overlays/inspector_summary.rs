@@ -51,12 +51,59 @@ pub(crate) fn redact_export_text(value: &str, redact_home: bool) -> String {
     {
         return MASK.to_owned();
     }
+    let value = mask_url_query_and_fragment(value);
     let value = if redact_home {
-        fold_home_paths(value)
+        fold_home_paths(&value)
     } else {
-        value.to_owned()
+        value
     };
     mask_private_ipv4(&mask_ipv6(&value))
+}
+
+/// 自由文本中的网络链接一律屏蔽查询串与片段，不依赖参数名黑名单。
+fn mask_url_query_and_fragment(text: &str) -> String {
+    const SCHEMES: [&str; 4] = ["http://", "https://", "ws://", "wss://"];
+    let lower = text.to_ascii_lowercase();
+    let mut masked = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let next = SCHEMES
+            .iter()
+            .filter_map(|scheme| {
+                lower[cursor..]
+                    .find(scheme)
+                    .map(|offset| (cursor + offset, scheme.len()))
+            })
+            .min_by_key(|(start, _)| *start);
+        let Some((start, scheme_len)) = next else {
+            masked.push_str(&text[cursor..]);
+            break;
+        };
+        masked.push_str(&text[cursor..start]);
+        let authority_start = start + scheme_len;
+        let url_end = text[authority_start..]
+            .find(|character: char| {
+                character.is_whitespace()
+                    || character.is_control()
+                    || matches!(character, '"' | '\'' | '<' | '>' | '`')
+            })
+            .map_or(text.len(), |offset| authority_start + offset);
+        let url = &text[start..url_end];
+        if let Some(index) = url.find(['?', '#']) {
+            masked.push_str(&url[..index]);
+            masked.push_str(MASK);
+        } else {
+            masked.push_str(url);
+        }
+        cursor = url_end;
+    }
+    masked
+}
+
+/// 标题脱敏归一：折叠内网地址并压缩空白。
+pub(super) fn normalize_title(title: &str, redact_home: bool) -> String {
+    let masked = redact_export_text(title, redact_home);
+    masked.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 仅用于识别经过百分号转义的敏感键/用户信息，不改变展示原文。
@@ -230,6 +277,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn urls_mask_query_and_fragment_for_every_scheme_in_both_path_modes() {
+        for scheme in ["http://", "https://", "ws://", "wss://", "HTTPS://"] {
+            let url = format!("{scheme}example.test/download?sig=fixture");
+            for redact_home in [false, true] {
+                let output = redact_export_text(&url, redact_home);
+                assert_eq!(output, format!("{scheme}example.test/download{MASK}"));
+                assert!(!output.contains("sig"));
+                assert!(!output.contains("fixture"));
+            }
+            let fragment = format!("{scheme}example.test/download#view=fixture");
+            for redact_home in [false, true] {
+                let output = redact_export_text(&fragment, redact_home);
+                assert_eq!(output, format!("{scheme}example.test/download{MASK}"));
+                assert!(!output.contains("view"));
+                assert!(!output.contains("fixture"));
+            }
+            let both = format!("{scheme}example.test/download?sig=fixture#view=fixture");
+            for redact_home in [false, true] {
+                let output = redact_export_text(&both, redact_home);
+                assert_eq!(output, format!("{scheme}example.test/download{MASK}"));
+            }
+            let fragment = format!("{scheme}example.test/download#offer=fixture");
+            for redact_home in [false, true] {
+                assert_eq!(redact_export_text(&fragment, redact_home), MASK);
+            }
+        }
+        let inline = "连接 https://example.test/download?sig=fixture 失败";
+        for redact_home in [false, true] {
+            assert_eq!(
+                redact_export_text(inline, redact_home),
+                format!("连接 https://example.test/download{MASK} 失败")
+            );
+        }
+    }
+
+    #[test]
+    fn titles_are_normalized() {
+        assert_eq!(
+            normalize_title("  项目   192.168.0.2  ", true),
+            "项目 内网地址已折叠"
+        );
     }
 
     #[test]

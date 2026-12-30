@@ -440,4 +440,77 @@ fn inspector_failure_render_and_clipboard_never_expose_credentials(cx: &mut Test
     );
 }
 
+#[gpui::test]
+fn inspector_failure_render_and_clipboard_mask_url_query_and_fragment(cx: &mut TestAppContext) {
+    let (handle, _) = mount(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.daemon.status = DaemonStatus {
+                capabilities: Some(DaemonFeatureSet::from_features([
+                    DaemonFeature::EnvironmentDiagnostics,
+                ])),
+                ..online()
+            };
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Inspector), window, cx);
+        })
+        .expect("打开诊断面板");
+    let cases = [
+        (
+            "https://example.test/download?sig=fixture",
+            format!(
+                "https://example.test/download{}",
+                crate::modals::inspector::MASK
+            ),
+        ),
+        (
+            "wss://example.test/socket#offer=fixture",
+            crate::modals::inspector::MASK.to_owned(),
+        ),
+        (
+            "http://example.test/callback?sig=fixture#view=fixture",
+            format!(
+                "http://example.test/callback{}",
+                crate::modals::inspector::MASK
+            ),
+        ),
+    ];
+    for pass in 0..2 {
+        if pass == 1 {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.apply_settings_patch(SettingsPatch::ToggleRedactHome, window, cx);
+                })
+                .expect("关闭路径脱敏");
+        }
+        for (raw, expected) in &cases {
+            let selector: &'static str =
+                Box::leak(format!("inspector-diagnostics:failed:{expected}").into_boxed_str());
+            assert!(!selector.contains("sig="));
+            assert!(!selector.contains("fixture"));
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.overlay_host.update(cx, |host, cx| {
+                        host.inspector.diagnostics = data::Load::Failed((*raw).to_owned());
+                        cx.notify();
+                    });
+                    shell.sync_chrome(cx);
+                    shell.copy_environment_summary(cx);
+                })
+                .expect("失败投影");
+            draw(visual);
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "错误界面必须显示脱敏后的链接"
+            );
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(expected.as_str())
+            );
+        }
+    }
+}
+
 mod pairing_tests;

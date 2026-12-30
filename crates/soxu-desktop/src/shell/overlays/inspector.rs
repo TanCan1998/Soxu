@@ -7,7 +7,7 @@ use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 
 use super::data::{InspectorData, Load, OverlayContext};
-use super::inspector_summary::redact_export_text;
+use super::inspector_summary::{normalize_title, redact_export_text};
 use super::{Hooks, empty_line, note_line};
 use crate::shell::diagnostics_controls::rescan_button;
 use crate::theme::gpui_colors::Palette;
@@ -478,11 +478,6 @@ fn render_history(
         }
     }
 }
-/// 标题脱敏归一：折叠内网地址并压缩空白。
-fn normalize_title(title: &str, redact_home: bool) -> String {
-    let masked = redact_export_text(title, redact_home);
-    SharedString::from(masked.split_whitespace().collect::<Vec<_>>().join(" ")).to_string()
-}
 
 #[cfg(test)]
 mod tests {
@@ -498,13 +493,5 @@ mod tests {
         assert_eq!(mask_private_ipv4("172.20.3.4"), "内网地址已折叠");
         assert_eq!(mask_private_ipv4("203.0.113.9"), "203.0.113.9");
         assert_eq!(mask_private_ipv4("版本 1.2.3"), "版本 1.2.3");
-    }
-
-    #[test]
-    fn titles_are_normalized() {
-        assert_eq!(
-            normalize_title("  项目   192.168.0.2  ", true),
-            "项目 内网地址已折叠"
-        );
     }
 }
