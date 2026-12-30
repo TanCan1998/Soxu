@@ -108,6 +108,8 @@ pub struct CommitPolicy {
     /// 不进入 [`CommitPolicy::fingerprint`]，因此不影响计划摘要：同一个策略指纹下
     /// 注入与否只改变发布路径的可观测失败阶段，不改变任何已批准内容。
     pub fault: CommitPublishFault,
+    /// 宿主持久化终态之后才释放成功发布的恢复产物。
+    pub retain_completed_intent: bool,
 }
 
 impl Default for CommitPolicy {
@@ -125,6 +127,7 @@ impl Default for CommitPolicy {
             version: PLAN_POLICY_VERSION.to_owned(),
             state_directory: PathBuf::new(),
             fault: CommitPublishFault::None,
+            retain_completed_intent: false,
         }
     }
 }
@@ -3108,6 +3111,8 @@ const PUBLISH_TICKET_TTL_MINUTES: i64 = 15;
 pub enum CommitPublishStage {
     /// 前置检查或 CAS 之前就被拒绝；ref、主 index 与工作树均未改变。
     Rejected,
+    /// 已持久化写前 Intent，对象尚未全部生成。
+    PreparingObjects,
     /// `PublishReady` Intent 已持久化，尚未执行 CAS。
     Prepared,
     /// `update-ref` 的 CAS 失败，index 与工作树未改变。
@@ -3124,6 +3129,7 @@ impl CommitPublishStage {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Rejected => "rejected",
+            Self::PreparingObjects => "preparing_objects",
             Self::Prepared => "prepared",
             Self::CasConflict => "cas_conflict",
             Self::RefPublished => "ref_published",
@@ -3184,7 +3190,7 @@ pub struct CommitPublishIntent {
     pub branch: Vec<u8>,
     /// `H`：CAS 期望的旧 ref 值。
     pub old_oid: String,
-    /// `H'`：已生成并验证过的提交对象。
+    /// `H'`：已生成并验证过的提交对象；对象准备阶段为空。
     pub new_oid: String,
     /// `C`：`H'` 的选中树。
     pub tree_oid: String,
@@ -3212,9 +3218,27 @@ pub struct CommitPublishReport {
     /// `C`：新提交的选中树。
     pub tree_oid: String,
     pub index: CommitIndexInstall,
-    /// 仅在需要恢复（CAS 冲突或部分完成）时给出 Intent 位置。
+    /// 需要恢复或等待宿主确认终态时给出 Intent 位置。
     pub intent_path: Option<PathBuf>,
     pub created_at: DateTime<Utc>,
+}
+
+impl CommitPublishReport {
+    /// 仅在宿主已持久化成功终态后调用；不触碰仓库路径。
+    pub fn release_completed_intent(&self, state_directory: &Path) {
+        if self.stage != CommitPublishStage::Completed {
+            return;
+        }
+        if let Some(work) = self.intent_path.as_deref().and_then(Path::parent)
+            && work.parent() == state_directory.canonicalize().ok().as_deref()
+            && work
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("commit-publish-"))
+        {
+            let _ = remove_private(work);
+        }
+    }
 }
 
 /// 发布授权票据：绑定已批准的计划摘要、提交消息与授权期限。
@@ -3242,6 +3266,8 @@ impl CommitPublishTicket {
 pub enum CommitPublishFault {
     #[default]
     None,
+    /// 在首次 Intent 落盘前失败：真实对象库必须不变。
+    InitialIntentPersist,
     /// 在持久化 Intent 之后、CAS 之前强制失败：ref、主 index 与工作树必须零改动。
     BeforeCas,
     /// 在锁内复核通过后、CAS 之前用一次真实 `update-ref` 模拟并发外部推进，
@@ -3249,6 +3275,11 @@ pub enum CommitPublishFault {
     CasConflict,
     /// 在 CAS 成功之后强制主 index 安装失败：必须返回部分完成并保留 Intent。
     IndexInstall,
+    /// 在 CAS 与主 index 安装完成后、最终 ref 核验查询时强制失败：
+    /// 必须返回部分完成/未知并保留 Intent，不得误报“未发布”。
+    FinalVerify,
+    /// 在完成阶段持久化 Intent 前强制失败：不得报告完成或清理恢复产物。
+    FinalIntentPersist,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -3430,6 +3461,32 @@ impl GitProbe {
             cleanup_publish_artifacts(&work, &successor_path);
             return Err(CommitPublishError::Drift);
         }
+        let mut intent = CommitPublishIntent {
+            schema_version: PUBLISH_INTENT_VERSION,
+            operation_id: plan.operation_id.clone(),
+            stage: CommitPublishStage::PreparingObjects,
+            plan_digest: plan.plan_digest.clone(),
+            target_ref: target_ref.clone(),
+            branch: branch.clone(),
+            old_oid: parent.clone(),
+            new_oid: String::new(),
+            tree_oid: tree.tree_oid.clone(),
+            base_index_digest: Some(base.digest.clone()),
+            successor_entries_digest: tree.index_successor.entries_digest.clone(),
+            successor_index_path: successor_path.clone(),
+            created_at: Utc::now(),
+        };
+        if policy.fault == CommitPublishFault::InitialIntentPersist {
+            cleanup_publish_artifacts(&work, &successor_path);
+            return Err(CommitPublishError::Injected("initial_intent_persist"));
+        }
+        persist_stage(
+            &intent_path,
+            &mut intent,
+            CommitPublishStage::PreparingObjects,
+        )?;
+        sync_directory(&state)?;
+
         let prepared = prepare_index_successor(&publish, tree, &base, &successor_path).await?;
         // 设计步骤 1：保存原 `I`，供安装失败时人工恢复，不覆盖用户后续暂存。
         write_synced(&backup_path, &base.bytes)?;
@@ -3438,7 +3495,9 @@ impl GitProbe {
         // 在真实对象库中重建 `C` 并生成 `H'`。
         let (tree_oid, tree_digest_value) = build_publish_tree(&publish, &approved, policy).await?;
         if tree_oid != tree.tree_oid || tree_digest_value != tree.tree_digest {
-            cleanup_publish_artifacts(&work, &successor_path);
+            if !policy.retain_completed_intent {
+                cleanup_publish_artifacts(&work, &successor_path);
+            }
             return Err(CommitPublishError::Drift);
         }
         let commit_oid = publish
@@ -3456,32 +3515,25 @@ impl GitProbe {
                 .await?,
         )?;
         if commit_tree_oid != tree_oid || commit_parent_oid != parent {
-            cleanup_publish_artifacts(&work, &successor_path);
+            if !policy.retain_completed_intent {
+                cleanup_publish_artifacts(&work, &successor_path);
+            }
             return Err(CommitPublishError::Output(
                 "提交对象的父或树与批准内容不一致",
             ));
         }
 
-        let mut intent = CommitPublishIntent {
-            schema_version: PUBLISH_INTENT_VERSION,
-            operation_id: operation.clone(),
-            stage: CommitPublishStage::Prepared,
-            plan_digest: plan.plan_digest.clone(),
-            target_ref: target_ref.clone(),
-            branch: branch.clone(),
-            old_oid: parent.clone(),
-            new_oid: commit_oid.clone(),
-            tree_oid: tree_oid.clone(),
-            base_index_digest: Some(base.digest.clone()),
-            successor_entries_digest: prepared.entries_digest.clone(),
-            successor_index_path: successor_path.clone(),
-            created_at: Utc::now(),
-        };
-        write_synced(&intent_path, &encode_intent(&intent))?;
-        sync_directory(&work)?;
+        let durable_successor = work.join("index.successor");
+        let successor_bytes = read_base_index(&successor_path)?;
+        write_synced(&durable_successor, &successor_bytes.bytes)?;
+        intent.successor_index_path = durable_successor;
+        intent.new_oid = commit_oid.clone();
+        persist_stage(&intent_path, &mut intent, CommitPublishStage::Prepared)?;
 
         if policy.fault == CommitPublishFault::BeforeCas {
-            cleanup_publish_artifacts(&work, &successor_path);
+            if !policy.retain_completed_intent {
+                cleanup_publish_artifacts(&work, &successor_path);
+            }
             return Err(CommitPublishError::Injected("before_cas"));
         }
 
@@ -3489,7 +3541,9 @@ impl GitProbe {
         let mut lock = match IndexLock::acquire(&lock_path) {
             Ok(lock) => Some(lock),
             Err(error) => {
-                cleanup_publish_artifacts(&work, &successor_path);
+                if !policy.retain_completed_intent {
+                    cleanup_publish_artifacts(&work, &successor_path);
+                }
                 return Err(error);
             }
         };
@@ -3506,13 +3560,15 @@ impl GitProbe {
         .await
         {
             let _ = lock.take();
-            cleanup_publish_artifacts(&work, &successor_path);
+            if !policy.retain_completed_intent {
+                cleanup_publish_artifacts(&work, &successor_path);
+            }
             return Err(error);
         }
 
         let mut report = CommitPublishReport {
             schema_version: PUBLISH_SCHEMA_VERSION,
-            operation_id: operation,
+            operation_id: plan.operation_id.clone(),
             plan_digest: plan.plan_digest.clone(),
             stage: CommitPublishStage::Prepared,
             target_ref: target_ref.clone(),
@@ -3537,18 +3593,43 @@ impl GitProbe {
             let advanced = publish.update_ref(&target_ref_arg, &decoy, &parent).await?;
             if !advanced.status.success() {
                 let _ = lock.take();
-                cleanup_publish_artifacts(&work, &successor_path);
+                if !policy.retain_completed_intent {
+                    cleanup_publish_artifacts(&work, &successor_path);
+                }
                 return Err(CommitPublishError::Git {
                     code: advanced.status.code(),
                     stderr: advanced.stderr,
                 });
             }
         }
-        let cas = publish
+        let cas = match publish
             .update_ref(&target_ref_arg, &commit_oid, &parent)
-            .await?;
+            .await
+        {
+            Ok(cas) => cas,
+            Err(_) => {
+                let _ = lock.take();
+                return Err(partial_after_write(
+                    &mut report,
+                    &intent_path,
+                    &mut intent,
+                    "分支更新命令结果未知，需要按 Intent 核验 ref 与主 index",
+                ));
+            }
+        };
         if !cas.status.success() {
-            let actual = publish.optional_oid(&target_ref_arg).await?;
+            let actual = match publish.optional_oid(&target_ref_arg).await {
+                Ok(actual) => actual,
+                Err(_) => {
+                    let _ = lock.take();
+                    return Err(partial_after_write(
+                        &mut report,
+                        &intent_path,
+                        &mut intent,
+                        "分支更新后复核查询失败，ref 与主 index 状态未知",
+                    ));
+                }
+            };
             let _ = lock.take();
             if actual.as_deref() != Some(parent.as_str()) {
                 // 外部已推进或删除分支：CAS 冲突，ref、主 index 与工作树保持原样，
@@ -3562,14 +3643,24 @@ impl GitProbe {
                 });
             }
             let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::CasConflict);
-            cleanup_publish_artifacts(&work, &successor_path);
+            if !policy.retain_completed_intent {
+                cleanup_publish_artifacts(&work, &successor_path);
+            }
             return Err(CommitPublishError::Git {
                 code: cas.status.code(),
                 stderr: cas.stderr,
             });
         }
         report.stage = CommitPublishStage::RefPublished;
-        let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::RefPublished);
+        if persist_stage(&intent_path, &mut intent, CommitPublishStage::RefPublished).is_err() {
+            let _ = lock.take();
+            return Err(partial_after_write(
+                &mut report,
+                &intent_path,
+                &mut intent,
+                "ref 已发布但 Intent 更新失败",
+            ));
+        }
 
         // 安装 `I'`：临时文件已在同目录，fsync 后用 rename 原子替换主 index。
         let install = if policy.fault == CommitPublishFault::IndexInstall {
@@ -3603,7 +3694,22 @@ impl GitProbe {
         }
 
         // 最终核验：ref 仍指向 `H'`，否则状态未知，不自动恢复也不重复提交。
-        let final_ref = publish.optional_oid(&target_ref_arg).await?;
+        let final_ref = if policy.fault == CommitPublishFault::FinalVerify {
+            Err(CommitPublishError::Timeout)
+        } else {
+            publish.optional_oid(&target_ref_arg).await
+        };
+        let final_ref = match final_ref {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(partial_after_write(
+                    &mut report,
+                    &intent_path,
+                    &mut intent,
+                    "发布后最终核验查询失败，ref 与 index 状态未知",
+                ));
+            }
+        };
         if final_ref.as_deref() != Some(commit_oid.as_str()) {
             report.stage = CommitPublishStage::PartialNeedsRecovery;
             report.index.state = CommitIndexInstallState::Failed;
@@ -3617,10 +3723,26 @@ impl GitProbe {
             return Err(CommitPublishError::PartialNeedsRecovery(Box::new(report)));
         }
 
+        let completed_persist = if policy.fault == CommitPublishFault::FinalIntentPersist {
+            Err(io::Error::other("注入的完成阶段 Intent 持久化失败"))
+        } else {
+            persist_stage(&intent_path, &mut intent, CommitPublishStage::Completed)
+        };
+        if completed_persist.is_err() {
+            return Err(partial_after_write(
+                &mut report,
+                &intent_path,
+                &mut intent,
+                "完成阶段 Intent 未能持久化，需要按 Intent 核验",
+            ));
+        }
         report.stage = CommitPublishStage::Completed;
-        let _ = persist_stage(&intent_path, &mut intent, CommitPublishStage::Completed);
         // 完成后 Intent 使命结束；只清理状态目录，不碰 ref、主 index 或工作树。
-        cleanup_publish_artifacts(&work, &successor_path);
+        if policy.retain_completed_intent {
+            report.intent_path = Some(intent_path);
+        } else {
+            cleanup_publish_artifacts(&work, &successor_path);
+        }
         Ok(report)
     }
 }
@@ -4331,7 +4453,44 @@ fn persist_stage(
     stage: CommitPublishStage,
 ) -> io::Result<()> {
     intent.stage = stage;
-    write_synced(path, &encode_intent(intent))
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Intent 缺少父目录"))?;
+    let temp = parent.join(format!(".intent-{}.tmp", operation_id()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(&encode_intent(intent))?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Git 发布/写入副作用已开始后的失败统一收口为部分完成/未知：
+/// 保留 Intent、备份与后继 index 候选，绝不报告“未发布”或清理恢复产物。
+fn partial_after_write(
+    report: &mut CommitPublishReport,
+    intent_path: &Path,
+    intent: &mut CommitPublishIntent,
+    detail: &'static str,
+) -> CommitPublishError {
+    report.stage = CommitPublishStage::PartialNeedsRecovery;
+    report.index.detail = Some(detail.to_owned());
+    report.intent_path = Some(intent_path.to_path_buf());
+    let _ = persist_stage(
+        intent_path,
+        intent,
+        CommitPublishStage::PartialNeedsRecovery,
+    );
+    CommitPublishError::PartialNeedsRecovery(Box::new(report.clone()))
 }
 
 /// Intent 的确定性文本编码：二进制字段用十六进制，便于人工审阅与后续恢复切片解析。

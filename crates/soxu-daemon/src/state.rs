@@ -43,15 +43,19 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod discovery;
+pub mod git_write;
 mod native;
 mod native_context;
+mod native_history;
 mod native_projection;
+pub(crate) mod preferences;
 mod privacy;
 mod registry;
+mod symbols;
 mod worktrees;
 mod worktrees_manifest;
 
-pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest};
+pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest, WorktreeCreationRequest};
 
 /// 默认本机 Magpie 配置目录探测（优先 `USERPROFILE`，未设置时取 `HOME`）。
 #[must_use]
@@ -325,6 +329,11 @@ pub(crate) fn assert_event_order_lock_not_held(what: &str) {
     );
 }
 
+#[cfg(test)]
+type AutoCheckpointHook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+#[cfg(test)]
+type AutoCheckpointDoneHook = Mutex<Option<Box<dyn FnOnce(bool) + Send>>>;
+
 /// 守护进程共享运行时核心。
 pub struct DaemonState {
     store: Arc<SqliteStore>,
@@ -338,6 +347,7 @@ pub struct DaemonState {
     /// 串行化忘记工作区与工作区依赖的准入。
     workspace_lifecycle: Mutex<()>,
     registry_probe: Arc<RegistryProbe>,
+    git_write_lock: Mutex<()>,
     worktree_admission_lock: tokio::sync::Mutex<()>,
     worktree_lifecycle: Mutex<BTreeMap<String, worktrees::WorktreeLifecycle>>,
     daemon_fingerprint: String,
@@ -350,6 +360,16 @@ pub struct DaemonState {
     catch_up_probe: Arc<CatchUpProbe>,
     #[cfg(test)]
     snapshot_publish_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    #[cfg(test)]
+    auto_checkpoint_hook: AutoCheckpointHook,
+    #[cfg(test)]
+    auto_checkpoint_done_hook: AutoCheckpointDoneHook,
+    /// 测试注入：Git 写操作执行后的终态操作记录落盘强制失败。
+    #[cfg(test)]
+    fail_git_terminal_save: AtomicBool,
+    /// 测试注入：结构化提交发布阶段故障点（不影响生产默认路径）。
+    #[cfg(test)]
+    commit_publish_fault: Mutex<soxu_git::CommitPublishFault>,
 }
 
 /// 固定快照来源的代次：持有 Worktree 只读视图及全部内存目录锁，直到事件落入同一发布边界。
@@ -679,6 +699,7 @@ impl DaemonState {
             discovery: discovery::DiscoverySources::default(),
             workspace_lifecycle: Mutex::new(()),
             registry_probe: Arc::new(RegistryProbe::default()),
+            git_write_lock: Mutex::new(()),
             worktree_admission_lock: tokio::sync::Mutex::new(()),
             worktree_lifecycle: Mutex::new(BTreeMap::new()),
             daemon_fingerprint,
@@ -691,6 +712,14 @@ impl DaemonState {
             catch_up_probe: Arc::new(CatchUpProbe::default()),
             #[cfg(test)]
             snapshot_publish_barrier: Mutex::new(None),
+            #[cfg(test)]
+            auto_checkpoint_hook: Mutex::new(None),
+            #[cfg(test)]
+            auto_checkpoint_done_hook: Mutex::new(None),
+            #[cfg(test)]
+            fail_git_terminal_save: AtomicBool::new(false),
+            #[cfg(test)]
+            commit_publish_fault: Mutex::new(soxu_git::CommitPublishFault::None),
         })
     }
 
@@ -996,6 +1025,30 @@ impl DaemonState {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn install_auto_checkpoint_hooks(
+        &self,
+        before: impl FnOnce() + Send + 'static,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
+            *hook = Some(Box::new(before));
+        }
+        if let Ok(mut hook) = self.auto_checkpoint_done_hook.lock() {
+            *hook = Some(Box::new(done));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_auto_checkpoint_hooks(&self) {
+        if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
+            *hook = None;
+        }
+        if let Ok(mut hook) = self.auto_checkpoint_done_hook.lock() {
+            *hook = None;
+        }
+    }
+
     /// 握手时从同一个 SQLite 读事务确定快照与固定头部 `H`。
     pub fn snapshot_with_head(&self) -> Result<(StateSnapshot, u64), ActionableError> {
         let snapshot_guard = self.lock_snapshot()?;
@@ -1276,29 +1329,12 @@ impl DaemonState {
             // 工作区注册写入口（#322）：两个 v1 加法命令，由 `workspace_registry` 能力位门控。
             RpcCommand::OpenWorkspace { path, label } => self.open_workspace(&path, label),
             RpcCommand::ForgetWorkspace { workspace_id } => self.forget_workspace(&workspace_id),
-            RpcCommand::ExecuteRewind(_)
-            | RpcCommand::ExecuteStructuredCommit(_)
-            | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
-                ErrorCode::Unsupported,
-                "底层 Git 引擎尚未接入当前协议动作",
-                "当前请求未执行，工作树、暂存区和分支均未修改",
-                "请在守护进程接入相应 Git 能力后重试",
-            )),
-            // Phase 2-0 仅固化线缆契约：三条新命令无论能力位是否声明都明确拒绝，零副作用。
-            RpcCommand::ResumeNativeHistory(_) | RpcCommand::ForkNativeHistory(_) => {
-                Err(ActionableError::new(
-                    ErrorCode::Unsupported,
-                    "原生历史恢复与分叉尚未接入当前守护进程",
-                    "当前请求未执行，未创建或修改任何会话与事件",
-                    "请等待守护进程接入原生历史动作后重试",
-                ))
-            }
-            RpcCommand::ListWorkspaceSymbols(_) => Err(ActionableError::new(
-                ErrorCode::Unsupported,
-                "工作区符号检索尚未接入当前守护进程",
-                "当前请求未执行，未读取工作区文件或生成符号结果",
-                "请等待守护进程接入工作区符号检索后重试",
-            )),
+            RpcCommand::ExecuteRewind(ticket) => self.execute_rewind(ticket),
+            RpcCommand::ExecuteStructuredCommit(ticket) => self.execute_structured_commit(ticket),
+            RpcCommand::GetGitOperationStatus(query) => self.git_operation_status(query),
+            RpcCommand::ResumeNativeHistory(request) => self.resume_native_history(request),
+            RpcCommand::ForkNativeHistory(request) => self.fork_native_history(request),
+            RpcCommand::ListWorkspaceSymbols(request) => self.list_workspace_symbols(request),
             // M6 域命令：能力门控 → 工作区解析 → 1:1 转发三域服务（#150 接线）。
             // 折叠关系由 `RpcCommand::into_domain_command` 唯一给出，本层不解释任何字段。
             RpcCommand::ListScripts(_)
@@ -1866,6 +1902,7 @@ impl DaemonState {
                         .lock()
                         .map_err(|_| lock_err("workspace_lifecycle"))?;
                     let root = self.resolve_workspace_root(&request.workspace_id)?;
+                    self.configure_script_preferences(&root)?;
                     Ok(RpcResultData::ManagedScript(
                         self.domain
                             .scripts
@@ -1900,6 +1937,10 @@ impl DaemonState {
                         .lock()
                         .map_err(|_| lock_err("workspace_lifecycle"))?;
                     let root = self.resolve_workspace_root(&request.workspace_id)?;
+                    let preferences = self.store.load_preferences().map_err(internal_err)?;
+                    self.domain
+                        .pty
+                        .set_shared_cargo_target_enabled(preferences.shared_cargo_target);
                     Ok(RpcResultData::ControlledPty(
                         self.domain
                             .pty
@@ -1917,6 +1958,18 @@ impl DaemonState {
                 )),
             },
         }
+    }
+
+    /// 把当前用户偏好投影到脚本执行器：命令默认超时与共享 Cargo 目标目录。
+    fn configure_script_preferences(&self, workspace_root: &Path) -> Result<(), ActionableError> {
+        let preferences = self.store.load_preferences().map_err(internal_err)?;
+        let timeout = preferences::effective_command_timeout(&preferences);
+        let shared = preferences::shared_cargo_target_dir(workspace_root, &preferences);
+        self.domain
+            .scripts
+            .runner()
+            .configure_defaults(Some(timeout), shared);
+        Ok(())
     }
 
     /// 调度域总门控：`Schedules` 与 `Heartbeats` 都未声明时整族命令拒绝。
@@ -2009,6 +2062,7 @@ impl DaemonState {
             ));
         }
         let state_directory = self.git_state_dir()?;
+        let plan_directory = state_directory.clone();
         let git_request = soxu_git::RewindPreviewRequest {
             workspace_id: request.workspace_id.clone(),
             session_id: request.session_id.clone(),
@@ -2029,6 +2083,7 @@ impl DaemonState {
             let blockers: Vec<GitPlanBlocker> = plan.blockers.iter().map(rewind_blocker).collect();
             return Err(git_blockers_conflict("Rewind", &blockers));
         }
+        git_write::store_rewind_plan(&plan_directory, &plan)?;
         Ok(RpcResultData::RewindPreviewed(rewind_plan_preview(&plan)))
     }
 
@@ -2048,6 +2103,7 @@ impl DaemonState {
             ));
         }
         let state_directory = self.git_state_dir()?;
+        let plan_directory = state_directory.clone();
         let paths: Vec<String> = request.selected_paths.clone();
         let plan = run_git_plane(move |runtime| {
             let probe = discover_git_probe()?;
@@ -2065,6 +2121,12 @@ impl DaemonState {
             let blockers: Vec<GitPlanBlocker> = plan.blockers.iter().map(commit_blocker).collect();
             return Err(git_blockers_conflict("结构化提交", &blockers));
         }
+        git_write::store_commit_plan(
+            &plan_directory,
+            &request.workspace_id,
+            &request.message,
+            &plan,
+        )?;
         Ok(RpcResultData::StructuredCommitPreviewed(
             commit_plan_preview(&plan, &request.workspace_id)?,
         ))
@@ -3996,7 +4058,12 @@ mod git_operation_tests {
             assert!(response.result.is_none());
             let error = response.error.expect("返回三要素错误");
             assert_eq!(error.code, ErrorCode::Unsupported, "{method}");
-            assert!(error.summary_zh.contains("尚未接入"));
+            assert!(
+                error.summary_zh.contains("未协商 受控 Git 写入")
+                    || error.summary_zh.contains("git_write"),
+                "{method}: {}",
+                error.summary_zh
+            );
             assert!(!error.impact_scope_zh.is_empty());
             assert!(!error.remediation_zh.is_empty());
         }

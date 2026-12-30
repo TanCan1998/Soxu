@@ -350,12 +350,36 @@ async fn native_history_filters_before_truncation_without_importing_or_echoing_p
     assert!(page.limited);
     assert_eq!(page.entries.len(), 1);
 
+    let RpcResultData::NativeHistoryListed(all) = rpc(
+        &state,
+        RpcCommand::ListNativeHistory(ListNativeHistoryRequest {
+            agent_id: Some("codex".into()),
+            limit: Some(20),
+            ..ListNativeHistoryRequest::default()
+        }),
+    )
+    .await
+    .result
+    .expect("完整历史列表") else {
+        panic!("结果类型错误")
+    };
+    let second_handle = all
+        .entries
+        .iter()
+        .find(|entry| entry.entry_id != page.entries[0].entry_id)
+        .expect("另一条 Codex 历史")
+        .entry_id
+        .clone();
+    assert!(
+        soxu_protocol::NativeHistoryEntryId::try_from(second_handle.clone()).is_ok(),
+        "列表标识必须是合法动作句柄格式"
+    );
     let filtered = rpc(
         &state,
         RpcCommand::ListNativeHistory(ListNativeHistoryRequest {
             agent_id: Some("codex".into()),
             limit: Some(1),
-            query: Some(SECOND.to_ascii_uppercase()),
+            query: Some(second_handle.to_ascii_uppercase()),
         }),
     )
     .await;
@@ -367,7 +391,7 @@ async fn native_history_filters_before_truncation_without_importing_or_echoing_p
     let [entry] = filtered.entries.as_slice() else {
         panic!("应只有一个过滤结果")
     };
-    assert_eq!(entry.entry_id, SECOND);
+    assert_eq!(entry.entry_id, second_handle);
     assert_eq!(entry.agent_id, "codex");
     assert_eq!(entry.project_label.as_deref(), Some("本地工作区"));
     assert!(entry.updated_at.is_some() && entry.read_only);
@@ -417,7 +441,7 @@ async fn native_history_projects_repository_names_and_safe_first_messages() {
     let normal = list
         .entries
         .iter()
-        .find(|entry| entry.entry_id == FIRST)
+        .find(|entry| entry.project_label.as_deref() == Some("repo-demo"))
         .expect("正常项目");
     assert_eq!(normal.project_label.as_deref(), Some("repo-demo"));
     assert_eq!(
@@ -431,7 +455,7 @@ async fn native_history_projects_repository_names_and_safe_first_messages() {
     let private = list
         .entries
         .iter()
-        .find(|entry| entry.entry_id == SECOND)
+        .find(|entry| entry.project_label.as_deref() == Some("本地工作区"))
         .expect("私密项目");
     assert_eq!(private.project_label.as_deref(), Some("本地工作区"));
     assert_eq!(private.title, "Codex 会话");
@@ -576,30 +600,43 @@ async fn native_history_rejects_sensitive_segments_and_project_names_across_driv
             panic!("获取 {agent} 历史列表");
         };
         assert_eq!(list.entries.len(), cases.len(), "{agent}");
-        for (index, (case, _, _, project)) in cases.iter().enumerate() {
-            let id = format!("{index:032x}");
-            let entry = list
-                .entries
-                .iter()
-                .find(|entry| entry.entry_id == id)
-                .expect("匹配夹具");
-            let expected_title = if *case == "可读" {
-                "运行构建 并检查结果".to_owned()
-            } else {
-                format!("{short_title} 会话")
-            };
-            let expected_project = if *project == "repo-demo" {
-                "repo-demo"
-            } else {
-                "本地工作区"
-            };
-            assert_eq!(entry.title, expected_title, "{agent} {case}");
-            assert_eq!(
-                entry.project_label.as_deref(),
-                Some(expected_project),
-                "{agent} {case}"
-            );
-        }
+        let mut actual: Vec<(&str, &str)> = list
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.title.as_str(),
+                    entry.project_label.as_deref().expect("已脱敏项目标签"),
+                )
+            })
+            .collect();
+        let expected_titles: Vec<String> = cases
+            .iter()
+            .map(|(case, _, _, _)| {
+                if *case == "可读" {
+                    "运行构建 并检查结果".to_owned()
+                } else {
+                    format!("{short_title} 会话")
+                }
+            })
+            .collect();
+        let mut expected: Vec<(&str, &str)> = cases
+            .iter()
+            .zip(expected_titles.iter())
+            .map(|((_, _, _, project), title)| {
+                (
+                    title.as_str(),
+                    if *project == "repo-demo" {
+                        "repo-demo"
+                    } else {
+                        "本地工作区"
+                    },
+                )
+            })
+            .collect();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{agent} 历史脱敏投影");
     }
 }
 

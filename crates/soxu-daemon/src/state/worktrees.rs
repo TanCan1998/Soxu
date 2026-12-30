@@ -6,13 +6,17 @@ use super::{
     worktrees_manifest::CheckedWorktree,
 };
 use anyhow::{Result, anyhow, ensure};
-use soxu_git::{CheckoutStatus, GitProbe, WorktreeHead, WorktreeRegistrationCoordinator};
+use soxu_git::{
+    CheckoutStatus, GitProbe, LocalProject, RegistrationOutcome, WorktreeHead,
+    WorktreeLifecycleError, WorktreeRegistrationCoordinator, WorktreeRegistrationRequest,
+};
 use soxu_magpie::{
     EnvironmentMode, WorktreeContext, WorktreeContextError, WorktreeDirectory,
     prepare_worktree_context,
 };
 use soxu_protocol::{
-    ActionableError, ErrorCode, StateSnapshot, WorkspaceIsolation, WorkspaceSummary,
+    ActionableError, ErrorCode, SoxuPreferences, StateSnapshot, WorkspaceIsolation,
+    WorkspaceSummary,
 };
 use std::path::{Path, PathBuf};
 use std::{
@@ -25,6 +29,20 @@ pub struct WorktreeAdmissionRequest<'a> {
     pub state_root: &'a Path,
     pub request_id: &'a str,
     pub target: &'a Path,
+    pub environment_mode: EnvironmentMode,
+    pub magpie_config_dir: Option<&'a Path>,
+}
+
+/// 宿主授权的一次生产 Worktree 创建请求。
+///
+/// 默认基准提交与目标容器分别由 `default_branch` 与 `worktree_location`
+/// 偏好解析；调用方只给出稳定的请求标识、目标名与待创建分支引用。
+pub struct WorktreeCreationRequest<'a> {
+    pub state_root: &'a Path,
+    pub request_id: &'a str,
+    pub project_id: &'a str,
+    pub target_name: &'a str,
+    pub branch_ref: &'a str,
     pub environment_mode: EnvironmentMode,
     pub magpie_config_dir: Option<&'a Path>,
 }
@@ -99,6 +117,272 @@ fn damaged(summary: &str) -> ActionableError {
 }
 
 impl DaemonState {
+    /// 当前偏好声明的默认基准分支（经安全 ref 校验与回退）。
+    pub fn default_branch_preference(
+        &self,
+        project_default: Option<&str>,
+    ) -> Result<String, super::ActionableError> {
+        let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        Ok(super::preferences::default_branch(
+            &preferences,
+            project_default,
+        ))
+    }
+
+    /// 按偏好解析默认基准分支对应的完整提交 OID（偏好 → 项目分支 → HEAD 回退）。
+    pub async fn resolve_default_branch_oid(
+        &self,
+        git: &GitProbe,
+        source_root: &Path,
+        project_default: Option<&str>,
+    ) -> Result<String, super::ActionableError> {
+        let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        Self::resolve_default_branch_from_snapshot(git, source_root, project_default, &preferences)
+            .await
+    }
+
+    async fn resolve_default_branch_from_snapshot(
+        git: &GitProbe,
+        source_root: &Path,
+        project_default: Option<&str>,
+        preferences: &SoxuPreferences,
+    ) -> Result<String, ActionableError> {
+        let candidates =
+            super::preferences::default_branch_candidates(preferences, project_default);
+        for candidate in &candidates {
+            match git.resolve_commit_ref(source_root, candidate).await {
+                Ok(Some(oid)) => return Ok(oid),
+                Ok(None) => continue,
+                Err(error) => {
+                    return Err(super::ActionableError::new(
+                        super::ErrorCode::WorkspaceDamaged,
+                        "默认基准分支解析失败",
+                        "本次未创建或修改任何 Worktree、ref 或工作树",
+                        "请核对仓库配置与默认基准分支设置后重试",
+                    )
+                    .with_diagnostic(error.to_string()));
+                }
+            }
+        }
+        Err(super::ActionableError::new(
+            super::ErrorCode::NotFound,
+            "找不到可用的默认基准提交",
+            "本次未创建或修改任何 Worktree、ref 或工作树",
+            "请先在仓库中创建提交，或在偏好中设置有效的默认基准分支后重试",
+        ))
+    }
+
+    /// 按 `worktree_location` 偏好解析 Worktree 默认创建容器目录。
+    ///
+    /// `Sibling` 使用源仓库父目录；`Central` 使用宿主数据目录下的 `worktrees/`。
+    pub fn worktree_container_root(
+        &self,
+        source_root: &Path,
+    ) -> Result<PathBuf, super::ActionableError> {
+        let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        self.worktree_container_from_snapshot(source_root, &preferences)
+    }
+
+    fn worktree_container_from_snapshot(
+        &self,
+        source_root: &Path,
+        preferences: &SoxuPreferences,
+    ) -> Result<PathBuf, ActionableError> {
+        let central = self.data_dir.as_ref().map(|dir| dir.join("worktrees"));
+        super::preferences::worktree_workspace_root(preferences, source_root, central.as_deref())
+            .map_err(|reason| {
+                super::ActionableError::new(
+                    super::ErrorCode::ValidationFailed,
+                    "Worktree 默认目录策略不可用",
+                    "本次未创建任何 Worktree 目录或分支",
+                    "请检查 worktreeLocation 偏好与受控目录设置后重试",
+                )
+                .with_diagnostic(reason.to_owned())
+            })
+    }
+
+    /// 解析并校验 Worktree 默认创建目标路径（容器由偏好决定，目标名不得逃逸）。
+    pub fn resolve_worktree_target(
+        &self,
+        source_root: &Path,
+        target_name: &str,
+    ) -> Result<PathBuf, super::ActionableError> {
+        let container = self.worktree_container_root(source_root)?;
+        Self::target_in_container(&container, target_name)
+    }
+
+    fn target_in_container(
+        container: &Path,
+        target_name: &str,
+    ) -> Result<PathBuf, ActionableError> {
+        super::preferences::worktree_target_path(container, target_name).map_err(|reason| {
+            super::ActionableError::new(
+                super::ErrorCode::ValidationFailed,
+                "Worktree 目标目录名不合法",
+                "本次未创建任何 Worktree 目录或分支",
+                "请使用小写字母、数字、连字符或下划线组成的单段目录名后重试",
+            )
+            .with_diagnostic(reason.to_owned())
+        })
+    }
+
+    /// 生产 Worktree 创建入口：解析偏好、校验目标、调用受控注册与检出，再走接入复核。
+    pub async fn create_worktree(
+        &self,
+        git: &GitProbe,
+        request: &WorktreeCreationRequest<'_>,
+        workspace: WorkspaceSummary,
+    ) -> Result<WorktreeAdmission, ActionableError> {
+        let _guard = self.worktree_admission_lock.lock().await;
+        validate_creation_request_id(request.request_id)?;
+        let workspace_id = format!("worktree:{}", request.request_id);
+        if workspace.project_id != request.project_id
+            || workspace.archived
+            || (!workspace.workspace_id.is_empty() && workspace.workspace_id != workspace_id)
+            || self
+                .store
+                .get_workspace(&workspace_id)
+                .map_err(internal_err)?
+                .is_some()
+        {
+            return Err(worktree_policy_error(
+                ErrorCode::ValidationFailed,
+                "Worktree 项目、归档状态或请求身份不匹配",
+                "请使用未登记的创建请求与所属项目的未归档工作区后重试",
+            ));
+        }
+        let preferences = self.store.load_preferences().map_err(internal_err)?;
+        let project = self
+            .store
+            .get_project(request.project_id)
+            .map_err(internal_err)?
+            .ok_or_else(|| {
+                worktree_policy_error(
+                    ErrorCode::NotFound,
+                    "找不到要创建 Worktree 的项目",
+                    "请先登记项目并确认项目标识后重试",
+                )
+            })?;
+        let branch = validate_creation_branch_ref(request.branch_ref)?;
+        let source_root = Path::new(&project.root_path);
+        let container = self.worktree_container_from_snapshot(source_root, &preferences)?;
+        let target = Self::target_in_container(&container, request.target_name)?;
+        let base_oid = Self::resolve_default_branch_from_snapshot(
+            git,
+            source_root,
+            project.default_branch.as_deref(),
+            &preferences,
+        )
+        .await?;
+        reject_link_or_reparse_target(&target)?;
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => {
+                return Err(worktree_policy_error(
+                    ErrorCode::ValidationFailed,
+                    "Worktree 目标目录已存在",
+                    "请更换目标目录名后重试",
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(worktree_policy_error(
+                    ErrorCode::ValidationFailed,
+                    "无法检查 Worktree 目标目录",
+                    "请确认目标容器可读取后重试",
+                ));
+            }
+        }
+        let source = match git.open_local_project(source_root).await {
+            Ok(LocalProject::GitWorktree(source)) => source,
+            Ok(_) => {
+                return Err(worktree_policy_error(
+                    ErrorCode::WorkspaceDamaged,
+                    "源目录不是可用的 Git 工作树",
+                    "请确认项目根目录处于有效 Git 仓库后重试",
+                ));
+            }
+            Err(_) => {
+                return Err(worktree_policy_error(
+                    ErrorCode::WorkspaceDamaged,
+                    "无法打开源 Git 工作树",
+                    "请确认项目根目录处于有效 Git 仓库后重试",
+                ));
+            }
+        };
+        ensure_worktree_container(&container)?;
+        let coordinator = WorktreeRegistrationCoordinator::open(request.state_root, &[])
+            .map_err(|error| worktree_creation_error(&error))?;
+        let outcome = git
+            .register_new_worktree(
+                &coordinator,
+                WorktreeRegistrationRequest {
+                    request_id: request.request_id,
+                    source: &source,
+                    workspace_root: &container,
+                    target_name: request.target_name,
+                    branch_ref: request.branch_ref,
+                    base_oid: &base_oid,
+                },
+            )
+            .await
+            .map_err(|error| worktree_creation_error(&error))?;
+        let registration = match outcome {
+            RegistrationOutcome::Verified(registration)
+            | RegistrationOutcome::ExistingIntent(registration) => registration,
+            RegistrationOutcome::PartialFootprint { .. }
+            | RegistrationOutcome::UnknownOutcome { .. } => {
+                return Err(worktree_policy_error(
+                    ErrorCode::WorkspaceDamaged,
+                    "Worktree 注册未完成并保留了恢复记录",
+                    "请按注册请求标识复核后再决定是否重试",
+                ));
+            }
+        };
+        let checkout = git
+            .checkout_registered_worktree(&coordinator, &registration)
+            .await
+            .map_err(|error| {
+                worktree_policy_error(
+                    ErrorCode::WorkspaceDamaged,
+                    "Worktree 受控检出未完成",
+                    "已保留注册与检出留痕，请复核后决定后续处理",
+                )
+                .with_diagnostic(checkout_error_kind(&error))
+            })?;
+        if checkout != CheckoutStatus::Verified {
+            return Err(worktree_policy_error(
+                ErrorCode::WorkspaceDamaged,
+                "Worktree 检出未通过复核",
+                "已保留注册与检出留痕，请复核后决定后续处理",
+            ));
+        }
+        let mut workspace = workspace;
+        workspace.branch = branch;
+        let admission = self
+            .admit_worktree_inner(
+                git,
+                &WorktreeAdmissionRequest {
+                    state_root: request.state_root,
+                    request_id: request.request_id,
+                    target: &target,
+                    environment_mode: request.environment_mode.clone(),
+                    magpie_config_dir: request.magpie_config_dir,
+                },
+                workspace,
+                workspace_id,
+                None,
+            )
+            .await
+            .map_err(|_| {
+                worktree_policy_error(
+                    ErrorCode::WorkspaceDamaged,
+                    "Worktree 接入复核未通过",
+                    "已保留检出与注册留痕，请按恢复入口重新复核",
+                )
+            })?;
+        Ok(admission)
+    }
+
     /// 重验 Git 注册与检出后登记工作区。Git 结果与路由准备各自留痕。
     pub async fn admit_worktree(
         &self,
@@ -160,13 +444,14 @@ impl DaemonState {
                 "工作区请求的目标已绑定"
             );
         }
-        let _preparation = self.begin_worktree_preparation(&workspace_id)?;
-
         let project = self
             .store
             .get_project(&workspace.project_id)?
             .ok_or_else(|| anyhow!("工作区项目尚未登记"))?;
-        let verification = verify_worktree(git, request, Path::new(&project.root_path)).await;
+        let source_root = Path::new(&project.root_path);
+        reject_link_or_reparse_target(request.target)?;
+        let _preparation = self.begin_worktree_preparation(&workspace_id)?;
+        let verification = verify_worktree(git, request, source_root).await;
         let (root, branch, base_ref) = match verification {
             Ok(verified) => verified,
             Err(error) => {
@@ -385,6 +670,188 @@ impl DaemonState {
         Ok(
             matches!(lifecycle.get(workspace_id), Some(WorktreeLifecycle::Ready(checked)) if checked.recheck().is_ok()),
         )
+    }
+}
+
+fn worktree_policy_error(code: ErrorCode, summary: &str, remediation: &str) -> ActionableError {
+    ActionableError::new(
+        code,
+        summary,
+        "本次未创建或修改任何 Worktree、分支、索引或工作区登记",
+        remediation,
+    )
+}
+
+fn validate_creation_request_id(request_id: &str) -> Result<(), ActionableError> {
+    let valid = !request_id.is_empty()
+        && request_id.len() <= 128
+        && request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        && !request_id.starts_with('.');
+    if valid {
+        Ok(())
+    } else {
+        Err(worktree_policy_error(
+            ErrorCode::ValidationFailed,
+            "Worktree 请求标识不合法",
+            "请使用不含路径分隔符的稳定请求标识后重试",
+        ))
+    }
+}
+
+fn validate_creation_branch_ref(branch_ref: &str) -> Result<String, ActionableError> {
+    let Some(branch) = branch_ref.strip_prefix("refs/heads/") else {
+        return Err(worktree_policy_error(
+            ErrorCode::ValidationFailed,
+            "Worktree 分支引用必须位于 refs/heads/ 下",
+            "请提供完整的 refs/heads/<分支名> 引用后重试",
+        ));
+    };
+    let Some(safe) = super::preferences::safe_git_ref(branch) else {
+        return Err(worktree_policy_error(
+            ErrorCode::ValidationFailed,
+            "Worktree 分支引用未通过安全校验",
+            "请修正分支名并重试",
+        ));
+    };
+    Ok(safe)
+}
+
+fn reject_link_or_reparse_target(target: &Path) -> Result<(), ActionableError> {
+    match std::fs::symlink_metadata(target) {
+        Ok(metadata) if super::preferences::is_link(&metadata) => Err(worktree_policy_error(
+            ErrorCode::ValidationFailed,
+            "Worktree 目标目录是符号链接或重解析点",
+            "请移除该链接目标并改用受控普通目录后重试",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(worktree_policy_error(
+            ErrorCode::ValidationFailed,
+            "无法检查 Worktree 目标目录类型",
+            "请确认目标容器可读取后重试",
+        )),
+    }
+}
+
+fn ensure_worktree_container(container: &Path) -> Result<(), ActionableError> {
+    match std::fs::symlink_metadata(container) {
+        Ok(metadata) => {
+            if metadata.is_dir() && !super::preferences::is_link(&metadata) {
+                return Ok(());
+            }
+            return Err(worktree_policy_error(
+                ErrorCode::ValidationFailed,
+                "Worktree 容器目录不是受控普通目录",
+                "请检查工作区位置偏好对应的容器目录后重试",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(worktree_policy_error(
+                ErrorCode::ValidationFailed,
+                "无法检查 Worktree 容器目录",
+                "请确认容器父目录可访问后重试",
+            ));
+        }
+    }
+    for ancestor in container.ancestors().skip(1) {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(metadata) if !metadata.is_dir() || super::preferences::is_link(&metadata) => {
+                return Err(worktree_policy_error(
+                    ErrorCode::ValidationFailed,
+                    "Worktree 容器祖先目录含链接或非目录对象",
+                    "请改用受控普通目录作为 Worktree 容器后重试",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                return Err(worktree_policy_error(
+                    ErrorCode::ValidationFailed,
+                    "无法检查 Worktree 容器祖先目录",
+                    "请确认目录权限后重试",
+                ));
+            }
+        }
+    }
+    match std::fs::create_dir(container) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => {
+            return Err(worktree_policy_error(
+                ErrorCode::ValidationFailed,
+                "无法创建 Worktree 容器目录",
+                "请确认父目录权限后重试",
+            ));
+        }
+    }
+    match std::fs::symlink_metadata(container) {
+        Ok(metadata) if metadata.is_dir() && !super::preferences::is_link(&metadata) => Ok(()),
+        _ => Err(worktree_policy_error(
+            ErrorCode::ValidationFailed,
+            "Worktree 容器目录创建后不是受控普通目录",
+            "请检查容器目录状态后重试",
+        )),
+    }
+}
+
+fn worktree_creation_error(error: &WorktreeLifecycleError) -> ActionableError {
+    let (code, summary) = match error {
+        WorktreeLifecycleError::InvalidInput(_) => {
+            (ErrorCode::ValidationFailed, "Worktree 创建参数未通过校验")
+        }
+        WorktreeLifecycleError::Unauthorized(_) => {
+            (ErrorCode::PolicyDenied, "Worktree 路径未通过授权边界检查")
+        }
+        WorktreeLifecycleError::TargetExists
+        | WorktreeLifecycleError::RefExists
+        | WorktreeLifecycleError::TargetReserved { .. }
+        | WorktreeLifecycleError::RefReserved { .. }
+        | WorktreeLifecycleError::RequestConflict => {
+            (ErrorCode::ValidationFailed, "Worktree 目标或分支已被占用")
+        }
+        WorktreeLifecycleError::StateBusy
+        | WorktreeLifecycleError::IdentityChanged
+        | WorktreeLifecycleError::ExecutionStillUnknown
+        | WorktreeLifecycleError::LegacyStateRequiresReview => {
+            (ErrorCode::WorkspaceDamaged, "Worktree 注册状态需要复核")
+        }
+        WorktreeLifecycleError::UnsupportedConfiguration(_)
+        | WorktreeLifecycleError::UnsupportedFilesystem(_)
+        | WorktreeLifecycleError::UnsupportedObjectSource(_)
+        | WorktreeLifecycleError::UnsupportedBase(_) => (
+            ErrorCode::Unsupported,
+            "当前平台或仓库配置不支持 Worktree 创建",
+        ),
+        WorktreeLifecycleError::AmbiguousRegisteredPath
+        | WorktreeLifecycleError::Io(_)
+        | WorktreeLifecycleError::Git(_)
+        | WorktreeLifecycleError::Project(_)
+        | WorktreeLifecycleError::WorktreeInventory(_) => {
+            (ErrorCode::WorkspaceDamaged, "Worktree 注册过程未能完成")
+        }
+    };
+    ActionableError::new(
+        code,
+        summary,
+        "本次创建未完成，持久注册记录按原语义保留",
+        "请核对项目、默认分支与工作区位置偏好后重试，或按恢复记录复核",
+    )
+}
+
+fn checkout_error_kind(error: &soxu_git::CheckoutError) -> String {
+    match error {
+        soxu_git::CheckoutError::Registration(_) => "registration".to_owned(),
+        soxu_git::CheckoutError::Io(_) => "io".to_owned(),
+        soxu_git::CheckoutError::Git(_) => "git".to_owned(),
+        soxu_git::CheckoutError::Unsafe(_) => "unsafe".to_owned(),
+        soxu_git::CheckoutError::AlreadyAttempted(_) => "already-attempted".to_owned(),
+        soxu_git::CheckoutError::Cancelled => "cancelled".to_owned(),
+        soxu_git::CheckoutError::StopUnconfirmed(_) => "stop-unconfirmed".to_owned(),
+        soxu_git::CheckoutError::OwnerLost => "owner-lost".to_owned(),
+        soxu_git::CheckoutError::RecordFailure { .. } => "record-failure".to_owned(),
     }
 }
 
@@ -726,6 +1193,59 @@ mod tests {
                 .expect("复核"),
             WorktreeAdmission::Ready { .. }
         ));
+    }
+
+    #[test]
+    fn creation_snapshot_survives_concurrent_preference_update() {
+        use soxu_protocol::{RpcCommand, RpcRequest, WorktreeLocationMode};
+        let (fixture, state, source, _, _) = worktree_fixture();
+        let mut state = state;
+        state.data_dir = Some(fixture.path().join("data"));
+        let mut prefs = state.store.load_preferences().expect("读取偏好");
+        prefs.worktree_location = WorktreeLocationMode::Central;
+        prefs.default_branch = "old-branch".to_owned();
+        let update = |prefs| {
+            assert!(
+                state
+                    .handle_rpc(RpcRequest {
+                        request_id: "snapshot-update".to_owned(),
+                        command: RpcCommand::UpdatePreferences(prefs),
+                    })
+                    .ok
+            )
+        };
+        update(prefs.clone());
+        let snapshot = state.store.load_preferences().expect("固定偏好");
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    prefs.worktree_location = WorktreeLocationMode::Sibling;
+                    prefs.default_branch = "new-branch".to_owned();
+                    update(prefs);
+                })
+                .join()
+                .expect("并发更新");
+        });
+        let container = state
+            .worktree_container_from_snapshot(&source, &snapshot)
+            .expect("固定容器");
+        assert_eq!(container, fixture.path().join("data/worktrees"));
+        assert_eq!(
+            DaemonState::target_in_container(&container, "target").expect("固定目标"),
+            container.join("target")
+        );
+        assert_eq!(
+            super::super::preferences::default_branch(&snapshot, None),
+            "old-branch"
+        );
+        assert_eq!(
+            state.default_branch_preference(None).expect("新偏好"),
+            "new-branch"
+        );
+        assert_ne!(
+            state.worktree_container_root(&source).expect("新容器"),
+            container
+        );
     }
 
     #[test]

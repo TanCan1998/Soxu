@@ -334,6 +334,12 @@ impl SqliteStore {
                 timestamp TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             );
+
+            -- 原生历史恢复/分叉的内部绑定；只存 SQLite，绝不进入协议快照或事件。
+            CREATE TABLE IF NOT EXISTS native_bindings (
+                session_id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
             ",
         )
         .context("初始化 SQLite 表结构失败")?;
@@ -640,6 +646,55 @@ impl SqliteStore {
         Self::write_message(&transaction, assistant)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// 在同一事务内写入原生历史动作产生的会话、可选快速对话与内部绑定。
+    pub(crate) fn create_native_history_session(
+        &self,
+        session: &SessionSummary,
+        binding_json: &str,
+        quick_chat: Option<&QuickChatSummary>,
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let transaction = conn.transaction()?;
+        if let Some(chat) = quick_chat {
+            let json = serde_json::to_string(chat)?;
+            transaction.execute(
+                "INSERT INTO quick_chats (id, updated_at, json) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, json = excluded.json",
+                params![chat.chat_id, chat.updated_at.to_rfc3339(), json],
+            )?;
+        }
+        Self::write_session(&transaction, session)?;
+        transaction.execute(
+            "INSERT INTO native_bindings (session_id, json) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET json = excluded.json",
+            params![session.session_id, binding_json],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 读写内部原生续接/分叉绑定（仅 SQLite 内部使用，绝不投影到线缆）。
+    pub(crate) fn write_native_binding(&self, session_id: &str, binding_json: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO native_bindings (session_id, json) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET json = excluded.json",
+            params![session_id, binding_json],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn read_native_binding(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT json FROM native_bindings WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     pub(crate) fn interrupted_native_sessions(&self) -> Result<Vec<SessionSummary>> {

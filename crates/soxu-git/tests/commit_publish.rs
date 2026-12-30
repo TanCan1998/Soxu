@@ -250,6 +250,34 @@ fn base_fixture() -> Fixture {
 }
 
 #[tokio::test]
+async fn initial_intent_failure_leaves_real_object_store_unchanged() {
+    let fixture = Fixture::new();
+    fixture.write("note.txt", "base\n");
+    fixture.commit_all("base");
+    fixture.write("note.txt", "unique new content\n");
+    let mut policy = fixture.policy();
+    let plan = fixture
+        .plan(&[("note.txt", CommitContentSource::Worktree)], &policy)
+        .await;
+    let tree = fixture.build(&plan, &policy).await;
+    let objects = || {
+        stdout(
+            &fixture.root,
+            &["cat-file", "--batch-all-objects", "--batch-check"],
+        )
+    };
+    let before = objects();
+    let observation = fixture.observe();
+    policy.fault = CommitPublishFault::InitialIntentPersist;
+    assert!(matches!(
+        fixture.publish(&plan, &tree, "fixture", &policy).await,
+        Err(CommitPublishError::Injected("initial_intent_persist"))
+    ));
+    assert_eq!(objects(), before);
+    assert_eq!(fixture.observe(), observation);
+}
+
+#[tokio::test]
 async fn publishes_commit_and_installs_the_successor_index() {
     let fixture = base_fixture();
     let policy = fixture.policy();
@@ -430,6 +458,88 @@ async fn index_install_failure_keeps_the_published_ref_and_the_intent() {
         fs::read(&backup).expect("备份存在"),
         index_before,
         "备份必须是原主 index 字节"
+    );
+}
+
+#[tokio::test]
+async fn final_ref_verify_failure_is_partial_and_keeps_intent() {
+    let fixture = base_fixture();
+    let policy = fixture.policy();
+    let plan = fixture.plan(&[worktree("new.txt")], &policy).await;
+    let tree = fixture.build(&plan, &policy).await;
+
+    let mut injected = policy.clone();
+    injected.fault = CommitPublishFault::FinalVerify;
+    let error = fixture
+        .publish(&plan, &tree, "✨ feat(test): 最终核验失败", &injected)
+        .await
+        .expect_err("最终核验查询失败必须返回部分完成");
+    let CommitPublishError::PartialNeedsRecovery(report) = error else {
+        panic!("期望 PartialNeedsRecovery，实际 {error}");
+    };
+    assert_eq!(report.stage, CommitPublishStage::PartialNeedsRecovery);
+    assert_eq!(report.index.state, CommitIndexInstallState::Installed);
+    assert!(
+        report
+            .index
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("状态未知")),
+        "{:?}",
+        report.index.detail
+    );
+    let new_oid = report.new_oid.clone().expect("新提交");
+    // 实际副作用已经发生：ref 已发布且主 index 已安装，绝不能误报“未发布”。
+    assert_eq!(fixture.head_oid(), new_oid);
+    assert_eq!(
+        stdout(&fixture.root, &["show", &format!("{new_oid}:new.txt")]),
+        "new\n"
+    );
+    assert_eq!(
+        stdout(&fixture.root, &["rev-parse", ":new.txt"]).trim_end(),
+        stdout(&fixture.root, &["rev-parse", &format!("{new_oid}:new.txt")]).trim_end()
+    );
+    // Intent、原 index 备份与后继候选全部保留，可据以恢复/审计。
+    let intent_path = report.intent_path.expect("报告含 Intent 位置");
+    let intent = fs::read_to_string(&intent_path).expect("读取 Intent");
+    assert!(intent.contains("stage=partial_needs_recovery"), "{intent}");
+    assert!(intent.contains(&format!("new_oid={new_oid}")), "{intent}");
+    let backup = intent_path
+        .parent()
+        .expect("Intent 目录")
+        .join("index.backup");
+    assert!(backup.is_file(), "原主 index 备份必须保留");
+}
+
+#[tokio::test]
+async fn completion_intent_persist_failure_does_not_report_completed() {
+    let fixture = base_fixture();
+    let policy = fixture.policy();
+    let plan = fixture.plan(&[worktree("new.txt")], &policy).await;
+    let tree = fixture.build(&plan, &policy).await;
+
+    let mut injected = policy.clone();
+    injected.fault = CommitPublishFault::FinalIntentPersist;
+    let error = fixture
+        .publish(&plan, &tree, "✨ feat(test): 完成阶段落盘失败", &injected)
+        .await
+        .expect_err("完成阶段 Intent 持久化失败不得返回 Completed");
+    let CommitPublishError::PartialNeedsRecovery(report) = error else {
+        panic!("期望 PartialNeedsRecovery，实际 {error}");
+    };
+    assert_eq!(report.stage, CommitPublishStage::PartialNeedsRecovery);
+    assert_eq!(report.index.state, CommitIndexInstallState::Installed);
+    assert_eq!(
+        fixture.head_oid(),
+        report.new_oid.clone().expect("新提交"),
+        "ref 已发布，不能回滚或误报未发布"
+    );
+    let intent_path = report.intent_path.expect("报告含 Intent 位置");
+    let intent = fs::read_to_string(&intent_path).expect("读取 Intent");
+    assert!(intent.contains("stage=partial_needs_recovery"), "{intent}");
+    assert!(
+        intent_path.parent().expect("Intent 目录").exists(),
+        "失败后不得清理 Intent 与恢复产物"
     );
 }
 

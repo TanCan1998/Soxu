@@ -52,21 +52,24 @@ async fn transport_rpc_raw(state: &Arc<DaemonState>, body: Vec<u8>) -> RpcRespon
     serde_json::from_slice(&bytes).expect("解码 RpcResponse")
 }
 
-fn assert_actionable_unsupported(response: &RpcResponse, request_id: &str, label: &str) {
+fn assert_actionable_rejected(
+    response: &RpcResponse,
+    request_id: &str,
+    label: &str,
+    expected: ErrorCode,
+) {
     assert_eq!(response.request_id, request_id, "{label}");
     assert!(!response.ok, "{label} 必须拒绝");
     assert!(response.result.is_none(), "{label} 不得返回结果");
     let error = response.error.as_ref().expect("必须返回三要素错误");
-    assert_eq!(error.code, ErrorCode::Unsupported, "{label}");
-    assert!(
-        error.summary_zh.contains("尚未接入"),
-        "{label}: {}",
-        error.summary_zh
-    );
+    assert_eq!(error.code, expected, "{label}");
     assert!(!error.impact_scope_zh.is_empty(), "{label} 缺少影响范围");
     assert!(!error.remediation_zh.is_empty(), "{label} 缺少建议处理");
     assert!(
-        error.diagnostic_detail.is_none(),
+        error
+            .diagnostic_detail
+            .as_deref()
+            .is_none_or(|detail| !detail.contains("nh_") && !detail.contains("wks_fixture")),
         "{label} 不应回显请求细节"
     );
 }
@@ -211,6 +214,11 @@ async fn phase2_rpcs_are_unconditionally_unsupported_through_sync_and_transport_
         let baseline_seq = state.latest_seq().expect("读取基线事件头");
         let baseline_snapshot = state.snapshot().expect("读取基线快照");
         let mut events = state.subscribe_events();
+        let expected = if scenario == "disabled" {
+            ErrorCode::Unsupported
+        } else {
+            ErrorCode::NotFound
+        };
 
         for (method, command) in phase2_commands() {
             let sync_id = format!("{scenario}-{method}-sync");
@@ -218,7 +226,12 @@ async fn phase2_rpcs_are_unconditionally_unsupported_through_sync_and_transport_
                 request_id: sync_id.clone(),
                 command: command.clone(),
             });
-            assert_actionable_unsupported(&response, &sync_id, &format!("{sync_id} 同步入口"));
+            assert_actionable_rejected(
+                &response,
+                &sync_id,
+                &format!("{sync_id} 同步入口"),
+                expected,
+            );
 
             let transport_id = format!("{scenario}-{method}-transport");
             let response = transport_rpc(
@@ -229,10 +242,11 @@ async fn phase2_rpcs_are_unconditionally_unsupported_through_sync_and_transport_
                 },
             )
             .await;
-            assert_actionable_unsupported(
+            assert_actionable_rejected(
                 &response,
                 &transport_id,
                 &format!("{transport_id} HTTP 传输入口"),
+                expected,
             );
         }
 
@@ -324,6 +338,11 @@ async fn phase2_rpcs_are_unconditionally_unsupported_over_real_websocket() {
             assert_eq!(hello.latest_seq, baseline_seq);
             assert_eq!(hello.snapshot, baseline_snapshot);
 
+            let expected = if scenario == "disabled" {
+                ErrorCode::Unsupported
+            } else {
+                ErrorCode::NotFound
+            };
             for (method, command) in phase2_commands() {
                 let request_id = format!("{scenario}-{method}-ws");
                 let request = RpcRequest {
@@ -342,7 +361,7 @@ async fn phase2_rpcs_are_unconditionally_unsupported_over_real_websocket() {
                     panic!("{request_id}: 应收到 RPC 文本帧");
                 };
                 let response: RpcResponse = serde_json::from_str(&frame).expect("仅允许 RPC 响应");
-                assert_actionable_unsupported(&response, &request_id, &request_id);
+                assert_actionable_rejected(&response, &request_id, &request_id, expected);
             }
             ws.close(None).await.expect("关闭测试连接");
         })
