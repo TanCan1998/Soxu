@@ -68,16 +68,19 @@ impl TerminalBuffer {
         outcome
     }
 
-    /// 超出预算时从头部丢弃，保持字符边界。
+    /// 超出预算时从头部丢弃，优先落在行边界，避免把头部的 ANSI 序列切成半截。
     fn trim_to_budget(&mut self) {
         if self.text.len() <= TERMINAL_BUFFER_MAX_BYTES {
             return;
         }
         let overflow = self.text.len() - TERMINAL_BUFFER_MAX_BYTES;
-        let mut split = overflow;
-        while split < self.text.len() && !self.text.is_char_boundary(split) {
-            split += 1;
+        let mut start = overflow;
+        while start < self.text.len() && !self.text.is_char_boundary(start) {
+            start += 1;
         }
+        let split = self.text[start..]
+            .find('\n')
+            .map_or(start, |offset| start + offset + 1);
         self.text.drain(..split);
         self.dropped_bytes = self
             .dropped_bytes

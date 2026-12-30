@@ -96,32 +96,80 @@ pub(crate) fn terminal_toolbar<V: PanelHost>(
     ))
 }
 
-/// ANSI 16 色使用当前主题的令牌，默认色由前景和背景分别处理。
-fn term_ansi_color(color: TermColor, palette: &Palette) -> Option<Hsla> {
-    let (dark_token, light_token) = match color {
-        TermColor::Default => return None,
-        TermColor::Black => (dark::ANSI_BLACK, light::ANSI_BLACK),
-        TermColor::Red => (dark::ANSI_RED, light::ANSI_RED),
-        TermColor::Green => (dark::ANSI_GREEN, light::ANSI_GREEN),
-        TermColor::Yellow => (dark::ANSI_YELLOW, light::ANSI_YELLOW),
-        TermColor::Blue => (dark::ANSI_BLUE, light::ANSI_BLUE),
-        TermColor::Magenta => (dark::ANSI_MAGENTA, light::ANSI_MAGENTA),
-        TermColor::Cyan => (dark::ANSI_CYAN, light::ANSI_CYAN),
-        TermColor::White => (dark::ANSI_WHITE, light::ANSI_WHITE),
-        TermColor::BrightBlack => (dark::ANSI_BRIGHT_BLACK, light::ANSI_BRIGHT_BLACK),
-        TermColor::BrightRed => (dark::ANSI_BRIGHT_RED, light::ANSI_BRIGHT_RED),
-        TermColor::BrightGreen => (dark::ANSI_BRIGHT_GREEN, light::ANSI_BRIGHT_GREEN),
-        TermColor::BrightYellow => (dark::ANSI_BRIGHT_YELLOW, light::ANSI_BRIGHT_YELLOW),
-        TermColor::BrightBlue => (dark::ANSI_BRIGHT_BLUE, light::ANSI_BRIGHT_BLUE),
-        TermColor::BrightMagenta => (dark::ANSI_BRIGHT_MAGENTA, light::ANSI_BRIGHT_MAGENTA),
-        TermColor::BrightCyan => (dark::ANSI_BRIGHT_CYAN, light::ANSI_BRIGHT_CYAN),
-        TermColor::BrightWhite => (dark::ANSI_BRIGHT_WHITE, light::ANSI_BRIGHT_WHITE),
+fn ansi16_color(index: u8, palette: &Palette) -> Option<Hsla> {
+    let (dark_token, light_token) = match index {
+        0 => (dark::ANSI_BLACK, light::ANSI_BLACK),
+        1 => (dark::ANSI_RED, light::ANSI_RED),
+        2 => (dark::ANSI_GREEN, light::ANSI_GREEN),
+        3 => (dark::ANSI_YELLOW, light::ANSI_YELLOW),
+        4 => (dark::ANSI_BLUE, light::ANSI_BLUE),
+        5 => (dark::ANSI_MAGENTA, light::ANSI_MAGENTA),
+        6 => (dark::ANSI_CYAN, light::ANSI_CYAN),
+        7 => (dark::ANSI_WHITE, light::ANSI_WHITE),
+        8 => (dark::ANSI_BRIGHT_BLACK, light::ANSI_BRIGHT_BLACK),
+        9 => (dark::ANSI_BRIGHT_RED, light::ANSI_BRIGHT_RED),
+        10 => (dark::ANSI_BRIGHT_GREEN, light::ANSI_BRIGHT_GREEN),
+        11 => (dark::ANSI_BRIGHT_YELLOW, light::ANSI_BRIGHT_YELLOW),
+        12 => (dark::ANSI_BRIGHT_BLUE, light::ANSI_BRIGHT_BLUE),
+        13 => (dark::ANSI_BRIGHT_MAGENTA, light::ANSI_BRIGHT_MAGENTA),
+        14 => (dark::ANSI_BRIGHT_CYAN, light::ANSI_BRIGHT_CYAN),
+        15 => (dark::ANSI_BRIGHT_WHITE, light::ANSI_BRIGHT_WHITE),
+        _ => return None,
     };
     Some(solid_hsla(if palette.is_dark {
         dark_token
     } else {
         light_token
     }))
+}
+
+fn xterm_indexed_rgb(index: u8) -> u32 {
+    const LEVELS: [u32; 6] = [0, 95, 135, 175, 215, 255];
+    if index >= 232 {
+        let level = 8 + u32::from(index - 232) * 10;
+        return (level << 16) | (level << 8) | level;
+    }
+    let offset = u32::from(index.saturating_sub(16));
+    let r = LEVELS[usize::try_from(offset / 36).unwrap_or(0).min(5)];
+    let g = LEVELS[usize::try_from((offset / 6) % 6).unwrap_or(0).min(5)];
+    let b = LEVELS[usize::try_from(offset % 6).unwrap_or(0).min(5)];
+    (r << 16) | (g << 8) | b
+}
+
+/// ANSI 16 色使用当前主题的令牌；256 色与真彩色按 xterm 调色板/原值映射。
+fn term_ansi_color(color: TermColor, palette: &Palette) -> Option<Hsla> {
+    match color {
+        TermColor::Default => None,
+        TermColor::Indexed(index) if index < 16 => ansi16_color(index, palette),
+        TermColor::Indexed(index) => Some(solid_hsla(xterm_indexed_rgb(index))),
+        TermColor::Rgb24(r, g, b) => Some(solid_hsla(
+            (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        )),
+        other => {
+            let index = match other {
+                TermColor::Black => 0,
+                TermColor::Red => 1,
+                TermColor::Green => 2,
+                TermColor::Yellow => 3,
+                TermColor::Blue => 4,
+                TermColor::Magenta => 5,
+                TermColor::Cyan => 6,
+                TermColor::White => 7,
+                TermColor::BrightBlack => 8,
+                TermColor::BrightRed => 9,
+                TermColor::BrightGreen => 10,
+                TermColor::BrightYellow => 11,
+                TermColor::BrightBlue => 12,
+                TermColor::BrightMagenta => 13,
+                TermColor::BrightCyan => 14,
+                TermColor::BrightWhite => 15,
+                TermColor::Default | TermColor::Indexed(_) | TermColor::Rgb24(..) => {
+                    return None;
+                }
+            };
+            ansi16_color(index, palette)
+        }
+    }
 }
 
 fn term_bg_color(color: TermColor, palette: &Palette) -> Hsla {
@@ -303,15 +351,32 @@ pub(crate) fn terminal_body<V: PanelHost>(
             .min_h(line_min_height)
             .w_full();
         for span in line {
-            let background = span.bg.map(|color| term_bg_color(color, palette));
+            let (foreground, background) = if span.inverse {
+                let foreground = term_color(span.color, None, palette);
+                let background = span
+                    .bg
+                    .map(|color| term_bg_color(color, palette))
+                    .unwrap_or(palette.surface_terminal);
+                (background, Some(foreground))
+            } else {
+                let background = span.bg.map(|color| term_bg_color(color, palette));
+                (term_color(span.color, background, palette), background)
+            };
+            let foreground = if span.dim {
+                foreground.opacity(0.65)
+            } else {
+                foreground
+            };
             let glyphs = gpui::StyledText::new(span.text);
             #[cfg(test)]
             let layout = glyphs.layout().clone();
             let text = div()
                 .text_size(code_size)
-                .text_color(term_color(span.color, background, palette))
+                .text_color(foreground)
                 .when_some(background, |text, color| text.bg(color))
                 .when(span.underline, |text| text.underline())
+                .when(span.italic, |text| text.italic())
+                .when(span.strikethrough, |text| text.line_through())
                 .when(span.bold, |text| text.font_weight(gpui::FontWeight::BOLD))
                 .child(glyphs);
             #[cfg(test)]
