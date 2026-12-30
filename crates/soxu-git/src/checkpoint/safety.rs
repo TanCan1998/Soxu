@@ -340,11 +340,19 @@ impl GitProbe {
 }
 
 fn worktree_ref(workspace: &str, operation: &str) -> String {
-    format!("refs/soxu/safety/{workspace}/{operation}/worktree")
+    format!(
+        "refs/soxu/safety/{}/{}/worktree",
+        super::ref_segment(workspace),
+        super::ref_segment(operation)
+    )
 }
 
 fn index_ref(workspace: &str, operation: &str) -> String {
-    format!("refs/soxu/safety/{workspace}/{operation}/index")
+    format!(
+        "refs/soxu/safety/{}/{}/index",
+        super::ref_segment(workspace),
+        super::ref_segment(operation)
+    )
 }
 
 #[derive(Clone, PartialEq, Eq)]

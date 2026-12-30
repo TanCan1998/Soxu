@@ -1931,9 +1931,9 @@ async fn git_checkpoint_list_rpc_is_scoped_and_reports_unknown_workspace() {
     }
 }
 
-/// 写入口本切片不开放：`Execute*` 必须保持 `Unsupported` 三要素。
+/// 未声明 `git_write` 时写入口必须 fail-closed 回 `Unsupported` 三要素。
 #[test]
-fn git_execute_rpc_stays_unsupported() {
+fn git_execute_rpc_requires_git_write_capability() {
     let state = open_state(None);
     let rewind_ticket = serde_json::json!({
         "operation_id": "op-1",
@@ -1962,7 +1962,11 @@ fn git_execute_rpc_stays_unsupported() {
         .expect("解析 Git 写入口命令");
         let error = error_of(rpc(&state, request_id, command));
         assert_eq!(error.code, ErrorCode::Unsupported, "{request_id}");
-        assert!(error.summary_zh.contains("尚未接入"), "{request_id}");
+        assert!(
+            error.summary_zh.contains("git_write") || error.summary_zh.contains("受控 Git 写入"),
+            "{request_id}: {}",
+            error.summary_zh
+        );
         assert!(!error.impact_scope_zh.is_empty());
         assert!(!error.remediation_zh.is_empty());
     }

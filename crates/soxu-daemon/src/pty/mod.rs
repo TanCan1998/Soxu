@@ -501,6 +501,7 @@ pub struct PtyHost {
     table: Arc<PtyTable>,
     maintenance: Mutex<Option<JoinHandle<()>>>,
     next_id: AtomicU64,
+    shared_cargo_target: AtomicBool,
 }
 
 impl std::fmt::Debug for PtyHost {
@@ -530,7 +531,13 @@ impl PtyHost {
             table,
             maintenance: Mutex::new(maintenance),
             next_id: AtomicU64::new(1),
+            shared_cargo_target: AtomicBool::new(false),
         }
+    }
+
+    /// 按用户偏好开启/关闭共享 Cargo 目标目录注入（默认关闭，既有直调测试不受影响）。
+    pub fn set_shared_cargo_target_enabled(&self, enabled: bool) {
+        self.shared_cargo_target.store(enabled, Ordering::Release);
     }
 
     /// 当前门控。
@@ -630,7 +637,12 @@ impl PtyHost {
     ) -> Result<PtySessionSnapshot, ActionableError> {
         self.gate.require(DaemonFeature::ControlledPty)?;
         let workdir = resolve_pty_workdir(workspace_root, &request.workdir)?;
-        let environment = build_environment(&request.env_policy);
+        let shared_target = self
+            .shared_cargo_target
+            .load(Ordering::Acquire)
+            .then(|| crate::state::preferences::shared_cargo_target_path(workspace_root))
+            .flatten();
+        let environment = build_environment(&request.env_policy, shared_target.as_deref());
         let spec = PtySpawnSpec {
             workspace_root: workspace_root.to_path_buf(),
             workdir,
@@ -1012,7 +1024,10 @@ fn resolve_pty_workdir(
 }
 
 /// 只把白名单内的变量交给终端，值来自守护进程自身环境，绝不回传原始环境。
-fn build_environment(policy: &PtyEnvPolicy) -> Vec<(String, String)> {
+fn build_environment(
+    policy: &PtyEnvPolicy,
+    shared_cargo_target: Option<&Path>,
+) -> Vec<(String, String)> {
     let mut environment = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for key in &policy.allow_keys {
@@ -1022,6 +1037,19 @@ fn build_environment(policy: &PtyEnvPolicy) -> Vec<(String, String)> {
         if let Ok(value) = std::env::var(key.as_str()) {
             environment.push((key.as_str().to_owned(), value));
         }
+    }
+    // PTY 只透传白名单变量，父环境中的 CARGO_TARGET_DIR 不会被继承；
+    // 仅当白名单显式声明该键且父环境确有值时视为用户覆盖。
+    let explicit_cargo_target = std::env::var_os("CARGO_TARGET_DIR").is_some()
+        && policy
+            .allow_keys
+            .iter()
+            .any(|key| key.as_str().eq_ignore_ascii_case("CARGO_TARGET_DIR"));
+    if !explicit_cargo_target && let Some(target) = shared_cargo_target {
+        environment.push((
+            "CARGO_TARGET_DIR".to_owned(),
+            target.to_string_lossy().into_owned(),
+        ));
     }
     environment
 }

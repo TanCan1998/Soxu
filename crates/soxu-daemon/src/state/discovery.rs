@@ -1,6 +1,7 @@
 //! 只读环境发现与原生历史的脱敏 RPC 投影。
 
 use super::DaemonState;
+use super::native_history::{HistoryEntryHandle, history_handle_id, verified_history_directory};
 use super::privacy::{safe_history_text, safe_project_name};
 use crate::native_discovery::{discover_driver, probe_version};
 use chrono::{DateTime, Utc};
@@ -12,6 +13,7 @@ use soxu_protocol::{
     SkillDiagnostics, SkillRouteMode,
 };
 use std::{
+    collections::HashMap,
     env,
     ffi::OsString,
     net::TcpStream,
@@ -37,6 +39,8 @@ pub(super) struct DiscoverySources {
     workers: Arc<Semaphore>,
     next_catalog_generation: AtomicU64,
     applied_catalog_generation: Mutex<u64>,
+    /// 已签发的不透明历史句柄 → 内部原生绑定。仅在进程内使用，绝不回显原始路径。
+    native_handles: Mutex<HashMap<String, HistoryEntryHandle>>,
 }
 
 impl Default for DiscoverySources {
@@ -47,6 +51,7 @@ impl Default for DiscoverySources {
             workers: Arc::new(Semaphore::new(2)),
             next_catalog_generation: AtomicU64::new(1),
             applied_catalog_generation: Mutex::new(0),
+            native_handles: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -416,21 +421,31 @@ impl DiscoverySources {
                 .map_err(|_| discovery_error(ErrorCode::InternalError, "读取原生历史目录失败"))?;
             result.skipped += listing.skipped;
             result.limited |= listing.limited;
-            result.entries.extend(
-                listing
-                    .entries
-                    .into_iter()
-                    .map(|entry| history_summary(entry, &self.get_env, trusted))
-                    .filter(|entry| {
-                        query.is_empty()
-                            || entry.title.to_lowercase().contains(&query)
-                            || entry.entry_id.to_lowercase().contains(&query)
-                            || entry
-                                .project_label
-                                .as_ref()
-                                .is_some_and(|label| label.to_lowercase().contains(&query))
-                    }),
-            );
+            let mut handles = self
+                .native_handles
+                .lock()
+                .map_err(|_| discovery_error(ErrorCode::InternalError, "历史句柄表不可用"))?;
+            for entry in listing.entries {
+                let Some(handle) = history_handle_for(&entry) else {
+                    result.skipped += 1;
+                    continue;
+                };
+                let entry_id = handle.entry_id.clone();
+                let summary = history_summary(entry, &self.get_env, trusted, &entry_id);
+                let mut handle = handle;
+                handle.title = summary.title.clone();
+                handles.insert(entry_id, handle);
+                if query.is_empty()
+                    || summary.title.to_lowercase().contains(&query)
+                    || summary.entry_id.to_lowercase().contains(&query)
+                    || summary
+                        .project_label
+                        .as_ref()
+                        .is_some_and(|label| label.to_lowercase().contains(&query))
+                {
+                    result.entries.push(summary);
+                }
+            }
         }
         result.entries.sort_unstable_by(|a, b| {
             b.updated_at
@@ -441,6 +456,38 @@ impl DiscoverySources {
         result.limited |= result.entries.len() > limit;
         result.entries.truncate(limit);
         Ok(result)
+    }
+
+    /// 按不透明句柄解析内部历史绑定；进程中未命中时重新扫描 trusted 历史根补齐。
+    pub(super) fn native_handle(&self, entry_id: &str) -> Option<HistoryEntryHandle> {
+        if let Ok(handles) = self.native_handles.lock()
+            && let Some(handle) = handles.get(entry_id)
+        {
+            return Some(handle.clone());
+        }
+        self.rescan_native_handles();
+        self.native_handles.lock().ok()?.get(entry_id).cloned()
+    }
+
+    fn rescan_native_handles(&self) {
+        let mut discovered = Vec::new();
+        for kind in NativeCliKind::ALL {
+            if !kind.capabilities().discover_history {
+                continue;
+            }
+            let Ok(Some(root)) = self.history_root(kind) else {
+                continue;
+            };
+            let Ok(listing) = discover_history(kind, &root) else {
+                continue;
+            };
+            discovered.extend(listing.entries.iter().filter_map(history_handle_for));
+        }
+        if let Ok(mut handles) = self.native_handles.lock() {
+            for handle in discovered {
+                handles.insert(handle.entry_id.clone(), handle);
+            }
+        }
     }
 
     fn history_root(&self, kind: NativeCliKind) -> Result<Option<PathBuf>, ActionableError> {
@@ -552,10 +599,29 @@ fn unregistered_project_is_private(cwd: &Path, homes: &[PathBuf]) -> bool {
     false
 }
 
+fn history_handle_for(entry: &HistoryEntry) -> Option<HistoryEntryHandle> {
+    let selector = if entry.kind == NativeCliKind::Pi {
+        entry.source.to_str()?.to_owned()
+    } else {
+        entry.id.clone()
+    };
+    let entry_id = history_handle_id(entry.kind.binary_name(), &selector);
+    Some(HistoryEntryHandle {
+        entry_id,
+        agent_id: entry.kind.binary_name().to_owned(),
+        native_id: entry.id.clone(),
+        selector,
+        directory: verified_history_directory(entry.cwd.as_deref()),
+        title: String::new(),
+        can_fork: entry.kind.capabilities().fork,
+    })
+}
+
 fn history_summary(
     entry: HistoryEntry,
     get_env: &ReadEnvironment,
     trusted: &[(PathBuf, String)],
+    entry_id: &str,
 ) -> NativeHistoryEntry {
     let mut private_names = Vec::new();
     let mut homes = Vec::new();
@@ -632,7 +698,7 @@ fn history_summary(
         });
     NativeHistoryEntry {
         title,
-        entry_id: entry.id,
+        entry_id: entry_id.to_owned(),
         agent_id: entry.kind.binary_name().to_owned(),
         project_label,
         updated_at,
@@ -986,6 +1052,7 @@ mod history_summary_tests {
             entry(Some(repository.clone()), None, false),
             &environment,
             &trusted,
+            "nh_fixture",
         );
         assert_eq!(registered.project_label.as_deref(), Some("可信项目"));
 
@@ -999,6 +1066,7 @@ mod history_summary_tests {
                 entry(Some(cwd.clone()), None, false),
                 &environment,
                 &trusted,
+                "nh_fixture",
             );
             assert_eq!(
                 summary.project_label.as_deref(),
@@ -1019,6 +1087,7 @@ mod history_summary_tests {
             entry(Some(home.join("repo-demo")), Some("运行构建"), true),
             &environment,
             &[],
+            "nh_fixture",
         );
         assert_eq!(summary.title, "Codex 会话");
         assert_eq!(summary.project_label.as_deref(), Some("repo-demo"));

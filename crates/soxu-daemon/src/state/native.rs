@@ -1,6 +1,7 @@
 //! 将本机原生回合接入既有会话与事件流。
 
 use super::native_context::{HandoffContext, TurnInput, validate_prompt};
+use super::native_history::{self, NativeBindingKind};
 use super::native_projection::{ToolProjection, TurnUsage, accumulate, settle_tools, stats};
 use super::{DaemonState, internal_err, lock_err, not_found_err};
 use crate::NativeAssetGuard;
@@ -701,13 +702,32 @@ impl DaemonState {
             .store
             .next_turn_index(&session.session_id)
             .map_err(internal_err)?;
+        let native_binding = native_history::load_binding(&self.store, &session.session_id);
         let launch = |target: RunTarget, worktree: Option<&soxu_magpie::WorktreeDirectory>| {
+            if let Some(binding) = native_history::load_binding(&self.store, &session.session_id)
+                && matches!(session.target, SessionTarget::Workspace { .. })
+                && let Some(expected) = binding.directory.as_deref().map(PathBuf::from)
+                && !native_history::same_directory(&expected, target.directory())
+            {
+                return Err(turn_error(
+                    ErrorCode::PolicyDenied,
+                    "历史会话工作目录与目标工作区不一致",
+                    "请选择与该历史条目目录一致的工作区后重试",
+                ));
+            }
             let prompt = input.prompt(Some(target.directory()), &available)?;
             let mut request = RunRequest::new(target, prompt);
             request.permission = permission;
             request.model = model.clone();
             request.thinking = thinking.map(thinking_arg).map(str::to_owned);
-            if let Some(id) = &session.native_session_id {
+            if let Some(binding) = &native_binding {
+                request.session = match binding.kind {
+                    NativeBindingKind::Resume => {
+                        SessionMode::Resume(binding.selector.clone().into())
+                    }
+                    NativeBindingKind::Fork => SessionMode::Fork(binding.selector.clone().into()),
+                };
+            } else if let Some(id) = &session.native_session_id {
                 request.session = SessionMode::Resume(id.into());
             }
             let assets = if let Some(guard) = guard {
@@ -756,7 +776,20 @@ impl DaemonState {
                 },
             )?
         } else {
-            launch(self.native_target(runtime, &session.target, guard)?, None)?
+            let target = self.native_target(runtime, &session.target, guard)?;
+            let target = match (&session.target, &native_binding) {
+                (SessionTarget::QuickChat { .. }, Some(binding)) => match binding
+                    .directory
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute() && dir.is_dir())
+                {
+                    Some(directory) => RunTarget::Directory(directory),
+                    None => target,
+                },
+                _ => target,
+            };
+            launch(target, None)?
         };
 
         session.lifecycle = TurnLifecycleState::Running;
@@ -1047,9 +1080,15 @@ impl DaemonState {
             .map_err(internal_err)?
             .ok_or_else(|| not_found_err("会话"))?;
         if session.native_session_id.as_ref() != Some(&id) {
-            session.native_session_id = Some(id);
+            session.native_session_id = Some(id.clone());
             self.store.upsert_session(&session).map_err(internal_err)?;
             self.emit(DaemonEvent::SessionUpdated(session))?;
+        }
+        if let Some(mut binding) = native_history::load_binding(&self.store, session_id) {
+            binding.kind = NativeBindingKind::Resume;
+            binding.native_id = id.clone();
+            binding.selector = id;
+            native_history::store_binding(&self.store, session_id, &binding)?;
         }
         Ok(())
     }
@@ -1146,6 +1185,9 @@ impl DaemonState {
         if finished.stopping {
             return;
         }
+        if result.is_ok() {
+            self.maybe_auto_checkpoint(&session, finished.turn_index);
+        }
         if let Err(summary) = result {
             self.publish_native_failure(
                 session_id,
@@ -1206,6 +1248,70 @@ impl DaemonState {
             .cancel_queued_turn(&session_id, &item.queue_id)?;
         self.publish_native(DaemonEvent::QueueUpdated { session_id, queued });
         Ok(true)
+    }
+
+    /// 原生回合成功后按 `auto_checkpoint` 偏好捕获轮次 Checkpoint。
+    ///
+    /// 失败只记日志，不影响已完成回合的终态与后续排队。
+    fn maybe_auto_checkpoint(&self, session: &SessionSummary, turn_index: u32) {
+        let SessionTarget::Workspace { workspace_id } = &session.target else {
+            return;
+        };
+        let Ok(preferences) = self.store.load_preferences() else {
+            return;
+        };
+        if !preferences.auto_checkpoint {
+            return;
+        }
+        let Some(data_dir) = self.data_dir.as_ref() else {
+            return;
+        };
+        let state_directory = data_dir.join(super::GIT_STATE_DIR_NAME);
+        if !state_directory.is_absolute() || !state_directory.is_dir() {
+            return;
+        }
+        let Ok(root) = self.resolve_workspace_root(workspace_id) else {
+            return;
+        };
+        let Ok(scope) =
+            soxu_git::CheckpointScope::from_ids(workspace_id.clone(), session.session_id.clone())
+        else {
+            return;
+        };
+        let options = soxu_git::CheckpointOptions {
+            state_directory,
+            scope,
+            turn_index,
+            policy: soxu_git::CheckpointPolicy::default(),
+        };
+        let captured = super::run_git_plane(move |runtime| {
+            let probe = super::discover_git_probe()?;
+            runtime
+                .block_on(probe.capture_checkpoint(&root, &options))
+                .map_err(|error| {
+                    ActionableError::new(
+                        ErrorCode::InternalError,
+                        "自动 Checkpoint 捕获失败",
+                        "当前回合已完成，但未生成新的 Checkpoint",
+                        "请稍后重试或关闭自动 Checkpoint 偏好",
+                    )
+                    .with_diagnostic(error.to_string())
+                })
+        });
+        match captured {
+            Ok(record) => {
+                if let Some(summary) = super::checkpoint_record_summary(&record) {
+                    self.publish_native(DaemonEvent::CheckpointRecorded(summary));
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    code = ?error.code,
+                    summary = %error.summary_zh,
+                    "自动 Checkpoint 捕获失败"
+                );
+            }
+        }
     }
 
     fn publish_native_failure(&self, session_id: &str, error: ActionableError) {
@@ -1318,6 +1424,133 @@ mod tests {
             )
             .expect_err("非回环必须拒绝");
         assert_eq!(error.code, ErrorCode::Unauthorized);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn auto_checkpoint_preference_controls_capture_and_event() {
+        use soxu_protocol::{
+            ProjectSummary, SoxuPreferences, WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+        };
+        let dir = tempfile::tempdir().expect("夹具目录");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("仓库目录");
+        let program = soxu_git::GitProbe::discover()
+            .expect("本机 Git")
+            .program()
+            .to_path_buf();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new(&program)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .args(args)
+                .output()
+                .expect("Git");
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@soxu.invalid"]);
+        std::fs::write(repo.join("note.txt"), b"baseline\n").expect("写入夹具文件");
+        git(&["add", "--", "."]);
+        git(&["commit", "-m", "fixture"]);
+
+        let data_dir = dir.path().join("data");
+        let state =
+            DaemonState::open(Some(&data_dir), "http://localhost", false).expect("打开守护进程");
+        let workspace_id = "workspace:auto-checkpoint";
+        state
+            .upsert_project(ProjectSummary {
+                project_id: "project:auto-checkpoint".to_owned(),
+                name: "自动检查点夹具".to_owned(),
+                display_path: "~/.auto-checkpoint".to_owned(),
+                root_path: repo.to_string_lossy().into_owned(),
+                is_git_repo: true,
+                default_branch: Some("main".to_owned()),
+                aggregated_bucket: WorkspaceBucket::Done,
+                workspace_count: 1,
+            })
+            .expect("登记项目");
+        state
+            .upsert_workspace(WorkspaceSummary {
+                workspace_id: workspace_id.to_owned(),
+                project_id: "project:auto-checkpoint".to_owned(),
+                project_name: "自动检查点夹具".to_owned(),
+                display_path: repo.to_string_lossy().into_owned(),
+                branch: "main".to_owned(),
+                isolation: WorkspaceIsolation::Local,
+                agent_id: "codex".to_owned(),
+                model_id: "codex-default".to_owned(),
+                bucket: WorkspaceBucket::Done,
+                summary: String::new(),
+                diff_stat: String::new(),
+                label: None,
+                archived: false,
+                needs_recovery: false,
+                recovery_reason: None,
+                updated_at: Utc::now(),
+            })
+            .expect("登记工作区");
+        let session = SessionSummary {
+            session_id: "sess_auto_checkpoint".to_owned(),
+            target: SessionTarget::Workspace {
+                workspace_id: workspace_id.to_owned(),
+            },
+            title: "自动检查点".to_owned(),
+            agent_id: "codex".to_owned(),
+            model_id: "codex-default".to_owned(),
+            thinking: None,
+            permission: PermissionLevel::ReadOnly,
+            lifecycle: TurnLifecycleState::Idle,
+            bucket: WorkspaceBucket::Done,
+            archived: false,
+            native_session_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let state_directory = data_dir.join(super::super::GIT_STATE_DIR_NAME);
+        let mut events = state.subscribe_events();
+        state.maybe_auto_checkpoint(&session, 1);
+        let mut recorded = None;
+        while let Ok(envelope) = events.try_recv() {
+            if let DaemonEvent::CheckpointRecorded(summary) = envelope.payload {
+                recorded = Some(summary);
+            }
+        }
+        let summary = recorded.expect("默认偏好应触发自动 Checkpoint 事件");
+        assert_eq!(summary.turn_index, 1);
+        assert_eq!(summary.workspace_id, workspace_id);
+        assert_eq!(summary.session_id, session.session_id);
+
+        let listing =
+            soxu_git::list_checkpoints(&state_directory, workspace_id, &session.session_id)
+                .expect("列出 Checkpoint");
+        assert_eq!(listing.records.len(), 1);
+
+        let disabled = SoxuPreferences {
+            auto_checkpoint: false,
+            ..SoxuPreferences::default()
+        };
+        let response = state.handle_rpc(RpcRequest {
+            request_id: "disable-auto-checkpoint".to_owned(),
+            command: RpcCommand::UpdatePreferences(disabled),
+        });
+        assert!(response.ok);
+        let mut events = state.subscribe_events();
+        state.maybe_auto_checkpoint(&session, 2);
+        assert!(events.try_recv().is_err(), "关闭偏好后不得捕获或广播");
+        let listing =
+            soxu_git::list_checkpoints(&state_directory, workspace_id, &session.session_id)
+                .expect("列出 Checkpoint");
+        assert_eq!(listing.records.len(), 1);
     }
 
     #[test]

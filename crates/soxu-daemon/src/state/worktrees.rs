@@ -99,6 +99,90 @@ fn damaged(summary: &str) -> ActionableError {
 }
 
 impl DaemonState {
+    /// 当前偏好声明的默认基准分支（经安全 ref 校验与回退）。
+    pub fn default_branch_preference(
+        &self,
+        project_default: Option<&str>,
+    ) -> Result<String, super::ActionableError> {
+        let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        Ok(super::preferences::default_branch(
+            &preferences,
+            project_default,
+        ))
+    }
+
+    /// 按偏好解析默认基准分支对应的完整提交 OID（偏好 → 项目分支 → HEAD 回退）。
+    pub async fn resolve_default_branch_oid(
+        &self,
+        git: &GitProbe,
+        source_root: &Path,
+        project_default: Option<&str>,
+    ) -> Result<String, super::ActionableError> {
+        let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        let candidates =
+            super::preferences::default_branch_candidates(&preferences, project_default);
+        for candidate in &candidates {
+            match git.resolve_commit_ref(source_root, candidate).await {
+                Ok(Some(oid)) => return Ok(oid),
+                Ok(None) => continue,
+                Err(error) => {
+                    return Err(super::ActionableError::new(
+                        super::ErrorCode::WorkspaceDamaged,
+                        "默认基准分支解析失败",
+                        "本次未创建或修改任何 Worktree、ref 或工作树",
+                        "请核对仓库配置与默认基准分支设置后重试",
+                    )
+                    .with_diagnostic(error.to_string()));
+                }
+            }
+        }
+        Err(super::ActionableError::new(
+            super::ErrorCode::NotFound,
+            "找不到可用的默认基准提交",
+            "本次未创建或修改任何 Worktree、ref 或工作树",
+            "请先在仓库中创建提交，或在偏好中设置有效的默认基准分支后重试",
+        ))
+    }
+
+    /// 按 `worktree_location` 偏好解析 Worktree 默认创建容器目录。
+    ///
+    /// `Sibling` 使用源仓库父目录；`Central` 使用宿主数据目录下的 `worktrees/`。
+    pub fn worktree_container_root(
+        &self,
+        source_root: &Path,
+    ) -> Result<PathBuf, super::ActionableError> {
+        let preferences = self.store.load_preferences().map_err(super::internal_err)?;
+        let central = self.data_dir.as_ref().map(|dir| dir.join("worktrees"));
+        super::preferences::worktree_workspace_root(&preferences, source_root, central.as_deref())
+            .map_err(|reason| {
+                super::ActionableError::new(
+                    super::ErrorCode::ValidationFailed,
+                    "Worktree 默认目录策略不可用",
+                    "本次未创建任何 Worktree 目录或分支",
+                    "请检查 worktreeLocation 偏好与受控目录设置后重试",
+                )
+                .with_diagnostic(reason.to_owned())
+            })
+    }
+
+    /// 解析并校验 Worktree 默认创建目标路径（容器由偏好决定，目标名不得逃逸）。
+    pub fn resolve_worktree_target(
+        &self,
+        source_root: &Path,
+        target_name: &str,
+    ) -> Result<PathBuf, super::ActionableError> {
+        let container = self.worktree_container_root(source_root)?;
+        super::preferences::worktree_target_path(&container, target_name).map_err(|reason| {
+            super::ActionableError::new(
+                super::ErrorCode::ValidationFailed,
+                "Worktree 目标目录名不合法",
+                "本次未创建任何 Worktree 目录或分支",
+                "请使用小写字母、数字、连字符或下划线组成的单段目录名后重试",
+            )
+            .with_diagnostic(reason.to_owned())
+        })
+    }
+
     /// 重验 Git 注册与检出后登记工作区。Git 结果与路由准备各自留痕。
     pub async fn admit_worktree(
         &self,

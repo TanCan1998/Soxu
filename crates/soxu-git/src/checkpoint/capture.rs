@@ -578,12 +578,9 @@ fn verify_ref_directories(
     let Some(mut directory) = child_if_present(common, "refs")? else {
         return Ok(());
     };
-    for name in [
-        "soxu",
-        "checkpoints",
-        record.workspace_id.as_str(),
-        record.session_id.as_str(),
-    ] {
+    let workspace = super::ref_segment(&record.workspace_id);
+    let session = super::ref_segment(&record.session_id);
+    for name in ["soxu", "checkpoints", workspace.as_str(), session.as_str()] {
         let Some(child) = child_if_present(&directory, name)? else {
             break;
         };

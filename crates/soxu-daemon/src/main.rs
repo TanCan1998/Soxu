@@ -257,7 +257,11 @@ fn resolve_feature_gate(options: &CliOptions, from_env: Option<&str>) -> Feature
     if let Some(csv) = options.features.as_deref() {
         FeatureGate::from_csv(csv)
     } else if options.desktop_defaults {
-        FeatureGate::from_features(DaemonFeature::DESKTOP_DEFAULTS)
+        FeatureGate::from_features(DaemonFeature::DESKTOP_DEFAULTS.into_iter().chain([
+            DaemonFeature::GitWrite,
+            DaemonFeature::NativeHistoryActions,
+            DaemonFeature::WorkspaceSymbols,
+        ]))
     } else {
         FeatureGate::from_csv(from_env.unwrap_or_default())
     }
@@ -880,8 +884,8 @@ mod tests {
             DaemonFeature::WorkspaceSymbols,
         ] {
             assert!(
-                !all.is_enabled(feature),
-                "{feature:?} 仅为协议预留，不得由 --desktop-defaults 自动声明"
+                all.is_enabled(feature),
+                "{feature:?} 已接入为 Phase 2-A 能力，--desktop-defaults 须声明"
             );
         }
         let only = gate(

@@ -499,11 +499,15 @@ async fn desktop_and_csv_feature_flags_reach_real_handshake() {
     for (args, env, expected) in [
         (vec![], "", vec![]),
         (vec![], "controlled_pty", vec![DaemonFeature::ControlledPty]),
-        (
-            vec!["--desktop-defaults"],
-            "controlled_pty",
-            DaemonFeature::DESKTOP_DEFAULTS.to_vec(),
-        ),
+        (vec!["--desktop-defaults"], "controlled_pty", {
+            let mut features = DaemonFeature::DESKTOP_DEFAULTS.to_vec();
+            features.extend([
+                DaemonFeature::GitWrite,
+                DaemonFeature::NativeHistoryActions,
+                DaemonFeature::WorkspaceSymbols,
+            ]);
+            features
+        }),
         (
             vec![
                 "--desktop-defaults",

@@ -262,6 +262,56 @@ impl GitProbe {
         .await
     }
 
+    /// 将安全 ref 解析为完整提交 OID；不存在或无法解析返回 `None`。
+    ///
+    /// 调用方负责从偏好中给出候选 ref；这里仍拒绝选项注入与修订表达式，只允许
+    /// 单段/斜杠分隔的普通 ref 名（例如 `origin/main`、`refs/heads/main`、`HEAD`）。
+    pub async fn resolve_commit_ref(
+        &self,
+        directory: &Path,
+        reference: &str,
+    ) -> Result<Option<String>, GitError> {
+        let safe = !reference.is_empty()
+            && reference.len() <= 256
+            && !reference.starts_with('-')
+            && !reference.contains("..")
+            && !reference.contains('\\')
+            && !reference
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace() || "~^:?*[".contains(ch));
+        if !safe {
+            return Ok(None);
+        }
+        if !directory.is_absolute() {
+            return Err(GitError::RelativePath);
+        }
+        let directory = directory.canonicalize()?;
+        if !directory.is_dir() {
+            return Err(GitError::NotDirectory);
+        }
+        let revision = format!("{reference}^{{commit}}");
+        let output = self
+            .run_command(
+                &directory,
+                "rev-parse",
+                &["--verify", "--end-of-options", &revision],
+            )
+            .await?;
+        if !output.status.success() {
+            if output.stderr.starts_with(b"fatal: not a git repository") {
+                return Err(GitError::NotRepository);
+            }
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let oid = text.trim();
+        if matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            Ok(Some(oid.to_ascii_lowercase()))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(super) fn command(&self, directory: &Path) -> Command {
         let mut command = Command::new(&self.program);
         command
