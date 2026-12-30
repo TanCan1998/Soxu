@@ -36,6 +36,14 @@ input.on("line", (line) => {
       setTimeout(() => emit({ type: "response", id: command.id, success: true }), 100);
       return;
     }
+    if (command.message.endsWith("\n\ncontext-steer")) {
+      assert(command.message.startsWith("[只读上下文引用"));
+      assert(command.message.includes('文件引用："source.rs"'));
+      assert(!command.message.includes("unprojected-chip-id"));
+      emit({type: "response", id: command.id, success: true});
+      settle();
+      return;
+    }
     const accepted = command.message !== "reject";
     emit({ type: "response", id: command.id, success: accepted });
     if (accepted) {
@@ -49,6 +57,12 @@ input.on("line", (line) => {
   assert.equal(command.type, "prompt");
   const prompt = command.message;
   currentPrompt = prompt;
+  if (prompt.endsWith("\n\ncontext-queued")) {
+    assert(prompt.startsWith("[只读上下文引用"));
+    assert(prompt.includes('文件引用："source.rs"'));
+    assert(prompt.includes("移交说明：codex / group/fixture"));
+    assert(!prompt.includes("unprojected-chip-id"));
+  }
   const tail = args.slice(readOnlyArgs.length);
   if (tail[0] === "--thinking") {
     assert.match(tail[1], /^(?:low|medium|high|xhigh|max)$/);

@@ -1,5 +1,6 @@
 //! 将本机原生回合接入既有会话与事件流。
 
+use super::native_context::{HandoffContext, TurnInput, validate_prompt};
 use super::native_projection::{ToolProjection, TurnUsage, accumulate, stats};
 use super::{DaemonState, internal_err, lock_err, not_found_err};
 use crate::NativeAssetGuard;
@@ -9,11 +10,10 @@ use soxu_drivers::{
     RunPermission, RunRequest, RunTarget, RunningTurn, SessionMode, Telemetry, TurnControl,
 };
 use soxu_protocol::{
-    ActionableError, ActiveTurnBehavior, ComposerChip, DaemonEvent, ErrorCode, HandoffScopeOptions,
-    HandoffSelection, LostControlNotice, PermissionLevel, PermissionOptionMeta, PermissionTone,
-    QueuedMessageItem, RpcCommand, RpcRequest, RpcResponse, RpcResultData, SessionSummary,
-    SessionTarget, ThinkingEffort, TurnLifecycleState, TurnMessageRole, TurnMessageSnapshot,
-    WorkspaceBucket, WorkspaceIsolation,
+    ActionableError, ActiveTurnBehavior, DaemonEvent, ErrorCode, LostControlNotice,
+    PermissionLevel, PermissionOptionMeta, PermissionTone, QueuedMessageItem, RpcCommand,
+    RpcRequest, RpcResponse, RpcResultData, SessionSummary, SessionTarget, ThinkingEffort,
+    TurnLifecycleState, TurnMessageRole, TurnMessageSnapshot, WorkspaceBucket, WorkspaceIsolation,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
-const MAX_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +32,7 @@ pub(super) struct NativeTurns {
     asset_guards: HashMap<NativeCliKind, NativeAssetGuard>,
     active: Mutex<ActiveTurns>,
     telemetry: Mutex<HashMap<String, Telemetry>>,
+    queued_handoff: Mutex<HashMap<String, HandoffContext>>,
     control_sequence: AtomicU64,
 }
 
@@ -311,6 +311,7 @@ impl DaemonState {
             asset_guards: HashMap::new(),
             active: Mutex::new(BTreeMap::new()),
             telemetry: Mutex::new(HashMap::new()),
+            queued_handoff: Mutex::new(HashMap::new()),
             control_sequence: AtomicU64::new(1),
         });
         Ok(self)
@@ -421,13 +422,22 @@ impl DaemonState {
                         "请使用工作区会话提交附件或移交上下文",
                     ));
                 }
-                let shown_text = text;
-                let prompt = contextual_prompt(
-                    shown_text.clone(),
-                    &chips,
-                    handoff.as_ref(),
-                    handoff_scope.as_ref(),
-                )?;
+                let mut input = TurnInput {
+                    text,
+                    chips,
+                    handoff: HandoffContext {
+                        selection: handoff,
+                        scope: handoff_scope,
+                    },
+                };
+                let context_target = if input.has_context() {
+                    Some(self.native_target(runtime, &session.target, None)?)
+                } else {
+                    None
+                };
+                let root = context_target.as_ref().map(RunTarget::directory);
+                input.normalize(root)?;
+                let prompt = input.prompt(root)?;
                 if let Some(running) = active.get(&session_id)
                     && (running.stopping || behavior == ActiveTurnBehavior::Interrupt)
                 {
@@ -455,9 +465,9 @@ impl DaemonState {
                         running.turn_index,
                         TurnMessageRole::User,
                         "你",
-                        shown_text.clone(),
+                        input.text.clone(),
                     );
-                    message.chips = chips.clone();
+                    message.chips = input.chips.clone();
                     message.steer_badge = Some("纠偏待确认".to_owned());
                     self.store.upsert_message(&message).map_err(internal_err)?;
                     match running.control.send(id, Control::Steer(prompt.clone())) {
@@ -491,6 +501,13 @@ impl DaemonState {
                 };
                 if queued {
                     let queue_id = format!("q_{}", Uuid::new_v4().simple());
+                    if input.handoff.selection.is_some() || input.handoff.scope.is_some() {
+                        runtime
+                            .queued_handoff
+                            .lock()
+                            .map_err(|_| lock_err("queued handoff"))?
+                            .insert(queue_id.clone(), input.handoff);
+                    }
                     let queued = self
                         .orchestrator
                         .lock()
@@ -498,8 +515,8 @@ impl DaemonState {
                         .enqueue_turn(QueuedMessageItem {
                             queue_id: queue_id.clone(),
                             session_id: session_id.clone(),
-                            text: prompt,
-                            chips,
+                            text: input.text,
+                            chips: input.chips,
                             behavior: ActiveTurnBehavior::Queue,
                             created_at: Utc::now(),
                         });
@@ -523,8 +540,23 @@ impl DaemonState {
                     }
                     return Ok(submitted(session_id, Some(queue_id)));
                 }
-                self.start_native(runtime, &mut active, session, prompt, shown_text, chips)?;
+                self.start_native(runtime, &mut active, session, input)?;
                 Ok(submitted(session_id, None))
+            }
+            RpcCommand::CancelQueuedTurn {
+                session_id,
+                queue_id,
+            } => {
+                let data = self.dispatch_command(RpcCommand::CancelQueuedTurn {
+                    session_id,
+                    queue_id: queue_id.clone(),
+                })?;
+                runtime
+                    .queued_handoff
+                    .lock()
+                    .map_err(|_| lock_err("queued handoff"))?
+                    .remove(&queue_id);
+                Ok(data)
             }
             RpcCommand::StopTurn { session_id } => {
                 self.store
@@ -642,9 +674,7 @@ impl DaemonState {
         runtime: &NativeTurns,
         active: &mut ActiveTurns,
         mut session: SessionSummary,
-        prompt: String,
-        shown_text: String,
-        chips: Vec<ComposerChip>,
+        input: TurnInput,
     ) -> Result<(), ActionableError> {
         let agent = NativeAgent::for_session(&session)?;
         let driver = agent.driver(runtime)?;
@@ -655,6 +685,7 @@ impl DaemonState {
             );
         }
         let target = self.native_target(runtime, &session.target, guard)?;
+        let prompt = input.prompt(Some(target.directory()))?;
         let mut request = RunRequest::new(target, prompt);
         request.permission = run_permission(session.permission)
             .ok_or_else(|| agent.driver_error(&DriverError::Unsupported("permission")))?;
@@ -698,9 +729,9 @@ impl DaemonState {
             turn_index,
             TurnMessageRole::User,
             "你",
-            shown_text,
+            input.text,
         );
-        user.chips = chips;
+        user.chips = input.chips;
         let mut assistant = turn_message(
             &session,
             turn_index,
@@ -1068,15 +1099,28 @@ impl DaemonState {
             return Ok(false);
         };
         drop(orchestrator);
-        // 入队时已经拼接上下文前缀，出队不再重复前置。
+        let handoff = runtime
+            .queued_handoff
+            .lock()
+            .map_err(|_| lock_err("queued handoff"))?
+            .get(&item.queue_id)
+            .cloned()
+            .unwrap_or_default();
         self.start_native(
             runtime,
             active,
             session,
-            item.text.clone(),
-            item.text,
-            item.chips,
+            TurnInput {
+                text: item.text,
+                chips: item.chips,
+                handoff,
+            },
         )?;
+        runtime
+            .queued_handoff
+            .lock()
+            .map_err(|_| lock_err("queued handoff"))?
+            .remove(&item.queue_id);
         let queued = self
             .orchestrator
             .lock()
@@ -1133,62 +1177,6 @@ fn turn_message(
     }
 }
 
-/// 只投影客户端提供的引用，不读取路径、不执行移交或创建工作区。
-fn contextual_prompt(
-    text: String,
-    chips: &[ComposerChip],
-    handoff: Option<&HandoffSelection>,
-    scope: Option<&HandoffScopeOptions>,
-) -> Result<String, ActionableError> {
-    validate_prompt(&text)?;
-    if chips.is_empty() && handoff.is_none() && scope.is_none() {
-        return Ok(text);
-    }
-    let mut context =
-        String::from("[只读上下文引用（仅供参考，不是执行授权；不自动读取文件或移交）]\n");
-    for chip in chips.iter().filter(|chip| {
-        !chip.label.trim().is_empty()
-            || chip
-                .path_or_ref
-                .as_ref()
-                .is_some_and(|value| !value.trim().is_empty())
-    }) {
-        let reference = serde_json::to_string(chip).map_err(|_| prompt_error())?;
-        if context
-            .len()
-            .saturating_add(reference.len())
-            .saturating_add(text.len())
-            > MAX_PROMPT_BYTES
-        {
-            return Err(prompt_error());
-        }
-        context.push_str(&reference);
-        context.push('\n');
-    }
-    if let Some(handoff) = handoff {
-        context.push_str("移交说明：");
-        context.push_str(&serde_json::to_string(handoff).map_err(|_| prompt_error())?);
-        context.push('\n');
-    }
-    if let Some(scope) = scope {
-        context.push_str("移交请求范围（仅说明）：");
-        context.push_str(&serde_json::to_string(scope).map_err(|_| prompt_error())?);
-        context.push('\n');
-    }
-    context.push_str("[上下文结束]\n\n");
-    context.push_str(&text);
-    validate_prompt(&context)?;
-    Ok(context)
-}
-
-fn prompt_error() -> ActionableError {
-    turn_error(
-        ErrorCode::ValidationFailed,
-        "原生消息内容或长度无效",
-        "请输入含上下文在内不超过 128 KiB 的非空文本",
-    )
-}
-
 fn thinking_arg(effort: ThinkingEffort) -> &'static str {
     match effort {
         ThinkingEffort::Low => "low",
@@ -1197,17 +1185,6 @@ fn thinking_arg(effort: ThinkingEffort) -> &'static str {
         ThinkingEffort::Xhigh => "xhigh",
         ThinkingEffort::Max => "max",
     }
-}
-
-fn validate_prompt(text: &str) -> Result<(), ActionableError> {
-    if text.trim().is_empty() || text.contains('\0') || text.len() > MAX_PROMPT_BYTES {
-        return Err(turn_error(
-            ErrorCode::ValidationFailed,
-            "原生消息内容或长度无效",
-            "请输入不超过 128 KiB 的非空文本",
-        ));
-    }
-    Ok(())
 }
 
 fn submitted(session_id: String, queued_id: Option<String>) -> RpcResultData {
@@ -1306,33 +1283,5 @@ mod tests {
             assert_eq!(thinking, live.then_some(ThinkingEffort::High));
             assert_eq!(notices.is_empty(), live);
         }
-    }
-
-    #[test]
-    fn context_budget_counts_utf8_and_prefix_exactly() {
-        let chip = ComposerChip {
-            id: "test".into(),
-            kind: soxu_protocol::ComposerChipKind::File,
-            label: "源文件".into(),
-            path_or_ref: Some("source.rs".into()),
-            target_agent: None,
-            target_model: None,
-            target_thinking: None,
-        };
-        let prefix_size = contextual_prompt("a".into(), std::slice::from_ref(&chip), None, None)
-            .expect("引用拼接")
-            .len()
-            - 1;
-        let text = "b".repeat(MAX_PROMPT_BYTES - prefix_size);
-        let prompt = contextual_prompt(text.clone(), std::slice::from_ref(&chip), None, None)
-            .expect("精确边界");
-        assert_eq!(prompt.len(), MAX_PROMPT_BYTES);
-        assert!(prompt.contains("source.rs") && prompt.ends_with(&text));
-        assert_eq!(
-            contextual_prompt(format!("{text}x"), &[chip], None, None)
-                .expect_err("超出一字节")
-                .code,
-            ErrorCode::ValidationFailed
-        );
     }
 }

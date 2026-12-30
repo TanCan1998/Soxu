@@ -44,7 +44,9 @@ use uuid::Uuid;
 
 mod discovery;
 mod native;
+mod native_context;
 mod native_projection;
+mod privacy;
 mod registry;
 mod worktrees;
 

@@ -1660,6 +1660,8 @@ async fn assert_read_only_rpc_flow(
 fn bind_local_fixture(dir: &TempDir, state: &DaemonState) -> SessionTarget {
     let project_dir = dir.path().join("project-fixture");
     std::fs::create_dir(&project_dir).expect("create existing project dir");
+    std::fs::write(project_dir.join("source.rs"), "// 仅路径引用夹具")
+        .expect("create context fixture");
     state
         .upsert_project(ProjectSummary {
             project_id: "project-fixture".to_owned(),
@@ -1731,6 +1733,112 @@ async fn assert_bound_directory_rejected(kind: NativeCliKind, fixture: &str) {
             .is_empty()
     );
     handle.abort();
+}
+
+#[tokio::test]
+async fn native_pi_steer_and_fifo_project_context_without_polluting_display() {
+    use soxu_protocol::{ComposerChip, ComposerChipKind, HandoffSelection};
+    let dir = TempDir::new().expect("隔离夹具");
+    let (addr, state, server) = spawn_daemon_with_drivers(
+        &dir,
+        None,
+        NativeCliKind::Pi,
+        Some(native_fixture(NativeCliKind::Pi, "pi.cjs")),
+    )
+    .await;
+    let target = bind_local_fixture(&dir, &state);
+    let Some(RpcResultData::SessionCreated(session)) = post_rpc(
+        addr,
+        RpcCommand::CreateSession {
+            target,
+            title: None,
+            agent_id: "pi".into(),
+            model_id: None,
+            permission: Some(PermissionLevel::ReadOnly),
+            thinking: None,
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("工作区会话")
+    };
+    let (mut ws, _) = connect_ws(
+        addr,
+        ClientHello {
+            client_kind: ClientKind::Desktop,
+            client_version: "test".into(),
+            protocol_version: soxu_protocol::PROTOCOL_VERSION,
+            after_seq: None,
+            device_id: None,
+        },
+    )
+    .await;
+    assert!(
+        post_rpc(addr, submit_native(&session.session_id, "fresh"))
+            .await
+            .ok
+    );
+    let done = |event: &DaemonEvent| matches!(event, DaemonEvent::SessionUpdated(updated) if updated.session_id == session.session_id && updated.bucket == WorkspaceBucket::Done);
+    wait_for_ws_event(&mut ws, done).await;
+    assert!(
+        post_rpc(addr, submit_native(&session.session_id, "hold"))
+            .await
+            .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta == "Pi hold")).await;
+    let submit = |text: &str, behavior| RpcCommand::SubmitTurn {
+        session_id: session.session_id.clone(),
+        text: text.into(),
+        behavior,
+        chips: vec![ComposerChip {
+            id: "unprojected-chip-id".into(),
+            kind: ComposerChipKind::File,
+            label: "源文件".into(),
+            path_or_ref: Some("source.rs".into()),
+            target_agent: None,
+            target_model: None,
+            target_thinking: None,
+        }],
+        handoff: Some(HandoffSelection {
+            target_agent: "codex".into(),
+            target_model: "group/fixture".into(),
+            target_thinking: None,
+        }),
+        handoff_scope: None,
+    };
+    assert!(
+        post_rpc(addr, submit("context-queued", ActiveTurnBehavior::Queue))
+            .await
+            .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::QueueUpdated { queued, .. } if queued.len() == 1 && queued[0].text == "context-queued" && queued[0].chips.len() == 1)).await;
+    assert!(
+        post_rpc(addr, submit("context-steer", ActiveTurnBehavior::Steer))
+            .await
+            .ok
+    );
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnMessageUpserted(message) if message.text == "context-steer" && message.steer_badge.as_deref() == Some("纠偏已接收"))).await;
+    wait_for_ws_event(&mut ws, |event| matches!(event, DaemonEvent::TurnStreamDelta { text_delta, .. } if text_delta.contains("Pi [只读上下文引用") && text_delta.ends_with("context-queued"))).await;
+    wait_for_ws_event(&mut ws, done).await;
+    let messages = state
+        .list_session_messages(&session.session_id)
+        .expect("消息历史");
+    for text in ["context-steer", "context-queued"] {
+        let message = messages
+            .iter()
+            .find(|message| message.role == TurnMessageRole::User && message.text == text)
+            .expect("展示历史保留原文");
+        assert_eq!(message.chips[0].path_or_ref.as_deref(), Some("source.rs"));
+    }
+    assert!(
+        messages
+            .iter()
+            .filter(|message| message.role == TurnMessageRole::User)
+            .all(|message| !message.text.contains("上下文引用"))
+    );
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test]
