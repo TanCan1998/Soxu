@@ -83,7 +83,7 @@ fn apply_colon_extended(style: &mut Style, code: u32, group: &Group) -> bool {
                     // ISO 8613-6：3 子参数为无 colorspace 的 r:g:b；4/5 子参数首项为
                     // colorspace（可空槽），其后三个才是 RGB 通道（5 子参数末项为未用槽）。
                     let rgb = match rest.len() {
-                        3 => &rest[..],
+                        3 => rest,
                         4 => &rest[1..4],
                         5 if matches!(rest[0], None | Some(0)) => &rest[1..4],
                         5 => &rest[..3],

@@ -291,7 +291,7 @@ fn render_preview(data: &CommitData, palette: &Palette, redact_home: bool) -> Di
                         div()
                             .text_size(px(typography::TEXT_MICRO_PX))
                             .text_color(palette.semantic_warning)
-                            .child(e2::plan_blocker(&crate::shell::redact_export_text(
+                            .child(e2::plan_blocker(crate::shell::redact_export_text(
                                 &blocker.summary,
                                 redact_home,
                             ))),

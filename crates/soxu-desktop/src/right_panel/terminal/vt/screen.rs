@@ -411,7 +411,7 @@ fn parse_csi(
     let mut body: Vec<char> = Vec::new();
     let mut overflowed = false;
     let mut final_byte = None;
-    while let Some((_, next)) = chars.next() {
+    for (_, next) in chars.by_ref() {
         if next == '\u{1b}' {
             // 中止当前畸形 CSI，把新 ESC 留给主循环重新同步（可开始新 CSI/OSC）。
             *pending = Some((visible, next));
