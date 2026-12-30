@@ -3,7 +3,10 @@
 use crate::capabilities::{
     AgentCapabilityDescriptor, DaemonFeatureSet, LostControlNotice, ModelDescriptor, ThinkingEffort,
 };
-use crate::diagnostics::{EnvironmentDiagnostics, ListNativeHistoryRequest, NativeHistoryListed};
+use crate::diagnostics::{
+    EnvironmentDiagnostics, ListNativeHistoryRequest, NativeHistoryActionRequest,
+    NativeHistoryListed,
+};
 use crate::domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,
     ComposerChip, DraftSnapshot, HandoffScopeOptions, HandoffSelection, PendingUserInputAnswer,
@@ -36,6 +39,7 @@ use crate::scripts::{
     InspectScriptRequest, ListScriptsRequest, RunScriptRequest, ScriptCommand, ScriptCommandResult,
     StopScriptRequest,
 };
+use crate::symbols::{WorkspaceSymbolsRequest, WorkspaceSymbolsResult};
 use serde::{Deserialize, Serialize};
 
 /// 守护进程健康状态快照。
@@ -116,6 +120,10 @@ pub enum RpcCommand {
     GetEnvironmentDiagnostics,
     /// 只读列出原生会话元数据，需要 `native_history_listing`。
     ListNativeHistory(ListNativeHistoryRequest),
+    /// 基于脱敏历史条目恢复原生会话，需要 `native_history_actions`。
+    ResumeNativeHistory(NativeHistoryActionRequest),
+    /// 基于脱敏历史条目分叉原生会话，需要 `native_history_actions`。
+    ForkNativeHistory(NativeHistoryActionRequest),
     CatchUpEvents {
         after_seq: u64,
         limit: Option<u32>,
@@ -198,6 +206,8 @@ pub enum RpcCommand {
     GetWorkspaceDiff(WorkspaceDiffRequest),
     ReadDiffReview(ReadDiffReviewRequest),
     ListWorkspaceFiles(WorkspaceFileTreeRequest),
+    /// 工作区只读符号检索；需客户端已协商 `workspace_symbols` 能力。
+    ListWorkspaceSymbols(WorkspaceSymbolsRequest),
     // 工作区注册写入口（#322）：两个 v1 加法命令，由 `workspace_registry` 能力位门控，
     // 未声明时 fail-closed 回 `Unsupported`。协议版本不提升。
     /// 打开（或重新打开）一个本地目录作为工作区；同一规范化路径幂等返回既有行。
@@ -366,6 +376,10 @@ pub enum RpcResultData {
     Schedule(ScheduleCommandResult),
     /// 受控 PTY 域结果；需客户端已协商 `controlled_pty` 能力。
     ControlledPty(PtyCommandResult),
+    /// 原生历史恢复或分叉后的会话摘要；需客户端已协商 `native_history_actions` 能力。
+    NativeHistoryActioned(SessionSummary),
+    /// 工作区只读符号检索结果；需客户端已协商 `workspace_symbols` 能力。
+    WorkspaceSymbols(WorkspaceSymbolsResult),
 }
 
 /// RPC 响应信封。

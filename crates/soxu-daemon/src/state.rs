@@ -1284,6 +1284,21 @@ impl DaemonState {
                 "当前请求未执行，工作树、暂存区和分支均未修改",
                 "请在守护进程接入相应 Git 能力后重试",
             )),
+            // Phase 2-0 仅固化线缆契约：三条新命令无论能力位是否声明都明确拒绝，零副作用。
+            RpcCommand::ResumeNativeHistory(_) | RpcCommand::ForkNativeHistory(_) => {
+                Err(ActionableError::new(
+                    ErrorCode::Unsupported,
+                    "原生历史恢复与分叉尚未接入当前守护进程",
+                    "当前请求未执行，未创建或修改任何会话与事件",
+                    "请等待守护进程接入原生历史动作后重试",
+                ))
+            }
+            RpcCommand::ListWorkspaceSymbols(_) => Err(ActionableError::new(
+                ErrorCode::Unsupported,
+                "工作区符号检索尚未接入当前守护进程",
+                "当前请求未执行，未读取工作区文件或生成符号结果",
+                "请等待守护进程接入工作区符号检索后重试",
+            )),
             // M6 域命令：能力门控 → 工作区解析 → 1:1 转发三域服务（#150 接线）。
             // 折叠关系由 `RpcCommand::into_domain_command` 唯一给出，本层不解释任何字段。
             RpcCommand::ListScripts(_)
@@ -1778,8 +1793,15 @@ impl DaemonState {
                 Ok(RpcResultData::SubagentDetached(detached_session))
             }
             RpcCommand::UpdatePreferences(prefs) => {
-                self.store.save_preferences(&prefs).map_err(internal_err)?;
-                self.emit(DaemonEvent::PreferencesChanged(prefs.clone()))?;
+                // 缺失 keybindings 保留已有值；显式空映射清空。
+                // 合并、偏好写入与事件落库共用串行事务，提交后才广播权威结果。
+                let prefs = self.event_bus.registry_transaction(|conn, envelopes| {
+                    let prefs =
+                        SqliteStore::write_preferences(conn, prefs).map_err(internal_err)?;
+                    let event = DaemonEvent::PreferencesChanged(prefs.clone());
+                    envelopes.push(SqliteStore::write_event(conn, &event).map_err(internal_err)?);
+                    Ok(prefs)
+                })?;
                 Ok(RpcResultData::PreferencesUpdated(prefs))
             }
             RpcCommand::CreatePairingOffer { transport } => {

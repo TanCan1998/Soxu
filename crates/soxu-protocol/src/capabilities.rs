@@ -96,11 +96,35 @@ pub enum DaemonFeature {
     EnvironmentDiagnostics,
     /// 本机原生会话的只读元数据清单。
     NativeHistoryListing,
+    /// 受控 Git 写入口（提交、回退与操作状态查询）。
+    GitWrite,
+    /// 基于脱敏历史条目的原生会话恢复与分叉。
+    NativeHistoryActions,
+    /// 工作区只读符号检索（输入舱 `#`）。
+    WorkspaceSymbols,
 }
 
 impl DaemonFeature {
     /// 全部已知能力位，用于生成声明快照与回归测试。
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
+        Self::ManagedScripts,
+        Self::Schedules,
+        Self::Heartbeats,
+        Self::ControlledPty,
+        Self::WorkspaceDiff,
+        Self::WorkspaceFileTree,
+        Self::WorkspaceRegistry,
+        Self::EnvironmentDiagnostics,
+        Self::NativeHistoryListing,
+        Self::GitWrite,
+        Self::NativeHistoryActions,
+        Self::WorkspaceSymbols,
+    ];
+
+    /// 已接入且由桌面端默认声明的九项基线能力位。
+    ///
+    /// 仅在协议层预留、尚无守护进程实现的新增能力位不得自动进入此清单。
+    pub const DESKTOP_DEFAULTS: [Self; 9] = [
         Self::ManagedScripts,
         Self::Schedules,
         Self::Heartbeats,
@@ -125,6 +149,9 @@ impl DaemonFeature {
             Self::WorkspaceRegistry => "workspace_registry",
             Self::EnvironmentDiagnostics => "environment_diagnostics",
             Self::NativeHistoryListing => "native_history_listing",
+            Self::GitWrite => "git_write",
+            Self::NativeHistoryActions => "native_history_actions",
+            Self::WorkspaceSymbols => "workspace_symbols",
         }
     }
 

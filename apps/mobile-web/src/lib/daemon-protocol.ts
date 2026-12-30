@@ -183,6 +183,27 @@ export interface PairedDeviceSummary {
   revoked: boolean;
 }
 
+// ---------- capabilities.rs（能力位缺省关闭，未声明即不可用） ----------
+
+export type DaemonFeature =
+  | "managed_scripts"
+  | "schedules"
+  | "heartbeats"
+  | "controlled_pty"
+  | "workspace_diff"
+  | "workspace_file_tree"
+  | "workspace_registry"
+  | "environment_diagnostics"
+  | "native_history_listing"
+  | "git_write"
+  | "native_history_actions"
+  | "workspace_symbols";
+
+export interface DaemonFeatureSet {
+  /** 已声明的能力令牌；未知令牌原样保留但不授予能力。 */
+  declared?: string[];
+}
+
 // ---------- preferences.rs（camelCase，与前端既有 SoxuPreferences 同构） ----------
 
 export interface ProtocolPreferences {
@@ -218,6 +239,8 @@ export interface ProtocolPreferences {
   redactHomePath: boolean;
   lanRemoteEnabled: boolean;
   remoteIdleLockMin: number;
+  /** 旧版守护进程可能不下发；缺失即视为空映射。 */
+  keybindings?: Record<string, string>;
 }
 
 // ---------- rpc.rs ----------
@@ -258,6 +281,8 @@ export interface ServerHello {
   daemon_fingerprint: string;
   protocol_version: number;
   magpie_detected: boolean;
+  /** 本端声明的能力位；旧守护进程不下发（缺省或 null → 全部按关闭处理）。 */
+  capabilities?: DaemonFeatureSet | null;
   /** 本次快照对应的固定事件头部 `H`；旧守护进程不下发（缺省 → 回退 `latest_seq`）。 */
   snapshot_seq?: number | null;
   latest_seq: number;
@@ -332,6 +357,48 @@ export interface ActionableError {
   diagnostic_detail: string | null;
 }
 
+// ---------- diagnostics.rs / symbols.rs：原生历史动作与工作区符号检索 ----------
+
+export interface NativeHistoryActionRequest {
+  /** 服务端签发的 nh_ + 16–64 位小写十六进制句柄；不得直接使用旧列表标识、原始路径或原生会话 ID。 */
+  entry_id: string;
+  workspace_id?: string | null;
+  title?: string | null;
+}
+
+export type WorkspaceSymbolKind =
+  | "function"
+  | "struct"
+  | "enum"
+  | "trait"
+  | "class"
+  | "interface"
+  | "method"
+  | "const"
+  | "type"
+  | "module";
+
+export interface WorkspaceSymbolsRequest {
+  workspace_id: string;
+  query?: string | null;
+  limit?: number | null;
+}
+
+export interface WorkspaceSymbolItem {
+  name: string;
+  kind: WorkspaceSymbolKind;
+  /** POSIX 工作区相对路径（1–1024 UTF-8 字节，无反斜杠、盘符、空段、越级段或控制字符）。 */
+  path: string;
+  line: number;
+  container?: string | null;
+}
+
+export interface WorkspaceSymbolsResult {
+  workspace_id: string;
+  symbols: WorkspaceSymbolItem[];
+  limited: boolean;
+}
+
 // ---------- RPC 命令与响应（本客户端实际使用的子集，字段与协议 v1 完全一致） ----------
 
 export type RpcCommand =
@@ -355,7 +422,10 @@ export type RpcCommand =
   | { method: "update_preferences"; params: ProtocolPreferences }
   | { method: "create_pairing_offer"; params: { transport: PairingTransportMode } }
   | { method: "claim_pairing"; params: ClaimPairingRequest }
-  | { method: "revoke_paired_device"; params: { device_id: string } };
+  | { method: "revoke_paired_device"; params: { device_id: string } }
+  | { method: "resume_native_history"; params: NativeHistoryActionRequest }
+  | { method: "fork_native_history"; params: NativeHistoryActionRequest }
+  | { method: "list_workspace_symbols"; params: WorkspaceSymbolsRequest };
 
 export interface SubmitTurnParams {
   session_id: string;
@@ -431,7 +501,9 @@ export type RpcResultData =
       kind: "turn_submitted";
       data: { session_id: string; lifecycle: TurnLifecycleState; queued_id: string | null };
     }
-  | { kind: "pairing_offer_created"; data: { offer: PairingOfferPayload; code: PairingCodeSnapshot } };
+  | { kind: "pairing_offer_created"; data: { offer: PairingOfferPayload; code: PairingCodeSnapshot } }
+  | { kind: "native_history_actioned"; data: SessionSummary }
+  | { kind: "workspace_symbols"; data: WorkspaceSymbolsResult };
 
 export interface RpcRequest {
   request_id: string;

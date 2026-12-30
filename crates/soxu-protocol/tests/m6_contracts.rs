@@ -634,7 +634,16 @@ fn daemon_features_default_off_and_tolerate_unknown_tokens() {
             "workspace_registry",
             "environment_diagnostics",
             "native_history_listing",
+            // Phase 2-0 新增能力位（v1 加法，缺省关闭）。
+            "git_write",
+            "native_history_actions",
+            "workspace_symbols",
         ]
+    );
+    assert_eq!(
+        DaemonFeature::DESKTOP_DEFAULTS.as_slice(),
+        &DaemonFeature::ALL[..9],
+        "九项桌面基线清单必须与新增位之前的原有能力位保持一致"
     );
 }
 

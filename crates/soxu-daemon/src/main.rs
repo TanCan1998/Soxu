@@ -257,7 +257,7 @@ fn resolve_feature_gate(options: &CliOptions, from_env: Option<&str>) -> Feature
     if let Some(csv) = options.features.as_deref() {
         FeatureGate::from_csv(csv)
     } else if options.desktop_defaults {
-        FeatureGate::from_features(DaemonFeature::ALL)
+        FeatureGate::from_features(DaemonFeature::DESKTOP_DEFAULTS)
     } else {
         FeatureGate::from_csv(from_env.unwrap_or_default())
     }
@@ -870,10 +870,20 @@ mod tests {
         assert!(gate(&[], Some("managed_scripts")).is_enabled(DaemonFeature::ManagedScripts));
         let all = gate(&["--desktop-defaults"], Some("managed_scripts"));
         assert!(
-            DaemonFeature::ALL
+            DaemonFeature::DESKTOP_DEFAULTS
                 .into_iter()
                 .all(|feature| all.is_enabled(feature))
         );
+        for feature in [
+            DaemonFeature::GitWrite,
+            DaemonFeature::NativeHistoryActions,
+            DaemonFeature::WorkspaceSymbols,
+        ] {
+            assert!(
+                !all.is_enabled(feature),
+                "{feature:?} 仅为协议预留，不得由 --desktop-defaults 自动声明"
+            );
+        }
         let only = gate(
             &["--desktop-defaults", "--features=environment_diagnostics"],
             Some("managed_scripts"),

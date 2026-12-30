@@ -164,6 +164,7 @@ export interface SoxuPreferences {
   remoteIdleLockMin: 5 | 15 | 30 | 0;
   windowChromeStyle?: WindowChromeStyle;
   foldPreviewMode?: FoldPreviewMode;
+  keybindings: Record<string, string>;
 }
 
 export const DEFAULT_PREFERENCES: SoxuPreferences = {
@@ -201,25 +202,64 @@ export const DEFAULT_PREFERENCES: SoxuPreferences = {
   remoteIdleLockMin: 15,
   windowChromeStyle: "auto",
   foldPreviewMode: "auto",
+  keybindings: {},
 };
 
 const STORAGE_KEY = "soxu.preferences.v2";
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** 快捷键只接受普通对象中的字符串值；每次返回独立映射，不污染默认值。 */
+export function normalizeKeybindings(value: unknown): Record<string, string> {
+  if (!isPlainObject(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+}
+
+/** 保留既有偏好合并语义，但不得让非可信快捷键覆盖规范化映射。 */
+export function normalizePreferences(value: unknown): SoxuPreferences {
+  const partial = isPlainObject(value) ? value : {};
+  return {
+    ...DEFAULT_PREFERENCES,
+    ...(partial as Partial<SoxuPreferences>),
+    keybindings: normalizeKeybindings(partial.keybindings),
+  };
+}
+
+/** 远端仅同步快捷键切片；旧守护进程缺字段时保留本地值，显式空映射则清空。 */
+export function mergeRemoteKeybindings(current: SoxuPreferences, remote: unknown): SoxuPreferences {
+  if (!isPlainObject(remote) || !Object.hasOwn(remote, "keybindings")) return current;
+  return { ...current, keybindings: normalizeKeybindings(remote.keybindings) };
+}
+
+/** 即使提交由主题过渡延迟，也只将本次补丁合入提交时的最新偏好。 */
+export function updatePreferencesPatch(
+  setPrefs: (update: (current: SoxuPreferences) => SoxuPreferences) => void,
+  patch: Partial<SoxuPreferences>,
+  schedule: (commit: () => void) => void = (commit) => commit(),
+): void {
+  schedule(() => setPrefs((current) => ({ ...current, ...patch })));
+}
+
 export function loadPreferences(): SoxuPreferences {
-  if (typeof window === "undefined") return DEFAULT_PREFERENCES;
+  if (typeof window === "undefined") return normalizePreferences(undefined);
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PREFERENCES;
-    return { ...DEFAULT_PREFERENCES, ...(JSON.parse(raw) as Partial<SoxuPreferences>) };
+    return normalizePreferences(raw ? JSON.parse(raw) : undefined);
   } catch {
-    return DEFAULT_PREFERENCES;
+    return normalizePreferences(undefined);
   }
 }
 
 export function savePreferences(prefs: SoxuPreferences): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalizePreferences(prefs)));
   } catch {
     // 隐私模式或静态预览环境下忽略持久化异常
   }

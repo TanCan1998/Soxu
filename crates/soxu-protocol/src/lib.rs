@@ -13,6 +13,7 @@ pub mod pty;
 pub mod rpc;
 pub mod schedules;
 pub mod scripts;
+pub mod symbols;
 pub mod telemetry;
 
 /// 当前通信协议版本号，客户端连接 Daemon 时用于握手兼容性检查。
@@ -24,8 +25,9 @@ pub use capabilities::{
 };
 pub use diagnostics::{
     EnvironmentDiagnostics, EnvironmentMode, EnvironmentPresence, ListNativeHistoryRequest,
-    McpDiagnostics, McpRouteMode, NativeCliDiagnostics, NativeHistoryEntry, NativeHistoryListed,
-    ProbeStatus, SkillDiagnostics, SkillRouteMode,
+    McpDiagnostics, McpRouteMode, NativeCliDiagnostics, NativeHistoryActionRequest,
+    NativeHistoryEntry, NativeHistoryEntryId, NativeHistoryListed, ProbeStatus, SkillDiagnostics,
+    SkillRouteMode,
 };
 pub use domain::{
     ActiveTurnBehavior, ApprovalAuditRecord, ApprovalItemSnapshot, ApprovalResolutionKind,
@@ -91,6 +93,9 @@ pub use scripts::{
     ScriptFixedArguments, ScriptId, ScriptLifecycleEvent, ScriptLifecyclePhase,
     ScriptManifestListing, ScriptProgram, ScriptRiskLevel, ScriptRunSnapshot, ScriptRunState,
     ScriptUserArguments, ScriptWorkdirPolicy, StopScriptRequest,
+};
+pub use symbols::{
+    WorkspaceSymbolItem, WorkspaceSymbolKind, WorkspaceSymbolsRequest, WorkspaceSymbolsResult,
 };
 pub use telemetry::{ContextUsageBand, SessionTelemetryStats};
 

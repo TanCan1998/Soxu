@@ -502,7 +502,7 @@ async fn desktop_and_csv_feature_flags_reach_real_handshake() {
         (
             vec!["--desktop-defaults"],
             "controlled_pty",
-            DaemonFeature::ALL.to_vec(),
+            DaemonFeature::DESKTOP_DEFAULTS.to_vec(),
         ),
         (
             vec![

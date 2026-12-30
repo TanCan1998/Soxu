@@ -102,6 +102,9 @@ pub const fn feature_label(feature: DaemonFeature) -> &'static str {
         DaemonFeature::WorkspaceRegistry => "工作区注册",
         DaemonFeature::EnvironmentDiagnostics => "环境诊断",
         DaemonFeature::NativeHistoryListing => "原生历史列表",
+        DaemonFeature::GitWrite => "受控 Git 写入",
+        DaemonFeature::NativeHistoryActions => "原生历史恢复与分叉",
+        DaemonFeature::WorkspaceSymbols => "工作区符号检索",
     }
 }
 
