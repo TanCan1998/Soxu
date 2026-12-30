@@ -143,7 +143,18 @@ impl DaemonState {
         mode: EnvironmentMode,
         magpie_config_dir: Option<&Path>,
     ) -> Result<WorktreeAdmission> {
-        let preparation = prepare_worktree_context(&root, mode, magpie_config_dir);
+        // 环境模式保留宿主显式选择；缺省配置目录时复用运行时环境发现结果。
+        let discovered_dir = if magpie_config_dir.is_none() {
+            self.discovery.worktree_context_source().1
+        } else {
+            None
+        };
+        let preparation =
+            prepare_worktree_context(&root, mode, magpie_config_dir.or(discovered_dir.as_deref()));
+        if let Err(error) = &preparation {
+            // 错误类型仅包含稳定类别，无配置内容和绝对路径。
+            tracing::warn!(%error, "Worktree 上下文准备失败，保留检出及工作区登记，等待复核");
+        }
         workspace.needs_recovery = preparation.is_err();
         workspace.recovery_reason = preparation.as_ref().err().map(ToString::to_string);
         workspace.updated_at = chrono::Utc::now();
@@ -218,16 +229,15 @@ impl DaemonState {
             return Err(damaged("Worktree 目录与持久化路径不一致"));
         }
 
-        if self.magpie_detected {
-            let manifest = directory.anchored_path().join(WORKTREE_CONTEXT_FILE);
-            match fs::symlink_metadata(manifest) {
-                Ok(metadata) if is_link_or_reparse_point(&metadata) => {
-                    return Err(damaged("Worktree 上下文清单不能是符号链接或重解析点"));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(damaged("无法复核 Worktree 上下文清单")),
+        // 运行时发现可能在启动后发生变化，不能只依赖启动时的 Magpie 标记。
+        let manifest = directory.anchored_path().join(WORKTREE_CONTEXT_FILE);
+        match fs::symlink_metadata(manifest) {
+            Ok(metadata) if is_link_or_reparse_point(&metadata) => {
+                return Err(damaged("Worktree 上下文清单不能是符号链接或重解析点"));
             }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(damaged("无法复核 Worktree 上下文清单")),
         }
 
         Ok(directory.path().to_path_buf())
@@ -554,7 +564,8 @@ mod tests {
             false,
             EnvironmentMode::MagpieManaged,
         )
-        .expect("夹具操作应成功");
+        .expect("夹具操作应成功")
+        .with_readonly_discovery_environment(Some(magpie.clone()), |_| None);
         let workspace = WorkspaceSummary {
             workspace_id: workspace_id.to_owned(),
             project_id: "fixture".to_owned(),
@@ -606,9 +617,9 @@ mod tests {
             state
                 .prepare_admitted_worktree(
                     root,
-                    workspace,
+                    workspace.clone(),
                     EnvironmentMode::MagpieManaged,
-                    Some(&magpie)
+                    None
                 )
                 .expect("夹具操作应成功"),
             WorktreeAdmission::Ready {
@@ -621,5 +632,35 @@ mod tests {
             1
         );
         assert!(state.require_workspace_for_session(workspace_id).is_ok());
+        assert!(manifest.is_file(), "自动发现的 direct MCP 应生成清单");
+
+        let standalone_root = fixture_root.join("standalone");
+        fs::create_dir(&standalone_root).expect("创建独立模式夹具");
+        fs::write(standalone_root.join(".git"), b"gitdir: fixture").expect("创建 Git 标记");
+        let standalone = DaemonState::open_with_environment(
+            None,
+            "http://localhost",
+            false,
+            EnvironmentMode::StandaloneNative,
+        )
+        .expect("打开独立模式")
+        .with_readonly_discovery_environment(None, |_| None);
+        let mut workspace = workspace;
+        workspace.display_path = standalone_root.to_string_lossy().into_owned();
+        assert!(matches!(
+            standalone
+                .prepare_admitted_worktree(
+                    WorktreeDirectory::open(&standalone_root).expect("可信目录"),
+                    workspace,
+                    EnvironmentMode::StandaloneNative,
+                    None
+                )
+                .expect("独立模式接入"),
+            WorktreeAdmission::Ready {
+                context: WorktreeContext::StandaloneNative,
+                ..
+            }
+        ));
+        assert!(!standalone_root.join(WORKTREE_CONTEXT_FILE).exists());
     }
 }

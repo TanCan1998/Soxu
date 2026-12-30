@@ -159,6 +159,17 @@ pub(super) enum DiscoveryCommand {
 }
 
 impl DiscoverySources {
+    pub(super) fn worktree_context_source(
+        &self,
+    ) -> (soxu_magpie::EnvironmentMode, Option<PathBuf>) {
+        let mode = self.environment_sources().0.mode;
+        let directory = self
+            .magpie_config_dir
+            .clone()
+            .or_else(|| soxu_magpie::magpie_config_dir_with(&self.get_env));
+        (mode, directory)
+    }
+
     fn environment_sources(
         &self,
     ) -> (
