@@ -42,9 +42,6 @@ impl OverlayHost {
         &mut self,
         context: Option<&RequestContext>,
     ) -> bool {
-        if self.current_pairing_request(context) {
-            return false;
-        }
         if matches!(context, Some(RequestContext::PairingOffer { transport, generation })
             if self.pairing.in_flight == Some((*transport, *generation)))
         {

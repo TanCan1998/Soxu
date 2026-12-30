@@ -289,6 +289,98 @@ fn pairing_stale_success_and_failure_release_only_matching_request(cx: &mut Test
 }
 
 #[gpui::test]
+fn disconnect_invalidation_blocks_old_pairing_success_and_failure_toast(cx: &mut TestAppContext) {
+    use crate::daemon::RequestOutcome;
+    use crate::ui::requests::RequestContext;
+    let (handle, mut next) = mount(cx);
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(online()), window, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+        })
+        .expect("open pairing before disconnect");
+    let old_success = next().expect("old connection pairing request");
+    handle
+        .update(cx, |shell, window, cx| {
+            let (transport, generation) = shell
+                .overlay_host
+                .read(cx)
+                .pairing
+                .in_flight
+                .expect("old pairing request in flight");
+            shell.requests.begin_with_context(
+                "old-failure",
+                PendingRequestKind::PairingOffer,
+                Some(RequestContext::PairingOffer {
+                    transport,
+                    generation,
+                }),
+            );
+            let before = shell.state.toasts.len();
+            shell.apply_daemon_update(
+                DaemonUpdate::Status(DaemonStatus {
+                    state: ConnectionState::Reconnecting {
+                        attempt: 1,
+                        next_in: Duration::from_millis(20),
+                    },
+                    ..Default::default()
+                }),
+                window,
+                cx,
+            );
+            {
+                let host = shell.overlay_host.read(cx);
+                assert!(host.pairing.offer.is_idle());
+                assert_eq!(host.pairing.in_flight, None);
+            }
+            // 真实断线交付顺序：先失效状态，再旧会话排队成功与在途断线失败。
+            shell.apply_daemon_update(
+                response(old_success, fixture_offer(PairingTransportMode::LanDirect)),
+                window,
+                cx,
+            );
+            shell.apply_daemon_update(
+                DaemonUpdate::RequestsFailed {
+                    request_ids: vec!["old-failure".into()],
+                    outcome: RequestOutcome::Transport(Box::new(crate::daemon::transport_error(
+                        "连接已断开",
+                        "请重新连接守护进程",
+                    ))),
+                },
+                window,
+                cx,
+            );
+            {
+                let host = shell.overlay_host.read(cx);
+                assert!(host.pairing.offer.is_idle());
+                assert_eq!(host.pairing.in_flight, None);
+            }
+            assert_eq!(shell.state.toasts.len(), before, "旧断线结局不得弹 Toast");
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(StateSnapshot::default()),
+                    status: online(),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("old pairing outcomes ignored after invalidation");
+    let fresh = next().expect("new connection pairing request");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                response(fresh, fixture_offer(PairingTransportMode::LanDirect)),
+                window,
+                cx,
+            );
+            assert!(shell.overlay_host.read(cx).pairing.offer.ready().is_some());
+        })
+        .expect("new connection pairing offer applies");
+    assert!(next().is_none());
+}
+
+#[gpui::test]
 fn pairing_reconnect_ignores_previous_connection_result(cx: &mut TestAppContext) {
     let (handle, mut next) = mount(cx);
     handle
