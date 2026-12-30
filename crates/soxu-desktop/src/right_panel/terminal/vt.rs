@@ -134,24 +134,42 @@ pub(super) const VT_MAX_ROWS: usize = 4096;
 ///
 /// 未知 CSI 与非法 SGR 只被消费，不破坏同批普通文本。
 pub fn parse_document(input: &str) -> Vec<TermLine> {
-    screen::parse_chars(input.chars().map(|ch| (true, ch)))
+    screen::parse_rows(input.chars().map(|ch| (true, ch)))
+}
+
+/// 缓冲区若出现备用屏切换，完整解析主屏与备用屏以保留主屏旧内容；
+/// 否则沿用仅推进最近窗口外前缀样式状态的轻量路径。
+fn uses_alternate_screen(buffer: &str) -> bool {
+    ["\u{1b}[?47", "\u{1b}[?1047", "\u{1b}[?1049"]
+        .iter()
+        .any(|prefix| buffer.contains(prefix))
 }
 
 /// 渲染窗口：只输出最后 [`TERMINAL_RENDER_MAX_LINES`] 行对应样式段。
 pub fn render_lines(buffer: &str) -> Vec<Vec<TermSpan>> {
-    let start = buffer
-        .lines()
-        .count()
-        .saturating_sub(TERMINAL_RENDER_MAX_LINES);
-    let chars = buffer.lines().enumerate().flat_map(|(row, line)| {
-        (row > 0)
-            .then_some((row > start, '\n'))
-            .into_iter()
-            .chain(line.chars().map(move |ch| (row >= start, ch)))
-    });
-    let document = screen::parse_chars(chars);
-    let start = document.len().saturating_sub(TERMINAL_RENDER_MAX_LINES);
-    document[start..]
+    let lines = buffer.lines().collect::<Vec<_>>();
+    let rows = if uses_alternate_screen(buffer) {
+        screen::parse_rows(lines.into_iter().enumerate().flat_map(|(row, line)| {
+            (row > 0)
+                .then_some((true, '\n'))
+                .into_iter()
+                .chain(line.chars().map(|ch| (true, ch)))
+        }))
+    } else {
+        let start = lines.len().saturating_sub(TERMINAL_RENDER_MAX_LINES);
+        screen::parse_rows(lines.into_iter().enumerate().flat_map(move |(row, line)| {
+            (row > 0)
+                .then_some((row > start, '\n'))
+                .into_iter()
+                .chain(line.chars().map(move |ch| (row >= start, ch)))
+        }))
+    };
+    render_spans(rows)
+}
+
+fn render_spans(rows: Vec<TermLine>) -> Vec<Vec<TermSpan>> {
+    let start = rows.len().saturating_sub(TERMINAL_RENDER_MAX_LINES);
+    rows[start..]
         .iter()
         .map(|line| {
             let visible_end = line

@@ -341,3 +341,116 @@ fn malformed_extended_colors_consume_without_swallowing_text() {
     assert_eq!(document[0].text(), "ABCD");
     assert_eq!(document[0].cells[3].color, TermColor::Default);
 }
+
+#[test]
+fn unknown_extended_color_modes_never_panic_or_corrupt_style() {
+    let styled = "\x1b[1;4;31;44m";
+    let expected = parse_document(&format!("{styled}AX"));
+    for code in [
+        "38;3", "48;3", "58;3", "38:3", "48:3", "58:3", "38;1", "38;99", "38;2;1", "38;2;1;2",
+        "38;5", "48;2;1;2", "38:2:1:2", "38:5:1:2", "58:99",
+    ] {
+        assert_eq!(
+            parse_document(&format!("{styled}A\x1b[{code}mX")),
+            expected,
+            "SGR {code}"
+        );
+    }
+    let fg = parse_document("\x1b[38;3mX\x1b[48:3mY");
+    assert_eq!(fg[0].cells[0].color, TermColor::Default);
+    assert_eq!(fg[0].cells[0].bg, None);
+    assert_eq!(fg[0].cells[1].bg, None);
+    assert!(!fg[0].cells[0].bold && !fg[0].cells[0].italic);
+}
+
+#[test]
+fn extended_truecolor_distinguishes_colorspace_from_channel_triplets() {
+    for params in [
+        "38:2:0:255:0:0",
+        "38:2::255:0:0",
+        "38:2:255:0:0",
+        "38:2:0:255:0:0:1",
+        "38:2:255:0:0:0:0",
+        "38;2;255;0;0",
+    ] {
+        let doc = parse_document(&format!("\x1b[{params}mX"));
+        assert_eq!(
+            doc[0].cells[0].color,
+            TermColor::Rgb24(255, 0, 0),
+            "{params}"
+        );
+    }
+    for params in [
+        "48:2:0:0:255:0",
+        "48:2::0:255:0",
+        "48:2:0:255:0",
+        "48;2;0;255;0",
+    ] {
+        assert_eq!(
+            parse_document(&format!("\x1b[{params}mX"))[0].cells[0].bg,
+            Some(TermColor::Rgb24(0, 255, 0)),
+            "{params}"
+        );
+    }
+    for params in ["38:2:255:0", "38:2:255:0:0:0:0:0", "38;2;255;0", "38;5"] {
+        let doc = parse_document(&format!("\x1b[{params}mX"));
+        assert_eq!(
+            doc[0].cells[0].color,
+            TermColor::Default,
+            "非法参数数量必须忽略：{params}"
+        );
+    }
+}
+
+#[test]
+fn decstbm_clamps_endpoints_before_ordering_and_ignores_collapsed_region() {
+    let valid = parse_document("1\n2\n3\n4\x1b[1;2r\x1b[3;1H\nX");
+    for params in ["4097;4098", "4097;4097", "4097;1", "4098;4097", "2;1"] {
+        let doc = parse_document(&format!("1\n2\n3\n4\x1b[{params}r\x1b[3;1H\nX"));
+        assert_eq!(doc, valid, "非法滚动区 {params} 不得形成单行死锁");
+    }
+}
+
+#[test]
+fn malformed_and_overlong_csi_resynchronize_without_executing_prefix() {
+    let nested = parse_document("A\x1b[1;2\x1b[31mX");
+    assert_eq!(nested[0].cells[1].color, TermColor::Red);
+    assert_eq!(nested[0].text(), "AX");
+    let long = format!("A\x1b[{}31mX", ";1".repeat(200));
+    let doc = parse_document(&long);
+    assert_eq!(
+        doc[0].text(),
+        "AX",
+        "超长 CSI 的参数前缀不能生效，必须整条丢弃"
+    );
+    assert_eq!(doc[0].cells[1].color, TermColor::Default);
+    let recovered = parse_document(&format!("{long}\x1b[32mY"));
+    assert_eq!(recovered[0].cells[2].color, TermColor::Green);
+    let malformed = parse_document("A\x1b[31?mX");
+    assert_eq!(malformed[0].cells[1].color, TermColor::Default);
+}
+
+#[test]
+fn render_preserves_full_main_window_across_long_alternate_screen_output() {
+    let main = format!("head\n{}\nmain-tail", "m".repeat(40));
+    let alt = format!(
+        "\x1b[?1049h{}\x1b[2;1Halt\x1b[?1049l",
+        "alt-output\r\n".repeat(TERMINAL_RENDER_MAX_LINES + 300)
+    );
+    let buffer = format!("{main}{alt}");
+    let restored = render_lines(&buffer);
+    assert_eq!(restored.len(), 3, "退出备用屏必须恢复完整主屏窗口");
+    let text: Vec<String> = restored
+        .iter()
+        .map(|spans| spans.iter().map(|span| span.text.as_str()).collect())
+        .collect();
+    assert_eq!(
+        text,
+        ["head".to_owned(), "m".repeat(40), "main-tail".to_owned()]
+    );
+    let during = format!(
+        "{main}\x1b[?1049h{}\x1b[2;1Halt",
+        "alt-output\r\n".repeat(TERMINAL_RENDER_MAX_LINES + 300)
+    );
+    assert!(render_lines(&during).len() <= TERMINAL_RENDER_MAX_LINES);
+}

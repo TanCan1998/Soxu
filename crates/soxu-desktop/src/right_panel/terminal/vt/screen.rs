@@ -236,10 +236,11 @@ impl ScreenState {
             return;
         };
         if top >= 1 && bottom > top {
-            self.scroll = Some((
-                (top - 1).min(VT_MAX_ROWS.saturating_sub(1)),
-                (bottom - 1).min(VT_MAX_ROWS.saturating_sub(1)),
-            ));
+            let top = (top - 1).min(VT_MAX_ROWS.saturating_sub(1));
+            let bottom = (bottom - 1).min(VT_MAX_ROWS.saturating_sub(1));
+            if top < bottom {
+                self.scroll = Some((top, bottom));
+            }
         }
     }
 }
@@ -400,31 +401,71 @@ fn parse_csi_numbers(params: &str) -> Option<Vec<u32>> {
     Some(numbers)
 }
 
-pub(super) fn parse_chars(input: impl Iterator<Item = (bool, char)>) -> Vec<TermLine> {
+fn parse_csi(
+    state: &mut VtState,
+    chars: &mut std::iter::Peekable<impl Iterator<Item = (bool, char)>>,
+    pending: &mut Option<(bool, char)>,
+    visible: bool,
+) {
+    const MAX_CSI_FIELDS: usize = 256;
+    let mut body: Vec<char> = Vec::new();
+    let mut overflowed = false;
+    let mut final_byte = None;
+    while let Some((_, next)) = chars.next() {
+        if next == '\u{1b}' {
+            // 中止当前畸形 CSI，把新 ESC 留给主循环重新同步（可开始新 CSI/OSC）。
+            *pending = Some((visible, next));
+            return;
+        }
+        let code = u32::from(next);
+        if (0x40..=0x7e).contains(&code) {
+            final_byte = Some(next);
+            break;
+        }
+        if body.len() >= MAX_CSI_FIELDS {
+            overflowed = true;
+            continue;
+        }
+        if !next.is_ascii_digit()
+            && code != u32::from(';')
+            && code != u32::from(':')
+            && code != u32::from('?')
+        {
+            overflowed = true;
+            continue;
+        }
+        body.push(next);
+    }
+    if overflowed {
+        return;
+    }
+    if let Some(final_byte) = final_byte {
+        let body: String = body.into_iter().collect();
+        state.csi(&body, final_byte, visible);
+    }
+}
+
+/// 解析整段流并返回当前活动屏幕的最近渲染窗口。
+/// `visible == false` 的历史前缀只推进 SGR/OSC 状态，不物化文本与光标控制。
+pub(super) fn parse_rows(input: impl Iterator<Item = (bool, char)>) -> Vec<TermLine> {
     let mut state = VtState::default();
     let mut chars = input.peekable();
-    while let Some((visible, ch)) = chars.next() {
-        match ch {
-            '\u{1b}' => match chars.peek() {
-                Some((_, '[')) => {
+    let mut pending: Option<(bool, char)> = None;
+    loop {
+        let (visible, ch) = match pending.take() {
+            Some(item) => item,
+            None => match chars.next() {
+                Some(item) => item,
+                None => break,
+            },
+        };
+        if ch == '\u{1b}' {
+            match chars.peek().map(|(_, next)| *next) {
+                Some('[') => {
                     chars.next();
-                    let mut body = String::new();
-                    let mut final_byte = None;
-                    for (_, next) in chars.by_ref() {
-                        let code = u32::from(next);
-                        if (0x40..=0x7e).contains(&code) {
-                            final_byte = Some(next);
-                            break;
-                        }
-                        if body.len() < 256 {
-                            body.push(next);
-                        }
-                    }
-                    if let Some(final_byte) = final_byte {
-                        state.csi(&body, final_byte, visible);
-                    }
+                    parse_csi(&mut state, &mut chars, &mut pending, visible);
                 }
-                Some((_, ']')) => {
+                Some(']') => {
                     chars.next();
                     let mut previous_was_escape = false;
                     for (_, next) in chars.by_ref() {
@@ -434,11 +475,11 @@ pub(super) fn parse_chars(input: impl Iterator<Item = (bool, char)>) -> Vec<Term
                         previous_was_escape = next == '\u{1b}';
                     }
                 }
-                Some((_, 'D')) if visible => {
+                Some('D') if visible => {
                     chars.next();
                     state.screen_mut().index();
                 }
-                Some((_, 'M')) if visible => {
+                Some('M') if visible => {
                     chars.next();
                     state.screen_mut().reverse_index();
                 }
@@ -446,16 +487,33 @@ pub(super) fn parse_chars(input: impl Iterator<Item = (bool, char)>) -> Vec<Term
                     chars.next();
                 }
                 None => {}
-            },
-            _ if !visible => {}
-            '\r' => state.screen_mut().carriage_return(),
-            '\n' => state.screen_mut().line_feed(),
-            '\u{8}' | '\u{7f}' => state.screen_mut().backspace(),
-            '\t' => state.screen_mut().tab(),
-            other if other.is_control() => {}
-            other => state.screen_mut().write_char(other),
+            }
+        } else if !visible {
+            continue;
+        } else if ch == '\r' {
+            state.screen_mut().carriage_return();
+        } else if ch == '\n' {
+            state.screen_mut().line_feed();
+        } else if ch == '\u{8}' || ch == '\u{7f}' {
+            state.screen_mut().backspace();
+        } else if ch == '\t' {
+            state.screen_mut().tab();
+        } else if !ch.is_control() {
+            state.screen_mut().write_char(ch);
         }
     }
-    let active = state.screen();
-    active.lines.clone()
+    let active = if state.in_alt {
+        &state.alt
+    } else {
+        &state.main
+    };
+    window_rows(active)
+}
+
+fn window_rows(screen: &ScreenState) -> Vec<TermLine> {
+    let start = screen
+        .lines
+        .len()
+        .saturating_sub(super::TERMINAL_RENDER_MAX_LINES);
+    screen.lines[start..].to_vec()
 }

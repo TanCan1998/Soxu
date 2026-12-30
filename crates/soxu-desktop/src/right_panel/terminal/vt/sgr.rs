@@ -71,22 +71,27 @@ fn apply_extended_color(target: &mut Option<TermColor>, mode: u32, args: &[Optio
 
 fn apply_colon_extended(style: &mut Style, code: u32, group: &Group) -> bool {
     let Some(mode) = group.get(1).copied().flatten() else {
-        return true;
+        return matches!(code, 38 | 48 | 58);
     };
     let rest = group.get(2..).unwrap_or(&[]);
+    let mut color = None;
     match code {
         38 | 48 => {
-            let mut color = None;
             match mode {
-                5 => apply_extended_color(&mut color, 5, rest),
+                5 if rest.len() == 1 => apply_extended_color(&mut color, 5, rest),
                 2 => {
-                    // 真彩色冒号格式可带一个省略的 colorspace 子参数（`38:2::r:g:b`）。
-                    let rgb = if rest.len() >= 4 && rest[0].is_none() {
-                        &rest[1..]
-                    } else {
-                        rest
+                    // ISO 8613-6：3 子参数为无 colorspace 的 r:g:b；4/5 子参数首项为
+                    // colorspace（可空槽），其后三个才是 RGB 通道（5 子参数末项为未用槽）。
+                    let rgb = match rest.len() {
+                        3 => &rest[..],
+                        4 => &rest[1..4],
+                        5 if matches!(rest[0], None | Some(0)) => &rest[1..4],
+                        5 => &rest[..3],
+                        _ => &[],
                     };
-                    apply_extended_color(&mut color, 2, rgb);
+                    if rgb.len() == 3 {
+                        apply_extended_color(&mut color, 2, rgb);
+                    }
                 }
                 _ => {}
             }
@@ -103,6 +108,45 @@ fn apply_colon_extended(style: &mut Style, code: u32, group: &Group) -> bool {
         58 => true,
         _ => false,
     }
+}
+
+/// 解析分号形式 38/48/58 扩展色，返回下一处理位置。
+/// 未知 mode 只消费 code 与 mode，畸形或缺参参数组不改变既有样式。
+fn apply_semicolon_extended(style: &mut Style, code: u32, groups: &[Group], index: usize) -> usize {
+    let Some(mode_group) = groups.get(index + 1) else {
+        return index + 1;
+    };
+    if mode_group.len() != 1 {
+        return index + 1;
+    }
+    let Some(mode) = mode_group[0] else {
+        return (index + 2).min(groups.len());
+    };
+    let needed = match mode {
+        5 => 1,
+        2 => 3,
+        _ => return (index + 2).min(groups.len()),
+    };
+    let args_start = index + 2;
+    let args_end = args_start + needed;
+    if args_end > groups.len() {
+        return groups.len();
+    }
+    let args = &groups[args_start..args_end];
+    if args.iter().any(|arg| arg.len() != 1) || code == 58 {
+        return args_end;
+    }
+    let values: Vec<Option<u32>> = args.iter().map(|arg| arg[0]).collect();
+    let mut target = (code == 38).then_some(style.color).or(style.bg);
+    apply_extended_color(&mut target, mode, &values);
+    if code == 38 {
+        if let Some(color) = target {
+            style.color = color;
+        }
+    } else {
+        style.bg = target;
+    }
+    args_end
 }
 
 /// 应用一条 SGR 参数串；非法参数整条忽略，不破坏后续文本。
@@ -134,57 +178,16 @@ pub(super) fn apply(body: &str, style: &mut Style) -> bool {
                 29 => style.strikethrough = false,
                 30..=37 => style.color = basic_code(code - 30),
                 38 | 48 => {
-                    let Some(mode) = groups.get(index + 1).and_then(|group| {
-                        if group.len() == 1 {
-                            group.first().copied().flatten()
-                        } else {
-                            None
-                        }
-                    }) else {
-                        index += 1;
-                        continue;
-                    };
-                    let take = if mode == 5 {
-                        2
-                    } else if mode == 2 {
-                        4
-                    } else {
-                        0
-                    };
-                    let end = (index + 1 + take).min(groups.len());
-                    let args: Vec<Option<u32>> = groups[index + 2..end]
-                        .iter()
-                        .map(|group| if group.len() == 1 { group[0] } else { None })
-                        .collect();
-                    let mut target = if code == 38 {
-                        Some(style.color)
-                    } else {
-                        style.bg
-                    };
-                    apply_extended_color(&mut target, mode, &args);
-                    if code == 38 {
-                        if let Some(color) = target {
-                            style.color = color;
-                        }
-                    } else {
-                        style.bg = target;
-                    }
-                    index = end.saturating_sub(1);
+                    index = apply_semicolon_extended(style, code, &groups, index);
+                    continue;
                 }
                 39 => style.color = TermColor::Default,
                 40..=47 => style.bg = Some(basic_code(code - 40)),
                 49 => style.bg = None,
                 58 => {
-                    // 跳过 underline color 的参数，不误当作独立样式。
-                    let mode = groups
-                        .get(index + 1)
-                        .and_then(|group| group.first().copied().flatten());
-                    let take = match mode {
-                        Some(5) => 2,
-                        Some(2) => 4,
-                        _ => 0,
-                    };
-                    index = (index + take).min(groups.len().saturating_sub(1));
+                    // 跳过 underline color 的完整参数；未知模式不得吞掉后续属性。
+                    index = apply_semicolon_extended(style, code, &groups, index);
+                    continue;
                 }
                 90..=97 => style.color = bright_code(code - 90),
                 100..=107 => style.bg = Some(bright_code(code - 100)),
