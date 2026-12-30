@@ -289,6 +289,7 @@ impl OverlayHost {
         self.inspector.connection_generation = self.inspector.connection_generation.wrapping_add(1);
         self.inspector.diagnostics = data::Load::Idle;
         self.inspector.last_diagnostics_completed = None;
+        self.pairing.reset_offer();
         cx.notify();
     }
 
@@ -479,6 +480,9 @@ impl OverlayHost {
     ) {
         if self.context == context {
             return;
+        }
+        if self.context.connected && !context.connected {
+            self.pairing.reset_offer();
         }
         self.context = context;
         if !self.layers.is_empty() {

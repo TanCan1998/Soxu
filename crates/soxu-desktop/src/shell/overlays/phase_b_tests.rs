@@ -14,8 +14,9 @@ use crate::ui::requests::PendingRequestKind;
 use crate::ui::views::WorkbenchHost;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use soxu_protocol::{
-    EnvironmentDiagnostics, GitPathChange, GitPathChangeKind, PermissionLevel, RpcCommand,
-    RpcResultData, StateSnapshot,
+    EnvironmentDiagnostics, GitPathChange, GitPathChangeKind, PairingCodeSnapshot,
+    PairingOfferPayload, PairingTransportMode, PermissionLevel, RpcCommand, RpcResultData,
+    StateSnapshot,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -373,3 +374,5 @@ fn environment_clipboard_uses_home_setting(cx: &mut TestAppContext) {
     );
     assert!(next().is_some());
 }
+
+mod pairing_tests;

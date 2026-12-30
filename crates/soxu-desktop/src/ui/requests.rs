@@ -366,6 +366,7 @@ pub enum RequestContext {
     /// 配对载荷：发起时的传输模式。
     PairingOffer {
         transport: soxu_protocol::PairingTransportMode,
+        generation: u64,
     },
     /// 手输认领：发起时的传输模式与凭据种类（不回显明文凭据）。
     ClaimPairing {

@@ -48,11 +48,11 @@ pub(super) fn render(
         .flex_row()
         .gap(px(spacing::SPACE_4_PX))
         .min_h_0()
-        .child(render_offer(data, palette, hooks))
+        .child(render_offer(data, context.connected, palette, hooks))
         .child(render_actions(state, field, data, context, palette, hooks))
 }
 
-fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &Hooks) -> Div {
     let regenerate = hooks.run(|shell, _, cx| shell.refresh_pairing_offer(cx));
     let mut column = div()
         .flex()
@@ -126,6 +126,7 @@ fn render_offer(data: &PairingData, palette: &Palette, hooks: &Hooks) -> Div {
         Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Md)
+            .disabled(!connected || data.offer.is_loading())
             .on_click(regenerate),
     )
 }

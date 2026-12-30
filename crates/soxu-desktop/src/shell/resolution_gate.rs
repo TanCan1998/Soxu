@@ -13,9 +13,17 @@ impl WorkbenchShell {
             context,
             Some(RequestContext::EnvironmentDiagnostics { periodic: true, .. })
         );
-        let skip = resolution.kind == PendingRequestKind::EnvironmentDiagnostics
-            && (!self.environment_diagnostics_available()
-                || !self.overlay_host.read(cx).current_diagnostics(context));
+        let skip = match resolution.kind {
+            PendingRequestKind::EnvironmentDiagnostics => {
+                !self.environment_diagnostics_available()
+                    || !self.overlay_host.read(cx).current_diagnostics(context)
+            }
+            PendingRequestKind::PairingOffer => {
+                self.daemon.status.state != ConnectionState::Online
+                    || !self.overlay_host.read(cx).current_pairing_request(context)
+            }
+            _ => false,
+        };
         (skip, quiet)
     }
 

@@ -121,10 +121,7 @@ impl Render for OverlayHost {
                         &self.onboarding,
                         (&self.context, &self.inspector.diagnostics),
                         &self.onboarding_focus,
-                        self.pairing
-                            .offer
-                            .ready()
-                            .map(|offer| offer.code.six_digit_code.as_str()),
+                        &self.pairing,
                         &hooks,
                         window,
                         cx,

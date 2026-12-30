@@ -2,13 +2,13 @@
 //!
 //! **按需触发、非默认常驻**：只有调用方传入的标志位判定「该弹」时才出现；
 //! 主界面与左栏底部不保留任何常驻引导入口。本模块不自行探测环境、不读配置文件、
-//! 不落盘——`has_completed_onboarding` 的持久化由 daemon 承担，这里只维护
+//! 不落盘——完成标记的持久化由壳层的本地存储承担，这里只维护
 //! 纯内存状态机与「完成/跳过之后不再自动弹出」的抑制语义。
 //!
 //! 三步（§一）：
 //! 1. 本机生态零破坏自检（Magpie 状态卡 + 原生 CLI 绿灯 + 只读承诺横幅）；
 //! 2. 绑定首个 Git 项目与 Worktree 隔离（三选一 + 共享编译缓存提示）；
-//! 3. 手机遥控与快捷键速览（配对二维码预览 + 5 张快捷键卡）。
+//! 3. 手机遥控与快捷键速览（实际配对载荷 + 5 张快捷键卡）。
 //!
 //! 几何（§一 + §5 边界表）：宽 `560px`（移动端 `92vw` 自适应）、`p(20)`、
 //! `rounded(18)`、底色 `#171717`（`surface.card`）、描边 `1px #383838`
@@ -17,11 +17,8 @@
 //! 键位：打开时聚焦主按钮（[`OnboardingStep::primary_action`]），`Esc` 等同跳过；
 //! 即使用户没有网络或没装 Magpie，Step 1 也必须能走完（§5 边界表要求）。
 
-pub mod view;
-
 use crate::i18n::LocalizedStr;
 use crate::i18n::wave_f1_text as copy;
-use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing};
 
 /// 引导步骤数（`顶部 3 段进度条`）。
@@ -54,9 +51,6 @@ pub const PROJECT_CHOICES: [LocalizedStr; 3] = [
     copy::onboarding::SOURCE_CLONE,
     copy::onboarding::SOURCE_INIT,
 ];
-
-/// Step 3 配对二维码地址前缀（§一步骤 3 与 §3.1）。
-pub const PAIRING_URL_PREFIX: &str = "http://<ip>:7698/#offer=";
 
 /// Step 3 五张快捷键卡（§一步骤 3：5 个最常用快捷键）。
 pub const SHORTCUT_CARDS: [(&str, LocalizedStr); 5] = [
@@ -254,7 +248,7 @@ pub struct OnboardingState {
     step: OnboardingStep,
     visible: bool,
     finished: Option<OnboardingOutcome>,
-    /// `has_completed_onboarding` 的内存镜像（真实持久化由 daemon 落盘）。
+    /// `has_completed_onboarding` 的内存镜像（实际持久化由壳层落盘）。
     completed_flag: bool,
     /// 用户已显式关闭过（完成或跳过），此后不再自动弹出。
     dismissed: bool,
@@ -386,15 +380,6 @@ impl OnboardingState {
     pub fn card_width_px(viewport_width: f32) -> f32 {
         (viewport_width * MOBILE_WIDTH_VW / 100.0).min(CARD_WIDTH_PX)
     }
-
-    /// 便捷渲染入口（壳层/测试一致）。
-    pub fn preview(
-        signals: &OnboardingSignals,
-        ecosystem: &EcosystemSnapshot,
-        palette: &Palette,
-    ) -> gpui::Div {
-        view::render_card(&Self::for_signals(signals), ecosystem, palette)
-    }
 }
 
 impl Default for OnboardingState {
@@ -512,7 +497,6 @@ mod tests {
         assert_eq!(PROJECT_CHOICES.len(), 3);
         assert_eq!(SHORTCUT_CARDS.len(), 5);
         assert!(PROMISE_BANNER.contains("绝不篡改"));
-        assert!(PAIRING_URL_PREFIX.ends_with("#offer="));
         assert!(SHARED_TARGET_HINT.contains("CARGO_TARGET_DIR"));
 
         let empty = EcosystemSnapshot::default();

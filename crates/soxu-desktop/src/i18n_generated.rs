@@ -1563,12 +1563,17 @@ pub enum MsgKey {
     WorkspaceForgetDirtyHint,
     WorkspaceCloseDirty,
     WorkspaceCloseDirtyHint,
+    OnboardingPairingOffline,
+    OnboardingPairingRetry,
+    OnboardingPairingExpired,
+    OnboardingPairingCopy,
+    OnboardingPairingCopied,
     WorkspaceForgetAction,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1555] = [
+    pub const ALL: [MsgKey; 1560] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3123,6 +3128,11 @@ impl MsgKey {
         MsgKey::WorkspaceForgetDirtyHint,
         MsgKey::WorkspaceCloseDirty,
         MsgKey::WorkspaceCloseDirtyHint,
+        MsgKey::OnboardingPairingOffline,
+        MsgKey::OnboardingPairingRetry,
+        MsgKey::OnboardingPairingExpired,
+        MsgKey::OnboardingPairingCopy,
+        MsgKey::OnboardingPairingCopied,
         MsgKey::WorkspaceForgetAction,
     ];
 
@@ -4829,6 +4839,11 @@ impl MsgKey {
             MsgKey::WorkspaceForgetDirtyHint => "workspace.forget_dirty_hint",
             MsgKey::WorkspaceCloseDirty => "workspace.close_dirty",
             MsgKey::WorkspaceCloseDirtyHint => "workspace.close_dirty_hint",
+            MsgKey::OnboardingPairingOffline => "onboarding.pairing_offline",
+            MsgKey::OnboardingPairingRetry => "onboarding.pairing_retry",
+            MsgKey::OnboardingPairingExpired => "onboarding.pairing_expired",
+            MsgKey::OnboardingPairingCopy => "onboarding.pairing_copy",
+            MsgKey::OnboardingPairingCopied => "onboarding.pairing_copied",
             MsgKey::WorkspaceForgetAction => "workspace.forget_action",
         }
     }
@@ -4844,7 +4859,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1555] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1560] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9194,6 +9209,17 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1555] = [
     ("mobile.scrollToBottom", MsgKey::MobileScrollToBottom),
     ("mobile.viewSwitch", MsgKey::MobileViewSwitch),
     ("onboarding.cta", MsgKey::OnboardingCta),
+    ("onboarding.pairing_copied", MsgKey::OnboardingPairingCopied),
+    ("onboarding.pairing_copy", MsgKey::OnboardingPairingCopy),
+    (
+        "onboarding.pairing_expired",
+        MsgKey::OnboardingPairingExpired,
+    ),
+    (
+        "onboarding.pairing_offline",
+        MsgKey::OnboardingPairingOffline,
+    ),
+    ("onboarding.pairing_retry", MsgKey::OnboardingPairingRetry),
     ("onboarding.step.cli", MsgKey::OnboardingStepCli),
     (
         "onboarding.step.first_turn",
@@ -9544,7 +9570,7 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1555] = [
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1555] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1560] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -10616,11 +10642,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie 已接管"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "尚未生成配对码；打开配对弹窗即可生成",
+        "等待申请配对载荷。",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话",
+        "复制完整链接并在手机浏览器打开，或使用有效的 6 位配对码；界面隐藏一次性令牌。",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -11105,7 +11131,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "扫码用手机遥控；五个最常用快捷键先熟悉一遍",
+        "通过配对链接或动态码连接手机，并熟悉五个常用快捷键",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -12317,6 +12343,17 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "回到底部"),
     ("mobile.viewSwitch", "切换视图"),
     ("onboarding.cta", "开始使用 Soxu"),
+    ("onboarding.pairing_copied", "已复制完整配对链接"),
+    ("onboarding.pairing_copy", "复制完整配对链接"),
+    ("onboarding.pairing_expired", "配对载荷已过期，请重新生成。"),
+    (
+        "onboarding.pairing_offline",
+        "守护进程未连接；连接成功后会自动申请配对载荷。",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "申请未成功，请点击重新生成重试。",
+    ),
     ("onboarding.step.cli", "检测本机 CLI"),
     ("onboarding.step.first_turn", "开始第一个会话"),
     ("onboarding.step.workspace", "选择本地工作区"),
@@ -12631,7 +12668,7 @@ println!(\"{message}\");",
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1555] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1560] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -13715,11 +13752,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie 已接管"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "尚未產生配對碼；開啟配對彈窗即可產生",
+        "等待申請配對載荷。",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "在配對彈窗產生二維碼與 6 位碼後，手機掃碼即可遙控本機工作階段",
+        "複製完整連結並在手機瀏覽器開啟，或使用有效的 6 位配對碼；介面隱藏一次性權杖。",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -14219,7 +14256,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "掃碼用行動裝置遙控；先熟悉五個最常用快速鍵",
+        "透過配對連結或動態碼連線手機，並熟悉五個常用快捷鍵",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -15464,6 +15501,17 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "捲動到底部"),
     ("mobile.viewSwitch", "切換檢視"),
     ("onboarding.cta", "開始使用 Soxu"),
+    ("onboarding.pairing_copied", "已複製完整配對連結"),
+    ("onboarding.pairing_copy", "複製完整配對連結"),
+    ("onboarding.pairing_expired", "配對載荷已過期，請重新產生。"),
+    (
+        "onboarding.pairing_offline",
+        "守護進程未連線；連線成功後會自動申請配對載荷。",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "申請未成功，請點擊重新產生重試。",
+    ),
     ("onboarding.step.cli", "偵測本機 CLI"),
     ("onboarding.step.first_turn", "開始第一個工作階段"),
     ("onboarding.step.workspace", "選擇本地工作區"),
@@ -15778,7 +15826,7 @@ println!(\"{message}\");",
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1555] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1560] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -17072,11 +17120,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie active"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "No pairing code yet; open the pairing dialog to generate one",
+        "Waiting to request a pairing offer.",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "Generate a QR code and 6-digit code in the pairing dialog, then scan with your phone to control local sessions",
+        "Copy the full link and open it in your phone browser, or use the valid six-digit code. The one-time token is hidden on screen.",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -17756,7 +17804,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "Scan to control from your phone; get familiar with the five most-used shortcuts",
+        "Connect your phone using the pairing link or dynamic code, and learn the five most-used shortcuts",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -19238,6 +19286,20 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "Scroll to bottom"),
     ("mobile.viewSwitch", "Switch view"),
     ("onboarding.cta", "Start Using Soxu"),
+    ("onboarding.pairing_copied", "Full pairing link copied"),
+    ("onboarding.pairing_copy", "Copy full pairing link"),
+    (
+        "onboarding.pairing_expired",
+        "Pairing offer expired. Select Regenerate.",
+    ),
+    (
+        "onboarding.pairing_offline",
+        "Daemon is offline; a pairing offer will be requested automatically when connected.",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "Request failed. Select Regenerate to retry.",
+    ),
     ("onboarding.step.cli", "Detect local CLIs"),
     ("onboarding.step.first_turn", "Start your first session"),
     ("onboarding.step.workspace", "Choose a local workspace"),
