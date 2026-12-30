@@ -10,6 +10,8 @@ use std::{
 };
 
 const LIMIT: usize = 2 * 1024 * 1024;
+const MAX_MODELS: usize = 256;
+const MAX_FIELD_BYTES: usize = 256;
 const HEAD_LIMIT: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -179,7 +181,7 @@ fn parse_models(body: &[u8]) -> Option<Vec<ModelDescriptor>> {
         .filter_map(|model| {
             let id = model["id"].as_str()?.trim();
             if id.is_empty()
-                || id.len() > 256
+                || id.len() > MAX_FIELD_BYTES
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_./:[]".contains(&b))
@@ -189,10 +191,9 @@ fn parse_models(body: &[u8]) -> Option<Vec<ModelDescriptor>> {
                 return None;
             }
             let display = |key: &str| {
-                model[key]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+                model[key].as_str().map(str::trim).filter(|s| {
+                    !s.is_empty() && s.len() <= MAX_FIELD_BYTES && !s.chars().any(char::is_control)
+                })
             };
             let levels = &model["reasoning_levels"];
             let mut options = Vec::new();
@@ -225,6 +226,7 @@ fn parse_models(body: &[u8]) -> Option<Vec<ModelDescriptor>> {
                 native_direct_only_agent: None,
             })
         })
+        .take(MAX_MODELS)
         .collect();
     (!models.is_empty()).then_some(models)
 }
@@ -232,6 +234,47 @@ fn parse_models(body: &[u8]) -> Option<Vec<ModelDescriptor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oversized_catalog_is_capped_and_invalid_json_rejected() {
+        let mut data = vec![serde_json::json!({"id":"x".repeat(MAX_FIELD_BYTES + 1)})];
+        data.extend((0..MAX_MODELS + 8).map(|i| serde_json::json!({"id":format!("group/fixture-{i}"),"display_name":"z".repeat(MAX_FIELD_BYTES + 1)})));
+        let models =
+            parse_models(&serde_json::to_vec(&serde_json::json!({"data":data})).expect("夹具"))
+                .expect("有效目录");
+        assert_eq!(models.len(), MAX_MODELS);
+        assert_eq!(models[0].display_name, "group/fixture-0");
+        assert_eq!(
+            models[MAX_MODELS - 1].model_id,
+            format!("group/fixture-{}", MAX_MODELS - 1)
+        );
+        assert!(parse_models(b"{broken").is_none());
+    }
+
+    #[test]
+    fn stalled_http_response_falls_back_within_probe_budget() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("回环夹具");
+        let address = listener.local_addr().expect("地址");
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let (_socket, _) = listener.accept().expect("连接");
+            let _ = wait.recv_timeout(Duration::from_secs(3));
+        });
+        let start = Instant::now();
+        let result = probe_models(GatewayProbeTarget {
+            primary: address,
+            fallback: None,
+        });
+        let elapsed = start.elapsed();
+        let _ = stop.send(());
+        worker.join().expect("回收探针夹具");
+        assert!(result.latency_ms.is_some());
+        assert!(result.models.is_none());
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "探针应先于夹具自然结束超时"
+        );
+    }
+
     #[test]
     fn decodes_framing_and_model_fields() {
         let json = br#"{"data":[{"id":"group/test","display_name":"Test","owned_by":"fixture","context_window":123,"reasoning":true,"reasoning_levels":["max","low","high","unknown"]},{"id":"group/test"},{"id":"plain"}]}"#;

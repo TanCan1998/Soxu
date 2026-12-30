@@ -5,17 +5,20 @@ use crate::native_discovery::{discover_driver, probe_version};
 use chrono::{DateTime, Utc};
 use soxu_drivers::{ControlSupport, HistoryEntry, NativeCliKind, discover_history};
 use soxu_protocol::{
-    ActionableError, DaemonFeature, EnvironmentDiagnostics, EnvironmentMode, EnvironmentPresence,
-    ErrorCode, ListNativeHistoryRequest, McpDiagnostics, McpRouteMode, NativeCliDiagnostics,
-    NativeHistoryEntry, NativeHistoryListed, ProbeStatus, RpcResponse, RpcResultData,
-    SkillDiagnostics, SkillRouteMode,
+    ActionableError, DaemonEvent, DaemonFeature, EnvironmentDiagnostics, EnvironmentMode,
+    EnvironmentPresence, ErrorCode, ListNativeHistoryRequest, McpDiagnostics, McpRouteMode,
+    NativeCliDiagnostics, NativeHistoryEntry, NativeHistoryListed, ProbeStatus, RpcResponse,
+    RpcResultData, SkillDiagnostics, SkillRouteMode,
 };
 use std::{
     env,
     ffi::OsString,
     net::TcpStream,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
@@ -31,6 +34,8 @@ pub(super) struct DiscoverySources {
     magpie_config_dir: Option<PathBuf>,
     get_env: Box<ReadEnvironment>,
     workers: Arc<Semaphore>,
+    next_catalog_generation: AtomicU64,
+    applied_catalog_generation: Mutex<u64>,
 }
 
 impl Default for DiscoverySources {
@@ -39,6 +44,8 @@ impl Default for DiscoverySources {
             magpie_config_dir: None,
             get_env: Box::new(|name| env::var_os(name)),
             workers: Arc::new(Semaphore::new(2)),
+            next_catalog_generation: AtomicU64::new(1),
+            applied_catalog_generation: Mutex::new(0),
         }
     }
 }
@@ -95,24 +102,59 @@ impl DaemonState {
 
     /// 启动装配时同步目录，不依赖客户端诊断能力位。
     pub fn refresh_model_catalog(&self) {
-        let (discovery, gateway) = self.discovery.environment_sources();
-        self.sync_gateway_catalog(&discovery, gateway);
+        self.sync_gateway_catalog(false);
     }
 
     fn sync_gateway_catalog(
         &self,
-        discovery: &soxu_magpie::EnvironmentDiscovery,
-        gateway: Option<soxu_magpie::GatewayProbeTarget>,
-    ) -> Option<u64> {
+        notify: bool,
+    ) -> (
+        soxu_magpie::EnvironmentDiscovery,
+        Option<soxu_magpie::GatewayProbeTarget>,
+        Option<u64>,
+    ) {
+        let generation = self
+            .discovery
+            .next_catalog_generation
+            .fetch_add(1, Ordering::Relaxed);
+        let (discovery, gateway) = self.discovery.environment_sources();
         let probe = if discovery.mode == soxu_magpie::EnvironmentMode::MagpieManaged {
             gateway.map(soxu_magpie::probe_models).unwrap_or_default()
         } else {
             soxu_magpie::ModelProbe::default()
         };
-        if let Ok(mut orchestrator) = self.orchestrator.lock() {
-            orchestrator.sync_gateway_catalog(probe.models);
+        self.apply_gateway_catalog(generation, probe.models, notify);
+        (discovery, gateway, probe.latency_ms)
+    }
+
+    fn apply_gateway_catalog(
+        &self,
+        generation: u64,
+        models: Option<Vec<soxu_core::ModelDescriptor>>,
+        notify: bool,
+    ) {
+        let Ok(mut applied) = self.discovery.applied_catalog_generation.lock() else {
+            return;
+        };
+        if generation <= *applied {
+            return;
         }
-        probe.latency_ms
+        // 发布也在同一顺序门禁内；不得持编排器锁构建快照或发事件。
+        let changed = if let Ok(mut orchestrator) = self.orchestrator.lock() {
+            orchestrator.sync_gateway_catalog(models)
+        } else {
+            return;
+        };
+        *applied = generation;
+        if changed
+            && notify
+            && self
+                .snapshot()
+                .and_then(|snapshot| self.emit(DaemonEvent::SnapshotSynced(snapshot)))
+                .is_err()
+        {
+            tracing::warn!("无法发布最新模型目录快照");
+        }
     }
 
     fn execute_discovery(
@@ -121,8 +163,7 @@ impl DaemonState {
     ) -> Result<RpcResultData, ActionableError> {
         match command {
             DiscoveryCommand::Environment => {
-                let (discovery, gateway) = self.discovery.environment_sources();
-                let latency = self.sync_gateway_catalog(&discovery, gateway);
+                let (discovery, gateway, latency) = self.sync_gateway_catalog(true);
                 Ok(RpcResultData::EnvironmentDiagnostics(
                     self.discovery.environment(discovery, gateway, latency),
                 ))
@@ -550,4 +591,42 @@ fn discovery_error(code: ErrorCode, summary: &str) -> ActionableError {
         "无法返回本次只读探测结果",
         "请检查宿主配置或请求参数后重试",
     )
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn older_catalog_completion_cannot_replace_newer_snapshot() {
+        let state = Arc::new(
+            DaemonState::open_with_environment(
+                None,
+                "http://localhost",
+                false,
+                soxu_magpie::EnvironmentMode::StandaloneNative,
+            )
+            .expect("隔离状态"),
+        );
+        let (started, ready) = std::sync::mpsc::channel();
+        let (complete, delayed) = std::sync::mpsc::channel();
+        let old_state = Arc::clone(&state);
+        let older = std::thread::spawn(move || {
+            started.send(()).expect("开始旧探测");
+            delayed.recv().expect("释放旧探测");
+            old_state.apply_gateway_catalog(1, None, true);
+        });
+        ready.recv().expect("旧探测开始");
+        let mut rx = state.subscribe_events();
+        let mut model = soxu_core::default_model_catalog().remove(0);
+        model.model_id = "group/new-generation".into();
+        state.apply_gateway_catalog(2, Some(vec![model.clone()]), true);
+        complete.send(()).expect("结束旧探测");
+        older.join().expect("回收探测线程");
+        assert!(state.snapshot().expect("快照").models.contains(&model));
+        assert!(
+            matches!(rx.try_recv().expect("新代目录事件").payload, DaemonEvent::SnapshotSynced(snapshot) if snapshot.models.contains(&model))
+        );
+        assert!(rx.try_recv().is_err(), "不得广播被丢弃的旧目录");
+    }
 }

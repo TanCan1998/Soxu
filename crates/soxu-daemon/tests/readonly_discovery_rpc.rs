@@ -245,13 +245,18 @@ async fn gateway_models_sync_on_startup_and_refresh_then_restore_defaults() {
             .any(|model| model.model_id == "group/first")
     );
     for agent in &snapshot.agents {
-        if agent.agent_id == "agy" {
-            assert_eq!(agent.supported_models, ["gemini-4-carbon"]);
-        } else {
-            assert_eq!(agent.supported_models, ["group/first"]);
+        match agent.agent_id.as_str() {
+            "agy" => assert_eq!(agent.supported_models, ["gemini-4-carbon"]),
+            "codex" | "claude" | "pi" => assert_eq!(agent.supported_models, ["group/first"]),
+            _ => assert!(agent.supported_models.is_empty()),
         }
     }
+    let mut live = daemon.subscribe_events();
     assert!(rpc(&daemon, RpcCommand::GetEnvironmentDiagnostics).await.ok);
+    let changed = live.try_recv().expect("已连接客户端收到目录更新");
+    assert!(
+        matches!(changed.payload, soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) if snapshot.models.iter().any(|model| model.model_id == "vendor/second"))
+    );
     worker.join().expect("回收网关线程");
     let snapshot = daemon.snapshot().expect("刷新目录");
     assert!(
@@ -270,6 +275,9 @@ async fn gateway_models_sync_on_startup_and_refresh_then_restore_defaults() {
     assert_eq!(
         daemon.snapshot().expect("降级目录").models,
         soxu_core::default_model_catalog()
+    );
+    assert!(
+        matches!(live.try_recv().expect("回退通知").payload, soxu_protocol::DaemonEvent::SnapshotSynced(snapshot) if snapshot.models == soxu_core::default_model_catalog())
     );
 }
 

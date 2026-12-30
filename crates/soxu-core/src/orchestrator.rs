@@ -64,7 +64,7 @@ impl CoreOrchestrator {
     }
 
     /// 网关目录覆盖路由模型；原生直连模型继续保留。回退时恢复内建目录。
-    pub fn sync_gateway_catalog(&mut self, gateway: Option<Vec<ModelDescriptor>>) {
+    pub fn sync_gateway_catalog(&mut self, gateway: Option<Vec<ModelDescriptor>>) -> bool {
         let defaults = default_model_catalog();
         let profiles = default_agent_catalog();
         let active = gateway.filter(|models| !models.is_empty());
@@ -79,15 +79,16 @@ impl CoreOrchestrator {
                 models.push(model);
             }
         }
+        let mut changed = self.gateway_catalog_verified != dynamic || self.models != models;
         for agent in &mut self.agents {
-            agent.supported_models = if dynamic {
+            let supported = if dynamic {
                 models
                     .iter()
                     .filter(|model| {
-                        if agent.agent_id == "agy" {
-                            model.native_direct_only_agent.as_deref() == Some("agy")
-                        } else {
-                            model.native_direct_only_agent.is_none()
+                        match model.native_direct_only_agent.as_deref() {
+                            Some(owner) => agent.agent_id == owner,
+                            // 仅接入了网关模型透传的原生驱动可声明协同模型。
+                            None => matches!(agent.agent_id.as_str(), "codex" | "claude" | "pi"),
                         }
                     })
                     .map(|m| m.model_id.clone())
@@ -99,9 +100,12 @@ impl CoreOrchestrator {
                     .map(|p| p.supported_models.clone())
                     .unwrap_or_default()
             };
+            changed |= agent.supported_models != supported;
+            agent.supported_models = supported;
         }
         self.set_model_catalog(models);
         self.gateway_catalog_verified = dynamic;
+        changed
     }
 
     /// 内建目录仅供展示，不证明协同模型可执行。
