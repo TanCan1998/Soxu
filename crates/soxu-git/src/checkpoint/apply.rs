@@ -113,6 +113,14 @@ pub enum RewindObservationDrift {
     HeadChanged,
     /// 主 index 最终摘要与预期不符（非计划内恢复或恢复后被改变）。
     IndexChanged,
+    /// 规范工作树根或 Git/公共目录路径发生变化。
+    RepositoryPathsChanged,
+    /// 目录身份发生变化（即使路径字符串相同）。
+    DirectoryIdentityChanged,
+    /// 平台能力描述变化。
+    PlatformChanged,
+    /// 仓库配置摘要变化。
+    ConfigurationChanged,
     /// 应用后无法重新采集仓库观察值，HEAD 与主 index 终态未知。
     Unverified,
 }
@@ -124,6 +132,10 @@ impl RewindObservationDrift {
         match self {
             Self::HeadChanged => "HEAD 在应用期间发生变化",
             Self::IndexChanged => "主 index 在应用期间发生变化",
+            Self::RepositoryPathsChanged => "仓库绑定目录路径在应用期间发生变化",
+            Self::DirectoryIdentityChanged => "仓库目录身份在应用期间发生变化",
+            Self::PlatformChanged => "仓库平台能力描述在应用期间发生变化",
+            Self::ConfigurationChanged => "仓库配置摘要在应用期间发生变化",
             Self::Unverified => "应用后无法复核仓库观察值",
         }
     }
@@ -223,6 +235,8 @@ pub enum RewindApplyStage {
     SafetyDurable,
     /// 单写者锁、执行期重核与仓库状态校验已通过，尚未写入任何路径。
     Rechecked,
+    /// 已执行全部路径动作，尚未最终复核仓库绑定。
+    Applied,
 }
 
 impl GitProbe {
@@ -536,39 +550,28 @@ async fn apply(
         }
     }
 
-    // 6) 现场复核：超时或中止后同样执行，绝不返回“已取消且未修改”。
-    // HEAD、主 index 或观察值本身漂移/无法复核时强制降级，绝不允许状态仍为 Completed。
+    // 6) 现场复核：先完成逐路径观测，再对所有仓库绑定进行最终复核。
+    // 计划内 RestoreIndex 成功时，仅替换预期 index 摘要，其他绑定始终不变。
+    for result in &mut results {
+        if result.observed_after.is_none() {
+            result.observed_after = Some(observe_after(&context, &result.path).await);
+        }
+    }
+    observe(RewindApplyStage::Applied);
     match capture::observation(&context.git, context.root).await {
         Ok(after) => {
-            let after_head = head_oid(&after);
-            let after_ref = split_head(&after.head).0;
-            report.head_after = after_head.clone();
+            report.head_after = head_oid(&after);
             report.index_digest_after = after.index_digest.clone();
-            if after_head != report.head_before || after_ref != plan.bindings.head_ref {
-                report
-                    .observation_drift
-                    .push(RewindObservationDrift::HeadChanged);
-            }
             let expected_index =
                 expected_index_after.unwrap_or_else(|| report.index_digest_before.clone());
-            if after.index_digest != expected_index {
-                report
-                    .observation_drift
-                    .push(RewindObservationDrift::IndexChanged);
-            }
+            report.observation_drift = binding_drifts(&after, &plan.bindings, &expected_index);
         }
         Err(_) => {
-            // 复核失败时不得沿用应用前的值伪装“一致”，明确置为未知并强制部分完成。
             report.head_after = None;
             report.index_digest_after = None;
             report
                 .observation_drift
                 .push(RewindObservationDrift::Unverified);
-        }
-    }
-    for result in &mut results {
-        if result.observed_after.is_none() {
-            result.observed_after = Some(observe_after(&context, &result.path).await);
         }
     }
     report.paths = results;
@@ -680,32 +683,43 @@ fn bindings_match(
     observation: &CheckpointObservation,
     bindings: &RewindPlanBindings,
 ) -> Result<(), String> {
-    if observation.worktree_root != bindings.worktree_root {
-        return Err("canonical 工作树根已变化".to_owned());
+    match binding_drifts(observation, bindings, &bindings.index_digest).first() {
+        Some(drift) => Err(drift.detail_zh().to_owned()),
+        None => Ok(()),
     }
-    if observation.git_dir != bindings.git_dir || observation.common_dir != bindings.common_dir {
-        return Err("工作树 Git 目录身份已变化".to_owned());
+}
+
+/// 写前与写后共享同一绑定矩阵；唯一可替换的期望值是批准的 index 恢复摘要。
+fn binding_drifts(
+    observation: &CheckpointObservation,
+    bindings: &RewindPlanBindings,
+    expected_index: &Option<String>,
+) -> Vec<RewindObservationDrift> {
+    use RewindObservationDrift as Drift;
+    let mut drifts = Vec::new();
+    if observation.worktree_root != bindings.worktree_root
+        || observation.git_dir != bindings.git_dir
+        || observation.common_dir != bindings.common_dir
+    {
+        drifts.push(Drift::RepositoryPathsChanged);
     }
     if observation.directory_identity != bindings.directory_identity {
-        return Err("工作树目录身份已变化".to_owned());
+        drifts.push(Drift::DirectoryIdentityChanged);
     }
     if observation.platform != bindings.platform {
-        return Err("平台能力描述已变化".to_owned());
+        drifts.push(Drift::PlatformChanged);
     }
     if observation.configuration_digest != bindings.configuration_digest {
-        return Err("仓库配置或 attributes/ignore 规则已变化".to_owned());
+        drifts.push(Drift::ConfigurationChanged);
     }
     let (head_ref, head) = split_head(&observation.head);
-    if head_ref != bindings.head_ref {
-        return Err("HEAD 引用已变化".to_owned());
+    if head_ref != bindings.head_ref || head != bindings.head_oid {
+        drifts.push(Drift::HeadChanged);
     }
-    if head != bindings.head_oid {
-        return Err("HEAD OID 已变化".to_owned());
+    if &observation.index_digest != expected_index {
+        drifts.push(Drift::IndexChanged);
     }
-    if observation.index_digest != bindings.index_digest {
-        return Err("主 index 摘要已变化".to_owned());
-    }
-    Ok(())
+    drifts
 }
 
 fn split_head(head: &[u8]) -> (Option<Vec<u8>>, Option<String>) {
@@ -1680,6 +1694,71 @@ fn summarize(plan: &RewindPlan, results: &[RewindPathResult]) -> Vec<RewindActio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_binding_matrix_detects_directory_identity_and_other_drift() {
+        let original = CheckpointObservation {
+            worktree_root: PathBuf::from("fixture"),
+            git_dir: PathBuf::from("fixture/.git"),
+            common_dir: PathBuf::from("fixture/.git"),
+            directory_identity: vec!["original-id".to_owned()],
+            head: b"refs/heads/main\n\0oid".to_vec(),
+            index_digest: Some("index".to_owned()),
+            configuration_digest: "config".to_owned(),
+            platform: "platform".to_owned(),
+        };
+        let bindings = RewindPlanBindings {
+            worktree_root: original.worktree_root.clone(),
+            git_dir: original.git_dir.clone(),
+            common_dir: original.common_dir.clone(),
+            directory_identity: original.directory_identity.clone(),
+            head_ref: Some(b"refs/heads/main".to_vec()),
+            head_oid: Some("oid".to_owned()),
+            index_digest: original.index_digest.clone(),
+            configuration_digest: original.configuration_digest.clone(),
+            platform: original.platform.clone(),
+            policy_version: "fixture".to_owned(),
+        };
+        use RewindObservationDrift as D;
+        assert!(bindings_match(&original, &bindings).is_ok());
+        type DriftCase = (fn(&mut CheckpointObservation), D);
+        let cases: [DriftCase; 8] = [
+            (|o| o.worktree_root.push("new"), D::RepositoryPathsChanged),
+            (|o| o.git_dir.push("new"), D::RepositoryPathsChanged),
+            (|o| o.common_dir.push("new"), D::RepositoryPathsChanged),
+            (
+                |o| o.directory_identity[0] = "new-id".to_owned(),
+                D::DirectoryIdentityChanged,
+            ),
+            (|o| o.platform.push_str("new"), D::PlatformChanged),
+            (
+                |o| o.configuration_digest.push_str("new"),
+                D::ConfigurationChanged,
+            ),
+            (|o| o.head.push(b'x'), D::HeadChanged),
+            (
+                |o| o.index_digest = Some("restored".to_owned()),
+                D::IndexChanged,
+            ),
+        ];
+        for (mutate, expected) in cases {
+            let mut observation = original.clone();
+            mutate(&mut observation);
+            assert!(bindings_match(&observation, &bindings).is_err());
+            assert_eq!(
+                binding_drifts(&observation, &bindings, &bindings.index_digest),
+                [expected]
+            );
+        }
+        let mut restored = original;
+        restored.index_digest = Some("restored".to_owned());
+        assert!(binding_drifts(&restored, &bindings, &restored.index_digest).is_empty());
+        restored.directory_identity.push("another".to_owned());
+        assert_eq!(
+            binding_drifts(&restored, &bindings, &restored.index_digest),
+            [D::DirectoryIdentityChanged]
+        );
+    }
 
     #[test]
     fn consumption_round_trip() {

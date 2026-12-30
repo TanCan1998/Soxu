@@ -966,3 +966,113 @@ async fn head_drift_during_apply_downgrades_to_partial_with_sanitized_detail() {
         "漂移降级仍必须保留 durable Safety"
     );
 }
+
+#[tokio::test]
+async fn configuration_drift_after_apply_downgrades_to_partial() {
+    let fixture = Fixture::new("sha1");
+    fixture.write("note.txt", b"base\n");
+    fixture.commit("base");
+    let record = checkpoint(&fixture).await;
+    fixture.write("note.txt", b"edited\n");
+    let (plan, ticket) = plan_and_ticket(
+        &fixture,
+        vec![restore_worktree_checkpoint(&record)],
+        "idem-config-drift",
+    )
+    .await;
+    let report = probe()
+        .apply_rewind_observed(
+            &fixture.root,
+            &plan,
+            &ticket,
+            &fixture.apply_options(),
+            |stage| {
+                if stage == RewindApplyStage::Applied {
+                    git(
+                        &fixture.root,
+                        &["config", "user.name", "private-drift-fixture"],
+                    );
+                }
+            },
+        )
+        .await
+        .expect("配置漂移返回部分完成");
+    assert_eq!(report.status, RewindApplyStatus::PartialNeedsRecovery);
+    assert_eq!(
+        report.observation_drift,
+        [RewindObservationDrift::ConfigurationChanged]
+    );
+    assert_eq!(report.head_before, report.head_after);
+    assert_eq!(report.index_digest_before, report.index_digest_after);
+    assert_eq!(
+        outcome_of(&report, "note.txt").outcome,
+        RewindPathOutcome::Applied
+    );
+    assert_eq!(fixture.read("note.txt"), b"base\n");
+    assert!(report.safety_durable);
+    let detail = report.detail.expect("脱敏详情");
+    assert_eq!(detail, "仓库配置摘要在应用期间发生变化");
+    assert!(!detail.contains("private-drift-fixture"));
+}
+
+// Windows 目录句柄禁止外部 rename；实际替换目录场景在 Linux 复现，绑定矩阵另有跨平台单测。
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn replaced_git_directory_after_apply_downgrades_to_partial() {
+    fn copy_directory(source: &Path, target: &Path) {
+        fs::create_dir(target).expect("新 Git 目录");
+        for entry in fs::read_dir(source).expect("读取原 Git 目录") {
+            let entry = entry.expect("目录项");
+            let destination = target.join(entry.file_name());
+            if entry.file_type().expect("目录项类型").is_dir() {
+                copy_directory(&entry.path(), &destination);
+            } else {
+                fs::copy(entry.path(), destination).expect("复制 Git 文件");
+            }
+        }
+    }
+    let fixture = Fixture::new("sha1");
+    fixture.write("note.txt", b"base\n");
+    fixture.commit("base");
+    let record = checkpoint(&fixture).await;
+    fixture.write("note.txt", b"edited\n");
+    let (plan, ticket) = plan_and_ticket(
+        &fixture,
+        vec![restore_worktree_checkpoint(&record)],
+        "idem-directory-drift",
+    )
+    .await;
+    let report = probe()
+        .apply_rewind_observed(
+            &fixture.root,
+            &plan,
+            &ticket,
+            &fixture.apply_options(),
+            |stage| {
+                if stage == RewindApplyStage::Applied {
+                    let admin = fixture.root.join(".git");
+                    let old = fixture.dir.join("old-admin");
+                    fs::rename(&admin, &old).expect("替换 Git 目录");
+                    copy_directory(&old, &admin);
+                }
+            },
+        )
+        .await
+        .expect("目录身份漂移返回部分完成");
+    assert_eq!(report.status, RewindApplyStatus::PartialNeedsRecovery);
+    assert_eq!(
+        report.observation_drift,
+        [RewindObservationDrift::DirectoryIdentityChanged]
+    );
+    assert_eq!(report.head_before, report.head_after);
+    assert_eq!(report.index_digest_before, report.index_digest_after);
+    assert_eq!(
+        outcome_of(&report, "note.txt").outcome,
+        RewindPathOutcome::Applied
+    );
+    assert_eq!(
+        report.detail.as_deref(),
+        Some("仓库目录身份在应用期间发生变化")
+    );
+    assert!(report.safety_durable);
+}
