@@ -36,6 +36,25 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         if !quiet {
+            if matches!(
+                kind,
+                PendingRequestKind::EnvironmentDiagnostics | PendingRequestKind::NativeHistory
+            ) {
+                let summary = info.summary.render();
+                let remediation = info.remediation.render();
+                let redact_home = self.preferences.current().redact_home_path;
+                let safe_summary = redact_export_text(&summary, redact_home);
+                let safe_remediation = redact_export_text(&remediation, redact_home);
+                if safe_summary != summary || safe_remediation != remediation {
+                    self.push_error_toast_external(
+                        kind.failure_title(),
+                        &safe_summary,
+                        &safe_remediation,
+                        cx,
+                    );
+                    return;
+                }
+            }
             self.push_error_toast_ui(
                 kind.failure_title(),
                 info.summary.clone(),
@@ -54,12 +73,25 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         if !quiet {
-            self.push_error_toast_external(
-                kind.failure_title(),
-                &error.summary_zh,
-                &error.remediation_zh,
-                cx,
-            );
+            if matches!(
+                kind,
+                PendingRequestKind::EnvironmentDiagnostics | PendingRequestKind::NativeHistory
+            ) {
+                let redact_home = self.preferences.current().redact_home_path;
+                self.push_error_toast_external(
+                    kind.failure_title(),
+                    &redact_export_text(&error.summary_zh, redact_home),
+                    &redact_export_text(&error.remediation_zh, redact_home),
+                    cx,
+                );
+            } else {
+                self.push_error_toast_external(
+                    kind.failure_title(),
+                    &error.summary_zh,
+                    &error.remediation_zh,
+                    cx,
+                );
+            }
         }
     }
 }

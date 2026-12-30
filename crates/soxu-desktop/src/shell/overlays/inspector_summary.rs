@@ -17,22 +17,106 @@ impl crate::shell::WorkbenchShell {
 }
 use crate::modals::inspector::{MASK, is_sensitive_key, redact_home_in_paths};
 
-/// RPC 不提供凭据明文；额外防护外部失败/标题中的疑似敏感字段，独立于路径偏好。
-pub(super) fn redact_export_text(value: &str, redact_home: bool) -> String {
-    let lower = value.to_ascii_lowercase();
-    if is_sensitive_key(&lower)
-        || ["sk-", "ghp_", "github_pat_", "-----begin", "bearer "]
-            .iter()
-            .any(|marker| lower.contains(marker))
+/// 自由文本仅在所有凭据模式均未命中时才允许展示；路径偏好绝不关闭凭据屏蔽。
+pub(crate) fn redact_export_text(value: &str, redact_home: bool) -> String {
+    let lower = decode_ascii_escapes(value).to_ascii_lowercase();
+    let userinfo = [value, lower.as_str()].into_iter().any(|text| {
+        text.match_indices("://").any(|(index, _)| {
+            text[index + 3..]
+                .split(['/', '?', '#', ' ', '\t', '\r', '\n'])
+                .next()
+                .is_some_and(|authority| authority.contains('@'))
+        })
+    });
+    if userinfo
+        || is_sensitive_key(&lower)
+        || [
+            "authorization",
+            "bearer ",
+            "passwd=",
+            "auth=",
+            "offer=",
+            "-----begin",
+            "sk-",
+            "ghp_",
+            "github_pat_",
+            "gho_",
+            "xoxb-",
+            "xoxp-",
+            "aiza",
+            "akia",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
     {
         return MASK.to_owned();
     }
     let value = if redact_home {
-        redact_home_in_paths(value)
+        fold_home_paths(value)
     } else {
         value.to_owned()
     };
-    mask_private_ipv4(&value)
+    mask_private_ipv4(&mask_ipv6(&value))
+}
+
+/// 仅用于识别经过百分号转义的敏感键/用户信息，不改变展示原文。
+fn decode_ascii_escapes(value: &str) -> String {
+    let mut bytes = value.as_bytes().iter().copied().peekable();
+    let mut decoded = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut probe = bytes.clone();
+            if let (Some(a), Some(b)) = (probe.next(), probe.next())
+                && let (Some(a), Some(b)) = ((a as char).to_digit(16), (b as char).to_digit(16))
+            {
+                decoded.push((a * 16 + b) as u8);
+                bytes = probe;
+                continue;
+            }
+        }
+        decoded.push(byte);
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn fold_home_paths(value: &str) -> String {
+    value
+        .split_inclusive(char::is_whitespace)
+        .map(|part| {
+            let mut folded = redact_home_in_paths(part);
+            // 同一个文本片段可能包含多个路径；每次折叠至少消去一个主目录段。
+            loop {
+                let next = redact_home_in_paths(&folded);
+                if next == folded {
+                    break folded;
+                }
+                folded = next;
+            }
+        })
+        .collect()
+}
+
+/// IPv6 字面量同样属于诊断隐私信息；对完整地址和疑似压缩地址保守屏蔽。
+fn mask_ipv6(text: &str) -> String {
+    let is_address_char = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_address_char) {
+        result.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let end = tail.find(|c| !is_address_char(c)).unwrap_or(tail.len());
+        let candidate = &tail[..end];
+        let address = candidate.trim_end_matches('.');
+        if address.parse::<std::net::Ipv6Addr>().is_ok() || address.contains("::") {
+            result.push_str(e2::LAN_ADDRESS_REDACTED.text());
+            result.push_str(&candidate[address.len()..]);
+        } else {
+            result.push_str(candidate);
+        }
+        rest = &tail[end..];
+    }
+    result.push_str(rest);
+    result
 }
 
 /// 脱敏后的环境摘要（复制到剪贴板/Issue 的纯文本）。
@@ -105,5 +189,76 @@ mod tests {
             redact_export_text("/home/example/project", false),
             "/home/example/project"
         );
+    }
+
+    #[test]
+    fn credentials_are_masked_independently_of_path_preference() {
+        for input in [
+            "https://person:fixture@host/path",
+            "https://person:fixture%2Fvalue@host/path",
+            "ws://fixture@host",
+            "Https://fixture%40host/path",
+            "Authorization: Basic fixture",
+            "authorization: Bearer fixture",
+            "Proxy-Authorization: Basic fixture",
+            "https://host/?token=fixture",
+            "https://host/?access_token=fixture",
+            "https://host/?API_KEY=fixture",
+            "https://host/?apikey=fixture",
+            "https://host/?SECRET=fixture",
+            "https://host/?Password=fixture",
+            "https://host/?PASSWD=fixture",
+            "https://host/?AUTH=fixture",
+            "https://host/?key=fixture",
+            "https://host/#offer=fixture",
+            "https://host/?%61uth=fixture",
+            "-----BEGIN fixture",
+            "sk-fixture",
+            "ghp_fixture",
+            "github_pat_fixture",
+            "gho_fixture",
+            "xoxb-fixture",
+            "xoxp-fixture",
+            "AIzaFixture",
+            "AKIAFixture",
+        ] {
+            for redact_home in [false, true] {
+                assert_eq!(
+                    redact_export_text(input, redact_home),
+                    MASK,
+                    "凭据格式须屏蔽"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn path_switch_keeps_private_network_masking() {
+        for path in [
+            r"C:\Users\example\project",
+            "C:/Users/example/project",
+            "/home/example/project",
+            "/Users/example/project",
+        ] {
+            assert_eq!(redact_export_text(path, true), "~/project");
+            assert_eq!(redact_export_text(path, false), path);
+        }
+        let input = "C:/Users/example/project /home/example/other";
+        assert_eq!(redact_export_text(input, true), "~/project ~/other");
+        for addr in [
+            "10.0.0.5",
+            "192.168.1.20",
+            "172.20.1.2",
+            "127.0.0.1",
+            "169.254.2.3",
+            "fd00::1",
+            "fe80::1",
+            "::1",
+        ] {
+            for redact_home in [false, true] {
+                let output = redact_export_text(&format!("fixture {addr}."), redact_home);
+                assert!(!output.contains(addr), "私网地址不得外泄");
+            }
+        }
     }
 }

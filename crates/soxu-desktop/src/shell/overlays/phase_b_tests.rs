@@ -375,4 +375,58 @@ fn environment_clipboard_uses_home_setting(cx: &mut TestAppContext) {
     assert!(next().is_some());
 }
 
+#[gpui::test]
+fn inspector_failure_render_and_clipboard_never_expose_credentials(cx: &mut TestAppContext) {
+    let (handle, _) = mount(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.daemon.status = DaemonStatus {
+                capabilities: Some(DaemonFeatureSet::from_features([
+                    DaemonFeature::EnvironmentDiagnostics,
+                ])),
+                ..online()
+            };
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Inspector), window, cx);
+            shell.overlay_host.update(cx, |host, cx| {
+                host.inspector.diagnostics =
+                    data::Load::Failed("https://person:fixture@host".into());
+                cx.notify();
+            });
+            shell.sync_chrome(cx);
+            shell.copy_environment_summary(cx);
+        })
+        .expect("失败投影");
+    draw(visual);
+    assert!(
+        visual
+            .debug_bounds("inspector-diagnostics:failed:••••••••")
+            .is_some()
+    );
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(crate::modals::inspector::MASK)
+    );
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_settings_patch(SettingsPatch::ToggleRedactHome, window, cx);
+            shell.copy_environment_summary(cx);
+        })
+        .expect("关闭路径脱敏");
+    draw(visual);
+    assert!(
+        visual
+            .debug_bounds("inspector-diagnostics:failed:••••••••")
+            .is_some()
+    );
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(crate::modals::inspector::MASK)
+    );
+}
+
 mod pairing_tests;

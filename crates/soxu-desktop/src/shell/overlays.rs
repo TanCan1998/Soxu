@@ -25,7 +25,7 @@ pub(super) mod data;
 pub(super) mod inbox;
 pub(super) mod inspector;
 mod inspector_env;
-mod inspector_summary;
+pub(crate) mod inspector_summary;
 pub(super) mod onboarding;
 mod onboarding_actions;
 pub(super) mod pairing;

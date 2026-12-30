@@ -56,12 +56,13 @@ pub(super) fn render(
                 .child(row)
         }
         (None, Load::Failed(reason) | Load::Localized { text: reason, .. }) => {
+            let reason = crate::shell::redact_export_text(reason, context.redact_home);
             let selector = format!("onboarding-diagnostics:failed:{reason}");
             column.debug_selector(move || selector).child(
                 div()
                     .text_color(palette.semantic_danger)
                     .text_size(px(typography::TEXT_CAPTION_PX))
-                    .child(reason.clone()),
+                    .child(reason),
             )
         }
         _ => {

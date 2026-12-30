@@ -72,6 +72,7 @@ mod lifecycle;
 mod overlays;
 pub(crate) use overlays::data::Load;
 pub(crate) use overlays::inspector::{brand_icon, gateway_label, probe_label};
+pub(crate) use overlays::inspector_summary::redact_export_text;
 mod panels;
 #[cfg(test)]
 mod panels_tests;
