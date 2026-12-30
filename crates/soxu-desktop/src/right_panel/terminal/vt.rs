@@ -140,9 +140,27 @@ pub fn parse_document(input: &str) -> Vec<TermLine> {
 /// 缓冲区若出现备用屏切换，完整解析主屏与备用屏以保留主屏旧内容；
 /// 否则沿用仅推进最近窗口外前缀样式状态的轻量路径。
 fn uses_alternate_screen(buffer: &str) -> bool {
-    ["\u{1b}[?47", "\u{1b}[?1047", "\u{1b}[?1049"]
-        .iter()
-        .any(|prefix| buffer.contains(prefix))
+    let bytes = buffer.as_bytes();
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        if bytes[index] == 0x1b && bytes[index + 1] == b'[' && bytes[index + 2] == b'?' {
+            let mut end = index + 3;
+            while end < bytes.len() && !(0x40..=0x7e).contains(&bytes[end]) {
+                end += 1;
+            }
+            if end < bytes.len()
+                && matches!(bytes[end], b'h' | b'l')
+                && buffer[index + 3..end].split(';').any(|part| {
+                    let mode = part.parse::<u32>().ok();
+                    matches!(mode, Some(47 | 1047 | 1049))
+                })
+            {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
 }
 
 /// 渲染窗口：只输出最后 [`TERMINAL_RENDER_MAX_LINES`] 行对应样式段。

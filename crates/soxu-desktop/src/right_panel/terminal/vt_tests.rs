@@ -454,3 +454,26 @@ fn render_preserves_full_main_window_across_long_alternate_screen_output() {
     );
     assert!(render_lines(&during).len() <= TERMINAL_RENDER_MAX_LINES);
 }
+
+#[test]
+fn render_restores_main_across_parameterized_and_zero_padded_alternate_screen_modes() {
+    let main = format!("head\n{}\nmain-tail", "m".repeat(40));
+    let alt_output = "alt-output\r\n".repeat(TERMINAL_RENDER_MAX_LINES + 300);
+    for (enter, exit) in [
+        ("\x1b[?1;1049h", "\x1b[?1;1049l"),
+        ("\x1b[?1;1047h", "\x1b[?1;1047l"),
+        ("\x1b[?01049h", "\x1b[?01049l"),
+    ] {
+        let buffer = format!("{main}{enter}{alt_output}\x1b[2;1Halt{exit}");
+        let restored = render_lines(&buffer);
+        let text: Vec<String> = restored
+            .iter()
+            .map(|spans| spans.iter().map(|span| span.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            text,
+            ["head".to_owned(), "m".repeat(40), "main-tail".to_owned()],
+            "{enter} / {exit}"
+        );
+    }
+}
