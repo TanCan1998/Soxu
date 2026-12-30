@@ -3,6 +3,8 @@ use super::*;
 fn context() -> OverlayContext {
     OverlayContext {
         connected: true,
+        endpoint_loopback: Some(true),
+        redact_home: true,
         can_reconnect: true,
         diagnostics: true,
         native_history: true,

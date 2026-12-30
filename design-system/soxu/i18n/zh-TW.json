@@ -1540,5 +1540,18 @@
   "settings.timestamp_format_hint": "切換時間軸訊息的相對時間與精確時刻顯示",
   "diagnostics.offline": "守護程序未連線",
   "diagnostics.reconnect_unavailable": "請檢查 SOXU_DAEMON_ADDR 設定，然後重新啟動 Soxu。",
-  "diagnostics.waiting": "等待探測本機環境"
+  "diagnostics.waiting": "等待探測本機環境",
+  "settings.probe_interval_hint": "視窗啟用且連線支援環境診斷時，按此週期自動重新整理；背景暫停。",
+  "settings.default_permission_hint": "新增工作階段與快速對話的預設權限；不支援時由守護進程協商退回。",
+  "settings.redact_home_hint": "折疊環境摘要及歷史中可用的主目錄路徑；不還原服務端已去識別化的內容，憑證始終隱藏。",
+  "settings.close_warning_hint": "目前未提交 Diff 有變更時，關閉相關分頁或移除工作區前需再次確認。",
+  "settings.commit_emoji_hint": "控制提交首行預覽和預演請求中的 Emoji 前綴。",
+  "settings.lan_loopback_hint": "目前連線為本機回環。開關僅儲存偏好；區域網路存取須以 --listen 0.0.0.0:7698 啟動守護進程，並連線非回環位址。",
+  "settings.lan_non_loopback_hint": "目前連線為非回環位址。此開關僅儲存偏好；實際區域網路存取取決於守護進程監聽與防火牆（如 --listen 0.0.0.0:7698）。",
+  "settings.lan_unknown_hint": "尚無連線端點。開關僅儲存偏好；區域網路存取須以非回環方式監聽（如 --listen 0.0.0.0:7698）。",
+  "workspace.forget_dirty": "工作區仍有未提交變更",
+  "workspace.forget_dirty_hint": "再次點擊同一工作區的移除操作以確認；不會刪除磁碟檔案。",
+  "workspace.close_dirty": "此分頁的工作區仍有未提交變更",
+  "workspace.close_dirty_hint": "再次關閉同一分頁以確認；不會捨棄磁碟上的變更。",
+  "workspace.forget_action": "移除工作區登記"
 }

@@ -7,16 +7,15 @@
 //!   绝不把上一个请求的结局套到当前控件上；
 //! - 纯内存、无 I/O、无时钟，可在无 GPU 环境下完整单测。
 
+use crate::daemon::RequestOutcome;
 use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
-use std::collections::BTreeMap;
-
-use crate::daemon::RequestOutcome;
 use crate::right_panel::DiffBase;
 use crate::ui::interrupt::InterruptRequest;
 use soxu_protocol::{
     ActiveTurnBehavior, ApprovalResolutionKind, ComposerChip, PermissionLevel, QueuedMessageItem,
 };
+use std::collections::BTreeMap;
 
 /// 一次 UI 请求的语义种类（决定结局回到哪个控件、Toast 用什么标题）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -329,7 +328,7 @@ pub enum RequestContext {
     /// 原生历史清单：发起时的过滤词（陈旧响应回校验）。
     NativeHistory { query: String },
     /// 环境诊断：仅接受发起该请求的连接代次返回的结局。
-    EnvironmentDiagnostics { generation: u64 },
+    EnvironmentDiagnostics { generation: u64, periodic: bool },
     /// 回退候选清单：工作区/会话二元组（陈旧响应回校验）。
     RewindCheckpoints {
         workspace_id: String,

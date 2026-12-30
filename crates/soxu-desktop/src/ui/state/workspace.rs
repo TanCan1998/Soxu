@@ -73,6 +73,9 @@ impl WorkbenchState {
                     );
                     return Vec::new();
                 }
+                if !self.allow_forget_workspace(&workspace_id, ctx) {
+                    return Vec::new();
+                }
                 vec![Effect::DaemonWithContext {
                     kind: PendingRequestKind::ForgetWorkspace,
                     command: RpcCommand::ForgetWorkspace {

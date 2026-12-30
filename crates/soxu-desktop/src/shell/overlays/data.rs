@@ -158,6 +158,10 @@ pub(in crate::shell) struct InboxItem {
 pub(in crate::shell) struct OverlayContext {
     /// 守护进程是否在线。
     pub(in crate::shell) connected: bool,
+    /// 当前目标是否为回环地址；未知时不得宣称局域网可达。
+    pub(in crate::shell) endpoint_loopback: Option<bool>,
+    /// 是否折叠诊断与历史中的主目录。
+    pub(in crate::shell) redact_home: bool,
     /// 是否持有可投递重连命令的连接句柄。
     pub(in crate::shell) can_reconnect: bool,
     /// 是否协商了环境诊断能力。
@@ -378,6 +382,8 @@ impl PairingData {
 pub(in crate::shell) struct InspectorData {
     /// 环境诊断。
     pub(in crate::shell) diagnostics: Load<EnvironmentDiagnostics>,
+    /// 最近一次当前连接诊断的完成时刻（单调时钟）。
+    pub(in crate::shell) last_diagnostics_completed: Option<std::time::Instant>,
     /// 最近一次握手的代次；不随手动重扫推进。
     pub(in crate::shell) connection_generation: u64,
     /// 原生历史。
@@ -391,7 +397,7 @@ pub(in crate::shell) struct InspectorData {
 impl InspectorData {
     /// 申请诊断：仅当未请求或在途时返回 `false`（避免重复请求）。
     pub(in crate::shell) fn begin_diagnostics(&mut self) -> bool {
-        // 失败是稳定终态：只有用户显式重扫才能重新进入在途，避免死循环重发。
+        // 首屏/显示触发只处理 Idle；失败后由显式重扫或独立周期时钟重试。
         if !self.diagnostics.is_idle() {
             return false;
         }

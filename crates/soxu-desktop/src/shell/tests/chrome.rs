@@ -1684,8 +1684,10 @@ fn statusbar_cached_view_redraws_on_devices_and_magpie_route_changes(
                     soxu_protocol::DaemonFeature::EnvironmentDiagnostics,
                 ]));
             shell.overlay_host.update(cx, |host, cx| {
-                let context =
-                    crate::ui::requests::RequestContext::EnvironmentDiagnostics { generation: 2 };
+                let context = crate::ui::requests::RequestContext::EnvironmentDiagnostics {
+                    generation: 2,
+                    periodic: false,
+                };
                 assert!(host.apply_result(
                     PendingRequestKind::EnvironmentDiagnostics,
                     Some(&context),

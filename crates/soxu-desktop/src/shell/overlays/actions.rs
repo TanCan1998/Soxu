@@ -138,7 +138,7 @@ impl super::super::WorkbenchShell {
 
     /// 复制环境摘要（脱敏后的纯文本，便于贴进 Issue）。
     pub(crate) fn copy_environment_summary(&mut self, cx: &mut gpui::Context<Self>) {
-        let summary = self.overlay_host.read(cx).environment_summary();
+        let summary = self.environment_summary_for_preferences(cx);
         if summary.is_empty() {
             self.toasts_push_ui(
                 ToastLevel::Warning,

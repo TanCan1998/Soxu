@@ -1540,5 +1540,18 @@
   "settings.timestamp_format_hint": "切换时间线消息的相对时间与精确时刻显示",
   "diagnostics.offline": "守护进程未连接",
   "diagnostics.reconnect_unavailable": "请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
-  "diagnostics.waiting": "等待探测本机环境"
+  "diagnostics.waiting": "等待探测本机环境",
+  "settings.probe_interval_hint": "窗口激活且连接支持环境诊断时，按此周期自动刷新；后台暂停。",
+  "settings.default_permission_hint": "新建会话与快速对话的默认权限；不支持时由守护进程协商回退。",
+  "settings.redact_home_hint": "折叠环境摘要及历史中可用的主目录路径；不还原服务端已脱敏的内容，凭据始终隐藏。",
+  "settings.close_warning_hint": "当前未提交 Diff 有变更时，关闭关联页签或移除工作区前需再次确认。",
+  "settings.commit_emoji_hint": "控制提交首行预览和预演请求中的 Emoji 前缀。",
+  "settings.lan_loopback_hint": "当前连接为本机回环。开关仅保存偏好；局域网接入须以 --listen 0.0.0.0:7698 启动守护进程，并连接非回环地址。",
+  "settings.lan_non_loopback_hint": "当前连接为非回环地址。此开关仅保存偏好；实际局域网接入取决于守护进程监听与防火墙（如 --listen 0.0.0.0:7698）。",
+  "settings.lan_unknown_hint": "尚无连接端点。开关仅保存偏好；局域网接入须以非回环方式监听（如 --listen 0.0.0.0:7698）。",
+  "workspace.forget_dirty": "工作区仍有未提交变更",
+  "workspace.forget_dirty_hint": "再次点击同一工作区的移除操作以确认；不会删除磁盘文件。",
+  "workspace.close_dirty": "此页签的工作区仍有未提交变更",
+  "workspace.close_dirty_hint": "再次关闭同一页签以确认；不会丢弃磁盘上的变更。",
+  "workspace.forget_action": "移除工作区登记"
 }

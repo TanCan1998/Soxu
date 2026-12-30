@@ -67,6 +67,9 @@ impl OverlayHost {
         {
             return true;
         }
+        if kind == PendingRequestKind::EnvironmentDiagnostics {
+            self.inspector.last_diagnostics_completed = Some(cx.background_executor().now());
+        }
         match (kind, result) {
             (
                 PendingRequestKind::EnvironmentDiagnostics,
@@ -236,6 +239,7 @@ impl OverlayHost {
         }
         match kind {
             PendingRequestKind::EnvironmentDiagnostics => {
+                self.inspector.last_diagnostics_completed = Some(cx.background_executor().now());
                 self.inspector.diagnostics = match source {
                     Some(source) => Load::localized(source.clone()),
                     None => Load::Failed(message.to_owned()),

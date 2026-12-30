@@ -31,14 +31,8 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         for resolution in resolutions {
-            if resolution.kind == PendingRequestKind::EnvironmentDiagnostics
-                && (!self.environment_diagnostics_available()
-                    || !self
-                        .overlay_host
-                        .read(cx)
-                        .current_diagnostics(resolution.context.as_ref()))
-            {
-                // 已离线或属于旧连接的结局既不能回填，也不能弹出过期提示。
+            let (skip, quiet) = self.resolution_gate(&resolution, cx);
+            if skip {
                 continue;
             }
             if self.daemon.snapshot_refresh.as_deref() == Some(resolution.request_id.as_str()) {
@@ -97,12 +91,7 @@ impl WorkbenchShell {
                         &text,
                         cx,
                     );
-                    self.push_error_toast_ui(
-                        resolution.kind.failure_title(),
-                        info.summary.clone(),
-                        info.remediation.clone(),
-                        cx,
-                    );
+                    self.report_ui_failure(quiet, resolution.kind, &info, cx);
                 }
                 RequestOutcome::Failed(error) | RequestOutcome::Transport(error) => {
                     if transport_uncertain {
@@ -117,12 +106,7 @@ impl WorkbenchShell {
                         cx,
                     );
                     // 外部/协议错误字段逐字保留；仅 UI 标题与分隔符随语言切换。
-                    self.push_error_toast_external(
-                        resolution.kind.failure_title(),
-                        &error.summary_zh,
-                        &error.remediation_zh,
-                        cx,
-                    );
+                    self.report_external_failure(quiet, resolution.kind, &error, cx);
                 }
             }
         }

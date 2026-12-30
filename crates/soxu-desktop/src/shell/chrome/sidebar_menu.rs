@@ -19,6 +19,7 @@ const PIN_ID: &str = "sidebar-menu:pin";
 const OPEN_ID: &str = "sidebar-menu:open";
 const ARCHIVE_ID: &str = "sidebar-menu:archive";
 const RESTORE_ID: &str = "sidebar-menu:restore";
+const FORGET_ID: &str = "sidebar-menu:forget";
 const COPY_PATH_ID: &str = "sidebar-menu:copy-path";
 const TOGGLE_ID: &str = "sidebar-menu:toggle";
 
@@ -74,6 +75,11 @@ pub(super) fn menu_items(row: &SidebarRow, pinned: bool) -> Vec<MenuItem> {
                 menu_entry(ARCHIVE_ID, ARCHIVE_ACTION, Icon::Archive),
                 MenuItem::separator("sidebar-menu-sep"),
                 copy_path_item(row),
+                menu_entry(
+                    FORGET_ID,
+                    LocalizedStr::new(crate::i18n::MsgKey::WorkspaceForgetAction.as_str()),
+                    Icon::Trash2,
+                ),
             ]
         }
         SidebarRowKind::Project { .. } => vec![
@@ -198,6 +204,15 @@ pub(super) fn render_context_menu(
                     ARCHIVE_ID => {
                         if let Some(action) = archive_action(&row) {
                             actions.send(action, window, app);
+                        }
+                    }
+                    FORGET_ID => {
+                        if let Some(id) = workspace_id(&row) {
+                            actions.send(
+                                WorkbenchAction::ForgetWorkspace(id.to_owned()),
+                                window,
+                                app,
+                            );
                         }
                     }
                     RESTORE_ID => {
@@ -366,6 +381,16 @@ mod tests {
             needs_recovery: false,
             recovery_reason: None,
         }
+    }
+
+    #[test]
+    fn workspace_menu_exposes_registration_removal() {
+        let items = menu_items(&workspace_row("local", "fixture", false), false);
+        assert!(
+            items
+                .iter()
+                .any(|item| element_id_name(&item.id) == Some(FORGET_ID) && !item.disabled)
+        );
     }
 
     #[test]

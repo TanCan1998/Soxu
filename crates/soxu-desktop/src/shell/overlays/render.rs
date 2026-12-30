@@ -66,6 +66,7 @@ impl Render for OverlayHost {
                                 shell: self.shell.clone(),
                                 diagnostics: &self.inspector.diagnostics,
                                 connected: self.context.connected,
+                                endpoint_loopback: self.context.endpoint_loopback,
                                 diagnostics_supported: self.context.diagnostics,
                                 devices: &self.context.devices,
                             },

@@ -1540,5 +1540,18 @@
   "settings.timestamp_format_hint": "Switch timeline messages between relative and exact timestamps",
   "diagnostics.offline": "Daemon is not connected",
   "diagnostics.reconnect_unavailable": "Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
-  "diagnostics.waiting": "Waiting to detect the local environment"
+  "diagnostics.waiting": "Waiting to detect the local environment",
+  "settings.probe_interval_hint": "Refresh diagnostics at this interval while the window is active and the connection supports them; paused in the background.",
+  "settings.default_permission_hint": "Default permission for new sessions and quick chats; the daemon negotiates a supported fallback.",
+  "settings.redact_home_hint": "Fold available home paths in environment summaries and history; server-side redaction is not reversed and credentials always stay hidden.",
+  "settings.close_warning_hint": "Confirm again before closing a related tab or removing a workspace with changes in the current uncommitted diff.",
+  "settings.commit_emoji_hint": "Controls the emoji prefix in the commit first-line preview and preview request.",
+  "settings.lan_loopback_hint": "Current connection is loopback. This toggle saves a preference only; LAN access requires starting the daemon with --listen 0.0.0.0:7698 and connecting to a non-loopback address.",
+  "settings.lan_non_loopback_hint": "Current endpoint is non-loopback. This toggle saves a preference only; LAN access depends on the daemon listener and firewall (e.g. --listen 0.0.0.0:7698).",
+  "settings.lan_unknown_hint": "No connection endpoint yet. This toggle saves a preference only; LAN access requires a non-loopback listener (e.g. --listen 0.0.0.0:7698).",
+  "workspace.forget_dirty": "Workspace has uncommitted changes",
+  "workspace.forget_dirty_hint": "Choose Remove again for the same workspace to confirm; files on disk are not deleted.",
+  "workspace.close_dirty": "This tab’s workspace has uncommitted changes",
+  "workspace.close_dirty_hint": "Close the same tab again to confirm; changes on disk are not discarded.",
+  "workspace.forget_action": "Remove workspace registration"
 }

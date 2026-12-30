@@ -32,6 +32,7 @@ use crate::ui::tabs::{SessionTab, SessionTabs};
 
 mod actions;
 mod bus;
+mod close_warning;
 mod dispatch;
 mod helpers;
 mod inspector;

@@ -68,11 +68,17 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::CloseTab(session_id) => {
-                self.tabs.close(&session_id);
+                if self.allow_close_tab(&session_id, ctx) {
+                    self.tabs.close(&session_id);
+                }
                 Vec::new()
             }
             WorkbenchAction::CloseActiveTab => {
-                self.tabs.close_active();
+                if let Some(id) = self.tabs.active_id().map(str::to_owned)
+                    && self.allow_close_tab(&id, ctx)
+                {
+                    self.tabs.close(&id);
+                }
                 Vec::new()
             }
             WorkbenchAction::CycleTab(delta) => {

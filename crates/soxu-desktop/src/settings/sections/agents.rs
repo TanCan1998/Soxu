@@ -48,7 +48,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_PROBE_INTERVAL,
         e2::SETTING_PROBE_INTERVAL,
-        Some(e2::PERSISTENCE_ONLY),
+        Some(crate::i18n::LocalizedStr::new(
+            crate::i18n::MsgKey::SettingsProbeIntervalHint.as_str(),
+        )),
         &PROBE_LABELS,
         selected,
         56.0,

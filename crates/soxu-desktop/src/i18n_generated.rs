@@ -1551,11 +1551,24 @@ pub enum MsgKey {
     DiagnosticsOffline,
     DiagnosticsReconnectUnavailable,
     DiagnosticsWaiting,
+    SettingsProbeIntervalHint,
+    SettingsDefaultPermissionHint,
+    SettingsRedactHomeHint,
+    SettingsCloseWarningHint,
+    SettingsCommitEmojiHint,
+    SettingsLanLoopbackHint,
+    SettingsLanNonLoopbackHint,
+    SettingsLanUnknownHint,
+    WorkspaceForgetDirty,
+    WorkspaceForgetDirtyHint,
+    WorkspaceCloseDirty,
+    WorkspaceCloseDirtyHint,
+    WorkspaceForgetAction,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1542] = [
+    pub const ALL: [MsgKey; 1555] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3098,6 +3111,19 @@ impl MsgKey {
         MsgKey::DiagnosticsOffline,
         MsgKey::DiagnosticsReconnectUnavailable,
         MsgKey::DiagnosticsWaiting,
+        MsgKey::SettingsProbeIntervalHint,
+        MsgKey::SettingsDefaultPermissionHint,
+        MsgKey::SettingsRedactHomeHint,
+        MsgKey::SettingsCloseWarningHint,
+        MsgKey::SettingsCommitEmojiHint,
+        MsgKey::SettingsLanLoopbackHint,
+        MsgKey::SettingsLanNonLoopbackHint,
+        MsgKey::SettingsLanUnknownHint,
+        MsgKey::WorkspaceForgetDirty,
+        MsgKey::WorkspaceForgetDirtyHint,
+        MsgKey::WorkspaceCloseDirty,
+        MsgKey::WorkspaceCloseDirtyHint,
+        MsgKey::WorkspaceForgetAction,
     ];
 
     /// 原始 key 字符串。
@@ -4791,6 +4817,19 @@ impl MsgKey {
             MsgKey::DiagnosticsOffline => "diagnostics.offline",
             MsgKey::DiagnosticsReconnectUnavailable => "diagnostics.reconnect_unavailable",
             MsgKey::DiagnosticsWaiting => "diagnostics.waiting",
+            MsgKey::SettingsProbeIntervalHint => "settings.probe_interval_hint",
+            MsgKey::SettingsDefaultPermissionHint => "settings.default_permission_hint",
+            MsgKey::SettingsRedactHomeHint => "settings.redact_home_hint",
+            MsgKey::SettingsCloseWarningHint => "settings.close_warning_hint",
+            MsgKey::SettingsCommitEmojiHint => "settings.commit_emoji_hint",
+            MsgKey::SettingsLanLoopbackHint => "settings.lan_loopback_hint",
+            MsgKey::SettingsLanNonLoopbackHint => "settings.lan_non_loopback_hint",
+            MsgKey::SettingsLanUnknownHint => "settings.lan_unknown_hint",
+            MsgKey::WorkspaceForgetDirty => "workspace.forget_dirty",
+            MsgKey::WorkspaceForgetDirtyHint => "workspace.forget_dirty_hint",
+            MsgKey::WorkspaceCloseDirty => "workspace.close_dirty",
+            MsgKey::WorkspaceCloseDirtyHint => "workspace.close_dirty_hint",
+            MsgKey::WorkspaceForgetAction => "workspace.forget_action",
         }
     }
 
@@ -4805,7 +4844,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1555] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -9183,6 +9222,18 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("schedules.empty", MsgKey::SchedulesEmpty),
     ("schedules.heartbeat", MsgKey::SchedulesHeartbeat),
     ("schedules.title", MsgKey::SchedulesTitle),
+    (
+        "settings.close_warning_hint",
+        MsgKey::SettingsCloseWarningHint,
+    ),
+    (
+        "settings.commit_emoji_hint",
+        MsgKey::SettingsCommitEmojiHint,
+    ),
+    (
+        "settings.default_permission_hint",
+        MsgKey::SettingsDefaultPermissionHint,
+    ),
     ("settings.description", MsgKey::SettingsDescription),
     ("settings.font.code_family", MsgKey::SettingsFontCodeFamily),
     ("settings.font.code_size", MsgKey::SettingsFontCodeSize),
@@ -9194,6 +9245,15 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("settings.font.ui_family", MsgKey::SettingsFontUiFamily),
     ("settings.font.ui_size", MsgKey::SettingsFontUiSize),
     ("settings.font.wrap", MsgKey::SettingsFontWrap),
+    (
+        "settings.lan_loopback_hint",
+        MsgKey::SettingsLanLoopbackHint,
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        MsgKey::SettingsLanNonLoopbackHint,
+    ),
+    ("settings.lan_unknown_hint", MsgKey::SettingsLanUnknownHint),
     ("settings.language", MsgKey::SettingsLanguage),
     ("settings.material.acrylic", MsgKey::SettingsMaterialAcrylic),
     (
@@ -9222,6 +9282,11 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("settings.material.title", MsgKey::SettingsMaterialTitle),
     ("settings.motion.enter", MsgKey::SettingsMotionEnter),
     ("settings.motion.reduce", MsgKey::SettingsMotionReduce),
+    (
+        "settings.probe_interval_hint",
+        MsgKey::SettingsProbeIntervalHint,
+    ),
+    ("settings.redact_home_hint", MsgKey::SettingsRedactHomeHint),
     ("settings.section.about", MsgKey::SettingsSectionAbout),
     (
         "settings.section.appearance",
@@ -9465,10 +9530,21 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1542] = [
     ("timeline.time.just_now", MsgKey::TimelineTimeJustNow),
     ("timeline.time.minutes_ago", MsgKey::TimelineTimeMinutesAgo),
     ("turn.branchSession", MsgKey::TurnBranchSession),
+    ("workspace.close_dirty", MsgKey::WorkspaceCloseDirty),
+    (
+        "workspace.close_dirty_hint",
+        MsgKey::WorkspaceCloseDirtyHint,
+    ),
+    ("workspace.forget_action", MsgKey::WorkspaceForgetAction),
+    ("workspace.forget_dirty", MsgKey::WorkspaceForgetDirty),
+    (
+        "workspace.forget_dirty_hint",
+        MsgKey::WorkspaceForgetDirtyHint,
+    ),
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1542] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1555] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -12267,6 +12343,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "心跳巡检"),
     ("schedules.title", "定时任务"),
     (
+        "settings.close_warning_hint",
+        "当前未提交 Diff 有变更时，关闭关联页签或移除工作区前需再次确认。",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "控制提交首行预览和预演请求中的 Emoji 前缀。",
+    ),
+    (
+        "settings.default_permission_hint",
+        "新建会话与快速对话的默认权限；不支持时由守护进程协商回退。",
+    ),
+    (
         "settings.description",
         "细化调整界面外观、多语言与主题色、开源双字体排版、代理调度、工作树及移动遥控",
     ),
@@ -12277,6 +12365,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "界面字体"),
     ("settings.font.ui_size", "界面字号"),
     ("settings.font.wrap", "代码自动换行"),
+    (
+        "settings.lan_loopback_hint",
+        "当前连接为本机回环。开关仅保存偏好；局域网接入须以 --listen 0.0.0.0:7698 启动守护进程，并连接非回环地址。",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "当前连接为非回环地址。此开关仅保存偏好；实际局域网接入取决于守护进程监听与防火墙（如 --listen 0.0.0.0:7698）。",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "尚无连接端点。开关仅保存偏好；局域网接入须以非回环方式监听（如 --listen 0.0.0.0:7698）。",
+    ),
     ("settings.language", "界面语言"),
     ("settings.material.acrylic", "亚克力毛玻璃"),
     (
@@ -12305,6 +12405,14 @@ println!(\"{message}\");",
     ("settings.material.title", "表面材质"),
     ("settings.motion.enter", "入场动效时长"),
     ("settings.motion.reduce", "减弱界面动画"),
+    (
+        "settings.probe_interval_hint",
+        "窗口激活且连接支持环境诊断时，按此周期自动刷新；后台暂停。",
+    ),
+    (
+        "settings.redact_home_hint",
+        "折叠环境摘要及历史中可用的主目录路径；不还原服务端已脱敏的内容，凭据始终隐藏。",
+    ),
     ("settings.section.about", "快捷键与关于"),
     ("settings.section.appearance", "外观与布局"),
     ("settings.section.fonts", "字体与代码排版"),
@@ -12509,10 +12617,21 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "刚刚"),
     ("timeline.time.minutes_ago", "{minutes} 分钟前"),
     ("turn.branchSession", "分叉会话"),
+    ("workspace.close_dirty", "此页签的工作区仍有未提交变更"),
+    (
+        "workspace.close_dirty_hint",
+        "再次关闭同一页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    ("workspace.forget_action", "移除工作区登记"),
+    ("workspace.forget_dirty", "工作区仍有未提交变更"),
+    (
+        "workspace.forget_dirty_hint",
+        "再次点击同一工作区的移除操作以确认；不会删除磁盘文件。",
+    ),
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1542] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1555] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -15371,6 +15490,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "心跳巡檢"),
     ("schedules.title", "排程任務"),
     (
+        "settings.close_warning_hint",
+        "目前未提交 Diff 有變更時，關閉相關分頁或移除工作區前需再次確認。",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "控制提交首行預覽和預演請求中的 Emoji 前綴。",
+    ),
+    (
+        "settings.default_permission_hint",
+        "新增工作階段與快速對話的預設權限；不支援時由守護進程協商退回。",
+    ),
+    (
         "settings.description",
         "細緻調整介面外觀、多語言與主題色、開源雙字體排版、代理調度、工作樹與行動遙控",
     ),
@@ -15381,6 +15512,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "介面字體"),
     ("settings.font.ui_size", "介面字號"),
     ("settings.font.wrap", "程式碼自動換行"),
+    (
+        "settings.lan_loopback_hint",
+        "目前連線為本機回環。開關僅儲存偏好；區域網路存取須以 --listen 0.0.0.0:7698 啟動守護進程，並連線非回環位址。",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "目前連線為非回環位址。此開關僅儲存偏好；實際區域網路存取取決於守護進程監聽與防火牆（如 --listen 0.0.0.0:7698）。",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "尚無連線端點。開關僅儲存偏好；區域網路存取須以非回環方式監聽（如 --listen 0.0.0.0:7698）。",
+    ),
     ("settings.language", "介面語言"),
     ("settings.material.acrylic", "壓克力毛玻璃"),
     (
@@ -15409,6 +15552,14 @@ println!(\"{message}\");",
     ("settings.material.title", "表面材質"),
     ("settings.motion.enter", "入場動效時長"),
     ("settings.motion.reduce", "減弱介面動畫"),
+    (
+        "settings.probe_interval_hint",
+        "視窗啟用且連線支援環境診斷時，按此週期自動重新整理；背景暫停。",
+    ),
+    (
+        "settings.redact_home_hint",
+        "折疊環境摘要及歷史中可用的主目錄路徑；不還原服務端已去識別化的內容，憑證始終隱藏。",
+    ),
     ("settings.section.about", "快捷鍵與關於"),
     ("settings.section.appearance", "外觀與版面"),
     ("settings.section.fonts", "字體與程式碼排版"),
@@ -15613,10 +15764,21 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "剛剛"),
     ("timeline.time.minutes_ago", "{minutes} 分鐘前"),
     ("turn.branchSession", "分叉會話"),
+    ("workspace.close_dirty", "此分頁的工作區仍有未提交變更"),
+    (
+        "workspace.close_dirty_hint",
+        "再次關閉同一分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    ("workspace.forget_action", "移除工作區登記"),
+    ("workspace.forget_dirty", "工作區仍有未提交變更"),
+    (
+        "workspace.forget_dirty_hint",
+        "再次點擊同一工作區的移除操作以確認；不會刪除磁碟檔案。",
+    ),
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1542] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1555] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -19108,6 +19270,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "Heartbeats"),
     ("schedules.title", "Schedules"),
     (
+        "settings.close_warning_hint",
+        "Confirm again before closing a related tab or removing a workspace with changes in the current uncommitted diff.",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "Controls the emoji prefix in the commit first-line preview and preview request.",
+    ),
+    (
+        "settings.default_permission_hint",
+        "Default permission for new sessions and quick chats; the daemon negotiates a supported fallback.",
+    ),
+    (
         "settings.description",
         "Configure appearance, language, accent palette, open-source fonts, agent routing, git worktrees, and remote pairing",
     ),
@@ -19118,6 +19292,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "UI font"),
     ("settings.font.ui_size", "UI font size"),
     ("settings.font.wrap", "Wrap code"),
+    (
+        "settings.lan_loopback_hint",
+        "Current connection is loopback. This toggle saves a preference only; LAN access requires starting the daemon with --listen 0.0.0.0:7698 and connecting to a non-loopback address.",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "Current endpoint is non-loopback. This toggle saves a preference only; LAN access depends on the daemon listener and firewall (e.g. --listen 0.0.0.0:7698).",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "No connection endpoint yet. This toggle saves a preference only; LAN access requires a non-loopback listener (e.g. --listen 0.0.0.0:7698).",
+    ),
     ("settings.language", "Interface language"),
     ("settings.material.acrylic", "Acrylic"),
     (
@@ -19146,6 +19332,14 @@ println!(\"{message}\");",
     ("settings.material.title", "Surface Material"),
     ("settings.motion.enter", "Enter motion duration"),
     ("settings.motion.reduce", "Reduce motion"),
+    (
+        "settings.probe_interval_hint",
+        "Refresh diagnostics at this interval while the window is active and the connection supports them; paused in the background.",
+    ),
+    (
+        "settings.redact_home_hint",
+        "Fold available home paths in environment summaries and history; server-side redaction is not reversed and credentials always stay hidden.",
+    ),
     ("settings.section.about", "Shortcuts & About"),
     ("settings.section.appearance", "Appearance & Layout"),
     ("settings.section.fonts", "Fonts & Code Typography"),
@@ -19359,6 +19553,23 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "just now"),
     ("timeline.time.minutes_ago", "{minutes}m ago"),
     ("turn.branchSession", "Branch"),
+    (
+        "workspace.close_dirty",
+        "This tab’s workspace has uncommitted changes",
+    ),
+    (
+        "workspace.close_dirty_hint",
+        "Close the same tab again to confirm; changes on disk are not discarded.",
+    ),
+    ("workspace.forget_action", "Remove workspace registration"),
+    (
+        "workspace.forget_dirty",
+        "Workspace has uncommitted changes",
+    ),
+    (
+        "workspace.forget_dirty_hint",
+        "Choose Remove again for the same workspace to confirm; files on disk are not deleted.",
+    ),
 ];
 
 /// 取某 locale 的排序文案表；未知 locale 返回 `None`。

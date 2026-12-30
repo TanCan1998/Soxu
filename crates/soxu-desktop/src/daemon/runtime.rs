@@ -94,6 +94,7 @@ impl std::error::Error for DaemonConnectionError {}
 #[derive(Debug)]
 pub struct DaemonConnection {
     commands: mpsc::Sender<WorkerCommand>,
+    endpoint: DaemonEndpoint,
     thread: Option<JoinHandle<()>>,
     request_ids: RequestIdGenerator,
     /// 与后台 worker 共享的界面语言（由 UI 切换语言时更新）。
@@ -121,6 +122,7 @@ impl DaemonConnection {
         let (commands, receiver) = mpsc::channel(capacity);
         let connection = Self {
             commands,
+            endpoint: DaemonEndpoint::local(),
             thread: None,
             request_ids: RequestIdGenerator::default(),
             locale: Arc::new(SharedLocale::new(crate::i18n::runtime_locale())),
@@ -196,7 +198,7 @@ impl DaemonConnection {
         let (command_tx, command_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let locale = Arc::new(SharedLocale::new(crate::i18n::runtime_locale()));
         let config = WorkerConfig {
-            endpoint,
+            endpoint: endpoint.clone(),
             retry,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
@@ -212,6 +214,7 @@ impl DaemonConnection {
             })?;
         Ok(Self {
             commands: command_tx,
+            endpoint,
             thread: Some(thread),
             request_ids: RequestIdGenerator::default(),
             locale,
@@ -253,6 +256,11 @@ impl DaemonConnection {
     /// 同步后台 worker 使用的界面语言（语言切换时由壳层调用）。
     pub fn set_locale(&self, locale: &str) {
         self.locale.set(locale);
+    }
+
+    /// 当前连接的实际目标端点。
+    pub(crate) fn endpoint(&self) -> &DaemonEndpoint {
+        &self.endpoint
     }
 
     /// 只在后台仍接收命令时允许重连；暂时队列满由投递结果处理。

@@ -164,6 +164,7 @@ impl OverlayHost {
             RpcCommand::GetEnvironmentDiagnostics,
             RequestContext::EnvironmentDiagnostics {
                 generation: self.inspector.connection_generation,
+                periodic: false,
             },
         ))
     }

@@ -30,6 +30,7 @@ pub(crate) struct SettingsHooks<'a> {
     pub(crate) diagnostics: &'a Load<EnvironmentDiagnostics>,
     /// 守护进程是否在线。
     pub(crate) connected: bool,
+    pub(crate) endpoint_loopback: Option<bool>,
     /// 当前连接是否支持诊断。
     pub(crate) diagnostics_supported: bool,
     /// 已配对设备快照。
@@ -70,6 +71,7 @@ pub(crate) fn render_interactive(
         shell: &hooks.shell,
         diagnostics: hooks.diagnostics,
         connected: hooks.connected,
+        endpoint_loopback: hooks.endpoint_loopback,
         diagnostics_supported: hooks.diagnostics_supported,
         devices: hooks.devices,
         palette,

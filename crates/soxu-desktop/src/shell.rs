@@ -57,6 +57,7 @@ use soxu_ui::text_input::{TextField, TextField as FilterField, TextInputEvent};
 pub(crate) mod chrome;
 mod chrome_theme;
 mod composer_events;
+mod context_projection;
 mod daemon_events;
 pub(crate) mod diagnostics_controls;
 mod effects;
@@ -74,12 +75,14 @@ pub(crate) use overlays::inspector::{brand_icon, gateway_label, probe_label};
 mod panels;
 #[cfg(test)]
 mod panels_tests;
+mod periodic_probe;
 #[cfg(test)]
 mod preferences_tests;
 mod quick_chat;
 mod render;
 mod request_results;
 mod requests_out;
+mod resolution_gate;
 mod runtime_frame;
 mod schedules;
 pub mod snapshot_events;
@@ -189,6 +192,8 @@ pub struct WorkbenchShell {
     theme_frame_pending: bool,
     /// 当前毫秒时钟（由定时器推进）。
     now_ms: u64,
+    /// 预览与普通测试夹具默认不启动周期探测。
+    periodic_probe_enabled: bool,
     /// 最近一帧的逻辑视口（宽, 高），供 reducer 判定窄屏与抽屉形态。
     last_viewport: (f32, f32),
     /// 最近测得的终端尺寸。布局缓存命中时无需重复测量。

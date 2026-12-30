@@ -570,6 +570,7 @@ fn external_errors_preserve_raw_fields_and_diagnostic_across_locales(
                         context: (kind == PendingRequestKind::EnvironmentDiagnostics).then_some(
                             crate::ui::requests::RequestContext::EnvironmentDiagnostics {
                                 generation: 0,
+                                periodic: false,
                             },
                         ),
                         outcome: RequestOutcome::Failed(Box::new(external.clone())),
@@ -671,7 +672,12 @@ fn composed_ui_templates_translate_and_user_data_stays_raw(cx: &mut gpui::TestAp
             );
             shell.on_request_failed_ui(
                 PendingRequestKind::EnvironmentDiagnostics,
-                Some(crate::ui::requests::RequestContext::EnvironmentDiagnostics { generation: 0 }),
+                Some(
+                    crate::ui::requests::RequestContext::EnvironmentDiagnostics {
+                        generation: 0,
+                        periodic: false,
+                    },
+                ),
                 None,
                 &ui_error,
                 &ui_text,

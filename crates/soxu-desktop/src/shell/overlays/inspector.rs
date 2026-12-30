@@ -7,8 +7,8 @@ use gpui::{Div, ParentElement, SharedString, Styled, div, px};
 use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 
 use super::data::{InspectorData, Load, OverlayContext};
+use super::inspector_summary::redact_export_text;
 use super::{Hooks, empty_line, note_line};
-use crate::modals::inspector::redact_home_in_paths;
 use crate::shell::diagnostics_controls::rescan_button;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
@@ -408,7 +408,7 @@ fn render_history(
                         .py(px(spacing::SPACE_HALF_PX))
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.text_secondary)
-                        .child(redact_home_in_paths(project))
+                        .child(redact_export_text(project, context.redact_home))
                         .child(
                             div()
                                 .text_color(palette.text_tertiary)
@@ -433,7 +433,7 @@ fn render_history(
                                     .min_w_0()
                                     .truncate()
                                     .text_color(palette.text_primary)
-                                    .child(normalize_title(&entry.title)),
+                                    .child(normalize_title(&entry.title, context.redact_home)),
                             )
                             .child(Badge::new(entry.agent_id.clone(), BadgeTone::Neutral))
                             .when(entry.read_only, |row| {
@@ -468,8 +468,8 @@ fn render_history(
     }
 }
 /// 标题脱敏归一：折叠内网地址并压缩空白。
-fn normalize_title(title: &str) -> String {
-    let masked = mask_private_ipv4(title);
+fn normalize_title(title: &str, redact_home: bool) -> String {
+    let masked = redact_export_text(title, redact_home);
     SharedString::from(masked.split_whitespace().collect::<Vec<_>>().join(" ")).to_string()
 }
 
@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn titles_are_normalized() {
         assert_eq!(
-            normalize_title("  项目   192.168.0.2  "),
+            normalize_title("  项目   192.168.0.2  ", true),
             "项目 内网地址已折叠"
         );
     }
