@@ -288,6 +288,12 @@ impl OverlayHost {
     /// 新握手快照应用前先撤销上一连接的诊断结果。
     pub(in crate::shell) fn begin_connection(&mut self, cx: &mut Context<Self>) {
         self.inspector.connection_generation = self.inspector.connection_generation.wrapping_add(1);
+        self.commit.execution = None;
+        self.rewind.execution = None;
+        self.commit.invalidate();
+        self.rewind.invalidate();
+        self.rewind.checkpoints = data::Load::Idle;
+        self.rewind.target_generation = self.rewind.target_generation.wrapping_add(1);
         self.inspector.diagnostics = data::Load::Idle;
         self.inspector.last_diagnostics_completed = None;
         self.inspector.history_action = None;
@@ -498,6 +504,8 @@ impl OverlayHost {
         }
         if self.context.connected && !context.connected {
             self.pairing.reset_offer();
+            self.commit.invalidate();
+            self.rewind.invalidate();
         } else if context.connected && self.context.pairing_transport != context.pairing_transport {
             self.pairing.select_transport(context.pairing_transport);
         }

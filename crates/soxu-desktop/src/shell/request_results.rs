@@ -372,7 +372,13 @@ impl WorkbenchShell {
                 host.apply_git_execute_result(kind, context.as_ref(), result, cx)
             });
             if outcome == crate::shell::overlays::GitExecuteOutcome::Succeeded {
-                self.dispatch_workbench(WorkbenchAction::CloseModal, window, cx);
+                let modal = match kind {
+                    PendingRequestKind::CommitExecute => crate::modals::ModalKind::Commit,
+                    _ => crate::modals::ModalKind::Rewind,
+                };
+                if self.state.overlay.modals().kind() == Some(modal) {
+                    self.dispatch_workbench(WorkbenchAction::CloseModal, window, cx);
+                }
                 self.toasts_push_ui(
                     ToastLevel::Success,
                     crate::i18n::LocalizedSource::from_localized(kind.success_label()),

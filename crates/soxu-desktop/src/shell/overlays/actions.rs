@@ -252,7 +252,7 @@ impl super::super::WorkbenchShell {
     ) {
         self.overlay_host.update(cx, |host, cx| {
             let commit = host.commit_mut();
-            if commit.draft.kind != kind {
+            if commit.execution.is_none() && commit.draft.kind != kind {
                 commit.draft.kind = kind;
                 commit.invalidate();
                 cx.notify();
@@ -270,6 +270,9 @@ impl super::super::WorkbenchShell {
     }
 
     pub(crate) fn set_commit_scope(&mut self, scope: &str, cx: &mut gpui::Context<Self>) {
+        if self.overlay_host.read(cx).commit.execution.is_some() {
+            return;
+        }
         let field = self.overlay_host.read(cx).fields.commit_scope.clone();
         field.update(cx, |field, cx| field.set_value(scope, cx));
     }
@@ -309,7 +312,19 @@ impl super::super::WorkbenchShell {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let planned = self.overlay_host.read(cx).commit_execute_request();
+        let planned = self.overlay_host.update(cx, |host, cx| {
+            let planned = host.commit_execute_request()?;
+            if let RequestContext::CommitExecute {
+                operation_id,
+                generation,
+                ..
+            } = &planned.2
+            {
+                host.commit.execution = Some((operation_id.clone(), *generation));
+            }
+            cx.notify();
+            Some(planned)
+        });
         match planned {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)
@@ -383,7 +398,19 @@ impl super::super::WorkbenchShell {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let planned = self.overlay_host.read(cx).rewind_execute_request();
+        let planned = self.overlay_host.update(cx, |host, cx| {
+            let planned = host.rewind_execute_request()?;
+            if let RequestContext::RewindExecute {
+                operation_id,
+                generation,
+                ..
+            } = &planned.2
+            {
+                host.rewind.execution = Some((operation_id.clone(), *generation));
+            }
+            cx.notify();
+            Some(planned)
+        });
         match planned {
             Some((kind, command, context)) => {
                 self.send_request_with_context(kind, command, Some(context), cx)

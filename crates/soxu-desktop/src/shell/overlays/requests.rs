@@ -52,6 +52,9 @@ impl OverlayHost {
         {
             return None;
         }
+        if self.commit.execution.is_some() {
+            return None;
+        }
         let plan = self.commit.preview.ready()?;
         if !self.context.connected
             || !self.context.git_write
@@ -119,6 +122,9 @@ impl OverlayHost {
         )
         .is_some()
         {
+            return None;
+        }
+        if self.rewind.execution.is_some() {
             return None;
         }
         let plan = self.rewind.preview.ready()?;
@@ -235,7 +241,9 @@ impl OverlayHost {
                 if let Some(workspace_id) = &inputs.workspace_id {
                     self.commit
                         .prepare(workspace_id, inputs.commit_files.clone());
-                } else if self.commit.workspace_id.take().is_some() {
+                } else if self.commit.execution.is_none()
+                    && self.commit.workspace_id.take().is_some()
+                {
                     self.commit.draft.files.clear();
                     self.commit.invalidate();
                 }

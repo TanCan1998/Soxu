@@ -33,6 +33,11 @@ pub(super) fn render(
         NoticeTone::Warning,
         e2::REWIND_SAFETY_HINT,
     ));
+    if data.execution.is_some() {
+        return column
+            .child(render_preview(data, palette, hooks))
+            .child(render_footer(data, context, palette, hooks));
+    }
     column = column.child(render_scopes(data, hooks));
     column = if data.scope == RewindScope::Checkpoint {
         column.child(render_list(data, palette, hooks))
@@ -217,7 +222,8 @@ fn render_footer(
     let ready = matches!(data.preview, Load::Ready(_));
     let blocker = git_write_blocker(ModalKind::Rewind, context.connected, context.git_write);
     let acknowledged = data.is_acknowledged();
-    let can_execute = blocker.is_none()
+    let can_execute = data.execution.is_none()
+        && blocker.is_none()
         && acknowledged
         && data
             .preview
@@ -266,7 +272,7 @@ fn render_footer(
                             ButtonVariant::Ghost
                         })
                         .size(ButtonSize::Md)
-                        .disabled(!ready)
+                        .disabled(!ready || data.execution.is_some())
                         .on_click(acknowledge),
                     )
                     .child(

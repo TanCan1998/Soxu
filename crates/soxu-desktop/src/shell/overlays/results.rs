@@ -163,7 +163,9 @@ impl OverlayHost {
                 generation: request_generation,
             }) => {
                 *request_generation == generation
-                    && self.open_modal() == Some(ModalKind::Commit)
+                    && self.commit.execution.as_ref().is_some_and(|(id, epoch)| {
+                        id == operation_id && epoch == request_generation
+                    })
                     && self.commit.workspace_id.as_ref() == Some(workspace_id)
                     && self.commit.preview.ready().is_some_and(|plan| {
                         plan.workspace_id == *workspace_id
@@ -178,7 +180,9 @@ impl OverlayHost {
                 generation: request_generation,
             }) => {
                 *request_generation == generation
-                    && self.open_modal() == Some(ModalKind::Rewind)
+                    && self.rewind.execution.as_ref().is_some_and(|(id, epoch)| {
+                        id == operation_id && epoch == request_generation
+                    })
                     && self.rewind.workspace_id.as_ref() == Some(workspace_id)
                     && self.rewind.is_acknowledged()
                     && self.rewind.preview.ready().is_some_and(|plan| {
@@ -192,6 +196,16 @@ impl OverlayHost {
     }
 
     /// 结算提交/回退执行响应：校验连接代次与计划身份，成功清空错误，失败安全脱敏。
+    fn release_git_execution(&mut self, context: Option<&RequestContext>) {
+        if self.current_git_execute_request(context) {
+            match context {
+                Some(RequestContext::CommitExecute { .. }) => self.commit.execution = None,
+                Some(RequestContext::RewindExecute { .. }) => self.rewind.execution = None,
+                _ => {}
+            }
+        }
+    }
+
     pub(in crate::shell) fn apply_git_execute_result(
         &mut self,
         kind: PendingRequestKind,
@@ -202,8 +216,14 @@ impl OverlayHost {
         if !self.current_git_execute_request(context) {
             return GitExecuteOutcome::Stale;
         }
+        self.release_git_execution(context);
         let redact_home = self.context.redact_home;
         let unexpected = || crate::i18n::LocalizedSource::new("legacy.shell.unexpected_rpc_result");
+        match kind {
+            PendingRequestKind::CommitExecute => self.commit.invalidate(),
+            PendingRequestKind::RewindExecute => self.rewind.invalidate(),
+            _ => {}
+        }
         let outcome = match (kind, result, context) {
             (
                 PendingRequestKind::CommitExecute,
@@ -220,7 +240,6 @@ impl OverlayHost {
                     soxu_protocol::GitOperationStage::StructuredCommit(_)
                 ) =>
             {
-                self.commit.preview = Load::Idle;
                 let succeeded = matches!(
                     record.stage,
                     soxu_protocol::GitOperationStage::StructuredCommit(
@@ -261,7 +280,6 @@ impl OverlayHost {
                     record.stage,
                     soxu_protocol::GitOperationStage::Rewind(soxu_protocol::RewindStage::Completed)
                 ) && record.error_code.is_none();
-                self.rewind.invalidate();
                 if succeeded {
                     self.rewind.error = None;
                     self.rewind.error_source = None;
@@ -543,6 +561,8 @@ impl OverlayHost {
                 };
             }
             PendingRequestKind::RewindExecute => {
+                self.release_git_execution(context);
+                self.rewind.invalidate();
                 self.rewind.error = Some(message.to_owned());
                 self.rewind.error_source = source.cloned();
             }
@@ -553,6 +573,8 @@ impl OverlayHost {
                 };
             }
             PendingRequestKind::CommitExecute => {
+                self.release_git_execution(context);
+                self.commit.invalidate();
                 self.commit.error = Some(message.to_owned());
                 self.commit.error_source = source.cloned();
             }

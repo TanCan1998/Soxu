@@ -248,9 +248,18 @@ fn commit_execute_unlocks_with_git_write_and_closes_on_completion(cx: &mut TestA
                 shell.overlay_host.read(cx).commit.draft.gate(),
             );
             shell.execute_commit(window, cx);
+            shell.overlay_host.update(cx, |host, _| {
+                assert!(host.commit.execution.is_some());
+                assert!(host.commit_execute_request().is_none());
+                assert!(host.commit_preview_request().is_none());
+                assert!(!host.commit.sync_text("编辑", "", ""));
+                assert!(!host.commit.toggle("src/lib.rs"));
+            });
+            shell.execute_commit(window, cx);
         })
         .expect("声明 GitWrite 后执行提交");
     let sent = next().expect("应下发提交执行请求");
+    assert!(next().is_none(), "重复执行不得发送第二次写入");
     assert!(
         matches!(
             &sent.operation,
@@ -322,10 +331,15 @@ fn commit_execute_discards_stale_generation_result(cx: &mut TestAppContext) {
                 "旧代次成功不得关闭新连接的弹窗"
             );
             assert!(
-                shell.overlay_host.read(cx).commit.preview.ready().is_some(),
-                "旧代次结果不得改写当前计划"
+                shell.overlay_host.read(cx).commit.preview.is_idle(),
+                "握手必须使旧预演失效"
             );
             assert!(shell.state.toasts.is_empty(), "陈旧回包不得弹成功提示");
+            shell.overlay_host.update(cx, |host, _| {
+                assert!(host.commit.execution.is_none());
+                assert!(host.commit_execute_request().is_none());
+                assert!(host.commit_preview_request().is_some());
+            });
         })
         .expect("前置握手代次后的迟到回包");
 }
@@ -396,9 +410,18 @@ fn rewind_execute_sends_ticket_and_closes_on_completion(cx: &mut TestAppContext)
                 cx.notify();
             });
             shell.execute_rewind(window, cx);
+            shell.overlay_host.update(cx, |host, _| {
+                assert!(host.rewind.execution.is_some());
+                assert!(host.rewind_execute_request().is_none());
+                assert!(host.rewind_preview_request().is_none());
+                assert!(!host.rewind.select("cp-2"));
+                assert!(!host.rewind.acknowledge());
+            });
+            shell.execute_rewind(window, cx);
         })
         .expect("发送回退执行");
     let sent = next().expect("回退执行请求");
+    assert!(next().is_none(), "重复回退不得发送第二次写入");
     let command = match &sent.operation {
         WorkerRequest::Rpc(command) => command.as_ref(),
         other => panic!("应发送 RPC，实际 {other:?}"),

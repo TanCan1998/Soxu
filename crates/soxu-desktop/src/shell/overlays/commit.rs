@@ -31,6 +31,12 @@ pub(super) fn render(
         .gap(px(spacing::SPACE_3_PX))
         .min_h_0()
         .max_h(viewport.height * 0.7);
+    if data.execution.is_some() {
+        return column
+            .child(note_line(data.message(), palette))
+            .child(render_preview(data, palette))
+            .child(render_footer(data, context, palette, hooks));
+    }
     column = column.child(render_types(data, palette, hooks));
     column =
         column.child(
@@ -324,7 +330,8 @@ fn render_footer(
     let preview = hooks.run(|shell, window, cx| shell.preview_commit(window, cx));
     let execute = hooks.run(|shell, window, cx| shell.execute_commit(window, cx));
     let blocker = git_write_blocker(ModalKind::Commit, context.connected, context.git_write);
-    let can_execute = blocker.is_none()
+    let can_execute = data.execution.is_none()
+        && blocker.is_none()
         && data.draft.can_submit()
         && data
             .preview
