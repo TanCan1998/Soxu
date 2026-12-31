@@ -324,8 +324,18 @@ fn drawer_tab_wraps_in_both_directions_without_activating_background(cx: &mut Te
         visual.simulate_keystrokes("shift-tab");
         assert_eq!(&focused(visual), stops.last().expect("末端停靠点"));
         for _ in 0..stops.len() * 2 {
-            visual.simulate_keystrokes("tab enter space");
+            visual.simulate_keystrokes("tab");
             visual.run_until_parked();
+            // 导入历史是真实模态入口，单独验证其激活；这里仅验证背景不可触发。
+            let import_focused = !right
+                && visual
+                    .debug_bounds("focused-control")
+                    .zip(visual.debug_bounds("sidebar-import-history"))
+                    .is_some_and(|(focus, import)| import.intersects(&focus));
+            if !import_focused {
+                visual.simulate_keystrokes("enter space");
+                visual.run_until_parked();
+            }
             focused(visual);
             window
                 .update(cx, |shell, _, _| {
@@ -757,12 +767,17 @@ fn assert_drawer_above_statusbar(
             archived.bottom().as_f32() <= statusbar_top + 0.5,
             "{label}: 「已归档」不得与状态栏矩形相交：archived={archived:?} statusbar_top={statusbar_top}"
         );
-        if let Some(import) = visual.debug_bounds("sidebar-import-history") {
-            assert!(
-                import.bottom().as_f32() <= statusbar_top + 0.5,
-                "{label}: 「导入本地历史」不得与状态栏相交：import={import:?}"
-            );
-        }
+        let import = visual
+            .debug_bounds("sidebar-import-history")
+            .expect("抽屉导入历史入口必须存在");
+        assert!(
+            import.size.height >= px(soxu_ui::rhythm::NAV_ROW_MIN_HEIGHT_PX)
+                && import.top() >= archived.bottom()
+                && import.left() >= clip.left()
+                && import.right() <= clip.right()
+                && import.bottom().as_f32() <= statusbar_top + 0.5,
+            "{label}: 导入历史必须完整位于已归档下方、状态栏上方：{import:?}"
+        );
     }
 }
 
@@ -880,4 +895,95 @@ fn drawers_end_at_statusbar_and_keep_sidebar_footer_visible(cx: &mut TestAppCont
             && visual.debug_bounds("right-drawer").is_none(),
         "1280x720: 并排形态不得挂载越过状态栏的抽屉"
     );
+}
+
+#[gpui::test]
+fn sidebar_footer_stays_reachable_after_scroll_and_width_changes(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = cx.open_window(size(px(800.0), px(480.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let mut snapshot = tests::refresh_fixture("footer");
+    let template = snapshot.projects[0].clone();
+    snapshot.projects = (0..30)
+        .map(|i| {
+            let mut project = template.clone();
+            project.project_id = format!("footer-{i:02}");
+            project.name = project.project_id.clone();
+            project
+        })
+        .collect();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(snapshot),
+                    status: DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("注入长项目树");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-b");
+    visual.run_until_parked();
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, false);
+    let tree = visual
+        .debug_bounds("sidebar-project-tree")
+        .expect("可滚动项目树");
+    let footer = visual
+        .debug_bounds("sidebar-import-history")
+        .expect("导入入口");
+    let last = visual
+        .debug_bounds("sidebar-row:project:footer-29")
+        .expect("末行");
+    assert!(last.bottom() > tree.bottom(), "夹具必须真实溢出");
+    visual.simulate_event(gpui::ScrollEvent {
+        position: tree.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-2000.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    visual.run_until_parked();
+    let last = visual
+        .debug_bounds("sidebar-row:project:footer-29")
+        .expect("滚动后末行");
+    assert!(
+        last.top() >= tree.top() && last.bottom() <= tree.bottom() + px(0.5),
+        "项目树滚动到底：{last:?} / {tree:?}"
+    );
+    assert_eq!(visual.debug_bounds("sidebar-import-history"), Some(footer));
+    click(visual, "sidebar-archived-toggle");
+    window
+        .update(cx, |shell, _, _| {
+            assert!(shell.state.expanded.contains("archived"))
+        })
+        .expect("归档原动作生效");
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, false);
+    // 同一窗口宽窄往返，底部入口不能因缓存或切换而消失。
+    visual.simulate_resize(size(px(1280.0), px(720.0)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("left-drawer").is_none());
+    assert!(visual.debug_bounds("sidebar-import-history").is_some());
+    visual.simulate_resize(size(px(800.0), px(480.0)));
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-b");
+    visual.run_until_parked();
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, false);
+    click(visual, "sidebar-import-history");
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(
+                shell.state.overlay.modals().kind(),
+                Some(crate::modals::ModalKind::Inspector)
+            );
+            assert!(!shell.state.import_history_open);
+        })
+        .expect("复用原导入历史动作");
 }

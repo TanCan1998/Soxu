@@ -35,6 +35,7 @@ pub struct IconButton {
     selected: bool,
     disabled: bool,
     compact: bool,
+    show_tooltip: bool,
     click: Option<ClickHandler>,
 }
 
@@ -49,6 +50,7 @@ impl IconButton {
             selected: false,
             disabled: false,
             compact: false,
+            show_tooltip: true,
             click: None,
         }
     }
@@ -74,6 +76,12 @@ impl IconButton {
     /// 设置图标按钮是否禁用。
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 宿主被覆盖时暂停提示注册，保留图标和无障碍名称。
+    pub fn show_tooltip(mut self, show: bool) -> Self {
+        self.show_tooltip = show;
         self
     }
 
@@ -108,7 +116,7 @@ impl RenderOnce for IconButton {
             .border_color(transparent_black())
             .track_focus(&focus.clone().tab_stop(!disabled))
             .debug_selector(|| focused_control_selector(&focus, window))
-            .with_tooltip(label.clone())
+            .when(self.show_tooltip, |bar| bar.with_tooltip(label.clone()))
             .bg(if state.read(cx).pressed {
                 palette.interaction_pressed
             } else if self.selected {

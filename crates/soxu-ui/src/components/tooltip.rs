@@ -29,22 +29,26 @@ impl RenderOnce for Tooltip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
         // 外层透明间距壳：保证气泡与触发图标保持 8px 垂直呼吸间距。
-        div().pt(px(rhythm::GAP_INNER_PX)).child(
-            div()
-                .id(SharedString::from(format!("tooltip-{}", self.text)))
-                .px(px(rhythm::GAP_CARD_PX))
-                .py(px(rhythm::GAP_INNER_PX))
-                .max_w(px(TOOLTIP_MAX_WIDTH_PX))
-                .rounded(px(tokens::radius::RADIUS_SM_PX))
-                .bg(palette.surface_floating)
-                .shadow(crate::theme::elevation::tooltip_elevation(&palette))
-                .border_1()
-                .border_color(palette.border_strong)
-                .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_primary)
-                .a11y(gpui::Role::Tooltip, self.text.clone())
-                .child(self.text),
-        )
+        let selector = format!("tooltip:{}", self.text);
+        div()
+            .debug_selector(move || selector)
+            .pt(px(rhythm::GAP_INNER_PX))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tooltip-{}", self.text)))
+                    .px(px(rhythm::GAP_CARD_PX))
+                    .py(px(rhythm::GAP_INNER_PX))
+                    .max_w(px(TOOLTIP_MAX_WIDTH_PX))
+                    .rounded(px(tokens::radius::RADIUS_SM_PX))
+                    .bg(palette.surface_floating)
+                    .shadow(crate::theme::elevation::tooltip_elevation(&palette))
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .text_size(px(tokens::typography::TEXT_CAPTION_PX))
+                    .text_color(palette.text_primary)
+                    .a11y(gpui::Role::Tooltip, self.text.clone())
+                    .child(self.text),
+            )
     }
 }
 

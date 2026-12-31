@@ -33,7 +33,21 @@ pub(super) fn dock(
     compact: bool,
     titlebar: &TitlebarLayout,
     inset: f32,
+    drawer_occluded: bool,
 ) -> impl IntoElement {
+    // 抽屉挂载期间只在正常标题栏层保留静态图标；不创建可命中、可聚焦或延迟绘制的工具坞。
+    let slot = div()
+        .debug_selector(|| "titlebar-tools".into())
+        .relative()
+        .flex_none()
+        .size(px(chrome::TITLEBAR_BUTTON_PX));
+    if drawer_occluded {
+        return slot
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::LayoutGrid.render(16.0, palette.text_secondary));
+    }
     let [route, schedules, pair, history, commit] = labels.entries.clone();
     let route_actions = actions.clone();
     let schedule_actions = actions.clone();
@@ -119,21 +133,16 @@ pub(super) fn dock(
     let dock = HoverExpandDock::new("tb-tools", Icon::LayoutGrid, labels.tools.clone())
         .panel_below()
         .child(panel);
-    div()
-        .debug_selector(|| "titlebar-tools".into())
-        .relative()
-        .flex_none()
-        .size(px(chrome::TITLEBAR_BUTTON_PX))
-        .child(
-            deferred(
-                anchored()
-                    .anchor(Anchor::TopRight)
-                    .position(point(px(right_edge), px(top)))
-                    .snap_to_window_with_margin(px(rhythm::GAP_TIGHT_PX))
-                    .child(dock),
-            )
-            .with_priority(z_index::POPOVER as usize),
+    slot.child(
+        deferred(
+            anchored()
+                .anchor(Anchor::TopRight)
+                .position(point(px(right_edge), px(top)))
+                .snap_to_window_with_margin(px(rhythm::GAP_TIGHT_PX))
+                .child(dock),
         )
+        .with_priority(z_index::POPOVER as usize),
+    )
 }
 
 #[cfg(test)]

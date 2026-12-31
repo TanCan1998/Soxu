@@ -131,6 +131,7 @@ pub(super) struct TitlebarView {
     focus: ShellFocusHandles,
     controls: Entity<WindowControls>,
     theme_focus: FocusHandle,
+    drawer_occluded: bool,
     state: Option<TitlebarState>,
     _activation: Subscription,
 }
@@ -148,6 +149,7 @@ impl TitlebarView {
             focus,
             controls,
             theme_focus: cx.focus_handle(),
+            drawer_occluded: false,
             state: None,
             _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         }
@@ -161,6 +163,17 @@ impl TitlebarView {
     #[cfg(test)]
     pub(in crate::shell) fn displayed_labels(&self) -> Option<&TitlebarLabels> {
         self.state.as_ref().map(|state| &state.labels)
+    }
+
+    /// 以抽屉实际挂载状态为准，含动画退场，禁止标题栏浮层越级。
+    pub(super) fn set_drawer_occluded(&mut self, occluded: bool, cx: &mut Context<Self>) {
+        if self.drawer_occluded != occluded {
+            self.drawer_occluded = occluded;
+            self.controls.update(cx, |controls, cx| {
+                controls.set_drawer_occluded(occluded, cx)
+            });
+            cx.notify();
+        }
     }
 
     pub(super) fn sync(&mut self, state: TitlebarState, cx: &mut Context<Self>) {
@@ -179,6 +192,7 @@ impl Render for TitlebarView {
             return div();
         };
         let palette = &state.palette;
+        let show_tooltips = !self.drawer_occluded;
         let mac_like = cfg!(target_os = "macos");
         let inset = if mac_like {
             layout::MACOS_TRAFFIC_LIGHTS_INSET_PX
@@ -201,6 +215,7 @@ impl Render for TitlebarView {
         let toggle_sidebar =
             IconButton::new("tb-sidebar", Icon::PanelLeft, state.labels.sidebar.clone())
                 .focus(self.focus.sidebar.clone())
+                .show_tooltip(show_tooltips)
                 .selected(sidebar_visible)
                 .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
         let brand = div()
@@ -262,6 +277,7 @@ impl Render for TitlebarView {
                 state.labels.search_icon.clone(),
             )
             .focus(self.focus.search_trigger.clone())
+            .show_tooltip(show_tooltips)
             .on_click(self.actions.control(WorkbenchAction::OpenSearch))
             .into_any_element()
         } else {
@@ -290,6 +306,7 @@ impl Render for TitlebarView {
             titlebar.dock_compact,
             &titlebar,
             inset,
+            self.drawer_occluded,
         );
         let theme = soxu_ui::components::IconButton::new(
             "tb-theme",
@@ -301,6 +318,7 @@ impl Render for TitlebarView {
             state.labels.theme.clone(),
         )
         .focus(self.theme_focus.clone())
+        .show_tooltip(show_tooltips)
         .on_click(self.actions.control(WorkbenchAction::CycleTheme));
         div()
             .flex()
@@ -350,17 +368,24 @@ impl Render for TitlebarView {
                             state.labels.settings.clone(),
                         )
                         .focus(self.focus.settings.clone())
+                        .show_tooltip(show_tooltips)
                         .on_click(self.actions.control(WorkbenchAction::OpenSettings)),
                     )
                     .child(
-                        IconButton::new(
-                            "tb-inspector",
-                            Icon::PanelRight,
-                            state.labels.inspector.clone(),
-                        )
-                        .focus(self.focus.inspector.clone())
-                        .selected(state.inspector_visible)
-                        .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "titlebar-inspector-toggle".into())
+                            .child(
+                                IconButton::new(
+                                    "tb-inspector",
+                                    Icon::PanelRight,
+                                    state.labels.inspector.clone(),
+                                )
+                                .focus(self.focus.inspector.clone())
+                                .show_tooltip(show_tooltips)
+                                .selected(state.inspector_visible)
+                                .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
+                            ),
                     ),
             )
             .child(window_controls::drag_slot(

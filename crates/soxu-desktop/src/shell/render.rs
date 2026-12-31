@@ -138,6 +138,9 @@ impl Render for WorkbenchShell {
         let right_drawer_leaving = !drawer_open && right_drawer_extent > 0.0;
         self.right_drawer_leaving = right_drawer_leaving;
         let right_drawer_mounted = drawer_open || right_drawer_leaving;
+        self.titlebar.update(cx, |titlebar, cx| {
+            titlebar.set_drawer_occluded(mount_left_drawer || right_drawer_mounted, cx);
+        });
         let inspector_width = if right_drawer_mounted {
             right_drawer_last
         } else if dock_mounted {

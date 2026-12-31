@@ -153,6 +153,7 @@ impl SidebarView {
         div()
             .flex()
             .flex_col()
+            .min_h_0()
             .gap(px(rhythm::GAP_INNER_PX))
             .px(px(rhythm::GAP_INNER_PX))
             .pt(px(rhythm::GAP_CARD_PX))
@@ -195,6 +196,7 @@ impl SidebarView {
                 column.child(
                     div()
                         .id("sidebar-inbox-items")
+                        .min_h_0()
                         .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
                         .overflow_y_scroll()
                         .children(entries.iter().enumerate().map(|(index, (session, title))| {
@@ -351,41 +353,37 @@ impl Render for SidebarView {
                     .child(self.header_bar(palette)),
             )
             .child(list)
-            .when(archived_section.is_some() || !drawer_mode, |column| {
-                column.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap(px(rhythm::GAP_TIGHT_PX))
-                        .mt(px(rhythm::GAP_SECTION_PX))
-                        .pt(px(rhythm::GAP_INNER_PX))
-                        .px(px(rhythm::GAP_INNER_PX))
-                        .pb(px(rhythm::GAP_TIGHT_PX))
-                        .border_t_1()
-                        .border_color(palette.border_hairline)
-                        .children(archived_section)
-                        .when(!drawer_mode, |footer| {
-                            footer.child(
-                                div()
-                                    .debug_selector(|| "sidebar-import-history".into())
-                                    .min_h(px(rhythm::NAV_ROW_MIN_HEIGHT_PX))
-                                    .child(
-                                        Button::new(
-                                            "sidebar-import-history",
-                                            crate::i18n::text::shell::IMPORT_HISTORY,
-                                        )
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ButtonSize::Nav)
-                                        .align_left()
-                                        .full_width()
-                                        .leading(Icon::History)
-                                        .on_click(self.actions.open_import_history()),
-                                    ),
-                            )
-                        }),
-                )
-            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(rhythm::GAP_TIGHT_PX))
+                    .mt(px(rhythm::GAP_SECTION_PX))
+                    .pt(px(rhythm::GAP_INNER_PX))
+                    .px(px(rhythm::GAP_INNER_PX))
+                    .pb(px(rhythm::GAP_TIGHT_PX))
+                    .border_t_1()
+                    .border_color(palette.border_hairline)
+                    .children(archived_section)
+                    .child(
+                        div()
+                            .debug_selector(|| "sidebar-import-history".into())
+                            .min_h(px(rhythm::NAV_ROW_MIN_HEIGHT_PX))
+                            .child(
+                                Button::new(
+                                    "sidebar-import-history",
+                                    crate::i18n::text::shell::IMPORT_HISTORY,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Nav)
+                                .align_left()
+                                .full_width()
+                                .leading(Icon::History)
+                                .on_click(self.actions.open_import_history()),
+                            ),
+                    ),
+            )
             .when_some(context_menu, |root, menu| root.child(menu))
     }
 }
