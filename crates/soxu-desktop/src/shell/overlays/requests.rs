@@ -22,6 +22,7 @@ impl OverlayHost {
         let workspace_id = self.commit.workspace_id.clone()?;
         let selected_paths = self.commit.selected_paths();
         let message = self.commit.message();
+        let generation = self.connection_generation();
         self.commit.begin_preview();
         Some((
             PendingRequestKind::CommitPreview,
@@ -35,17 +36,30 @@ impl OverlayHost {
                 message,
                 selected_paths,
                 revision: self.commit.revision,
+                generation,
             },
         ))
     }
 
     /// 提交执行请求：只接受服务端预演返回的票据字段。
     pub(super) fn commit_execute_request(&self) -> Option<Planned> {
-        if git_write_blocker(ModalKind::Commit).is_some() {
+        if git_write_blocker(
+            ModalKind::Commit,
+            self.context.connected,
+            self.context.git_write,
+        )
+        .is_some()
+        {
+            return None;
+        }
+        if self.commit.execution.is_some() {
             return None;
         }
         let plan = self.commit.preview.ready()?;
         if !self.context.connected
+            || !self.context.git_write
+            || !self.commit.draft.can_submit()
+            || self.commit.workspace_id.as_deref() != Some(plan.workspace_id.as_str())
             || !plan.blockers.is_empty()
             || plan.expires_at <= chrono::Utc::now()
         {
@@ -67,6 +81,7 @@ impl OverlayHost {
                 workspace_id,
                 operation_id: plan.operation_id.0.clone(),
                 plan_digest: plan.plan_digest.clone(),
+                generation: self.connection_generation(),
             },
         ))
     }
@@ -79,6 +94,7 @@ impl OverlayHost {
         let workspace_id = self.rewind.workspace_id.clone()?;
         let session_id = self.rewind.session_id.clone()?;
         let action = self.rewind.action()?;
+        let generation = self.connection_generation();
         self.rewind.begin_preview();
         Some((
             PendingRequestKind::RewindPreview,
@@ -92,17 +108,28 @@ impl OverlayHost {
                 session_id,
                 action,
                 revision: self.rewind.revision,
+                generation,
             },
         ))
     }
 
     /// 回退执行请求：票据字段原样取自预演计划。
     pub(super) fn rewind_execute_request(&self) -> Option<Planned> {
-        if git_write_blocker(ModalKind::Rewind).is_some() {
+        if git_write_blocker(
+            ModalKind::Rewind,
+            self.context.connected,
+            self.context.git_write,
+        )
+        .is_some()
+        {
+            return None;
+        }
+        if self.rewind.execution.is_some() {
             return None;
         }
         let plan = self.rewind.preview.ready()?;
         if !self.context.connected
+            || !self.context.git_write
             || !self.rewind.is_acknowledged()
             || !plan.blockers.is_empty()
             || plan.expires_at <= chrono::Utc::now()
@@ -124,8 +151,10 @@ impl OverlayHost {
             RpcCommand::ExecuteRewind(ticket),
             RequestContext::RewindExecute {
                 workspace_id: plan.workspace_id.clone(),
+                session_id: plan.session_id.clone(),
                 operation_id: plan.operation_id.0.clone(),
                 plan_digest: plan.plan_digest.clone(),
+                generation: self.connection_generation(),
             },
         ))
     }
@@ -149,14 +178,24 @@ impl OverlayHost {
         ))
     }
 
-    /// 强制重扫环境诊断。
-    pub(super) fn diagnostics_request(&mut self) -> Planned {
-        self.inspector.rescan_diagnostics();
-        (
+    /// 自动请求仅在 Idle；手动重扫也不能覆盖在途请求。
+    pub(super) fn diagnostics_request(&mut self, manual: bool) -> Option<Planned> {
+        if manual {
+            if self.inspector.diagnostics.is_loading() {
+                return None;
+            }
+            self.inspector.rescan_diagnostics();
+        } else if !self.inspector.begin_diagnostics() {
+            return None;
+        }
+        Some((
             PendingRequestKind::EnvironmentDiagnostics,
             RpcCommand::GetEnvironmentDiagnostics,
-            RequestContext::EnvironmentDiagnostics,
-        )
+            RequestContext::EnvironmentDiagnostics {
+                generation: self.inspector.connection_generation,
+                periodic: false,
+            },
+        ))
     }
 
     /// 规划本轮应发出的请求，并把对应域置为在途。
@@ -169,15 +208,21 @@ impl OverlayHost {
         if !inputs.connected {
             return plan;
         }
+        let diagnostics_visible = self.open_modal() == Some(ModalKind::Inspector)
+            || self.layers.iter().any(|layer| {
+                matches!(layer,
+                    super::Layer::Settings { dialog, .. }
+                        if dialog.active_section() == crate::settings::SettingsSection::Agents
+                )
+            });
+        if inputs.diagnostics
+            && diagnostics_visible
+            && let Some(request) = self.diagnostics_request(false)
+        {
+            plan.push(request);
+        }
         match self.open_modal() {
             Some(ModalKind::Inspector) => {
-                if inputs.diagnostics && self.inspector.begin_diagnostics() {
-                    plan.push((
-                        PendingRequestKind::EnvironmentDiagnostics,
-                        RpcCommand::GetEnvironmentDiagnostics,
-                        RequestContext::EnvironmentDiagnostics,
-                    ));
-                }
                 if inputs.native_history {
                     let query = self.inspector.history_query.clone();
                     if self.inspector.begin_history(query.clone()) {
@@ -197,7 +242,9 @@ impl OverlayHost {
                 if let Some(workspace_id) = &inputs.workspace_id {
                     self.commit
                         .prepare(workspace_id, inputs.commit_files.clone());
-                } else if self.commit.workspace_id.take().is_some() {
+                } else if self.commit.execution.is_none()
+                    && self.commit.workspace_id.take().is_some()
+                {
                     self.commit.draft.files.clear();
                     self.commit.invalidate();
                 }
@@ -226,30 +273,34 @@ impl OverlayHost {
                     ));
                 }
             }
-            Some(ModalKind::Pairing) => {
-                let transport = self.context.pairing_transport;
-                if self.pairing.requested != Some(transport) {
-                    self.pairing.retarget(transport);
-                    plan.push((
-                        PendingRequestKind::PairingOffer,
-                        RpcCommand::CreatePairingOffer { transport },
-                        RequestContext::PairingOffer { transport },
-                    ));
-                }
-            }
-            None => {}
+            Some(ModalKind::Pairing) | None => {}
+        }
+        if self.pairing_visible() && self.pairing.retarget(self.context.pairing_transport) {
+            plan.extend(self.pairing_request());
         }
         plan
     }
 
     /// 重新申请配对载荷（用户点击「重新生成」）。
     pub(in crate::shell) fn request_pairing_offer(&mut self) -> Option<Planned> {
-        let transport = self.context.pairing_transport;
-        self.pairing.retarget(transport);
+        if !self.context.connected
+            || !self.pairing_visible()
+            || !self.pairing.begin_offer(self.context.pairing_transport)
+        {
+            return None;
+        }
+        self.pairing_request()
+    }
+
+    fn pairing_request(&self) -> Option<Planned> {
+        let (transport, generation) = self.pairing.in_flight?;
         Some((
             PendingRequestKind::PairingOffer,
             RpcCommand::CreatePairingOffer { transport },
-            RequestContext::PairingOffer { transport },
+            RequestContext::PairingOffer {
+                transport,
+                generation,
+            },
         ))
     }
 }

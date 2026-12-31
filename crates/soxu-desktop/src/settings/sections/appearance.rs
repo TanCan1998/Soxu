@@ -161,7 +161,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(segmented_row(
         e2::SETTING_TIMESTAMPS,
         e2::SETTING_TIMESTAMPS,
-        Some(e2::PERSISTENCE_ONLY),
+        Some(LocalizedStr::new(
+            crate::i18n::MsgKey::SettingsTimestampFormatHint.as_str(),
+        )),
         &TIMESTAMP_LABELS,
         selected,
         76.0,

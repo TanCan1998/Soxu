@@ -24,7 +24,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_LAN,
         e2::SETTING_LAN,
-        e2::PERSISTENCE_ONLY,
+        lan_description(ctx.endpoint_loopback),
         preferences.lan_remote_enabled,
         move |_, window, cx| patch_handler(&shell_lan, SettingsPatch::ToggleLanRemote)(window, cx),
     ));
@@ -64,6 +64,18 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
 
     rows.push(render_devices(ctx));
     rows
+}
+
+fn lan_description(loopback: Option<bool>) -> LocalizedStr {
+    use crate::i18n::MsgKey;
+    LocalizedStr::new(
+        match loopback {
+            Some(true) => MsgKey::SettingsLanLoopbackHint,
+            Some(false) => MsgKey::SettingsLanNonLoopbackHint,
+            None => MsgKey::SettingsLanUnknownHint,
+        }
+        .as_str(),
+    )
 }
 
 fn render_devices(ctx: &SectionCtx<'_>) -> AnyElement {
@@ -136,4 +148,21 @@ fn render_devices(ctx: &SectionCtx<'_>) -> AnyElement {
         )
         .child(list)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lan_hint_distinguishes_endpoint_scope() {
+        assert_eq!(
+            lan_description(Some(true)).key(),
+            "settings.lan_loopback_hint"
+        );
+        assert_eq!(
+            lan_description(Some(false)).key(),
+            "settings.lan_non_loopback_hint"
+        );
+        assert_eq!(lan_description(None).key(), "settings.lan_unknown_hint");
+    }
 }

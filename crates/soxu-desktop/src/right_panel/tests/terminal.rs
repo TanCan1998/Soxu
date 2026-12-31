@@ -377,6 +377,18 @@ fn buffer_truncates_from_head_on_char_boundary() {
     );
 }
 
+/// 超限裁剪优先落在行边界，避免把 ANSI 序列从中间切断。
+#[test]
+fn buffer_truncation_prefers_line_boundary_for_ansi_lines() {
+    let mut buffer = TerminalBuffer::default();
+    let first = "\x1b[31mHEAD\x1b[0m\n";
+    let second = "b".repeat(TERMINAL_BUFFER_MAX_BYTES - 5);
+    buffer.append(0, &format!("{first}{second}"));
+    assert!(buffer.truncated);
+    assert_eq!(buffer.text(), second);
+    assert_eq!(buffer.dropped_bytes, first.len() as u64);
+}
+
 /// 会话隔离：两个会话的缓冲互不影响，切换只换视图。
 #[test]
 fn sessions_keep_their_own_buffers() {

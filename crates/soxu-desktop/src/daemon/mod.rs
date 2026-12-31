@@ -13,6 +13,7 @@
 //! - 传输健康（[`ConnectionState::Online`]）不等于数据新鲜：
 //!   `last_applied` 与 `latest_seq` 分开暴露，缺口必须追平或重取快照。
 
+mod autostart;
 pub mod cursor;
 pub mod endpoint;
 pub mod inspector;

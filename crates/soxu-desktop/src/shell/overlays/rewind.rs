@@ -8,7 +8,7 @@ use soxu_ui::components::{
 };
 use soxu_ui::{sp, text_input::TextField};
 
-use super::data::{Load, RewindData, RewindScope};
+use super::data::{Load, OverlayContext, RewindData, RewindScope};
 use super::{Hooks, empty_line, note_line};
 use crate::modals::{ModalKind, commit::git_write_blocker};
 use crate::theme::gpui_colors::Palette;
@@ -17,6 +17,7 @@ use crate::tokens::{radius, spacing, typography};
 pub(super) fn render(
     data: &RewindData,
     safety_field: &Entity<TextField>,
+    context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
     viewport: gpui::Size<gpui::Pixels>,
@@ -32,6 +33,11 @@ pub(super) fn render(
         NoticeTone::Warning,
         e2::REWIND_SAFETY_HINT,
     ));
+    if data.execution.is_some() {
+        return column
+            .child(render_preview(data, palette, hooks, context.redact_home))
+            .child(render_footer(data, context, palette, hooks));
+    }
     column = column.child(render_scopes(data, hooks));
     column = if data.scope == RewindScope::Checkpoint {
         column.child(render_list(data, palette, hooks))
@@ -42,8 +48,8 @@ pub(super) fn render(
             palette,
         ))
     };
-    column = column.child(render_preview(data, palette, hooks));
-    column.child(render_footer(data, palette, hooks))
+    column = column.child(render_preview(data, palette, hooks, context.redact_home));
+    column.child(render_footer(data, context, palette, hooks))
 }
 
 fn render_scopes(data: &RewindData, hooks: &Hooks) -> Div {
@@ -141,7 +147,7 @@ fn render_list(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
     }
 }
 
-fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
+fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks, redact_home: bool) -> Div {
     match &data.preview {
         Load::Idle => note_line(e2::REWIND_PLAN_IDLE, palette),
         Load::Loading => note_line(e2::REWIND_PLAN_LOADING, palette),
@@ -183,7 +189,10 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
                     div()
                         .text_size(px(typography::TEXT_MICRO_PX))
                         .text_color(palette.semantic_warning)
-                        .child(e2::plan_blocker(&blocker.summary)),
+                        .child(e2::plan_blocker(crate::shell::redact_export_text(
+                            &blocker.summary,
+                            redact_home,
+                        ))),
                 );
             }
             for change in plan.worktree_changes.iter().take(8) {
@@ -204,14 +213,20 @@ fn render_preview(data: &RewindData, palette: &Palette, _hooks: &Hooks) -> Div {
     }
 }
 
-fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_footer(
+    data: &RewindData,
+    context: &OverlayContext,
+    palette: &Palette,
+    hooks: &Hooks,
+) -> Div {
     let preview = hooks.run(|shell, window, cx| shell.preview_rewind(window, cx));
     let execute = hooks.run(|shell, window, cx| shell.execute_rewind(window, cx));
     let acknowledge = hooks.run(|shell, _, cx| shell.acknowledge_rewind(cx));
     let ready = matches!(data.preview, Load::Ready(_));
-    let blocker = git_write_blocker(ModalKind::Rewind);
+    let blocker = git_write_blocker(ModalKind::Rewind, context.connected, context.git_write);
     let acknowledged = data.is_acknowledged();
-    let can_execute = blocker.is_none()
+    let can_execute = data.execution.is_none()
+        && blocker.is_none()
         && acknowledged
         && data
             .preview
@@ -223,7 +238,8 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
         .gap(px(spacing::SPACE_2_PX))
         .flex_none();
     if let Some(reason) = blocker {
-        column = column.child(note_line(reason, palette));
+        let selector = format!("rewind-git-write-blocker:{reason}");
+        column = column.child(note_line(reason, palette).debug_selector(move || selector.clone()));
     }
     if let Some(error) = &data.error {
         column = column.child(
@@ -259,7 +275,7 @@ fn render_footer(data: &RewindData, palette: &Palette, hooks: &Hooks) -> Div {
                             ButtonVariant::Ghost
                         })
                         .size(ButtonSize::Md)
-                        .disabled(!ready)
+                        .disabled(!ready || data.execution.is_some())
                         .on_click(acknowledge),
                     )
                     .child(

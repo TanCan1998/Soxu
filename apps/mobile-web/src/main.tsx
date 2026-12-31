@@ -34,7 +34,8 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { StrictMode, useEffect, useMemo, useRef, useState } from "react";
+import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AgentIcon } from "@/components/AgentIcon";
 import { CodeDiffView, CodeSnippetView } from "@/components/CodeBlockView";
@@ -104,8 +105,10 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import {
   applyPreferencesToDom,
   loadPreferences,
+  mergeRemoteKeybindings,
   savePreferences,
   toggleThemeWithTransition,
+  updatePreferencesPatch,
   type SoxuPreferences,
 } from "@/lib/preferences";
 import { formatShortcut, isImeComposing, useAdaptiveViewport } from "@/lib/useAdaptiveViewport";
@@ -313,6 +316,8 @@ function MobileAppInner({
   const [pairError, setPairError] = useState<string | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const clientRef = useRef<DaemonClient | null>(null);
+  // 快照已覆盖其事件头之前的快捷键变更，追平帧不能回滚该切片。
+  const keybindingsSeqRef = useRef(0);
   const [sessionsState, setSessionsState] = useState<import("@/lib/daemon-protocol").SessionSummary[]>([]);
   const sessionsStateRef = useRef<import("@/lib/daemon-protocol").SessionSummary[]>([]);
   sessionsStateRef.current = sessionsState;
@@ -331,6 +336,13 @@ function MobileAppInner({
    * 卡、提问卡、其它工作区）保持原样；游标在事件应用之后才推进。
    */
   function applyIncomingEvent(env: EventEnvelope) {
+    const payload = env.payload;
+    if (env.seq > keybindingsSeqRef.current &&
+        (payload.event === "preferences_changed" || payload.event === "snapshot_synced")) {
+      keybindingsSeqRef.current = env.seq;
+      const remote = payload.event === "preferences_changed" ? payload.data : payload.data.preferences;
+      setPrefs((current) => mergeRemoteKeybindings(current, remote));
+    }
     const updaters = eventToViewUpdaters(env);
     if (updaters.workspaces) setWorkspaces(updaters.workspaces);
     if (updaters.quickChats) setQuickChats(updaters.quickChats);
@@ -352,9 +364,11 @@ function MobileAppInner({
   // 6 位码配对目标端点：默认当前页面来源（经 rust-embed 伺服时即 daemon 本身），可手动改写
   const [daemonEndpoint, setDaemonEndpoint] = useState<string>(() => window.location.origin);
 
+  useLayoutEffect(() => {
+    setResolvedTheme(applyPreferencesToDom(prefs));
+  }, [prefs]);
+
   useEffect(() => {
-    const resolved = applyPreferencesToDom(prefs);
-    setResolvedTheme(resolved);
     savePreferences(prefs);
   }, [prefs]);
 
@@ -446,6 +460,8 @@ function MobileAppInner({
           setSessionsState(hello.snapshot.sessions);
           setMagpieMode(hello.magpie_detected ? "magpie_managed" : "standalone_native");
           // 以守护进程下发的快照头部为基线；旧版守护进程缺字段时回退 latest_seq
+          keybindingsSeqRef.current = hello.snapshot_seq ?? hello.latest_seq;
+          setPrefs((current) => mergeRemoteKeybindings(current, hello.snapshot.preferences));
           setSeqCursor(hello.snapshot_seq ?? hello.latest_seq);
           const first = pickDefaultSession(hello.snapshot.sessions);
           if (first) {
@@ -497,24 +513,18 @@ function MobileAppInner({
   }
 
   function updatePrefs(patch: Partial<SoxuPreferences>, originEl?: HTMLElement | null) {
-    const nextPrefs: SoxuPreferences = { ...prefs, ...patch };
-    if (patch.themeMode && patch.themeMode !== prefs.themeMode && originEl) {
-      toggleThemeWithTransition(originEl, prefs.reduceMotion, () => {
-        setResolvedTheme(applyPreferencesToDom(nextPrefs));
-        setPrefs(nextPrefs);
+    if (patch.themeMode && patch.themeMode !== prefs.themeMode && originEl !== undefined) {
+      updatePreferencesPatch(setPrefs, patch, (commit) => {
+        // 浏览器在过渡回调结束后截取新画面；先提交状态和布局副作用。
+        toggleThemeWithTransition(originEl, prefs.reduceMotion, () => flushSync(commit));
       });
       return;
     }
-    setPrefs(nextPrefs);
+    updatePreferencesPatch(setPrefs, patch);
   }
 
   function handleToggleTheme(originEl: HTMLElement | null) {
-    const nextMode = resolvedTheme === "dark" ? "light" : "dark";
-    const nextPrefs: SoxuPreferences = { ...prefs, themeMode: nextMode };
-    toggleThemeWithTransition(originEl, prefs.reduceMotion, () => {
-      setResolvedTheme(applyPreferencesToDom(nextPrefs));
-      setPrefs(nextPrefs);
-    });
+    updatePrefs({ themeMode: resolvedTheme === "dark" ? "light" : "dark" }, originEl);
   }
 
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId) ?? workspaces[0];

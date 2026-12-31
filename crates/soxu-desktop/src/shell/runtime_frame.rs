@@ -187,6 +187,7 @@ impl WorkbenchShell {
             );
         }
         let expired = self.state.toasts.tick(self.now_ms);
+        context_projection::reconcile_close_confirmation(self);
         let recomputed = self
             .state
             .overlay

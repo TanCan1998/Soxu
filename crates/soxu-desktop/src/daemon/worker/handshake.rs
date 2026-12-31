@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use crate::i18n::wave_f1_text as copy;
+use crate::i18n::{LocalizedSource, wave_f1_text as copy};
 use futures_util::{SinkExt, StreamExt};
 use soxu_protocol::{ClientHello, ClientKind, PROTOCOL_VERSION, ServerHello};
 use tokio::sync::mpsc;
@@ -14,8 +14,8 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use super::deliver::deliver_failures;
-use super::session::Session;
 use super::session::frames::{ParsedFrame, parse_frame};
+use super::session::{DisconnectReason, Session};
 use super::{CLOSE_FLUSH_TIMEOUT, SNAPSHOT_SEND_TIMEOUT, WorkerCommand, WorkerConfig};
 use crate::daemon::cursor::{EventBuffer, EventCursor};
 use crate::daemon::endpoint::DaemonEndpoint;
@@ -30,11 +30,13 @@ pub(crate) enum ConnectFailure {
     /// 握手期间收到显式重连请求。
     ReconnectRequested,
     /// 需要配对（HTTP 401/403）。
-    Pairing(String),
+    Pairing(LocalizedSource),
     /// 确定性拒绝（协议不匹配等），不得自动重试。
-    Rejected(String),
+    Rejected(DisconnectReason),
+    /// TCP 连接被拒绝：仅此类失败可以触发本地自启。
+    Refused(LocalizedSource),
     /// 可重试的传输失败。
-    Transient(String),
+    Transient(LocalizedSource),
 }
 
 /// 握手绝对截止时间：连接、ClientHello、ServerHello 共用同一份预算。
@@ -77,7 +79,7 @@ where
 {
     let Some(remaining) = deadline.remaining() else {
         return Err(ConnectFailure::Transient(
-            copy::daemon::handshake_budget_exhausted(stage),
+            copy::daemon::handshake_budget_exhausted_source(stage),
         ));
     };
     let budget = cap.map_or(remaining, |cap| remaining.min(cap));
@@ -86,13 +88,13 @@ where
     loop {
         let Some(total_left) = deadline.remaining() else {
             return Err(ConnectFailure::Transient(
-                copy::daemon::handshake_budget_exhausted(stage),
+                copy::daemon::handshake_budget_exhausted_source(stage),
             ));
         };
         let step_left = step_deadline.saturating_duration_since(Instant::now());
         if step_left.is_zero() {
             return Err(ConnectFailure::Transient(
-                copy::daemon::handshake_stage_timeout(stage),
+                copy::daemon::handshake_stage_timeout_source(stage),
             ));
         }
         let step_budget = step_left.min(total_left);
@@ -117,7 +119,7 @@ where
             result = timeout(step_budget, &mut future) => {
                 return match result {
                     Ok(value) => Ok(value),
-                    Err(_) => Err(ConnectFailure::Transient(copy::daemon::handshake_stage_timeout(stage))),
+                    Err(_) => Err(ConnectFailure::Transient(copy::daemon::handshake_stage_timeout_source(stage))),
                 };
             }
         }
@@ -129,12 +131,15 @@ pub(crate) fn classify_ws_error(error: WsError) -> ConnectFailure {
         WsError::Http(response) => {
             let code = response.status().as_u16();
             if code == 401 || code == 403 {
-                ConnectFailure::Pairing(copy::daemon::pairing_required(code))
+                ConnectFailure::Pairing(copy::daemon::pairing_required_source(code))
             } else {
-                ConnectFailure::Transient(copy::daemon::handshake_http_error(code))
+                ConnectFailure::Transient(copy::daemon::handshake_http_error_source(code))
             }
         }
-        other => ConnectFailure::Transient(copy::daemon::connect_failed(other)),
+        WsError::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+            ConnectFailure::Refused(copy::daemon::connect_failed_source(error))
+        }
+        other => ConnectFailure::Transient(copy::daemon::connect_failed_source(other)),
     }
 }
 
@@ -147,7 +152,11 @@ pub(crate) fn client_hello_text(client_version: &str) -> Result<String, ConnectF
         after_seq: None,
         device_id: None,
     })
-    .map_err(|error| ConnectFailure::Rejected(copy::daemon::hello_serialize_failed(error)))
+    .map_err(|error| {
+        ConnectFailure::Rejected(DisconnectReason::ui(
+            copy::daemon::hello_serialize_failed_source(error.to_string()),
+        ))
+    })
 }
 
 /// 副连接刷新失败：区分 UI 结构化文案与外部/协议原始文本。
@@ -275,9 +284,9 @@ pub(crate) async fn open_session(
     {
         Ok(()) => {}
         Err(error) => {
-            return Err(ConnectFailure::Transient(copy::daemon::hello_send_failed(
-                error,
-            )));
+            return Err(ConnectFailure::Transient(
+                copy::daemon::hello_send_failed_source(error),
+            ));
         }
     }
 
@@ -296,41 +305,40 @@ pub(crate) async fn open_session(
             Some(Ok(frame)) => frame,
             Some(Err(error)) => {
                 return Err(ConnectFailure::Transient(
-                    copy::daemon::handshake_read_failed(error),
+                    copy::daemon::handshake_read_failed_source(error),
                 ));
             }
             None => {
-                return Err(ConnectFailure::Transient(
-                    copy::daemon::HANDSHAKE_CLOSED.to_owned(),
-                ));
+                return Err(ConnectFailure::Transient(LocalizedSource::from_localized(
+                    copy::daemon::HANDSHAKE_CLOSED,
+                )));
             }
         };
         match frame {
             Message::Text(raw) => match parse_frame(raw.as_str()) {
                 ParsedFrame::Hello(hello) => break hello,
                 ParsedFrame::Response(response) if !response.ok => {
-                    let message = response.error.map_or_else(
-                        || copy::daemon::HANDSHAKE_REJECTED.to_owned(),
-                        |error| error.summary_zh,
+                    let reason = response.error.map_or_else(
+                        || DisconnectReason::ui_const(copy::daemon::HANDSHAKE_REJECTED),
+                        |error| DisconnectReason::external(error.summary_zh),
                     );
-                    return Err(ConnectFailure::Rejected(message));
+                    return Err(ConnectFailure::Rejected(reason));
                 }
                 // 握手前不应出现的事件帧、迟到响应与未知帧一律忽略（预算仍会递减）。
                 _ => continue,
             },
             Message::Close(_) => {
-                return Err(ConnectFailure::Transient(
-                    copy::daemon::HANDSHAKE_CLOSED.to_owned(),
-                ));
+                return Err(ConnectFailure::Transient(LocalizedSource::from_localized(
+                    copy::daemon::HANDSHAKE_CLOSED,
+                )));
             }
             _ => continue,
         }
     };
 
     if server_hello.protocol_version != PROTOCOL_VERSION {
-        return Err(ConnectFailure::Rejected(copy::daemon::protocol_mismatch(
-            server_hello.protocol_version,
-            PROTOCOL_VERSION,
+        return Err(ConnectFailure::Rejected(DisconnectReason::ui(
+            copy::daemon::protocol_mismatch_source(server_hello.protocol_version, PROTOCOL_VERSION),
         )));
     }
 
@@ -344,6 +352,7 @@ pub(crate) async fn open_session(
     status.last_applied = Some(baseline);
     status.dropped_events = 0;
     status.last_error = None;
+    status.last_error_source = None;
     // 能力位由握手权威给出：旧版守护进程缺字段时保持 `None`（= 不可用）。
     status.capabilities = server_hello.capabilities;
 

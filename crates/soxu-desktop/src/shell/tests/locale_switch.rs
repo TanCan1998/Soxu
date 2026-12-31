@@ -555,6 +555,10 @@ fn external_errors_preserve_raw_fields_and_diagnostic_across_locales(
         .update(cx, |shell, window, cx| {
             shell.connection = Some(connection);
             shell.daemon.status.state = ConnectionState::Online;
+            shell.daemon.status.capabilities =
+                Some(soxu_protocol::DaemonFeatureSet::from_features([
+                    soxu_protocol::DaemonFeature::EnvironmentDiagnostics,
+                ]));
             for (request_id, kind) in [
                 ("ext-diag", PendingRequestKind::EnvironmentDiagnostics),
                 ("ext-submit", PendingRequestKind::SubmitTurn),
@@ -563,7 +567,12 @@ fn external_errors_preserve_raw_fields_and_diagnostic_across_locales(
                     std::iter::once(crate::ui::requests::RequestResolution {
                         request_id: request_id.to_owned(),
                         kind,
-                        context: None,
+                        context: (kind == PendingRequestKind::EnvironmentDiagnostics).then_some(
+                            crate::ui::requests::RequestContext::EnvironmentDiagnostics {
+                                generation: 0,
+                                periodic: false,
+                            },
+                        ),
                         outcome: RequestOutcome::Failed(Box::new(external.clone())),
                     }),
                     window,
@@ -663,7 +672,12 @@ fn composed_ui_templates_translate_and_user_data_stays_raw(cx: &mut gpui::TestAp
             );
             shell.on_request_failed_ui(
                 PendingRequestKind::EnvironmentDiagnostics,
-                None,
+                Some(
+                    crate::ui::requests::RequestContext::EnvironmentDiagnostics {
+                        generation: 0,
+                        periodic: false,
+                    },
+                ),
                 None,
                 &ui_error,
                 &ui_text,

@@ -4,44 +4,26 @@ use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Global, InteractiveElement, IntoElement, Keystroke, ParentElement, RenderOnce,
-    Styled, Window, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, RenderOnce, Styled,
+    Window, div, px,
 };
 use soxu_ui::Icon;
 use soxu_ui::components::{Button, ButtonVariant, Keycap, ShortcutRecorder};
 
+use super::super::keybindings::{
+    ShortcutRejection, ShortcutSink, search_chord, search_shortcut_label, serialize_chord,
+    update_local_search_chord, validate_search_chord,
+};
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, field_row, patch_handler, shell_handler};
 use crate::shell::WorkbenchShell;
 use crate::theme::gpui_colors::{Palette, solid_hsla};
 use crate::tokens::{color::dark, radius, sizing, spacing, typography};
 
-/// 用户录制的附加快捷键保留在本次 App 内，默认键仍然可用。
-#[derive(Default)]
-struct WorkspaceShortcuts(Option<Keystroke>);
-
-impl Global for WorkspaceShortcuts {}
-
-/// 是否与用户录制的附加组合一致。
-pub fn is_recorded_search_chord(key: &Keystroke, cx: &App) -> bool {
-    cx.try_global::<WorkspaceShortcuts>()
-        .and_then(|set| set.0.as_ref())
-        .is_some_and(|chord| chord.modifiers == key.modifiers && chord.key == key.key)
-}
-
-fn can_record(key: &Keystroke, cx: &App) -> bool {
-    key.modifiers.secondary(cx)
-        && key.modifiers.shift
-        && key.modifiers.number_of_modifiers() == 2
-        && key.key.len() == 1
-        && key.key.bytes().all(|byte| byte.is_ascii_lowercase())
-        && !matches!(key.key.as_str(), "a" | "m" | "n" | "z")
-}
-
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct RecorderInteraction {
     recording: bool,
-    invalid: bool,
+    rejection: Option<ShortcutRejection>,
 }
 
 #[derive(gpui::IntoElement)]
@@ -52,17 +34,12 @@ impl RenderOnce for SearchShortcut {
         let interaction = window.use_keyed_state("settings-search-recorder-state", cx, |_, _| {
             RecorderInteraction::default()
         });
-        let recording = interaction.read(cx).recording;
-        let invalid = interaction.read(cx).invalid;
-        let chord = cx
-            .try_global::<WorkspaceShortcuts>()
-            .and_then(|set| set.0.as_ref());
-        let os = cx.platform_info().os;
-        let label = chord.map_or_else(
-            || crate::search::open_chord_label(os == gpui::OperatingSystem::Mac).to_owned(),
-            |key| key.unparse(os),
-        );
-        let reset_enabled = chord.is_some();
+        let (recording, rejection) = {
+            let state = interaction.read(cx);
+            (state.recording, state.rejection)
+        };
+        let label = search_shortcut_label(cx);
+        let reset_enabled = search_chord(cx).is_some();
         let start = interaction.downgrade();
         let finish = interaction.downgrade();
         let reset = interaction.downgrade();
@@ -82,18 +59,21 @@ impl RenderOnce for SearchShortcut {
                             .on_start(move |_, cx| {
                                 let _ = start.update(cx, |state, cx| {
                                     state.recording = true;
-                                    state.invalid = false;
+                                    state.rejection = None;
                                     cx.notify();
                                 });
                             })
-                            .on_record(move |key, _, cx| {
-                                let invalid = key.as_ref().is_some_and(|key| !can_record(key, cx));
-                                if !invalid && let Some(key) = key {
-                                    cx.set_global(WorkspaceShortcuts(Some(key)));
+                            .on_record(move |key, window, cx| {
+                                let mut rejection = None;
+                                if let Some(key) = key.as_ref() {
+                                    match validate_search_chord(key, cx) {
+                                        Ok(()) => apply_search_chord(Some(key), window, cx),
+                                        Err(reason) => rejection = Some(reason),
+                                    }
                                 }
                                 let _ = finish.update(cx, |state, cx| {
                                     state.recording = false;
-                                    state.invalid = invalid;
+                                    state.rejection = rejection;
                                     cx.notify();
                                 });
                             }),
@@ -105,8 +85,8 @@ impl RenderOnce for SearchShortcut {
                                 Button::new("settings-search-shortcut-reset", e2::RESET_DEFAULTS)
                                     .variant(ButtonVariant::Secondary)
                                     .disabled(!reset_enabled)
-                                    .on_click(move |_, cx| {
-                                        cx.set_global(WorkspaceShortcuts::default());
+                                    .on_click(move |window, cx| {
+                                        apply_search_chord(None, window, cx);
                                         let _ = reset.update(cx, |state, cx| {
                                             *state = RecorderInteraction::default();
                                             cx.notify();
@@ -115,14 +95,39 @@ impl RenderOnce for SearchShortcut {
                             ),
                     ),
             )
-            .when(invalid, |row| {
+            .when(rejection.is_some(), |row| {
+                let rejection = rejection.unwrap_or(ShortcutRejection::Invalid);
+                let message = match rejection {
+                    ShortcutRejection::Invalid => e2::SHORTCUT_RECORD_HINT.to_owned(),
+                    ShortcutRejection::Conflict => {
+                        LocalizedStr::new("settings.shortcut_conflict").to_owned()
+                    }
+                };
                 row.child(
                     div()
                         .text_size(px(typography::TEXT_MICRO_PX))
-                        .child(e2::SHORTCUT_RECORD_HINT),
+                        .child(message),
                 )
             })
     }
+}
+
+fn apply_search_chord(key: Option<&Keystroke>, window: &mut Window, cx: &mut App) {
+    let chord = key.map(serialize_chord);
+    if let Some(sink) = cx
+        .try_global::<ShortcutSink>()
+        .and_then(|sink| sink.0.clone())
+    {
+        let applied = sink
+            .update(cx, |shell, cx| {
+                shell.apply_search_shortcut(chord.clone(), window, cx);
+            })
+            .is_ok();
+        if applied {
+            return;
+        }
+    }
+    update_local_search_chord(key, cx);
 }
 
 const DARK_SURFACES: [(&str, LocalizedStr, u32); 7] = [

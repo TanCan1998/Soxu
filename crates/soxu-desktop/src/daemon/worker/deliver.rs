@@ -112,6 +112,50 @@ pub(crate) fn send_status(
     }
 }
 
+/// 断线失效状态的投递结果。
+pub(crate) enum InvalidationDelivery {
+    Delivered {
+        reconnect: bool,
+        /// 等许可期间收到的新请求，须在失效状态之后结案。
+        deferred_requests: Vec<String>,
+    },
+    Stop,
+}
+
+/// 先可靠送出断线后的非在线状态，保证旧会话结局到达前连接已失效。
+pub(crate) async fn invalidate_before_flush(
+    updates: &mpsc::Sender<DaemonUpdate>,
+    status: &DaemonStatus,
+    last_sent: &mut Option<DaemonStatus>,
+    commands: &mut mpsc::Receiver<WorkerCommand>,
+) -> InvalidationDelivery {
+    let mut reconnect = false;
+    let mut deferred_requests = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                Some(WorkerCommand::ReconnectNow) => reconnect = true,
+                Some(WorkerCommand::Shutdown) | None => return InvalidationDelivery::Stop,
+                Some(WorkerCommand::Request { request_id, .. }) => {
+                    deferred_requests.push(request_id);
+                }
+            },
+            permit = updates.reserve() => return match permit {
+                Ok(permit) => {
+                    permit.send(DaemonUpdate::Status(status.clone()));
+                    *last_sent = Some(status.clone());
+                    InvalidationDelivery::Delivered {
+                        reconnect,
+                        deferred_requests,
+                    }
+                }
+                Err(_) => InvalidationDelivery::Stop,
+            },
+        }
+    }
+}
+
 /// 终态投递结果。
 pub(crate) enum StatusDelivery {
     Delivered,

@@ -43,6 +43,10 @@ impl WorkbenchShell {
         context: Option<RequestContext>,
         cx: &mut Context<Self>,
     ) {
+        let quiet = matches!(
+            context,
+            Some(RequestContext::EnvironmentDiagnostics { periodic: true, .. })
+        ) || kind == PendingRequestKind::WorkspaceSymbols;
         let Some(connection) = &self.connection else {
             let summary = crate::i18n::LocalizedSource::from_localized(copy::DAEMON_THREAD_MISSING);
             let remediation =
@@ -50,9 +54,15 @@ impl WorkbenchShell {
             let error = crate::daemon::transport_error(summary.render(), remediation.render());
             let text = crate::i18n::LocalizedErrorText::new(summary.clone(), remediation.clone());
             self.on_request_failed_ui(kind, context, None, &error, &text, cx);
-            self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
+            if !quiet {
+                self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
+            }
             return;
         };
+        let command = crate::ui::commands::with_default_permission(
+            command,
+            self.preferences.current().default_perm_mode,
+        );
         match connection.request(command) {
             Ok(request_id) => {
                 self.requests.begin_with_context(request_id, kind, context);
@@ -65,7 +75,9 @@ impl WorkbenchShell {
                 let text =
                     crate::i18n::LocalizedErrorText::new(summary.clone(), remediation.clone());
                 self.on_request_failed_ui(kind, context, None, &actionable, &text, cx);
-                self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
+                if !quiet {
+                    self.push_error_toast_ui(kind.failure_title(), summary, remediation, cx);
+                }
             }
         }
     }

@@ -13,8 +13,13 @@ impl WorkbenchShell {
     ) {
         match update {
             DaemonUpdate::Snapshot { snapshot, status } => {
+                self.state.cancel_close_confirmation();
+                self.overlay_host
+                    .update(cx, |host, cx| host.begin_connection(cx));
+                self.state.right_panel.diff.reset_checkpoints();
                 self.daemon.status = status;
                 self.apply_authoritative_snapshot(snapshot, SnapshotSource::Handshake, window, cx);
+                self.request_environment_diagnostics(false, cx);
             }
             DaemonUpdate::Events { events, status } => {
                 let mut idle_sessions = Vec::new();
@@ -131,6 +136,7 @@ impl WorkbenchShell {
                 self.report_resolutions(resolutions, window, cx);
             }
         }
+        self.daemon.status.relocalize_error();
         if self.daemon.projection.has_snapshot() {
             self.daemon.status.counts = self.daemon.projection.counts();
         }

@@ -22,6 +22,7 @@ pub(in crate::shell) struct CommitData {
     /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
     pub error_source: Option<crate::i18n::LocalizedSource>,
     pub revision: u64,
+    pub execution: Option<(String, u64)>,
 }
 
 impl CommitData {
@@ -30,6 +31,9 @@ impl CommitData {
         workspace_id: &str,
         mut files: Vec<CommitFile>,
     ) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         let same_workspace = self.workspace_id.as_deref() == Some(workspace_id);
         if same_workspace {
             let deselected: BTreeSet<_> = self
@@ -52,7 +56,22 @@ impl CommitData {
         true
     }
 
+    pub(in crate::shell) fn sync_emoji_prefix(&mut self, enabled: bool) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
+        if self.draft.emoji_prefix == enabled {
+            return false;
+        }
+        self.draft.emoji_prefix = enabled;
+        self.invalidate();
+        true
+    }
+
     pub(in crate::shell) fn sync_text(&mut self, summary: &str, scope: &str, body: &str) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         if self.draft.summary == summary && self.draft.scope == scope && self.draft.body == body {
             return false;
         }
@@ -64,6 +83,9 @@ impl CommitData {
     }
 
     pub(in crate::shell) fn invalidate(&mut self) {
+        if self.execution.is_some() {
+            return;
+        }
         self.revision = self.revision.wrapping_add(1);
         self.preview = Load::Idle;
         self.error = None;
@@ -71,6 +93,9 @@ impl CommitData {
     }
 
     pub(in crate::shell) fn toggle(&mut self, path: &str) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         let Some(index) = self.draft.files.iter().position(|file| file.path == path) else {
             return false;
         };
@@ -92,10 +117,16 @@ impl CommitData {
     }
 
     pub(in crate::shell) fn can_preview(&self) -> bool {
-        self.workspace_id.is_some() && !self.preview.is_loading() && self.draft.can_submit()
+        self.execution.is_none()
+            && self.workspace_id.is_some()
+            && !self.preview.is_loading()
+            && self.draft.can_submit()
     }
 
     pub(in crate::shell) fn begin_preview(&mut self) {
+        if self.execution.is_some() {
+            return;
+        }
         self.invalidate();
         self.preview = Load::Loading;
     }
@@ -151,6 +182,7 @@ pub(in crate::shell) struct RewindData {
     /// `error` 的显式 UI 结构化来源；外部文本为 `None`。
     pub error_source: Option<crate::i18n::LocalizedSource>,
     pub revision: u64,
+    pub execution: Option<(String, u64)>,
     pub target_generation: u64,
     safety_id: String,
     acknowledged: Option<(String, String)>,
@@ -158,6 +190,9 @@ pub(in crate::shell) struct RewindData {
 
 impl RewindData {
     pub(in crate::shell) fn set_target(&mut self, target: Option<(&str, &str)>) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         let current = self.workspace_id.as_deref().zip(self.session_id.as_deref());
         if current == target {
             return false;
@@ -174,6 +209,9 @@ impl RewindData {
     }
 
     pub(in crate::shell) fn select(&mut self, id: &str) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         if self.selected.as_deref() == Some(id) {
             return false;
         }
@@ -183,6 +221,9 @@ impl RewindData {
     }
 
     pub(in crate::shell) fn set_scope(&mut self, scope: RewindScope) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         if self.scope == scope {
             return false;
         }
@@ -192,6 +233,9 @@ impl RewindData {
     }
 
     pub(in crate::shell) fn set_safety_id(&mut self, id: &str) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         if self.safety_id == id {
             return false;
         }
@@ -220,13 +264,17 @@ impl RewindData {
     }
 
     pub(in crate::shell) fn can_preview(&self) -> bool {
-        !self.preview.is_loading()
+        self.execution.is_none()
+            && !self.preview.is_loading()
             && self.workspace_id.is_some()
             && self.session_id.is_some()
             && self.action().is_some()
     }
 
     pub(in crate::shell) fn invalidate(&mut self) {
+        if self.execution.is_some() {
+            return;
+        }
         self.revision = self.revision.wrapping_add(1);
         self.preview = Load::Idle;
         self.acknowledged = None;
@@ -235,11 +283,17 @@ impl RewindData {
     }
 
     pub(in crate::shell) fn begin_preview(&mut self) {
+        if self.execution.is_some() {
+            return;
+        }
         self.invalidate();
         self.preview = Load::Loading;
     }
 
     pub(in crate::shell) fn acknowledge(&mut self) -> bool {
+        if self.execution.is_some() {
+            return false;
+        }
         let Some(plan) = self.preview.ready() else {
             return false;
         };

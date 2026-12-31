@@ -181,11 +181,15 @@ impl Session {
                 true
             }
             Ok(Err(error)) => {
-                self.status.last_error = Some(copy::daemon::request_send_failed(error));
+                self.status
+                    .set_error_source(copy::daemon::request_send_failed_source(error));
                 false
             }
             Err(_) => {
-                self.status.last_error = Some(copy::daemon::REQUEST_SEND_TIMEOUT.to_owned());
+                self.status
+                    .set_error_source(crate::i18n::LocalizedSource::from_localized(
+                        copy::daemon::REQUEST_SEND_TIMEOUT,
+                    ));
                 false
             }
         }

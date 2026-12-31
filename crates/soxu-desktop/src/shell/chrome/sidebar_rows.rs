@@ -160,7 +160,7 @@ pub(super) fn render_row(
                 .into_any_element()
         });
     }
-    if !menu_items(row, pinned).is_empty() {
+    if !menu_items(row, pinned, None).is_empty() {
         let weak_ctx = weak.clone();
         let row_ctx = row.clone();
         tree = tree.on_context_menu(move |position, window, cx| {

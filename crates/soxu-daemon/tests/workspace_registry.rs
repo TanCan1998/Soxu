@@ -16,10 +16,10 @@ use soxu_daemon::{DaemonState, FeatureGate, build_router};
 use soxu_protocol::{
     ActionableError, ClientHello, ClientKind, ClosePtyRequest, DaemonEvent, DaemonFeature,
     DaemonFeatureSet, ErrorCode, EventEnvelope, ListScriptsRequest, OpenPtyRequest, PtyCloseReason,
-    PtyCommandResult, PtySize, PtyWorkdirPolicy, RpcCommand, RpcRequest, RpcResponse,
-    RpcResultData, RunScriptRequest, ScriptCommandResult, ScriptId, ScriptUserArguments,
-    ServerHello, StateSnapshot, TurnLifecycleState, WorkspaceDiffBase, WorkspaceDiffRequest,
-    WorkspaceFileTreeRequest, WorkspaceSummary,
+    PtyCommandResult, PtySize, PtyWorkdirPolicy, ResizePtyRequest, RpcCommand, RpcRequest,
+    RpcResponse, RpcResultData, RunScriptRequest, ScriptCommandResult, ScriptId,
+    ScriptUserArguments, ServerHello, StateSnapshot, TurnLifecycleState, WorkspaceDiffBase,
+    WorkspaceDiffRequest, WorkspaceFileTreeRequest, WorkspaceSummary,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -998,7 +998,7 @@ async fn concurrent_open_keeps_one_row_and_consistent_snapshots() {
 // R1 阻断 6：仍挂活动对象时移除必须显式拒绝
 // ---------------------------------------------------------------------------
 
-/// 活动终端未关闭时，`ForgetWorkspace` 必须拒绝且不删行、不发事件。
+/// 活动终端未关闭时，`ForgetWorkspace` 必须拒绝且不删行、不发注册表变更事件。
 #[tokio::test]
 async fn forget_is_refused_while_a_terminal_is_live() {
     let fixture = RegistryFixture::new(vec![
@@ -1029,6 +1029,18 @@ async fn forget_is_refused_while_a_terminal_is_live() {
     };
 
     let head = fixture.state.latest_seq().expect("读取事件头");
+    // 确定性制造一条正常终端事件，避免回归依赖 shell 提示符的异步到达时机。
+    let resized = fixture
+        .rpc(
+            &mut ws,
+            "pty-resize",
+            RpcCommand::ResizePty(ResizePtyRequest {
+                pty_id: pty_id.clone(),
+                size: PtySize::new(100, 30).expect("合法尺寸"),
+            }),
+        )
+        .await;
+    assert!(resized.ok, "活动终端必须能调整尺寸：{resized:?}");
     let error = error_of(
         fixture
             .rpc(
@@ -1051,11 +1063,34 @@ async fn forget_is_refused_while_a_terminal_is_live() {
         (1, 1),
         "拒绝时不得删除任何行"
     );
-    assert_eq!(
-        fixture.state.latest_seq().expect("读取事件头"),
-        head,
-        "拒绝时不得下发任何事件"
-    );
+    // 终端输出可独立推进事件头。检查固定区间内的所有事件，不能因分页漏过注册表变更。
+    let end = fixture.state.latest_seq().expect("拒绝后的事件头");
+    assert!(end > head, "夹具必须产生正常的终端事件");
+    let mut cursor = head;
+    while cursor < end {
+        let RpcResultData::Events {
+            events, truncated, ..
+        } = fixture
+            .state
+            .catch_up_events(cursor, 64)
+            .expect("读取拒绝期间的事件页")
+        else {
+            panic!("期望事件页结果");
+        };
+        assert!(!truncated && !events.is_empty(), "事件区间必须完整可读");
+        for event in events {
+            assert_eq!(event.seq, cursor + 1, "不得漏检事件");
+            assert!(
+                matches!(event.payload, DaemonEvent::PtyActivity(_)),
+                "拒绝时只能出现独立的终端活动事件：{:?}",
+                event.payload
+            );
+            cursor = event.seq;
+            if cursor == end {
+                break;
+            }
+        }
+    }
 
     fixture
         .rpc(
@@ -1154,6 +1189,83 @@ async fn forget_is_refused_while_a_session_is_running() {
     );
     assert_eq!(fixture.counts(&mut ws, "counts-1").await, (1, 1));
     assert_eq!(fixture.state.latest_seq().expect("事件头"), head);
+}
+
+/// B5：ForgetWorkspace 注册事务直接广播的快照也必须移除原生会话 ID，
+/// 同时 SQLite 内部续接 ID 原样保留。
+#[tokio::test]
+async fn forget_workspace_broadcast_redacts_live_native_session_id_and_keeps_resume_id() {
+    let fixture = RegistryFixture::new(enabled()).await;
+    let mut ws = fixture.connect().await;
+    let opened = workspace_of(fixture.open(&mut ws, "open-1", &fixture.repo).await);
+    let native_id = "ccddeeff-1234-4234-8234-aabbccddeeff";
+    let mut session = workspace_session(
+        "session:archived-private",
+        &opened.workspace_id,
+        TurnLifecycleState::Running,
+        true,
+    );
+    session.native_session_id = Some(native_id.to_owned());
+    fixture
+        .state
+        .upsert_session(session.clone())
+        .expect("写入已归档原生会话");
+    let (mut live, _hello) = connect_ws(
+        fixture.addr,
+        ClientHello {
+            client_kind: ClientKind::Desktop,
+            client_version: "0.1.0".to_owned(),
+            protocol_version: soxu_protocol::PROTOCOL_VERSION,
+            after_seq: Some(fixture.state.latest_seq().expect("读取事件头")),
+            device_id: None,
+        },
+    )
+    .await;
+    let response = fixture
+        .rpc(
+            &mut live,
+            "forget-private",
+            RpcCommand::ForgetWorkspace {
+                workspace_id: opened.workspace_id.clone(),
+            },
+        )
+        .await;
+    assert!(response.ok, "移除必须成功：{response:?}");
+    let raw = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let text = next_text_frame(&mut live).await;
+            if serde_json::from_str::<EventEnvelope<DaemonEvent>>(&text)
+                .is_ok_and(|event| matches!(event.payload, DaemonEvent::SnapshotSynced(_)))
+            {
+                return text;
+            }
+        }
+    })
+    .await
+    .expect("必须收到 ForgetWorkspace 广播的实时快照");
+    assert!(
+        !raw.contains(native_id),
+        "实时广播不得泄漏原生会话 ID：{raw}"
+    );
+    let envelope: EventEnvelope<DaemonEvent> = serde_json::from_str(&raw).expect("解码实时快照");
+    let DaemonEvent::SnapshotSynced(snapshot) = envelope.payload else {
+        unreachable!("已筛选快照事件");
+    };
+    assert_eq!(snapshot.sessions.len(), 1);
+    assert!(
+        snapshot.sessions[0].native_session_id.is_none(),
+        "外部快照必须清空原生会话 ID"
+    );
+    let stored = soxu_daemon::SqliteStore::open(&fixture.data.join("soxu-daemon.db"))
+        .expect("重开持久库")
+        .get_session(&session.session_id)
+        .expect("读取内部会话")
+        .expect("已归档会话保留");
+    assert_eq!(
+        stored.native_session_id.as_deref(),
+        Some(native_id),
+        "SQLite 内部续接 ID 必须保留"
+    );
 }
 
 /// 允许面：已归档会话不再阻断移除——证明收窄口径后**真的能删**，

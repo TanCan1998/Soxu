@@ -5,7 +5,6 @@ use crate::i18n::text::shell as copy;
 
 #[path = "snapshot_sync_inputs.rs"]
 mod inputs;
-
 impl WorkbenchShell {
     /// 快照/事件到达后同步页签、左栏与检索目录（真实驱动，不做静态占位）。
     ///
@@ -168,6 +167,7 @@ impl WorkbenchShell {
             .adopt_persisted(&preferences);
         let previous_locale = self.i18n.active_locale().to_owned();
         let timestamp_format = preferences.timestamp_format;
+        crate::settings::install_keybindings(preferences.keybindings.as_ref(), cx);
         self.preferences
             .sync(preferences, window, cx, &mut self.i18n);
         if self.i18n.active_locale() != previous_locale {
@@ -182,6 +182,7 @@ impl WorkbenchShell {
     ///
     /// 不重建 `WorkbenchState`、输入控件实体或焦点栈；打开的浮层/模态保持原层。
     pub(super) fn on_locale_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.daemon.status.relocalize_error();
         if let Some(connection) = &self.connection {
             connection.set_locale(self.i18n.active_locale());
         }
@@ -244,6 +245,7 @@ impl WorkbenchShell {
 
     /// 发布各域的显示投影。必须在布局开始前通知，避免缓存仍回放上一帧。
     pub(super) fn sync_chrome(&mut self, cx: &mut Context<Self>) {
+        context_projection::reconcile_close_confirmation(self);
         if (self.state.reduce_motion || cx.reduce_motion())
             && let Some(transition) = self.theme_transition.take()
         {
@@ -311,7 +313,9 @@ impl WorkbenchShell {
                 })
                 .collect()
         });
+        let forget_reasons = context_projection::forget_reasons(self);
         self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.sync_forget_reasons(forget_reasons, cx);
             sidebar.sync(
                 &self.sidebar_rows,
                 self.state.density,
@@ -323,16 +327,22 @@ impl WorkbenchShell {
                 cx,
             );
         });
-        let context = overlays::data::OverlayContext {
+        let mut context = overlays::data::OverlayContext {
             connected: matches!(self.daemon.status.state, ConnectionState::Online),
-            diagnostics: self
-                .daemon
-                .status
-                .supports(DaemonFeature::EnvironmentDiagnostics),
+            can_reconnect: self
+                .connection
+                .as_ref()
+                .is_some_and(DaemonConnection::can_reconnect),
+            diagnostics: self.environment_diagnostics_available(),
             native_history: self
                 .daemon
                 .status
                 .supports(DaemonFeature::NativeHistoryListing),
+            git_write: self.daemon.status.supports(DaemonFeature::GitWrite),
+            native_history_actions: self
+                .daemon
+                .status
+                .supports(DaemonFeature::NativeHistoryActions),
             workspaces: snapshot
                 .iter()
                 .flat_map(|snapshot| snapshot.workspaces.iter())
@@ -384,10 +394,16 @@ impl WorkbenchShell {
             devices: snapshot
                 .map(|snapshot| snapshot.paired_devices.clone())
                 .unwrap_or_default(),
-            magpie_managed: self.overlay_host.read(cx).magpie_managed(),
-            available_clis: self.overlay_host.read(cx).available_clis(),
+            magpie_managed: self.current_magpie_mode(cx),
+            available_clis: if self.environment_diagnostics_available() {
+                self.overlay_host.read(cx).available_clis()
+            } else {
+                Vec::new()
+            },
             pairing_transport: self.state.pairing.mode,
+            ..Default::default()
         };
+        context_projection::attach_connection_context(&mut context, self);
         self.overlay_host
             .update(cx, |host, cx| host.sync_context(context, cx));
         self.overlay_host
@@ -395,6 +411,7 @@ impl WorkbenchShell {
         self.sync_overlay_data(cx);
         self.sync_statusbar(cx);
         self.sync_timeline_preferences_and_times(cx);
+        self.sync_symbol_search_state(cx);
     }
 
     /// 把偏好时间戳格式与当前会话消息时刻同步到时间线视图（纯内存投影）。
@@ -419,6 +436,21 @@ impl WorkbenchShell {
         });
     }
 
+    pub(super) fn environment_diagnostics_available(&self) -> bool {
+        self.daemon.status.state == ConnectionState::Online
+            && self
+                .daemon
+                .status
+                .supports(DaemonFeature::EnvironmentDiagnostics)
+    }
+
+    fn current_magpie_mode(&self, cx: &App) -> Option<bool> {
+        if !self.environment_diagnostics_available() {
+            return None;
+        }
+        self.overlay_host.read(cx).magpie_managed()
+    }
+
     pub(super) fn sync_statusbar(&self, cx: &mut Context<Self>) {
         let palette = theme_state::current(cx).palette();
         let online_devices = self.daemon.projection.snapshot().map_or(0, |snapshot| {
@@ -428,7 +460,7 @@ impl WorkbenchShell {
                 .filter(|device| device.online && !device.revoked)
                 .count()
         });
-        let magpie_managed = self.overlay_host.read(cx).magpie_managed();
+        let magpie_managed = self.current_magpie_mode(cx);
         self.statusbar.update(cx, |statusbar, cx| {
             statusbar.sync(
                 StatusbarState::new(

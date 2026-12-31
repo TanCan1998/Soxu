@@ -72,7 +72,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_CLOSE_WARNING,
         e2::SETTING_CLOSE_WARNING,
-        e2::PERSISTENCE_ONLY,
+        crate::i18n::LocalizedStr::new(crate::i18n::MsgKey::SettingsCloseWarningHint.as_str()),
         preferences.warn_uncommitted_on_close,
         move |_, window, cx| {
             patch_handler(&shell_warn, SettingsPatch::ToggleWarnUncommitted)(window, cx)
@@ -94,7 +94,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_COMMIT_EMOJI,
         e2::SETTING_COMMIT_EMOJI,
-        e2::PERSISTENCE_ONLY,
+        crate::i18n::LocalizedStr::new(crate::i18n::MsgKey::SettingsCommitEmojiHint.as_str()),
         preferences.commit_emoji_prefix,
         move |_, window, cx| {
             patch_handler(&shell_emoji, SettingsPatch::ToggleCommitEmojiPrefix)(window, cx)

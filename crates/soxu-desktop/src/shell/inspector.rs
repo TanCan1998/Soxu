@@ -66,6 +66,7 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
+                None,
                 crate::right_panel::DiffLoadState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::DIFF_UNAVAILABLE,
@@ -80,6 +81,7 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
+                None,
                 crate::right_panel::DiffLoadState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::NO_WORKSPACE,
@@ -95,6 +97,7 @@ impl WorkbenchShell {
             self.state.right_panel.diff.begin_list(None);
             self.state.right_panel.diff.fail_list(
                 &base,
+                None,
                 crate::right_panel::DiffLoadState::Localized(
                     crate::i18n::LocalizedErrorText::from_strs(
                         copy::CHECKPOINT_SESSION_REQUIRED,
@@ -107,10 +110,12 @@ impl WorkbenchShell {
         }
         let command =
             crate::daemon::inspector::workspace_diff_command(&workspace_id, &session_id, &base);
+        let generation = self.overlay_host.read(cx).connection_generation();
         let context = RequestContext::DiffList {
             workspace_id,
             session_id,
             base: base.clone(),
+            generation,
         };
         self.state.right_panel.diff.begin_list(None);
         if let Some(request_id) =
@@ -180,11 +185,13 @@ impl WorkbenchShell {
         }
         let command =
             crate::daemon::inspector::diff_review_command(&workspace_id, &session_id, &base, &path);
+        let generation = self.overlay_host.read(cx).connection_generation();
         let context = RequestContext::DiffReview {
             workspace_id,
             session_id,
             base: base.clone(),
             path: path.clone(),
+            generation,
         };
         if let Some(request_id) =
             self.send_inspector_request(PendingRequestKind::DiffReview, command, context, cx)
@@ -362,8 +369,40 @@ impl WorkbenchShell {
     ///
     /// 请求令牌只能挡住「同一工作区内的旧请求」；用户刚切换选中、新请求尚未发出时，
     /// 旧工作区的响应仍可能先到，因此必须再按**权威目标**兜一层，迟到响应不得覆盖新选择。
-    pub(super) fn context_is_stale(&self, context: &RequestContext) -> bool {
-        request_is_stale(context, self.active_workspace_id().as_deref())
+    pub(super) fn context_is_stale(&self, context: &RequestContext, cx: &gpui::App) -> bool {
+        if request_is_stale(context, self.active_workspace_id().as_deref()) {
+            return true;
+        }
+        let generation = self.overlay_host.read(cx).connection_generation();
+        match context {
+            RequestContext::GitOperationStatus { query, .. } => {
+                self.active_workspace_id().as_ref() != Some(&query.workspace_id)
+                    || (query.session_id.is_some()
+                        && self
+                            .active_workspace_session()
+                            .as_ref()
+                            .map(|(_, session)| session)
+                            != query.session_id.as_ref())
+                    || !self.overlay_host.read(cx).current_git_status(Some(context))
+            }
+            RequestContext::DiffList {
+                generation: request_generation,
+                ..
+            }
+            | RequestContext::DiffReview {
+                generation: request_generation,
+                ..
+            }
+            | RequestContext::CheckpointList {
+                generation: request_generation,
+                ..
+            }
+            | RequestContext::CheckpointCompare {
+                generation: request_generation,
+                ..
+            } => *request_generation != generation,
+            _ => false,
+        }
     }
 
     /// 把右栏请求失败写回视图状态（能力缺失 → 可执行降级，其余 → 失败）。
@@ -389,7 +428,7 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         use crate::daemon::inspector;
-        if self.context_is_stale(context) {
+        if self.context_is_stale(context, cx) {
             cx.notify();
             return;
         }
@@ -399,7 +438,10 @@ impl WorkbenchShell {
                     Some(text) => crate::right_panel::DiffLoadState::Localized(text.clone()),
                     None => inspector::diff_load_state(error),
                 };
-                self.state.right_panel.diff.fail_list(base, state);
+                self.state
+                    .right_panel
+                    .diff
+                    .fail_list(base, request_id, state);
             }
             RequestContext::DiffReview { base, path, .. } => {
                 let state = match source {

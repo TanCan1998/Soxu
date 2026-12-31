@@ -116,6 +116,7 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::Escape => {
+                self.cancel_close_confirmation();
                 let outcome = self.overlay.escape(ctx.catalog);
                 focus_effect(outcome)
             }
@@ -133,6 +134,7 @@ impl WorkbenchState {
                 Vec::new()
             }
             WorkbenchAction::DismissToast(id) => {
+                self.dismiss_close_confirmation(id);
                 self.toasts.dismiss(id);
                 Vec::new()
             }

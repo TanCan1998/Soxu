@@ -38,8 +38,8 @@ use soxu_protocol::{ContextUsageBand, PermissionTone};
 use crate::theme::gpui_colors::Palette;
 
 pub use autocomplete::{
-    Autocomplete, AutocompleteIndex, AutocompleteKind, AutocompleteTarget, compute,
-    compute_with_index,
+    Autocomplete, AutocompleteIndex, AutocompleteKind, AutocompleteTarget, SymbolSearchState,
+    compute, compute_with_index, hash_query,
 };
 pub use changes::{ActionSink, ChangeSummary, ComposerAction};
 pub use chips::AUTOCOMPLETE_MAX_ROWS;

@@ -24,7 +24,7 @@ use soxu_protocol::{
     FileTreeIncomplete, FixedDiffEndpoint, GitOperationId, GitPathChange, GitPathChangeKind,
     GitPlanBlocker, HandoffAnchorCard, HealthSnapshot, ListCheckpointsRequest,
     ListCheckpointsResult, PROTOCOL_VERSION, PairedDeviceSummary, PendingUserInputRequest,
-    ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary,
+    PermissionLevel, ProjectSummary, PtyCommand, PtyEvent, QueuedMessageItem, QuickChatSummary,
     ReadDiffReviewRequest, RewindActionScope, RewindPathPreview, RewindPlanPreview,
     RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcDomainCommand,
     RpcRequest, RpcResponse, RpcResultData, SafetyId, ScheduleEvent, ScheduleRunResult,
@@ -37,17 +37,25 @@ use soxu_protocol::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod discovery;
+pub mod git_write;
 mod native;
+mod native_context;
+mod native_history;
+mod native_projection;
+pub(crate) mod preferences;
+mod privacy;
 mod registry;
+mod symbols;
 mod worktrees;
+mod worktrees_manifest;
 
-pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest};
+pub use worktrees::{WorktreeAdmission, WorktreeAdmissionRequest, WorktreeCreationRequest};
 
 /// 默认本机 Magpie 配置目录探测（优先 `USERPROFILE`，未设置时取 `HOME`）。
 #[must_use]
@@ -115,7 +123,8 @@ struct DomainEventBus {
 
 impl DomainEventBus {
     /// 与 [`DaemonState::emit`] 完全同一条路径：同一把顺序锁、同一 `seq` 序列。
-    fn emit(&self, event: DaemonEvent) -> Result<EventEnvelope<DaemonEvent>, ActionableError> {
+    fn emit(&self, mut event: DaemonEvent) -> Result<EventEnvelope<DaemonEvent>, ActionableError> {
+        native_projection::redact_event(&mut event);
         let _order = self.order.lock().map_err(|_| lock_err("events"))?;
         let _scope = event_order_guard::scope();
         let envelope = self.store.append_event(&event).map_err(internal_err)?;
@@ -216,18 +225,18 @@ impl DomainServices {
 /// 准备 Git 操作状态目录（宿主数据目录下的 `git/`），返回其绝对路径。
 ///
 /// 只建目录本身，不创建任何记录或 index：目录必须在预览前已存在，
-/// 因为记录解析要求真实的独占目录（Linux 上还要求 `0700`）。
+/// 因为记录解析要求真实的独占目录（Unix 上还要求 `0700`）。
 fn prepare_git_state_dir(base: &Path) -> std::io::Result<PathBuf> {
     let dir = base.join(GIT_STATE_DIR_NAME);
     if dir.is_dir() {
         return Ok(dir);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
         std::fs::create_dir(&dir)?;
     }
@@ -312,13 +321,18 @@ mod event_order_guard {
     }
 }
 
-/// 供脚本 / 终端域在取自身锁之前自检：禁止在持有事件顺序锁时反向取锁。
+/// 域生命周期在取锁前自检。全局固定从生命周期进入事件顺序锁。
 pub(crate) fn assert_event_order_lock_not_held(what: &str) {
     debug_assert!(
         !event_order_guard::is_held(),
-        "{what} 不得在持有事件顺序锁时调用：order → lifecycle 会与脚本线程形成 ABBA 死锁"
+        "{what} 不得在持有事件顺序锁时获取生命周期锁"
     );
 }
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+type AutoCheckpointHook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+type AutoCheckpointDoneHook = Mutex<Option<Box<dyn FnOnce(bool) + Send>>>;
 
 /// 守护进程共享运行时核心。
 pub struct DaemonState {
@@ -333,8 +347,9 @@ pub struct DaemonState {
     /// 串行化忘记工作区与工作区依赖的准入。
     workspace_lifecycle: Mutex<()>,
     registry_probe: Arc<RegistryProbe>,
+    git_write_lock: Mutex<()>,
     worktree_admission_lock: tokio::sync::Mutex<()>,
-    worktree_ready: Mutex<BTreeMap<String, soxu_magpie::WorktreeDirectory>>,
+    worktree_lifecycle: Mutex<BTreeMap<String, worktrees::WorktreeLifecycle>>,
     daemon_fingerprint: String,
     magpie_detected: bool,
     require_auth_for_all: bool,
@@ -343,6 +358,38 @@ pub struct DaemonState {
     pty_backend: Arc<dyn PtyBackend>,
     data_dir: Option<PathBuf>,
     catch_up_probe: Arc<CatchUpProbe>,
+    #[cfg(test)]
+    snapshot_publish_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    auto_checkpoint_hook: AutoCheckpointHook,
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    auto_checkpoint_done_hook: AutoCheckpointDoneHook,
+    /// 测试注入：Git 写操作执行后的终态操作记录落盘强制失败。
+    #[cfg(test)]
+    fail_git_terminal_save: AtomicBool,
+    /// 测试注入：结构化提交发布阶段故障点（不影响生产默认路径）。
+    #[cfg(test)]
+    commit_publish_fault: Mutex<soxu_git::CommitPublishFault>,
+}
+
+/// 固定快照来源的代次：持有 Worktree 只读视图及全部内存目录锁，直到事件落入同一发布边界。
+pub(super) struct SnapshotGuard<'a> {
+    worktrees: worktrees::WorktreeSnapshot<'a>,
+    orchestrator: MutexGuard<'a, CoreOrchestrator>,
+    subagents: MutexGuard<'a, BTreeMap<String, SubagentSummary>>,
+    pending_inputs: MutexGuard<'a, BTreeMap<String, PendingUserInputRequest>>,
+}
+
+impl SnapshotGuard<'_> {
+    fn seed(&self) -> StateSnapshot {
+        StateSnapshot {
+            agents: self.orchestrator.agents().to_vec(),
+            models: self.orchestrator.models().to_vec(),
+            subagents: self.subagents.values().cloned().collect(),
+            pending_inputs: self.pending_inputs.values().cloned().collect(),
+            ..StateSnapshot::default()
+        }
+    }
 }
 
 /// 单轮维护最多执行的删除批数，防止异常超量时长时间占用维护窗口。
@@ -361,7 +408,7 @@ pub struct RetentionPassReport {
     pub batches: u32,
     /// `wal_checkpoint` 返回的 `(busy, log_frames, checkpointed_frames)`。
     pub checkpoint: Option<(i64, i64, i64)>,
-    /// 是否执行了显式磁盘回收。
+    /// 是否执行了磁盘回收（显式强制或阈值自动触发）。
     pub vacuumed: bool,
     /// 维护后的页级统计。
     pub stats: Option<StorageStats>,
@@ -652,8 +699,9 @@ impl DaemonState {
             discovery: discovery::DiscoverySources::default(),
             workspace_lifecycle: Mutex::new(()),
             registry_probe: Arc::new(RegistryProbe::default()),
+            git_write_lock: Mutex::new(()),
             worktree_admission_lock: tokio::sync::Mutex::new(()),
-            worktree_ready: Mutex::new(BTreeMap::new()),
+            worktree_lifecycle: Mutex::new(BTreeMap::new()),
             daemon_fingerprint,
             magpie_detected,
             require_auth_for_all,
@@ -662,6 +710,16 @@ impl DaemonState {
             pty_backend,
             data_dir: data_dir.map(Path::to_path_buf),
             catch_up_probe: Arc::new(CatchUpProbe::default()),
+            #[cfg(test)]
+            snapshot_publish_barrier: Mutex::new(None),
+            #[cfg(all(test, any(windows, target_os = "linux")))]
+            auto_checkpoint_hook: Mutex::new(None),
+            #[cfg(all(test, any(windows, target_os = "linux")))]
+            auto_checkpoint_done_hook: Mutex::new(None),
+            #[cfg(test)]
+            fail_git_terminal_save: AtomicBool::new(false),
+            #[cfg(test)]
+            commit_publish_fault: Mutex::new(soxu_git::CommitPublishFault::None),
         })
     }
 
@@ -744,7 +802,7 @@ impl DaemonState {
     }
 
     /// 一次完整的留存维护窗口：推进并发布 `P` → 分批删行 → `PASSIVE` checkpoint
-    /// →（显式开关）`VACUUM` 回收磁盘。
+    /// →（显式强制或空闲页阈值 + 冷却满足时）`VACUUM` 回收磁盘。
     ///
     /// 每批删除之间 `yield` 一次：单批 ≤ `batch_rows` 行，批间其他写入可以拿到连接锁，
     /// 避免一次大裁剪把事件追加挡在长事务后面。
@@ -799,6 +857,15 @@ impl DaemonState {
                 }
                 Err(error) => tracing::warn!(%error, "事件日志 VACUUM 回收失败"),
             }
+        } else if config.auto_vacuum {
+            match self.store.auto_vacuum_if_needed() {
+                Ok(Some(triple)) => {
+                    report.vacuumed = true;
+                    report.checkpoint = Some(triple);
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "事件日志自动 VACUUM 回收失败"),
+            }
         }
         match self.store.storage_stats() {
             Ok(stats) => report.stats = Some(stats),
@@ -829,7 +896,7 @@ impl DaemonState {
             .query_events_after(after_seq, limit)
             .map_err(internal_err)?;
         let latest = self.store.latest_seq().map_err(internal_err)?;
-        Ok((events, latest))
+        Ok((native_projection::redact_events(events), latest))
     }
 
     /// 构造 `CatchUpEvents` 的协议响应：事件 + 显式裁剪边界事实（#277）。
@@ -848,7 +915,7 @@ impl DaemonState {
         let latest_seq = self.store.latest_seq().map_err(internal_err)?;
         let truncated = page.truncated();
         Ok(RpcResultData::Events {
-            events: page.events,
+            events: native_projection::redact_events(page.events),
             latest_seq,
             earliest_seq: page.earliest_seq,
             clamped_from: page.clamped_from,
@@ -877,17 +944,124 @@ impl DaemonState {
         }
         self.store
             .query_events_after(after_seq, limit)
+            .map(native_projection::redact_events)
             .map_err(internal_err)
+    }
+
+    /// 固定锁序：Worktree 生命周期 → 编排器 → 子代理/待输入 → 事件顺序锁 → SQLite。
+    fn lock_snapshot(&self) -> Result<SnapshotGuard<'_>, ActionableError> {
+        let worktrees = self.worktree_snapshot()?;
+        let orchestrator = self
+            .orchestrator
+            .lock()
+            .map_err(|_| lock_err("orchestrator"))?;
+        let subagents = self.subagents.lock().map_err(|_| lock_err("subagents"))?;
+        let pending_inputs = self
+            .pending_inputs
+            .lock()
+            .map_err(|_| lock_err("pending_inputs"))?;
+        Ok(SnapshotGuard {
+            worktrees,
+            orchestrator,
+            subagents,
+            pending_inputs,
+        })
+    }
+
+    /// 在单一事件顺序边界内读取 SQLite、应用 Worktree 派生门禁与外部脱敏。
+    /// `append_event` 为真时同一临界区完成 `SnapshotSynced` 落盘与广播，序号绝不倒流。
+    fn read_snapshot_serialized(
+        &self,
+        snapshot_guard: &SnapshotGuard<'_>,
+        append_event: bool,
+    ) -> Result<(StateSnapshot, u64), ActionableError> {
+        let _order = self
+            .event_bus
+            .order
+            .lock()
+            .map_err(|_| lock_err("events"))?;
+        let _scope = event_order_guard::scope();
+        #[cfg(test)]
+        if let Some((entered, release)) = self
+            .snapshot_publish_barrier
+            .lock()
+            .ok()
+            .and_then(|hook| hook.clone())
+        {
+            entered.wait();
+            release.wait();
+        }
+        let (mut snapshot, head_seq) = self
+            .store
+            .snapshot_with_head(snapshot_guard.seed())
+            .map_err(internal_err)?;
+        snapshot_guard.worktrees.apply(&mut snapshot);
+        native_projection::redact_snapshot(&mut snapshot);
+        if append_event {
+            let envelope = self
+                .store
+                .append_event(&DaemonEvent::SnapshotSynced(snapshot.clone()))
+                .map_err(internal_err)?;
+            let _ = self.event_bus.tx.send(envelope);
+        }
+        Ok((snapshot, head_seq))
+    }
+
+    /// 目录刷新与完整快照共用同一串行发布边界。
+    pub(super) fn publish_snapshot_serialized(
+        &self,
+        snapshot_guard: SnapshotGuard<'_>,
+    ) -> Result<StateSnapshot, ActionableError> {
+        self.read_snapshot_serialized(&snapshot_guard, true)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_snapshot_publish_barrier(
+        &self,
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+    ) {
+        if let Ok(mut hook) = self.snapshot_publish_barrier.lock() {
+            *hook = Some((entered, release));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_snapshot_publish_barrier(&self) {
+        if let Ok(mut hook) = self.snapshot_publish_barrier.lock() {
+            *hook = None;
+        }
+    }
+
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    pub(super) fn install_auto_checkpoint_hooks(
+        &self,
+        before: impl FnOnce() + Send + 'static,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
+            *hook = Some(Box::new(before));
+        }
+        if let Ok(mut hook) = self.auto_checkpoint_done_hook.lock() {
+            *hook = Some(Box::new(done));
+        }
+    }
+
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    pub(super) fn clear_auto_checkpoint_hooks(&self) {
+        if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
+            *hook = None;
+        }
+        if let Ok(mut hook) = self.auto_checkpoint_done_hook.lock() {
+            *hook = None;
+        }
     }
 
     /// 握手时从同一个 SQLite 读事务确定快照与固定头部 `H`。
     pub fn snapshot_with_head(&self) -> Result<(StateSnapshot, u64), ActionableError> {
-        let (mut snapshot, head_seq) = self
-            .store
-            .snapshot_with_head(self.snapshot_seed()?)
-            .map_err(internal_err)?;
-        self.recheck_snapshot_worktrees(&mut snapshot)?;
-        Ok((snapshot, head_seq))
+        let snapshot_guard = self.lock_snapshot()?;
+        self.read_snapshot_serialized(&snapshot_guard, false)
     }
 
     /// 测试与诊断用：注入/解除「注册写事务在事件写入前失败」。
@@ -939,60 +1113,11 @@ impl DaemonState {
         self.snapshot_with_head().map(|(snapshot, _)| snapshot)
     }
 
-    fn recheck_snapshot_worktrees(
-        &self,
-        snapshot: &mut StateSnapshot,
-    ) -> Result<(), ActionableError> {
-        for workspace in &mut snapshot.workspaces {
-            if matches!(workspace.isolation, WorkspaceIsolation::Worktree { .. })
-                && !workspace.needs_recovery
-                && !self.worktree_directory_ready(&workspace.workspace_id)?
-            {
-                workspace.needs_recovery = true;
-                workspace.recovery_reason = Some("Worktree 需要重新通过宿主接入复核".to_owned());
-            }
-        }
-        Ok(())
-    }
-
     /// 心跳空闲判定只使用持久化快照，避免 Worktree 暂时不可用时周期任务重复失败。
     fn load_persisted_snapshot(&self) -> Result<StateSnapshot, ActionableError> {
-        self.store
-            .snapshot_with_head(self.snapshot_seed()?)
+        let snapshot_guard = self.lock_snapshot()?;
+        self.read_snapshot_serialized(&snapshot_guard, false)
             .map(|(snapshot, _)| snapshot)
-            .map_err(internal_err)
-    }
-
-    /// 先收集内存状态，避免在持有 SQLite 事务时再取编排器等运行态锁。
-    fn snapshot_seed(&self) -> Result<StateSnapshot, ActionableError> {
-        let (agents, models) = {
-            let orch = self
-                .orchestrator
-                .lock()
-                .map_err(|_| lock_err("orchestrator"))?;
-            (orch.agents().to_vec(), orch.models().to_vec())
-        };
-        let subagents = self
-            .subagents
-            .lock()
-            .map_err(|_| lock_err("subagents"))?
-            .values()
-            .cloned()
-            .collect();
-        let pending_inputs = self
-            .pending_inputs
-            .lock()
-            .map_err(|_| lock_err("pending_inputs"))?
-            .values()
-            .cloned()
-            .collect();
-        Ok(StateSnapshot {
-            agents,
-            models,
-            subagents,
-            pending_inputs,
-            ..StateSnapshot::default()
-        })
     }
 
     /// 校验远程设备 Bearer 令牌（含未吊销、存在性及空闲锁定超时检查）。
@@ -1213,14 +1338,12 @@ impl DaemonState {
             // 工作区注册写入口（#322）：两个 v1 加法命令，由 `workspace_registry` 能力位门控。
             RpcCommand::OpenWorkspace { path, label } => self.open_workspace(&path, label),
             RpcCommand::ForgetWorkspace { workspace_id } => self.forget_workspace(&workspace_id),
-            RpcCommand::ExecuteRewind(_)
-            | RpcCommand::ExecuteStructuredCommit(_)
-            | RpcCommand::GetGitOperationStatus(_) => Err(ActionableError::new(
-                ErrorCode::Unsupported,
-                "底层 Git 引擎尚未接入当前协议动作",
-                "当前请求未执行，工作树、暂存区和分支均未修改",
-                "请在守护进程接入相应 Git 能力后重试",
-            )),
+            RpcCommand::ExecuteRewind(ticket) => self.execute_rewind(ticket),
+            RpcCommand::ExecuteStructuredCommit(ticket) => self.execute_structured_commit(ticket),
+            RpcCommand::GetGitOperationStatus(query) => self.git_operation_status(query),
+            RpcCommand::ResumeNativeHistory(request) => self.resume_native_history(request),
+            RpcCommand::ForkNativeHistory(request) => self.fork_native_history(request),
+            RpcCommand::ListWorkspaceSymbols(request) => self.list_workspace_symbols(request),
             // M6 域命令：能力门控 → 工作区解析 → 1:1 转发三域服务（#150 接线）。
             // 折叠关系由 `RpcCommand::into_domain_command` 唯一给出，本层不解释任何字段。
             RpcCommand::ListScripts(_)
@@ -1295,7 +1418,12 @@ impl DaemonState {
                     agent_id: reconciled.agent_id,
                     model_id: reconciled.model,
                     thinking: reconciled.thinking,
-                    permission: reconciled.permission,
+                    // 不把客户端显式要求的未知权限静默切换成另一档，原生启动必须重新拒绝。
+                    permission: if self.native_turns.is_some() {
+                        permission.unwrap_or(PermissionLevel::ReadOnly)
+                    } else {
+                        reconciled.permission
+                    },
                     lifecycle: TurnLifecycleState::Idle,
                     bucket: WorkspaceBucket::Done,
                     archived: false,
@@ -1364,7 +1492,12 @@ impl DaemonState {
                     agent_id: reconciled.agent_id,
                     model_id: reconciled.model,
                     thinking: reconciled.thinking,
-                    permission: reconciled.permission,
+                    // 不把客户端显式要求的未知权限静默切换成另一档，原生启动必须重新拒绝。
+                    permission: if self.native_turns.is_some() {
+                        permission.unwrap_or(PermissionLevel::ReadOnly)
+                    } else {
+                        reconciled.permission
+                    },
                     lifecycle: TurnLifecycleState::Idle,
                     bucket: WorkspaceBucket::Done,
                     archived: false,
@@ -1522,7 +1655,7 @@ impl DaemonState {
                     .get_session(&session_id)
                     .map_err(internal_err)?
                     .ok_or_else(|| not_found_err("会话"))?;
-                let outcome = {
+                let mut outcome = {
                     let orch = self
                         .orchestrator
                         .lock()
@@ -1535,12 +1668,21 @@ impl DaemonState {
                         current_behavior: behavior,
                     })
                 };
+                if self.native_turns.is_some() {
+                    outcome
+                        .lost_controls
+                        .retain(|notice| notice.field != "permission");
+                }
                 if session.agent_id != outcome.agent_id {
                     session.native_session_id = None;
                 }
                 session.agent_id = outcome.agent_id;
                 session.model_id = outcome.model;
-                session.permission = outcome.permission;
+                session.permission = if self.native_turns.is_some() {
+                    permission.unwrap_or(session.permission)
+                } else {
+                    outcome.permission
+                };
                 session.thinking = outcome.thinking;
                 session.updated_at = Utc::now();
                 self.store.upsert_session(&session).map_err(internal_err)?;
@@ -1551,6 +1693,7 @@ impl DaemonState {
                         notices: outcome.lost_controls.clone(),
                     })?;
                 }
+                session.native_session_id = None;
                 Ok(RpcResultData::CapabilitiesSwitched {
                     session,
                     lost_controls: outcome.lost_controls,
@@ -1695,8 +1838,15 @@ impl DaemonState {
                 Ok(RpcResultData::SubagentDetached(detached_session))
             }
             RpcCommand::UpdatePreferences(prefs) => {
-                self.store.save_preferences(&prefs).map_err(internal_err)?;
-                self.emit(DaemonEvent::PreferencesChanged(prefs.clone()))?;
+                // 缺失 keybindings 保留已有值；显式空映射清空。
+                // 合并、偏好写入与事件落库共用串行事务，提交后才广播权威结果。
+                let prefs = self.event_bus.registry_transaction(|conn, envelopes| {
+                    let prefs =
+                        SqliteStore::write_preferences(conn, prefs).map_err(internal_err)?;
+                    let event = DaemonEvent::PreferencesChanged(prefs.clone());
+                    envelopes.push(SqliteStore::write_event(conn, &event).map_err(internal_err)?);
+                    Ok(prefs)
+                })?;
                 Ok(RpcResultData::PreferencesUpdated(prefs))
             }
             RpcCommand::CreatePairingOffer { transport } => {
@@ -1761,6 +1911,7 @@ impl DaemonState {
                         .lock()
                         .map_err(|_| lock_err("workspace_lifecycle"))?;
                     let root = self.resolve_workspace_root(&request.workspace_id)?;
+                    self.configure_script_preferences(&root)?;
                     Ok(RpcResultData::ManagedScript(
                         self.domain
                             .scripts
@@ -1795,6 +1946,10 @@ impl DaemonState {
                         .lock()
                         .map_err(|_| lock_err("workspace_lifecycle"))?;
                     let root = self.resolve_workspace_root(&request.workspace_id)?;
+                    let preferences = self.store.load_preferences().map_err(internal_err)?;
+                    self.domain
+                        .pty
+                        .set_shared_cargo_target_enabled(preferences.shared_cargo_target);
                     Ok(RpcResultData::ControlledPty(
                         self.domain
                             .pty
@@ -1812,6 +1967,18 @@ impl DaemonState {
                 )),
             },
         }
+    }
+
+    /// 把当前用户偏好投影到脚本执行器：命令默认超时与共享 Cargo 目标目录。
+    fn configure_script_preferences(&self, workspace_root: &Path) -> Result<(), ActionableError> {
+        let preferences = self.store.load_preferences().map_err(internal_err)?;
+        let timeout = preferences::effective_command_timeout(&preferences);
+        let shared = preferences::shared_cargo_target_dir(workspace_root, &preferences);
+        self.domain
+            .scripts
+            .runner()
+            .configure_defaults(Some(timeout), shared);
+        Ok(())
     }
 
     /// 调度域总门控：`Schedules` 与 `Heartbeats` 都未声明时整族命令拒绝。
@@ -1904,6 +2071,7 @@ impl DaemonState {
             ));
         }
         let state_directory = self.git_state_dir()?;
+        let plan_directory = state_directory.clone();
         let git_request = soxu_git::RewindPreviewRequest {
             workspace_id: request.workspace_id.clone(),
             session_id: request.session_id.clone(),
@@ -1924,6 +2092,7 @@ impl DaemonState {
             let blockers: Vec<GitPlanBlocker> = plan.blockers.iter().map(rewind_blocker).collect();
             return Err(git_blockers_conflict("Rewind", &blockers));
         }
+        git_write::store_rewind_plan(&plan_directory, &plan)?;
         Ok(RpcResultData::RewindPreviewed(rewind_plan_preview(&plan)))
     }
 
@@ -1943,6 +2112,7 @@ impl DaemonState {
             ));
         }
         let state_directory = self.git_state_dir()?;
+        let plan_directory = state_directory.clone();
         let paths: Vec<String> = request.selected_paths.clone();
         let plan = run_git_plane(move |runtime| {
             let probe = discover_git_probe()?;
@@ -1960,6 +2130,12 @@ impl DaemonState {
             let blockers: Vec<GitPlanBlocker> = plan.blockers.iter().map(commit_blocker).collect();
             return Err(git_blockers_conflict("结构化提交", &blockers));
         }
+        git_write::store_commit_plan(
+            &plan_directory,
+            &request.workspace_id,
+            &request.message,
+            &plan,
+        )?;
         Ok(RpcResultData::StructuredCommitPreviewed(
             commit_plan_preview(&plan, &request.workspace_id)?,
         ))
@@ -3891,7 +4067,12 @@ mod git_operation_tests {
             assert!(response.result.is_none());
             let error = response.error.expect("返回三要素错误");
             assert_eq!(error.code, ErrorCode::Unsupported, "{method}");
-            assert!(error.summary_zh.contains("尚未接入"));
+            assert!(
+                error.summary_zh.contains("未协商 受控 Git 写入")
+                    || error.summary_zh.contains("git_write"),
+                "{method}: {}",
+                error.summary_zh
+            );
             assert!(!error.impact_scope_zh.is_empty());
             assert!(!error.remediation_zh.is_empty());
         }

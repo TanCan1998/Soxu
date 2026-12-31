@@ -68,6 +68,7 @@ impl WorkbenchShell {
         let context = RequestContext::CheckpointList {
             workspace_id,
             session_id,
+            generation: self.overlay_host.read(cx).connection_generation(),
         };
         self.state
             .right_panel
@@ -120,6 +121,7 @@ impl WorkbenchShell {
         let context = RequestContext::CheckpointCompare {
             workspace_id,
             session_id,
+            generation: self.overlay_host.read(cx).connection_generation(),
             from: from.clone(),
             to: to.clone(),
         };

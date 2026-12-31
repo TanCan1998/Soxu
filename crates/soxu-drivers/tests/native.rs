@@ -197,6 +197,7 @@ async fn codex_streams_both_targets_and_preserves_unknown_telemetry() {
                 DriverEvent::Usage {
                     scope: UsageScope::Turn,
                     telemetry,
+                    ..
                 } => Some(telemetry),
                 _ => None,
             })
@@ -353,7 +354,7 @@ async fn pi_acknowledges_native_controls_including_abort_after_settled() {
     }
     assert!(events.iter().any(|event| matches!(
         event,
-        DriverEvent::Usage { scope: UsageScope::Context, telemetry }
+        DriverEvent::Usage { scope: UsageScope::Context, telemetry, .. }
             if telemetry.used_context_tokens == Some(123)
     )));
     assert_eq!(
@@ -571,6 +572,7 @@ fn assert_codex_turn(events: Vec<DriverEvent>, expected: &str) -> String {
             DriverEvent::Usage {
                 scope: UsageScope::Turn,
                 telemetry,
+                ..
             } => Some(telemetry),
             _ => None,
         })
@@ -615,6 +617,7 @@ async fn signed_in_codex_streams_both_targets() {
                     DriverEvent::Usage {
                         scope: UsageScope::Turn,
                         telemetry,
+                        ..
                     } => {
                         usage |=
                             telemetry.input_tokens.is_some() && telemetry.output_tokens.is_some();
@@ -1094,4 +1097,210 @@ async fn wait_for_finish(turn: &mut RunningTurn, kind: NativeCliKind) -> Outcome
         Ok(None) => panic!("{kind:?} 取消后事件流结束但没有终态"),
         Err(_) => panic!("{kind:?} 取消后 30s 内没有终态"),
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn static_scoop_resolution_preserves_argv_and_rejects_invalid_shims() {
+    use soxu_drivers::{resolve_executable, resolve_executable_in_path};
+    let scratch = Scratch::new();
+    let bin = scratch.dir("shims");
+    let installed = scratch.dir("installed with spaces").join("actual.exe");
+    fs::write(&installed, b"fixture").expect("真实目标夹具");
+    let wrapper = bin.join("codex.exe");
+    fs::write(&wrapper, b"not executed").expect("shim 夹具");
+    let path = std::env::join_paths([&bin]).expect("构造 PATH");
+    for target in [
+        format!("\"{}\"", installed.display()),
+        installed.display().to_string(),
+        "../installed with spaces/actual.exe".to_owned(),
+    ] {
+        fs::write(
+            wrapper.with_extension("shim"),
+            format!("path = {target}\r\nargs = --flag \"two words\"\r\n"),
+        )
+        .expect("写入 shim");
+        let result = resolve_executable_in_path("codex", Some(&path)).expect("解析 Scoop");
+        assert_eq!(
+            result.program(),
+            installed.canonicalize().expect("规范化目标")
+        );
+        assert_eq!(
+            result.prefix(),
+            [OsString::from("--flag"), OsString::from("two words")]
+        );
+        assert_eq!(
+            resolve_executable(&wrapper).expect("显式 EXE 同样解包"),
+            result
+        );
+    }
+    for invalid in [
+        "path = missing.exe",
+        "path = unknown.cmd",
+        "path = codex.exe",
+        "path = %PATH%/actual.exe",
+        "path = actual.exe\npath = other.exe",
+    ] {
+        fs::write(wrapper.with_extension("shim"), invalid).expect("错误 shim");
+        assert!(matches!(
+            resolve_executable(&wrapper),
+            Err(DriverError::ScriptShim | DriverError::BinaryNotFound)
+        ));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn static_resolution_rejects_shell_names_in_direct_and_wrapped_entries() {
+    use soxu_drivers::{resolve_executable, resolve_executable_in_path};
+
+    let scratch = Scratch::new();
+    let bin = scratch.dir("bin");
+    let path = std::env::join_paths([&bin]).expect("构造 PATH");
+    let outer = bin.join("outer.exe");
+    let inner = bin.join("inner.exe");
+    for wrapper in [&outer, &inner] {
+        fs::write(wrapper, b"fixture").expect("创建 shim 文件夹具");
+    }
+    fs::write(outer.with_extension("shim"), "path = inner.exe").expect("外层 shim");
+
+    for name in [
+        "tool.exe",
+        "CMD.EXE",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "MSHTA.EXE",
+        "rundll32.exe",
+        "regsvr32.exe",
+        "bash.exe",
+        "sh.exe",
+    ] {
+        let target = bin.join(name);
+        fs::write(&target, b"fixture").expect("创建同形目标夹具");
+        fs::write(inner.with_extension("shim"), format!("path = {name}")).expect("内层 shim");
+        fs::write(bin.join("wrapped.cmd"), format!(r#""%~dp0{name}" %*"#))
+            .expect("合法尾参的 CMD 包装器");
+
+        for (entry, result) in [
+            ("EXE", resolve_executable(&target)),
+            ("shim", resolve_executable(&outer)),
+            ("CMD", resolve_executable_in_path("wrapped", Some(&path))),
+        ] {
+            if name == "tool.exe" {
+                let resolved = result.expect("同形原生入口应放行");
+                assert_eq!(resolved.program(), target.canonicalize().expect("目标"));
+                assert!(resolved.prefix().is_empty());
+            } else {
+                assert!(
+                    matches!(result, Err(DriverError::ScriptShim)),
+                    "{entry}: {name}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn static_cmd_resolution_supports_npm_pnpm_and_exe_without_running_batch() {
+    use soxu_drivers::resolve_executable_in_path;
+    let scratch = Scratch::new();
+    let bin = scratch.dir("bin");
+    let node = scratch.dir("node");
+    let actual = node.join("node.exe");
+    fs::write(&actual, b"fixture").expect("Node 夹具");
+    let shims = scratch.dir("node-shim");
+    fs::write(shims.join("node.exe"), b"shim").expect("Node shim");
+    fs::write(
+        shims.join("node.shim"),
+        format!("path = \"{}\"", actual.display()),
+    )
+    .expect("静态 Node 目标");
+    let path = std::env::join_paths([&bin, &shims]).expect("构造 PATH");
+    for (name, body, entry) in [
+        (
+            "pi",
+            r#"@echo off
+node "%~dp0entry with space.js" %*"#,
+            "entry with space.js",
+        ),
+        (
+            "copilot",
+            r#"@SETLOCAL
+@IF EXIST "%~dp0\node.exe" (
+  "%~dp0\node.exe" "%~dp0\entry.mjs" %*
+) ELSE (
+  node %~dp0\entry.mjs %*
+)"#,
+            "entry.mjs",
+        ),
+        (
+            "qwen",
+            r#"@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\entry.cjs" %*"#,
+            "entry.cjs",
+        ),
+    ] {
+        fs::write(bin.join(entry), b"fixture").expect("JS 入口");
+        fs::write(bin.join(format!("{name}.cmd")), body).expect("CMD 包装器");
+        let resolved = resolve_executable_in_path(name, Some(&path)).expect("静态解析 CMD");
+        assert_eq!(
+            resolved.program(),
+            actual.canonicalize().expect("真实 Node")
+        );
+        assert_eq!(
+            resolved.prefix(),
+            [bin.join(entry)
+                .canonicalize()
+                .expect("静态 JS 目标")
+                .into_os_string()]
+        );
+    }
+    fs::write(bin.join("real.exe"), b"fixture").expect("原生目标");
+    fs::write(
+        bin.join("agy.cmd"),
+        r#"@echo off
+"%~dp0real.exe" %*"#,
+    )
+    .expect("EXE 包装器");
+    let resolved = resolve_executable_in_path("agy", Some(&path)).expect("EXE 解包");
+    assert_eq!(
+        resolved.program(),
+        bin.join("real.exe").canonicalize().expect("真实目标")
+    );
+    assert!(resolved.prefix().is_empty());
+    for invalid in [
+        r#"node "%~dp0missing.js" %*"#,
+        r#"node "%~dp0real.exe" %*"#,
+        r#"node "%~dp0entry.cjs" %* & echo unexpected"#,
+        r#"echo "%~dp0entry.cjs""#,
+    ] {
+        fs::write(bin.join("pi.cmd"), invalid).expect("无效包装器");
+        assert!(matches!(
+            resolve_executable_in_path("pi", Some(&path)),
+            Err(DriverError::ScriptShim | DriverError::BinaryNotFound)
+        ));
+    }
+    fs::write(bin.join("pi.cmd"), r#"node "%~dp0entry.cjs" %*"#).expect("本地 Node 包装器");
+    fs::write(bin.join("node.exe"), b"local").expect("同目录 Node");
+    let local = resolve_executable_in_path("pi", Some(&path)).expect("本地 Node 优先");
+    assert_eq!(
+        local.program(),
+        bin.join("node.exe").canonicalize().expect("同目录 Node")
+    );
 }

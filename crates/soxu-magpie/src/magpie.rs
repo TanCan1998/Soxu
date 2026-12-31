@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::{
     fs::{self, File},
     io::Read,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
 };
 
@@ -31,10 +32,58 @@ pub struct MagpieDiscovery {
     pub skill_config: RouteSummary<SkillRouteMode>,
 }
 
+/// 探活目标始终是回环地址。双栈通配监听有一个 IPv4 回退目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayProbeTarget {
+    pub primary: SocketAddr,
+    pub fallback: Option<SocketAddr>,
+}
+
+/// 仅解析回环、字面量 localhost 或本机通配监听，不查询 DNS。
+#[must_use]
+pub fn parse_loopback_gateway_addr(address: &str) -> Option<GatewayProbeTarget> {
+    let address = address.trim();
+    let address = address.strip_prefix("http://").unwrap_or(address);
+    let address = if let Some((host, port)) = address.split_once(':')
+        && host.eq_ignore_ascii_case("localhost")
+    {
+        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port.parse::<u16>().ok()?))
+    } else {
+        address.parse::<SocketAddr>().ok()?
+    };
+    if address.port() == 0 {
+        return None;
+    }
+    let (primary, fallback) = match address {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
+            (SocketAddr::from((Ipv4Addr::LOCALHOST, v4.port())), None)
+        }
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() && v6.scope_id() == 0 => (
+            SocketAddr::from((Ipv6Addr::LOCALHOST, v6.port())),
+            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, v6.port()))),
+        ),
+        address if address.ip().is_loopback() => (address, None),
+        _ => return None,
+    };
+    Some(GatewayProbeTarget { primary, fallback })
+}
+
 impl MagpieDiscovery {
-    pub(crate) fn inspect(directory: Option<&Path>, executable: ProbeStatus) -> Self {
-        let gateway_marker = read_metadata(directory, "gateway.json").map_or_else(
-            |status| status,
+    pub(crate) fn inspect(
+        directory: Option<&Path>,
+        executable: ProbeStatus,
+    ) -> (Self, Option<GatewayProbeTarget>) {
+        let gateway = read_metadata(directory, "gateway.json");
+        let gateway_address = gateway
+            .as_ref()
+            .ok()
+            .and_then(|value| value["addr"].as_str())
+            .and_then(parse_loopback_gateway_addr);
+        let gateway_marker = gateway.as_ref().map_or_else(
+            |status| *status,
             |value| {
                 if value["pid"].as_u64().is_some_and(|pid| pid > 0)
                     && nonempty_string(&value["addr"])
@@ -52,23 +101,26 @@ impl MagpieDiscovery {
             .map_or_else(|status| *status, |_| ProbeStatus::Available);
         let library_value = library.as_ref().ok();
 
-        Self {
-            executable,
-            gateway_marker,
-            library: library_status,
-            mcp_config: routes(
-                library_value,
-                library_status,
-                ("mcpHub", "mcp", "local"),
-                (McpRouteMode::Shared, McpRouteMode::Direct),
-            ),
-            skill_config: routes(
-                library_value,
-                library_status,
-                ("skillRouter", "skills", "direct"),
-                (SkillRouteMode::Routed, SkillRouteMode::Direct),
-            ),
-        }
+        (
+            Self {
+                executable,
+                gateway_marker,
+                library: library_status,
+                mcp_config: routes(
+                    library_value,
+                    library_status,
+                    ("mcpHub", "mcp", "local"),
+                    (McpRouteMode::Shared, McpRouteMode::Direct),
+                ),
+                skill_config: routes(
+                    library_value,
+                    library_status,
+                    ("skillRouter", "skills", "direct"),
+                    (SkillRouteMode::Routed, SkillRouteMode::Direct),
+                ),
+            },
+            gateway_address,
+        )
     }
 }
 

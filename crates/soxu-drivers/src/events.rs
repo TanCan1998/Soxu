@@ -8,10 +8,15 @@ use crate::NativeCliKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageScope {
+    /// 最近一次报告的上下文水位。
     Context,
+    /// 单次模型请求的增量。
     ModelStep,
+    /// 单次工具调用的报告，以原生工具 ID 标识。
     ToolCall,
+    /// 一次上游回合的增量，同一子进程可报告多次。
     Turn,
+    /// 当前子进程的总计，可覆盖其较细粒度的报告。
     Run,
 }
 
@@ -63,6 +68,7 @@ pub enum DriverEvent {
     },
     Usage {
         scope: UsageScope,
+        tool_id: Option<String>,
         telemetry: Box<Telemetry>,
     },
     ControlAck {
@@ -368,7 +374,7 @@ impl Decoder {
                 let output = number(&native["output_tokens"]);
                 let read = number(&native["cache_read_input_tokens"]);
                 let write = number(&native["cache_creation_input_tokens"]);
-                let total_input = sum(input, sum(read, write));
+                let total_input = sum(sum(input, read), write);
                 let claude = self.kind == NativeCliKind::ClaudeCode;
                 usage(
                     events,
@@ -446,9 +452,10 @@ impl Decoder {
             "text" => self.text(&part["text"], events),
             "tool_use" => {
                 let state = &part["state"];
+                let id = part.get("callID").unwrap_or(&part["id"]);
                 tool(
                     events,
-                    part.get("callID").unwrap_or(&part["id"]),
+                    id,
                     part["tool"].as_str(),
                     status(&state["status"]).is_some(),
                     status(&state["status"]),
@@ -458,14 +465,7 @@ impl Decoder {
                     .zip(number(&time["start"]))
                     .and_then(|(end, start)| end.checked_sub(start))
                 {
-                    usage(
-                        events,
-                        UsageScope::ToolCall,
-                        Telemetry {
-                            tool_duration_sec: Some(duration as f64 / 1000.0),
-                            ..Telemetry::default()
-                        },
-                    );
+                    tool_usage(events, id, duration as f64 / 1000.0);
                 }
             }
             "step_finish" => {
@@ -533,16 +533,9 @@ impl Decoder {
                         finished,
                         (finished && result.is_object()).then(|| result["error"].is_null()),
                     );
-                }
-                if finished && let Some(duration) = nonnegative(&data["duration_seconds"]) {
-                    usage(
-                        events,
-                        UsageScope::ToolCall,
-                        Telemetry {
-                            tool_duration_sec: Some(duration),
-                            ..Telemetry::default()
-                        },
-                    );
+                    if finished && let Some(duration) = nonnegative(&data["duration_seconds"]) {
+                        tool_usage(events, &id, duration);
+                    }
                 }
             }
             "result" => {
@@ -683,7 +676,10 @@ fn nonnegative(value: &Value) -> Option<f64> {
 }
 
 fn sum(left: Option<u64>, right: Option<u64>) -> Option<u64> {
-    left?.checked_add(right?)
+    (left.is_some() || right.is_some()).then(|| {
+        left.unwrap_or_default()
+            .saturating_add(right.unwrap_or_default())
+    })
 }
 
 fn ratio(numerator: Option<u64>, denominator: Option<u64>) -> Option<f64> {
@@ -704,7 +700,21 @@ fn usage(events: &mut Vec<DriverEvent>, scope: UsageScope, telemetry: Telemetry)
     if telemetry != Telemetry::default() {
         events.push(DriverEvent::Usage {
             scope,
+            tool_id: None,
             telemetry: Box::new(telemetry),
+        });
+    }
+}
+
+fn tool_usage(events: &mut Vec<DriverEvent>, id: &Value, duration: f64) {
+    if let Some(id) = string(id) {
+        events.push(DriverEvent::Usage {
+            scope: UsageScope::ToolCall,
+            tool_id: Some(id.to_owned()),
+            telemetry: Box::new(Telemetry {
+                tool_duration_sec: Some(duration),
+                ..Telemetry::default()
+            }),
         });
     }
 }

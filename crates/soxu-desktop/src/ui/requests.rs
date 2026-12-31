@@ -7,16 +7,15 @@
 //!   绝不把上一个请求的结局套到当前控件上；
 //! - 纯内存、无 I/O、无时钟，可在无 GPU 环境下完整单测。
 
+use crate::daemon::RequestOutcome;
 use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
-use std::collections::BTreeMap;
-
-use crate::daemon::RequestOutcome;
 use crate::right_panel::DiffBase;
 use crate::ui::interrupt::InterruptRequest;
 use soxu_protocol::{
     ActiveTurnBehavior, ApprovalResolutionKind, ComposerChip, PermissionLevel, QueuedMessageItem,
 };
+use std::collections::BTreeMap;
 
 /// 一次 UI 请求的语义种类（决定结局回到哪个控件、Toast 用什么标题）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -81,6 +80,12 @@ pub enum PendingRequestKind {
     EnvironmentDiagnostics,
     /// 本机原生 CLI 历史会话只读清单（#359 E2）。
     NativeHistory,
+    /// 工作区只读符号检索（输入舱 `#`，Phase 2-B）。
+    WorkspaceSymbols,
+    /// 原生会话恢复（Phase 2-B）。
+    NativeHistoryResume,
+    /// 原生会话分叉（Phase 2-B）。
+    NativeHistoryFork,
     /// 回退候选检查点清单（#359 E2，与 E1 的 `ListCheckpoints` 语义分开）。
     RewindCheckpoints,
     /// 回退计划预演（#359 E2）。
@@ -154,6 +159,11 @@ impl PendingRequestKind {
             Self::OpenWorkspace => e2::WORKSPACE_OPENED,
             Self::EnvironmentDiagnostics => e2::DIAGNOSTICS_REFRESHED,
             Self::NativeHistory => e2::HISTORY_LOADED,
+            Self::WorkspaceSymbols => {
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashTitle")
+            }
+            Self::NativeHistoryResume => crate::i18n::LocalizedStr::new("history.action_resumed"),
+            Self::NativeHistoryFork => crate::i18n::LocalizedStr::new("history.action_forked"),
             Self::RewindCheckpoints => e2::CHECKPOINTS_LOADED,
             Self::RewindPreview => e2::REWIND_PLAN_CREATED,
             Self::RewindExecute => e2::REWIND_EXECUTED,
@@ -202,6 +212,12 @@ impl PendingRequestKind {
             Self::OpenWorkspace => e2::WORKSPACE_OPEN_FAILED,
             Self::EnvironmentDiagnostics => e2::DIAGNOSTICS_REFRESH_FAILED,
             Self::NativeHistory => e2::HISTORY_LOAD_FAILED,
+            Self::WorkspaceSymbols => {
+                crate::i18n::LocalizedStr::new("composer.autocomplete.hashFailed")
+            }
+            Self::NativeHistoryResume | Self::NativeHistoryFork => {
+                crate::i18n::LocalizedStr::new("history.action_failed")
+            }
             Self::RewindCheckpoints => e2::CHECKPOINTS_LOAD_FAILED,
             Self::RewindPreview => e2::REWIND_PLAN_FAILED,
             Self::RewindExecute => e2::REWIND_EXECUTE_FAILED,
@@ -282,11 +298,12 @@ pub enum RequestContext {
     },
     /// 结构化提问请求。
     SubmitUserInput { request_id: String },
-    /// 工作区 Diff 清单：工作区/会话/基准三元组（陈旧响应回校验）。
+    /// 工作区 Diff 清单：工作区/会话/基准与握手代次（陈旧响应回校验）。
     DiffList {
         workspace_id: String,
         session_id: String,
         base: DiffBase,
+        generation: u64,
     },
     /// 单文件审阅：基准 + 路径（与 request_id 构成三元组）。
     DiffReview {
@@ -294,6 +311,7 @@ pub enum RequestContext {
         session_id: String,
         base: DiffBase,
         path: String,
+        generation: u64,
     },
     /// 目录清单：前缀（`""` 为根）。
     DirectoryListing {
@@ -304,11 +322,13 @@ pub enum RequestContext {
     CheckpointList {
         workspace_id: String,
         session_id: String,
+        generation: u64,
     },
     /// 检查点对比：端点 ID 对（陈旧响应回校验）。
     CheckpointCompare {
         workspace_id: String,
         session_id: String,
+        generation: u64,
         from: String,
         to: String,
     },
@@ -328,8 +348,21 @@ pub enum RequestContext {
     OpenWorkspace { path: String },
     /// 原生历史清单：发起时的过滤词（陈旧响应回校验）。
     NativeHistory { query: String },
-    /// 环境诊断（无参数，保留变体以便结局回填）。
-    EnvironmentDiagnostics,
+    /// 工作区符号检索：工作区、查询词与输入代次（陈旧响应回校验）。
+    WorkspaceSymbols {
+        workspace_id: String,
+        query: String,
+        generation: u64,
+    },
+    /// 原生历史动作：条目、动作种类与握手代次（陈旧响应回校验）。
+    NativeHistoryAction {
+        workspace_id: Option<String>,
+        entry_id: String,
+        action: NativeHistoryAction,
+        generation: u64,
+    },
+    /// 环境诊断：仅接受发起该请求的连接代次返回的结局。
+    EnvironmentDiagnostics { generation: u64, periodic: bool },
     /// 回退候选清单：工作区/会话二元组（陈旧响应回校验）。
     RewindCheckpoints {
         workspace_id: String,
@@ -342,12 +375,15 @@ pub enum RequestContext {
         session_id: String,
         action: soxu_protocol::RewindTargetAction,
         revision: u64,
+        generation: u64,
     },
     /// 回退执行：预演的 `operation_id` 与计划摘要（票据只能用于同一计划）。
     RewindExecute {
         workspace_id: String,
+        session_id: String,
         operation_id: String,
         plan_digest: String,
+        generation: u64,
     },
     /// 提交预演：发起时的消息与文件集合（计划只能回填给同一草稿）。
     CommitPreview {
@@ -355,18 +391,25 @@ pub enum RequestContext {
         message: String,
         selected_paths: Vec<String>,
         revision: u64,
+        generation: u64,
     },
     /// 提交执行：预演的 `operation_id` 与计划摘要。
     CommitExecute {
         workspace_id: String,
         operation_id: String,
         plan_digest: String,
+        generation: u64,
     },
     /// 按操作标识回查写入结果，不重发写操作。
-    GitOperationStatus(soxu_protocol::GitOperationStatusQuery),
+    GitOperationStatus {
+        query: soxu_protocol::GitOperationStatusQuery,
+        generation: u64,
+        revision: u64,
+    },
     /// 配对载荷：发起时的传输模式。
     PairingOffer {
         transport: soxu_protocol::PairingTransportMode,
+        generation: u64,
     },
     /// 手输认领：发起时的传输模式与凭据种类（不回显明文凭据）。
     ClaimPairing {
@@ -383,6 +426,15 @@ pub enum RequestContext {
     },
     /// 新建调度：发起时的工作区（结局只回填该工作区看板）。
     ScheduleCreate { workspace_id: String },
+}
+
+/// 原生历史写动作种类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NativeHistoryAction {
+    /// 原位恢复既有会话。
+    Resume,
+    /// 以新会话分叉。
+    Fork,
 }
 
 /// 认领凭据种类（只用于回执文案，不保存明文）。

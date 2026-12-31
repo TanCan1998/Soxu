@@ -64,7 +64,10 @@ impl Render for OverlayHost {
                             &settings::SettingsHooks {
                                 chrome: self.actions.clone(),
                                 shell: self.shell.clone(),
-                                diagnostics: self.inspector.diagnostics.ready(),
+                                diagnostics: &self.inspector.diagnostics,
+                                connected: self.context.connected,
+                                endpoint_loopback: self.context.endpoint_loopback,
+                                diagnostics_supported: self.context.diagnostics,
                                 devices: &self.context.devices,
                             },
                         )),
@@ -91,6 +94,7 @@ impl Render for OverlayHost {
                         ModalKind::Commit => commit::render(
                             &self.commit,
                             &self.fields,
+                            &self.context,
                             &palette,
                             &hooks,
                             viewport,
@@ -99,6 +103,7 @@ impl Render for OverlayHost {
                         ModalKind::Rewind => rewind::render(
                             &self.rewind,
                             &self.fields.rewind_safety,
+                            &self.context,
                             &palette,
                             &hooks,
                             viewport,
@@ -116,12 +121,9 @@ impl Render for OverlayHost {
                     // 引导面板自持焦点捕获与 `Esc` 跳过（不用 Dialog 动画帧，避免扰动壳层局部重绘）。
                     container.child(onboarding::render(
                         &self.onboarding,
-                        &self.context,
+                        (&self.context, &self.inspector.diagnostics),
                         &self.onboarding_focus,
-                        self.pairing
-                            .offer
-                            .ready()
-                            .map(|offer| offer.code.six_digit_code.as_str()),
+                        &self.pairing,
                         &hooks,
                         window,
                         cx,

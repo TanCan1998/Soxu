@@ -3,7 +3,7 @@
 use crate::NativeAssetGuard;
 use crate::native_assets::checked_directory;
 use anyhow::{Context, bail, ensure};
-use soxu_drivers::{NativeCliKind, NativeDriver};
+use soxu_drivers::{NativeCliKind, NativeDriver, resolve_executable, resolve_executable_in_path};
 #[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -57,6 +57,22 @@ pub fn configure(
     node: &Path,
 ) -> anyhow::Result<(NativeDriver, NativeAssetGuard)> {
     let program = trusted_program(program).context("Antigravity 原生入口不可用")?;
+    let driver = NativeDriver::with_program(NativeCliKind::Antigravity, program, [])?;
+    configure_driver(root, driver, node)
+}
+
+/// 已由宿主静态解包的入口仍须通过原生程序和隔离资产校验。
+pub fn configure_driver(
+    root: &Path,
+    driver: NativeDriver,
+    node: &Path,
+) -> anyhow::Result<(NativeDriver, NativeAssetGuard)> {
+    ensure!(
+        driver.prefix().is_empty(),
+        "Antigravity 原生入口不允许携带固定前缀参数"
+    );
+    let program = trusted_program(driver.program()).context("Antigravity 原生入口不可用")?;
+    let driver = NativeDriver::with_program(NativeCliKind::Antigravity, program, [])?;
     let node = trusted_program(node).context("Antigravity 钩子所需的原生 Node 入口不可用")?;
     let parent = root.parent().context("Antigravity 隔离目录缺少父目录")?;
     checked_directory(parent)?;
@@ -110,12 +126,9 @@ pub fn configure(
     verify_config_layout(&guard)?;
     guard.verify_launch_directory(&root.join("quick-chats"))?;
 
-    let mut driver = NativeDriver::with_program(
-        NativeCliKind::Antigravity,
-        program,
-        ["--agent".into(), AGENT.into()],
-    )?
-    .without_inherited_env();
+    let mut driver = driver
+        .with_arguments(["--agent".into(), AGENT.into()])
+        .without_inherited_env();
     for (key, relative) in [
         ("HOME", "home"),
         ("USERPROFILE", "home"),
@@ -199,14 +212,15 @@ pub(crate) fn quick_chat_directory(
 }
 
 pub fn node_program() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SOXU_AGY_NODE_EXE") {
-        return Some(path.into());
+    let resolved = if let Some(path) = std::env::var_os("SOXU_AGY_NODE_EXE") {
+        resolve_executable(Path::new(&path)).ok()?
+    } else {
+        resolve_executable_in_path("node", std::env::var_os("PATH").as_deref()).ok()?
+    };
+    if !resolved.prefix().is_empty() {
+        return None;
     }
-    let search = std::env::var_os("PATH")?;
-    let executable = if cfg!(windows) { "node.exe" } else { "node" };
-    std::env::split_paths(&search)
-        .map(|dir| dir.join(executable))
-        .find_map(|path| trusted_program(&path).ok())
+    trusted_program(resolved.program()).ok()
 }
 
 fn trusted_program(path: &Path) -> anyhow::Result<PathBuf> {
@@ -315,4 +329,31 @@ fn restrict_windows_root(root: &Path) -> anyhow::Result<()> {
         .status()?;
     ensure!(status.success(), "无法限制 Antigravity 隔离目录的访问权限");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_resolved_entry_with_prefix_before_creating_assets() {
+        let fixture = tempfile::TempDir::new().expect("隔离夹具");
+        let root = fixture.path().join("antigravity");
+        let entry = fixture.path().join("entry.cjs");
+        fs::write(&entry, b"// fixture").expect("JS 入口夹具");
+        let program = trusted_program(&std::env::current_exe().expect("测试程序"))
+            .expect("测试程序满足原生入口要求");
+        let driver = NativeDriver::with_program(
+            NativeCliKind::Antigravity,
+            program.clone(),
+            [entry.into_os_string()],
+        )
+        .expect("模拟解包后的原生程序和 JS 前缀");
+
+        let error = configure_driver(&root, driver, &program)
+            .err()
+            .expect("带前缀的入口必须被拒绝");
+        assert!(error.to_string().contains("固定前缀参数"));
+        assert!(!root.exists());
+    }
 }

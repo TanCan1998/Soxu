@@ -6,6 +6,7 @@ use crate::i18n::text::state as copy;
 impl WorkbenchState {
     /// 应用一条动作，返回需要壳层执行的副作用。
     pub fn dispatch(&mut self, action: WorkbenchAction, ctx: &ActionContext<'_>) -> Vec<Effect> {
+        self.reconcile_close_confirmation(ctx.connected, ctx.snapshot, ctx.now_ms);
         if !ctx.connected
             && matches!(
                 action,
@@ -38,6 +39,7 @@ impl WorkbenchState {
             | WorkbenchAction::ActivateSession(..)
             | WorkbenchAction::OpenTab(..)
             | WorkbenchAction::CloseTab(..)
+            | WorkbenchAction::CloseTabs(..)
             | WorkbenchAction::CloseActiveTab
             | WorkbenchAction::CycleTab(..)
             | WorkbenchAction::RefreshSnapshot => self.dispatch_navigation(action, ctx),

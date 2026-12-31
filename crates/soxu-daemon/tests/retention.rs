@@ -3,13 +3,15 @@
 //! 覆盖任务书 §6 的验收项：老库升级回填、`P-1/P/H/H+1`、追平收敛（钳制而非报错）、
 //! 删空后日志头继续递增、删行中途崩溃后幂等续删、磁盘回收需显式开关、关闭开关不删行，
 //! 以及 #211 的 payload 字节预算硬上限（允许突破最短保留时长、永不动最新一行）。
+//! 另覆盖阈值 + 冷却受控的自动 `VACUUM` 与显式开关覆盖语义。
 
 use chrono::Utc;
 use soxu_daemon::DaemonState;
 use soxu_daemon::store::{
     DEFAULT_EVENT_MAX_BYTES, DEFAULT_EVENT_MAX_ROWS, DEFAULT_EVENT_MIN_AGE_SECS,
-    EVENT_MAX_BYTES_ENV, EVENT_MAX_ROWS_ENV, EVENT_MIN_AGE_ENV, EVENT_RETENTION_ENV,
-    EVENT_VACUUM_ENV, RetentionConfig, SqliteStore,
+    DEFAULT_EVENT_VACUUM_COOLDOWN_SECS, DEFAULT_EVENT_VACUUM_MIN_FREELIST_PERCENT,
+    DEFAULT_EVENT_VACUUM_MIN_RECLAIMABLE_BYTES, EVENT_MAX_BYTES_ENV, EVENT_MAX_ROWS_ENV,
+    EVENT_MIN_AGE_ENV, EVENT_RETENTION_ENV, EVENT_VACUUM_ENV, RetentionConfig, SqliteStore,
 };
 use soxu_protocol::{ActionableError, DaemonEvent, ErrorCode, RpcResultData};
 use std::path::{Path, PathBuf};
@@ -47,6 +49,7 @@ fn aggressive() -> RetentionConfig {
         min_age: Duration::ZERO,
         batch_rows: 2,
         vacuum: false,
+        ..RetentionConfig::default()
     }
 }
 
@@ -60,6 +63,7 @@ fn byte_budget(max_bytes: u64, batch_rows: u32) -> RetentionConfig {
         min_age: Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS),
         batch_rows,
         vacuum: false,
+        ..RetentionConfig::default()
     }
 }
 
@@ -104,10 +108,27 @@ fn retention_config_reads_switch_tokens() {
         default.min_age,
         Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS)
     );
-    assert!(!default.vacuum, "磁盘回收缺省关闭");
+    assert!(!default.vacuum, "显式强制回收缺省关闭");
+    assert!(default.auto_vacuum, "自动阈值回收缺省开启");
+    assert_eq!(
+        default.vacuum_min_freelist_percent,
+        DEFAULT_EVENT_VACUUM_MIN_FREELIST_PERCENT
+    );
+    assert_eq!(
+        default.vacuum_min_reclaimable_bytes,
+        DEFAULT_EVENT_VACUUM_MIN_RECLAIMABLE_BYTES
+    );
+    assert_eq!(
+        default.vacuum_cooldown,
+        Duration::from_secs(DEFAULT_EVENT_VACUUM_COOLDOWN_SECS)
+    );
 
     let off = lookup(&[(EVENT_RETENTION_ENV, "off")]);
     assert!(!off.enabled);
+
+    let vacuum_off = lookup(&[(EVENT_VACUUM_ENV, "off")]);
+    assert!(!vacuum_off.vacuum, "显式关闭不进入强制模式");
+    assert!(!vacuum_off.auto_vacuum, "显式关闭必须禁用自动回收");
 
     let tuned = lookup(&[
         (EVENT_RETENTION_ENV, "on"),
@@ -121,6 +142,7 @@ fn retention_config_reads_switch_tokens() {
     assert_eq!(tuned.min_age, Duration::from_secs(60));
     assert_eq!(tuned.max_bytes, 2048);
     assert!(tuned.vacuum);
+    assert!(tuned.auto_vacuum);
 
     // `0` 是「关闭字节上限」而不是「保留 0 字节」。
     let byte_off = lookup(&[(EVENT_MAX_BYTES_ENV, "0")]);
@@ -359,6 +381,7 @@ fn catch_up_page_handles_fully_pruned_log() {
         min_age: Duration::ZERO,
         batch_rows: 2,
         vacuum: false,
+        ..RetentionConfig::default()
     };
     let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
     for marker in 0..4 {
@@ -511,6 +534,7 @@ fn disabled_retention_keeps_rows_and_bookkeeping() {
         min_age: Duration::ZERO,
         batch_rows: 2,
         vacuum: true,
+        ..RetentionConfig::default()
     };
     let store = SqliteStore::open_with_retention(&path, config).expect("打开数据库");
     for marker in 0..5 {
@@ -875,6 +899,7 @@ async fn daemon_pass_is_noop_when_disabled() {
         min_age: Duration::ZERO,
         batch_rows: 2,
         vacuum: true,
+        ..RetentionConfig::default()
     };
     seed(&dir.path().join("soxu-daemon.db"), config, 5);
 
@@ -887,4 +912,155 @@ async fn daemon_pass_is_noop_when_disabled() {
     assert!(!report.vacuumed);
     assert_eq!(report.checkpoint, None, "关闭时连 checkpoint 都不做");
     assert_eq!(state.retention_state().expect("留存诊断").row_count, 5);
+}
+
+/// 自动阈值回收测试配置：小数据量即可跨过占比与字节阈值，冷却窗口较长便于验证节流。
+fn auto_vacuum_config() -> RetentionConfig {
+    RetentionConfig {
+        enabled: true,
+        max_rows: 2,
+        max_bytes: DEFAULT_EVENT_MAX_BYTES,
+        min_age: Duration::ZERO,
+        batch_rows: 500,
+        vacuum: false,
+        auto_vacuum: true,
+        vacuum_min_freelist_percent: 20,
+        vacuum_min_reclaimable_bytes: 256 * 1024,
+        vacuum_cooldown: Duration::from_secs(3_600),
+    }
+}
+
+/// 长会话高频写入 + 批量裁剪后，维护窗口达到阈值应自动 `VACUUM` + `TRUNCATE`，
+/// 并使主库文件与 WAL 明显收缩；冷却期内不得重复执行全库重建。
+#[tokio::test]
+async fn auto_vacuum_triggers_on_freelist_threshold_and_respects_cooldown() {
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = auto_vacuum_config();
+    {
+        let store = SqliteStore::open_with_retention(&path, config).expect("打开种子库");
+        for _ in 0..200 {
+            store
+                .append_event(&bulky_event(16 * 1024))
+                .expect("追加事件");
+        }
+        store.wal_checkpoint_passive().expect("回填 WAL");
+    }
+    let before_db = file_len(&path);
+    let state =
+        DaemonState::open_with_retention(Some(dir.path()), "http://127.0.0.1:0", false, config)
+            .expect("打开守护进程状态");
+
+    let first = state.run_event_retention_pass().await.expect("首轮维护");
+    assert_eq!(first.deleted, 198, "批量裁剪应删除 198 行");
+    assert!(first.vacuumed, "空闲页达到阈值时应自动执行 VACUUM");
+    let stats = first.stats.expect("首轮维护后统计");
+    assert_eq!(stats.freelist_count, 0, "自动 VACUUM 后 freelist 应清零");
+    assert!(
+        stats.allocated_bytes() < before_db,
+        "自动 VACUUM 后主库分配空间应明显收缩：{} >= {}",
+        stats.allocated_bytes(),
+        before_db
+    );
+    assert!(
+        file_len(&path) < before_db,
+        "自动 VACUUM 后主库文件长度应小于裁剪前：{} >= {}",
+        file_len(&path),
+        before_db
+    );
+    assert_eq!(
+        file_len(&wal_path(&path)),
+        0,
+        "TRUNCATE checkpoint 后 WAL 应收缩到 0"
+    );
+
+    // 冷却期内再次写入并裁剪：阈值仍会达到，但不得重复执行 VACUUM。
+    {
+        let writer = SqliteStore::open_with_retention(&path, config).expect("打开写入连接");
+        for _ in 0..200 {
+            writer
+                .append_event(&bulky_event(16 * 1024))
+                .expect("追加事件");
+        }
+        writer.wal_checkpoint_passive().expect("回填 WAL");
+    }
+    let second = state.run_event_retention_pass().await.expect("第二轮维护");
+    assert!(second.deleted > 0, "第二轮应再次删除超量行");
+    assert!(!second.vacuumed, "冷却期内不得重复执行 VACUUM");
+    let stats = second.stats.expect("第二轮维护后统计");
+    assert!(
+        stats.freelist_count > 0,
+        "未执行 VACUUM 时删行仍进入 freelist"
+    );
+    assert!(
+        stats.reclaimable_bytes() >= config.vacuum_min_reclaimable_bytes,
+        "阈值本身仍满足，冷却才是阻止重复 VACUUM 的唯一原因"
+    );
+}
+
+/// 显式关闭自动回收后，即使 freelist 超过阈值也零执行。
+#[tokio::test]
+async fn auto_vacuum_disabled_never_executes() {
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = RetentionConfig {
+        auto_vacuum: false,
+        ..auto_vacuum_config()
+    };
+    {
+        let store = SqliteStore::open_with_retention(&path, config).expect("打开种子库");
+        for _ in 0..200 {
+            store
+                .append_event(&bulky_event(16 * 1024))
+                .expect("追加事件");
+        }
+        store.wal_checkpoint_passive().expect("回填 WAL");
+    }
+    let state =
+        DaemonState::open_with_retention(Some(dir.path()), "http://127.0.0.1:0", false, config)
+            .expect("打开守护进程状态");
+    let before_db = file_len(&path);
+    let report = state.run_event_retention_pass().await.expect("维护窗口");
+    assert!(report.deleted > 0, "留存裁剪仍应正常工作");
+    assert!(!report.vacuumed, "关闭自动回收时不得执行 VACUUM");
+    let stats = report.stats.expect("维护后统计");
+    assert!(
+        stats.freelist_count > 0,
+        "关闭自动回收后空闲页应留在 freelist"
+    );
+    assert!(
+        stats.reclaimable_bytes() >= config.vacuum_min_reclaimable_bytes,
+        "阈值已满足，未执行只因自动回收被禁用"
+    );
+    assert_eq!(
+        file_len(&path),
+        before_db,
+        "未执行 VACUUM 时主库文件长度不得变化"
+    );
+    assert!(
+        !state.retention_state().expect("留存诊断").vacuum,
+        "诊断应如实反映回收已禁用"
+    );
+}
+
+/// 显式开启语义保持：即使自动阈值配置为不可达，删行后仍执行强制回收。
+#[tokio::test]
+async fn explicit_vacuum_switch_forces_reclaim_below_auto_threshold() {
+    let dir = TempDir::new().expect("临时目录");
+    let path = dir.path().join("soxu-daemon.db");
+    let config = RetentionConfig {
+        vacuum: true,
+        vacuum_min_freelist_percent: 100,
+        vacuum_min_reclaimable_bytes: u64::MAX,
+        ..auto_vacuum_config()
+    };
+    seed(&path, config, 100);
+    let state =
+        DaemonState::open_with_retention(Some(dir.path()), "http://127.0.0.1:0", false, config)
+            .expect("打开守护进程状态");
+    let report = state.run_event_retention_pass().await.expect("维护窗口");
+    assert_eq!(report.deleted, 98);
+    assert!(report.vacuumed, "显式开启应忽略自动阈值直接回收");
+    let stats = report.stats.expect("维护后统计");
+    assert_eq!(stats.freelist_count, 0, "强制 VACUUM 后 freelist 应清零");
 }

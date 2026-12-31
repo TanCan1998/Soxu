@@ -2,34 +2,32 @@
 
 ## 当前阶段
 
-2026-12-29 盘点。当前主线工作是桌面端实机验收、UI 交互收口与资源治理。Wave U1–U5 已把 P0 视觉修复、四档毛玻璃材质与 Framed Paper、四栏比例/动效、时间线与输入舱/右栏交互、以及四视口×四材质自动化矩阵和 Windows 11 隔离实机帧探针冒烟收口；自动化结果不替代物理真机验收（见[波次证据](PROGRESS-ARCHIVE.md#2026-12-29)）。交付口径为 GPUI 程序预览，本地 r5 仅作证据，历史测量见[阶段快照](PROGRESS-ARCHIVE.md#2026-12-22)。
+2026-12-31 盘点。主线已完成 **Phase 0 → Phase 3-A** 全链路工程落地与独立审查合入（本地 `main` 已覆盖本地 Agent 检测与桌面自启、Magpie 动态模型同步、驱动分级权限与 Worktree `direct` MCP、桌面偏好与引导真实配对、协议 v1 增量契约、M3 受控 Git 写引擎、原生历史 Resume/Fork 与单代理容错、`#` 符号索引、快捷键持久化、终端扩展色/DECSTBM/备用屏、SQLite 阈值 VACUUM 治理及存量 `preview.rs` 拆分；全仓严格模式视觉卫生 `verify-gui-hygiene.ps1 -Strict` 345 文件 0 违例）。当前剩物理真机/跨平台验收与发版授权。历史 Wave U1–U5 证据见[波次证据](PROGRESS-ARCHIVE.md#2026-12-29)，阶段快照见[阶段快照](PROGRESS-ARCHIVE.md#2026-12-22)。
 
 ## 1. 里程碑总览
 
 | 里程碑 | 状态 | 关键交付 / 未闭合点 |
 | :--- | :--- | :--- |
-| **M0** 工程治理骨架 | ✅ | Rust 2024 + PWA 双端骨架；`.githooks`/`gitleaks`；三平台 Actions |
-| **M0.5** 设计系统 | ✅ | 纯黑 7 级海拔令牌；`MASTER.md` + 分页面规范；双端原型（`#4`） |
-| **M1** 协议与 Daemon 主干 | ✅ | RPC/WS `seq` 契约；SQLite WAL + `afterSeq` 追平；6 位码配对；CLI 闭环（`#5`–`#7`） |
-| **M2** Magpie 与 7 驱动 | 🟡 主体完成 | 双态发现；7 驱动；6 家只读对话；Pi Queue/Steer/Stop；剩 `direct` MCP、Antigravity 项目入口、非 Windows 真机、七代理全验收 |
-| **M3** Worktree 与提交引擎 | 🟡 主体完成 | 只读身份/清单/Diff、受控注册/检出、Checkpoint、Rewind 预览、结构化提交 C1–C3、`CompareCheckpoints`（`#226`）；剩 hooks/签名适配、`prune`/`repair` 写入口、`Execute*` 授权 |
-| **M4** 移动 PWA 与桌面底座 | ✅ | PWA 真实 WS、`rust-embed`、配对、13 组视口（`#126`）；GPUI 四栏壳层（`#125`）；静态/真实预览入口（`#241`/`#242`/`#264`/`#269`/`#276`） |
-| **M5** GPUI 核心视图 | 🟡 待实机验收 | 桌面壳、时间线、输入舱、设置及进程内写链路已接线。输入舱遥测与无障碍回归见 `#418`；`#424` 输入舱提示自动消退与补全同步、`#425` 终端 VT 背景色与下划线见[波次证据](PROGRESS-ARCHIVE.md#2026-12-27)；Wave U1–U5（`#429`/`#431`/`#434`/`#435`/`#439`/`#438` 与 U5 收口）完成交互还原、四档材质/Framed Paper、四栏比例/动效、`Skeleton` 接入 Gallery、四视口×四材质×双主题×双动效矩阵回归与 Windows 11 隔离实机帧探针冒烟，见[波次证据](PROGRESS-ARCHIVE.md#2026-12-29)。 |
-| **M6** 脚本/PTY/检索/调度 | 🟡 待发版授权 | Daemon 侧契约与实现齐备，[本地发版演练](PROGRESS-ARCHIVE.md#24-m6-d-发版-dry-run)已完成。不得标记为已发布。 |
-| **M7** 资源生命周期与留存 | ✅ | 采集/门禁、追平分页、PTY/脚本生命周期、事件留存双序号、端侧上限、1 GiB 字节预算（`#213`）；追平裁剪边界显式化（`#277`） |
-| **M8** 内存与进程硬收敛 | 🟡 收尾 | 已覆盖进程树、PTY 回收、固定与扩展负载、空态和只读连接采样；`#426` 已收敛端侧 `SessionRuntime` 长会话内存与壳层归档释放（见[波次证据](PROGRESS-ARCHIVE.md#2026-12-27)）。长会话实机与 PWA 验收见下方队列。 |
+| **M0** 工程治理骨架 | ✅ | Rust 2024 + PWA 双端骨架；`.githooks`/`gitleaks`；三平台 Actions；工作树完工/过期清理纪律 |
+| **M0.5** 设计系统 | ✅ | 纯黑 7 级海拔令牌；`MASTER.md` + 分页面规范；双端原型（`#4`）；全仓严格视觉卫生 0 违例 |
+| **M1** 协议与 Daemon 主干 | ✅ | RPC/WS `seq` 契约（含 12 项加法能力位、`NativeHistoryEntryId`、符号与快捷键契约）；SQLite WAL + `afterSeq`；6 位码配对 |
+| **M2** Magpie 与 7 驱动 | 🟡 待跨平台补验 | 双态发现、Windows `.shim`/`.cmd` 静解析、Magpie `/v1/models` 动态同步、驱动分级权限与遥测、`direct` MCP 复核门禁、原生历史 Resume/Fork 与单代理容错已落地；剩 Antigravity 项目入口、非 Windows 真机与七代理付费推理全验收 |
+| **M3** Worktree 与提交引擎 | 🟡 待跨平台补验 | 只读 Diff/Checkpoint、`ExecuteStructuredCommit`/`ExecuteRewind`/`GetGitOperationStatus`（写前原子 Intent、SafetyId、完整观察值防漂移、hooks fail-closed）与桌面能力解锁已落地；剩 `prune`/`repair` 写入口与 Linux/macOS CI 补证 |
+| **M4** 移动 PWA 与桌面底座 | ✅ | PWA 真实 WS、`rust-embed`、配对、快捷键偏好规范化；GPUI 四栏壳层、桌面自动拉起守护进程与环境诊断闭环 |
+| **M5** GPUI 核心视图 | 🟡 待物理真机验收 | 桌面设置偏好真实生效、Onboarding Step 3 真实配对与可达性校验、Diff Checkpoint 切换、`#` 符号弹窗、快捷键持久化分发、终端 256 色/真彩色/DECSTBM/备用屏及 `preview.rs` 拆分均已落地；仍待物理真机补验 |
+| **M6** 脚本/PTY/检索/调度 | 🟡 待发版授权 | Daemon 侧契约与实现齐备（含共享 Cargo Target 与命令超时偏好生效），[本地发版演练](PROGRESS-ARCHIVE.md#24-m6-d-发版-dry-run)已完成。不得标记为已发布。 |
+| **M7** 资源生命周期与留存 | ✅ | 追平分页、PTY/脚本生命周期、事件留存双序号、1 GiB 字节预算（`#213`）；空闲页阈值 + 冷却自动 SQLite `VACUUM` 治理已落地 |
+| **M8** 内存与进程硬收敛 | 🟡 收尾 | 进程树与 PTY 回收、端侧 `SessionRuntime` 长会话内存收敛（`#426`）与 SQLite 自动 VACUUM 已就绪；剩非空长会话与 PWA 长时实机观测 |
 
 ## 进行中与未闭合
 
-- #305、#307、#308、#309 保持开放。G2-B 的 `timestamp_format` 已由 `#438` 接入时间线真实渲染（仅设置页说明副标待清理）；`#422` 已把 `code_ligatures` 接入真实渲染，物理字形像素级效果及隔离实机字体矩阵待验。G3-A 已完成进程内五条写链路，真实长会话及人工操作验证待办。`#307` 已由 `#424` 补齐 `lost-controls` 提示 3.5s 自动消退定时与提交/迟到回执补全同步，仍缺原生中文 IME、读屏、Windows 原生 UIA 与人工实机。
-- #308 的 `ESC[J` 清屏与 8 列制表位已由 `#420` 补齐，背景色（40–47/100–107/49）与下划线（4/24）已由 `#425` 补齐；滚动区/全屏 TUI、256 色与真彩色、滚动保位实机证据仍缺，万行级 Diff 虚拟化与并排渲染已由 `#439` 落地，剩余 Checkpoint 候选与终端滚动区/真彩色。#403 的 P2 与较早波次未完项见[逐项证据](PROGRESS-ARCHIVE.md#25-进行中与未闭合)。
-- Wave U5（`#440`）自动化已落地 4 视口 × 4 材质 × 双主题 × 双动效矩阵的几何落位、空闲零重绘、`Entity::cached` 隔离与基础键盘/焦点守卫回归（`shell/tests/wave_u5_matrix.rs`），并完成 Windows 11 隔离实机 `SOXU_FRAME_LOG` 冒烟与 ADR-020。仍待人工/跨平台真机补验：原生中文 IME 候选窗、读屏与 Windows 原生 UIA、物理 90Hz+ 与物理字形连字、macOS/Linux `Blurred` 叠层及非 Windows 毛玻璃观感，不虚标为已验收。
-- M3 的 `ExecuteRewind`、`ExecuteStructuredCommit` 仍待开关、hooks、签名、崩溃恢复及 `prune`/`repair` 授权模型裁决。
+- 自动化门禁与 Windows 隔离实机已覆盖：本地 `main` 全仓 `check-all.ps1 -Full` 79 套件 1965 passed / 0 failed、移动端偏好单测 9/9、`verify-gui-hygiene.ps1 -Strict` 345 文件 0 违例，以及 12 项能力真实 `soxu-daemon` 端到端探活（Magpie 动态 28 模型、原生历史单代理容错与 `nh_` 句柄、`#` 符号索引）。
+- #305、#307、#308、#309 仍待人工/跨平台真机补验：Windows 11 原生中文 IME 候选窗、读屏与原生 UIA、物理 90Hz+ 高刷与物理字形连字、物理手机局域网扫码认领、macOS/Linux `Blurred` 叠层及 Linux 专属 Worktree/目录替换 CI 补证，不虚标为已验收。
 - #295 仍需用户确认版本、授权标签和配置发版凭据。保持暂停，禁止自行创建或推送标签。
-- #210 / #155 已由 `#426` 收敛端侧 `SessionRuntime` 内存上限与壳层归档清理释放，仍需非空长会话实机采样、PWA 长时观测与数据库空闲页、VACUUM 决策。#245 等待上游取消接口，禁止调大 grace。
+- #210 / #155 仍需非空长会话实机内存采样与 PWA 长时观测；#245 等待上游取消接口，禁止调大 grace。
 
 ## 下一步队列
 
-1. 按授权补验 P2-3 无障碍、Windows 原生 UIA、读屏、原生中文 IME、物理 90Hz+、物理字形连字及跨平台人工实机，分开记录自动化与人工证据。
-2. 按用户裁决推进剩余设置、M3 写授权和资源治理。跟踪 #295 与 #245 的外部条件。
-3. M2 补验 direct MCP、非 Windows 平台、Antigravity 项目入口和七驱动真实能力。
+1. 按授权补验 Windows 11 原生中文 IME、UIA/读屏、物理 90Hz+ 与代码连字、物理手机局域网扫码及 Linux/macOS 跨平台 CI。
+2. 跟踪 #295 发版授权、#245 上游取消接口与 M3 `prune`/`repair` 写入口规划。
+3. 补齐非空长会话与 PWA 长时内存实机观测记录。

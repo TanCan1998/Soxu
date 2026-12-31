@@ -108,6 +108,8 @@ fn closing_last_tab_keeps_state_consistent() {
     );
     assert_eq!(state.tabs.len(), 1);
     state.dispatch(WorkbenchAction::CloseActiveTab, &context);
+    assert!(!state.tabs.is_empty(), "未知工作区状态需确认");
+    state.dispatch(WorkbenchAction::CloseActiveTab, &context);
     assert!(state.tabs.is_empty());
     assert_eq!(state.tabs.active_id(), None);
 }
@@ -194,10 +196,15 @@ fn commit_and_rewind_modal_open_without_placeholder_warning() {
             state.toasts.latest().is_none(),
             "E2 已接真实预演与票据，打开模态不得再发占位警告"
         );
-        let reason = crate::modals::commit::git_write_blocker(kind)
-            .expect("协议没有 Git 写入能力位时必须禁用执行控件");
-        assert!(reason.contains("当前协议未声明 Git 写入能力"));
-        assert!(reason.contains("当前仅显示预览和门禁状态"));
+        let reason = crate::modals::commit::git_write_blocker(kind, true, false)
+            .expect("守护进程未声明 GitWrite 时必须禁用执行控件");
+        assert!(reason.contains("Git 写入能力"));
+        assert!(
+            crate::modals::commit::git_write_blocker(kind, false, false)
+                .expect("离线时必须禁用执行控件")
+                .contains("守护进程未连接")
+        );
+        assert!(crate::modals::commit::git_write_blocker(kind, true, true).is_none());
     }
 }
 

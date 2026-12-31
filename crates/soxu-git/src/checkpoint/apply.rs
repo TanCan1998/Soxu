@@ -36,6 +36,7 @@ const HARD_MAX_PATHS: usize = 10_000;
 const HARD_MAX_MAIN_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CONSUMPTION_BYTES: u64 = 1024 * 1024;
 const CONSUMPTION_MAGIC: &[u8] = b"SOXU-REWIND-CONSUMPTION\0";
+const CONSUMPTION_MAGIC_V2: &[u8] = b"SOXU-REWIND-CONSUMPTION-V2\0";
 const CONSUMPTION_PREFIX: &str = "rewind-consumed";
 /// Safety 捕获写入的主 index 备份文件名；只接受这个受控名。
 const MAIN_INDEX_BACKUP: &str = "main-index";
@@ -97,10 +98,47 @@ pub struct RewindPathResult {
 pub enum RewindApplyStatus {
     /// 每个动作都达到 Applied/Skipped，且 index 恢复（若有）已核实。
     Completed,
-    /// 至少一条动作失败或结果未知；必须按报告与 Safety 人工收口。
+    /// 至少一条动作失败/结果未知，或应用后 HEAD、主 index、仓库观察值发生漂移或无法复核；
+    /// 必须按报告与 Safety 人工收口，绝不谎报 Completed。
     PartialNeedsRecovery,
     /// 在任何工作树/index 写入之前被拒绝。
     FailedBeforeApply,
+}
+
+/// 应用后仓库级观察值的漂移类别；只携带固定脱敏类别，不包含路径或原始 Git 输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindObservationDrift {
+    /// 应用期间 HEAD 引用或 OID 发生变化。
+    HeadChanged,
+    /// 主 index 最终摘要与预期不符（非计划内恢复或恢复后被改变）。
+    IndexChanged,
+    /// 规范工作树根或 Git/公共目录路径发生变化。
+    RepositoryPathsChanged,
+    /// 目录身份发生变化（即使路径字符串相同）。
+    DirectoryIdentityChanged,
+    /// 平台能力描述变化。
+    PlatformChanged,
+    /// 仓库配置摘要变化。
+    ConfigurationChanged,
+    /// 应用后无法重新采集仓库观察值，HEAD 与主 index 终态未知。
+    Unverified,
+}
+
+impl RewindObservationDrift {
+    /// 固定脱敏详情短语，可安全写入操作记录或返回给宿主。
+    #[must_use]
+    pub const fn detail_zh(self) -> &'static str {
+        match self {
+            Self::HeadChanged => "HEAD 在应用期间发生变化",
+            Self::IndexChanged => "主 index 在应用期间发生变化",
+            Self::RepositoryPathsChanged => "仓库绑定目录路径在应用期间发生变化",
+            Self::DirectoryIdentityChanged => "仓库目录身份在应用期间发生变化",
+            Self::PlatformChanged => "仓库平台能力描述在应用期间发生变化",
+            Self::ConfigurationChanged => "仓库配置摘要在应用期间发生变化",
+            Self::Unverified => "应用后无法复核仓库观察值",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +168,9 @@ pub struct RewindApplyReport {
     pub head_after: Option<String>,
     pub index_digest_before: Option<String>,
     pub index_digest_after: Option<String>,
+    /// 应用后观察值漂移/未知的脱敏类别；非空时状态必为 `PartialNeedsRecovery`。
+    #[serde(default)]
+    pub observation_drift: Vec<RewindObservationDrift>,
     pub started_at: String,
     pub finished_at: String,
     pub detail: Option<String>,
@@ -194,6 +235,8 @@ pub enum RewindApplyStage {
     SafetyDurable,
     /// 单写者锁、执行期重核与仓库状态校验已通过，尚未写入任何路径。
     Rechecked,
+    /// 已执行全部路径动作，尚未最终复核仓库绑定。
+    Applied,
 }
 
 impl GitProbe {
@@ -345,7 +388,10 @@ async fn apply(
             },
         )
         .await?;
-    let consumed = read_consumptions(&state, &plan.operation_id)?;
+    let consumed = read_consumptions(&state, &plan.operation_id)?
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect::<Vec<_>>();
     let approval = match verify_rewind_approval(plan, &revalidated, ticket, &consumed, Utc::now()) {
         Ok(approval) => approval,
         Err(error) => return Err(reject(report, format!("授权校验未通过：{error}"))),
@@ -457,7 +503,7 @@ async fn apply(
         Ok(indexed) => indexed,
         Err(error) => return Err(reject(report, format!("无法枚举主 index：{error}"))),
     };
-    if let Err(error) = record_consumption(&state, &approval) {
+    if let Err(error) = record_consumption(&state, &approval, &safety.operation_id) {
         return Err(reject(report, format!("无法持久化授权消费：{error}")));
     }
     let context = ApplyContext {
@@ -476,6 +522,8 @@ async fn apply(
 
     let mut results: Vec<RewindPathResult> = Vec::new();
     let mut abort: Option<String> = None;
+    // 计划内 RestoreIndex 成功恢复并核实后的目标摘要；None 表示主 index 预期保持不变。
+    let mut expected_index_after: Option<Option<String>> = None;
     for (action_index, scope) in plan.actions.iter().enumerate() {
         if let Some(detail) = abort.as_deref() {
             push_remaining(scope, action_index, plan, &mut results, detail);
@@ -486,7 +534,15 @@ async fn apply(
                 worktree_action(&context, action_index, scope, plan, &mut results).await
             }
             RewindTargetAction::RestoreIndex { .. } => {
-                index_action(&context, action_index, scope, plan, &mut results).await
+                index_action(
+                    &context,
+                    action_index,
+                    scope,
+                    plan,
+                    &mut results,
+                    &mut expected_index_after,
+                )
+                .await
             }
         };
         if stop.is_some() {
@@ -494,33 +550,52 @@ async fn apply(
         }
     }
 
-    // 6) 现场复核：超时或中止后同样执行，绝不返回“已取消且未修改”。
-    match capture::observation(&context.git, context.root).await {
-        Ok(after) => {
-            report.head_after = head_oid(&after);
-            report.index_digest_after = after.index_digest.clone();
-            if report.head_after != report.head_before {
-                report.detail = Some("HEAD 在应用期间发生变化".to_owned());
-            }
-        }
-        Err(error) => {
-            report.detail = Some(format!("应用后无法复核仓库观察值：{error}"));
-        }
-    }
+    // 6) 现场复核：先完成逐路径观测，再对所有仓库绑定进行最终复核。
+    // 计划内 RestoreIndex 成功时，仅替换预期 index 摘要，其他绑定始终不变。
     for result in &mut results {
         if result.observed_after.is_none() {
             result.observed_after = Some(observe_after(&context, &result.path).await);
         }
     }
+    observe(RewindApplyStage::Applied);
+    match capture::observation(&context.git, context.root).await {
+        Ok(after) => {
+            report.head_after = head_oid(&after);
+            report.index_digest_after = after.index_digest.clone();
+            let expected_index =
+                expected_index_after.unwrap_or_else(|| report.index_digest_before.clone());
+            report.observation_drift = binding_drifts(&after, &plan.bindings, &expected_index);
+        }
+        Err(_) => {
+            report.head_after = None;
+            report.index_digest_after = None;
+            report
+                .observation_drift
+                .push(RewindObservationDrift::Unverified);
+        }
+    }
     report.paths = results;
     report.actions = summarize(plan, &report.paths);
-    report.status = if report.actions.iter().all(|action| {
+    let actions_clean = report.actions.iter().all(|action| {
         action.status == RewindApplyStatus::Completed && action.failed == 0 && action.unknown == 0
-    }) {
-        RewindApplyStatus::Completed
+    });
+    if actions_clean && report.observation_drift.is_empty() {
+        report.status = RewindApplyStatus::Completed;
     } else {
-        RewindApplyStatus::PartialNeedsRecovery
-    };
+        report.status = RewindApplyStatus::PartialNeedsRecovery;
+    }
+    if !report.observation_drift.is_empty() {
+        let drift = report
+            .observation_drift
+            .iter()
+            .map(|item| item.detail_zh())
+            .collect::<Vec<_>>()
+            .join("；");
+        report.detail = Some(match report.detail.take() {
+            Some(existing) => format!("{existing}；{drift}"),
+            None => drift,
+        });
+    }
     if let Some(detail) = abort {
         report.detail = Some(match report.detail {
             Some(existing) => format!("{existing}；{detail}"),
@@ -548,6 +623,7 @@ fn skeleton(plan: &RewindPlan, ticket: &RewindApprovalTicket) -> RewindApplyRepo
         head_after: None,
         index_digest_before: None,
         index_digest_after: None,
+        observation_drift: Vec::new(),
         started_at: stamp.clone(),
         finished_at: stamp,
         detail: None,
@@ -607,32 +683,43 @@ fn bindings_match(
     observation: &CheckpointObservation,
     bindings: &RewindPlanBindings,
 ) -> Result<(), String> {
-    if observation.worktree_root != bindings.worktree_root {
-        return Err("canonical 工作树根已变化".to_owned());
+    match binding_drifts(observation, bindings, &bindings.index_digest).first() {
+        Some(drift) => Err(drift.detail_zh().to_owned()),
+        None => Ok(()),
     }
-    if observation.git_dir != bindings.git_dir || observation.common_dir != bindings.common_dir {
-        return Err("工作树 Git 目录身份已变化".to_owned());
+}
+
+/// 写前与写后共享同一绑定矩阵；唯一可替换的期望值是批准的 index 恢复摘要。
+fn binding_drifts(
+    observation: &CheckpointObservation,
+    bindings: &RewindPlanBindings,
+    expected_index: &Option<String>,
+) -> Vec<RewindObservationDrift> {
+    use RewindObservationDrift as Drift;
+    let mut drifts = Vec::new();
+    if observation.worktree_root != bindings.worktree_root
+        || observation.git_dir != bindings.git_dir
+        || observation.common_dir != bindings.common_dir
+    {
+        drifts.push(Drift::RepositoryPathsChanged);
     }
     if observation.directory_identity != bindings.directory_identity {
-        return Err("工作树目录身份已变化".to_owned());
+        drifts.push(Drift::DirectoryIdentityChanged);
     }
     if observation.platform != bindings.platform {
-        return Err("平台能力描述已变化".to_owned());
+        drifts.push(Drift::PlatformChanged);
     }
     if observation.configuration_digest != bindings.configuration_digest {
-        return Err("仓库配置或 attributes/ignore 规则已变化".to_owned());
+        drifts.push(Drift::ConfigurationChanged);
     }
     let (head_ref, head) = split_head(&observation.head);
-    if head_ref != bindings.head_ref {
-        return Err("HEAD 引用已变化".to_owned());
+    if head_ref != bindings.head_ref || head != bindings.head_oid {
+        drifts.push(Drift::HeadChanged);
     }
-    if head != bindings.head_oid {
-        return Err("HEAD OID 已变化".to_owned());
+    if &observation.index_digest != expected_index {
+        drifts.push(Drift::IndexChanged);
     }
-    if observation.index_digest != bindings.index_digest {
-        return Err("主 index 摘要已变化".to_owned());
-    }
-    Ok(())
+    drifts
 }
 
 fn split_head(head: &[u8]) -> (Option<Vec<u8>>, Option<String>) {
@@ -657,7 +744,7 @@ fn consumption_label(operation_id: &str) -> String {
 fn read_consumptions(
     state: &Directory,
     operation_id: &str,
-) -> Result<Vec<RewindConsumption>, RewindApplyError> {
+) -> Result<Vec<(RewindConsumption, Option<String>)>, RewindApplyError> {
     let label = consumption_label(operation_id);
     match state.entry(Path::new(&label))? {
         Entry::Absent => Ok(Vec::new()),
@@ -670,10 +757,19 @@ fn read_consumptions(
     }
 }
 
-fn decode_consumptions(bytes: &[u8]) -> Result<Vec<RewindConsumption>, RewindApplyError> {
-    let body = bytes
-        .strip_prefix(CONSUMPTION_MAGIC)
-        .ok_or(RewindApplyError::Invalid("消费记录格式无效"))?;
+fn decode_consumptions(
+    bytes: &[u8],
+) -> Result<Vec<(RewindConsumption, Option<String>)>, RewindApplyError> {
+    let (body, has_safety) = if let Some(body) = bytes.strip_prefix(CONSUMPTION_MAGIC_V2) {
+        (body, true)
+    } else {
+        (
+            bytes
+                .strip_prefix(CONSUMPTION_MAGIC)
+                .ok_or(RewindApplyError::Invalid("消费记录格式无效"))?,
+            false,
+        )
+    };
     let mut reader = body;
     let count = take_number(&mut reader)?;
     if count > 64 {
@@ -681,11 +777,23 @@ fn decode_consumptions(bytes: &[u8]) -> Result<Vec<RewindConsumption>, RewindApp
     }
     let mut entries = Vec::new();
     for _ in 0..count {
-        entries.push(RewindConsumption {
+        let entry = RewindConsumption {
             operation_id: take_text(&mut reader)?,
             idempotency_key: take_text(&mut reader)?,
             approval_digest: take_text(&mut reader)?,
-        });
+        };
+        let safety = if has_safety {
+            let id = take_text(&mut reader)?;
+            if id.is_empty() {
+                None
+            } else {
+                validate_segment(&id).map_err(|_| RewindApplyError::Invalid("Safety 标识无效"))?;
+                Some(id)
+            }
+        } else {
+            None
+        };
+        entries.push((entry, safety));
     }
     if !reader.is_empty() {
         return Err(RewindApplyError::Invalid("消费记录存在多余字节"));
@@ -717,26 +825,45 @@ fn take_text(bytes: &mut &[u8]) -> Result<String, RewindApplyError> {
 fn record_consumption(
     state: &Directory,
     approval: &RewindApproval,
+    safety_id: &str,
 ) -> Result<(), RewindApplyError> {
     let mut entries = read_consumptions(state, &approval.operation_id)?;
     let consumption = approval.consumption();
-    if entries.iter().any(|entry| entry == &consumption) {
+    if entries.iter().any(|(entry, _)| entry == &consumption) {
         return Err(RewindApplyError::Invalid("授权票据已被消费"));
     }
-    entries.push(consumption);
-    let mut bytes = CONSUMPTION_MAGIC.to_vec();
+    entries.push((consumption, Some(safety_id.to_owned())));
+    let mut bytes = CONSUMPTION_MAGIC_V2.to_vec();
     bytes.extend_from_slice(&(entries.len() as u64).to_be_bytes());
-    for entry in &entries {
+    for (entry, safety) in &entries {
         for value in [
-            &entry.operation_id,
+            entry.operation_id.as_str(),
             &entry.idempotency_key,
             &entry.approval_digest,
+            safety.as_deref().unwrap_or(""),
         ] {
             bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
             bytes.extend_from_slice(value.as_bytes());
         }
     }
     write_state_payload(state, &consumption_label(&approval.operation_id), &bytes)
+}
+
+/// 查询已消费授权绑定的 durable Safety；旧格式没有 Safety 时返回 None。
+pub fn rewind_consumed_safety(
+    state_directory: &Path,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<Option<String>, RewindApplyError> {
+    validate_segment(operation_id).map_err(|_| RewindApplyError::Invalid("操作标识无效"))?;
+    let state = record::state_directory(state_directory)?;
+    Ok(read_consumptions(&state, operation_id)?
+        .into_iter()
+        .find_map(|(entry, safety)| {
+            (entry.operation_id == operation_id && entry.idempotency_key == idempotency_key)
+                .then_some(safety)
+                .flatten()
+        }))
 }
 
 /// 临时文件 → fsync → 原子替换 → 同步目录；中断只留上一个完整记录。
@@ -1320,6 +1447,7 @@ async fn index_action(
     scope: &RewindActionScope,
     plan: &RewindPlan,
     results: &mut Vec<RewindPathResult>,
+    expected_index_after: &mut Option<Option<String>>,
 ) -> Option<String> {
     let RewindTargetAction::RestoreIndex { safety_id } = &scope.action else {
         return Some("动作与恢复域不一致".to_owned());
@@ -1365,7 +1493,11 @@ async fn index_action(
     }
     let outcome = match write_index(context, backup.as_deref()) {
         Ok(()) => match main_index_digest(context).await {
-            Ok(current) if current == record.before.index_digest => Attempt::applied(None),
+            Ok(current) if current == record.before.index_digest => {
+                // 仅当计划内恢复已写入且复核一致时，才允许最终摘要偏离应用前的值。
+                *expected_index_after = Some(record.before.index_digest.clone());
+                Attempt::applied(None)
+            }
             Ok(_) => Attempt::failed("index 恢复后复核摘要不一致"),
             Err(detail) => Attempt::failed(detail),
         },
@@ -1564,6 +1696,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complete_binding_matrix_detects_directory_identity_and_other_drift() {
+        let original = CheckpointObservation {
+            worktree_root: PathBuf::from("fixture"),
+            git_dir: PathBuf::from("fixture/.git"),
+            common_dir: PathBuf::from("fixture/.git"),
+            directory_identity: vec!["original-id".to_owned()],
+            head: b"refs/heads/main\n\0oid".to_vec(),
+            index_digest: Some("index".to_owned()),
+            configuration_digest: "config".to_owned(),
+            platform: "platform".to_owned(),
+        };
+        let bindings = RewindPlanBindings {
+            worktree_root: original.worktree_root.clone(),
+            git_dir: original.git_dir.clone(),
+            common_dir: original.common_dir.clone(),
+            directory_identity: original.directory_identity.clone(),
+            head_ref: Some(b"refs/heads/main".to_vec()),
+            head_oid: Some("oid".to_owned()),
+            index_digest: original.index_digest.clone(),
+            configuration_digest: original.configuration_digest.clone(),
+            platform: original.platform.clone(),
+            policy_version: "fixture".to_owned(),
+        };
+        use RewindObservationDrift as D;
+        assert!(bindings_match(&original, &bindings).is_ok());
+        type DriftCase = (fn(&mut CheckpointObservation), D);
+        let cases: [DriftCase; 8] = [
+            (|o| o.worktree_root.push("new"), D::RepositoryPathsChanged),
+            (|o| o.git_dir.push("new"), D::RepositoryPathsChanged),
+            (|o| o.common_dir.push("new"), D::RepositoryPathsChanged),
+            (
+                |o| o.directory_identity[0] = "new-id".to_owned(),
+                D::DirectoryIdentityChanged,
+            ),
+            (|o| o.platform.push_str("new"), D::PlatformChanged),
+            (
+                |o| o.configuration_digest.push_str("new"),
+                D::ConfigurationChanged,
+            ),
+            (|o| o.head.push(b'x'), D::HeadChanged),
+            (
+                |o| o.index_digest = Some("restored".to_owned()),
+                D::IndexChanged,
+            ),
+        ];
+        for (mutate, expected) in cases {
+            let mut observation = original.clone();
+            mutate(&mut observation);
+            assert!(bindings_match(&observation, &bindings).is_err());
+            assert_eq!(
+                binding_drifts(&observation, &bindings, &bindings.index_digest),
+                [expected]
+            );
+        }
+        let mut restored = original;
+        restored.index_digest = Some("restored".to_owned());
+        assert!(binding_drifts(&restored, &bindings, &restored.index_digest).is_empty());
+        restored.directory_identity.push("another".to_owned());
+        assert_eq!(
+            binding_drifts(&restored, &bindings, &restored.index_digest),
+            [D::DirectoryIdentityChanged]
+        );
+    }
+
+    #[test]
     fn consumption_round_trip() {
         let entries = vec![RewindConsumption {
             operation_id: "op".to_owned(),
@@ -1582,7 +1779,10 @@ mod tests {
                 bytes.extend_from_slice(value.as_bytes());
             }
         }
-        assert_eq!(decode_consumptions(&bytes).expect("解码"), entries);
+        assert_eq!(
+            decode_consumptions(&bytes).expect("解码"),
+            vec![(entries[0].clone(), None)]
+        );
         assert!(decode_consumptions(b"SOXU-REWIND-CONSUMPTION\0").is_err());
     }
 

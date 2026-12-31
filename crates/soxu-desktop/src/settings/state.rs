@@ -63,6 +63,8 @@ pub enum SettingsPatch {
     ToggleLanRemote,
     /// 移动端空闲自动锁定（分钟）。
     RemoteIdleLock(u16),
+    /// 自定义搜索快捷键；`Some` 写入显式映射，`None` 显式清空为 `Some({})`。
+    SearchShortcut(Option<String>),
     /// 恢复全部默认设置。
     ResetAll,
 }
@@ -420,12 +422,28 @@ impl SettingsDialog {
                         REMOTE_IDLE_LOCK_CHOICES_MIN[0]
                     };
             }
+            SettingsPatch::SearchShortcut(chord) => match chord {
+                Some(chord) => {
+                    preferences
+                        .keybindings
+                        .get_or_insert_with(std::collections::BTreeMap::new)
+                        .insert(super::SEARCH_OPEN_ACTION.to_owned(), chord);
+                }
+                None => preferences.keybindings = Some(std::collections::BTreeMap::new()),
+            },
             SettingsPatch::ResetAll => {
                 let locale = preferences.locale.clone();
+                let had_custom_keybindings = preferences
+                    .keybindings
+                    .as_ref()
+                    .is_some_and(|bindings| !bindings.is_empty());
                 *preferences = SoxuPreferences {
                     locale,
                     ..SoxuPreferences::default()
                 };
+                if had_custom_keybindings {
+                    preferences.keybindings = Some(std::collections::BTreeMap::new());
+                }
             }
         }
     }

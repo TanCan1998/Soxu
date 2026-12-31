@@ -52,7 +52,9 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(chips_row(
         e2::SETTING_PERMISSION,
         e2::SETTING_PERMISSION,
-        Some(e2::PERSISTENCE_ONLY),
+        Some(crate::i18n::LocalizedStr::new(
+            crate::i18n::MsgKey::SettingsDefaultPermissionHint.as_str(),
+        )),
         &permission_chips,
         // 控件槽按内容取宽，限制胶囊组宽度才能给左侧说明和窄窗留出空间。
         Some(px(spacing::SPACE_8_PX * 8.0)),
@@ -86,7 +88,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
     rows.push(switch_row(
         e2::SETTING_REDACT_HOME,
         e2::SETTING_REDACT_HOME,
-        e2::PERSISTENCE_ONLY,
+        crate::i18n::LocalizedStr::new(crate::i18n::MsgKey::SettingsRedactHomeHint.as_str()),
         preferences.redact_home_path,
         move |_, window, cx| {
             patch_handler(&shell_redact, SettingsPatch::ToggleRedactHome)(window, cx)

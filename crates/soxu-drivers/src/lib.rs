@@ -3,14 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 mod events;
+mod executable;
 mod history;
 mod invocation;
 mod process;
 
 pub use events::{DriverEvent, Outcome, Telemetry, UsageScope};
+pub use executable::{ResolvedExecutable, resolve_executable, resolve_executable_in_path};
 pub use history::{HistoryEntry, HistoryListing, discover_history};
 pub use invocation::{
-    Capabilities, ControlSupport, Persistence, RunRequest, RunTarget, SessionMode,
+    Capabilities, ControlSupport, Persistence, RunPermission, RunRequest, RunTarget, SessionMode,
+    valid_model_id,
 };
 pub use process::{Control, DriverError, NativeDriver, RunningTurn, TurnControl};
 

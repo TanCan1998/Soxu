@@ -35,6 +35,7 @@ pub struct WorkbenchState {
     pub import_history_open: bool,
     /// 是否显示待处理收件箱。
     pub inbox_open: bool,
+    pub(super) pending_close: Option<super::close_warning::PendingClose>,
 }
 
 impl Default for WorkbenchState {
@@ -56,6 +57,7 @@ impl Default for WorkbenchState {
             pairing: crate::modals::PairingModal::default(),
             import_history_open: false,
             inbox_open: false,
+            pending_close: None,
         }
     }
 }

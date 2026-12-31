@@ -269,3 +269,42 @@ fn serializes_only_allowed_presence_and_sanitized_metadata() {
         result
     );
 }
+
+#[test]
+fn gateway_metadata_only_yields_loopback_probe_targets() {
+    let fixture = Fixture::new();
+    for (address, primary, fallback) in [
+        ("127.0.0.1:3425", "127.0.0.1:3425", None),
+        ("http://127.0.0.1:3425", "127.0.0.1:3425", None),
+        ("http://localhost:3425", "127.0.0.1:3425", None),
+        ("[::1]:3425", "[::1]:3425", None),
+        ("0.0.0.0:3425", "127.0.0.1:3425", None),
+        ("http://[::]:3425", "[::1]:3425", Some("127.0.0.1:3425")),
+    ] {
+        fixture.write(
+            "gateway.json",
+            &serde_json::json!({"addr": address, "pid": 1, "serves":"serve"}).to_string(),
+        );
+        let (_, target) = discover_environment_with_gateway(Some(&fixture.0), |_| None);
+        let target = target.expect("本机回环目标");
+        assert_eq!(target.primary.to_string(), primary);
+        assert_eq!(
+            target.fallback.map(|addr| addr.to_string()),
+            fallback.map(str::to_owned)
+        );
+    }
+    for address in [
+        "192.168.0.1:3425",
+        "10.0.0.1:3425",
+        "8.8.8.8:3425",
+        "[2001:db8::1]:3425",
+        "0.0.0.0:0",
+        "[::]:0",
+        "localhost:0",
+        "http://localhost:3425/path",
+        "http://user@localhost:3425",
+        "example.com:3425",
+    ] {
+        assert!(parse_loopback_gateway_addr(address).is_none(), "{address}");
+    }
+}

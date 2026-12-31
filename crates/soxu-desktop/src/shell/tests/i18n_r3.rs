@@ -426,6 +426,7 @@ fn local_inspector_transport_and_protocol_violation_errors_relocalize(cx: &mut T
                 workspace_id: "w".to_owned(),
                 session_id: "s1".to_owned(),
                 base,
+                generation: shell.overlay_host.read(cx).connection_generation(),
             };
             assert!(
                 shell

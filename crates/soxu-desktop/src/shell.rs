@@ -57,7 +57,9 @@ use soxu_ui::text_input::{TextField, TextField as FilterField, TextInputEvent};
 pub(crate) mod chrome;
 mod chrome_theme;
 mod composer_events;
+mod context_projection;
 mod daemon_events;
+pub(crate) mod diagnostics_controls;
 mod effects;
 mod helpers;
 mod host_impl;
@@ -65,23 +67,31 @@ mod inspector;
 mod inspector_results;
 #[cfg(test)]
 mod interrupt_refresh_tests;
+#[cfg(test)]
+mod keybinding_tests;
 mod keys;
 mod lifecycle;
 mod overlays;
+pub(crate) use overlays::data::Load;
+pub(crate) use overlays::inspector::{brand_icon, gateway_label, probe_label};
+pub(crate) use overlays::inspector_summary::redact_export_text;
 mod panels;
 #[cfg(test)]
 mod panels_tests;
+mod periodic_probe;
 #[cfg(test)]
 mod preferences_tests;
 mod quick_chat;
 mod render;
 mod request_results;
 mod requests_out;
+mod resolution_gate;
 mod runtime_frame;
 mod schedules;
 pub mod snapshot_events;
 mod snapshot_sync;
 mod subagents;
+mod symbol_search;
 mod terminal;
 #[cfg(test)]
 mod wave_b_tests;
@@ -148,6 +158,10 @@ pub struct WorkbenchShell {
     catalog: SearchCatalog,
     /// 只读符号目录（供输入舱 `#` 补全桥接）。
     symbol_catalog: crate::search::SymbolCatalog,
+    /// `#` 符号检索防抖/代次状态。
+    symbol_search: symbol_search::SymbolSearchRuntime,
+    /// 符号检索防抖任务（新查询覆盖旧任务即取消）。
+    symbol_search_task: Option<gpui::Task<()>>,
     /// 守护进程只读投影。
     daemon: DaemonViewState,
     /// 连接句柄；夹具预览路径为 `None`。
@@ -186,6 +200,8 @@ pub struct WorkbenchShell {
     theme_frame_pending: bool,
     /// 当前毫秒时钟（由定时器推进）。
     now_ms: u64,
+    /// 预览与普通测试夹具默认不启动周期探测。
+    periodic_probe_enabled: bool,
     /// 最近一帧的逻辑视口（宽, 高），供 reducer 判定窄屏与抽屉形态。
     last_viewport: (f32, f32),
     /// 最近测得的终端尺寸。布局缓存命中时无需重复测量。

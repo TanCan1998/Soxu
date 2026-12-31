@@ -781,6 +781,54 @@ mod linux {
         );
     }
 
+    #[tokio::test]
+    async fn queued_worktree_turn_is_preserved_when_manifest_changes_before_fifo_start() {
+        let fixture = Fixture::new();
+        let stub = NativeStub::new(fixture._temp.path());
+        let (rpc, workspace) = ready_native_worktree(&fixture, &stub).await;
+        let session = create_native_session(&rpc.state, &workspace.workspace_id, "codex");
+        let mut events = rpc.state.subscribe_events();
+        assert!(rpc.submit(&session.session_id, "hold").await.ok);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while stub.invocations().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("首轮进入等待");
+        let Some(RpcResultData::TurnSubmitted {
+            queued_id: Some(queue_id),
+            ..
+        }) = rpc.submit(&session.session_id, "FIFO 冲突").await.result
+        else {
+            panic!("排队")
+        };
+        fs::write(
+            fixture.target.join(WORKTREE_CONTEXT_FILE),
+            b"changed manifest",
+        )
+        .expect("篡改清单夹具");
+        fs::write(&stub.release, b"finish").expect("结束首轮");
+        wait_for_native_event(&mut events, |event| matches!(event, DaemonEvent::ErrorRaised { session_id: Some(id), error } if id == &session.session_id && error.code == ErrorCode::WorkspaceDamaged)).await;
+        assert_eq!(stub.invocations().len(), 1);
+        assert!(
+            rpc.state
+                .snapshot()
+                .expect("工作区快照")
+                .workspaces
+                .iter()
+                .any(|item| item.workspace_id == workspace.workspace_id && item.needs_recovery)
+        );
+        assert!(
+            rpc.call(RpcCommand::CancelQueuedTurn {
+                session_id: session.session_id,
+                queue_id
+            })
+            .await
+            .ok
+        );
+    }
+
     fn replace_worktree_directory(target: &Path) {
         fs::rename(target, target.with_extension("original")).expect("移走原工作树夹具");
         fs::create_dir(target).expect("以新目录替换工作树夹具");
@@ -944,5 +992,185 @@ mod linux {
                 .is_empty()
         );
         assert!(!fixture.target.join(WORKTREE_CONTEXT_FILE).exists());
+    }
+
+    fn update_worktree_preferences(
+        state: &DaemonState,
+        update: impl FnOnce(&mut soxu_protocol::SoxuPreferences),
+    ) {
+        let mut preferences = state.snapshot().expect("读取偏好快照").preferences;
+        update(&mut preferences);
+        assert!(
+            state
+                .handle_rpc(RpcRequest {
+                    request_id: "worktree-prefs".to_owned(),
+                    command: RpcCommand::UpdatePreferences(preferences),
+                })
+                .ok
+        );
+    }
+
+    #[tokio::test]
+    async fn production_create_worktree_uses_preferred_branch_and_central_location() {
+        let fixture = Fixture::new();
+        fixture.run(&["add", "--all"]);
+        fixture.run(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        let preferred_oid = fixture.run(&["rev-parse", "HEAD"]);
+        fixture.run(&["branch", "feature-default", "HEAD"]);
+        fs::write(fixture.repository.join("story.txt"), b"main-only\n").expect("写入主分支更新");
+        fixture.run(&["add", "--all"]);
+        fixture.run(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "main update",
+        ]);
+        let main_oid = fixture.run(&["rev-parse", "HEAD"]);
+        assert_ne!(preferred_oid, main_oid);
+
+        let root = fixture._temp.path().canonicalize().expect("规范夹具根");
+        let data_dir = root.join("daemon-data");
+        fs::create_dir(&data_dir).expect("创建守护进程数据目录");
+        let state = daemon_with_environment(
+            &fixture.repository,
+            Some(&data_dir),
+            EnvironmentMode::MagpieManaged,
+        );
+        update_worktree_preferences(&state, |preferences| {
+            preferences.default_branch = "feature-default".to_owned();
+            preferences.worktree_location = soxu_protocol::WorktreeLocationMode::Central;
+        });
+        let admission = state
+            .create_worktree(
+                &fixture.git,
+                &soxu_daemon::state::WorktreeCreationRequest {
+                    state_root: &fixture.registration,
+                    request_id: "created-central",
+                    project_id: "test-project",
+                    target_name: "created-central",
+                    branch_ref: "refs/heads/soxu/created-central",
+                    environment_mode: EnvironmentMode::MagpieManaged,
+                    magpie_config_dir: Some(&fixture.magpie),
+                },
+                workspace(),
+            )
+            .await
+            .expect("生产创建 Worktree");
+        let WorktreeAdmission::Ready {
+            workspace: created,
+            context: WorktreeContext::Prepared { .. },
+        } = admission
+        else {
+            panic!("生产创建应完成接入并准备路由");
+        };
+        let expected_target = data_dir.join("worktrees").join("created-central");
+        assert_eq!(PathBuf::from(&created.display_path), expected_target);
+        assert_eq!(
+            created.isolation,
+            WorkspaceIsolation::Worktree {
+                branch: "soxu/created-central".to_owned(),
+                base_ref: preferred_oid.clone(),
+            }
+        );
+        assert_eq!(
+            fs::read(expected_target.join("story.txt")).expect("读取检出文件"),
+            b"line\r\n",
+            "应按偏好默认分支而非 HEAD 创建"
+        );
+        let intent = fs::read(
+            fixture
+                .registration
+                .join("intents")
+                .join("created-central.intent"),
+        )
+        .expect("读取注册意图");
+        assert!(
+            intent
+                .windows(preferred_oid.len())
+                .any(|window| window == preferred_oid.as_bytes()),
+            "注册意图应绑定偏好分支提交"
+        );
+    }
+
+    #[tokio::test]
+    async fn production_create_worktree_supports_sibling_location() {
+        let fixture = Fixture::new();
+        fixture.run(&["add", "--all"]);
+        fixture.run(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        let base_oid = fixture.run(&["rev-parse", "HEAD"]);
+        let external = tempfile::tempdir().expect("外部状态根");
+        let external_root = external.path().canonicalize().expect("规范外部根");
+        let registration = external_root.join("registration");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&registration)
+            .expect("创建私有注册目录");
+        let data_dir = external_root.join("data");
+        fs::create_dir(&data_dir).expect("创建数据目录");
+        let state = daemon_with_environment(
+            &fixture.repository,
+            Some(&data_dir),
+            EnvironmentMode::MagpieManaged,
+        );
+        update_worktree_preferences(&state, |preferences| {
+            preferences.default_branch = "main".to_owned();
+            preferences.worktree_location = soxu_protocol::WorktreeLocationMode::Sibling;
+        });
+        let admission = state
+            .create_worktree(
+                &fixture.git,
+                &soxu_daemon::state::WorktreeCreationRequest {
+                    state_root: &registration,
+                    request_id: "created-sibling",
+                    project_id: "test-project",
+                    target_name: "created-sibling",
+                    branch_ref: "refs/heads/soxu/created-sibling",
+                    environment_mode: EnvironmentMode::MagpieManaged,
+                    magpie_config_dir: Some(&fixture.magpie),
+                },
+                workspace(),
+            )
+            .await
+            .expect("Sibling 模式生产创建 Worktree");
+        let WorktreeAdmission::Ready {
+            workspace: created,
+            context: WorktreeContext::Prepared { .. },
+        } = admission
+        else {
+            panic!("Sibling 模式应完成接入并准备路由");
+        };
+        let expected_target = fixture
+            .repository
+            .parent()
+            .expect("源仓库父目录")
+            .join("created-sibling");
+        assert_eq!(PathBuf::from(&created.display_path), expected_target);
+        assert_eq!(
+            created.isolation,
+            WorkspaceIsolation::Worktree {
+                branch: "soxu/created-sibling".to_owned(),
+                base_ref: base_oid,
+            }
+        );
+        assert!(expected_target.join("story.txt").is_file());
     }
 }

@@ -3,8 +3,13 @@ use super::*;
 fn context() -> OverlayContext {
     OverlayContext {
         connected: true,
+        endpoint_loopback: Some(true),
+        redact_home: true,
+        can_reconnect: true,
         diagnostics: true,
         native_history: true,
+        git_write: true,
+        native_history_actions: true,
         devices: Vec::new(),
         magpie_managed: Some(true),
         available_clis: vec!["pi".to_owned()],
@@ -180,6 +185,7 @@ fn pairing_payload_is_bound_to_requested_transport() {
         !data.accept(offer(PairingTransportMode::EncryptedRelay)),
         "切模式后旧模式的回包必须丢弃"
     );
+    data.in_flight = None;
     assert!(data.accept(offer(PairingTransportMode::LanDirect)));
     assert!(data.seconds_left().is_some_and(|seconds| seconds > 0));
     assert!(data.retarget(PairingTransportMode::EncryptedRelay));
@@ -197,4 +203,14 @@ fn device_revoke_gate_rejects_second_in_flight_request() {
     assert!(data.finish_revoke(Some("dev_1")));
     assert!(!data.is_revoking("dev_1"));
     assert!(!data.finish_revoke(None), "无在途时忽略回包");
+}
+
+#[test]
+fn pairing_expired_countdown_is_zero() {
+    let mut data = PairingData::default();
+    let mut payload = offer(PairingTransportMode::LanDirect);
+    payload.offer.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+    data.offer = Load::Ready(payload);
+    assert_eq!(data.seconds_left(), Some(0));
+    assert!(data.copyable_url().is_none());
 }

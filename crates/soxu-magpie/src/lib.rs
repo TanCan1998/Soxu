@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::{env, ffi::OsString, path::Path};
 
 mod magpie;
+mod models;
 mod native;
+pub use models::{ModelProbe, probe_models};
 mod worktree_context;
 
-pub use magpie::{MagpieDiscovery, RouteSummary};
+pub use magpie::{GatewayProbeTarget, MagpieDiscovery, RouteSummary, parse_loopback_gateway_addr};
 pub use native::{NativeAgent, NativeCli};
 pub use worktree_context::{
     WORKTREE_CONTEXT_FILE, WorktreeContext, WorktreeContextError, WorktreeContextServer,
@@ -133,10 +135,29 @@ pub fn discover_environment_with(
     magpie_config_dir: Option<&Path>,
     get_env: impl Fn(&str) -> Option<OsString>,
 ) -> EnvironmentDiscovery {
+    discover_environment_with_gateway(magpie_config_dir, get_env).0
+}
+
+/// 与环境探测一致的默认 Magpie 配置目录，仅使用宿主注入的环境来源。
+#[must_use]
+pub fn magpie_config_dir_with(
+    get_env: impl Fn(&str) -> Option<OsString>,
+) -> Option<std::path::PathBuf> {
+    native::SearchPaths::read(&get_env)
+        .config_home
+        .map(|root| root.join("magpie"))
+}
+
+/// 同时返回 `gateway.json` 的回环地址，地址单独返回，不进入可序列化摘要。
+#[must_use]
+pub fn discover_environment_with_gateway(
+    magpie_config_dir: Option<&Path>,
+    get_env: impl Fn(&str) -> Option<OsString>,
+) -> (EnvironmentDiscovery, Option<GatewayProbeTarget>) {
     let paths = native::SearchPaths::read(&get_env);
     let default_magpie_dir = paths.config_home.as_ref().map(|root| root.join("magpie"));
     let config_dir = magpie_config_dir.or(default_magpie_dir.as_deref());
-    let magpie = MagpieDiscovery::inspect(config_dir, paths.executable("magpie"));
+    let (magpie, gateway) = MagpieDiscovery::inspect(config_dir, paths.executable("magpie"));
     let mode = if magpie.executable == ProbeStatus::Available
         || config_dir
             .is_some_and(|dir| detect_mode_from_config_dir(dir) == EnvironmentMode::MagpieManaged)
@@ -146,12 +167,15 @@ pub fn discover_environment_with(
         EnvironmentMode::StandaloneNative
     };
 
-    EnvironmentDiscovery {
-        mode,
-        magpie,
-        native_clis: paths.native_clis(&get_env),
-        environment: EnvironmentPresence::read(&get_env),
-    }
+    (
+        EnvironmentDiscovery {
+            mode,
+            magpie,
+            native_clis: paths.native_clis(&get_env),
+            environment: EnvironmentPresence::read(&get_env),
+        },
+        gateway,
+    )
 }
 
 #[cfg(test)]

@@ -950,7 +950,10 @@ fn hash_hint_survives_offline_enter_and_closes_on_submit(cx: &mut TestAppContext
     visual.simulate_keystrokes("enter");
     assert!(matches!(
         events.borrow().as_slice(),
-        [ComposerEvent::OfflineNotice { .. }]
+        [
+            ComposerEvent::SymbolQuery { query: Some(query) },
+            ComposerEvent::OfflineNotice { .. }
+        ] if query == "文"
     ));
     composer_bounds(visual, "composer-autocomplete-surface");
 
@@ -961,7 +964,11 @@ fn hash_hint_survives_offline_enter_and_closes_on_submit(cx: &mut TestAppContext
     visual.simulate_keystrokes("enter");
     assert!(matches!(
         events.borrow().as_slice(),
-        [ComposerEvent::OfflineNotice { .. }, ComposerEvent::Submit { text, .. }] if text == "#文"
+        [
+            ComposerEvent::SymbolQuery { query: Some(query) },
+            ComposerEvent::OfflineNotice { .. },
+            ComposerEvent::Submit { text, .. }
+        ] if query == "文" && text == "#文"
     ));
     assert!(
         visual
@@ -2431,6 +2438,11 @@ fn hash_autocomplete_inserts_workspace_file_chip(cx: &mut TestAppContext) {
                 crate::search::SymbolCatalog::empty(),
                 cx,
             );
+            view.set_symbol_search_result(
+                crate::composer::SymbolSearchState::Ready,
+                Some(crate::search::SymbolCatalog::empty()),
+                cx,
+            );
             view.editor_entity().update(cx, |editor, cx| {
                 editor.focus_handle(cx).focus(window, cx);
                 editor.set_value("#ma", window, cx);
@@ -2662,4 +2674,72 @@ fn running_send_and_border_colors_follow_semantic_palette() {
         super::controls_right::running_mode_border(&snapshot(ActiveTurnBehavior::Queue), &palette),
         None
     );
+}
+
+#[gpui::test]
+fn hash_symbol_popup_renders_kind_and_location_and_inserts_reference_chip(cx: &mut TestAppContext) {
+    let handle = open_composer(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |view, window, cx| {
+            let catalog = crate::search::SymbolCatalog::from_protocol(&[
+                soxu_protocol::WorkspaceSymbolItem {
+                    name: "render_timeline".into(),
+                    kind: soxu_protocol::WorkspaceSymbolKind::Function,
+                    path: "crates/soxu-desktop/src/timeline/view/render.rs".into(),
+                    line: 128,
+                    container: None,
+                },
+            ]);
+            view.set_symbol_search_result(
+                crate::composer::SymbolSearchState::Ready,
+                Some(catalog),
+                cx,
+            );
+            view.editor_entity().update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.set_value("#render", window, cx);
+            });
+            view.on_text_changed("#render".to_owned(), window, cx);
+        })
+        .expect("准备真实符号补全");
+    settle_frames(visual);
+    handle
+        .read_with(visual, |view, _| {
+            let auto = view.autocomplete.as_ref().expect("符号弹层");
+            assert_eq!(auto.kind, crate::composer::AutocompleteKind::Hash);
+            assert_eq!(auto.selected_value(), Some("render_timeline"));
+            let detail = &auto.rows[0].1;
+            assert!(detail.contains("fn"), "{detail}");
+            assert!(
+                detail.contains("crates/soxu-desktop/src/timeline/view/render.rs:128"),
+                "{detail}"
+            );
+            assert_eq!(
+                auto.selected_target(),
+                Some(&crate::composer::AutocompleteTarget::Symbol {
+                    name: "render_timeline".into(),
+                    kind: crate::search::SymbolKind::Function,
+                    path: "crates/soxu-desktop/src/timeline/view/render.rs".into(),
+                    line: 128,
+                })
+            );
+        })
+        .expect("断言真实返回符号渲染");
+    visual.simulate_keystrokes("enter");
+    settle_frames(visual);
+    handle
+        .read_with(visual, |view, cx| {
+            assert_eq!(view.draft_text(cx), "");
+            let chips = view.current_chips();
+            assert!(chips.iter().any(|chip| {
+                chip.label.contains("render_timeline")
+                    && chip
+                        .label
+                        .contains("crates/soxu-desktop/src/timeline/view/render.rs:128")
+                    && chip.path_or_ref.as_deref()
+                        == Some("crates/soxu-desktop/src/timeline/view/render.rs")
+            }));
+        })
+        .expect("选中符号应插入规范上下文引用芯片");
 }

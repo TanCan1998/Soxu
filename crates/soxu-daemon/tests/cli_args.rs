@@ -173,6 +173,18 @@ fn spawn<S>(args: &[S], listen_env: u16, env_data_dir: &Path) -> Spawned
 where
     S: AsRef<OsStr>,
 {
+    spawn_with_features(args, listen_env, env_data_dir, "")
+}
+
+fn spawn_with_features<S>(
+    args: &[S],
+    listen_env: u16,
+    env_data_dir: &Path,
+    features: &str,
+) -> Spawned
+where
+    S: AsRef<OsStr>,
+{
     let mut command = Command::new(env!("CARGO_BIN_EXE_soxu-daemon"));
     command
         .args(args)
@@ -182,6 +194,7 @@ where
         // 因句柄在 `main` 返回时被 drop 而变成「静默退出 0」，所以默认路径必须被用例覆盖。
         .env("SOXU_TREE_DAEMON_JOB", "on")
         // 关掉与本任务无关的周期任务，减少无关日志噪音。
+        .env("SOXU_DAEMON_FEATURES", features)
         .env("SOXU_EVENT_RETENTION", "off")
         .env("SOXU_SCHEDULE_TICK", "off")
         .env("RUST_LOG", "info")
@@ -189,6 +202,17 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for stem in [
+        "CODEX", "PI", "CLAUDE", "QWEN", "COPILOT", "OPENCODE", "AGY",
+    ] {
+        for suffix in ["EXE", "NODE", "ENTRY", "NODE_EXE"] {
+            command.env_remove(format!("SOXU_{stem}_{suffix}"));
+        }
+    }
+    for name in ["PATH", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"] {
+        command.env(name, env_data_dir);
+    }
+    command.env_remove("MAGPIE_ADDR");
     let mut child = command.spawn().expect("启动 soxu-daemon 二进制");
     let stdout = collect(child.stdout.take().expect("守护进程标准输出"));
     let stderr = collect(child.stderr.take().expect("守护进程标准错误"));
@@ -261,6 +285,7 @@ async fn help_prints_usage_exits_zero_and_never_listens() {
         "取值优先级",
         "SOXU_LISTEN",
         "SOXU_DATA_DIR",
+        "[--desktop-defaults] [--features <csv>]",
         LISTEN_REPORT_PREFIX.trim_end(),
     ] {
         assert!(
@@ -462,4 +487,83 @@ async fn version_prints_single_line_and_exits_zero() {
         parse_listen_report(&stdout).is_none(),
         "`--version` 不得进入启动流程"
     );
+}
+
+#[tokio::test]
+async fn desktop_and_csv_feature_flags_reach_real_handshake() {
+    use futures_util::{SinkExt, StreamExt};
+    use soxu_protocol::{
+        ClientHello, ClientKind, DaemonFeature, DaemonFeatureSet, PROTOCOL_VERSION, ServerHello,
+    };
+    let _guard = CLI_TESTS.lock().await;
+    for (args, env, expected) in [
+        (vec![], "", vec![]),
+        (vec![], "controlled_pty", vec![DaemonFeature::ControlledPty]),
+        (vec!["--desktop-defaults"], "controlled_pty", {
+            let mut features = DaemonFeature::DESKTOP_DEFAULTS.to_vec();
+            features.extend([
+                DaemonFeature::GitWrite,
+                DaemonFeature::NativeHistoryActions,
+                DaemonFeature::WorkspaceSymbols,
+            ]);
+            features
+        }),
+        (
+            vec![
+                "--desktop-defaults",
+                "--features",
+                "environment_diagnostics",
+            ],
+            "controlled_pty",
+            vec![DaemonFeature::EnvironmentDiagnostics],
+        ),
+        (
+            vec!["--features=", "--desktop-defaults"],
+            "controlled_pty",
+            vec![],
+        ),
+    ] {
+        let dir = TempDir::new().expect("隔离数据目录");
+        let mut launch = vec!["--listen", "127.0.0.1:0"];
+        launch.extend(args);
+        let mut daemon = spawn_with_features(&launch, free_port(), dir.path(), env);
+        let addr = daemon.wait_listen_report().await;
+        let mut ws = tokio::time::timeout(STARTUP_DEADLINE, async {
+            loop {
+                if let Ok((ws, _)) =
+                    tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await
+                {
+                    break ws;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("服务启动并接收握手");
+        let hello = ClientHello {
+            client_kind: ClientKind::MobilePwa,
+            client_version: "fixture".into(),
+            protocol_version: PROTOCOL_VERSION,
+            after_seq: None,
+            device_id: None,
+        };
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::to_string(&hello).expect("编码握手").into(),
+        ))
+        .await
+        .expect("发送握手");
+        let response = tokio::time::timeout(STARTUP_DEADLINE, ws.next())
+            .await
+            .expect("握手有界")
+            .expect("握手帧")
+            .expect("握手响应");
+        let hello: ServerHello =
+            serde_json::from_str(response.to_text().expect("文本帧")).expect("解析握手");
+        drop(ws);
+        daemon.shutdown().await;
+        assert_eq!(
+            hello.capabilities,
+            Some(DaemonFeatureSet::from_features(expected))
+        );
+    }
 }

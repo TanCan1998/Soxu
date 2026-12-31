@@ -11,7 +11,7 @@ use soxu_protocol::{
 };
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -37,7 +37,8 @@ pub const EVENT_MAX_ROWS_ENV: &str = "SOXU_EVENT_MAX_ROWS";
 pub const EVENT_MIN_AGE_ENV: &str = "SOXU_EVENT_MIN_AGE_SECS";
 /// payload 字节预算覆盖，单位字节（缺省 [`DEFAULT_EVENT_MAX_BYTES`]；`0` 表示关闭字节上限）。
 pub const EVENT_MAX_BYTES_ENV: &str = "SOXU_EVENT_MAX_BYTES";
-/// 磁盘回收开关：仅 `on`/`1`/`true`/`yes`/`enabled` 才执行 `VACUUM`，缺省关闭。
+/// 磁盘回收开关：`on`/`1`/`true`/`yes`/`enabled` 显式开启强制回收（每次删行后执行），
+/// `off`/`0`/`false`/`no`/`disabled` 显式关闭（含自动阈值回收）；缺省按阈值自动受控回收。
 pub const EVENT_VACUUM_ENV: &str = "SOXU_EVENT_VACUUM";
 /// 周期维护间隔覆盖，单位秒（缺省 [`DEFAULT_EVENT_RETENTION_INTERVAL_SECS`]）。
 pub const EVENT_RETENTION_INTERVAL_ENV: &str = "SOXU_EVENT_RETENTION_INTERVAL_SECS";
@@ -56,6 +57,12 @@ pub const DEFAULT_EVENT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_EVENT_RETENTION_INTERVAL_SECS: u64 = 300;
 /// 单批删除行数上限：批间让出运行时与连接锁，避免一次裁剪长时间挡住事件追加。
 pub const DEFAULT_EVENT_PRUNE_BATCH_ROWS: u32 = 5_000;
+/// 自动 `VACUUM` 缺省阈值：空闲页占全部页数的百分比（≥ 25% 才考虑回收）。
+pub const DEFAULT_EVENT_VACUUM_MIN_FREELIST_PERCENT: u64 = 25;
+/// 自动 `VACUUM` 缺省阈值：可回收空闲页字节（≥ 4 MiB 才考虑回收）。
+pub const DEFAULT_EVENT_VACUUM_MIN_RECLAIMABLE_BYTES: u64 = 4 * 1024 * 1024;
+/// 自动 `VACUUM` 缺省冷却时长：两次成功回收之间至少间隔 30 分钟。
+pub const DEFAULT_EVENT_VACUUM_COOLDOWN_SECS: u64 = 30 * 60;
 
 /// 事件日志留存配置。
 ///
@@ -79,8 +86,21 @@ pub struct RetentionConfig {
     pub min_age: Duration,
     /// 单批删除行数。
     pub batch_rows: u32,
-    /// 是否在维护窗口执行 `VACUUM` + `wal_checkpoint(TRUNCATE)`。
+    /// 显式强制磁盘回收开关（`SOXU_EVENT_VACUUM=on`）：维护窗口本轮删除过行就执行
+    /// `VACUUM` + `wal_checkpoint(TRUNCATE)`，忽略空闲页阈值与冷却。
     pub vacuum: bool,
+    /// 自动阈值磁盘回收开关：缺省开启，`SOXU_EVENT_VACUUM=off` 显式关闭。
+    ///
+    /// 仅当空闲页占比达到 [`Self::vacuum_min_freelist_percent`]、可回收字节达到
+    /// [`Self::vacuum_min_reclaimable_bytes`]，且距上次成功回收超过
+    /// [`Self::vacuum_cooldown`] 时才在维护窗口执行一次受控回收。
+    pub auto_vacuum: bool,
+    /// 自动回收所需的最低空闲页占比（百分比；`0` 表示只按字节阈值判定）。
+    pub vacuum_min_freelist_percent: u64,
+    /// 自动回收所需的最低可回收空闲页字节数。
+    pub vacuum_min_reclaimable_bytes: u64,
+    /// 两次自动回收之间的最小冷却时长。
+    pub vacuum_cooldown: Duration,
 }
 
 impl Default for RetentionConfig {
@@ -92,6 +112,10 @@ impl Default for RetentionConfig {
             min_age: Duration::from_secs(DEFAULT_EVENT_MIN_AGE_SECS),
             batch_rows: DEFAULT_EVENT_PRUNE_BATCH_ROWS,
             vacuum: false,
+            auto_vacuum: true,
+            vacuum_min_freelist_percent: DEFAULT_EVENT_VACUUM_MIN_FREELIST_PERCENT,
+            vacuum_min_reclaimable_bytes: DEFAULT_EVENT_VACUUM_MIN_RECLAIMABLE_BYTES,
+            vacuum_cooldown: Duration::from_secs(DEFAULT_EVENT_VACUUM_COOLDOWN_SECS),
         }
     }
 }
@@ -124,7 +148,13 @@ impl RetentionConfig {
             config.max_bytes = bytes;
         }
         if let Some(raw) = read(EVENT_VACUUM_ENV) {
-            config.vacuum = is_enabled_token(&raw);
+            if is_enabled_token(&raw) {
+                config.vacuum = true;
+                config.auto_vacuum = true;
+            } else if is_disabled_token(&raw) {
+                config.vacuum = false;
+                config.auto_vacuum = false;
+            }
         }
         config
     }
@@ -214,10 +244,30 @@ impl StorageStats {
     }
 }
 
+/// 自动回收阈值判定：空闲页占比与可回收字节必须同时达到配置下限。
+fn auto_vacuum_threshold_met(stats: &StorageStats, config: &RetentionConfig) -> bool {
+    if stats.freelist_count == 0 {
+        return false;
+    }
+    if stats.reclaimable_bytes() < config.vacuum_min_reclaimable_bytes {
+        return false;
+    }
+    if config.vacuum_min_freelist_percent == 0 {
+        return true;
+    }
+    // 整数交叉相乘避免浮点误差：freelist / page_count >= percent / 100。
+    stats.freelist_count.saturating_mul(100)
+        >= stats
+            .page_count
+            .saturating_mul(config.vacuum_min_freelist_percent)
+}
+
 /// 线程安全的 SQLite 本地持久化层。
 pub struct SqliteStore {
     conn: Mutex<Connection>,
     retention: RetentionConfig,
+    /// 最近一次成功执行 `VACUUM` 的时刻（进程内单调时钟），用于自动回收的冷却节流。
+    last_vacuum: Mutex<Option<Instant>>,
 }
 
 impl SqliteStore {
@@ -334,6 +384,12 @@ impl SqliteStore {
                 timestamp TEXT NOT NULL,
                 payload_json TEXT NOT NULL
             );
+
+            -- 原生历史恢复/分叉的内部绑定；只存 SQLite，绝不进入协议快照或事件。
+            CREATE TABLE IF NOT EXISTS native_bindings (
+                session_id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
             ",
         )
         .context("初始化 SQLite 表结构失败")?;
@@ -345,6 +401,7 @@ impl SqliteStore {
         Ok(Self {
             conn: Mutex::new(conn),
             retention,
+            last_vacuum: Mutex::new(None),
         })
     }
 
@@ -642,13 +699,69 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// 在同一事务内写入原生历史动作产生的会话、可选快速对话与内部绑定。
+    pub(crate) fn create_native_history_session(
+        &self,
+        session: &SessionSummary,
+        binding_json: &str,
+        quick_chat: Option<&QuickChatSummary>,
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let transaction = conn.transaction()?;
+        if let Some(chat) = quick_chat {
+            let json = serde_json::to_string(chat)?;
+            transaction.execute(
+                "INSERT INTO quick_chats (id, updated_at, json) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, json = excluded.json",
+                params![chat.chat_id, chat.updated_at.to_rfc3339(), json],
+            )?;
+        }
+        Self::write_session(&transaction, session)?;
+        transaction.execute(
+            "INSERT INTO native_bindings (session_id, json) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET json = excluded.json",
+            params![session.session_id, binding_json],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 读写内部原生续接/分叉绑定（仅 SQLite 内部使用，绝不投影到线缆）。
+    pub(crate) fn write_native_binding(&self, session_id: &str, binding_json: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO native_bindings (session_id, json) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET json = excluded.json",
+            params![session_id, binding_json],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn read_native_binding(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT json FROM native_bindings WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     pub(crate) fn interrupted_native_sessions(&self) -> Result<Vec<SessionSummary>> {
         let conn = self.lock_conn()?;
         load_table_json(
             &conn,
             "SELECT json FROM sessions
-             WHERE json_extract(json, '$.agent_id') IN ('codex', 'pi', 'claude', 'qwen', 'copilot', 'opencode')
-               AND json_extract(json, '$.permission') = 'read-only'
+             WHERE json_extract(json, '$.agent_id') IN
+                ('codex', 'pi', 'claude', 'qwen', 'copilot', 'opencode', 'agy', 'antigravity')
+               AND (
+                   json_extract(json, '$.permission') = 'read-only'
+                   OR (json_extract(json, '$.agent_id') IN ('codex', 'claude')
+                       AND json_extract(json, '$.permission') = 'auto-edit')
+                   OR (json_extract(json, '$.agent_id') = 'claude'
+                       AND json_extract(json, '$.permission') = 'plan')
+               )
                AND json_extract(json, '$.lifecycle') = 'running'",
         )
     }
@@ -766,15 +879,21 @@ impl SqliteStore {
         }
     }
 
-    pub fn save_preferences(&self, prefs: &SoxuPreferences) -> Result<()> {
-        let conn = self.lock_conn()?;
-        let json = serde_json::to_string(prefs)?;
+    /// 在调用方持有的写事务内合并并持久化偏好，防止旧客户端漏字段清空快捷键。
+    pub(crate) fn write_preferences(
+        conn: &Connection,
+        mut prefs: SoxuPreferences,
+    ) -> Result<SoxuPreferences> {
+        if prefs.keybindings.is_none() {
+            prefs.keybindings = Self::read_preferences(conn)?.keybindings;
+        }
+        let json = serde_json::to_string(&prefs)?;
         conn.execute(
             "INSERT INTO preferences (singleton_id, json) VALUES (1, ?1)
              ON CONFLICT(singleton_id) DO UPDATE SET json = excluded.json",
             params![json],
         )?;
-        Ok(())
+        Ok(prefs)
     }
 
     pub fn load_preferences(&self) -> Result<SoxuPreferences> {
@@ -968,7 +1087,7 @@ impl SqliteStore {
             max_rows: self.retention.max_rows,
             max_bytes: self.retention.max_bytes,
             min_age_secs: self.retention.min_age.as_secs(),
-            vacuum: self.retention.vacuum,
+            vacuum: self.retention.enabled && (self.retention.vacuum || self.retention.auto_vacuum),
             head_seq,
             pruned_through,
             oldest_seq: oldest.and_then(|seq| u64::try_from(seq).ok()),
@@ -1127,10 +1246,61 @@ impl SqliteStore {
     /// 显式开关下的磁盘回收：`VACUUM` 重写数据库把空闲页归还文件系统，随后
     /// `wal_checkpoint(TRUNCATE)` 把 WAL 收缩回 0 字节。
     ///
-    /// 默认不执行：`VACUUM` 需要约两倍库空间的临时文件并整库重写，而且会与长读者
-    /// 争抢。这里也不改 `auto_vacuum` 模式——把老库切成 `INCREMENTAL` 同样需要整库
-    /// 重写并永久改变库模式，超出本阶段的授权范围。
+    /// `VACUUM` 需要约两倍库空间的临时文件并整库重写，因此默认不在每轮维护窗口
+    /// 无条件执行，而由 [`Self::auto_vacuum_if_needed`] 按阈值与冷却受控触发；
+    /// 显式调用本方法（`SOXU_EVENT_VACUUM=on` 或测试/运维脚本）会记录冷却起点。
+    /// 这里不改 `auto_vacuum` 模式——把老库切成 `INCREMENTAL` 同样需要整库重写并
+    /// 永久改变库模式，超出本阶段的授权范围。
     pub fn vacuum_reclaim(&self) -> Result<(i64, i64, i64)> {
+        let triple = self.perform_vacuum()?;
+        if let Ok(mut last) = self.last_vacuum.lock() {
+            *last = Some(Instant::now());
+        }
+        Ok(triple)
+    }
+
+    /// 维护窗口的受控自动磁盘回收：仅当留存与自动回收均开启、空闲页同时达到占比
+    /// 与字节阈值，且距上次成功回收超过冷却窗口时，才执行
+    /// `VACUUM` + `wal_checkpoint(TRUNCATE)`。
+    ///
+    /// 冷却只记录在进程内单调时钟上：守护进程重启后最多额外执行一次，不影响正确性。
+    /// 冷却检查与占位在同一把叶子锁内完成，避免并发维护窗口重复触发全库重建。
+    pub fn auto_vacuum_if_needed(&self) -> Result<Option<(i64, i64, i64)>> {
+        if !self.retention.enabled || !self.retention.auto_vacuum {
+            return Ok(None);
+        }
+        let stats = self.storage_stats()?;
+        if !auto_vacuum_threshold_met(&stats, &self.retention) {
+            return Ok(None);
+        }
+        let previous = {
+            let mut last = self
+                .last_vacuum
+                .lock()
+                .map_err(|_| anyhow::anyhow!("磁盘回收冷却锁已被污染"))?;
+            let now = Instant::now();
+            if last.is_some_and(|at| {
+                now.saturating_duration_since(at) < self.retention.vacuum_cooldown
+            }) {
+                return Ok(None);
+            }
+            let previous = *last;
+            *last = Some(now);
+            previous
+        };
+        match self.perform_vacuum() {
+            Ok(triple) => Ok(Some(triple)),
+            Err(error) => {
+                // 失败不消耗冷却窗口，下一轮维护可立即重试。
+                if let Ok(mut last) = self.last_vacuum.lock() {
+                    *last = previous;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn perform_vacuum(&self) -> Result<(i64, i64, i64)> {
         let conn = self.lock_conn()?;
         conn.execute_batch("VACUUM;")?;
         let (busy, log_frames, checkpointed) =

@@ -430,6 +430,15 @@ struct RunnerState {
     idempotent: BTreeMap<String, String>,
 }
 
+/// 宿主偏好在脚本域的运行时投影。
+#[derive(Debug, Clone, Default)]
+struct RuntimeDefaults {
+    /// 一次性脚本未显式声明超时时的默认预算。
+    command_timeout: Option<Duration>,
+    /// `shared_cargo_target` 打开时计算的受控目标目录。
+    shared_cargo_target: Option<PathBuf>,
+}
+
 /// 受管脚本执行器。
 pub struct ScriptRunner {
     gate: FeatureGate,
@@ -439,6 +448,7 @@ pub struct ScriptRunner {
     permits: Arc<Semaphore>,
     /// 输出读取任务的活动计数（关停与回归断言的可判别证据）。
     drains: Arc<DrainTracker>,
+    defaults: Mutex<RuntimeDefaults>,
 }
 
 impl std::fmt::Debug for ScriptRunner {
@@ -460,7 +470,21 @@ impl ScriptRunner {
             state: Arc::new(Mutex::new(RunnerState::default())),
             permits: Arc::new(Semaphore::new(SCRIPT_MAX_CONCURRENT_RUNS)),
             drains: Arc::new(DrainTracker::default()),
+            defaults: Mutex::new(RuntimeDefaults::default()),
         }
+    }
+
+    /// 注入宿主偏好：命令默认超时与共享 Cargo 目标目录。
+    ///
+    /// 只影响此后启动的运行；`None` 超时保持既有「未声明即无超时」语义。
+    pub fn configure_defaults(
+        &self,
+        command_timeout: Option<Duration>,
+        shared_cargo_target: Option<PathBuf>,
+    ) {
+        let mut defaults = lock(&self.defaults);
+        defaults.command_timeout = command_timeout;
+        defaults.shared_cargo_target = shared_cargo_target;
     }
 
     /// 当前仍在运行的输出读取（drain）任务数。
@@ -519,7 +543,17 @@ impl ScriptRunner {
         let arguments = build_arguments(entry, &options.user_arguments)?;
         let workdir = resolve_workdir(workspace_root, &entry.workdir)?;
         let program = resolve_program(&entry.program)?;
-        let (clear_env, environment) = build_environment(entry);
+        let defaults = lock(&self.defaults).clone();
+        let (clear_env, environment) =
+            build_environment(entry, defaults.shared_cargo_target.as_deref());
+        let effective_timeout = entry
+            .timeout_seconds
+            .map(|seconds| Duration::from_secs(u64::from(seconds)))
+            .or(if entry.service {
+                None
+            } else {
+                defaults.command_timeout
+            });
 
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(ActionableError::new(
@@ -588,6 +622,7 @@ impl ScriptRunner {
             workdir,
             clear_env,
             environment,
+            timeout: effective_timeout,
         };
         let task_run = Arc::clone(&run);
         let task_sink = Arc::clone(&self.sink);
@@ -796,6 +831,7 @@ struct SpawnSpec {
     workdir: PathBuf,
     clear_env: bool,
     environment: Vec<(OsString, Option<OsString>)>,
+    timeout: Option<Duration>,
 }
 
 enum Trigger {
@@ -897,9 +933,7 @@ async fn execute(
     }
     *lock(&run.drains) = Some(readers);
 
-    let timeout = entry
-        .timeout_seconds
-        .map(|seconds| Duration::from_secs(u64::from(seconds)));
+    let timeout = spec.timeout;
     let deadline = timeout.map(|limit| tokio::time::Instant::now() + limit);
 
     // 用 try_wait 轮询而不是长期持有 `child.wait()` future：
@@ -1477,7 +1511,10 @@ fn build_arguments(
     Ok(arguments)
 }
 
-fn build_environment(entry: &ManagedScriptEntry) -> (bool, Vec<(OsString, Option<OsString>)>) {
+fn build_environment(
+    entry: &ManagedScriptEntry,
+    shared_cargo_target: Option<&Path>,
+) -> (bool, Vec<(OsString, Option<OsString>)>) {
     let clear = !entry.env_policy.inherits_parent_env;
     let mut environment = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1488,6 +1525,21 @@ fn build_environment(entry: &ManagedScriptEntry) -> (bool, Vec<(OsString, Option
         if let Some(value) = std::env::var_os(key.as_str()) {
             environment.push((OsString::from(key.as_str()), Some(value)));
         }
+    }
+    // 共享 Cargo 目标目录：显式白名单或父环境中确有 CARGO_TARGET_DIR 值时尊重用户覆盖，
+    // 否则注入受控根内的共享目录。
+    let explicit_cargo_target = std::env::var_os("CARGO_TARGET_DIR").is_some()
+        && (entry
+            .env_policy
+            .allow_keys
+            .iter()
+            .any(|key| key.as_str().eq_ignore_ascii_case("CARGO_TARGET_DIR"))
+            || !clear);
+    if !explicit_cargo_target && let Some(target) = shared_cargo_target {
+        environment.push((
+            OsString::from("CARGO_TARGET_DIR"),
+            Some(target.as_os_str().to_os_string()),
+        ));
     }
     (clear, environment)
 }

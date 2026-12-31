@@ -289,3 +289,27 @@ fn startup_preferences_default_to_mica_alt_and_assemble_theme_state() {
         assert_eq!(protocol_material(ui), protocol);
     }
 }
+
+#[test]
+fn keybindings_roundtrip_preserves_explicit_mapping_and_empty_clear() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().expect("隔离偏好目录");
+    let path = dir.path().to_path_buf();
+    let mut store = PreferencesStore::new(Some(path.clone()));
+    let mut bindings = BTreeMap::new();
+    bindings.insert("search.open".to_owned(), "ctrl+shift+p".to_owned());
+    store.current.keybindings = Some(bindings.clone());
+    assert!(store.persist());
+    let mut reloaded = PreferencesStore::new(Some(path.clone()));
+    reloaded.load();
+    assert_eq!(reloaded.current().keybindings, Some(bindings));
+    store.current.keybindings = Some(BTreeMap::new());
+    assert!(store.persist());
+    let mut cleared = PreferencesStore::new(Some(path));
+    cleared.load();
+    assert_eq!(
+        cleared.current().keybindings,
+        Some(BTreeMap::new()),
+        "显式空映射必须落盘为 Some({{}})，不能被回落成 None"
+    );
+}

@@ -1541,11 +1541,71 @@ pub enum MsgKey {
     StatsSegmentRemaining,
     StatsSegmentUnavailableValue,
     StatsSegmentBreakdownUnavailable,
+    DaemonAutostartMissing,
+    DaemonAutostartSpawnFailed,
+    DaemonAutostartExited,
+    DaemonAutostartWaiting,
+    DiagnosticsAvailableClis,
+    DiagnosticsConfigStatus,
+    SettingsTimestampFormatHint,
+    DiagnosticsOffline,
+    DiagnosticsReconnectUnavailable,
+    DiagnosticsWaiting,
+    SettingsProbeIntervalHint,
+    SettingsDefaultPermissionHint,
+    SettingsRedactHomeHint,
+    SettingsCloseWarningHint,
+    SettingsCommitEmojiHint,
+    SettingsLanLoopbackHint,
+    SettingsLanNonLoopbackHint,
+    SettingsLanUnknownHint,
+    WorkspaceForgetDirty,
+    WorkspaceForgetDirtyHint,
+    WorkspaceCloseDirty,
+    WorkspaceCloseDirtyHint,
+    OnboardingPairingOffline,
+    OnboardingPairingRetry,
+    OnboardingPairingExpired,
+    OnboardingPairingCopy,
+    OnboardingPairingCopied,
+    WorkspaceForgetOffline,
+    WorkspaceForgetUnsupported,
+    WorkspaceForgetManaged,
+    WorkspaceForgetMissing,
+    WorkspaceForgetAction,
+    WorkspaceForgetUnknown,
+    WorkspaceCloseUnknown,
+    WorkspaceCloseBatchDirty,
+    WorkspaceCloseBatchUnknown,
+    WorkspaceCloseBatchHint,
+    OnboardingPairingUnreachable,
+    GitWriteOffline,
+    GitWriteCapabilityMissing,
+    GitWriteResultIncomplete,
+    HistoryActionOffline,
+    HistoryActionCapabilityMissing,
+    HistoryActionInvalidHandle,
+    HistoryActionInProgress,
+    HistoryActionResumed,
+    HistoryActionForked,
+    HistoryActionFailed,
+    ComposerAutocompleteHashOffline,
+    ComposerAutocompleteHashOfflineHint,
+    ComposerAutocompleteHashCapabilityMissing,
+    ComposerAutocompleteHashCapabilityMissingHint,
+    ComposerAutocompleteHashWorkspaceMissing,
+    ComposerAutocompleteHashWorkspaceMissingHint,
+    ComposerAutocompleteHashLoading,
+    ComposerAutocompleteHashLoadingHint,
+    ComposerAutocompleteHashFailed,
+    ComposerAutocompleteHashFailedHint,
+    SettingsShortcutConflict,
+    DiffCheckpointEmptyState,
 }
 
 impl MsgKey {
     /// 全部键（顺序与真相源一致），供完备性单测遍历。
-    pub const ALL: [MsgKey; 1532] = [
+    pub const ALL: [MsgKey; 1592] = [
         MsgKey::AppName,
         MsgKey::ShellTitlebarSearchPlaceholder,
         MsgKey::ShellPanelSidebar,
@@ -3078,6 +3138,66 @@ impl MsgKey {
         MsgKey::StatsSegmentRemaining,
         MsgKey::StatsSegmentUnavailableValue,
         MsgKey::StatsSegmentBreakdownUnavailable,
+        MsgKey::DaemonAutostartMissing,
+        MsgKey::DaemonAutostartSpawnFailed,
+        MsgKey::DaemonAutostartExited,
+        MsgKey::DaemonAutostartWaiting,
+        MsgKey::DiagnosticsAvailableClis,
+        MsgKey::DiagnosticsConfigStatus,
+        MsgKey::SettingsTimestampFormatHint,
+        MsgKey::DiagnosticsOffline,
+        MsgKey::DiagnosticsReconnectUnavailable,
+        MsgKey::DiagnosticsWaiting,
+        MsgKey::SettingsProbeIntervalHint,
+        MsgKey::SettingsDefaultPermissionHint,
+        MsgKey::SettingsRedactHomeHint,
+        MsgKey::SettingsCloseWarningHint,
+        MsgKey::SettingsCommitEmojiHint,
+        MsgKey::SettingsLanLoopbackHint,
+        MsgKey::SettingsLanNonLoopbackHint,
+        MsgKey::SettingsLanUnknownHint,
+        MsgKey::WorkspaceForgetDirty,
+        MsgKey::WorkspaceForgetDirtyHint,
+        MsgKey::WorkspaceCloseDirty,
+        MsgKey::WorkspaceCloseDirtyHint,
+        MsgKey::OnboardingPairingOffline,
+        MsgKey::OnboardingPairingRetry,
+        MsgKey::OnboardingPairingExpired,
+        MsgKey::OnboardingPairingCopy,
+        MsgKey::OnboardingPairingCopied,
+        MsgKey::WorkspaceForgetOffline,
+        MsgKey::WorkspaceForgetUnsupported,
+        MsgKey::WorkspaceForgetManaged,
+        MsgKey::WorkspaceForgetMissing,
+        MsgKey::WorkspaceForgetAction,
+        MsgKey::WorkspaceForgetUnknown,
+        MsgKey::WorkspaceCloseUnknown,
+        MsgKey::WorkspaceCloseBatchDirty,
+        MsgKey::WorkspaceCloseBatchUnknown,
+        MsgKey::WorkspaceCloseBatchHint,
+        MsgKey::OnboardingPairingUnreachable,
+        MsgKey::GitWriteOffline,
+        MsgKey::GitWriteCapabilityMissing,
+        MsgKey::GitWriteResultIncomplete,
+        MsgKey::HistoryActionOffline,
+        MsgKey::HistoryActionCapabilityMissing,
+        MsgKey::HistoryActionInvalidHandle,
+        MsgKey::HistoryActionInProgress,
+        MsgKey::HistoryActionResumed,
+        MsgKey::HistoryActionForked,
+        MsgKey::HistoryActionFailed,
+        MsgKey::ComposerAutocompleteHashOffline,
+        MsgKey::ComposerAutocompleteHashOfflineHint,
+        MsgKey::ComposerAutocompleteHashCapabilityMissing,
+        MsgKey::ComposerAutocompleteHashCapabilityMissingHint,
+        MsgKey::ComposerAutocompleteHashWorkspaceMissing,
+        MsgKey::ComposerAutocompleteHashWorkspaceMissingHint,
+        MsgKey::ComposerAutocompleteHashLoading,
+        MsgKey::ComposerAutocompleteHashLoadingHint,
+        MsgKey::ComposerAutocompleteHashFailed,
+        MsgKey::ComposerAutocompleteHashFailedHint,
+        MsgKey::SettingsShortcutConflict,
+        MsgKey::DiffCheckpointEmptyState,
     ];
 
     /// 原始 key 字符串。
@@ -4761,6 +4881,74 @@ impl MsgKey {
             MsgKey::StatsSegmentRemaining => "stats.segmentRemaining",
             MsgKey::StatsSegmentUnavailableValue => "stats.segmentUnavailableValue",
             MsgKey::StatsSegmentBreakdownUnavailable => "stats.segmentBreakdownUnavailable",
+            MsgKey::DaemonAutostartMissing => "daemon.autostart_missing",
+            MsgKey::DaemonAutostartSpawnFailed => "daemon.autostart_spawn_failed",
+            MsgKey::DaemonAutostartExited => "daemon.autostart_exited",
+            MsgKey::DaemonAutostartWaiting => "daemon.autostart_waiting",
+            MsgKey::DiagnosticsAvailableClis => "diagnostics.available_clis",
+            MsgKey::DiagnosticsConfigStatus => "diagnostics.config_status",
+            MsgKey::SettingsTimestampFormatHint => "settings.timestamp_format_hint",
+            MsgKey::DiagnosticsOffline => "diagnostics.offline",
+            MsgKey::DiagnosticsReconnectUnavailable => "diagnostics.reconnect_unavailable",
+            MsgKey::DiagnosticsWaiting => "diagnostics.waiting",
+            MsgKey::SettingsProbeIntervalHint => "settings.probe_interval_hint",
+            MsgKey::SettingsDefaultPermissionHint => "settings.default_permission_hint",
+            MsgKey::SettingsRedactHomeHint => "settings.redact_home_hint",
+            MsgKey::SettingsCloseWarningHint => "settings.close_warning_hint",
+            MsgKey::SettingsCommitEmojiHint => "settings.commit_emoji_hint",
+            MsgKey::SettingsLanLoopbackHint => "settings.lan_loopback_hint",
+            MsgKey::SettingsLanNonLoopbackHint => "settings.lan_non_loopback_hint",
+            MsgKey::SettingsLanUnknownHint => "settings.lan_unknown_hint",
+            MsgKey::WorkspaceForgetDirty => "workspace.forget_dirty",
+            MsgKey::WorkspaceForgetDirtyHint => "workspace.forget_dirty_hint",
+            MsgKey::WorkspaceCloseDirty => "workspace.close_dirty",
+            MsgKey::WorkspaceCloseDirtyHint => "workspace.close_dirty_hint",
+            MsgKey::OnboardingPairingOffline => "onboarding.pairing_offline",
+            MsgKey::OnboardingPairingRetry => "onboarding.pairing_retry",
+            MsgKey::OnboardingPairingExpired => "onboarding.pairing_expired",
+            MsgKey::OnboardingPairingCopy => "onboarding.pairing_copy",
+            MsgKey::OnboardingPairingCopied => "onboarding.pairing_copied",
+            MsgKey::WorkspaceForgetOffline => "workspace.forget_offline",
+            MsgKey::WorkspaceForgetUnsupported => "workspace.forget_unsupported",
+            MsgKey::WorkspaceForgetManaged => "workspace.forget_managed",
+            MsgKey::WorkspaceForgetMissing => "workspace.forget_missing",
+            MsgKey::WorkspaceForgetAction => "workspace.forget_action",
+            MsgKey::WorkspaceForgetUnknown => "workspace.forget_unknown",
+            MsgKey::WorkspaceCloseUnknown => "workspace.close_unknown",
+            MsgKey::WorkspaceCloseBatchDirty => "workspace.close_batch_dirty",
+            MsgKey::WorkspaceCloseBatchUnknown => "workspace.close_batch_unknown",
+            MsgKey::WorkspaceCloseBatchHint => "workspace.close_batch_hint",
+            MsgKey::OnboardingPairingUnreachable => "onboarding.pairing_unreachable",
+            MsgKey::GitWriteOffline => "git.write.offline",
+            MsgKey::GitWriteCapabilityMissing => "git.write.capability_missing",
+            MsgKey::GitWriteResultIncomplete => "git.write.result_incomplete",
+            MsgKey::HistoryActionOffline => "history.action_offline",
+            MsgKey::HistoryActionCapabilityMissing => "history.action_capability_missing",
+            MsgKey::HistoryActionInvalidHandle => "history.action_invalid_handle",
+            MsgKey::HistoryActionInProgress => "history.action_in_progress",
+            MsgKey::HistoryActionResumed => "history.action_resumed",
+            MsgKey::HistoryActionForked => "history.action_forked",
+            MsgKey::HistoryActionFailed => "history.action_failed",
+            MsgKey::ComposerAutocompleteHashOffline => "composer.autocomplete.hashOffline",
+            MsgKey::ComposerAutocompleteHashOfflineHint => "composer.autocomplete.hashOfflineHint",
+            MsgKey::ComposerAutocompleteHashCapabilityMissing => {
+                "composer.autocomplete.hashCapabilityMissing"
+            }
+            MsgKey::ComposerAutocompleteHashCapabilityMissingHint => {
+                "composer.autocomplete.hashCapabilityMissingHint"
+            }
+            MsgKey::ComposerAutocompleteHashWorkspaceMissing => {
+                "composer.autocomplete.hashWorkspaceMissing"
+            }
+            MsgKey::ComposerAutocompleteHashWorkspaceMissingHint => {
+                "composer.autocomplete.hashWorkspaceMissingHint"
+            }
+            MsgKey::ComposerAutocompleteHashLoading => "composer.autocomplete.hashLoading",
+            MsgKey::ComposerAutocompleteHashLoadingHint => "composer.autocomplete.hashLoadingHint",
+            MsgKey::ComposerAutocompleteHashFailed => "composer.autocomplete.hashFailed",
+            MsgKey::ComposerAutocompleteHashFailedHint => "composer.autocomplete.hashFailedHint",
+            MsgKey::SettingsShortcutConflict => "settings.shortcut_conflict",
+            MsgKey::DiffCheckpointEmptyState => "diff.checkpoint_empty_state",
         }
     }
 
@@ -4775,7 +4963,7 @@ impl MsgKey {
 }
 
 /// 按 key 的 UTF-8 字节序排序的键表，供 `from_key` 二分查找（禁止手改顺序）。
-pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
+pub const SORTED_KEYS: [(&str, MsgKey); 1592] = [
     ("about.heading", MsgKey::AboutHeading),
     ("app.name", MsgKey::AppName),
     (
@@ -4937,6 +5125,14 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("common.search", MsgKey::CommonSearch),
     ("composer.addMore", MsgKey::ComposerAddMore),
     (
+        "composer.autocomplete.hashCapabilityMissing",
+        MsgKey::ComposerAutocompleteHashCapabilityMissing,
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        MsgKey::ComposerAutocompleteHashCapabilityMissingHint,
+    ),
+    (
         "composer.autocomplete.hashEmpty",
         MsgKey::ComposerAutocompleteHashEmpty,
     ),
@@ -4945,8 +5141,40 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
         MsgKey::ComposerAutocompleteHashEmptyHint,
     ),
     (
+        "composer.autocomplete.hashFailed",
+        MsgKey::ComposerAutocompleteHashFailed,
+    ),
+    (
+        "composer.autocomplete.hashFailedHint",
+        MsgKey::ComposerAutocompleteHashFailedHint,
+    ),
+    (
+        "composer.autocomplete.hashLoading",
+        MsgKey::ComposerAutocompleteHashLoading,
+    ),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        MsgKey::ComposerAutocompleteHashLoadingHint,
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        MsgKey::ComposerAutocompleteHashOffline,
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        MsgKey::ComposerAutocompleteHashOfflineHint,
+    ),
+    (
         "composer.autocomplete.hashTitle",
         MsgKey::ComposerAutocompleteHashTitle,
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        MsgKey::ComposerAutocompleteHashWorkspaceMissing,
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        MsgKey::ComposerAutocompleteHashWorkspaceMissingHint,
     ),
     ("composer.cancelQueue", MsgKey::ComposerCancelQueue),
     ("composer.handoff", MsgKey::ComposerHandoff),
@@ -5003,12 +5231,43 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
         MsgKey::ComposerSteerFallbackAria,
     ),
     ("composer.stop", MsgKey::ComposerStop),
+    ("daemon.autostart_exited", MsgKey::DaemonAutostartExited),
+    ("daemon.autostart_missing", MsgKey::DaemonAutostartMissing),
+    (
+        "daemon.autostart_spawn_failed",
+        MsgKey::DaemonAutostartSpawnFailed,
+    ),
+    ("daemon.autostart_waiting", MsgKey::DaemonAutostartWaiting),
+    (
+        "diagnostics.available_clis",
+        MsgKey::DiagnosticsAvailableClis,
+    ),
+    ("diagnostics.config_status", MsgKey::DiagnosticsConfigStatus),
+    ("diagnostics.offline", MsgKey::DiagnosticsOffline),
+    (
+        "diagnostics.reconnect_unavailable",
+        MsgKey::DiagnosticsReconnectUnavailable,
+    ),
+    ("diagnostics.waiting", MsgKey::DiagnosticsWaiting),
     ("diff.addComment", MsgKey::DiffAddComment),
+    (
+        "diff.checkpoint_empty_state",
+        MsgKey::DiffCheckpointEmptyState,
+    ),
     ("diff.commentPlaceholder", MsgKey::DiffCommentPlaceholder),
     ("diff.commentSubmit", MsgKey::DiffCommentSubmit),
     ("focus.title", MsgKey::FocusTitle),
     ("footer.daemon", MsgKey::FooterDaemon),
     ("footer.devices", MsgKey::FooterDevices),
+    (
+        "git.write.capability_missing",
+        MsgKey::GitWriteCapabilityMissing,
+    ),
+    ("git.write.offline", MsgKey::GitWriteOffline),
+    (
+        "git.write.result_incomplete",
+        MsgKey::GitWriteResultIncomplete,
+    ),
     ("header.idleWorkbench", MsgKey::HeaderIdleWorkbench),
     ("header.moreTools", MsgKey::HeaderMoreTools),
     ("header.openLeftDrawer", MsgKey::HeaderOpenLeftDrawer),
@@ -5020,6 +5279,22 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("header.settings", MsgKey::HeaderSettings),
     ("header.toggleLeft", MsgKey::HeaderToggleLeft),
     ("header.toggleRight", MsgKey::HeaderToggleRight),
+    (
+        "history.action_capability_missing",
+        MsgKey::HistoryActionCapabilityMissing,
+    ),
+    ("history.action_failed", MsgKey::HistoryActionFailed),
+    ("history.action_forked", MsgKey::HistoryActionForked),
+    (
+        "history.action_in_progress",
+        MsgKey::HistoryActionInProgress,
+    ),
+    (
+        "history.action_invalid_handle",
+        MsgKey::HistoryActionInvalidHandle,
+    ),
+    ("history.action_offline", MsgKey::HistoryActionOffline),
+    ("history.action_resumed", MsgKey::HistoryActionResumed),
     ("inbox.empty", MsgKey::InboxEmpty),
     ("inbox.filterAll", MsgKey::InboxFilterAll),
     ("inbox.filterAttention", MsgKey::InboxFilterAttention),
@@ -9107,6 +9382,21 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("mobile.scrollToBottom", MsgKey::MobileScrollToBottom),
     ("mobile.viewSwitch", MsgKey::MobileViewSwitch),
     ("onboarding.cta", MsgKey::OnboardingCta),
+    ("onboarding.pairing_copied", MsgKey::OnboardingPairingCopied),
+    ("onboarding.pairing_copy", MsgKey::OnboardingPairingCopy),
+    (
+        "onboarding.pairing_expired",
+        MsgKey::OnboardingPairingExpired,
+    ),
+    (
+        "onboarding.pairing_offline",
+        MsgKey::OnboardingPairingOffline,
+    ),
+    ("onboarding.pairing_retry", MsgKey::OnboardingPairingRetry),
+    (
+        "onboarding.pairing_unreachable",
+        MsgKey::OnboardingPairingUnreachable,
+    ),
     ("onboarding.step.cli", MsgKey::OnboardingStepCli),
     (
         "onboarding.step.first_turn",
@@ -9135,6 +9425,18 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("schedules.empty", MsgKey::SchedulesEmpty),
     ("schedules.heartbeat", MsgKey::SchedulesHeartbeat),
     ("schedules.title", MsgKey::SchedulesTitle),
+    (
+        "settings.close_warning_hint",
+        MsgKey::SettingsCloseWarningHint,
+    ),
+    (
+        "settings.commit_emoji_hint",
+        MsgKey::SettingsCommitEmojiHint,
+    ),
+    (
+        "settings.default_permission_hint",
+        MsgKey::SettingsDefaultPermissionHint,
+    ),
     ("settings.description", MsgKey::SettingsDescription),
     ("settings.font.code_family", MsgKey::SettingsFontCodeFamily),
     ("settings.font.code_size", MsgKey::SettingsFontCodeSize),
@@ -9146,6 +9448,15 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("settings.font.ui_family", MsgKey::SettingsFontUiFamily),
     ("settings.font.ui_size", MsgKey::SettingsFontUiSize),
     ("settings.font.wrap", MsgKey::SettingsFontWrap),
+    (
+        "settings.lan_loopback_hint",
+        MsgKey::SettingsLanLoopbackHint,
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        MsgKey::SettingsLanNonLoopbackHint,
+    ),
+    ("settings.lan_unknown_hint", MsgKey::SettingsLanUnknownHint),
     ("settings.language", MsgKey::SettingsLanguage),
     ("settings.material.acrylic", MsgKey::SettingsMaterialAcrylic),
     (
@@ -9174,6 +9485,11 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("settings.material.title", MsgKey::SettingsMaterialTitle),
     ("settings.motion.enter", MsgKey::SettingsMotionEnter),
     ("settings.motion.reduce", MsgKey::SettingsMotionReduce),
+    (
+        "settings.probe_interval_hint",
+        MsgKey::SettingsProbeIntervalHint,
+    ),
+    ("settings.redact_home_hint", MsgKey::SettingsRedactHomeHint),
     ("settings.section.about", MsgKey::SettingsSectionAbout),
     (
         "settings.section.appearance",
@@ -9184,9 +9500,17 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("settings.section.magpie", MsgKey::SettingsSectionMagpie),
     ("settings.section.mobile", MsgKey::SettingsSectionMobile),
     ("settings.section.security", MsgKey::SettingsSectionSecurity),
+    (
+        "settings.shortcut_conflict",
+        MsgKey::SettingsShortcutConflict,
+    ),
     ("settings.theme.dark", MsgKey::SettingsThemeDark),
     ("settings.theme.light", MsgKey::SettingsThemeLight),
     ("settings.theme.system", MsgKey::SettingsThemeSystem),
+    (
+        "settings.timestamp_format_hint",
+        MsgKey::SettingsTimestampFormatHint,
+    ),
     ("settings.title", MsgKey::SettingsTitle),
     ("shell.composer.attach", MsgKey::ShellComposerAttach),
     (
@@ -9413,10 +9737,42 @@ pub const SORTED_KEYS: [(&str, MsgKey); 1532] = [
     ("timeline.time.just_now", MsgKey::TimelineTimeJustNow),
     ("timeline.time.minutes_ago", MsgKey::TimelineTimeMinutesAgo),
     ("turn.branchSession", MsgKey::TurnBranchSession),
+    (
+        "workspace.close_batch_dirty",
+        MsgKey::WorkspaceCloseBatchDirty,
+    ),
+    (
+        "workspace.close_batch_hint",
+        MsgKey::WorkspaceCloseBatchHint,
+    ),
+    (
+        "workspace.close_batch_unknown",
+        MsgKey::WorkspaceCloseBatchUnknown,
+    ),
+    ("workspace.close_dirty", MsgKey::WorkspaceCloseDirty),
+    (
+        "workspace.close_dirty_hint",
+        MsgKey::WorkspaceCloseDirtyHint,
+    ),
+    ("workspace.close_unknown", MsgKey::WorkspaceCloseUnknown),
+    ("workspace.forget_action", MsgKey::WorkspaceForgetAction),
+    ("workspace.forget_dirty", MsgKey::WorkspaceForgetDirty),
+    (
+        "workspace.forget_dirty_hint",
+        MsgKey::WorkspaceForgetDirtyHint,
+    ),
+    ("workspace.forget_managed", MsgKey::WorkspaceForgetManaged),
+    ("workspace.forget_missing", MsgKey::WorkspaceForgetMissing),
+    ("workspace.forget_offline", MsgKey::WorkspaceForgetOffline),
+    ("workspace.forget_unknown", MsgKey::WorkspaceForgetUnknown),
+    (
+        "workspace.forget_unsupported",
+        MsgKey::WorkspaceForgetUnsupported,
+    ),
 ];
 
 /// zh-CN 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_CN_MESSAGES: [(&str, &str); 1532] = [
+pub const ZH_CN_MESSAGES: [(&str, &str); 1592] = [
     ("about.heading", "快捷键与关于 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "主题强调色已应用：{label}"),
@@ -9499,12 +9855,46 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1532] = [
     ("common.save", "保存"),
     ("common.search", "搜索"),
     ("composer.addMore", "添加上下文或更多操作"),
+    (
+        "composer.autocomplete.hashCapabilityMissing",
+        "当前守护进程未提供工作区符号检索",
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        "请升级守护进程或等待能力协商后重试",
+    ),
     ("composer.autocomplete.hashEmpty", "无匹配文件或符号"),
     (
         "composer.autocomplete.hashEmptyHint",
         "输入文件名或符号名进行模糊筛选",
     ),
+    ("composer.autocomplete.hashFailed", "工作区符号检索失败"),
+    (
+        "composer.autocomplete.hashFailedHint",
+        "请检查连接后继续输入以重试",
+    ),
+    ("composer.autocomplete.hashLoading", "正在检索工作区符号…"),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        "输入符号名继续筛选",
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        "守护进程未连接，无法检索工作区符号",
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        "连接恢复后输入 # 检索真实工作区符号",
+    ),
     ("composer.autocomplete.hashTitle", "文件与符号"),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        "尚未绑定工作区，无法检索符号",
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        "请在左侧选择工作区后再输入 #",
+    ),
     ("composer.cancelQueue", "撤回排队消息"),
     ("composer.handoff", "移交"),
     ("composer.handoffChoose", "选择移交代理、模型与思考强度"),
@@ -9557,12 +9947,49 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1532] = [
     ("composer.steerFallback", "将中断并带上下文续接"),
     ("composer.steerFallbackAria", "当前代理不支持热纠偏"),
     ("composer.stop", "停止输出"),
+    (
+        "daemon.autostart_exited",
+        "soxu-daemon 启动后退出；请查看 daemon-autostart.log",
+    ),
+    (
+        "daemon.autostart_missing",
+        "找不到 soxu-daemon；请安装或设置 SOXU_DAEMON_BIN",
+    ),
+    (
+        "daemon.autostart_spawn_failed",
+        "启动 soxu-daemon 失败：{error}",
+    ),
+    ("daemon.autostart_waiting", "正在启动本地守护进程…"),
+    ("diagnostics.available_clis", "已检出 {count} 个可用 CLI"),
+    ("diagnostics.config_status", "配置目录：{status}"),
+    ("diagnostics.offline", "守护进程未连接"),
+    (
+        "diagnostics.reconnect_unavailable",
+        "请检查 SOXU_DAEMON_ADDR 设置，然后重启 Soxu。",
+    ),
+    ("diagnostics.waiting", "等待探测本机环境"),
     ("diff.addComment", "批注此行"),
+    (
+        "diff.checkpoint_empty_state",
+        "当前会话还没有检查点，可改用未提交改动或基准分支对比",
+    ),
     ("diff.commentPlaceholder", "输入评审意见，回车加入输入舱..."),
     ("diff.commentSubmit", "加入输入舱"),
     ("focus.title", "实时步骤焦点"),
     ("footer.daemon", "本地守护服务 {addr} (游标 #{seq})"),
     ("footer.devices", "{count} 台设备在线"),
+    (
+        "git.write.capability_missing",
+        "当前守护进程未声明 Git 写入能力，{action}暂不可用。请升级守护进程后重连",
+    ),
+    (
+        "git.write.offline",
+        "守护进程未连接，{action}暂不可用。请等待连接恢复后重试",
+    ),
+    (
+        "git.write.result_incomplete",
+        "Git 操作尚未完成，请查看详情后重试",
+    ),
     ("header.idleWorkbench", "空闲工作台"),
     ("header.moreTools", "更多工作台工具（悬停自动展开）"),
     ("header.openLeftDrawer", "打开工作区导航抽屉"),
@@ -9574,6 +10001,22 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1532] = [
     ("header.settings", "系统设置"),
     ("header.toggleLeft", "折叠或展开左侧栏"),
     ("header.toggleRight", "折叠或展开右侧栏"),
+    (
+        "history.action_capability_missing",
+        "当前守护进程未声明原生历史动作能力，恢复与分叉暂不可用",
+    ),
+    ("history.action_failed", "原生历史动作失败"),
+    ("history.action_forked", "已分叉原生会话"),
+    ("history.action_in_progress", "正在处理原生历史动作，请稍候"),
+    (
+        "history.action_invalid_handle",
+        "该历史条目不提供可操作的会话句柄",
+    ),
+    (
+        "history.action_offline",
+        "守护进程未连接，恢复与分叉暂不可用",
+    ),
+    ("history.action_resumed", "已恢复原生会话"),
     ("inbox.empty", "当前筛选下暂无待处理事项"),
     ("inbox.filterAll", "全部"),
     ("inbox.filterAttention", "新完成"),
@@ -9948,7 +10391,7 @@ pub const ZH_CN_MESSAGES: [(&str, &str); 1532] = [
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
-        "无法解析守护进程地址 {addr:?}：应为 host:port（例如 {example}）",
+        "SOXU_DAEMON_ADDR 格式无效。请改为 IP 地址加端口（例如 {example}），然后重启 Soxu。",
     ),
     (
         "legacy.daemon.f.handshake_budget_exhausted",
@@ -10467,11 +10910,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie 已接管"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "尚未生成配对码；打开配对弹窗即可生成",
+        "等待申请配对载荷。",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "在配对弹窗生成二维码与 6 位码后，手机扫码即可遥控本机会话",
+        "复制完整链接并在手机浏览器打开，或使用有效的 6 位配对码；界面隐藏一次性令牌。",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -10956,7 +11399,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "扫码用手机遥控；五个最常用快捷键先熟悉一遍",
+        "通过配对链接或动态码连接手机，并熟悉五个常用快捷键",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -12168,6 +12611,21 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "回到底部"),
     ("mobile.viewSwitch", "切换视图"),
     ("onboarding.cta", "开始使用 Soxu"),
+    ("onboarding.pairing_copied", "已复制完整配对链接"),
+    ("onboarding.pairing_copy", "复制完整配对链接"),
+    ("onboarding.pairing_expired", "配对载荷已过期，请重新生成。"),
+    (
+        "onboarding.pairing_offline",
+        "守护进程未连接；连接成功后会自动申请配对载荷。",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "申请未成功，请点击重新生成重试。",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "当前守护进程地址无法跨设备直达。请配置局域网可访问的监听地址和连接端点，然后重新生成配对链接。",
+    ),
     ("onboarding.step.cli", "检测本机 CLI"),
     ("onboarding.step.first_turn", "开始第一个会话"),
     ("onboarding.step.workspace", "选择本地工作区"),
@@ -12194,6 +12652,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "心跳巡检"),
     ("schedules.title", "定时任务"),
     (
+        "settings.close_warning_hint",
+        "关闭关联页签或移除工作区时，若有未提交变更或尚未核实状态，需再次确认。",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "控制提交首行预览和预演请求中的 Emoji 前缀。",
+    ),
+    (
+        "settings.default_permission_hint",
+        "新建会话与快速对话的默认权限；不支持时由守护进程协商回退。",
+    ),
+    (
         "settings.description",
         "细化调整界面外观、多语言与主题色、开源双字体排版、代理调度、工作树及移动遥控",
     ),
@@ -12204,6 +12674,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "界面字体"),
     ("settings.font.ui_size", "界面字号"),
     ("settings.font.wrap", "代码自动换行"),
+    (
+        "settings.lan_loopback_hint",
+        "当前连接为本机回环。开关仅保存偏好；局域网接入须以 --listen 0.0.0.0:7698 启动守护进程，并连接非回环地址。",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "当前连接为非回环地址。此开关仅保存偏好；实际局域网接入取决于守护进程监听与防火墙（如 --listen 0.0.0.0:7698）。",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "尚无连接端点。开关仅保存偏好；局域网接入须以非回环方式监听（如 --listen 0.0.0.0:7698）。",
+    ),
     ("settings.language", "界面语言"),
     ("settings.material.acrylic", "亚克力毛玻璃"),
     (
@@ -12232,6 +12714,14 @@ println!(\"{message}\");",
     ("settings.material.title", "表面材质"),
     ("settings.motion.enter", "入场动效时长"),
     ("settings.motion.reduce", "减弱界面动画"),
+    (
+        "settings.probe_interval_hint",
+        "窗口激活且连接支持环境诊断时，按此周期自动刷新；后台暂停。",
+    ),
+    (
+        "settings.redact_home_hint",
+        "折叠环境摘要及历史中可用的主目录路径；不还原服务端已脱敏的内容，凭据始终隐藏。",
+    ),
     ("settings.section.about", "快捷键与关于"),
     ("settings.section.appearance", "外观与布局"),
     ("settings.section.fonts", "字体与代码排版"),
@@ -12239,9 +12729,14 @@ println!(\"{message}\");",
     ("settings.section.magpie", "代理与路由器"),
     ("settings.section.mobile", "移动遥控与配对"),
     ("settings.section.security", "安全与审批红线"),
+    ("settings.shortcut_conflict", "该组合已被其他快捷键占用"),
     ("settings.theme.dark", "纯黑深色"),
     ("settings.theme.light", "纯净浅色"),
     ("settings.theme.system", "跟随系统"),
+    (
+        "settings.timestamp_format_hint",
+        "切换时间线消息的相对时间与精确时刻显示",
+    ),
     ("settings.title", "系统设置"),
     ("shell.composer.attach", "添加上下文"),
     ("shell.composer.context_usage", "上下文占用 {percent}%"),
@@ -12432,10 +12927,42 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "刚刚"),
     ("timeline.time.minutes_ago", "{minutes} 分钟前"),
     ("turn.branchSession", "分叉会话"),
+    (
+        "workspace.close_batch_dirty",
+        "部分待关闭页签的工作区有未提交变更",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "再次关闭同一组页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "尚未核实部分待关闭页签的未提交变更状态",
+    ),
+    ("workspace.close_dirty", "此页签的工作区仍有未提交变更"),
+    (
+        "workspace.close_dirty_hint",
+        "再次关闭同一页签以确认；不会丢弃磁盘上的变更。",
+    ),
+    (
+        "workspace.close_unknown",
+        "尚未核实此页签工作区的未提交变更状态",
+    ),
+    ("workspace.forget_action", "移除工作区登记"),
+    ("workspace.forget_dirty", "工作区仍有未提交变更"),
+    (
+        "workspace.forget_dirty_hint",
+        "再次点击同一工作区的移除操作以确认；不会删除磁盘文件。",
+    ),
+    ("workspace.forget_managed", "受控 Worktree 不可移除"),
+    ("workspace.forget_missing", "工作区已不存在"),
+    ("workspace.forget_offline", "守护进程未连接"),
+    ("workspace.forget_unknown", "尚未核实工作区的未提交变更状态"),
+    ("workspace.forget_unsupported", "守护进程不支持登记管理"),
 ];
 
 /// zh-TW 文案表（按 key 的 UTF-8 字节序排序）。
-pub const ZH_TW_MESSAGES: [(&str, &str); 1532] = [
+pub const ZH_TW_MESSAGES: [(&str, &str); 1592] = [
     ("about.heading", "快捷鍵與關於 Soxu"),
     ("app.name", "Soxu"),
     ("appearance.accentChangedToast", "已套用主題強調色：{label}"),
@@ -12518,12 +13045,46 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1532] = [
     ("common.save", "儲存"),
     ("common.search", "搜尋"),
     ("composer.addMore", "新增上下文或更多操作"),
+    (
+        "composer.autocomplete.hashCapabilityMissing",
+        "目前守護進程未提供工作區符號檢索",
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        "請升級守護進程或等待能力協商後重試",
+    ),
     ("composer.autocomplete.hashEmpty", "沒有符合的檔案或符號"),
     (
         "composer.autocomplete.hashEmptyHint",
         "輸入檔案名稱或符號名稱進行模糊篩選",
     ),
+    ("composer.autocomplete.hashFailed", "工作區符號檢索失敗"),
+    (
+        "composer.autocomplete.hashFailedHint",
+        "請檢查連線後繼續輸入以重試",
+    ),
+    ("composer.autocomplete.hashLoading", "正在檢索工作區符號…"),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        "輸入符號名繼續篩選",
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        "守護進程未連線，無法檢索工作區符號",
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        "連線恢復後輸入 # 檢索真實工作區符號",
+    ),
     ("composer.autocomplete.hashTitle", "檔案與符號"),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        "尚未繫結工作區，無法檢索符號",
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        "請在左側選擇工作區後再輸入 #",
+    ),
     ("composer.cancelQueue", "撤回排隊訊息"),
     ("composer.handoff", "移交"),
     ("composer.handoffChoose", "選擇移交代理、模型與思考強度"),
@@ -12576,7 +13137,32 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1532] = [
     ("composer.steerFallback", "將中斷並帶上下文續接"),
     ("composer.steerFallbackAria", "目前代理不支援即時糾偏"),
     ("composer.stop", "停止輸出"),
+    (
+        "daemon.autostart_exited",
+        "soxu-daemon 啟動後退出；請查看 daemon-autostart.log",
+    ),
+    (
+        "daemon.autostart_missing",
+        "找不到 soxu-daemon；請安裝或設定 SOXU_DAEMON_BIN",
+    ),
+    (
+        "daemon.autostart_spawn_failed",
+        "啟動 soxu-daemon 失敗：{error}",
+    ),
+    ("daemon.autostart_waiting", "正在啟動本機守護程序…"),
+    ("diagnostics.available_clis", "已檢出 {count} 個可用 CLI"),
+    ("diagnostics.config_status", "設定目錄：{status}"),
+    ("diagnostics.offline", "守護程序未連線"),
+    (
+        "diagnostics.reconnect_unavailable",
+        "請檢查 SOXU_DAEMON_ADDR 設定，然後重新啟動 Soxu。",
+    ),
+    ("diagnostics.waiting", "等待探測本機環境"),
     ("diff.addComment", "批註此行"),
+    (
+        "diff.checkpoint_empty_state",
+        "目前工作階段還沒有檢查點，可改用未提交變更或基準分支比較",
+    ),
     (
         "diff.commentPlaceholder",
         "輸入評審意見，按 Enter 加入輸入艙...",
@@ -12585,6 +13171,18 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1532] = [
     ("focus.title", "即時步驟焦點"),
     ("footer.daemon", "本地守護服務 {addr} (游標 #{seq})"),
     ("footer.devices", "{count} 台裝置在線"),
+    (
+        "git.write.capability_missing",
+        "目前守護進程未宣告 Git 寫入能力，{action}暫不可用。請升級守護進程後重新連線",
+    ),
+    (
+        "git.write.offline",
+        "守護進程未連線，{action}暫不可用。請等待連線恢復後重試",
+    ),
+    (
+        "git.write.result_incomplete",
+        "Git 操作尚未完成，請查看詳情後重試",
+    ),
     ("header.idleWorkbench", "閒置工作台"),
     ("header.moreTools", "更多工作台工具（懸停自動展開）"),
     ("header.openLeftDrawer", "開啟工作區導航抽屜"),
@@ -12599,6 +13197,22 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1532] = [
     ("header.settings", "系統設定"),
     ("header.toggleLeft", "摺疊或展開左側欄"),
     ("header.toggleRight", "摺疊或展開右側欄"),
+    (
+        "history.action_capability_missing",
+        "目前守護進程未宣告原生歷史動作能力，恢復與分叉暫不可用",
+    ),
+    ("history.action_failed", "原生歷史動作失敗"),
+    ("history.action_forked", "已分叉原生會話"),
+    ("history.action_in_progress", "正在處理原生歷史動作，請稍候"),
+    (
+        "history.action_invalid_handle",
+        "此歷史條目未提供可操作的會話句柄",
+    ),
+    (
+        "history.action_offline",
+        "守護進程未連線，恢復與分叉暫不可用",
+    ),
+    ("history.action_resumed", "已恢復原生會話"),
     ("inbox.empty", "目前篩選條件下無待處理事項"),
     ("inbox.filterAll", "全部"),
     ("inbox.filterAttention", "新完成"),
@@ -12976,7 +13590,7 @@ pub const ZH_TW_MESSAGES: [(&str, &str); 1532] = [
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
-        "無法解析守護進程位址 {addr:?}：應為 host:port（例如 {example}）",
+        "SOXU_DAEMON_ADDR 格式無效。請改為 IP 位址加連接埠（例如 {example}），然後重新啟動 Soxu。",
     ),
     (
         "legacy.daemon.f.handshake_budget_exhausted",
@@ -13498,11 +14112,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie 已接管"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "尚未產生配對碼；開啟配對彈窗即可產生",
+        "等待申請配對載荷。",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "在配對彈窗產生二維碼與 6 位碼後，手機掃碼即可遙控本機工作階段",
+        "複製完整連結並在手機瀏覽器開啟，或使用有效的 6 位配對碼；介面隱藏一次性權杖。",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -14002,7 +14616,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "掃碼用行動裝置遙控；先熟悉五個最常用快速鍵",
+        "透過配對連結或動態碼連線手機，並熟悉五個常用快捷鍵",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -15247,6 +15861,21 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "捲動到底部"),
     ("mobile.viewSwitch", "切換檢視"),
     ("onboarding.cta", "開始使用 Soxu"),
+    ("onboarding.pairing_copied", "已複製完整配對連結"),
+    ("onboarding.pairing_copy", "複製完整配對連結"),
+    ("onboarding.pairing_expired", "配對載荷已過期，請重新產生。"),
+    (
+        "onboarding.pairing_offline",
+        "守護進程未連線；連線成功後會自動申請配對載荷。",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "申請未成功，請點擊重新產生重試。",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "目前守護進程位址無法跨裝置直達。請設定區域網路可存取的監聽位址與連線端點，然後重新產生配對連結。",
+    ),
     ("onboarding.step.cli", "偵測本機 CLI"),
     ("onboarding.step.first_turn", "開始第一個工作階段"),
     ("onboarding.step.workspace", "選擇本地工作區"),
@@ -15273,6 +15902,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "心跳巡檢"),
     ("schedules.title", "排程任務"),
     (
+        "settings.close_warning_hint",
+        "關閉關聯分頁或移除工作區時，若有未提交變更或尚未核實狀態，需再次確認。",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "控制提交首行預覽和預演請求中的 Emoji 前綴。",
+    ),
+    (
+        "settings.default_permission_hint",
+        "新增工作階段與快速對話的預設權限；不支援時由守護進程協商退回。",
+    ),
+    (
         "settings.description",
         "細緻調整介面外觀、多語言與主題色、開源雙字體排版、代理調度、工作樹與行動遙控",
     ),
@@ -15283,6 +15924,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "介面字體"),
     ("settings.font.ui_size", "介面字號"),
     ("settings.font.wrap", "程式碼自動換行"),
+    (
+        "settings.lan_loopback_hint",
+        "目前連線為本機回環。開關僅儲存偏好；區域網路存取須以 --listen 0.0.0.0:7698 啟動守護進程，並連線非回環位址。",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "目前連線為非回環位址。此開關僅儲存偏好；實際區域網路存取取決於守護進程監聽與防火牆（如 --listen 0.0.0.0:7698）。",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "尚無連線端點。開關僅儲存偏好；區域網路存取須以非回環方式監聽（如 --listen 0.0.0.0:7698）。",
+    ),
     ("settings.language", "介面語言"),
     ("settings.material.acrylic", "壓克力毛玻璃"),
     (
@@ -15311,6 +15964,14 @@ println!(\"{message}\");",
     ("settings.material.title", "表面材質"),
     ("settings.motion.enter", "入場動效時長"),
     ("settings.motion.reduce", "減弱介面動畫"),
+    (
+        "settings.probe_interval_hint",
+        "視窗啟用且連線支援環境診斷時，按此週期自動重新整理；背景暫停。",
+    ),
+    (
+        "settings.redact_home_hint",
+        "折疊環境摘要及歷史中可用的主目錄路徑；不還原服務端已去識別化的內容，憑證始終隱藏。",
+    ),
     ("settings.section.about", "快捷鍵與關於"),
     ("settings.section.appearance", "外觀與版面"),
     ("settings.section.fonts", "字體與程式碼排版"),
@@ -15318,9 +15979,14 @@ println!(\"{message}\");",
     ("settings.section.magpie", "代理與路由器"),
     ("settings.section.mobile", "行動遙控與配對"),
     ("settings.section.security", "安全與審批紅線"),
+    ("settings.shortcut_conflict", "此組合已被其他快速鍵佔用"),
     ("settings.theme.dark", "純黑深色"),
     ("settings.theme.light", "純淨淺色"),
     ("settings.theme.system", "跟隨系統"),
+    (
+        "settings.timestamp_format_hint",
+        "切換時間軸訊息的相對時間與精確時刻顯示",
+    ),
     ("settings.title", "系統設定"),
     ("shell.composer.attach", "新增上下文"),
     ("shell.composer.context_usage", "上下文佔用 {percent}%"),
@@ -15511,10 +16177,42 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "剛剛"),
     ("timeline.time.minutes_ago", "{minutes} 分鐘前"),
     ("turn.branchSession", "分叉會話"),
+    (
+        "workspace.close_batch_dirty",
+        "部分待關閉分頁的工作區有未提交變更",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "再次關閉同一組分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "尚未核實部分待關閉分頁的未提交變更狀態",
+    ),
+    ("workspace.close_dirty", "此分頁的工作區仍有未提交變更"),
+    (
+        "workspace.close_dirty_hint",
+        "再次關閉同一分頁以確認；不會捨棄磁碟上的變更。",
+    ),
+    (
+        "workspace.close_unknown",
+        "尚未核實此分頁工作區的未提交變更狀態",
+    ),
+    ("workspace.forget_action", "移除工作區登記"),
+    ("workspace.forget_dirty", "工作區仍有未提交變更"),
+    (
+        "workspace.forget_dirty_hint",
+        "再次點擊同一工作區的移除操作以確認；不會刪除磁碟檔案。",
+    ),
+    ("workspace.forget_managed", "受控 Worktree 不可移除"),
+    ("workspace.forget_missing", "工作區已不存在"),
+    ("workspace.forget_offline", "守護進程未連線"),
+    ("workspace.forget_unknown", "尚未核實工作區的未提交變更狀態"),
+    ("workspace.forget_unsupported", "守護進程不支援登記管理"),
 ];
 
 /// en-US 文案表（按 key 的 UTF-8 字节序排序）。
-pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
+pub const EN_US_MESSAGES: [(&str, &str); 1592] = [
     ("about.heading", "Shortcuts & About Soxu"),
     ("app.name", "Soxu"),
     (
@@ -15613,6 +16311,14 @@ pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
     ("common.search", "Search"),
     ("composer.addMore", "Add context or more actions"),
     (
+        "composer.autocomplete.hashCapabilityMissing",
+        "This daemon does not provide workspace symbol search",
+    ),
+    (
+        "composer.autocomplete.hashCapabilityMissingHint",
+        "Upgrade the daemon or retry after capability negotiation",
+    ),
+    (
         "composer.autocomplete.hashEmpty",
         "No matching files or symbols",
     ),
@@ -15620,7 +16326,39 @@ pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
         "composer.autocomplete.hashEmptyHint",
         "Type a file or symbol name to filter",
     ),
+    (
+        "composer.autocomplete.hashFailed",
+        "Workspace symbol search failed",
+    ),
+    (
+        "composer.autocomplete.hashFailedHint",
+        "Check the connection and keep typing to retry",
+    ),
+    (
+        "composer.autocomplete.hashLoading",
+        "Searching workspace symbols…",
+    ),
+    (
+        "composer.autocomplete.hashLoadingHint",
+        "Keep typing a symbol name to filter",
+    ),
+    (
+        "composer.autocomplete.hashOffline",
+        "Daemon offline; workspace symbols cannot be searched",
+    ),
+    (
+        "composer.autocomplete.hashOfflineHint",
+        "Reconnect, then type # to search real workspace symbols",
+    ),
     ("composer.autocomplete.hashTitle", "Files & symbols"),
+    (
+        "composer.autocomplete.hashWorkspaceMissing",
+        "No workspace is selected; symbols cannot be searched",
+    ),
+    (
+        "composer.autocomplete.hashWorkspaceMissingHint",
+        "Select a workspace on the left, then type # again",
+    ),
     ("composer.cancelQueue", "Cancel queued prompt"),
     ("composer.handoff", "Handoff"),
     (
@@ -15682,7 +16420,38 @@ pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
         "This agent does not support live steer",
     ),
     ("composer.stop", "Stop output"),
+    (
+        "daemon.autostart_exited",
+        "soxu-daemon exited; see daemon-autostart.log",
+    ),
+    (
+        "daemon.autostart_missing",
+        "soxu-daemon not found; install it or set SOXU_DAEMON_BIN",
+    ),
+    (
+        "daemon.autostart_spawn_failed",
+        "Failed to start soxu-daemon: {error}",
+    ),
+    ("daemon.autostart_waiting", "Starting local daemon…"),
+    (
+        "diagnostics.available_clis",
+        "Detected {count} available CLIs",
+    ),
+    ("diagnostics.config_status", "Config directory: {status}"),
+    ("diagnostics.offline", "Daemon is not connected"),
+    (
+        "diagnostics.reconnect_unavailable",
+        "Check the SOXU_DAEMON_ADDR setting, then restart Soxu.",
+    ),
+    (
+        "diagnostics.waiting",
+        "Waiting to detect the local environment",
+    ),
     ("diff.addComment", "Comment on line"),
+    (
+        "diff.checkpoint_empty_state",
+        "This session has no checkpoints yet; compare uncommitted changes or a base ref instead",
+    ),
     (
         "diff.commentPlaceholder",
         "Add inline review note, Enter to attach...",
@@ -15691,6 +16460,18 @@ pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
     ("focus.title", "Live Focus Steps"),
     ("footer.daemon", "Daemon {addr} (seq #{seq})"),
     ("footer.devices", "{count} devices online"),
+    (
+        "git.write.capability_missing",
+        "The daemon does not declare Git write capability, so {action} is unavailable. Upgrade the daemon and reconnect.",
+    ),
+    (
+        "git.write.offline",
+        "The daemon is offline, so {action} is unavailable. Wait for the connection and try again.",
+    ),
+    (
+        "git.write.result_incomplete",
+        "The Git operation did not complete. Review the details and try again.",
+    ),
     ("header.idleWorkbench", "Idle Workbench"),
     ("header.moreTools", "More workbench tools (hover to expand)"),
     ("header.openLeftDrawer", "Open workspace drawer"),
@@ -15705,6 +16486,25 @@ pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
     ("header.settings", "Settings"),
     ("header.toggleLeft", "Toggle left sidebar"),
     ("header.toggleRight", "Toggle right inspector"),
+    (
+        "history.action_capability_missing",
+        "The daemon does not declare native history actions; resume and fork are unavailable.",
+    ),
+    ("history.action_failed", "Native history action failed"),
+    ("history.action_forked", "Native session forked"),
+    (
+        "history.action_in_progress",
+        "A native history action is already in progress.",
+    ),
+    (
+        "history.action_invalid_handle",
+        "This history entry does not provide an actionable session handle.",
+    ),
+    (
+        "history.action_offline",
+        "The daemon is offline; resume and fork are unavailable.",
+    ),
+    ("history.action_resumed", "Native session resumed"),
     ("inbox.empty", "Nothing waiting under current filter"),
     ("inbox.filterAll", "All"),
     ("inbox.filterAttention", "Ready"),
@@ -16139,7 +16939,7 @@ pub const EN_US_MESSAGES: [(&str, &str); 1532] = [
     ),
     (
         "legacy.daemon.f.endpoint_parse_failed",
-        "Cannot parse daemon address {addr:?}: expected host:port (e.g. {example})",
+        "Invalid SOXU_DAEMON_ADDR format. Set an IP address and port (for example, {example}), then restart Soxu.",
     ),
     (
         "legacy.daemon.f.handshake_budget_exhausted",
@@ -16781,11 +17581,11 @@ println!(\"{message}\");",
     ("legacy.e2.onboarding_magpie", "Magpie active"),
     (
         "legacy.e2.onboarding_pairing_code_empty",
-        "No pairing code yet; open the pairing dialog to generate one",
+        "Waiting to request a pairing offer.",
     ),
     (
         "legacy.e2.onboarding_pairing_hint",
-        "Generate a QR code and 6-digit code in the pairing dialog, then scan with your phone to control local sessions",
+        "Copy the full link and open it in your phone browser, or use the valid six-digit code. The one-time token is hidden on screen.",
     ),
     (
         "legacy.e2.onboarding_persist_failed",
@@ -17465,7 +18265,7 @@ println!(\"{message}\");",
     ),
     (
         "legacy.onboarding.step_pairing_desc",
-        "Scan to control from your phone; get familiar with the five most-used shortcuts",
+        "Connect your phone using the pairing link or dynamic code, and learn the five most-used shortcuts",
     ),
     (
         "legacy.onboarding.step_pairing_title",
@@ -18947,6 +19747,24 @@ println!(\"{message}\");",
     ("mobile.scrollToBottom", "Scroll to bottom"),
     ("mobile.viewSwitch", "Switch view"),
     ("onboarding.cta", "Start Using Soxu"),
+    ("onboarding.pairing_copied", "Full pairing link copied"),
+    ("onboarding.pairing_copy", "Copy full pairing link"),
+    (
+        "onboarding.pairing_expired",
+        "Pairing offer expired. Select Regenerate.",
+    ),
+    (
+        "onboarding.pairing_offline",
+        "Daemon is offline; a pairing offer will be requested automatically when connected.",
+    ),
+    (
+        "onboarding.pairing_retry",
+        "Request failed. Select Regenerate to retry.",
+    ),
+    (
+        "onboarding.pairing_unreachable",
+        "The current daemon address cannot be reached from another device. Configure a LAN-accessible listener and connection endpoint, then regenerate the pairing link.",
+    ),
     ("onboarding.step.cli", "Detect local CLIs"),
     ("onboarding.step.first_turn", "Start your first session"),
     ("onboarding.step.workspace", "Choose a local workspace"),
@@ -18979,6 +19797,18 @@ println!(\"{message}\");",
     ("schedules.heartbeat", "Heartbeats"),
     ("schedules.title", "Schedules"),
     (
+        "settings.close_warning_hint",
+        "Confirm again before closing related tabs or removing a workspace when uncommitted changes exist or their status is unverified.",
+    ),
+    (
+        "settings.commit_emoji_hint",
+        "Controls the emoji prefix in the commit first-line preview and preview request.",
+    ),
+    (
+        "settings.default_permission_hint",
+        "Default permission for new sessions and quick chats; the daemon negotiates a supported fallback.",
+    ),
+    (
         "settings.description",
         "Configure appearance, language, accent palette, open-source fonts, agent routing, git worktrees, and remote pairing",
     ),
@@ -18989,6 +19819,18 @@ println!(\"{message}\");",
     ("settings.font.ui_family", "UI font"),
     ("settings.font.ui_size", "UI font size"),
     ("settings.font.wrap", "Wrap code"),
+    (
+        "settings.lan_loopback_hint",
+        "Current connection is loopback. This toggle saves a preference only; LAN access requires starting the daemon with --listen 0.0.0.0:7698 and connecting to a non-loopback address.",
+    ),
+    (
+        "settings.lan_non_loopback_hint",
+        "Current endpoint is non-loopback. This toggle saves a preference only; LAN access depends on the daemon listener and firewall (e.g. --listen 0.0.0.0:7698).",
+    ),
+    (
+        "settings.lan_unknown_hint",
+        "No connection endpoint yet. This toggle saves a preference only; LAN access requires a non-loopback listener (e.g. --listen 0.0.0.0:7698).",
+    ),
     ("settings.language", "Interface language"),
     ("settings.material.acrylic", "Acrylic"),
     (
@@ -19017,6 +19859,14 @@ println!(\"{message}\");",
     ("settings.material.title", "Surface Material"),
     ("settings.motion.enter", "Enter motion duration"),
     ("settings.motion.reduce", "Reduce motion"),
+    (
+        "settings.probe_interval_hint",
+        "Refresh diagnostics at this interval while the window is active and the connection supports them; paused in the background.",
+    ),
+    (
+        "settings.redact_home_hint",
+        "Fold available home paths in environment summaries and history; server-side redaction is not reversed and credentials always stay hidden.",
+    ),
     ("settings.section.about", "Shortcuts & About"),
     ("settings.section.appearance", "Appearance & Layout"),
     ("settings.section.fonts", "Fonts & Code Typography"),
@@ -19024,9 +19874,17 @@ println!(\"{message}\");",
     ("settings.section.magpie", "Agents & Router"),
     ("settings.section.mobile", "Remote & Pairing"),
     ("settings.section.security", "Security & Guardrails"),
+    (
+        "settings.shortcut_conflict",
+        "That shortcut is already assigned to another action",
+    ),
     ("settings.theme.dark", "Pure Black Dark"),
     ("settings.theme.light", "Clean Light"),
     ("settings.theme.system", "Follow System"),
+    (
+        "settings.timestamp_format_hint",
+        "Switch timeline messages between relative and exact timestamps",
+    ),
     ("settings.title", "Settings"),
     ("shell.composer.attach", "Add context"),
     ("shell.composer.context_usage", "Context used {percent}%"),
@@ -19226,6 +20084,53 @@ println!(\"{message}\");",
     ("timeline.time.just_now", "just now"),
     ("timeline.time.minutes_ago", "{minutes}m ago"),
     ("turn.branchSession", "Branch"),
+    (
+        "workspace.close_batch_dirty",
+        "Some tabs to close have workspaces with uncommitted changes",
+    ),
+    (
+        "workspace.close_batch_hint",
+        "Close the same group of tabs again to confirm; changes on disk are not discarded.",
+    ),
+    (
+        "workspace.close_batch_unknown",
+        "Uncommitted changes for some tabs to close have not been verified",
+    ),
+    (
+        "workspace.close_dirty",
+        "This tab’s workspace has uncommitted changes",
+    ),
+    (
+        "workspace.close_dirty_hint",
+        "Close the same tab again to confirm; changes on disk are not discarded.",
+    ),
+    (
+        "workspace.close_unknown",
+        "This tab’s workspace uncommitted changes have not been verified",
+    ),
+    ("workspace.forget_action", "Remove workspace registration"),
+    (
+        "workspace.forget_dirty",
+        "Workspace has uncommitted changes",
+    ),
+    (
+        "workspace.forget_dirty_hint",
+        "Choose Remove again for the same workspace to confirm; files on disk are not deleted.",
+    ),
+    (
+        "workspace.forget_managed",
+        "Managed worktree cannot be removed",
+    ),
+    ("workspace.forget_missing", "Workspace no longer exists"),
+    ("workspace.forget_offline", "Daemon is offline"),
+    (
+        "workspace.forget_unknown",
+        "Workspace uncommitted changes have not been verified",
+    ),
+    (
+        "workspace.forget_unsupported",
+        "Daemon lacks registry support",
+    ),
 ];
 
 /// 取某 locale 的排序文案表；未知 locale 返回 `None`。

@@ -17,7 +17,8 @@ use crate::{CheckpointSummary, GitError, GitProbe};
 
 pub use apply::{
     RewindActionOutcome, RewindApplyError, RewindApplyOptions, RewindApplyReport, RewindApplyStage,
-    RewindApplyStatus, RewindObserved, RewindPathOutcome, RewindPathResult,
+    RewindApplyStatus, RewindObservationDrift, RewindObserved, RewindPathOutcome, RewindPathResult,
+    rewind_consumed_safety,
 };
 pub use record::{CheckpointListing, list_checkpoints};
 pub use rewind::{
@@ -82,6 +83,26 @@ impl CheckpointScope {
     pub fn session_id(&self) -> &str {
         &self.session
     }
+}
+
+/// 将任意作用域标识编码为 Git ref 安全段：安全字符原样保留，其余按 UTF-8 字节 `%XX`。
+///
+/// 记录里的 `workspace_id` / `session_id` 保持原始值，仅私有 ref 路径使用编码段，
+/// 从而兼容 `workspace:<hash>` 等含冒号的受控工作区标识。
+pub(super) fn ref_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(&mut encoded, "%{byte:02x}");
+        }
+    }
+    if encoded.is_empty() || encoded == "." || encoded == ".." {
+        encoded = "%empty".to_owned();
+    }
+    encoded
 }
 
 fn scope_segment(value: String) -> Result<String, CheckpointError> {
@@ -232,7 +253,9 @@ impl CheckpointRecord {
     pub fn reference(&self) -> String {
         format!(
             "refs/soxu/checkpoints/{}/{}/{}",
-            self.workspace_id, self.session_id, self.checkpoint_id
+            ref_segment(&self.workspace_id),
+            ref_segment(&self.session_id),
+            ref_segment(&self.checkpoint_id)
         )
     }
 }
