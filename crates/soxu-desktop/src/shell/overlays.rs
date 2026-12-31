@@ -534,8 +534,12 @@ impl OverlayHost {
         !self.leaving.is_empty()
     }
 
+    /// 是否需要挂载整窗 deferred 浮层宿主。
+    ///
+    /// Toast 由主画布直接渲染并借 `deferred(TOAST)` 绘制在最上层，不依赖本宿主；
+    /// 因此仅剩 Toast 时不得挂载全窗空浮层层。
     pub(super) fn is_visible(&self) -> bool {
-        self.is_leaving() || !self.layers.is_empty() || !self.toasts.is_empty()
+        self.is_leaving() || !self.layers.is_empty()
     }
 
     fn open_modal(&self) -> Option<ModalKind> {

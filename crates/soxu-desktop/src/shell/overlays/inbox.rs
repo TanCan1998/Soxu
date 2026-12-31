@@ -2,7 +2,7 @@
 
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
-use gpui::{Div, ParentElement, SharedString, Styled, div, px};
+use gpui::{App, Div, ParentElement, SharedString, Styled, div, px};
 use soxu_ui::components::{Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant};
 use soxu_ui::{TypographyExt, rhythm};
 
@@ -17,6 +17,7 @@ pub(super) fn render(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let mut column = div()
         .flex()
@@ -30,7 +31,7 @@ pub(super) fn render(
             .flex_row()
             .items_center()
             .justify_between()
-            .child(div().text_title_default(palette).child(e2::INBOX_TITLE))
+            .child(div().text_title_app(palette, cx).child(e2::INBOX_TITLE))
             .child(
                 Badge::new(
                     e2::unread_count(data.unread(context)),
@@ -88,7 +89,7 @@ pub(super) fn render(
     column = column.child(
         div()
             .mt(px(rhythm::GAP_CARD_PX))
-            .text_meta_default(palette)
+            .text_meta_app(palette, cx)
             .child(e2::INBOX_ATTENTION_UNAVAILABLE),
     );
     let visible = data.visible(context);
@@ -130,7 +131,7 @@ pub(super) fn render(
     for group in groups {
         list = list.child(
             div()
-                .text_meta_default(palette)
+                .text_meta_app(palette, cx)
                 .child(SharedString::from(group.clone())),
         );
         for item in visible.iter().filter(|item| {
@@ -139,13 +140,19 @@ pub(super) fn render(
                 .unwrap_or_else(|| e2::INBOX_UNGROUPED.to_owned())
                 == group
         }) {
-            list = list.child(render_row(data, item, palette, hooks));
+            list = list.child(render_row(data, item, palette, hooks, cx));
         }
     }
     column.child(list)
 }
 
-fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_row(
+    data: &InboxData,
+    item: &InboxItem,
+    palette: &Palette,
+    hooks: &Hooks,
+    cx: &App,
+) -> Div {
     let actions = hooks.chrome().clone();
     let session_id = item.session_id.clone();
     let row_id = item.key.clone();
@@ -177,7 +184,7 @@ fn render_row(data: &InboxData, item: &InboxItem, palette: &Palette, hooks: &Hoo
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_body_strong_default(palette)
+                        .text_body_strong_app(palette, cx)
                         .text_color(if acknowledged {
                             palette.text_tertiary
                         } else {

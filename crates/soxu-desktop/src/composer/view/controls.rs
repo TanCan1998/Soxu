@@ -343,11 +343,12 @@ pub(crate) fn button_base(
     label: impl Into<gpui::SharedString>,
     enabled: bool,
     palette: &Palette,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     let label = label.into();
     button_shell(id, label.clone(), enabled, palette)
         .px(px(rhythm::PILL_PAD_X_PX))
-        .text_meta_default(palette)
+        .text_meta_app(palette, cx)
         .text_color(if enabled {
             palette.text_secondary
         } else {

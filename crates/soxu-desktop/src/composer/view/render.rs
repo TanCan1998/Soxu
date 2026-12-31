@@ -271,7 +271,7 @@ impl Render for ComposerView {
                     .child(TextEditor::new("composer-editor", self.editor())),
             )
             .when(snap.steer_fallback_active(), |frame| {
-                frame.child(super::controls_right::steer_fallback_notice(&palette))
+                frame.child(super::controls_right::steer_fallback_notice(&palette, cx))
             })
             .child(self.control_row(&snap, &palette, cx))
             .child(self.footer_row(&snap, &palette, cx));

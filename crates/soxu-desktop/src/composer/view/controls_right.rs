@@ -298,7 +298,7 @@ pub(super) fn running_mode_border(snap: &ViewSnapshot, palette: &Palette) -> Opt
 }
 
 /// 当前代理不支持热纠偏时展示的降级提示徽标（复用能力矩阵）。
-pub(super) fn steer_fallback_notice(palette: &Palette) -> Stateful<Div> {
+pub(super) fn steer_fallback_notice(palette: &Palette, cx: &gpui::App) -> Stateful<Div> {
     let label = crate::i18n::LocalizedStr::new("composer.steerFallback");
     let aria = crate::i18n::LocalizedStr::new("composer.steerFallbackAria");
     div()
@@ -319,7 +319,7 @@ pub(super) fn steer_fallback_notice(palette: &Palette) -> Stateful<Div> {
         .bg(palette.semantic_warning_soft)
         .border_1()
         .border_color(with_alpha(palette.semantic_warning, 0.45))
-        .text_meta_default(palette)
+        .text_meta_app(palette, cx)
         .text_color(palette.semantic_warning)
         .child(
             Icon::RefreshCw

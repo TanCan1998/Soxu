@@ -987,3 +987,249 @@ fn sidebar_footer_stays_reachable_after_scroll_and_width_changes(cx: &mut TestAp
         })
         .expect("复用原导入历史动作");
 }
+
+#[gpui::test]
+fn sidebar_expanded_inbox_and_archive_never_overflow_short_drawer(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = cx.open_window(size(px(800.0), px(480.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    window
+        .update(cx, |_, _, cx| cx.set_reduce_motion(true))
+        .expect("窗口开场后启用减弱动效，折叠面板静态展开");
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let mut snapshot = tests::refresh_fixture("overflow");
+    snapshot.preferences.reduce_motion = true;
+    let project = snapshot.projects[0].clone();
+    snapshot.workspaces = (0..8)
+        .map(|index| soxu_protocol::WorkspaceSummary {
+            workspace_id: format!("archived-{index:02}"),
+            project_id: project.project_id.clone(),
+            project_name: project.name.clone(),
+            display_path: "~/fixture/archived".into(),
+            branch: format!("归档分支 {}", index + 1),
+            isolation: soxu_protocol::WorkspaceIsolation::Local,
+            agent_id: "pi".into(),
+            model_id: String::new(),
+            bucket: soxu_protocol::WorkspaceBucket::Done,
+            summary: String::new(),
+            diff_stat: String::new(),
+            label: None,
+            archived: true,
+            needs_recovery: false,
+            recovery_reason: None,
+            updated_at: chrono::Utc::now(),
+        })
+        .collect();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: Arc::new(snapshot),
+                    status: DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleTreeNode("archived".to_owned()),
+                window,
+                cx,
+            );
+        })
+        .expect("注入归档工作区并展开归档区");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-b");
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.state.expanded.contains("archived"), "归档区已展开");
+            let rows = shell.sidebar_rows.clone();
+            let palette = shell.sidebar.read(cx).displayed_palette();
+            let density = shell.state.density;
+            let entries: Vec<(String, String)> = (0..8)
+                .map(|index| {
+                    (
+                        format!("inbox-{index}"),
+                        format!("待处理事项 {}", index + 1),
+                    )
+                })
+                .collect();
+            shell.sidebar.update(cx, |sidebar, cx| {
+                sidebar.sync(
+                    &rows,
+                    density,
+                    palette,
+                    crate::shell::chrome::SidebarInbox {
+                        entries: Some(entries),
+                        pending_count: 8,
+                    },
+                    cx,
+                );
+            });
+        })
+        .expect("注入收件箱条目");
+    visual.run_until_parked();
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, false);
+
+    let top = visual
+        .debug_bounds("sidebar-top-actions")
+        .expect("顶部动作区");
+    let header = visual.debug_bounds("sidebar-header").expect("侧栏头部");
+    let tree = visual
+        .debug_bounds("sidebar-project-tree")
+        .expect("项目树滚动列表");
+    let footer = visual
+        .debug_bounds("sidebar-footer")
+        .expect("侧栏底部固定区");
+    let toggle = visual
+        .debug_bounds("sidebar-archived-toggle")
+        .expect("已归档入口");
+    let archived = visual
+        .debug_bounds("sidebar-archived-items")
+        .expect("归档滚动列表");
+    let import = visual
+        .debug_bounds("sidebar-import-history")
+        .expect("导入本地历史");
+    let inbox = visual
+        .debug_bounds("sidebar-inbox-items")
+        .expect("收件箱滚动列表");
+    let tolerance = px(0.5);
+    let statusbar_top = px(480.0 - crate::tokens::sizing::STATUSBAR_HEIGHT_PX);
+
+    for (label, bounds) in [
+        ("顶部动作区", top),
+        ("侧栏头部", header),
+        ("项目树", tree),
+        ("底部固定区", footer),
+    ] {
+        assert!(
+            bounds.left() >= px(0.0) && bounds.right() <= px(800.0) + tolerance,
+            "{label}横向越界：{bounds:?}"
+        );
+    }
+    assert!(
+        top.bottom() <= header.top() + tolerance,
+        "顶部动作区不得压住或覆盖头部：top={top:?} header={header:?}"
+    );
+    assert!(
+        header.bottom() <= tree.top() + tolerance,
+        "头部与项目树不得重叠：header={header:?} tree={tree:?}"
+    );
+    assert!(
+        tree.bottom() <= footer.top() + tolerance,
+        "项目树与底部固定区不得重叠：tree={tree:?} footer={footer:?}"
+    );
+    assert!(
+        footer.bottom() <= statusbar_top + tolerance,
+        "底部固定区不得越过状态栏顶边：footer={footer:?} statusbar_top={statusbar_top:?}"
+    );
+    assert!(
+        archive_and_import_inside_footer(toggle, archived, import, footer, tolerance),
+        "「已归档」与「导入本地历史」必须完整落在底部固定区内：\
+         toggle={toggle:?} archived={archived:?} import={import:?} footer={footer:?}"
+    );
+    let natural_cap = px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX * 3.0);
+    assert!(
+        inbox.size.height > px(0.0) && inbox.size.height < natural_cap,
+        "收件箱列表必须按剩余空间自适应限高而非为 0 或撑破：{inbox:?}"
+    );
+    assert!(
+        archived.size.height > px(0.0) && archived.size.height < natural_cap,
+        "归档列表必须按剩余空间自适应限高而非为 0 或撑破：{archived:?}"
+    );
+    assert!(
+        inbox.bottom() <= header.top() + tolerance,
+        "收件箱列表不得越出顶部动作区：inbox={inbox:?} header={header:?}"
+    );
+
+    let first_inbox = visual
+        .debug_bounds("sidebar-inbox-entry:0")
+        .expect("首条收件箱条目");
+    assert!(
+        first_inbox.top() >= inbox.top() - tolerance
+            && first_inbox.bottom() <= inbox.bottom() + tolerance,
+        "首条收件箱条目应位于列表可视区内：entry={first_inbox:?} inbox={inbox:?}"
+    );
+    let last_inbox_before = visual
+        .debug_bounds("sidebar-inbox-entry:7")
+        .expect("末条收件箱条目");
+    assert!(
+        last_inbox_before.bottom() > inbox.bottom() + tolerance,
+        "收件箱夹具必须真实溢出才能验证滚动可达：{last_inbox_before:?} / {inbox:?}"
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: inbox.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-2000.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    visual.run_until_parked();
+    let inbox_after = visual
+        .debug_bounds("sidebar-inbox-items")
+        .expect("滚动后的收件箱列表");
+    let last_inbox_after = visual
+        .debug_bounds("sidebar-inbox-entry:7")
+        .expect("滚动后的末条收件箱条目");
+    assert!(
+        last_inbox_after.top() >= inbox_after.top() - tolerance
+            && last_inbox_after.bottom() <= inbox_after.bottom() + tolerance,
+        "收件箱滚动到底后末条必须完整可达：entry={last_inbox_after:?} inbox={inbox_after:?}"
+    );
+
+    let first_archived = visual
+        .debug_bounds("sidebar-row:archived-workspace:archived-00")
+        .expect("首条归档行");
+    assert!(
+        first_archived.top() >= archived.top() - tolerance
+            && first_archived.bottom() <= archived.bottom() + tolerance,
+        "首条归档行应位于列表可视区内：row={first_archived:?} list={archived:?}"
+    );
+    let last_archived_before = visual
+        .debug_bounds("sidebar-row:archived-workspace:archived-07")
+        .expect("末条归档行");
+    assert!(
+        last_archived_before.bottom() > archived.bottom() + tolerance,
+        "归档夹具必须真实溢出才能验证滚动可达：{last_archived_before:?} / {archived:?}"
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: archived.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-2000.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    visual.run_until_parked();
+    let archived_after = visual
+        .debug_bounds("sidebar-archived-items")
+        .expect("滚动后的归档列表");
+    let last_archived_after = visual
+        .debug_bounds("sidebar-row:archived-workspace:archived-07")
+        .expect("滚动后的末条归档行");
+    assert!(
+        last_archived_after.top() >= archived_after.top() - tolerance
+            && last_archived_after.bottom() <= archived_after.bottom() + tolerance,
+        "归档列表滚动到底后末条必须完整可达：row={last_archived_after:?} list={archived_after:?}"
+    );
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, false);
+}
+
+fn archive_and_import_inside_footer(
+    toggle: gpui::Bounds<gpui::Pixels>,
+    archived: gpui::Bounds<gpui::Pixels>,
+    import: gpui::Bounds<gpui::Pixels>,
+    footer: gpui::Bounds<gpui::Pixels>,
+    tolerance: gpui::Pixels,
+) -> bool {
+    toggle.top() >= footer.top() - tolerance
+        && toggle.bottom() <= import.top() + tolerance
+        && archived.top() >= toggle.top() - tolerance
+        && archived.bottom() <= toggle.bottom() + tolerance
+        && import.top() >= toggle.top() - tolerance
+        && import.bottom() <= footer.bottom() + tolerance
+        && import.size.height > px(0.0)
+}

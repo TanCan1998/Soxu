@@ -129,7 +129,12 @@ pub(crate) fn empty_card<V: PanelHost>(
     if empty.is_error {
         card = card.border_1().border_color(palette.semantic_danger);
     }
-    card = card.child(div().text_title_app(palette, cx).child(empty.title.clone()));
+    card = card.child(
+        div()
+            .debug_selector(|| "right-panel-empty-title".into())
+            .text_title_app(palette, cx)
+            .child(empty.title.clone()),
+    );
     card = card.child(
         div()
             .text_meta_app(palette, cx)

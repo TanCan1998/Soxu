@@ -83,6 +83,18 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
                 "{width}: {selector} 被视口裁切 {bounds:?}"
             );
         }
+        // 表面只由 topbar-tools-menu 单层绘制：dock 的 panel_below 包装层必须与其完全重合，
+        // 不得再带 4px 外圈、第二层背景/边框/阴影或冲突圆角。
+        let wrapper = visual
+            .debug_bounds("dock-panel")
+            .unwrap_or_else(|| panic!("{width}: dock 包装层应存在"));
+        assert!(
+            (wrapper.left() - panel.left()).abs() <= px(0.5)
+                && (wrapper.right() - panel.right()).abs() <= px(0.5)
+                && (wrapper.top() - panel.top()).abs() <= px(0.5)
+                && (wrapper.bottom() - panel.bottom()).abs() <= px(0.5),
+            "{width}: 工具坞只允许一层表面，包装层不得外扩或加内边距              wrapper={wrapper:?} panel={panel:?}"
+        );
         let search = visual
             .debug_bounds("titlebar-search-slot")
             .expect("搜索槽必须保持可见");

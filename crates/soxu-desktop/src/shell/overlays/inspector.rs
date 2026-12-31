@@ -92,6 +92,7 @@ pub(super) fn render(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     div().min_h_0().child(InspectorScroll {
         body: div()
@@ -102,11 +103,11 @@ pub(super) fn render(
             .pb(px(rhythm::GAP_GROUP_PX))
             .child(
                 div()
-                    .text_meta_default(palette)
+                    .text_meta_app(palette, cx)
                     .child(e2::DIAGNOSTICS_PRIVACY),
             )
-            .child(render_diagnostics(data, context, palette, hooks))
-            .child(render_history(data, context, palette, hooks)),
+            .child(render_diagnostics(data, context, palette, hooks, cx))
+            .child(render_history(data, context, palette, hooks, cx)),
     })
 }
 
@@ -134,6 +135,7 @@ fn render_diagnostics(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let mut block = div()
         .flex()
@@ -157,7 +159,7 @@ fn render_diagnostics(
             .justify_between()
             .child(
                 div()
-                    .text_body_strong_default(palette)
+                    .text_body_strong_app(palette, cx)
                     .child(e2::DIAGNOSTICS_TITLE),
             )
             .child(
@@ -237,7 +239,7 @@ fn render_diagnostics(
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.surface_card)
-                        .child(div().text_meta_default(palette).child(label))
+                        .child(div().text_meta_app(palette, cx).child(label))
                         .child(Badge::new(value, tone).size(BadgeSize::Regular))
                 }));
             block = block.child(
@@ -247,7 +249,7 @@ fn render_diagnostics(
                     .gap(px(rhythm::GAP_CARD_PX))
                     .child(
                         div()
-                            .text_meta_default(palette)
+                            .text_meta_app(palette, cx)
                             .child(e2::DIAGNOSTICS_METRICS),
                     )
                     .child(grid),
@@ -273,10 +275,12 @@ fn render_diagnostics(
                 &diagnostics.native_clis,
                 context.redact_home,
                 palette,
+                cx,
             ));
             block = block.child(super::inspector_env::render_env_presence(
                 &diagnostics.environment,
                 palette,
+                cx,
             ));
             block
         }
@@ -296,7 +300,12 @@ pub(crate) fn brand_icon(agent_id: &str) -> BrandIcon {
         _ => BrandIcon::Soxu,
     }
 }
-fn render_cli_health(clis: &[NativeCliDiagnostics], redact_home: bool, palette: &Palette) -> Div {
+fn render_cli_health(
+    clis: &[NativeCliDiagnostics],
+    redact_home: bool,
+    palette: &Palette,
+    cx: &App,
+) -> Div {
     if clis.is_empty() {
         return note_line(e2::DIAGNOSTICS_CLI_EMPTY, palette);
     }
@@ -338,7 +347,7 @@ fn render_cli_health(clis: &[NativeCliDiagnostics], redact_home: bool, palette: 
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_body_strong_default(palette)
+                                .text_body_strong_app(palette, cx)
                                 .when(!cli.installed, |name| {
                                     name.text_color(palette.text_secondary)
                                 })
@@ -349,7 +358,7 @@ fn render_cli_health(clis: &[NativeCliDiagnostics], redact_home: bool, palette: 
                                 .flex_shrink_0()
                                 .max_w(gpui::relative(0.45))
                                 .truncate()
-                                .text_meta_default(palette)
+                                .text_meta_app(palette, cx)
                                 .child(redact_export_text(version, redact_home)),
                         ),
                 )
@@ -389,7 +398,7 @@ fn render_cli_health(clis: &[NativeCliDiagnostics], redact_home: bool, palette: 
         .gap(px(rhythm::GAP_CARD_PX))
         .child(
             div()
-                .text_body_strong_default(palette)
+                .text_body_strong_app(palette, cx)
                 .child(e2::CLI_HEALTH_MATRIX),
         )
         .child(grid)
@@ -400,6 +409,7 @@ fn render_history(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let mut block = div()
         .flex()
@@ -419,7 +429,7 @@ fn render_history(
             .justify_between()
             .child(
                 div()
-                    .text_body_strong_default(palette)
+                    .text_body_strong_app(palette, cx)
                     .child(e2::HISTORY_TITLE),
             )
             .child(
@@ -570,7 +580,7 @@ fn render_history(
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_body_strong_default(palette)
+                                                    .text_body_strong_app(palette, cx)
                                                     .child(normalize_title(
                                                         &entry.title,
                                                         context.redact_home,
@@ -656,7 +666,7 @@ mod tests {
     fn health_matrix_wraps_badges_inside_equal_columns(cx: &mut gpui::TestAppContext) {
         struct Matrix;
         impl gpui::Render for Matrix {
-            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
                 let clis = ["claude", "opencode"].map(|agent_id| NativeCliDiagnostics {
                     agent_id: agent_id.into(),
                     display_name: agent_id.into(),
@@ -670,7 +680,7 @@ mod tests {
                 });
                 div()
                     .w(px(420.0))
-                    .child(render_cli_health(&clis, true, &Palette::dark()))
+                    .child(render_cli_health(&clis, true, &Palette::dark(), cx))
             }
         }
         cx.update(soxu_ui::init);

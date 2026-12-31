@@ -1,6 +1,6 @@
 //! 诊断浮层的启动环境变量透视与脱敏回归。
 
-use gpui::{Div, ParentElement, Styled, div, px};
+use gpui::{App, Div, ParentElement, Styled, div, px};
 
 use crate::i18n::wave_e2_text as e2;
 use crate::modals::inspector::redact_value;
@@ -10,7 +10,7 @@ use soxu_protocol::EnvironmentPresence;
 use soxu_ui::{TypographyExt, rhythm};
 
 /// 启动环境变量透视：只显示键名与「是否设置」，敏感键名按脱敏规则隐藏。
-pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette) -> Div {
+pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette, cx: &App) -> Div {
     let rows = [
         ("PATH", env.path),
         ("HOME", env.home),
@@ -35,7 +35,7 @@ pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette) 
         .border_color(palette.border_subtle);
     block = block.child(
         div()
-            .text_meta_default(palette)
+            .text_meta_app(palette, cx)
             .mb(px(rhythm::GAP_INNER_PX))
             .child(e2::ENV_PRESENCE),
     );
@@ -63,7 +63,7 @@ pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette) 
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_meta_default(palette)
+                        .text_meta_app(palette, cx)
                         .text_right()
                         .child(if present {
                             e2::ENV_PRESENT

@@ -73,10 +73,11 @@ pub(crate) fn layout_for(
     (metrics, turn_tops)
 }
 
-/// 时间线渲染消费的排版签名字段；未消费字段（如 `ui_size_px`）不参与比较。
+/// 时间线渲染消费的排版签名字段；界面字号缩放用户气泡等界面文字，变化必须触发重绘。
 #[derive(PartialEq)]
 pub(crate) struct RenderedTypography {
     ui_family: gpui::SharedString,
+    ui_size_px: f32,
     code_family: gpui::SharedString,
     ui_line_height: f32,
     code_size_px: f32,
@@ -91,6 +92,7 @@ pub(crate) fn rendered_typography(cx: &gpui::App) -> RenderedTypography {
     let code_family = typography.effective_code_family();
     RenderedTypography {
         ui_family: typography.ui_family,
+        ui_size_px: typography.ui_size_px,
         code_family,
         ui_line_height: typography.ui_line_height,
         code_size_px: typography.code_size_px,

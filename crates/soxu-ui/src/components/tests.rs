@@ -34,6 +34,62 @@ fn setting_row_keeps_label_and_fixed_control_disjoint(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn setting_row_stacked_places_content_below_and_scales_label_with_ui_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(420.0)).child(
+                SettingRow::new("material", "表面材质")
+                    .description("选择窗口表面材质与透叠效果")
+                    .stacked()
+                    .content(
+                        div()
+                            .debug_selector(|| "stacked-content".into())
+                            .w_full()
+                            .h(px(96.0)),
+                    ),
+            )
+        }
+    }
+    cx.update(crate::init);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    cx.run_until_parked();
+    let label = cx
+        .debug_bounds("setting-row-label:material")
+        .expect("堆叠行标题");
+    let content = cx.debug_bounds("stacked-content").expect("堆叠行扩展内容");
+    assert!(
+        content.top() >= label.bottom() - px(0.5),
+        "扩展内容必须排在标题说明下方：label={label:?} content={content:?}"
+    );
+    assert!(
+        content.left() <= label.left() + px(0.5) && content.right() >= label.right() - px(0.5),
+        "堆叠行标题与内容都必须铺满整行：label={label:?} content={content:?}"
+    );
+
+    cx.update(|_, app| {
+        crate::theme::typography::set(
+            crate::theme::typography::TypographyConfig {
+                ui_size_px: 17.0,
+                ..Default::default()
+            },
+            app,
+        );
+    });
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let scaled_label = cx
+        .debug_bounds("setting-row-label:material")
+        .expect("放大后堆叠行标题");
+    assert!(
+        scaled_label.size.height > label.size.height + px(0.5),
+        "堆叠 SettingRow 标题必须随 ui_size_px 缩放：before={label:?} after={scaled_label:?}"
+    );
+}
+
+#[gpui::test]
 fn dialog_focuses_on_open_and_dismisses_only_for_escape_or_scrim(cx: &mut gpui::TestAppContext) {
     struct Host {
         open: bool,
@@ -1034,6 +1090,15 @@ fn hover_expand_dock_panel_below_keeps_eight_pixel_gap(cx: &mut gpui::TestAppCon
     assert!(
         child.top() >= panel.top() && child.bottom() <= panel.bottom(),
         "展开子项必须位于下方浮层面板内部：panel={panel:?} child={child:?}"
+    );
+    // 包装层只做布局/锚定/裁切，不得再额外绘制表面或加内边距：其边界必须紧贴调用方内容，
+    // 否则会与外层浮层的背景、边框、圆角、阴影叠出双层外圈。
+    assert!(
+        (child.left() - panel.left()).abs() <= px(0.5)
+            && (child.right() - panel.right()).abs() <= px(0.5)
+            && (child.top() - panel.top()).abs() <= px(0.5)
+            && (child.bottom() - panel.bottom()).abs() <= px(0.5),
+        "panel_below 包装层不得加内边距或外扩：panel={panel:?} child={child:?}"
     );
 }
 

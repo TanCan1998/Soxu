@@ -9,6 +9,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use soxu_ui::a11y::A11yExt;
+use soxu_ui::components::SettingRow;
 use soxu_ui::keynav::{ActivationExt, KeyStop};
 use soxu_ui::theme::elevation;
 use soxu_ui::{SurfaceMaterial, TypographyExt, rhythm};
@@ -25,39 +26,24 @@ use crate::ui::state::WorkbenchAction;
 /// 迷你预览宽度：两格 32px 刻度。
 const PREVIEW_WIDTH_PX: f32 = spacing::SPACE_8_PX * 2.0;
 
-/// 外观分区「表面材质」行。
+/// 外观分区「表面材质」行：复用 `SettingRow` 的堆叠变体承载标题、说明与下方卡片网格。
 pub(super) fn row(ctx: &SectionCtx<'_>) -> AnyElement {
     let id = e2::SETTING_MATERIAL.ui_id();
     let title = e2::SETTING_MATERIAL.to_string();
     let description = e2::MATERIAL_HINT.to_string();
+    let cards = MaterialCards {
+        selected: crate::preferences::ui_material(ctx.dialog.preferences().surface_material),
+        base: *ctx.palette,
+        chrome: ctx.chrome.clone(),
+    };
+    let row = SettingRow::new(id, title)
+        .description(description)
+        .stacked()
+        .content(cards);
     div()
-        .debug_selector(move || format!("settings:{id}"))
-        .flex()
-        .flex_col()
         .flex_none()
-        .min_w_0()
-        .w_full()
-        .px(px(rhythm::CARD_PAD_PX))
-        .py(px(rhythm::GAP_SECTION_PX))
-        .gap(px(rhythm::GAP_CARD_PX))
-        .child(soxu_ui::a11y::described_scope(
-            title.clone(),
-            Some(description.clone().into()),
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(rhythm::GAP_TIGHT_PX))
-                .child(div().text_body_strong_default(ctx.palette).child(title))
-                .child(div().text_meta_default(ctx.palette).child(description)),
-        )
-        .child(MaterialCards {
-            selected: crate::preferences::ui_material(ctx.dialog.preferences().surface_material),
-            base: *ctx.palette,
-            chrome: ctx.chrome.clone(),
-        })
-        .child(soxu_ui::a11y::end_label_scope())
+        .debug_selector(move || format!("settings:{id}"))
+        .child(row)
         .into_any_element()
 }
 
@@ -102,20 +88,22 @@ impl RenderOnce for MaterialCards {
         } else {
             preview_base.with_accent(self.base.semantic_accent)
         };
+        let typo = soxu_ui::theme::typography::current(cx);
         let cards = SurfaceMaterial::ALL
             .into_iter()
             .enumerate()
             .map(|(index, material)| {
                 let focus = focus_state.read(cx).focus[index].clone();
-                material_card(
+                material_card(MaterialCardSpec {
                     index,
                     material,
-                    material == self.selected,
-                    self.base,
-                    preview_base.with_material(material),
+                    selected: material == self.selected,
+                    base: self.base,
+                    preview: preview_base.with_material(material),
                     focus,
-                    &self.chrome,
-                )
+                    chrome: &self.chrome,
+                    typo: &typo,
+                })
             })
             .collect::<Vec<_>>();
 
@@ -130,16 +118,30 @@ impl RenderOnce for MaterialCards {
     }
 }
 
-/// 单档材质卡片：外框底色/边框/文字全部取当前主题 `base`，仅内部迷你预览取该档 `preview`。
-fn material_card(
+/// 单档材质卡片的渲染入参（避免位置参数过多导致含义漂移）。
+struct MaterialCardSpec<'a> {
     index: usize,
     material: SurfaceMaterial,
     selected: bool,
     base: Palette,
     preview: Palette,
     focus: FocusHandle,
-    chrome: &ChromeActions,
-) -> Stateful<Div> {
+    chrome: &'a ChromeActions,
+    typo: &'a soxu_ui::theme::typography::TypographyConfig,
+}
+
+/// 单档材质卡片：外框底色/边框/文字全部取当前主题 `base`，仅内部迷你预览取该档 `preview`。
+fn material_card(spec: MaterialCardSpec<'_>) -> Stateful<Div> {
+    let MaterialCardSpec {
+        index,
+        material,
+        selected,
+        base,
+        preview,
+        focus,
+        chrome,
+        typo,
+    } = spec;
     let label = material_label(protocol_material(material));
     let description = material_description(protocol_material(material));
     let focus_click = focus.clone();
@@ -198,7 +200,7 @@ fn material_card(
                 .flex_none()
                 .w_full()
                 .text_center()
-                .text_body_strong_default(&base)
+                .text_body_strong(&base, typo)
                 .text_color(label_color)
                 .child(label),
         )
@@ -208,7 +210,7 @@ fn material_card(
                 .flex_none()
                 .w_full()
                 .text_center()
-                .text_meta_default(&base)
+                .text_meta(&base, typo)
                 .text_color(description_color)
                 .child(description),
         )

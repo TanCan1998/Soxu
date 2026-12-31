@@ -72,6 +72,7 @@ use tab_strip_menu::{
 struct TabRenderCtx<'a, V: WorkbenchHost> {
     chrome: TabStripChrome,
     palette: &'a Palette,
+    typo: &'a soxu_ui::theme::typography::TypographyConfig,
     i18n: &'a I18n,
     tab_width: f32,
     menu_state: &'a Entity<TabMenuState>,
@@ -89,6 +90,7 @@ struct TabSurface<'a> {
     selected: bool,
     chrome: TabStripChrome,
     palette: &'a Palette,
+    typo: &'a soxu_ui::theme::typography::TypographyConfig,
     group: SharedString,
     select: TabClickHandler,
     archive: TabClickHandler,
@@ -107,6 +109,7 @@ fn tab_surface(surface: TabSurface<'_>) -> Div {
         selected,
         chrome,
         palette,
+        typo,
         group,
         select,
         archive,
@@ -180,8 +183,8 @@ fn tab_surface(surface: TabSurface<'_>) -> Div {
                     div()
                         .min_w_0()
                         .truncate()
-                        .when(selected, |title| title.text_body_strong_default(&palette))
-                        .when(!selected, |title| title.text_body_default(&palette))
+                        .when(selected, |title| title.text_body_strong(&palette, typo))
+                        .when(!selected, |title| title.text_body(&palette, typo))
                         .child(title),
                 ),
         )
@@ -269,6 +272,7 @@ fn render_tab<V: WorkbenchHost>(
         selected,
         chrome: ctx.chrome,
         palette: ctx.palette,
+        typo: ctx.typo,
         select,
         archive,
         close,
@@ -344,9 +348,11 @@ pub fn render_tab_strip<V: WorkbenchHost>(
             state.target = None;
         });
     }
+    let typo = soxu_ui::theme::typography::current(cx);
     let render_ctx = TabRenderCtx {
         chrome,
         palette,
+        typo: &typo,
         i18n,
         tab_width: geometry.tab_width,
         menu_state: &menu_state,

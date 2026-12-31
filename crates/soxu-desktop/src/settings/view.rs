@@ -44,6 +44,7 @@ pub(crate) fn render_interactive(
     palette: &Palette,
     viewport: Size<Pixels>,
     hooks: &SettingsHooks<'_>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let geometry = SettingsGeometry::for_window(viewport.width.as_f32());
     let narrow = geometry.layout == SettingsLayout::MobileDrawer;
@@ -76,7 +77,7 @@ pub(crate) fn render_interactive(
         devices: hooks.devices,
         palette,
     };
-    let panel = render_section_panel(section, section_padding, palette, &ctx);
+    let panel = render_section_panel(section, section_padding, palette, &ctx, cx);
     let available_width =
         (viewport.width - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
     let available_height =
@@ -161,6 +162,7 @@ fn render_section_panel(
     section_padding: Pixels,
     palette: &Palette,
     ctx: &SectionCtx<'_>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let mut panel = div()
         .id("settings-section")
@@ -175,9 +177,10 @@ fn render_section_panel(
         .pb(px(rhythm::SCROLL_BOTTOM_PAD_PX))
         .child(
             div()
+                .debug_selector(|| "settings-section-title".into())
                 .flex_none()
                 .mb(px(rhythm::CARD_PAD_PX))
-                .text_title_default(palette)
+                .text_title_app(palette, cx)
                 .child(section.label()),
         );
     let rows = sections::render(section, ctx);

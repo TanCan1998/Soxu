@@ -268,10 +268,15 @@ impl Render for WorkbenchShell {
             soxu_ui::a11y::active(),
             cx,
         );
-        let toast_height = (px(geometry.body_height - paper_inset)
-            - self.composer.read(cx).cached_height()
-            - px(soxu_ui::rhythm::BAR_HEIGHT_PX + soxu_ui::rhythm::GAP_CARD_PX))
-        .max(px(0.0));
+        // 空态画布把 Toast 放在自然滚动的阅读列里，需要显式高度上限；
+        // 常规会话画布与时间线、输入舱同处定高 flex 列，由 flex 布局按实际固定区
+        // （标签栏、子代理栏、当前输入舱高度）自然扣减可用高度并允许 Toast 收缩滚动。
+        let toast_max_height = empty_canvas.then(|| {
+            (px(geometry.body_height - paper_inset)
+                - self.composer.read(cx).cached_height()
+                - px(soxu_ui::rhythm::BAR_HEIGHT_PX + soxu_ui::rhythm::GAP_CARD_PX))
+            .max(px(0.0))
+        });
         let toast_width = if empty_canvas {
             composer_geometry.content_width
         } else {
@@ -281,9 +286,17 @@ impl Render for WorkbenchShell {
             None
         } else {
             self.overlay_host.update(cx, |host, cx| {
-                host.render_toasts(toast_width, toast_height, window, cx)
+                host.render_toasts(toast_width, toast_max_height, window, cx)
             })
-        };
+        }
+        // 保持在画布流里的占位与输入舱上方位置，但把绘制提升到根延迟层最高优先级：
+        // 模态(70)/命令面板(80)/浮动层(95)与抽屉都在其后绘制，Toast 始终可见且可点，
+        // 同时不改动其常规流布局，避免遮住输入舱。
+        .map(|toasts| {
+            gpui::deferred(toasts)
+                .with_priority(crate::tokens::z_index::TOAST as usize)
+                .into_any_element()
+        });
         if !tabs_empty {
             canvas = canvas.child(views::render_tab_strip(
                 &self.state.tabs,

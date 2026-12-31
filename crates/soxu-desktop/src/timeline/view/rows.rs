@@ -32,7 +32,12 @@ impl TimelineView {
 
         match (&row.kind, target) {
             (TimelineRowKind::UserMessage, _) => {
-                let base = base.items_end().child(user_bubble(palette, row, measure));
+                let base = base.items_end().child(user_bubble(
+                    palette,
+                    row,
+                    measure,
+                    &soxu_ui::theme::typography::current(cx),
+                ));
                 self.message_row_wrapper(row.id, palette, cx, base)
                     .into_any_element()
             }
@@ -208,8 +213,10 @@ impl TimelineView {
 }
 
 /// 用户消息：右对齐 `#212121` 胶囊（03 §1 第 1 条）。
-fn user_bubble(palette: &Palette, row: &TimelineRow, measure: f32) -> Div {
+fn user_bubble(palette: &Palette, row: &TimelineRow, measure: f32, typo: &TypographyConfig) -> Div {
+    let row_id = row.id;
     div()
+        .debug_selector(move || format!("timeline-user-bubble:{row_id}"))
         .max_w(px(measure * 0.78))
         .px(px(spacing::SPACE_4_PX))
         .py(px(spacing::SPACE_3_PX))
@@ -217,7 +224,7 @@ fn user_bubble(palette: &Palette, row: &TimelineRow, measure: f32) -> Div {
         .bg(palette.surface_raised)
         .border_1()
         .border_color(palette.border_subtle)
-        .text_body(palette, &TypographyConfig::default())
+        .text_body(palette, typo)
         .text_color(palette.text_primary)
         .child(row.title.clone())
 }

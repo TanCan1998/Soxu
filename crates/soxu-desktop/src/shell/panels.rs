@@ -18,12 +18,13 @@ use crate::theme::gpui_colors::Palette;
 use crate::ui::state::{PanelId, WorkbenchAction};
 const CANVAS_MIN_PX: f32 = 380.0;
 const SPLITTER_LINE_PX: f32 = 1.0;
-/// 右栏渲染消费的排版签名：界面族、有效代码族、正文行距、代码字号、Tab 宽度、
-/// 自动换行、行号显隐与连字；未消费的 `ui_size_px` 不参与比较。
+/// 右栏渲染消费的排版签名：界面族、界面字号、有效代码族、正文行距、代码字号、
+/// Tab 宽度、自动换行、行号显隐与连字；任一项变化都必须让缓存重绘。
 fn rendered_signature(
     cx: &gpui::App,
 ) -> (
     gpui::SharedString,
+    f32,
     gpui::SharedString,
     f32,
     f32,
@@ -36,6 +37,7 @@ fn rendered_signature(
     let code_family = typography.effective_code_family();
     (
         typography.ui_family,
+        typography.ui_size_px,
         code_family,
         typography.ui_line_height,
         typography.code_size_px,

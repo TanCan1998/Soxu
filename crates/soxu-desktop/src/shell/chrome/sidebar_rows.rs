@@ -1,7 +1,8 @@
 //! 左栏树行渲染与工作区异常恢复卡（从 `sidebar_rows.rs` 拆分为渲染与菜单两模块）。
 
 use gpui::{
-    AnyElement, IntoElement, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*, px,
+    AnyElement, App, IntoElement, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*,
+    px,
 };
 use soxu_ui::components::{
     Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant, IconButton, TreeRow,
@@ -116,6 +117,7 @@ pub(super) fn render_row(
     density: Density,
     pinned: bool,
     palette: &Palette,
+    cx: &App,
 ) -> Vec<AnyElement> {
     let row_selector = row.id();
     let Some(action) = click_action(row) else {
@@ -169,7 +171,7 @@ pub(super) fn render_row(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_meta_default(palette)
+                                .text_meta_app(palette, cx)
                                 .child(row.label.clone()),
                         )
                         .children(row.badge.map(|count| {
@@ -231,7 +233,7 @@ pub(super) fn render_row(
                     .debug_selector(|| format!("sidebar-row:{}", row.id()))
                     .child(tree),
             )
-            .children(recovery_card(row, actions, palette))
+            .children(recovery_card(row, actions, palette, cx))
             .into_any_element(),
     ]
 }
@@ -240,6 +242,7 @@ fn recovery_card(
     row: &SidebarRow,
     actions: &ChromeActions,
     palette: &Palette,
+    cx: &App,
 ) -> Option<AnyElement> {
     if !row.needs_recovery && row.status != TabStatus::Failed {
         return None;
@@ -269,7 +272,7 @@ fn recovery_card(
             .border_color(palette.semantic_danger)
             .child(
                 div()
-                    .text_meta_default(palette)
+                    .text_meta_app(palette, cx)
                     .text_color(palette.semantic_danger)
                     .child(reason),
             )
@@ -304,7 +307,7 @@ fn recovery_card(
 }
 
 /// 供侧栏列表渲染已置顶分区标题的样式。
-pub(super) fn pinned_header(palette: &Palette, count: usize) -> gpui::Div {
+pub(super) fn pinned_header(palette: &Palette, count: usize, cx: &App) -> gpui::Div {
     div()
         .debug_selector(|| "sidebar-pinned-header".into())
         .flex()
@@ -313,7 +316,7 @@ pub(super) fn pinned_header(palette: &Palette, count: usize) -> gpui::Div {
         .gap(px(rhythm::GAP_INNER_PX))
         .px(px(rhythm::GAP_INNER_PX))
         .py(px(rhythm::GAP_TIGHT_PX))
-        .text_meta_default(palette)
+        .text_meta_app(palette, cx)
         .child(crate::i18n::tr("sidebar.pinned"))
         .child(Badge::new(count.to_string(), BadgeTone::Neutral).size(BadgeSize::Compact))
 }

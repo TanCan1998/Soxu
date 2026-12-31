@@ -1457,11 +1457,8 @@ fn typography_changes_invalidate_timeline_only_for_consumed_fields(cx: &mut Test
 
     fonts.ui_size_px = 17.0;
     cx.update(|app| typography::set(fonts.clone(), app));
-    assert_eq!(
-        redraws.get(),
-        expected,
-        "未消费的 ui_size_px 变化不得触发时间线重绘"
-    );
+    expected += 1;
+    assert_eq!(redraws.get(), expected, "ui_size_px 变化必须触发时间线重绘");
     fonts.code_ligatures = !fonts.code_ligatures;
     cx.update(|app| typography::set(fonts.clone(), app));
     expected += 1;

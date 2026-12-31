@@ -70,6 +70,7 @@ impl Render for OverlayHost {
                                 diagnostics_supported: self.context.diagnostics,
                                 devices: &self.context.devices,
                             },
+                            cx,
                         )),
                 ),
                 Layer::Modal(kind, pairing) => {
@@ -86,7 +87,7 @@ impl Render for OverlayHost {
                     }
                     let body = match kind {
                         ModalKind::Inspector => {
-                            inspector::render(&self.inspector, &self.context, &palette, &hooks)
+                            inspector::render(&self.inspector, &self.context, &palette, &hooks, cx)
                         }
                         ModalKind::Pairing => pairing::render(
                             pairing.as_ref(),
@@ -95,6 +96,7 @@ impl Render for OverlayHost {
                             &self.context,
                             &palette,
                             &hooks,
+                            cx,
                         ),
                         ModalKind::Commit => commit::render(
                             &self.commit,
@@ -120,6 +122,7 @@ impl Render for OverlayHost {
                         &palette,
                         &self.actions,
                         viewport,
+                        cx,
                     )))
                 }
                 Layer::Onboarding => {
@@ -141,7 +144,13 @@ impl Render for OverlayHost {
                         .width(crate::tokens::layout::SIDEBAR_MAX_PX)
                         .aria_label(e2::INBOX_TITLE)
                         .on_dismiss(self.actions.control(WorkbenchAction::ToggleInbox))
-                        .pane(inbox::render(&self.inbox, &self.context, &palette, &hooks)),
+                        .pane(inbox::render(
+                            &self.inbox,
+                            &self.context,
+                            &palette,
+                            &hooks,
+                            cx,
+                        )),
                 ),
             };
         }
@@ -150,11 +159,12 @@ impl Render for OverlayHost {
 }
 
 impl OverlayHost {
-    /// Toast 动效状态仍由同一宿主提供，但渲染节点在主画布中自然占位。
+    /// Toast 动效状态仍由同一宿主提供，但渲染节点在主画布中自然占位；
+    /// 绘制层级由主画布把返回节点包进 `deferred(...).with_priority(TOAST)` 提升到最上层。
     pub(in crate::shell) fn render_toasts(
         &self,
         canvas_width: f32,
-        max_height: gpui::Pixels,
+        max_height: Option<gpui::Pixels>,
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> Option<gpui::AnyElement> {
@@ -178,6 +188,7 @@ fn render_modal_frame(
     palette: &Palette,
     actions: &ChromeActions,
     viewport: gpui::Size<gpui::Pixels>,
+    cx: &gpui::App,
 ) -> gpui::Div {
     let max_height = kind
         .max_height_vh()
@@ -204,7 +215,7 @@ fn render_modal_frame(
                 .items_center()
                 .justify_between()
                 .flex_none()
-                .child(div().text_title_default(palette).child(kind.label()))
+                .child(div().text_title_app(palette, cx).child(kind.label()))
                 .child(
                     IconButton::new("modal-close", Icon::X, e2::MODAL_CLOSE)
                         .on_click(actions.control(WorkbenchAction::CloseModal)),

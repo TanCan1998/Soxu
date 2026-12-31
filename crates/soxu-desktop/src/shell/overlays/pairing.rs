@@ -79,10 +79,11 @@ pub(super) fn render(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     div().min_h_0().child(PairingLayout {
-        offer: render_offer(data, context.connected, palette, hooks),
-        actions: render_actions(state, field, data, context, palette, hooks),
+        offer: render_offer(data, context.connected, palette, hooks, cx),
+        actions: render_actions(state, field, data, context, palette, hooks, cx),
     })
 }
 
@@ -140,7 +141,13 @@ impl RenderOnce for PairingLayout {
     }
 }
 
-fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &Hooks) -> Div {
+fn render_offer(
+    data: &PairingData,
+    connected: bool,
+    palette: &Palette,
+    hooks: &Hooks,
+    cx: &App,
+) -> Div {
     let regenerate = hooks.run(|shell, _, cx| shell.refresh_pairing_offer(cx));
     let mut column = div()
         .debug_selector(|| "pairing-offer-card".into())
@@ -155,7 +162,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
         .bg(palette.surface_card_muted)
         .border_1()
         .border_color(palette.border_subtle);
-    column = column.child(div().text_meta_default(palette).child(e2::PAIRING_QR_TITLE));
+    column = column.child(div().text_meta_app(palette, cx).child(e2::PAIRING_QR_TITLE));
     match &data.offer {
         Load::Idle | Load::Loading => {
             column = column.child(note_line(e2::PAIRING_LOADING, palette));
@@ -183,7 +190,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                         .flex_col()
                         .items_center()
                         .gap(px(rhythm::GAP_INNER_PX))
-                        .child(div().text_meta_default(palette).child(e2::PAIRING_CODE))
+                        .child(div().text_meta_app(palette, cx).child(e2::PAIRING_CODE))
                         .child(
                             div()
                                 .debug_selector(|| "pairing-code".into())
@@ -219,10 +226,10 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                                 .text_color(palette.text_code)
                                 .child(displayed_url(&offer.code.offer_url)),
                         )
-                        .child(div().text_meta_default(palette).child(e2::PAIRING_QR_HINT))
+                        .child(div().text_meta_app(palette, cx).child(e2::PAIRING_QR_HINT))
                         .child(
                             div()
-                                .text_meta_default(palette)
+                                .text_meta_app(palette, cx)
                                 .child(e2::PAIRING_QR_MATRIX_HINT),
                         ),
                 );
@@ -300,6 +307,7 @@ fn render_actions(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let actions = hooks.chrome().clone();
     let mode = state.map_or(PairingTransportMode::LanDirect, |state| state.mode);
@@ -330,7 +338,7 @@ fn render_actions(
                     mode_actions.send(WorkbenchAction::SetPairingMode(mode_value), window, cx);
                 }),
             )
-            .child(div().text_meta_default(palette).child(
+            .child(div().text_meta_app(palette, cx).child(
                 if mode == PairingTransportMode::LanDirect {
                     e2::PAIRING_LAN_HINT
                 } else {
@@ -359,7 +367,7 @@ fn render_actions(
     if let Some(message) = state.and_then(PairingModal::claim_message) {
         column = column.child(
             div()
-                .text_meta_default(palette)
+                .text_meta_app(palette, cx)
                 .text_color(if state.is_some_and(|state| state.claim_error.is_some()) {
                     palette.semantic_danger
                 } else {
@@ -371,7 +379,7 @@ fn render_actions(
     if let Some(device) = state.and_then(|state| state.claimed_device.as_ref()) {
         column = column.child(
             div()
-                .text_meta_default(palette)
+                .text_meta_app(palette, cx)
                 .text_color(palette.semantic_success)
                 .child(e2::pairing_claimed_device(device)),
         );
@@ -408,13 +416,13 @@ fn render_actions(
             .debug_selector(|| "pairing-input-hint".into())
             .w_full()
             .min_w_0()
-            .text_meta_default(palette)
+            .text_meta_app(palette, cx)
             .child(e2::PAIRING_INPUT_HINT),
     );
     column = column.child(
         div()
             .mt(px(rhythm::GAP_CARD_PX + rhythm::GAP_TIGHT_PX))
-            .child(render_devices(data, context, palette, hooks)),
+            .child(render_devices(data, context, palette, hooks, cx)),
     );
     column
 }
@@ -424,6 +432,7 @@ fn render_devices(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let mut block = div()
         .flex()
@@ -445,11 +454,11 @@ fn render_devices(
             .flex_row()
             .items_center()
             .justify_between()
-            .text_body_strong_default(palette)
+            .text_body_strong_app(palette, cx)
             .child(e2::paired_device_count(context.devices.len(), online)),
     );
     if context.devices.is_empty() {
-        return block.child(div().text_meta_default(palette).child(e2::DEVICES_EMPTY));
+        return block.child(div().text_meta_app(palette, cx).child(e2::DEVICES_EMPTY));
     }
     if !context.connected {
         block = block.child(note_line(e2::DEVICE_REVOKE_OFFLINE_HINT, palette));

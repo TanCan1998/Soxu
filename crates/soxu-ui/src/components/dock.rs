@@ -149,7 +149,6 @@ impl RenderOnce for HoverExpandDock {
             panel_below,
             &frame,
             &dock,
-            &palette,
         );
         let clip_w =
             trigger_size + (frame.natural.0.max(trigger_size) - trigger_size) * frame.openness;
@@ -270,6 +269,9 @@ fn dock_trigger(
         .child(icon.render(16.0, palette.text_secondary))
 }
 
+/// 组装触发键与展开内容；`panel_below` 的包装层只负责布局、锚定与裁切，
+/// 不绘制背景/边框/圆角/阴影/内边距——表面样式由调用方传入的内容自行统一绘制，
+/// 避免与外层浮层叠加出双层边框与多余外圈。
 fn dock_content(
     trigger: Stateful<Div>,
     children: Vec<gpui::AnyElement>,
@@ -277,26 +279,12 @@ fn dock_content(
     panel_below: bool,
     frame: &DockFrame,
     dock: &gpui::Entity<DockState>,
-    palette: &crate::theme::Palette,
 ) -> Div {
     let openness = frame.openness;
     let children = div()
         .debug_selector(|| "dock-panel".into())
         .flex()
-        .when(panel_below, |children| {
-            children
-                .flex_col()
-                .items_end()
-                .when(show_children, |panel| {
-                    panel
-                        .p(px(tokens::spacing::SPACE_1_PX))
-                        .rounded(px(tokens::radius::RADIUS_MD_PX))
-                        .bg(palette.surface_floating)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .shadow(crate::theme::elevation::menu_elevation(palette))
-                })
-        })
+        .when(panel_below, |children| children.flex_col().items_end())
         .when(!panel_below, |children| {
             children
                 .flex_row()
