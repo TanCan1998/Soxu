@@ -33,6 +33,8 @@ const THUMB_WIDTH: f32 = 5.0;
 const THUMB_WIDTH_ACTIVE: f32 = 8.0;
 const THUMB_MIN: f32 = 28.0;
 const TRACK_INSET: f32 = 2.0;
+/// 常亮滚动条独占的右侧间隙：轨道宽 + 2px 净距，内容右缘不进入轨道区域。
+const PINNED_GUTTER_WIDTH: f32 = TRACK_WIDTH + 2.0;
 
 /// 滚动后保持常亮的时间，以及随后淡出的时长。
 pub const HOLD: Duration = Duration::from_millis(900);
@@ -48,6 +50,7 @@ pub struct ScrollArea {
     max_height: Option<Pixels>,
     measure: Option<gpui::AnyElement>,
     pin_scrollbar: bool,
+    track_debug_selector: Option<&'static str>,
 }
 
 impl ScrollArea {
@@ -61,6 +64,7 @@ impl ScrollArea {
             max_height: None,
             measure: None,
             pin_scrollbar: false,
+            track_debug_selector: None,
         }
     }
 
@@ -93,11 +97,17 @@ impl ScrollArea {
         self.measure = Some(measure.into_any_element());
         self
     }
+
+    /// 测试观测：为滚动条轨道叠加层记录 debug selector，用于几何断言。
+    pub fn debug_track_selector(mut self, selector: &'static str) -> Self {
+        self.track_debug_selector = Some(selector);
+        self
+    }
 }
 
 impl gpui::RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui::{ParentElement as _, StatefulInteractiveElement as _};
+        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
         let saved = window.use_keyed_state(self.id.clone(), cx, |_, _| {
             (ScrollHandle::new(), ScrollbarState::new())
         });
@@ -115,10 +125,32 @@ impl gpui::RenderOnce for ScrollArea {
             viewport = viewport.flex_1().min_h_0().flex().flex_col();
             content = content.flex_1().min_h_0();
         }
+        let body = if self.pin_scrollbar {
+            // 常亮滚动条独占右侧间隙：内容视口收窄到轨道左侧并保留净距，
+            // 轨道/滑块不再压住内容右缘或卡片边框。未 pin 的用法布局保持不变。
+            let mut row = gpui::div().flex().flex_row().w_full().min_w_0();
+            if self.max_height.is_none() {
+                row = row.flex_1().min_h_0();
+            }
+            row.child(content.flex_1().min_w_0())
+                .child(gpui::div().flex_none().w(px(PINNED_GUTTER_WIDTH)))
+                .into_any_element()
+        } else {
+            chain_vertical(content, &handle).into_any_element()
+        };
+        let mut track_layer = gpui::div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(TRACK_WIDTH));
+        if let Some(selector) = self.track_debug_selector {
+            track_layer = track_layer.debug_selector(move || selector.to_owned());
+        }
         viewport
-            .child(chain_vertical(content, &handle))
+            .child(body)
             .children(self.measure)
-            .child(vertical(&handle, state))
+            .child(track_layer.child(vertical(&handle, state)))
     }
 }
 

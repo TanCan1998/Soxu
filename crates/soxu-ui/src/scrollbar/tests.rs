@@ -167,6 +167,73 @@ fn wheel_reaching_inner_edge_does_not_move_the_outer_surface(cx: &mut gpui::Test
     assert_eq!(outer.offset().y, px(-40.0), "下一笔向外滚应交给外层");
 }
 
+/// 常亮滚动条独占右侧留白：内容视口停在轨道左侧并保留净距；未 pin 的既有布局不变。
+#[gpui::test]
+fn pinned_scroll_area_reserves_gutter_and_unpinned_layout_is_unchanged(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, div};
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pinned_content = div()
+                .id("pinned-content")
+                .debug_selector(|| "pinned-content".into())
+                .child(div().w_full().h(px(400.0)));
+            let plain_content = div()
+                .id("plain-content")
+                .debug_selector(|| "plain-content".into())
+                .child(div().w_full().h(px(400.0)));
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(20.0))
+                .child(
+                    div().w(px(240.0)).child(
+                        ScrollArea::new("pinned-area", pinned_content)
+                            .max_height(px(100.0))
+                            .always_show_scrollbar()
+                            .debug_track_selector("pinned-track"),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(240.0))
+                        .child(ScrollArea::new("plain-area", plain_content).max_height(px(100.0))),
+                )
+        }
+    }
+
+    let (_host, cx) = cx.add_window_view(|_, _| Host);
+    cx.run_until_parked();
+    let pinned_content = cx.debug_bounds("pinned-content").expect("常亮内容视口");
+    let pinned_track = cx.debug_bounds("pinned-track").expect("常亮轨道");
+    let plain_content = cx.debug_bounds("plain-content").expect("普通内容视口");
+    assert!(
+        pinned_content.right() <= pinned_track.left(),
+        "常亮内容右缘 {} 不得进入轨道左缘 {}",
+        pinned_content.right(),
+        pinned_track.left()
+    );
+    assert!(
+        (pinned_content.size.width - px(240.0 - PINNED_GUTTER_WIDTH)).abs() <= px(0.01),
+        "常亮内容必须预留轨道与净距：width={}",
+        pinned_content.size.width
+    );
+    assert!(
+        (pinned_track.left() - pinned_content.right() - px(PINNED_GUTTER_WIDTH - TRACK_WIDTH))
+            .abs()
+            <= px(0.01),
+        "内容与轨道之间必须保留 2px 净距：content={pinned_content:?} track={pinned_track:?}"
+    );
+    assert!(
+        (plain_content.size.width - px(240.0)).abs() <= px(0.01),
+        "未 pin 的滚动区不得被改变宽度：width={}",
+        plain_content.size.width
+    );
+}
+
 #[test]
 fn nesting_chains_only_at_the_boundary() {
     let max = px(400.0);

@@ -376,6 +376,54 @@ fn settings_material_cards_select_and_persist_surface_material(cx: &mut TestAppC
     );
 }
 
+/// 抽屉形态（窄窗口浮层）在全部材质与明暗下使用完全不透明的同源表面，
+/// 宽屏并排的左栏与右栏纸面浮岛保持既有材质语义不变。
+#[test]
+fn drawer_panels_use_opaque_surface_across_materials_and_themes() {
+    for material in SurfaceMaterial::ALL {
+        for dark in [true, false] {
+            let base = if dark {
+                Palette::dark()
+            } else {
+                Palette::light()
+            };
+            let palette = base.with_material(material);
+            let left_drawer = crate::shell::chrome::sidebar_surface(palette, true);
+            let right_drawer = crate::right_panel::panel_surface(&palette, true);
+            assert!(
+                (left_drawer.a - 1.0).abs() <= 1.0 / 512.0,
+                "{material:?} dark={dark} 左抽屉表面必须完全不透明，实际 alpha={}",
+                left_drawer.a
+            );
+            assert!(
+                (right_drawer.a - 1.0).abs() <= 1.0 / 512.0,
+                "{material:?} dark={dark} 右抽屉表面必须完全不透明，实际 alpha={}",
+                right_drawer.a
+            );
+            assert_eq!(
+                left_drawer, right_drawer,
+                "{material:?} dark={dark} 左右抽屉必须使用同源表面，保持一致的明度关系"
+            );
+
+            let docked_left = crate::shell::chrome::sidebar_surface(palette, false);
+            assert_eq!(
+                docked_left, palette.surface_sidebar,
+                "{material:?} dark={dark} 并排左栏必须保持原表面"
+            );
+            let docked_right = crate::right_panel::panel_surface(&palette, false);
+            let expected = if material == SurfaceMaterial::Solid {
+                palette.surface_sidebar
+            } else {
+                palette.surface_card
+            };
+            assert_eq!(
+                docked_right, expected,
+                "{material:?} dark={dark} 并排右栏必须保持既有表面语义"
+            );
+        }
+    }
+}
+
 #[gpui::test]
 fn theme_transition_with_custom_hex_accent_lerps_and_interrupts_to_new_target(
     cx: &mut TestAppContext,

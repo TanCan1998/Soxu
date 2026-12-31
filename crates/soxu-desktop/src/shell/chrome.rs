@@ -21,6 +21,8 @@ use soxu_ui::{Icon, TypographyExt, rhythm};
 mod sidebar;
 mod statusbar;
 mod tools;
+#[cfg(test)]
+pub(crate) use sidebar::sidebar_surface;
 pub(super) use sidebar::{PanelSlide, SidebarInbox, SidebarSlide, SidebarView};
 pub(super) use statusbar::{StatusbarState, StatusbarView};
 

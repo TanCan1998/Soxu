@@ -370,6 +370,20 @@ pub(crate) struct ScrollSet<'a> {
     pub terminal: &'a PanelScroll,
 }
 
+/// 右栏面板底色：
+/// - 抽屉形态始终使用与左抽屉同源的不透明等效实色，避免毛玻璃材质下透出主界面；
+/// - 并排停靠：Solid 保持原侧栏底色零变化，毛玻璃作为纸面浮岛使用纸面底色。
+pub(crate) fn panel_surface(palette: &Palette, drawer: bool) -> gpui::Hsla {
+    if drawer {
+        return palette.drawer_surface();
+    }
+    if palette.material == soxu_ui::SurfaceMaterial::Solid {
+        palette.surface_sidebar
+    } else {
+        palette.surface_card
+    }
+}
+
 /// 渲染右栏（页签头 + 工具栏 + 内容区）。
 ///
 /// `panel_width` 用于「窄屏强制单栏」与 Split 双栏的实际形态推导；宽度约束由壳层
@@ -387,13 +401,8 @@ pub(crate) fn render<V: PanelHost>(
     scrolls: &ScrollSet<'_>,
     cx: &mut Context<V>,
 ) -> Div {
-    // 毛玻璃材质的并排右栏作为纸面浮岛使用纸面底色；Solid 保持原侧栏底色零变化。
     let solid = palette.material == soxu_ui::SurfaceMaterial::Solid;
-    let surface = if solid {
-        palette.surface_sidebar
-    } else {
-        palette.surface_card
-    };
+    let surface = panel_surface(palette, drawer);
     let mut panel = div()
         .flex()
         .flex_col()

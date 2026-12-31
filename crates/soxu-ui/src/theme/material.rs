@@ -8,6 +8,7 @@
 use gpui::{Hsla, Rgba, WindowBackgroundAppearance};
 
 use super::Palette;
+use super::palette::solid_hsla;
 use super::tokens;
 
 /// 四档窗口表面材质（与协议 `soxu_protocol::SurfaceMaterial` 1:1 对应）。
@@ -54,6 +55,25 @@ impl SurfaceMaterial {
 /// 保证透明模糊背景下的纸面底色更密实，避免透出壁纸纹理破坏正文对比度。
 pub fn over_material(mica_alpha: f32, cover: f32) -> f32 {
     (mica_alpha + (1.0 - mica_alpha) * cover).clamp(0.0, 1.0)
+}
+
+/// 把带透明度的前景色合成到不透明底色上，返回 alpha = 1.0 的等效实色。
+///
+/// 与 [`over_material`] 同思路，只是作用在完整颜色通道：`fg * a + bg * (1 - a)`。
+/// 抽屉等浮层叠在主界面之上时，用它在不透明基色上固化毛玻璃材质的半透明面板底色，
+/// 避免下层内容透出。`backdrop` 应为不透明基色。
+pub fn opaque_over(foreground: Hsla, backdrop: Hsla) -> Hsla {
+    let fg = foreground.to_rgb();
+    let bg = backdrop.to_rgb();
+    let alpha = fg.a.clamp(0.0, 1.0);
+    let mix = |front: f32, back: f32| front * alpha + back * (1.0 - alpha);
+    Rgba {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+        a: 1.0,
+    }
+    .into()
 }
 
 /// 材质 → GPUI 窗口背景外观（Windows 11 DWM 背景）。
@@ -246,6 +266,31 @@ impl Palette {
         self.border_strong = with_alpha(ink, tokens::material::border::STRONG);
         self
     }
+
+    /// 当前明暗对应的不透明画布基色（不含材质透明度），作为不透明浮层的合成底。
+    fn opaque_canvas_base(&self) -> Hsla {
+        let token = if self.is_dark {
+            tokens::color::dark::SURFACE_CANVAS
+        } else {
+            tokens::color::light::SURFACE_CANVAS
+        };
+        solid_hsla(token)
+    }
+
+    /// 抽屉等浮层面板的完全不透明表面色。
+    ///
+    /// - `Solid` 材质下 `surface_sidebar` 本就不透明，原样返回，纯色抽屉零变化；
+    /// - 毛玻璃材质下 `surface_sidebar` 带透明度，叠在主界面之上会透出下层文字与按钮；
+    ///   这里把它合成到当前明暗的不透明画布基色上，得到 alpha = 1.0 的等效实色。
+    ///
+    /// 仅用于抽屉/浮层形态；宽屏并排停靠的侧栏与右栏纸面浮岛保持原有半透明材质。
+    pub fn drawer_surface(self) -> Hsla {
+        let surface = self.surface_sidebar;
+        if surface.a >= 1.0 {
+            return surface;
+        }
+        opaque_over(surface, self.opaque_canvas_base())
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +447,89 @@ mod tests {
         let light_acrylic = palette_for(SurfaceMaterial::Acrylic, false);
         approx(light_acrylic.surface_sidebar.a, 0.688);
         approx(light_acrylic.surface_canvas.a, 0.8956);
+    }
+
+    #[test]
+    fn opaque_over_composites_channels_and_forces_full_alpha() {
+        let backdrop = solid_hsla(tokens::color::dark::SURFACE_CANVAS);
+        let surface = palette_for(SurfaceMaterial::Mica, true).surface_sidebar;
+        let opaque = opaque_over(surface, backdrop);
+        approx(opaque.a, 1.0);
+        let fg = surface.to_rgb();
+        let bg = backdrop.to_rgb();
+        let out = opaque.to_rgb();
+        approx(out.r, fg.r * fg.a + bg.r * (1.0 - fg.a));
+        approx(out.g, fg.g * fg.a + bg.g * (1.0 - fg.a));
+        approx(out.b, fg.b * fg.a + bg.b * (1.0 - fg.a));
+
+        // 完全不透明前景原样保留。
+        let solid_front = Hsla {
+            a: 1.0,
+            ..solid_hsla(tokens::color::dark::SURFACE_SIDEBAR)
+        };
+        let preserved = opaque_over(solid_front, backdrop);
+        approx(preserved.a, 1.0);
+        let expected = opaque_rgb(solid_front);
+        let actual = opaque_rgb(preserved);
+        approx(actual.0, expected.0);
+        approx(actual.1, expected.1);
+        approx(actual.2, expected.2);
+    }
+
+    /// 抽屉/浮层在全部毛玻璃材质与明暗下都必须得到完全不透明的等效实色，
+    /// 且与 Solid 抽屉表面保持同一明度邻域：深色略向画布收拢、浅色略向亮底收拢。
+    #[test]
+    fn drawer_surface_is_opaque_for_glass_materials_and_tracks_solid_tone() {
+        for dark in [true, false] {
+            let solid = palette_for(SurfaceMaterial::Solid, dark);
+            let solid_drawer = solid.drawer_surface();
+            assert_eq!(
+                solid_drawer, solid.surface_sidebar,
+                "Solid 抽屉表面必须原样沿用 surface_sidebar"
+            );
+            assert!(
+                (solid_drawer.a - 1.0).abs() <= 1.0 / 512.0,
+                "Solid 抽屉表面必须不透明，实际 alpha={}",
+                solid_drawer.a
+            );
+            let reference = opaque_rgb(solid_drawer);
+            let reference_lum = relative_luminance(reference);
+            for material in [
+                SurfaceMaterial::Mica,
+                SurfaceMaterial::MicaAlt,
+                SurfaceMaterial::Acrylic,
+            ] {
+                let palette = palette_for(material, dark);
+                let drawer = palette.drawer_surface();
+                assert!(
+                    (drawer.a - 1.0).abs() <= 1.0 / 512.0,
+                    "{material:?} dark={dark} 抽屉表面必须完全不透明，实际 alpha={}",
+                    drawer.a
+                );
+                let actual = opaque_rgb(drawer);
+                let channel_gap = [
+                    (actual.0 - reference.0).abs(),
+                    (actual.1 - reference.1).abs(),
+                    (actual.2 - reference.2).abs(),
+                ];
+                assert!(
+                    channel_gap.iter().all(|gap| *gap <= 1.0 / 32.0),
+                    "{material:?} dark={dark} 抽屉表面应与 Solid 明度邻域一致：actual={actual:?} solid={reference:?}"
+                );
+                let actual_lum = relative_luminance(actual);
+                if dark {
+                    assert!(
+                        actual_lum <= reference_lum + 1e-6,
+                        "{material:?} 深色抽屉表面不应比 Solid 更亮：{actual_lum} vs {reference_lum}"
+                    );
+                } else {
+                    assert!(
+                        actual_lum >= reference_lum - 1e-6,
+                        "{material:?} 浅色抽屉表面不应比 Solid 更暗：{actual_lum} vs {reference_lum}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

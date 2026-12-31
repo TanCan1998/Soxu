@@ -47,6 +47,16 @@ fn row_is_pinned(row: &SidebarRow, pinned_ids: &std::collections::BTreeSet<Strin
     workspace_id(row).is_some_and(|id| pinned_ids.contains(id))
 }
 
+/// 侧栏面板底色：窄窗口抽屉形态使用与右抽屉同源的不透明等效实色，
+/// 宽屏并排停靠保持原有材质表面（Solid 为实色侧栏，毛玻璃为半透明外框）。
+pub(crate) fn sidebar_surface(palette: Palette, drawer_mode: bool) -> gpui::Hsla {
+    if drawer_mode {
+        palette.drawer_surface()
+    } else {
+        palette.surface_sidebar
+    }
+}
+
 impl SidebarView {
     pub(in crate::shell) fn new(
         actions: ChromeActions,
@@ -328,7 +338,7 @@ impl Render for SidebarView {
             .flex_col()
             .size_full()
             .min_h_0()
-            .bg(palette.surface_sidebar)
+            .bg(sidebar_surface(palette, drawer_mode))
             .border_r_1()
             .border_color(palette.border_hairline)
             .child(self.top_actions(palette))

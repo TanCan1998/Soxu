@@ -105,6 +105,7 @@ impl RenderOnce for PairingLayout {
         let stacked = narrow || viewport_height < TWO_COLUMN_MIN_HEIGHT_PX;
         let max_h = px(max_body_height(viewport_height));
         let body = div()
+            .debug_selector(|| "pairing-scroll-content".into())
             .flex()
             .items_start()
             .min_w_0()
@@ -135,6 +136,7 @@ impl RenderOnce for PairingLayout {
         )
         .max_height(max_h)
         .always_show_scrollbar()
+        .debug_track_selector("pairing-scroll-track")
     }
 }
 

@@ -490,11 +490,13 @@ fn pairing_modal_small_viewports_stack_with_margin_and_visible_scroll(cx: &mut T
             scroll.bottom() <= panel.bottom() + px(0.5),
             "{label} 滚动区必须落在弹窗内：scroll={scroll:?} panel={panel:?}"
         );
+        assert_scroll_clear_of_track(visual, &label);
     }
 
     // 800×480：纵向堆叠内容超出一屏，滚动后所有关键元素都能完整看到。
     visual.simulate_resize(gpui::size(px(800.0), px(480.0)));
     draw(visual);
+    assert_scroll_clear_of_track(visual, "800x480");
     let scroll = visual.debug_bounds("pairing-scroll").expect("滚动区");
     let actions = visual.debug_bounds("pairing-actions").expect("操作栏");
     assert!(
@@ -587,5 +589,44 @@ fn pairing_modal_small_viewports_stack_with_margin_and_visible_scroll(cx: &mut T
     assert!(
         (offer.top() - actions.top()).abs() <= px(1.0),
         "双栏顶部应对齐：offer={offer:?} actions={actions:?}"
+    );
+    assert_scroll_clear_of_track(visual, "1280x720");
+    let scroll = visual.debug_bounds("pairing-scroll").expect("宽窗滚动视口");
+    assert!(
+        actions.right() <= scroll.right(),
+        "右列不得越入滚动条轨道区域：actions={actions:?} scroll={scroll:?}"
+    );
+    assert!(
+        actions.size.width >= px(280.0),
+        "右列在留出滚动条间隙后不得被挤压：actions={actions:?}"
+    );
+}
+
+/// 常亮滚动条不得覆盖滚动内容：内容（视口与内容盒）右缘均须停在轨道左缘左侧并保留净距。
+fn assert_scroll_clear_of_track(visual: &mut VisualTestContext, label: &str) {
+    let viewport = visual
+        .debug_bounds("pairing-scroll")
+        .unwrap_or_else(|| panic!("{label} 滚动视口缺失"));
+    let content = visual
+        .debug_bounds("pairing-scroll-content")
+        .unwrap_or_else(|| panic!("{label} 滚动内容缺失"));
+    let track = visual
+        .debug_bounds("pairing-scroll-track")
+        .unwrap_or_else(|| panic!("{label} 滚动条轨道缺失"));
+    assert!(
+        viewport.right() <= track.left(),
+        "{label} 滚动视口右缘 {} 不得进入轨道（左缘 {}）",
+        viewport.right(),
+        track.left()
+    );
+    assert!(
+        content.right() <= track.left(),
+        "{label} 滚动内容右缘 {} 不得进入轨道（左缘 {}）",
+        content.right(),
+        track.left()
+    );
+    assert!(
+        track.left() - viewport.right() >= px(1.0),
+        "{label} 滚动内容与轨道之间必须保留净距：viewport={viewport:?} track={track:?}"
     );
 }
