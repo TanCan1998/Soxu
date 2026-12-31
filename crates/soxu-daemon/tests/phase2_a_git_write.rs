@@ -6,9 +6,12 @@ use soxu_daemon::{DaemonState, FeatureGate};
 use soxu_protocol::{
     ActionableError, CommitApprovalTicket, CommitStage, DaemonFeature, ErrorCode, GitOperationId,
     GitOperationKind, GitOperationLookup, GitOperationStage, GitOperationStatusQuery,
-    GitPathChangeKind, ProjectSummary, RewindApprovalTicket, RewindPreviewRequest, RewindStage,
-    RewindTargetAction, RewindWorktreeTarget, RpcCommand, RpcRequest, RpcResultData,
-    WorkspaceBucket, WorkspaceIsolation, WorkspaceSummary,
+    ProjectSummary, RewindApprovalTicket, RpcCommand, RpcRequest, RpcResultData, WorkspaceBucket,
+    WorkspaceIsolation, WorkspaceSummary,
+};
+#[cfg(any(windows, target_os = "linux"))]
+use soxu_protocol::{
+    GitPathChangeKind, RewindPreviewRequest, RewindStage, RewindTargetAction, RewindWorktreeTarget,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

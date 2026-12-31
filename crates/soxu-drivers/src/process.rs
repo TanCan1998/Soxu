@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -80,6 +80,21 @@ impl NativeDriver {
     /// 入口的固定参数，不含会话参数或环境。
     pub fn prefix(&self) -> &[OsString] {
         &self.prefix
+    }
+
+    /// 实际派生子进程的固定参数。保留原始入口供身份校验与版本缓存使用。
+    pub fn spawn_prefix(&self) -> impl Iterator<Item = &OsStr> {
+        #[cfg(windows)]
+        {
+            self.prefix
+                .iter()
+                .map(OsString::as_os_str)
+                .map(normalize_windows_spawn_arg)
+        }
+        #[cfg(not(windows))]
+        {
+            self.prefix.iter().map(OsString::as_os_str)
+        }
     }
 
     /// 宿主已探测的版本（未知时保持 None）。
@@ -168,7 +183,7 @@ impl NativeDriver {
             command.env("OPENCODE_PERMISSION", r#"{"*":"deny"}"#);
         }
         command
-            .args(&self.prefix)
+            .args(self.spawn_prefix())
             .args(&self.arguments)
             .args(args)
             .current_dir(directory)
@@ -250,6 +265,50 @@ impl NativeDriver {
                 activity,
             },
         })
+    }
+}
+
+/// Node 的模块加载器不能可靠处理逐字盘符路径；只转换普通 Win32 语义等价的短路径。
+#[cfg(windows)]
+fn normalize_windows_spawn_arg(arg: &OsStr) -> &OsStr {
+    let Some(path) = arg.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return arg;
+    };
+    if !matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        || path.encode_utf16().count() >= 248
+    {
+        return arg;
+    }
+    // 普通 Win32 路径会解析相对段、分隔符、尾随点/空格及 DOS 设备名，不能改变这些路径的含义。
+    let unsafe_component = path[3..].split('\\').any(|component| {
+        let stem = component
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(' ');
+        let stem = stem.to_ascii_uppercase();
+        component.is_empty()
+            || component.ends_with(['.', ' '])
+            || component.contains(['/', ':', '<', '>', '"', '|', '?', '*'])
+            || component.chars().any(char::is_control)
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|suffix| {
+                    matches!(
+                        suffix,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+    });
+    if unsafe_component {
+        arg
+    } else {
+        OsStr::new(path)
     }
 }
 
@@ -777,4 +836,65 @@ fn rpc_bytes(value: Value) -> Vec<u8> {
     let mut bytes = value.to_string().into_bytes();
     bytes.push(b'\n');
     bytes
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_prefix_only_converts_safe_short_verbatim_disk_paths() {
+        let short = format!(r"C:\{}.cjs", "a".repeat(240));
+        let long = format!(r"C:\{}.cjs", "a".repeat(241));
+        assert_eq!(short.encode_utf16().count(), 247);
+        assert_eq!(long.encode_utf16().count(), 248);
+        let cases = [
+            (
+                r"\\?\C:\foo\bar.cjs".to_owned(),
+                r"C:\foo\bar.cjs".to_owned(),
+            ),
+            (
+                r"\\?\d:\目录\a b.cjs".to_owned(),
+                r"d:\目录\a b.cjs".to_owned(),
+            ),
+            (format!(r"\\?\{short}"), short),
+        ];
+        let unchanged = [
+            r"\\?\UNC\server\share\a.cjs".to_owned(),
+            format!(r"\\?\{long}"),
+            format!(r"\\?\C:\{}.cjs", "😀".repeat(121)),
+            "--expose-gc".to_owned(),
+            r"C:\foo\bar.cjs".to_owned(),
+            r"\\?\1:\foo\bar.cjs".to_owned(),
+            r"\\?\C:relative.cjs".to_owned(),
+            r"\\?\C:\foo\..\bar.cjs".to_owned(),
+            r"\\?\C:\foo\.\bar.cjs".to_owned(),
+            r"\\?\C:\foo/bar.cjs".to_owned(),
+            r"\\?\C:\foo.\bar.cjs".to_owned(),
+            r"\\?\C:\foo \bar.cjs".to_owned(),
+            r"\\?\C:\foo\NUL.cjs".to_owned(),
+            r"\\?\C:\foo\LPT¹.cjs".to_owned(),
+        ];
+        for (input, expected) in cases
+            .into_iter()
+            .chain(unchanged.into_iter().map(|arg| (arg.clone(), arg)))
+        {
+            let driver = NativeDriver::with_program(
+                NativeCliKind::ClaudeCode,
+                PathBuf::from(r"C:\node.exe"),
+                [OsString::from(&input)],
+            )
+            .expect("静态入口");
+            assert_eq!(
+                driver.spawn_prefix().collect::<Vec<_>>(),
+                [OsStr::new(&expected)],
+                "{input}"
+            );
+            assert_eq!(
+                driver.prefix(),
+                [OsString::from(input)],
+                "原始解析结果不得改变"
+            );
+        }
+    }
 }

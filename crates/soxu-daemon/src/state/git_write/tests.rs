@@ -8,9 +8,12 @@ use chrono::Utc;
 use soxu_git::CommitPublishFault;
 use soxu_protocol::{
     CommitPlanPreview, CommitPreviewRequest, GitOperationKind, GitOperationStatusQuery,
-    ProjectSummary, RewindApprovalTicket, RewindPreviewRequest, RewindTargetAction,
-    RewindWorktreeTarget, RpcCommand, RpcRequest, RpcResultData, WorkspaceBucket,
-    WorkspaceIsolation, WorkspaceSummary,
+    ProjectSummary, RpcCommand, RpcRequest, RpcResultData, WorkspaceBucket, WorkspaceIsolation,
+    WorkspaceSummary,
+};
+#[cfg(any(windows, target_os = "linux"))]
+use soxu_protocol::{
+    RewindApprovalTicket, RewindPreviewRequest, RewindTargetAction, RewindWorktreeTarget,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

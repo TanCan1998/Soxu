@@ -122,7 +122,7 @@ pub fn probe_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<Stri
                 cache.clear();
             }
         }
-        Arc::clone(cache.entry(key.clone()).or_default())
+        Arc::clone(cache.entry(key).or_default())
     };
     cell.get_or_init(|| {
         // 同步库与异步 RPC 都复用此入口，独立的小运行时不嵌套调用者的 Tokio。
@@ -133,7 +133,7 @@ pub fn probe_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<Stri
                         .enable_all()
                         .build()
                         .ok()?;
-                    runtime.block_on(run_version(&key, path))
+                    runtime.block_on(run_version(driver, path))
                 })
                 .join()
                 .ok()
@@ -163,11 +163,11 @@ impl Drop for ProbeHome {
     }
 }
 
-async fn run_version(key: &VersionKey, path: Option<&OsStr>) -> Option<String> {
+async fn run_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<String> {
     let home = ProbeHome::new()?;
-    let mut command = tokio::process::Command::new(&key.program);
+    let mut command = tokio::process::Command::new(driver.program());
     command
-        .args(&key.prefix)
+        .args(driver.spawn_prefix())
         .arg("--version")
         .current_dir(&home.0)
         .env_clear()
@@ -334,10 +334,13 @@ mod tests {
         let source = r#"const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv[2] !== '--version') process.exit(2);
+if (process.platform === 'win32' && process.argv[1].startsWith('\\\\?\\')) process.exit(3);
 fs.appendFileSync(path.join(__dirname, 'count'), 'x');
 console.log('fixture v2.3.4-beta.1');
 console.log('private-second-line');"#;
         std::fs::write(&script, source).expect("版本夹具");
+        // 保留 Windows canonicalize 生成的逐字路径，覆盖真实静态解析入口。
+        let script = script.canonicalize().expect("规范化版本入口");
         let driver = NativeDriver::with_program(
             NativeCliKind::Pi,
             node(),
