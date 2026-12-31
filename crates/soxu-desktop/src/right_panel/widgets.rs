@@ -293,6 +293,7 @@ pub(crate) fn diff_toolbar_action<V: PanelHost>(
     let control = if compact {
         let weak = cx.weak_entity();
         soxu_ui::components::IconButton::new(id, icon, label)
+            .compact(true)
             .on_click(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.dispatch_panel(action.clone(), window, cx)

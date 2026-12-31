@@ -47,6 +47,7 @@ pub struct ScrollArea {
     state: Option<Rc<ScrollbarState>>,
     max_height: Option<Pixels>,
     measure: Option<gpui::AnyElement>,
+    pin_scrollbar: bool,
 }
 
 impl ScrollArea {
@@ -59,6 +60,7 @@ impl ScrollArea {
             state: None,
             max_height: None,
             measure: None,
+            pin_scrollbar: false,
         }
     }
 
@@ -80,6 +82,12 @@ impl ScrollArea {
         self
     }
 
+    /// 内容溢出时让滚动条常亮，明确提示还有可滚动内容（首屏静态也可见）。
+    pub fn always_show_scrollbar(mut self) -> Self {
+        self.pin_scrollbar = true;
+        self
+    }
+
     /// 在与滚动内容隔离的外层测量可视区。
     pub fn measure(mut self, measure: impl IntoElement) -> Self {
         self.measure = Some(measure.into_any_element());
@@ -96,6 +104,9 @@ impl gpui::RenderOnce for ScrollArea {
         let (saved_handle, state) = saved.read(cx);
         let handle = self.handle.unwrap_or_else(|| saved_handle.clone());
         let state = self.state.as_ref().unwrap_or(state);
+        if self.pin_scrollbar {
+            state.pin_visible();
+        }
         let mut content = self.content.overflow_y_scroll().track_scroll(&handle);
         let mut viewport = gpui::div().relative().w_full().min_w_0();
         if let Some(height) = self.max_height {
@@ -119,11 +130,23 @@ pub struct ScrollbarState {
     last_scroll: Cell<Option<Instant>>,
     last_offset: Cell<Option<Pixels>>,
     fade_armed: Cell<bool>,
+    /// 常亮：内容溢出时滚动条不随停留计时淡出，作为明确的滚动可见性提示。
+    pinned: Cell<bool>,
 }
 
 impl ScrollbarState {
     pub fn new() -> Rc<Self> {
         Rc::new(Self::default())
+    }
+
+    /// 让滚动条在内容溢出时常亮（不参与淡出计时）。
+    pub fn pin_visible(&self) {
+        self.pinned.set(true);
+    }
+
+    /// 是否被要求常亮。
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.get()
     }
 
     pub fn is_grabbed(&self) -> bool {
@@ -146,6 +169,19 @@ impl ScrollbarState {
 
 /// 常亮、停留或淡出中的透明度。
 pub fn opacity(since_scroll: Option<Duration>, hovered: bool, grabbed: bool) -> f32 {
+    bar_opacity(since_scroll, hovered, grabbed, false)
+}
+
+/// 叠加常亮开关后的滚动条透明度：常亮时内容溢出即恒为 1。
+pub fn bar_opacity(
+    since_scroll: Option<Duration>,
+    hovered: bool,
+    grabbed: bool,
+    pinned: bool,
+) -> f32 {
+    if pinned {
+        return 1.0;
+    }
     if hovered || grabbed {
         return 1.0;
     }

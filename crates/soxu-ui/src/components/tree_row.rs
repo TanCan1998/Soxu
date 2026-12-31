@@ -98,6 +98,7 @@ pub struct TreeRow {
     tone: TreeTone,
     selected: bool,
     disabled: bool,
+    muted: bool,
     expanded: Option<bool>,
     leading: Option<Icon>,
     trailing_meta: Option<SharedString>,
@@ -122,6 +123,7 @@ impl TreeRow {
             tone: TreeTone::default(),
             selected: false,
             disabled: false,
+            muted: false,
             expanded: None,
             leading: None,
             trailing_meta: None,
@@ -161,6 +163,13 @@ impl TreeRow {
     /// 禁用态。
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 禁用但需要保持可读的提示行（如侧栏未连接说明）改用三级灰度 `text_muted`，
+    /// 而非低对比度的 `action_disabled_fg`；不改变禁用交互与不可 Tab 属性。
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
         self
     }
 
@@ -365,6 +374,26 @@ fn attach_context_menu(
     })
 }
 
+/// 树行前景色：禁用提示行未指定 `muted` 时保留原禁用色，指定后使用三级灰度。
+fn row_foreground(
+    palette: &crate::theme::Palette,
+    disabled: bool,
+    muted: bool,
+    selected: bool,
+) -> gpui::Hsla {
+    if disabled {
+        if muted {
+            palette.text_muted()
+        } else {
+            palette.action_disabled_fg
+        }
+    } else if selected {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    }
+}
+
 impl RenderOnce for TreeRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
@@ -379,6 +408,7 @@ impl RenderOnce for TreeRow {
             tone,
             selected,
             disabled,
+            muted,
             expanded,
             leading,
             trailing_meta,
@@ -395,13 +425,7 @@ impl RenderOnce for TreeRow {
         let group = group.unwrap_or_else(|| SharedString::from(format!("tree-row:{id}")));
         let state = control_state_with_focus(&id, focus, window, cx);
         let focus_handle = state.read(cx).focus.clone();
-        let fg = if disabled {
-            palette.action_disabled_fg
-        } else if selected {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        };
+        let fg = row_foreground(&palette, disabled, muted, selected);
         let mut row = div()
             .id(id.clone())
             .debug_selector({

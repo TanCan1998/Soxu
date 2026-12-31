@@ -176,6 +176,19 @@ fn assert_geometry(
         !overlaps(sidebar_toggle, search_slot) && !overlaps(search_slot, tools),
         "{label} Titlebar 三区不得重叠：toggle={sidebar_toggle:?} search={search_slot:?} tools={tools:?}"
     );
+    // 品牌名「Soxu」在 ≥640px 档必须单行显示（17px × 1.4 行高约 23.8px），
+    // 不得因预留宽度不足折成两行（折行高度约 47.6px）。
+    if let Some(brand) = visual.debug_bounds("titlebar-brand") {
+        assert!(
+            brand.size.height.as_f32() <= 26.0,
+            "{label} 品牌名必须单行显示，当前高度 {}",
+            brand.size.height.as_f32()
+        );
+        assert!(
+            brand.right().as_f32() <= search_slot.left().as_f32() + 0.5,
+            "{label} 品牌名不得侵入搜索槽：brand={brand:?} search={search_slot:?}"
+        );
+    }
 
     // Statusbar：刷新、设备与路由入口完整落在 30px 底梁内且互不重叠。
     let refresh = visual

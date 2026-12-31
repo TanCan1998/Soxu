@@ -1,6 +1,7 @@
 //! TreeRow 树行回归测试（从 `tree_row.rs` 拆分，保持生产文件 ≤ 500 行）。
 
 use super::*;
+use crate::theme::Palette;
 use gpui::px;
 
 #[test]
@@ -133,4 +134,30 @@ fn shift_f10_and_secondary_click_request_context_menu(cx: &mut gpui::TestAppCont
     );
     visual.run_until_parked();
     assert_eq!(requests.get(), 2, "鼠标右击必须触发上下文菜单回调");
+}
+
+#[test]
+fn disabled_muted_row_uses_text_muted_instead_of_low_contrast_disabled_fg() {
+    for palette in [Palette::light(), Palette::dark()] {
+        assert_eq!(
+            row_foreground(&palette, true, true, false),
+            palette.text_muted(),
+            "禁用提示行（侧栏未连接说明）必须用三级灰度 text_muted"
+        );
+        assert_eq!(
+            row_foreground(&palette, true, false, false),
+            palette.action_disabled_fg,
+            "普通禁用控件保持原禁用色"
+        );
+        assert_eq!(
+            row_foreground(&palette, false, true, false),
+            palette.text_secondary,
+            "muted 只影响禁用提示行，不改变常规行"
+        );
+        assert_eq!(
+            row_foreground(&palette, false, true, true),
+            palette.text_primary,
+            "选中态保持主前景色"
+        );
+    }
 }

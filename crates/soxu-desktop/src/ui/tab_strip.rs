@@ -26,6 +26,8 @@ use crate::ui::views::WorkbenchHost;
 /// 活跃页签高度（px）：下沿平贴画布，仅顶部圆角。
 const ACTIVE_TAB_HEIGHT_PX: f32 = 34.0;
 const TAB_ACTION_SIZE_PX: f32 = 20.0;
+/// 右侧固定操作组内收件箱/历史图标键的独立热区（28×28）。
+const FIXED_ACTION_SIZE_PX: f32 = 28.0;
 const TAB_STRIP_PADDING_PX: f32 = rhythm::GAP_INNER_PX;
 const TAB_ACTION_GROUP_PADDING_PX: f32 = rhythm::GAP_INNER_PX;
 /// 页签条在当前材质下的表面与描边口径（纯值对象，便于单测双材质分支）。
@@ -414,9 +416,52 @@ pub fn render_tab_strip<V: WorkbenchHost>(
                     i18n.msg(MsgKey::ShellTabsNewQuick),
                 )
                 .on_click(workbench_control(cx, WorkbenchAction::CreateQuickChat)),
-            ),
+            )
+            .child(fixed_tab_action(
+                "tab-inbox",
+                IconName::Inbox,
+                i18n.msg(MsgKey::ShellSidebarInbox),
+                palette,
+                workbench_control(cx, WorkbenchAction::ToggleInbox),
+            ))
+            .child(fixed_tab_action(
+                "tab-history",
+                IconName::History,
+                i18n.msg(MsgKey::ShellSidebarImportHistory),
+                palette,
+                workbench_control(cx, WorkbenchAction::ToggleImportHistory),
+            )),
     )
     .when_some(context_menu, |bar, menu| bar.child(menu))
+}
+
+/// 右侧固定操作组的常显图标键：28×28 独立热区、可访问名称与键盘激活。
+///
+/// 仅复用既有的 `ToggleInbox` / `ToggleImportHistory` 动作，不新增业务逻辑。
+fn fixed_tab_action(
+    id: &'static str,
+    icon: IconName,
+    label: SharedString,
+    palette: &Palette,
+    action: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = palette.interaction_hover;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .size(px(FIXED_ACTION_SIZE_PX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::RADIUS_XS_PX))
+        .key_stop(palette.border_focus_ring)
+        .tab_stop(true)
+        .a11y_button(label)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .on_activate(action)
+        .child(icon.render(16.0, palette.text_secondary))
 }
 
 /// 把间隙和固定操作区预留在滚动槽之外，尺寸分配与实际 Flex 布局一致。

@@ -86,7 +86,7 @@ fn narrow_diff_toolbar_keeps_commit_and_review_toggle_visible(cx: &mut gpui::Tes
         }
     }
     cx.update(soxu_ui::init);
-    for width in [280.0, 320.0, 480.0] {
+    for width in [280.0, 320.0, 380.0, 480.0] {
         let handle = cx.open_window(size(px(width), px(480.0)), |_, cx| {
             let mut state = RightPanelState::placeholder();
             state.diff.checkpoint_load = CheckpointListState::Failed {
@@ -109,6 +109,45 @@ fn narrow_diff_toolbar_keeps_commit_and_review_toggle_visible(cx: &mut gpui::Tes
         let refresh = visual.debug_bounds("diff-refresh").expect("刷新");
         let tabs = visual.debug_bounds("right-tab-scroll").expect("页签滚动槽");
         let review = visual.debug_bounds("review-full-width").expect("全宽切换");
+        let base = visual.debug_bounds("diff-base-group").expect("基准下拉");
+        let base_value = visual
+            .debug_bounds("dropdown-value:diff-base")
+            .expect("基准下拉文本");
+        let base_trigger = visual
+            .debug_bounds("dropdown-trigger:diff-base")
+            .expect("基准下拉触发器");
+        let filter = visual.debug_bounds("diff-filter").expect("路径筛选槽");
+        // 窄栏回归：「未提交改动」必须完整单行显示，不得被省略号截断。
+        // 5 个 14px 汉字需要 70px；触发器内容盒扣除边框 2、水平内边距（紧凑 16 / 宽栏 24）、
+        // 图文间距（紧凑 6 / 宽栏 8）与 14px 箭头后必须仍 ≥ 70px（旧紧凑布局仅 44px）。
+        let expected_base = if width < 420.0 { 110.0 } else { 148.0 };
+        assert!(
+            (base.size.width.as_f32() - expected_base).abs() <= 0.5,
+            "{width}px 下基准下拉预留宽度异常：{}",
+            base.size.width.as_f32()
+        );
+        let chrome_px = if width < 420.0 {
+            2.0 + 16.0 + 6.0 + 14.0
+        } else {
+            2.0 + 24.0 + 8.0 + 14.0
+        };
+        let text_capacity = base_trigger.size.width.as_f32() - chrome_px;
+        assert!(
+            text_capacity >= 5.0 * 14.0,
+            "{width}px 下基准文本可用宽度 {text_capacity}px 不足以完整显示「未提交改动」（需 70px）"
+        );
+        assert!(
+            base_value.size.width > px(0.0) && base_value.right() <= base.right(),
+            "{width}px 基准文本节点异常：value={base_value:?} base={base:?}"
+        );
+        assert!(
+            base.left() >= inputs.left() - px(0.5) && base.right() <= inputs.right() + px(0.5),
+            "{width}px 基准下拉必须完整落在左侧槽内：base={base:?} inputs={inputs:?}"
+        );
+        assert!(
+            filter.size.width >= px(20.0),
+            "{width}px 路径筛选槽不得被挤没：{filter:?}"
+        );
         assert_eq!(commit.size.height, px(32.0));
         assert!(commit.right() <= px(width) && review.right() <= px(width));
         assert!(tabs.right() <= review.left());
@@ -120,6 +159,17 @@ fn narrow_diff_toolbar_keeps_commit_and_review_toggle_visible(cx: &mut gpui::Tes
         for button in [mode, refresh, commit] {
             assert!(button.top() >= toolbar.top() && button.bottom() <= toolbar.bottom());
             assert!((button.center().y - commit.center().y).abs() <= px(1.0));
+        }
+        if width == 380.0 {
+            // 默认 380px 右栏：筛选框占剩余弹性宽度且可点击聚焦、输入过滤词。
+            assert!(
+                filter.size.width >= px(88.0),
+                "380px 筛选槽至少容纳 6 个汉字宽度：{filter:?}"
+            );
+            visual.simulate_click(filter.center(), gpui::Modifiers::none());
+            visual.run_until_parked();
+            visual.simulate_input("rs");
+            visual.run_until_parked();
         }
     }
 }

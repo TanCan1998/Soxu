@@ -18,7 +18,7 @@ use soxu_ui::{Icon, TypographyExt, rhythm};
 use super::data::{Load, OverlayContext, PairingData};
 use super::pairing_lifecycle::displayed_url;
 use super::{Hooks, note_line};
-use crate::modals::PairingModal;
+use crate::modals::{ModalKind, PairingModal};
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
 use crate::ui::state::{ToastLevel, WorkbenchAction};
@@ -30,6 +30,38 @@ const QR_MATRIX_PX: f32 = 96.0;
 
 /// 纯白 Quiet Zone（`pages/06` §3.1 要求 ≥ 16px 留白）。
 const QR_QUIET_ZONE_PX: f32 = spacing::SPACE_4_PX;
+
+/// 配对弹窗与视口四周保留的最小留白（px）。
+pub(super) const VIEWPORT_MARGIN_PX: f32 = 20.0;
+
+/// 弹窗标题行高度：与 32px 关闭按钮同高。
+const TITLE_ROW_PX: f32 = 32.0;
+
+/// 弹窗面板外框描边总占宽（左右各 1px，内容盒模型下计入外框）。
+const MODAL_BORDER_PX: f32 = 2.0;
+
+/// 高度不足以完整容纳双栏时切为纵向堆叠并滚动的阈值（px）。
+///
+/// 双栏左栏自然高度约 560px，加上内边距与标题行，低于 700px 的视口
+/// 若保持双栏会把倒计时环拦腰裁切；此时改为纵向堆叠 + 明确滚动条。
+const TWO_COLUMN_MIN_HEIGHT_PX: f32 = 700.0;
+
+/// 配对弹窗内容区在给定视口宽度下的宽度：左右各留视口边距与弹窗内边距。
+pub(super) fn modal_content_width(viewport_width: f32) -> f32 {
+    let available =
+        viewport_width - VIEWPORT_MARGIN_PX * 2.0 - rhythm::MODAL_PAD_LG_PX * 2.0 - MODAL_BORDER_PX;
+    ModalKind::Pairing.width_px().min(available.max(0.0))
+}
+
+/// 配对正文滚动区在给定视口高度下的最大高度：面板上下各留视口边距。
+pub(super) fn max_body_height(viewport_height: f32) -> f32 {
+    let reserved = TITLE_ROW_PX
+        + rhythm::GAP_SECTION_PX
+        + rhythm::MODAL_PAD_LG_PX * 2.0
+        + VIEWPORT_MARGIN_PX * 2.0
+        + MODAL_BORDER_PX;
+    (viewport_height - reserved).max(0.0)
+}
 
 /// 一次成功下发的配对载荷。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +86,10 @@ pub(super) fn render(
     })
 }
 
-/// 宽视口双栏，窄视口改为纵向滚动，避免固定分段栏和扫码卡互相挤压。
+/// 宽且高的视口双栏；窄视口或高度不足时改为纵向堆叠并整体滚动。
+///
+/// 滚动区使用 `ScrollArea` 的常亮滚动条：内容溢出时首屏即可见滑块，
+/// 让被视口边界截断的内容呈现为「可继续滚动」而非裁切故障。
 #[derive(gpui::IntoElement)]
 struct PairingLayout {
     offer: Div,
@@ -64,45 +99,49 @@ struct PairingLayout {
 impl RenderOnce for PairingLayout {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let narrow = viewport.width
-            < px(crate::modals::ModalKind::Pairing.width_px() + rhythm::MODAL_PAD_LG_PX * 2.0);
-        let reserved = rhythm::BAR_HEIGHT_PX + rhythm::MODAL_PAD_LG_PX * 2.0 + rhythm::GAP_GROUP_PX;
-        div()
-            .id("pairing-scroll")
-            .min_h_0()
+        let viewport_width = viewport.width.as_f32();
+        let viewport_height = viewport.height.as_f32();
+        let narrow = viewport_width < ModalKind::Pairing.width_px() + rhythm::MODAL_PAD_LG_PX * 2.0;
+        let stacked = narrow || viewport_height < TWO_COLUMN_MIN_HEIGHT_PX;
+        let max_h = px(max_body_height(viewport_height));
+        let body = div()
+            .flex()
+            .items_start()
             .min_w_0()
-            .max_h((viewport.height - px(reserved)).max(px(0.0)))
-            .overflow_y_scroll()
+            .gap(px(rhythm::GAP_SECTION_PX))
+            .when(stacked, |body| body.flex_col())
+            .when(!stacked, |body| body.flex_row())
             .child(
                 div()
-                    .flex()
-                    .items_start()
                     .min_w_0()
-                    .gap(px(rhythm::GAP_SECTION_PX))
-                    .when(narrow, |body| body.flex_col())
-                    .when(!narrow, |body| body.flex_row())
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w_0()
-                            .when(narrow, |column| column.w_full())
-                            .when(!narrow, |column| column.w(gpui::relative(0.4)))
-                            .child(self.offer),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(narrow, |column| column.w_full())
-                            .child(self.actions),
-                    ),
+                    .when(stacked, |column| column.flex_none().w_full())
+                    .when(!stacked, |column| column.flex_none().w(gpui::relative(0.4)))
+                    .child(self.offer),
             )
+            .child(
+                div()
+                    .min_w_0()
+                    .when(stacked, |column| column.flex_none().w_full())
+                    .when(!stacked, |column| column.flex_1())
+                    .child(self.actions),
+            );
+        soxu_ui::scrollbar::ScrollArea::new(
+            "pairing-scroll",
+            div()
+                .id("pairing-scroll")
+                .debug_selector(|| "pairing-scroll".into())
+                .min_w_0()
+                .child(body),
+        )
+        .max_height(max_h)
+        .always_show_scrollbar()
     }
 }
 
 fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &Hooks) -> Div {
     let regenerate = hooks.run(|shell, _, cx| shell.refresh_pairing_offer(cx));
     let mut column = div()
+        .debug_selector(|| "pairing-offer-card".into())
         .flex()
         .flex_col()
         .items_center()
@@ -145,6 +184,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                         .child(div().text_meta_default(palette).child(e2::PAIRING_CODE))
                         .child(
                             div()
+                                .debug_selector(|| "pairing-code".into())
                                 .font_family(typography::FONT_MONO)
                                 .font_weight(FontWeight::BOLD)
                                 .text_size(px(typography::TEXT_DISPLAY_PX))
@@ -158,6 +198,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                 )
                 .child(
                     div()
+                        .debug_selector(|| "pairing-offer-details".into())
                         .flex()
                         .flex_col()
                         .w_full()
@@ -165,6 +206,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
                         .gap(px(rhythm::GAP_INNER_PX))
                         .child(
                             div()
+                                .debug_selector(|| "pairing-url-box".into())
                                 .w_full()
                                 .min_w_0()
                                 .p(px(rhythm::GAP_INNER_PX))
@@ -185,13 +227,18 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
         }
     }
     column.child(
-        Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
-            .variant(ButtonVariant::Secondary)
-            .size(ButtonSize::Nav)
-            .full_width()
-            .pill()
-            .disabled(!connected || data.offer.is_loading())
-            .on_click(regenerate),
+        div()
+            .debug_selector(|| "pairing-regenerate".into())
+            .w_full()
+            .child(
+                Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ButtonSize::Nav)
+                    .full_width()
+                    .pill()
+                    .disabled(!connected || data.offer.is_loading())
+                    .on_click(regenerate),
+            ),
     )
 }
 
@@ -201,6 +248,7 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
 /// 逐像素编码库需另开依赖 PR（`WAVE-E2-DECISION-2` 选项 A）。
 fn render_qr_matrix(offer: &PairingOffer) -> Div {
     div()
+        .debug_selector(|| "pairing-qr-matrix".into())
         .flex()
         .flex_col()
         .items_center()
@@ -234,11 +282,13 @@ fn render_countdown(offer: &PairingOffer, remaining: u64) -> Div {
     } else {
         (remaining as f64 / offer.code.ttl_seconds as f64).clamp(0.0, 1.0)
     };
-    div().child(
-        ProgressRing::new("pairing-countdown", percent * 100.0)
-            .diameter(56.0)
-            .label(format!("{remaining}s")),
-    )
+    div()
+        .debug_selector(|| "pairing-countdown-ring".into())
+        .child(
+            ProgressRing::new("pairing-countdown", percent * 100.0)
+                .diameter(56.0)
+                .label(format!("{remaining}s")),
+        )
 }
 
 fn render_actions(
@@ -256,6 +306,7 @@ fn render_actions(
     let mode_actions = actions.clone();
     let mut column =
         div()
+            .debug_selector(|| "pairing-actions".into())
             .flex()
             .flex_col()
             .flex_1()
@@ -335,12 +386,17 @@ fn render_actions(
             .gap(px(rhythm::GAP_CARD_PX))
             .child({
                 let actions = actions.clone();
-                Button::new("pairing-submit", e2::PAIRING_SUBMIT)
-                    .size(ButtonSize::Nav)
-                    .disabled(!submit_enabled)
-                    .on_click(move |window, cx| {
-                        actions.send(WorkbenchAction::PairingSubmit, window, cx)
-                    })
+                div()
+                    .debug_selector(|| "pairing-submit".into())
+                    .flex_none()
+                    .child(
+                        Button::new("pairing-submit", e2::PAIRING_SUBMIT)
+                            .size(ButtonSize::Nav)
+                            .disabled(!submit_enabled)
+                            .on_click(move |window, cx| {
+                                actions.send(WorkbenchAction::PairingSubmit, window, cx)
+                            }),
+                    )
             })
             .child(
                 div()

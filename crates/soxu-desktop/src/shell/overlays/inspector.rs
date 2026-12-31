@@ -432,6 +432,7 @@ fn render_history(
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Md)
                             .pill()
+                            .bordered(palette.border_subtle)
                             .disabled(!context.native_history)
                             .on_click(load_all),
                     )
@@ -606,8 +607,10 @@ fn render_history(
                                                     )),
                                                     e2::HISTORY_RESUME,
                                                 )
-                                                .variant(ButtonVariant::Ghost)
+                                                .variant(ButtonVariant::Secondary)
                                                 .size(ButtonSize::Compact)
+                                                .pill()
+                                                .bordered(palette.border_subtle)
                                                 .disabled(disabled)
                                                 .on_click(resume),
                                             )
@@ -619,8 +622,10 @@ fn render_history(
                                                     )),
                                                     e2::HISTORY_FORK,
                                                 )
-                                                .variant(ButtonVariant::Ghost)
+                                                .variant(ButtonVariant::Secondary)
                                                 .size(ButtonSize::Compact)
+                                                .pill()
+                                                .bordered(palette.border_subtle)
                                                 .disabled(disabled)
                                                 .on_click(fork),
                                             ),

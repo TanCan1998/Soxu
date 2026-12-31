@@ -6,7 +6,7 @@ use gpui::{Bounds, Pixels, ScrollEvent, ScrollHandle, Window, point, px, size};
 
 use super::chain::{chain_vertical, scroll_result};
 use super::geometry::{geometry, geometry_h, offset_at};
-use super::{FADE, HOLD, THUMB_MIN, TRACK_INSET, opacity};
+use super::{FADE, HOLD, THUMB_MIN, TRACK_INSET, bar_opacity, opacity};
 
 use super::*;
 
@@ -28,6 +28,16 @@ fn bar_rests_hidden_and_holds_after_scrolling() {
         "淡出中段应约半透明，实际 {fading}"
     );
     assert_eq!(opacity(Some(HOLD + FADE * 10), false, false), 0.0);
+}
+
+#[test]
+fn pinned_bar_stays_visible_without_scrolling() {
+    assert_eq!(bar_opacity(None, false, false, true), 1.0);
+    assert_eq!(bar_opacity(Some(HOLD + FADE * 10), false, false, true), 1.0);
+    let state = ScrollbarState::default();
+    assert!(!state.is_pinned());
+    state.pin_visible();
+    assert!(state.is_pinned());
 }
 
 #[test]

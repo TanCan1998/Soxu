@@ -16,6 +16,7 @@ pub struct Dropdown {
     open: bool,
     selected: Option<usize>,
     in_modal: bool,
+    compact: bool,
     toggle: Option<ToggleHandler>,
     select: Option<SelectHandler>,
 }
@@ -34,9 +35,16 @@ impl Dropdown {
             open: false,
             selected: None,
             in_modal: false,
+            compact: false,
             toggle: None,
             select: None,
         }
+    }
+
+    /// 紧凑触发器：水平内边距收窄到 8px、图文间距 6px，供窄工具栏完整显示短标签。
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     /// 在模态上层绘制，并把菜单附着到实测触发器，空间不足时翻转或滚动。
@@ -165,7 +173,9 @@ impl RenderOnce for Dropdown {
         let trigger_bounds = Rc::new(Cell::new(None));
         let measured = trigger_bounds.clone();
         let trigger_selector = selector.clone();
+        let value_selector = selector.clone();
         let focused = focus.clone();
+        let compact = self.compact;
         let trigger =
             div()
                 .id("trigger")
@@ -174,9 +184,17 @@ impl RenderOnce for Dropdown {
                 .min_w_0()
                 .items_center()
                 .justify_between()
-                .gap(px(tokens::spacing::SPACE_2_PX))
+                .gap(px(if compact {
+                    tokens::spacing::SPACE_1_5_PX
+                } else {
+                    tokens::spacing::SPACE_2_PX
+                }))
                 .h(px(tokens::sizing::DOCK_PILL_HEIGHT_PX))
-                .px(px(tokens::spacing::SPACE_3_PX))
+                .px(px(if compact {
+                    tokens::spacing::SPACE_2_PX
+                } else {
+                    tokens::spacing::SPACE_3_PX
+                }))
                 .rounded(px(tokens::radius::RADIUS_MD_PX))
                 .border_1()
                 .border_color(palette.border_subtle)
@@ -196,7 +214,13 @@ impl RenderOnce for Dropdown {
                 .debug_selector(move || format!("dropdown-trigger:{trigger_selector}"))
                 .a11y(gpui::Role::ComboBox, self.label)
                 .a11y_combo(value.clone(), open)
-                .child(div().min_w_0().truncate().child(value))
+                .child(
+                    div()
+                        .debug_selector(move || format!("dropdown-value:{value_selector}"))
+                        .min_w_0()
+                        .truncate()
+                        .child(value),
+                )
                 .child(div().flex_none().child(
                     Icon::ChevronDown.render(tokens::sizing::ICON_SM_PX, palette.text_tertiary),
                 ))

@@ -264,6 +264,23 @@ fn settings_material_cards_select_and_persist_surface_material(cx: &mut TestAppC
             "{selector} 卡片含双层迷你预览、强调点与材质说明"
         );
     }
+    // 说明文案单行回归：默认 12px × 1.5 行高为 18px，不得出现末字孤字折行（高度约 36px）。
+    for (index, selector) in [
+        "settings-material-desc:0",
+        "settings-material-desc:1",
+        "settings-material-desc:2",
+        "settings-material-desc:3",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let desc = visual.debug_bounds(selector).expect("材质说明存在");
+        assert!(
+            desc.size.height.as_f32() <= 20.0,
+            "材质说明 {index} 必须单行完整显示，当前高度 {}",
+            desc.size.height.as_f32()
+        );
+    }
     // P2-2 布局回归：2×2 等宽网格，同行卡片等高同宽，第二行位于第一行下方。
     let card0 = visual
         .debug_bounds("settings-material-card:0:false")

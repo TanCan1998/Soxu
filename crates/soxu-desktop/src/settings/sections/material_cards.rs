@@ -165,7 +165,10 @@ fn material_card(
         .items_center()
         .min_w_0()
         .gap(px(spacing::SPACE_1_5_PX))
-        .p(px(rhythm::CARD_PAD_PX))
+        // 水平内边距收窄到 12px（与网格间距同刻度），把卡片宽度让给说明文案，
+        // 避免 12px 的「Windows 11 Mica Alt，多标签工作台默认推荐」末字孤字折行。
+        .px(px(rhythm::GAP_CARD_PX))
+        .py(px(rhythm::CARD_PAD_PX))
         .rounded(px(radius::RADIUS_MD_PX))
         .border_1()
         .border_color(if selected {

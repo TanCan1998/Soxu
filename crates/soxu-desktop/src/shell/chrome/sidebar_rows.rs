@@ -126,6 +126,7 @@ pub(super) fn render_row(
                     TreeRow::new(SharedString::from(row_selector), row.label.clone())
                         .density(tree_density(density))
                         .disabled(true)
+                        .muted(true)
                         .on_click(|_, _| {}),
                 )
                 .into_any_element(),

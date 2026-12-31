@@ -182,12 +182,18 @@ fn render_modal_frame(
     let max_height = kind
         .max_height_vh()
         .map(|vh| viewport.height * (vh / 100.0));
+    // 配对弹窗按视口收窄，保证左右各留清晰边距；其余模态保持定宽。
+    let width = if kind == ModalKind::Pairing {
+        pairing::modal_content_width(viewport.width.as_f32())
+    } else {
+        kind.width_px()
+    };
     div()
         .debug_selector(|| "soxu-modal-frame".into())
         .flex()
         .flex_col()
         .gap(px(rhythm::GAP_SECTION_PX))
-        .w(px(kind.width_px()))
+        .w(px(width))
         .max_w_full()
         .when_some(max_height, |card, height| card.max_h(height))
         .text_color(palette.text_primary)

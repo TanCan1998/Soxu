@@ -35,6 +35,19 @@ use crate::ui::state::WorkbenchAction;
 /// 窄面板只收拢次级操作的文字，始终保留单行操作区。
 const DIFF_TOOLBAR_COMPACT_WIDTH_PX: f32 = 420.0;
 
+/// 窄栏基准下拉宽度：容纳紧凑触发器内完整的「未提交改动」（5 个 14px 汉字）
+/// + 左右 8px 内边距 + 6px 图文间距 + 14px 箭头 + 2px 边框（共 108px，留 2px 余量）。
+const DIFF_BASE_WIDTH_COMPACT_PX: f32 = 110.0;
+
+/// 宽栏基准下拉宽度：在紧凑基础上为「对比检查点 #04」等候选留出更多空间。
+const DIFF_BASE_WIDTH_PX: f32 = 148.0;
+
+/// 紧凑图标热区边长（与窄栏 `IconButton::compact` 一致）。
+const DIFF_COMPACT_ICON_PX: f32 = 28.0;
+
+/// 窄栏提交键水平内边距（保留「提交」二字完整单行）。
+const DIFF_COMPACT_COMMIT_PAD_PX: f32 = 8.0;
+
 /// Diff 工具栏：基准下拉、单双栏切换、`/` 过滤、刷新与提交入口（只开模态）。
 pub(crate) fn diff_toolbar<V: PanelHost>(
     state: &RightPanelState,
@@ -54,17 +67,34 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
             | crate::right_panel::CheckpointListState::Localized(_)
     );
     let compact = panel_width < DIFF_TOOLBAR_COMPACT_WIDTH_PX;
-    let base_width = if compact { 92.0 } else { 140.0 };
+    let base_width = if compact {
+        DIFF_BASE_WIDTH_COMPACT_PX
+    } else {
+        DIFF_BASE_WIDTH_PX
+    };
     let base = div()
         .id("diff-base-group")
         .debug_selector(|| "diff-base-group".into())
         .flex_shrink_0()
         .w(px(base_width))
         .a11y(gpui::Role::Group, copy::DIFF_BASE_ARIA)
-        .child(diff_base_dropdown(state, cx));
+        .child(diff_base_dropdown(state, compact, cx));
     let retry = base_retry.then(|| diff_retry_chip(compact, palette, cx));
     let filter = diff_filter_slot(field, palette);
-    // 极窄栏允许左侧范围/过滤单行横滚，右侧提交键始终固定且完全可见。
+    let gap = if compact {
+        spacing::SPACE_1_5_PX
+    } else {
+        rhythm::GAP_INNER_PX
+    };
+    let compact_retry = if compact { DIFF_COMPACT_ICON_PX } else { 32.0 };
+    // 极窄栏允许左侧范围/过滤单行横滚，右侧提交键始终固定且完全可见；
+    // 最小内容宽优先保证基准下拉完整、失败重试键次之，筛选槽至少留出 24px。
+    let inner_min = base_width
+        + if base_retry {
+            gap + compact_retry + gap + 24.0
+        } else {
+            gap + 24.0
+        };
     let inputs = div()
         .id("diff-toolbar-inputs")
         .debug_selector(|| "diff-toolbar-inputs".into())
@@ -75,9 +105,9 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
             div()
                 .flex()
                 .items_center()
-                .gap(px(rhythm::GAP_INNER_PX))
+                .gap(px(gap))
                 .w_full()
-                .min_w(px(base_width + if base_retry { 76.0 } else { 40.0 }))
+                .min_w(px(inner_min))
                 .child(base)
                 .children(retry)
                 .child(filter),
@@ -109,8 +139,16 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(rhythm::GAP_INNER_PX))
-                .px(px(rhythm::GAP_CARD_PX))
+                .gap(px(if compact {
+                    spacing::SPACE_1_5_PX
+                } else {
+                    rhythm::GAP_INNER_PX
+                }))
+                .px(px(if compact {
+                    rhythm::GAP_INNER_PX
+                } else {
+                    rhythm::GAP_CARD_PX
+                }))
                 .bg(widgets::bar_surface(palette))
                 .border_b_1()
                 .border_color(palette.border_hairline)
@@ -125,16 +163,24 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                         .flex()
                         .items_center()
                         .flex_shrink_0()
-                        .gap(px(rhythm::GAP_INNER_PX))
+                        .gap(px(if compact {
+                            spacing::SPACE_1_5_PX
+                        } else {
+                            rhythm::GAP_INNER_PX
+                        }))
                         .child(mode)
                         .child(refresh)
-                        .child(diff_commit_button(palette, cx)),
+                        .child(diff_commit_button(palette, compact, cx)),
                 ),
         )
         .children(checkpoint_status_line(state, palette, cx))
 }
 
-fn diff_base_dropdown<V: PanelHost>(state: &RightPanelState, cx: &mut Context<V>) -> Dropdown {
+fn diff_base_dropdown<V: PanelHost>(
+    state: &RightPanelState,
+    compact: bool,
+    cx: &mut Context<V>,
+) -> Dropdown {
     let base_index = state
         .diff
         .base_candidates()
@@ -169,6 +215,7 @@ fn diff_base_dropdown<V: PanelHost>(state: &RightPanelState, cx: &mut Context<V>
         });
     };
     Dropdown::new("diff-base", state.diff.base.label(), labels)
+        .compact(compact)
         .open(state.diff.base_menu_open)
         .selected(base_index)
         .on_toggle(toggle)
@@ -179,6 +226,7 @@ fn diff_retry_chip<V: PanelHost>(compact: bool, palette: &Palette, cx: &mut Cont
     let weak = cx.weak_entity();
     let chip = if compact {
         IconButton::new("diff-base-retry", Icon::RefreshCw, copy::CKPT_RETRY)
+            .compact(true)
             .on_click(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.send_panel_command(RightPanelCommand::RetryCheckpoints, window, cx)
@@ -213,7 +261,11 @@ fn diff_filter_slot(field: &Entity<TextField>, palette: &Palette) -> Stateful<Di
     )
 }
 
-fn diff_commit_button<V: PanelHost>(palette: &Palette, cx: &mut Context<V>) -> Stateful<Div> {
+fn diff_commit_button<V: PanelHost>(
+    palette: &Palette,
+    compact: bool,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
     div()
         .id("diff-commit")
         .debug_selector(|| "diff-commit".into())
@@ -222,7 +274,11 @@ fn diff_commit_button<V: PanelHost>(palette: &Palette, cx: &mut Context<V>) -> S
         .items_center()
         .justify_center()
         .h(px(32.0))
-        .px(px(rhythm::PILL_PAD_X_PX))
+        .px(px(if compact {
+            DIFF_COMPACT_COMMIT_PAD_PX
+        } else {
+            rhythm::PILL_PAD_X_PX
+        }))
         .rounded(px(radius::RADIUS_XS_PX))
         .bg(palette.action_inverse)
         .text_body_strong_app(palette, cx)

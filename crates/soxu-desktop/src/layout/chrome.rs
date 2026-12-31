@@ -11,8 +11,11 @@
 pub const TITLEBAR_BUTTON_PX: f32 = 32.0;
 /// Titlebar 图标按钮间距（MASTER §6.1「gap 6」）。
 pub const TITLEBAR_BUTTON_GAP_PX: f32 = 6.0;
-/// 左簇：17px 品牌名预留宽度，兼顾 640px 档搜索最小间隙。
-pub const BRAND_WIDTH_PX: f32 = 40.0;
+/// 左簇：17px 品牌名「Soxu」单行预留宽度（SemiBold 实测约 40–43px，留余量防换行）。
+///
+/// 品牌名加宽到 48px 后，Regular 档在 640–646px 区间由
+/// [`super::titlebar::TitlebarLayout::for_width`] 收敛搜索宽度，继续保住 8px 最小间隙。
+pub const BRAND_WIDTH_PX: f32 = 48.0;
 /// 左簇：工作区胶囊上限宽度（`≥1024` 档预留 120px）。
 pub const CAPSULE_MAX_WIDTH_PX: f32 = 120.0;
 /// 左簇：左内边距（`≥1024` / `640–1023` 档）。
@@ -23,10 +26,10 @@ pub const CLUSTER_GAP_PX: f32 = TITLEBAR_BUTTON_GAP_PX;
 pub const BRAND_CAPSULE_GAP_PX: f32 = 10.0;
 /// 左簇：仅保留开关按钮 + 内边距时的固定预留（`<640` 档：12 + 32）。
 pub const LEFT_WIDTH_TOGGLE_ONLY_PX: f32 = LEFT_INSET_PX + TITLEBAR_BUTTON_PX;
-/// 左簇：`640–1023` 档固定预留（12 + 32 + 6 + 40）。
+/// 左簇：`640–1023` 档固定预留（12 + 32 + 6 + 48）。
 pub const LEFT_WIDTH_BRAND_ONLY_PX: f32 =
     LEFT_WIDTH_TOGGLE_ONLY_PX + CLUSTER_GAP_PX + BRAND_WIDTH_PX;
-/// 左簇：`≥1024` 档固定预留（12 + 32 + 6 + 40 + 10 + 120）。
+/// 左簇：`≥1024` 档固定预留（12 + 32 + 6 + 48 + 10 + 120）。
 pub const LEFT_WIDTH_FULL_PX: f32 =
     LEFT_WIDTH_BRAND_ONLY_PX + BRAND_CAPSULE_GAP_PX + CAPSULE_MAX_WIDTH_PX;
 /// 右坞：四键工具坞宽度（4 × 32 + 3 × 6）。

@@ -174,12 +174,25 @@ fn geometry_shrinks_then_scrolls() {
     for id in ["s2", "s3"] {
         tabs.open(SessionTab::new(id, id, "codex", TabStatus::Idle));
     }
-    // 3 个页签、640 可用（扣 `+` 后 608）：按 flex-1 均分到 202.67，
+    // 3 个页签、700 可用（扣右侧固定操作组 100 后为 600）：按 flex-1 均分到 200，
     // 仍在 [basis, max] 区间内，因此不产生横向滚动。
-    let three = tabs.geometry(640.0);
-    assert!((three.tab_width - 608.0 / 3.0).abs() < 0.01, "{three:?}");
+    let three = tabs.geometry(700.0);
+    assert!(
+        (three.tab_width - (700.0 - crate::ui::tabs::TAB_FIXED_ACTIONS_WIDTH_PX) / 3.0).abs()
+            < 0.01,
+        "{three:?}"
+    );
     assert!(three.tab_width >= TAB_BASIS_PX && three.tab_width <= TAB_MAX_WIDTH_PX);
     assert!(!three.scrollable);
+    // 固定操作组加宽后，640 可用宽度下 3 个页签收窄到 180 但仍高于最小宽，保持不滚动。
+    let three_narrow = tabs.geometry(640.0);
+    assert!(
+        (three_narrow.tab_width - (640.0 - crate::ui::tabs::TAB_FIXED_ACTIONS_WIDTH_PX) / 3.0)
+            .abs()
+            < 0.01,
+        "{three_narrow:?}"
+    );
+    assert!(three_narrow.tab_width >= TAB_MIN_WIDTH_PX && !three_narrow.scrollable);
 
     // 8 个页签、300 可用：均分 33.5 → 钳到 116 并转为横向滚动。
     for index in 4..=8 {

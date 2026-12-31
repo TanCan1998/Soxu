@@ -15,7 +15,7 @@ use gpui::{
     Styled, Subscription, Window, div, px,
 };
 use soxu_ui::a11y::A11yExt;
-use soxu_ui::text_input::{TextField, placeholder_color};
+use soxu_ui::text_input::{FOCUSED_PLACEHOLDER_INSET_PX, TextField, placeholder_color};
 
 use crate::i18n::LocalizedStr;
 use crate::theme::gpui_colors::Palette;
@@ -69,8 +69,11 @@ impl PlaceholderLayer {
 }
 
 impl Render for PlaceholderLayer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.field.read(cx).is_empty();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (empty, focused) = {
+            let field = self.field.read(cx);
+            (field.is_empty(), field.is_focused(window))
+        };
         let palette = theme_state::current(cx).palette();
         let ui_family = soxu_ui::theme::typography::current(cx).ui_family;
         let placeholder = self.placeholder;
@@ -87,7 +90,11 @@ impl Render for PlaceholderLayer {
                 .debug_selector(move || format!("input-placeholder:{}", placeholder.key()))
                 .absolute()
                 .top(px(0.0))
-                .left(px(0.0))
+                .left(px(if focused {
+                    FOCUSED_PLACEHOLDER_INSET_PX
+                } else {
+                    0.0
+                }))
                 .right(px(0.0))
                 .h(px(20.0))
                 .font_family(ui_family.clone())
@@ -148,8 +155,10 @@ impl RenderOnce for PlaceholderInput {
             field.entity_id(),
             placeholder.key()
         ));
+        let wrapper_selector = format!("input-field:{}", placeholder.key());
         div()
             .id(wrapper_id)
+            .debug_selector(move || wrapper_selector.clone())
             .a11y(Role::TextInput, label)
             .relative()
             .w_full()

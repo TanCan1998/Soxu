@@ -219,7 +219,9 @@ impl Render for TitlebarView {
                 row.child(
                     div()
                         .flex_none()
+                        .debug_selector(|| "titlebar-brand".into())
                         .w(px(chrome::BRAND_WIDTH_PX))
+                        .whitespace_nowrap()
                         .text_title_app(palette, _cx)
                         .child(state.brand.clone()),
                 )

@@ -34,6 +34,7 @@ pub struct IconButton {
     focus: Option<FocusHandle>,
     selected: bool,
     disabled: bool,
+    compact: bool,
     click: Option<ClickHandler>,
 }
 
@@ -47,6 +48,7 @@ impl IconButton {
             focus: None,
             selected: false,
             disabled: false,
+            compact: false,
             click: None,
         }
     }
@@ -60,6 +62,12 @@ impl IconButton {
     /// 切换按钮在对应面板显示时的选中外观。
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// 紧凑热区（28×28）：用于狭窄工具栏中与文字操作同行的次级图标键。
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -94,7 +102,7 @@ impl RenderOnce for IconButton {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(32.0))
+            .size(px(if self.compact { 28.0 } else { 32.0 }))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
             .border_color(transparent_black())

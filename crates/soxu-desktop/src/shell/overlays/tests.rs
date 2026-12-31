@@ -311,6 +311,59 @@ fn settings_pairing_button_replaces_modal_and_returns_focus(cx: &mut TestAppCont
         .expect("关闭配对后还焦设置齿轮");
 }
 
+#[gpui::test]
+fn pairing_focused_placeholder_clears_caret(cx: &mut TestAppContext) {
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Windows,
+        target: gpui::PlatformTarget::Native,
+    });
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_reduce_motion(true);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let handle = cx.open_window(
+        gpui::size(px(1280.), px(720.)),
+        super::super::WorkbenchShell::new,
+    );
+    let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+        })
+        .expect("打开配对弹窗");
+    draw_modal(visual);
+    handle
+        .update(cx, |shell, window, cx| {
+            assert!(
+                shell
+                    .pairing_field
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "配对输入框初始聚焦"
+            );
+        })
+        .expect("确认焦点");
+    let field = visual
+        .debug_bounds("input-field:legacy.shell.pairing_placeholder")
+        .expect("配对输入框容器");
+    let placeholder = visual
+        .debug_bounds("input-placeholder:legacy.shell.pairing_placeholder")
+        .expect("配对占位层");
+    let offset = placeholder.left().as_f32() - field.left().as_f32();
+    let expected = soxu_ui::text_input::FOCUSED_PLACEHOLDER_INSET_PX;
+    assert!(
+        (offset - expected).abs() <= 0.51,
+        "聚焦空态占位层必须让出插入符宽度与净距 {expected}px，实际偏移 {offset}px"
+    );
+    assert!(
+        offset >= 3.5,
+        "占位首字必须离开 1.5px 插入符与 2px 净距，实际 {offset}px"
+    );
+    assert!(placeholder.right() <= field.right(), "占位层不得溢出输入框");
+}
+
 fn draw_modal(visual: &mut gpui::VisualTestContext) {
     for _ in 0..3 {
         visual.run_until_parked();
