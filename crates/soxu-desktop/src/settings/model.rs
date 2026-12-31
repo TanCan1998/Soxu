@@ -9,7 +9,8 @@ use soxu_protocol::{
 use soxu_ui::components::SettingRow;
 
 use crate::font::{CodeFontPreset, UiFontPreset};
-use crate::tokens::sizing;
+use crate::tokens::{sizing, spacing};
+use soxu_ui::rhythm;
 
 /// 7 大设置分区数量。
 pub const SECTION_COUNT: usize = 7;
@@ -249,6 +250,33 @@ impl SettingsGeometry {
             SettingsLayout::MobileDrawer => MOBILE_ROW_HEIGHT_PX,
         }
     }
+}
+
+/// 表面材质卡片内「说明文案」的可用行宽（px）。
+///
+/// 沿设置弹窗的真实盒模型逐层扣减：弹窗宽度与 40px 视口安全边距 → 除导航轨外
+/// 的分区面板 → 面板内边距与分区卡片 1px 描边 → `SettingRow` Stacked 的 16px
+/// 水平内边距 → 2 列网格间距 → 材质卡自身 12px 内边距与 1px 描边。说明文案按此
+/// 宽度做受控均衡折行，因此必须与渲染结构保持同源，结构改动时一并更新。
+pub fn material_description_width_px(viewport_width_px: f32) -> f32 {
+    let narrow = viewport_width_px < MOBILE_DRAWER_BREAKPOINT_PX;
+    let geometry = SettingsGeometry::for_window(viewport_width_px);
+    let available = (viewport_width_px - (spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(0.0);
+    let dialog = geometry.width.min(available);
+    let panel = if narrow {
+        dialog
+    } else {
+        (dialog - geometry.nav_width).max(0.0)
+    };
+    let panel_pad = if narrow {
+        spacing::SPACE_2_PX
+    } else {
+        spacing::SPACE_4_PX
+    };
+    let card_inner = (panel - 2.0 * panel_pad - 2.0).max(0.0);
+    let row_inner = (card_inner - 2.0 * rhythm::CARD_PAD_PX).max(0.0);
+    let column = (row_inner - rhythm::GAP_CARD_PX).max(0.0) / 2.0;
+    (column - 2.0 * rhythm::GAP_CARD_PX - 2.0).max(0.0)
 }
 
 /// 闭区间钳制。

@@ -293,3 +293,159 @@ fn ui_font_size_scales_chrome_popup_and_settings_text(cx: &mut TestAppContext) {
         "配对弹窗说明文字必须随界面字号放大：before={pairing_hint_14:?} after={pairing_hint_17:?}"
     );
 }
+
+#[gpui::test]
+fn material_card_descriptions_wrap_balanced_without_orphan_across_ui_sizes(
+    cx: &mut TestAppContext,
+) {
+    use crate::settings::SettingsSection;
+    use crate::ui::state::WorkbenchAction;
+    use soxu_ui::theme::typography::{self, TypographyConfig};
+
+    init(cx, TimelineSnapshot::default());
+    cx.update(|app| {
+        typography::set(TypographyConfig::default(), app);
+        app.set_reduce_motion(true);
+    });
+    let window = cx.open_window(size(px(1280.0), px(720.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    let settle = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenSettings, window, cx);
+            shell.dispatch_workbench(
+                WorkbenchAction::SelectSettingsSection(SettingsSection::Appearance),
+                window,
+                cx,
+            );
+        })
+        .expect("打开设置外观分区");
+    settle(visual);
+
+    for ui_size in [12.0_f32, 14.0, 15.0, 16.0, 17.0] {
+        cx.update(|app| {
+            let mut config = typography::current(app);
+            config.ui_size_px = ui_size;
+            typography::set(config, app);
+        });
+        let _ = window.update(cx, |_, window, _| window.refresh());
+        settle(visual);
+        let caption_px = soxu_ui::theme::tokens::typography::TEXT_CAPTION_PX * ui_size / 14.0;
+        // 单行文本盒高度 ≈ 字号 × 1.5；超出即说明行内又触发了自动换行。
+        let single_line_max_px = caption_px * 1.5 + 2.0;
+        let desc_selectors = [
+            "settings-material-desc:0",
+            "settings-material-desc:1",
+            "settings-material-desc:2",
+            "settings-material-desc:3",
+        ];
+        let line_selectors = [
+            [
+                "settings-material-desc-line:0:0",
+                "settings-material-desc-line:0:1",
+                "settings-material-desc-line:0:2",
+                "settings-material-desc-line:0:3",
+            ],
+            [
+                "settings-material-desc-line:1:0",
+                "settings-material-desc-line:1:1",
+                "settings-material-desc-line:1:2",
+                "settings-material-desc-line:1:3",
+            ],
+            [
+                "settings-material-desc-line:2:0",
+                "settings-material-desc-line:2:1",
+                "settings-material-desc-line:2:2",
+                "settings-material-desc-line:2:3",
+            ],
+            [
+                "settings-material-desc-line:3:0",
+                "settings-material-desc-line:3:1",
+                "settings-material-desc-line:3:2",
+                "settings-material-desc-line:3:3",
+            ],
+        ];
+        for (index, desc_selector) in desc_selectors.into_iter().enumerate() {
+            let desc = visual
+                .debug_bounds(desc_selector)
+                .unwrap_or_else(|| panic!("{ui_size}px: 材质说明 {index} 缺失"));
+            let mut lines = Vec::new();
+            for selector in line_selectors
+                .get(index)
+                .copied()
+                .unwrap_or(["settings-material-desc-line:missing"; 4])
+            {
+                let Some(bounds) = visual.debug_bounds(selector) else {
+                    break;
+                };
+                lines.push(bounds);
+            }
+            assert!(
+                !lines.is_empty(),
+                "{ui_size}px: 材质说明 {index} 必须至少渲染一行"
+            );
+            for (line_no, line) in lines.iter().enumerate() {
+                assert!(
+                    line.size.width <= desc.size.width + px(0.5),
+                    "{ui_size}px: 材质说明 {index} 第 {line_no} 行超出卡片可用宽度：\
+                     line={line:?} desc={desc:?}"
+                );
+                assert!(
+                    line.size.height.as_f32() <= single_line_max_px,
+                    "{ui_size}px: 材质说明 {index} 第 {line_no} 行发生二次自动换行：\
+                     line={line:?} limit={single_line_max_px}"
+                );
+            }
+            let stacked_height: f32 = lines.iter().map(|line| line.size.height.as_f32()).sum();
+            assert!(
+                (desc.size.height.as_f32() - stacked_height).abs() <= 1.0,
+                "{ui_size}px: 材质说明 {index} 容器高度必须等于各行之和：desc={desc:?} lines={lines:?}"
+            );
+            if lines.len() > 1 {
+                let last = lines.last().copied().unwrap_or(desc);
+                let orphan_floor = (desc.size.width.as_f32() * 0.3).max(caption_px * 2.0);
+                assert!(
+                    last.size.width.as_f32() >= orphan_floor,
+                    "{ui_size}px: 材质说明 {index} 末行不得只剩孤字/残行：\
+                     last={last:?} desc={desc:?} floor={orphan_floor}"
+                );
+            }
+            if ui_size <= 14.0 {
+                assert_eq!(
+                    lines.len(),
+                    1,
+                    "{ui_size}px: 材质说明 {index} 在默认档位必须保持单行"
+                );
+            }
+            if ui_size == 17.0 && index == 2 {
+                // 云母透叠说明为混排长文案：17px 下必须由受控折行分成标点后的均衡两行，
+                // 而非交给自动换行把「默认推荐」甩成残行。
+                assert_eq!(
+                    lines.len(),
+                    2,
+                    "17px: 云母透叠说明应受控折成均衡两行：lines={lines:?}"
+                );
+                let widest = lines
+                    .iter()
+                    .map(|line| line.size.width.as_f32())
+                    .fold(0.0_f32, f32::max);
+                let narrowest = lines
+                    .iter()
+                    .map(|line| line.size.width.as_f32())
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    narrowest >= widest * 0.65,
+                    "17px: 云母透叠说明两行宽度应尽量均衡：lines={lines:?}"
+                );
+            }
+        }
+    }
+}

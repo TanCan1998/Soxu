@@ -52,6 +52,8 @@ pub(super) struct SectionCtx<'a> {
     pub(super) devices: &'a [PairedDeviceSummary],
     /// 当帧色板。
     pub(super) palette: &'a Palette,
+    /// 当帧视口宽度（逻辑 px）：用于推导受控折行的可用行宽。
+    pub(super) viewport_width_px: f32,
 }
 
 /// 把一条偏好补丁包装成点击处理器。

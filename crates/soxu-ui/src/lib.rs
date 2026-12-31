@@ -17,6 +17,7 @@ pub mod scrollbar;
 pub mod splitter;
 pub mod text_editor;
 pub mod text_input;
+pub mod text_wrap;
 pub mod theme;
 
 pub use assets::{BrandIcon, Icon, SoxuAssets};

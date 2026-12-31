@@ -76,6 +76,7 @@ pub(crate) fn render_interactive(
         diagnostics_supported: hooks.diagnostics_supported,
         devices: hooks.devices,
         palette,
+        viewport_width_px: viewport.width.as_f32(),
     };
     let panel = render_section_panel(section, section_padding, palette, &ctx, cx);
     let available_width =
