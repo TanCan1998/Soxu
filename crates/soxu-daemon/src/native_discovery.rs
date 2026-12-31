@@ -88,7 +88,8 @@ struct VersionKey {
 
 type VersionCell = Arc<OnceLock<Option<String>>>;
 static VERSIONS: Mutex<Option<HashMap<VersionKey, VersionCell>>> = Mutex::new(None);
-const VERSION_TIMEOUT: Duration = Duration::from_millis(1500);
+// 为 Windows 冷启动及安全软件扫描留出余量，超时仍有界且失败仍缓存。
+const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
 const VERSION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const VERSION_OUTPUT_LIMIT: u64 = 4096;
 
@@ -231,9 +232,17 @@ async fn run_version(key: &VersionKey, path: Option<&OsStr>) -> Option<String> {
     #[cfg(unix)]
     let group = child.id();
     #[cfg(windows)]
-    let contained = child
-        .raw_handle()
-        .is_some_and(|handle| job.assign(handle as isize));
+    let contained = {
+        // 短命进程可能在指派前退出；即使退出成功，也不能据此证明没有逃逸后代。
+        // 指派失败仍拒绝结果并执行下方直接子进程的回收，不放宽容器契约。
+        let assigned = child
+            .raw_handle()
+            .is_some_and(|handle| job.assign(handle as isize));
+        if !assigned {
+            tracing::warn!("版本探针未能指派 Windows Job，拒绝本次探测结果");
+        }
+        assigned
+    };
     #[cfg(not(windows))]
     let contained = true;
     let result = tokio::time::timeout(VERSION_TIMEOUT, async {
@@ -365,6 +374,23 @@ console.log('private-second-line');"#;
     }
 
     #[test]
+    fn version_probe_accepts_slow_success_without_caching_failure() {
+        let root = TempDir::new().expect("隔离目录");
+        let script = root.path().join("slow-version.cjs");
+        // 模拟超过旧 1500ms 预算的冷启动，仍应在新的有界预算内解析并缓存版本。
+        std::fs::write(
+            &script,
+            "setTimeout(() => console.log('fixture 3.4.5'), 1700)",
+        )
+        .expect("慢启动夹具");
+        let driver =
+            NativeDriver::with_program(NativeCliKind::Pi, node(), [script.into_os_string()])
+                .expect("可信入口");
+        assert_eq!(probe_version(&driver, None).as_deref(), Some("3.4.5"));
+        assert_eq!(probe_version(&driver, None).as_deref(), Some("3.4.5"));
+    }
+
+    #[test]
     fn version_probe_times_out_and_does_not_accept_arbitrary_text() {
         let root = TempDir::new().expect("隔离目录");
         let script = root.path().join("hang.cjs");
@@ -396,7 +422,7 @@ if (mode === 'descendant') {
     const socket = net.createConnection({host: '127.0.0.1', port: Number(port)});
     socket.once('connect', () => socket.write('R'));
     socket.once('data', () => process.send('ready'));
-    setTimeout(() => process.exit(0), 15000);
+    setTimeout(() => process.exit(0), 30000);
 } else {
     const child = require('node:child_process').fork(__filename, [port, 'descendant'], {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc']
@@ -408,7 +434,7 @@ if (mode === 'descendant') {
             console.log('fixture 2.3.4');
         } else {
             if (mode === 'overflow') process.stdout.write('x'.repeat(8192));
-            setTimeout(() => process.exit(1), 15000);
+            setTimeout(() => process.exit(1), 30000);
         }
     });
 }"#,
@@ -439,7 +465,7 @@ if (mode === 'descendant') {
                 let result = probe_version(&driver, None);
                 (result, started.elapsed())
             });
-            let (result, elapsed) = tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, elapsed) = tokio::time::timeout(Duration::from_secs(15), async {
                 let (mut connection, _) = listener.accept().await.expect("后代已启动并连接");
                 assert_eq!(connection.read_u8().await.expect("后代发出就绪标记"), b'R');
                 // 先确认连接，再让探针继续，避免强杀进程时丢失尚未读取的标记。

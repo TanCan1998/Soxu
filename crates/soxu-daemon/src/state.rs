@@ -329,9 +329,9 @@ pub(crate) fn assert_event_order_lock_not_held(what: &str) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 type AutoCheckpointHook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 type AutoCheckpointDoneHook = Mutex<Option<Box<dyn FnOnce(bool) + Send>>>;
 
 /// 守护进程共享运行时核心。
@@ -360,9 +360,9 @@ pub struct DaemonState {
     catch_up_probe: Arc<CatchUpProbe>,
     #[cfg(test)]
     snapshot_publish_barrier: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     auto_checkpoint_hook: AutoCheckpointHook,
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     auto_checkpoint_done_hook: AutoCheckpointDoneHook,
     /// 测试注入：Git 写操作执行后的终态操作记录落盘强制失败。
     #[cfg(test)]
@@ -712,9 +712,9 @@ impl DaemonState {
             catch_up_probe: Arc::new(CatchUpProbe::default()),
             #[cfg(test)]
             snapshot_publish_barrier: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, any(windows, target_os = "linux")))]
             auto_checkpoint_hook: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, any(windows, target_os = "linux")))]
             auto_checkpoint_done_hook: Mutex::new(None),
             #[cfg(test)]
             fail_git_terminal_save: AtomicBool::new(false),
@@ -1034,7 +1034,7 @@ impl DaemonState {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn install_auto_checkpoint_hooks(
         &self,
         before: impl FnOnce() + Send + 'static,
@@ -1048,7 +1048,7 @@ impl DaemonState {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn clear_auto_checkpoint_hooks(&self) {
         if let Ok(mut hook) = self.auto_checkpoint_hook.lock() {
             *hook = None;

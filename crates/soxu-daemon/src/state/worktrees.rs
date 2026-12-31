@@ -62,7 +62,7 @@ pub enum WorktreeAdmission {
 
 pub(super) enum WorktreeLifecycle {
     Preparing,
-    Ready(CheckedWorktree),
+    Ready(Box<CheckedWorktree>),
     NeedsRecovery,
     Starting,
 }
@@ -534,7 +534,7 @@ impl DaemonState {
         let id = workspace.workspace_id.clone();
         match preparation {
             Ok((context, checked)) => {
-                lifecycle.insert(id, WorktreeLifecycle::Ready(checked));
+                lifecycle.insert(id, WorktreeLifecycle::Ready(Box::new(checked)));
                 Ok(WorktreeAdmission::Ready { workspace, context })
             }
             Err(error) => {

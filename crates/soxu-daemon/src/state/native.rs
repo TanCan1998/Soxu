@@ -1303,7 +1303,7 @@ impl DaemonState {
             turn_index,
             policy: soxu_git::CheckpointPolicy::default(),
         };
-        #[cfg(test)]
+        #[cfg(all(test, any(windows, target_os = "linux")))]
         if let Some(hook) = self
             .auto_checkpoint_hook
             .lock()
@@ -1326,7 +1326,7 @@ impl DaemonState {
                     .with_diagnostic(error.to_string())
                 })
         });
-        #[cfg(test)]
+        #[cfg(all(test, any(windows, target_os = "linux")))]
         let succeeded = captured.is_ok();
         match captured {
             Ok(record) => {
@@ -1342,7 +1342,7 @@ impl DaemonState {
                 );
             }
         }
-        #[cfg(test)]
+        #[cfg(all(test, any(windows, target_os = "linux")))]
         if let Some(hook) = self
             .auto_checkpoint_done_hook
             .lock()
@@ -1639,12 +1639,19 @@ mod tests {
         }
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn write_codex_stub(root: &std::path::Path) -> PathBuf {
         let script = root.join("auto-checkpoint-stub.cjs");
         std::fs::write(
             &script,
             br#"const fs = require('node:fs');
 const emit = (value) => console.log(JSON.stringify(value));
+if (process.platform === 'win32') {
+    const path = require('node:path');
+    if (!process.env.SystemRoot || !process.env.TEMP ||
+        process.env.TMP !== process.env.TEMP ||
+        fs.realpathSync(process.env.TEMP) !== fs.realpathSync(path.join(__dirname, 'tmp'))) process.exit(2);
+}
 fs.readFileSync(0, 'utf8');
 emit({type: 'thread.started', thread_id: '11111111-2222-4333-8444-555555555555'});
 emit({type: 'turn.started'});
@@ -1656,6 +1663,7 @@ emit({type: 'turn.completed', usage: {input_tokens: 1, output_tokens: 1, cached_
         script
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn auto_checkpoint_test_state(root: &std::path::Path) -> (Arc<DaemonState>, PathBuf) {
         let data_dir = root.join("data");
         let script = write_codex_stub(root);
@@ -1664,6 +1672,19 @@ emit({type: 'turn.completed', usage: {input_tokens: 1, output_tokens: 1, cached_
             NativeDriver::with_program(NativeCliKind::Codex, node, [script.as_os_str().to_owned()])
                 .expect("配置原生桩驱动")
                 .without_inherited_env();
+        #[cfg(windows)]
+        let driver = {
+            // 仅补回 Node 在 Windows 上启动所需的系统变量，不继承用户配置与凭据。
+            let mut driver = driver;
+            for key in ["SystemRoot", "WINDIR", "SystemDrive", "COMSPEC", "PATHEXT"] {
+                driver = driver.with_env(key, std::env::var_os(key));
+            }
+            let tmp = root.join("tmp");
+            std::fs::create_dir(&tmp).expect("创建隔离临时目录");
+            driver
+                .with_env("TEMP", Some(tmp.clone().into_os_string()))
+                .with_env("TMP", Some(tmp.into_os_string()))
+        };
         let state = DaemonState::open(Some(&data_dir), "http://localhost", false)
             .expect("打开隔离守护进程")
             .with_native_driver_set(
@@ -1674,6 +1695,7 @@ emit({type: 'turn.completed', usage: {input_tokens: 1, output_tokens: 1, cached_
         (Arc::new(state), data_dir)
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn register_auto_checkpoint_session(
         state: &DaemonState,
         repo: &std::path::Path,
@@ -1737,6 +1759,7 @@ emit({type: 'turn.completed', usage: {input_tokens: 1, output_tokens: 1, cached_
             .expect("登记会话");
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn init_auto_checkpoint_repo(root: &std::path::Path) -> PathBuf {
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).expect("仓库目录");
@@ -1770,6 +1793,7 @@ emit({type: 'turn.completed', usage: {input_tokens: 1, output_tokens: 1, cached_
         repo
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn submit_native_turn(state: &Arc<DaemonState>, session_id: &str) {
         let runtime = state.native_turns.as_ref().expect("原生运行时");
         state
@@ -1787,22 +1811,33 @@ emit({type: 'turn.completed', usage: {input_tokens: 1, output_tokens: 1, cached_
             .expect("提交原生回合");
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     async fn wait_for_native_event(
         events: &mut tokio::sync::broadcast::Receiver<soxu_protocol::EventEnvelope<DaemonEvent>>,
         accept: impl Fn(&DaemonEvent) -> bool,
     ) {
+        let mut last_event = None;
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let envelope = events.recv().await.expect("接收原生事件");
                 if accept(&envelope.payload) {
+                    if let DaemonEvent::SessionUpdated(session) = &envelope.payload {
+                        assert_eq!(
+                            session.bucket,
+                            WorkspaceBucket::Done,
+                            "原生回合必须成功结束，不能将失败终态误认为 Checkpoint 已触发：{session:?}"
+                        );
+                    }
                     break;
                 }
+                last_event = Some(envelope.payload);
             }
         })
         .await
-        .expect("原生事件应在期限内到达");
+        .unwrap_or_else(|error| panic!("原生事件未在期限内到达：{error}，最近事件：{last_event:?}"));
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     async fn wait_for_channel<T: Send + 'static>(receiver: std::sync::mpsc::Receiver<T>) -> T {
         tokio::time::timeout(Duration::from_secs(10), async move {
             loop {
