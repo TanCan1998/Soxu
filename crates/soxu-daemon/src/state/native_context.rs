@@ -42,7 +42,6 @@ impl TurnInput {
         for chip in &mut self.chips {
             for raw in [
                 Some(chip.label.as_str()),
-                chip.path_or_ref.as_deref(),
                 chip.target_agent.as_deref(),
                 chip.target_model.as_deref(),
             ]
@@ -68,6 +67,9 @@ impl TurnInput {
                     chip.path_or_ref = Some(normalized);
                 }
                 kind => {
+                    if let Some(raw) = chip.path_or_ref.as_deref() {
+                        check_value(raw)?;
+                    }
                     chip.label = kind_label(kind).to_owned();
                     chip.path_or_ref = None;
                 }
@@ -186,13 +188,11 @@ fn check_value(value: &str) -> Result<(), ActionableError> {
 }
 
 fn checked_reference(root: &Path, raw: &str, directory: bool) -> Result<String, ActionableError> {
-    check_value(raw)?;
-    if sensitive_path(raw) {
-        return Err(context_error());
-    }
-    if raw
-        .split(['/', '\\'])
-        .any(|part| matches!(part, ".." | "."))
+    if raw.len() > MAX_VALUE
+        || raw.chars().any(char::is_control)
+        || raw
+            .split(['/', '\\'])
+            .any(|part| matches!(part, ".." | "."))
     {
         return Err(context_error());
     }
@@ -206,6 +206,12 @@ fn checked_reference(root: &Path, raw: &str, directory: bool) -> Result<String, 
     } else {
         path
     };
+    // 已核验工作区根不进入附件投影；敏感内容判定仅针对其下的相对引用。
+    let relative_text = relative.to_str().ok_or_else(context_error)?;
+    check_value(relative_text)?;
+    if sensitive_path(relative_text) {
+        return Err(context_error());
+    }
     let mut current = canonical_root.clone();
     let mut parts = Vec::new();
     for component in relative.components() {
@@ -340,6 +346,53 @@ mod tests {
         let mut input = file(root.join("source.rs").to_str().expect("绝对路径"));
         input.normalize(Some(&root)).expect("安全根内路径");
         assert_eq!(input.chips[0].path_or_ref.as_deref(), Some("source.rs"));
+    }
+
+    #[test]
+    fn absolute_chip_references_ignore_opaque_trusted_root_only() {
+        let dir = tempfile::tempdir().expect("夹具");
+        let parent = dir
+            .path()
+            .canonicalize()
+            .expect("可信路径")
+            .join("8k48jl6d249_n_qfxwsl6xvm0000gn");
+        let root = parent.join("workspace");
+        fs::create_dir_all(&root).expect("工作区");
+        let source = root.join("source.rs");
+        fs::write(&source, "").expect("普通文件");
+        let absolute = source.to_str().expect("绝对路径");
+        let mut input = file(absolute);
+        input.normalize(Some(&root)).expect("安全根内绝对路径");
+        assert_eq!(input.chips[0].path_or_ref.as_deref(), Some("source.rs"));
+        assert_eq!(input.chips[0].label, "source.rs");
+        let prompt = file(absolute)
+            .prompt(Some(&root), &[])
+            .expect("绝对路径投影");
+        assert!(prompt.contains("\"source.rs\""));
+        assert!(!prompt.contains("8k48jl6d249_n_qfxwsl6xvm0000gn"));
+
+        for path in [
+            root.join(".env"),
+            root.join("8k48jl6d249_n_qfxwsl6xvm0000gn.rs"),
+            parent.join("outside.txt"),
+        ] {
+            fs::write(&path, "").expect("禁止引用的文件夹具");
+            let path = path.to_str().expect("绝对路径");
+            assert_eq!(
+                file(path)
+                    .normalize(Some(&root))
+                    .expect_err("禁止敏感或越界路径")
+                    .code,
+                ErrorCode::ValidationFailed
+            );
+            assert_eq!(
+                file(path)
+                    .prompt(Some(&root), &[])
+                    .expect_err("投影同样禁止")
+                    .code,
+                ErrorCode::ValidationFailed
+            );
+        }
     }
 
     #[cfg(any(windows, unix))]

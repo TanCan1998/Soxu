@@ -225,18 +225,18 @@ impl DomainServices {
 /// 准备 Git 操作状态目录（宿主数据目录下的 `git/`），返回其绝对路径。
 ///
 /// 只建目录本身，不创建任何记录或 index：目录必须在预览前已存在，
-/// 因为记录解析要求真实的独占目录（Linux 上还要求 `0700`）。
+/// 因为记录解析要求真实的独占目录（Unix 上还要求 `0700`）。
 fn prepare_git_state_dir(base: &Path) -> std::io::Result<PathBuf> {
     let dir = base.join(GIT_STATE_DIR_NAME);
     if dir.is_dir() {
         return Ok(dir);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
         std::fs::create_dir(&dir)?;
     }

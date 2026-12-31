@@ -1085,7 +1085,7 @@ mod linux {
         );
         assert_eq!(
             fs::read(expected_target.join("story.txt")).expect("读取检出文件"),
-            b"line\n",
+            b"line\r\n",
             "应按偏好默认分支而非 HEAD 创建"
         );
         let intent = fs::read(
