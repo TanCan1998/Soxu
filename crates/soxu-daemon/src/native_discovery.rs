@@ -89,12 +89,20 @@ struct VersionKey {
 type VersionCell = Arc<OnceLock<Option<String>>>;
 static VERSIONS: Mutex<Option<HashMap<VersionKey, VersionCell>>> = Mutex::new(None);
 // 为 Windows 冷启动及安全软件扫描留出余量，超时仍有界且失败仍缓存。
-const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const VERSION_OUTPUT_LIMIT: u64 = 4096;
 
 /// 已解包的真实入口才允许探测。缓存包含程序和 JS 入口的修改时间；失败亦缓存，避免反复派生。
 pub fn probe_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<String> {
+    probe_version_with_timeout(driver, path, VERSION_TIMEOUT)
+}
+
+fn probe_version_with_timeout(
+    driver: &NativeDriver,
+    path: Option<&OsStr>,
+    timeout: Duration,
+) -> Option<String> {
     let program = driver.program();
     let prefix = driver.prefix();
     let modified = std::iter::once(program)
@@ -133,7 +141,7 @@ pub fn probe_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<Stri
                         .enable_all()
                         .build()
                         .ok()?;
-                    runtime.block_on(run_version(driver, path))
+                    runtime.block_on(run_version(driver, path, timeout))
                 })
                 .join()
                 .ok()
@@ -163,7 +171,11 @@ impl Drop for ProbeHome {
     }
 }
 
-async fn run_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<String> {
+async fn run_version(
+    driver: &NativeDriver,
+    path: Option<&OsStr>,
+    timeout: Duration,
+) -> Option<String> {
     let home = ProbeHome::new()?;
     let mut command = tokio::process::Command::new(driver.program());
     command
@@ -245,7 +257,7 @@ async fn run_version(driver: &NativeDriver, path: Option<&OsStr>) -> Option<Stri
     };
     #[cfg(not(windows))]
     let contained = true;
-    let result = tokio::time::timeout(VERSION_TIMEOUT, async {
+    let result = tokio::time::timeout(timeout, async {
         if !contained {
             return None;
         }
@@ -315,6 +327,11 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    // Windows CI 上避免多个真实 Node 同时冷启动并争抢安全软件扫描资源。
+    static TEST_NODE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    const TEST_VERSION_TIMEOUT: Duration = Duration::from_secs(12);
+    const TEST_HANG_TIMEOUT: Duration = Duration::from_secs(2);
+
     fn node() -> PathBuf {
         std::env::var_os("SOXU_TEST_NODE")
             .map(PathBuf::from)
@@ -328,6 +345,7 @@ mod tests {
 
     #[test]
     fn version_cache_tracks_program_and_js_mtime_including_failure() {
+        let _guard = TEST_NODE_LOCK.blocking_lock();
         let root = TempDir::new().expect("隔离目录");
         let script = root.path().join("version.cjs");
         let marker = root.path().join("count");
@@ -347,7 +365,7 @@ console.log('private-second-line');"#;
             [script.clone().into_os_string()],
         )
         .expect("可信入口");
-        let probe = || probe_version(&driver, None);
+        let probe = || probe_version_with_timeout(&driver, None, TEST_VERSION_TIMEOUT);
         assert_eq!(probe().as_deref(), Some("2.3.4-beta.1"));
         assert_eq!(probe().as_deref(), Some("2.3.4-beta.1"));
         assert_eq!(std::fs::read(&marker).expect("探针派生次数"), b"x");
@@ -378,6 +396,7 @@ console.log('private-second-line');"#;
 
     #[test]
     fn version_probe_accepts_slow_success_without_caching_failure() {
+        let _guard = TEST_NODE_LOCK.blocking_lock();
         let root = TempDir::new().expect("隔离目录");
         let script = root.path().join("slow-version.cjs");
         // 模拟超过旧 1500ms 预算的冷启动，仍应在新的有界预算内解析并缓存版本。
@@ -395,13 +414,14 @@ console.log('private-second-line');"#;
 
     #[test]
     fn version_probe_times_out_and_does_not_accept_arbitrary_text() {
+        let _guard = TEST_NODE_LOCK.blocking_lock();
         let root = TempDir::new().expect("隔离目录");
         let script = root.path().join("hang.cjs");
         std::fs::write(&script, "setInterval(() => {}, 1000)").expect("长命夹具");
         let driver =
             NativeDriver::with_program(NativeCliKind::Pi, node(), [script.into_os_string()])
                 .expect("可信入口");
-        assert!(probe_version(&driver, None).is_none());
+        assert!(probe_version_with_timeout(&driver, None, TEST_HANG_TIMEOUT).is_none());
         assert!(normalize_version("private/path/2.3.4").is_none());
         assert!(normalize_version("private\n2.3.4").is_none());
         assert_eq!(
@@ -415,6 +435,7 @@ console.log('private-second-line');"#;
     async fn version_probe_reclaims_descendants_on_success_timeout_and_output_limit() {
         use tokio::io::AsyncWriteExt as _;
 
+        let _guard = TEST_NODE_LOCK.lock().await;
         let root = TempDir::new().expect("隔离目录");
         let script = root.path().join("tree.cjs");
         std::fs::write(
@@ -444,10 +465,10 @@ if (mode === 'descendant') {
         )
         .expect("探针进程树夹具");
         let program = node();
-        for (mode, expected) in [
-            ("success", Some("2.3.4")),
-            ("timeout", None),
-            ("overflow", None),
+        for (mode, expected, timeout) in [
+            ("success", Some("2.3.4"), TEST_VERSION_TIMEOUT),
+            ("timeout", None, TEST_HANG_TIMEOUT),
+            ("overflow", None, TEST_VERSION_TIMEOUT),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -465,10 +486,10 @@ if (mode === 'descendant') {
             .expect("可信入口");
             let probe = tokio::task::spawn_blocking(move || {
                 let started = std::time::Instant::now();
-                let result = probe_version(&driver, None);
+                let result = probe_version_with_timeout(&driver, None, timeout);
                 (result, started.elapsed())
             });
-            let (result, elapsed) = tokio::time::timeout(Duration::from_secs(15), async {
+            let (result, elapsed) = tokio::time::timeout(Duration::from_secs(25), async {
                 let (mut connection, _) = listener.accept().await.expect("后代已启动并连接");
                 assert_eq!(connection.read_u8().await.expect("后代发出就绪标记"), b'R');
                 // 先确认连接，再让探针继续，避免强杀进程时丢失尚未读取的标记。
@@ -484,7 +505,7 @@ if (mode === 'descendant') {
             .unwrap_or_else(|_| panic!("{mode}: 未在时限内观察到后代连接并退出"));
             assert_eq!(result.as_deref(), expected, "{mode}");
             if mode == "timeout" {
-                assert!(elapsed >= VERSION_TIMEOUT, "{mode}: {elapsed:?}");
+                assert!(elapsed >= timeout, "{mode}: {elapsed:?}");
             }
         }
     }

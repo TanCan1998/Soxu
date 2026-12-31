@@ -1858,7 +1858,7 @@ async fn assert_read_only_rpc_flow(
 }
 
 fn bind_local_fixture(dir: &TempDir, state: &DaemonState) -> SessionTarget {
-    let project_dir = dir.path().join("project-fixture");
+    let project_dir = fixture_root(dir).join("project-fixture");
     std::fs::create_dir(&project_dir).expect("create existing project dir");
     std::fs::write(project_dir.join("source.rs"), "// 仅路径引用夹具")
         .expect("create context fixture");
@@ -1897,6 +1897,31 @@ fn bind_local_fixture(dir: &TempDir, state: &DaemonState) -> SessionTarget {
     SessionTarget::Workspace {
         workspace_id: "workspace-fixture".to_owned(),
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn local_fixture_registers_canonical_root_through_symlink() {
+    let root = TempDir::new().expect("隔离夹具");
+    let real = root.path().join("real");
+    let alias = root.path().join("alias");
+    std::fs::create_dir(&real).expect("真实目录");
+    std::os::unix::fs::symlink(&real, &alias).expect("模拟临时目录祖先链接");
+    let dir = TempDir::new_in(&alias).expect("链接下的临时夹具");
+    let canonical = dir.path().canonicalize().expect("规范化夹具根");
+    assert_ne!(dir.path(), canonical);
+    let state = DaemonState::open(Some(root.path()), "http://127.0.0.1:0", false)
+        .expect("打开隔离守护进程");
+    bind_local_fixture(&dir, &state);
+    let project = SqliteStore::open(&root.path().join("soxu-daemon.db"))
+        .expect("打开夹具数据库")
+        .get_project("project-fixture")
+        .expect("读取项目")
+        .expect("已登记项目");
+    assert_eq!(
+        PathBuf::from(project.root_path),
+        canonical.join("project-fixture")
+    );
 }
 
 #[tokio::test]
