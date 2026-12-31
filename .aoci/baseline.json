@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T14:12:38Z",
-  "updated_at": "2026-12-31T03:02:08Z",
+  "updated_at": "2026-12-31T03:53:24Z",
   "files": {
     ".agents/skills/agent-coordination/SKILL.md": {
       "role": "index",
@@ -155,9 +155,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "da08d2ae15b6c95941e841578c6a1c9d753fc66eba5be7690d653da21be773a4",
-      "size": 559180,
-      "normalized_sha256": "da08d2ae15b6c95941e841578c6a1c9d753fc66eba5be7690d653da21be773a4"
+      "sha256": "d4667eb250b1f9877d834ccfebe44a3f1fbc703a9be475da6ca90b9a34f363ed",
+      "size": 559377,
+      "normalized_sha256": "d4667eb250b1f9877d834ccfebe44a3f1fbc703a9be475da6ca90b9a34f363ed"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -695,9 +695,9 @@
     },
     "crates/soxu-daemon/src/native_discovery.rs": {
       "role": "index",
-      "sha256": "44af5bd072493bb81f7477676b6c40dfb78b1e34fcca2fbbcb5fa3fb176d5581",
-      "size": 21100,
-      "normalized_sha256": "44af5bd072493bb81f7477676b6c40dfb78b1e34fcca2fbbcb5fa3fb176d5581"
+      "sha256": "186c7d3721a67d117304bb7ffb8e7efb5a44bf039dee0e92073622ce13566400",
+      "size": 21378,
+      "normalized_sha256": "186c7d3721a67d117304bb7ffb8e7efb5a44bf039dee0e92073622ce13566400"
     },
     "crates/soxu-daemon/src/pairing.rs": {
       "role": "index",
@@ -809,9 +809,9 @@
     },
     "crates/soxu-daemon/src/state/git_write/tests.rs": {
       "role": "index",
-      "sha256": "c34896bc19918f13782fea6d273e77cbc8b4fafbebbae3e3b80c14b1b518fe10",
-      "size": 21223,
-      "normalized_sha256": "c34896bc19918f13782fea6d273e77cbc8b4fafbebbae3e3b80c14b1b518fe10"
+      "sha256": "5ba6ad55a34e1c078d8d9f2b6e240cec39bca77793d19ec85c72f83de391eab8",
+      "size": 21289,
+      "normalized_sha256": "5ba6ad55a34e1c078d8d9f2b6e240cec39bca77793d19ec85c72f83de391eab8"
     },
     "crates/soxu-daemon/src/state/native.rs": {
       "role": "index",
@@ -935,9 +935,9 @@
     },
     "crates/soxu-daemon/tests/phase2_a_git_write.rs": {
       "role": "observe",
-      "sha256": "dedd24a5956eb731d0b07d4a5323d7831bbe7c3cbc296796d2afce6de415a618",
-      "size": 21402,
-      "normalized_sha256": "dedd24a5956eb731d0b07d4a5323d7831bbe7c3cbc296796d2afce6de415a618"
+      "sha256": "42571fe543d51ae8fc0f5396381c2da7dd408890d6c811df23e025b76ec75ad3",
+      "size": 21468,
+      "normalized_sha256": "42571fe543d51ae8fc0f5396381c2da7dd408890d6c811df23e025b76ec75ad3"
     },
     "crates/soxu-daemon/tests/phase2_a_native_history.rs": {
       "role": "observe",
@@ -1007,9 +1007,9 @@
     },
     "crates/soxu-daemon/tests/workspace_registry.rs": {
       "role": "observe",
-      "sha256": "17803a8b44d91836a240022ae32f52c09150a50e1d260b2c03e66564b938b5a7",
-      "size": 64015,
-      "normalized_sha256": "17803a8b44d91836a240022ae32f52c09150a50e1d260b2c03e66564b938b5a7"
+      "sha256": "501d9c73afc5e0fe5d67c2776f8ae2915de057d48f17386eba6eac78d7b90a7a",
+      "size": 65484,
+      "normalized_sha256": "501d9c73afc5e0fe5d67c2776f8ae2915de057d48f17386eba6eac78d7b90a7a"
     },
     "crates/soxu-daemon/tests/worktree_lifecycle.rs": {
       "role": "observe",
@@ -3365,9 +3365,9 @@
     },
     "crates/soxu-drivers/src/process.rs": {
       "role": "index",
-      "sha256": "12b87931ad67a14a063fdbc43e801c52985684bd684c28dc439a01f1a6b95095",
-      "size": 29313,
-      "normalized_sha256": "12b87931ad67a14a063fdbc43e801c52985684bd684c28dc439a01f1a6b95095"
+      "sha256": "c0f97ce0b92f62a98184612a745d35f43ea8b6d621a093958032f6beba35f01b",
+      "size": 33560,
+      "normalized_sha256": "c0f97ce0b92f62a98184612a745d35f43ea8b6d621a093958032f6beba35f01b"
     },
     "crates/soxu-drivers/tests/native.rs": {
       "role": "observe",
