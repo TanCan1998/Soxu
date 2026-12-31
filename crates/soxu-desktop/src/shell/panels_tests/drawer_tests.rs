@@ -32,7 +32,14 @@ fn left_drawer_opens_from_keyboard_and_titlebar_restores_focus_and_closes_on_wid
         visual.simulate_keystrokes("ctrl-b");
         visual.run_until_parked();
         let drawer = visual.debug_bounds("left-drawer").expect("左抽屉布局");
-        assert_eq!(drawer.size, size(px(800.0), px(height)));
+        assert_eq!(
+            drawer.size,
+            size(
+                px(800.0),
+                px(height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX)
+            ),
+            "抽屉高度必须扣除状态栏：{drawer:?}"
+        );
         assert!(visual.debug_bounds("sidebar-view").is_some());
         assert_focus(cx, true);
         visual.simulate_keystrokes("escape");
@@ -643,5 +650,234 @@ fn right_drawer_and_docked_inspector_slide_with_panel_slide_and_idle_static(
             .expect("并排右栏展开完成")
             .left(),
         docked_clip.left()
+    );
+}
+
+/// 断言当前挂载的抽屉（左或右）只占据状态栏上方区域，底部固定项完整可见。
+fn assert_drawer_above_statusbar(
+    visual: &mut VisualTestContext,
+    label: &str,
+    width: f32,
+    height: f32,
+    right: bool,
+) {
+    let statusbar = crate::tokens::sizing::STATUSBAR_HEIGHT_PX;
+    let statusbar_top = height - statusbar;
+    let root_selector = if right { "right-drawer" } else { "left-drawer" };
+    let clip_selector = if right {
+        "right-drawer-clip"
+    } else {
+        "left-drawer-clip"
+    };
+    let root = visual
+        .debug_bounds(root_selector)
+        .unwrap_or_else(|| panic!("{label}: 缺少 {root_selector}"));
+    assert!(
+        root.top().as_f32().abs() <= 0.5,
+        "{label}: {root_selector} 应贴窗口顶边：{root:?}"
+    );
+    assert!(
+        (root.size.width.as_f32() - width).abs() <= 0.5,
+        "{label}: {root_selector} 应全宽：{root:?}"
+    );
+    assert!(
+        (root.size.height.as_f32() - statusbar_top).abs() <= 0.5
+            && (root.bottom().as_f32() - statusbar_top).abs() <= 0.5,
+        "{label}: {root_selector} 底边必须与状态栏顶边相接（高 = 视口高 − {statusbar}px）：{root:?}"
+    );
+    let clip = visual
+        .debug_bounds(clip_selector)
+        .unwrap_or_else(|| panic!("{label}: 缺少 {clip_selector}"));
+    assert!(
+        clip.bottom().as_f32() <= statusbar_top + 0.5,
+        "{label}: {clip_selector} 不得侵入状态栏：{clip:?}"
+    );
+    let refresh = visual
+        .debug_bounds("statusbar-refresh")
+        .unwrap_or_else(|| panic!("{label}: 状态栏刷新入口缺失"));
+    assert!(
+        refresh.top().as_f32() >= statusbar_top - 0.5 && refresh.bottom().as_f32() <= height + 0.5,
+        "{label}: 状态栏必须保持全宽可读：refresh={refresh:?} statusbar_top={statusbar_top}"
+    );
+    let scrim_selector = if right {
+        "right-drawer-scrim"
+    } else {
+        "left-drawer-scrim"
+    };
+    let scrim = visual
+        .debug_bounds(scrim_selector)
+        .unwrap_or_else(|| panic!("{label}: 缺少 {scrim_selector}"));
+    assert!(
+        scrim.top().as_f32() >= root.top().as_f32() - 0.5
+            && scrim.bottom().as_f32() <= statusbar_top + 0.5,
+        "{label}: {scrim_selector} 必须止于状态栏上方：{scrim:?}"
+    );
+    if right {
+        let panel = visual
+            .debug_bounds("right-panel")
+            .unwrap_or_else(|| panic!("{label}: 右抽屉面板缺失"));
+        assert!(
+            panel.top().as_f32() >= root.top().as_f32() - 0.5
+                && panel.bottom().as_f32() <= statusbar_top + 0.5,
+            "{label}: 右抽屉面板不得越过状态栏：panel={panel:?} root={root:?}"
+        );
+        assert!(
+            panel.left().as_f32() >= clip.left().as_f32() - 0.5
+                && panel.right().as_f32() <= width + 0.5,
+            "{label}: 右抽屉面板不得越出裁切区：panel={panel:?} clip={clip:?}"
+        );
+    } else {
+        let panel = visual
+            .debug_bounds("left-drawer-panel")
+            .unwrap_or_else(|| panic!("{label}: 左抽屉面板缺失"));
+        assert!(
+            panel.top().as_f32() >= root.top().as_f32() - 0.5
+                && panel.bottom().as_f32() <= statusbar_top + 0.5,
+            "{label}: 左抽屉面板不得越过状态栏：panel={panel:?} root={root:?}"
+        );
+        let sidebar = visual
+            .debug_bounds("sidebar-view")
+            .unwrap_or_else(|| panic!("{label}: 左抽屉内侧栏缺失"));
+        assert!(
+            sidebar.bottom().as_f32() <= statusbar_top + 0.5,
+            "{label}: 抽屉内侧栏底边不得压到状态栏：sidebar={sidebar:?}"
+        );
+        let archived = visual
+            .debug_bounds("sidebar-archived-toggle")
+            .unwrap_or_else(|| panic!("{label}: 左抽屉底部「已归档」固定项缺失"));
+        assert!(
+            archived.size.height.as_f32() > 0.0
+                && archived.top().as_f32() >= clip.top().as_f32() - 0.5
+                && archived.left().as_f32() >= clip.left().as_f32() - 0.5
+                && archived.right().as_f32() <= clip.right().as_f32() + 0.5
+                && archived.bottom().as_f32() <= clip.bottom().as_f32() + 0.5,
+            "{label}: 「已归档」必须完整落在抽屉可视范围内：archived={archived:?} clip={clip:?}"
+        );
+        assert!(
+            archived.bottom().as_f32() <= statusbar_top + 0.5,
+            "{label}: 「已归档」不得与状态栏矩形相交：archived={archived:?} statusbar_top={statusbar_top}"
+        );
+        if let Some(import) = visual.debug_bounds("sidebar-import-history") {
+            assert!(
+                import.bottom().as_f32() <= statusbar_top + 0.5,
+                "{label}: 「导入本地历史」不得与状态栏相交：import={import:?}"
+            );
+        }
+    }
+}
+
+/// 注入空快照：侧栏树才会渲染「已归档」与「导入本地历史」等底部固定项。
+fn seed_sidebar_snapshot(
+    window: &gpui::WindowHandle<WorkbenchShell>,
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+) {
+    window
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                DaemonUpdate::Snapshot {
+                    snapshot: std::sync::Arc::new(soxu_protocol::StateSnapshot::default()),
+                    status: crate::daemon::DaemonStatus::default(),
+                },
+                window,
+                cx,
+            );
+        })
+        .expect("注入侧栏快照");
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn drawers_end_at_statusbar_and_keep_sidebar_footer_visible(cx: &mut TestAppContext) {
+    let statusbar = crate::tokens::sizing::STATUSBAR_HEIGHT_PX;
+
+    // 800×480 抽屉形态：左、右抽屉只占据状态栏上方区域，底部固定项完整露出。
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(800.0), px(480.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    seed_sidebar_snapshot(&window, cx, visual);
+    visual.simulate_keystrokes("ctrl-b");
+    visual.run_until_parked();
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, false);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("left-drawer").is_none(),
+        "800x480: 左抽屉关闭后不得残留"
+    );
+
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert_drawer_above_statusbar(visual, "800x480", 800.0, 480.0, true);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            );
+        })
+        .expect("关闭右抽屉");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("right-drawer").is_none(),
+        "800x480: 右抽屉关闭后不得残留"
+    );
+
+    // 1280×720 并排形态：宽视口按布局策略不挂载抽屉（运行时会把已开抽屉收回并排），
+    // 左栏、右栏及其底部固定项同样必须止于状态栏上沿、不与之相交。
+    init(cx, TimelineSnapshot::default());
+    let window = cx.open_window(size(px(1280.0), px(720.0)), |window, cx| {
+        let mut shell = WorkbenchShell::new(window, cx);
+        shell.state.reduce_motion = true;
+        shell
+    });
+    let visual = VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    seed_sidebar_snapshot(&window, cx, visual);
+    let statusbar_top = 720.0 - statusbar;
+    let docked = visual
+        .debug_bounds("sidebar-view")
+        .expect("1280x720: 宽视口并排左栏缺失");
+    assert!(
+        docked.bottom().as_f32() <= statusbar_top + 0.5,
+        "1280x720: 并排左栏底边不得越过状态栏：{docked:?}"
+    );
+    for selector in ["sidebar-archived-toggle", "sidebar-import-history"] {
+        let item = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("1280x720: 并排左栏底部固定项 {selector} 缺失"));
+        assert!(
+            item.size.height.as_f32() > 0.0
+                && item.top().as_f32() >= docked.top().as_f32() - 0.5
+                && item.left().as_f32() >= docked.left().as_f32() - 0.5
+                && item.right().as_f32() <= docked.right().as_f32() + 0.5
+                && item.bottom().as_f32() <= statusbar_top + 0.5,
+            "1280x720: {selector} 必须完整落在并排左栏内且不与该状态栏相交：item={item:?} sidebar={docked:?}"
+        );
+    }
+    let refresh = visual
+        .debug_bounds("statusbar-refresh")
+        .expect("1280x720: 状态栏刷新入口缺失");
+    assert!(
+        refresh.top().as_f32() >= statusbar_top - 0.5 && refresh.bottom().as_f32() <= 720.5,
+        "1280x720: 状态栏必须保持全宽可读：{refresh:?}"
+    );
+    let right_panel = visual
+        .debug_bounds("right-panel")
+        .expect("1280x720: 并排右栏缺失");
+    assert!(
+        right_panel.bottom().as_f32() <= statusbar_top + 0.5,
+        "1280x720: 并排右栏底边不得越过状态栏：{right_panel:?}"
+    );
+    assert!(
+        visual.debug_bounds("left-drawer").is_none()
+            && visual.debug_bounds("right-drawer").is_none(),
+        "1280x720: 并排形态不得挂载越过状态栏的抽屉"
     );
 }

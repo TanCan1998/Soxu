@@ -272,32 +272,34 @@ impl SidebarView {
         let actions = self.actions.clone();
         let toggle_actions = actions.clone();
         Some(
-            div().child(
-                Collapsible::new("sidebar-archived", archived.label.clone(), &self.archive)
-                    .icon(Icon::Archive)
-                    .open(archived.expanded)
-                    .on_toggle(move |_, window, cx| {
-                        toggle_actions.send(
-                            WorkbenchAction::ToggleTreeNode("archived".to_owned()),
-                            window,
-                            cx,
-                        )
-                    })
-                    .content(
-                        div()
-                            .id("sidebar-archived-items")
-                            .flex()
-                            .flex_col()
-                            .gap(px(rhythm::GAP_TIGHT_PX))
-                            .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
-                            .overflow_y_scroll()
-                            .children(items.iter().flat_map(|row| {
-                                sidebar_rows::render_row(
-                                    row, &actions, weak, density, false, &palette,
-                                )
-                            })),
-                    ),
-            ),
+            div()
+                .debug_selector(|| "sidebar-archived-toggle".into())
+                .child(
+                    Collapsible::new("sidebar-archived", archived.label.clone(), &self.archive)
+                        .icon(Icon::Archive)
+                        .open(archived.expanded)
+                        .on_toggle(move |_, window, cx| {
+                            toggle_actions.send(
+                                WorkbenchAction::ToggleTreeNode("archived".to_owned()),
+                                window,
+                                cx,
+                            )
+                        })
+                        .content(
+                            div()
+                                .id("sidebar-archived-items")
+                                .flex()
+                                .flex_col()
+                                .gap(px(rhythm::GAP_TIGHT_PX))
+                                .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
+                                .overflow_y_scroll()
+                                .children(items.iter().flat_map(|row| {
+                                    sidebar_rows::render_row(
+                                        row, &actions, weak, density, false, &palette,
+                                    )
+                                })),
+                        ),
+                ),
         )
     }
 }

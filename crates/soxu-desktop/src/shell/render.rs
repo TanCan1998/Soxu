@@ -359,6 +359,8 @@ impl Render for WorkbenchShell {
             body = body.child(wrapper);
         }
         root = root.child(body);
+        // 抽屉（左、右）只占据状态栏上方区域：底边与状态栏顶边相接，避免遮罩/面板侵入底梁。
+        let statusbar_height = px(crate::tokens::sizing::STATUSBAR_HEIGHT_PX);
         if mount_left_drawer {
             let mut sidebar_bounds = div().w(px(drawer_width)).h_full().flex_none();
             let sidebar_style = sidebar_bounds.style().clone();
@@ -375,9 +377,9 @@ impl Render for WorkbenchShell {
                     .occlude()
                     .absolute()
                     .top_0()
+                    .bottom(statusbar_height)
                     .left_0()
                     .w_full()
-                    .h_full()
                     .flex()
                     .flex_row()
                     .tab_group()
@@ -392,6 +394,7 @@ impl Render for WorkbenchShell {
                             .child(
                                 sidebar_bounds
                                     .id("left-drawer-panel")
+                                    .debug_selector(|| "left-drawer-panel".into())
                                     .absolute()
                                     .top_0()
                                     .right_0()
@@ -456,15 +459,16 @@ impl Render for WorkbenchShell {
                 .occlude()
                 .absolute()
                 .top_0()
+                .bottom(statusbar_height)
                 .right_0()
                 .w_full()
-                .h_full()
                 .flex()
                 .flex_row()
                 .tab_group()
                 .child(
                     div()
                         .id("right-drawer-scrim")
+                        .debug_selector(|| "right-drawer-scrim".into())
                         .flex_1()
                         .h_full()
                         .bg(scrim)

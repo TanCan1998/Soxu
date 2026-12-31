@@ -600,6 +600,27 @@ fn pairing_modal_small_viewports_stack_with_margin_and_visible_scroll(cx: &mut T
         actions.size.width >= px(280.0),
         "右列在留出滚动条间隙后不得被挤压：actions={actions:?}"
     );
+    // 输入提示独占整行排在提交按钮下方：1280×720 双栏下必须单行完整显示
+    // （12px × 1.5 行高 = 18px），不得折成单字孤行或越出右列。
+    let hint = visual
+        .debug_bounds("pairing-input-hint")
+        .expect("宽窗输入提示缺失");
+    assert!(
+        hint.size.height.as_f32() <= 20.0,
+        "1280×720 双栏下输入提示必须单行完整显示，当前高度 {}：{hint:?}",
+        hint.size.height.as_f32()
+    );
+    assert!(
+        hint.left() >= actions.left() - px(0.5)
+            && hint.right() <= actions.right() + px(0.5)
+            && hint.top() >= actions.top() - px(0.5)
+            && hint.bottom() <= actions.bottom() + px(0.5),
+        "输入提示必须完整落在右列内：hint={hint:?} actions={actions:?}"
+    );
+    assert!(
+        (hint.size.width - actions.size.width).abs() <= px(1.0),
+        "输入提示应独占右列整行宽度：hint={hint:?} actions={actions:?}"
+    );
 }
 
 /// 常亮滚动条不得覆盖滚动内容：内容（视口与内容盒）右缘均须停在轨道左缘左侧并保留净距。

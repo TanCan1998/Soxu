@@ -397,7 +397,11 @@ fn open_and_verify_drawers(
         .unwrap_or_else(|| panic!("{label}: 窄视口左抽屉未落位"));
     assert_within(viewport, drawer, &format!("{label} left-drawer"));
     assert_close(drawer.size.width, width, &format!("{label} 左抽屉宽"));
-    assert_close(drawer.size.height, height, &format!("{label} 左抽屉高"));
+    assert_close(
+        drawer.size.height,
+        height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX,
+        &format!("{label} 左抽屉高（扣除状态栏）"),
+    );
     let clip = visual
         .debug_bounds("left-drawer-clip")
         .unwrap_or_else(|| panic!("{label}: 左抽屉裁切区缺失"));
@@ -432,7 +436,11 @@ fn open_and_verify_drawers(
         .unwrap_or_else(|| panic!("{label}: 窄视口右抽屉未落位"));
     assert_within(viewport, drawer, &format!("{label} right-drawer"));
     assert_close(drawer.size.width, width, &format!("{label} 右抽屉宽"));
-    assert_close(drawer.size.height, height, &format!("{label} 右抽屉高"));
+    assert_close(
+        drawer.size.height,
+        height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX,
+        &format!("{label} 右抽屉高（扣除状态栏）"),
+    );
     let clip = visual
         .debug_bounds("right-drawer-clip")
         .unwrap_or_else(|| panic!("{label}: 右抽屉裁切区缺失"));
@@ -449,8 +457,8 @@ fn open_and_verify_drawers(
     );
     assert_close(
         right_panel.bottom(),
-        height,
-        &format!("{label} 抽屉内右栏底到视口"),
+        height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX,
+        &format!("{label} 抽屉内右栏底到状态栏上沿"),
     );
     window
         .update(cx, |shell, window, cx| {

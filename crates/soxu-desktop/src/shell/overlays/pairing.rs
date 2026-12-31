@@ -399,14 +399,17 @@ fn render_actions(
                                 actions.send(WorkbenchAction::PairingSubmit, window, cx)
                             }),
                     )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_meta_default(palette)
-                    .child(e2::PAIRING_INPUT_HINT),
-            ),
+            }),
+    );
+    // 输入提示独占整行排在提交按钮下方：宽窗双栏下右列较窄，
+    // 与按钮同行会把中文提示挤成单字孤行；整行可用宽度足以稳定单行显示。
+    column = column.child(
+        div()
+            .debug_selector(|| "pairing-input-hint".into())
+            .w_full()
+            .min_w_0()
+            .text_meta_default(palette)
+            .child(e2::PAIRING_INPUT_HINT),
     );
     column = column.child(
         div()
