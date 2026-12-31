@@ -9,7 +9,13 @@ use gpui::{
     AnyElement, Context, Div, Entity, IntoElement, SharedString, Stateful, div, prelude::*, px,
     uniform_list,
 };
-use soxu_ui::{a11y::A11yExt, components::Dropdown, text_input::TextField};
+use soxu_ui::{
+    Icon, TypographyExt,
+    a11y::A11yExt,
+    components::{Dropdown, IconButton},
+    rhythm,
+    text_input::TextField,
+};
 
 use crate::i18n::right_panel_text as copy;
 use crate::modals::ModalKind;
@@ -26,10 +32,8 @@ use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
 use crate::ui::state::WorkbenchAction;
 
-/// Diff 工具栏防挤压断点：低于该宽度改为可换行紧凑布局，避免文字截断或叠字。
-const DIFF_TOOLBAR_COMPACT_WIDTH_PX: f32 = 380.0;
-/// 紧凑布局下过滤槽的最小基准宽度。
-const DIFF_FILTER_COMPACT_BASIS_PX: f32 = 120.0;
+/// 窄面板只收拢次级操作的文字，始终保留单行操作区。
+const DIFF_TOOLBAR_COMPACT_WIDTH_PX: f32 = 420.0;
 
 /// Diff 工具栏：基准下拉、单双栏切换、`/` 过滤、刷新与提交入口（只开模态）。
 pub(crate) fn diff_toolbar<V: PanelHost>(
@@ -50,9 +54,52 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
             | crate::right_panel::CheckpointListState::Localized(_)
     );
     let compact = panel_width < DIFF_TOOLBAR_COMPACT_WIDTH_PX;
-    let dropdown = diff_base_dropdown(state, cx);
-    let retry_chip = diff_retry_chip(base_retry, palette, cx);
-    let filter = diff_filter_slot(compact, field, palette);
+    let base_width = if compact { 92.0 } else { 140.0 };
+    let base = div()
+        .id("diff-base-group")
+        .debug_selector(|| "diff-base-group".into())
+        .flex_shrink_0()
+        .w(px(base_width))
+        .a11y(gpui::Role::Group, copy::DIFF_BASE_ARIA)
+        .child(diff_base_dropdown(state, cx));
+    let retry = base_retry.then(|| diff_retry_chip(compact, palette, cx));
+    let filter = diff_filter_slot(field, palette);
+    // 极窄栏允许左侧范围/过滤单行横滚，右侧提交键始终固定且完全可见。
+    let inputs = div()
+        .id("diff-toolbar-inputs")
+        .debug_selector(|| "diff-toolbar-inputs".into())
+        .flex_1()
+        .min_w_0()
+        .overflow_x_scroll()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(rhythm::GAP_INNER_PX))
+                .w_full()
+                .min_w(px(base_width + if base_retry { 76.0 } else { 40.0 }))
+                .child(base)
+                .children(retry)
+                .child(filter),
+        );
+    let mode = widgets::diff_toolbar_action(
+        "diff-mode",
+        effective,
+        Icon::FileDiff,
+        compact,
+        palette,
+        WorkbenchAction::ToggleDiffViewMode,
+        cx,
+    );
+    let refresh = widgets::diff_toolbar_action(
+        "diff-refresh",
+        copy::COMMON_REFRESH,
+        Icon::RefreshCw,
+        compact,
+        palette,
+        WorkbenchAction::RetryDiff,
+        cx,
+    );
     div()
         .flex()
         .flex_col()
@@ -62,51 +109,27 @@ pub(crate) fn diff_toolbar<V: PanelHost>(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(spacing::SPACE_2_PX))
-                .px(px(spacing::SPACE_3_PX))
+                .gap(px(rhythm::GAP_INNER_PX))
+                .px(px(rhythm::GAP_CARD_PX))
                 .bg(widgets::bar_surface(palette))
                 .border_b_1()
                 .border_color(palette.border_hairline)
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .when(compact, |bar| {
-                    bar.flex_wrap()
-                        .min_h(px(sizing::TABBAR_HEIGHT_PX))
-                        .py(px(spacing::SPACE_1_PX))
-                })
-                .when(!compact, |bar| bar.h(px(sizing::TABBAR_HEIGHT_PX)))
+                .debug_selector(|| "diff-toolbar".into())
+                .min_h(px(40.0))
+                .min_w_0()
+                .flex_shrink_0()
+                .child(inputs)
                 .child(
                     div()
-                        .id("diff-base-group")
-                        .debug_selector(|| "diff-base-group".into())
-                        .flex_none()
-                        .a11y(gpui::Role::Group, copy::DIFF_BASE_ARIA)
-                        .child(dropdown),
-                )
-                .child(
-                    div()
-                        .id("diff-base-inline-retry")
-                        .debug_selector(|| "diff-base-inline-retry".into())
-                        .flex_none()
-                        .when(base_retry, |slot| slot.child(retry_chip)),
-                )
-                .child(widgets::toolbar_chip(
-                    "diff-mode",
-                    effective,
-                    false,
-                    palette,
-                    WorkbenchAction::ToggleDiffViewMode,
-                    cx,
-                ))
-                .child(filter)
-                .child(widgets::toolbar_chip(
-                    "diff-refresh",
-                    copy::COMMON_REFRESH,
-                    false,
-                    palette,
-                    WorkbenchAction::RetryDiff,
-                    cx,
-                ))
-                .child(diff_commit_button(palette, cx)),
+                        .debug_selector(|| "diff-toolbar-actions".into())
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap(px(rhythm::GAP_INNER_PX))
+                        .child(mode)
+                        .child(refresh)
+                        .child(diff_commit_button(palette, cx)),
+                ),
         )
         .children(checkpoint_status_line(state, palette, cx))
 }
@@ -152,48 +175,64 @@ fn diff_base_dropdown<V: PanelHost>(state: &RightPanelState, cx: &mut Context<V>
         .on_select(select)
 }
 
-fn diff_retry_chip<V: PanelHost>(
-    base_retry: bool,
-    palette: &Palette,
-    cx: &mut Context<V>,
-) -> Stateful<Div> {
-    widgets::toolbar_chip_state(
-        "diff-base-retry",
-        copy::CKPT_RETRY,
-        false,
-        base_retry,
-        palette,
-        None,
-        cx,
-    )
-    .when(base_retry, |chip| {
-        chip.on_click(cmd(cx, RightPanelCommand::RetryCheckpoints))
-    })
+fn diff_retry_chip<V: PanelHost>(compact: bool, palette: &Palette, cx: &mut Context<V>) -> Div {
+    let weak = cx.weak_entity();
+    let chip = if compact {
+        IconButton::new("diff-base-retry", Icon::RefreshCw, copy::CKPT_RETRY)
+            .on_click(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.send_panel_command(RightPanelCommand::RetryCheckpoints, window, cx)
+                });
+            })
+            .into_any_element()
+    } else {
+        widgets::toolbar_chip_state(
+            "diff-base-retry",
+            copy::CKPT_RETRY,
+            false,
+            true,
+            palette,
+            None,
+            cx,
+        )
+        .on_click(cmd(cx, RightPanelCommand::RetryCheckpoints))
+        .into_any_element()
+    };
+    div()
+        .debug_selector(|| "diff-base-inline-retry".into())
+        .flex_shrink_0()
+        .child(chip)
 }
 
-fn diff_filter_slot(compact: bool, field: &Entity<TextField>, palette: &Palette) -> Stateful<Div> {
+fn diff_filter_slot(field: &Entity<TextField>, palette: &Palette) -> Stateful<Div> {
     widgets::filter_slot(
         "diff-filter",
         field,
         crate::i18n::text::shell::DIFF_FILTER_PLACEHOLDER,
         palette,
     )
-    .when(compact, |slot| {
-        slot.flex_basis(px(DIFF_FILTER_COMPACT_BASIS_PX))
-    })
 }
 
 fn diff_commit_button<V: PanelHost>(palette: &Palette, cx: &mut Context<V>) -> Stateful<Div> {
     div()
         .id("diff-commit")
-        .flex_none()
+        .debug_selector(|| "diff-commit".into())
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .h(px(spacing::SPACE_5_PX))
-        .px(px(spacing::SPACE_2_PX))
+        .h(px(32.0))
+        .px(px(rhythm::PILL_PAD_X_PX))
         .rounded(px(radius::RADIUS_XS_PX))
         .bg(palette.action_inverse)
+        .text_body_strong_app(palette, cx)
+        .whitespace_nowrap()
+        .a11y_button(copy::COMMIT_ACTION)
+        .tab_index(0)
+        .tab_stop(true)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(palette.border_focus_ring))
         .text_color(palette.action_on_inverse)
         .cursor_pointer()
         .hover(move |style| style.opacity(0.9))

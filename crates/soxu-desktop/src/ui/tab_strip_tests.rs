@@ -4,6 +4,28 @@ use super::*;
 use crate::theme::gpui_colors::Palette;
 
 #[test]
+fn session_tab_layout_reserves_fixed_actions_and_gaps() {
+    let mut tabs = SessionTabs::new();
+    for index in 0..5 {
+        tabs.open(SessionTab::new(
+            index.to_string(),
+            "Session",
+            "codex",
+            TabStatus::Idle,
+        ));
+    }
+    let fixed = 2.0 * TAB_STRIP_PADDING_PX
+        + TAB_ACTION_GROUP_PADDING_PX
+        + crate::ui::tabs::NEW_TAB_BUTTON_PX;
+    let gaps = 4.0 * rhythm::GAP_TIGHT_PX;
+    let available = 5.0 * crate::ui::tabs::TAB_MIN_WIDTH_PX + fixed + gaps;
+    assert_eq!(TAB_STRIP_HEIGHT_PX, 42.0);
+    assert!(!strip_geometry(&tabs, available).scrollable);
+    assert!(strip_geometry(&tabs, available - 1.0).scrollable);
+    assert_eq!(TAB_ACTION_SIZE_PX, 20.0);
+}
+
+#[test]
 fn solid_and_mica_alt_tab_strip_branches_follow_material_contract() {
     let solid = Palette::dark();
     assert_eq!(solid.material, SurfaceMaterial::Solid);

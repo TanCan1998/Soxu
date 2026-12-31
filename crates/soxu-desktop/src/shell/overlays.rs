@@ -14,7 +14,7 @@ use crate::modals::{ModalKind, PairingModal};
 use crate::search::PaletteState;
 use crate::settings::{self, SettingsDialog};
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{sizing, spacing, typography};
+use crate::tokens::{spacing, typography};
 use crate::ui::state::{
     Density, Toast as ToastMessage, ToastLevel, WorkbenchAction, WorkbenchState,
 };

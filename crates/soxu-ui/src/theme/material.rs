@@ -432,8 +432,8 @@ mod tests {
     /// 8 组 Material × Mode：对中灰壁纸合成后：
     /// - 主文字与次文字在全部 11 个表面（含外框 / 页头玻璃）≥ 4.5:1；
     /// - 三级文字在全部毛玻璃表面（6 组 × 11 表面）同样 ≥ 4.5:1；
-    /// - Solid 三级文字保持原色板（不改色），其固有基线最低为 Light control 3.76、
-    ///   Dark control 4.09，故按不低于 3.5 锁定无回退（像素通道不变另由
+    /// - Solid 三级文字保持静谧纸面指定原色板（不改色），其固有基线最低为 Light control 3.95、
+    ///   Dark control 4.35，仍按既有 3.5 下限锁定（像素通道不变另由
     ///   `solid_material_leaves_palette_channels_untouched` 精确断言）。
     #[test]
     fn all_material_mode_pairs_keep_wcag_aa_text_contrast_over_mid_gray() {

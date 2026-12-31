@@ -1,39 +1,39 @@
-//! 树行：12px 树导引线列、状态圆点、双行副标题/意图槽位与渐进揭示操作簇。
+//! 树行：12px 树导引线列、状态圆点、双行副标题/意图槽位、右侧元信息与渐进揭示操作簇。
 //!
 //! 供左栏项目 / Worktree 树复用；主行高舒适档 `36px`、紧凑档 `32px`，
-//! 带副标题或运行意图的双行槽位分别升为 `42px` / `38px`。
+//! 带副标题或运行意图的双行槽位分别升为 `52px` / `44px`。
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
+    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use super::common::*;
 use crate::a11y::A11yExt;
 use crate::assets::Icon;
-use crate::theme::{state as theme_state, tokens};
+use crate::theme::{TypographyExt, rhythm, state as theme_state, tokens};
 
 /// 单行树行高度（舒适档，px）。
 pub const TREE_ROW_HEIGHT_PX: f32 = 36.0;
 /// 带副标题或运行意图的双行树行高度（舒适档，px）。
-pub const TREE_ROW_TWO_LINE_HEIGHT_PX: f32 = 42.0;
+pub const TREE_ROW_TWO_LINE_HEIGHT_PX: f32 = 52.0;
 /// 单行树行高度（紧凑档，px）。
 pub const TREE_ROW_COMPACT_HEIGHT_PX: f32 = 32.0;
 /// 双行树行高度（紧凑档，px）。
-pub const TREE_ROW_COMPACT_TWO_LINE_HEIGHT_PX: f32 = 38.0;
+pub const TREE_ROW_COMPACT_TWO_LINE_HEIGHT_PX: f32 = 44.0;
 /// 每层缩进列宽（px），列内居中绘制 1px 树导引线。
 const TREE_GUIDE_WIDTH_PX: f32 = tokens::spacing::SPACE_3_PX;
 
 /// 树行密度档位：舒适或紧凑（响应设置页界面密度）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TreeRowDensity {
-    /// 舒适档（单行 `36px` / 双行 `42px`）。
+    /// 舒适档（单行 `36px` / 双行 `52px`）。
     #[default]
     Comfortable,
-    /// 紧凑档（单行 `32px` / 双行 `38px`）。
+    /// 紧凑档（单行 `32px` / 双行 `44px`）。
     Compact,
 }
 
@@ -100,6 +100,7 @@ pub struct TreeRow {
     disabled: bool,
     expanded: Option<bool>,
     leading: Option<Icon>,
+    trailing_meta: Option<SharedString>,
     trailing: Vec<AnyElement>,
     reveal: Vec<RevealBuilder>,
     group: Option<SharedString>,
@@ -123,6 +124,7 @@ impl TreeRow {
             disabled: false,
             expanded: None,
             leading: None,
+            trailing_meta: None,
             trailing: Vec::new(),
             reveal: Vec::new(),
             group: None,
@@ -189,6 +191,12 @@ impl TreeRow {
         self
     }
 
+    /// 右侧常驻元信息（相对时间等，使用 `text_meta` 样式右对齐）。
+    pub fn trailing_meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.trailing_meta = Some(meta.into());
+        self
+    }
+
     /// 右侧常驻附加元素（徽标等）。
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing.push(element.into_any_element());
@@ -234,7 +242,7 @@ impl TreeRow {
         self
     }
 
-    /// 当前行高（px）：舒适单行 `36` / 双行 `42`，紧凑单行 `32` / 双行 `38`。
+    /// 当前行高（px）：舒适单行 `36` / 双行 `52`，紧凑单行 `32` / 双行 `44`。
     pub fn row_height(&self) -> f32 {
         self.density
             .height_px(self.subtitle.is_some() || self.intent.is_some())
@@ -272,7 +280,13 @@ fn label_column(
         .flex_1()
         .min_w_0()
         .gap(px(tokens::spacing::SPACE_HALF_PX))
-        .child(div().min_w_0().truncate().child(label));
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        );
     // 第二行槽位单占：intent 优先覆盖 subtitle，绝不同时渲染两行造成三行溢出。
     if let Some(intent) = intent {
         column = column.child(
@@ -289,7 +303,7 @@ fn label_column(
                 .min_w_0()
                 .truncate()
                 .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                .text_color(palette.text_tertiary)
+                .text_color(palette.text_muted())
                 .child(subtitle),
         );
     }
@@ -354,6 +368,7 @@ fn attach_context_menu(
 impl RenderOnce for TreeRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
+        let typo = crate::theme::typography::current(cx);
         let TreeRow {
             id,
             label,
@@ -366,6 +381,7 @@ impl RenderOnce for TreeRow {
             disabled,
             expanded,
             leading,
+            trailing_meta,
             trailing,
             reveal,
             group,
@@ -374,7 +390,8 @@ impl RenderOnce for TreeRow {
             context,
         } = self;
         let dot = tone.color(&palette);
-        let height = density.height_px(subtitle.is_some() || intent.is_some());
+        let two_line = subtitle.is_some() || intent.is_some();
+        let height = density.height_px(two_line);
         let group = group.unwrap_or_else(|| SharedString::from(format!("tree-row:{id}")));
         let state = control_state_with_focus(&id, focus, window, cx);
         let focus_handle = state.read(cx).focus.clone();
@@ -403,8 +420,7 @@ impl RenderOnce for TreeRow {
             .items_center()
             .gap(px(tokens::spacing::SPACE_2_PX))
             .h(px(height))
-            .pl(px(tokens::spacing::SPACE_2_PX))
-            .pr(px(tokens::spacing::SPACE_2_PX))
+            .px(px(rhythm::GAP_CARD_PX))
             .rounded(px(tokens::radius::RADIUS_SM_PX))
             .border_1()
             .border_color(gpui::transparent_black())
@@ -432,6 +448,17 @@ impl RenderOnce for TreeRow {
             row = row.child(icon.render(16.0, palette.text_tertiary));
         }
         row = row.child(label_column(label, intent, subtitle, &palette));
+        if let Some(meta) = trailing_meta {
+            let meta_selector = format!("tree-row-meta:{id}");
+            row = row.child(
+                div()
+                    .debug_selector(move || meta_selector.clone())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_meta(&palette, &typo)
+                    .child(meta),
+            );
+        }
         for trailing in trailing {
             row = row.child(div().flex_none().child(trailing));
         }

@@ -11,22 +11,24 @@
 pub const TITLEBAR_BUTTON_PX: f32 = 32.0;
 /// Titlebar 图标按钮间距（MASTER §6.1「gap 6」）。
 pub const TITLEBAR_BUTTON_GAP_PX: f32 = 6.0;
-/// 左簇：品牌名区宽度（`≥1024` 档预留 36px）。
-pub const BRAND_WIDTH_PX: f32 = 36.0;
+/// 左簇：17px 品牌名预留宽度，兼顾 640px 档搜索最小间隙。
+pub const BRAND_WIDTH_PX: f32 = 40.0;
 /// 左簇：工作区胶囊上限宽度（`≥1024` 档预留 120px）。
 pub const CAPSULE_MAX_WIDTH_PX: f32 = 120.0;
 /// 左簇：左内边距（`≥1024` / `640–1023` 档）。
 pub const LEFT_INSET_PX: f32 = 12.0;
 /// 左簇：开关按钮与品牌名之间的间隙。
 pub const CLUSTER_GAP_PX: f32 = TITLEBAR_BUTTON_GAP_PX;
+/// 品牌名与工作区胶囊之间的间隙。
+pub const BRAND_CAPSULE_GAP_PX: f32 = 10.0;
 /// 左簇：仅保留开关按钮 + 内边距时的固定预留（`<640` 档：12 + 32）。
 pub const LEFT_WIDTH_TOGGLE_ONLY_PX: f32 = LEFT_INSET_PX + TITLEBAR_BUTTON_PX;
-/// 左簇：`640–1023` 档固定预留（12 + 32 + 6 + 36）。
+/// 左簇：`640–1023` 档固定预留（12 + 32 + 6 + 40）。
 pub const LEFT_WIDTH_BRAND_ONLY_PX: f32 =
     LEFT_WIDTH_TOGGLE_ONLY_PX + CLUSTER_GAP_PX + BRAND_WIDTH_PX;
-/// 左簇：`≥1024` 档固定预留（12 + 32 + 6 + 36 + 6 + 120）。
+/// 左簇：`≥1024` 档固定预留（12 + 32 + 6 + 40 + 10 + 120）。
 pub const LEFT_WIDTH_FULL_PX: f32 =
-    LEFT_WIDTH_BRAND_ONLY_PX + CLUSTER_GAP_PX + CAPSULE_MAX_WIDTH_PX;
+    LEFT_WIDTH_BRAND_ONLY_PX + BRAND_CAPSULE_GAP_PX + CAPSULE_MAX_WIDTH_PX;
 /// 右坞：四键工具坞宽度（4 × 32 + 3 × 6）。
 pub const TOOL_DOCK_WIDTH_PX: f32 = TITLEBAR_BUTTON_PX * 4.0 + TITLEBAR_BUTTON_GAP_PX * 3.0;
 /// 右坞：`<400` 档折叠为「设置 + 右栏 + 更多」三键（3 × 32 + 2 × 6）。

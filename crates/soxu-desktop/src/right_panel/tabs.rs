@@ -1,7 +1,7 @@
-//! 右栏页签头（舒适 `32px`，页签 `28px`，`px(8)`，`gap(4)`）与全宽审阅切换键。
+//! 右栏页签头：横向滚动页签槽与独立固定全宽审阅键。
 
 use gpui::{Context, Div, div, prelude::*, px};
-use soxu_ui::{Icon, a11y::A11yExt};
+use soxu_ui::{Icon, TypographyExt, a11y::A11yExt, rhythm};
 
 use crate::i18n::right_panel_text as copy;
 use crate::right_panel::{
@@ -14,8 +14,8 @@ use crate::ui::state::WorkbenchAction;
 
 /// 页签头图标尺寸（`14px` 内联档）。
 const TAB_ICON_PX: f32 = sizing::ICON_SM_PX;
-/// 单个页签点击区高度（`28px` 舒适档）。
-const TAB_BUTTON_HEIGHT_PX: f32 = spacing::SPACE_6_PX + spacing::SPACE_1_PX;
+/// 单个页签点击区高度。
+const TAB_BUTTON_HEIGHT_PX: f32 = 32.0;
 
 /// 页签头（选中项浮起一档表面海拔，右侧带全宽审阅切换键）。
 ///
@@ -26,7 +26,7 @@ pub(crate) fn tab_header<V: PanelHost>(
     drawer: bool,
     cx: &mut Context<V>,
 ) -> gpui::Stateful<Div> {
-    let mut header = div()
+    let header = div()
         .id("right-tabs")
         .a11y(gpui::Role::TabList, copy::TAB_LIST_ARIA)
         .tab_group()
@@ -35,10 +35,22 @@ pub(crate) fn tab_header<V: PanelHost>(
         .items_center()
         .gap(px(spacing::SPACE_1_PX))
         .h(px(TAB_HEADER_HEIGHT_PX))
-        .px(px(spacing::SPACE_2_PX))
+        .flex_shrink_0()
+        .min_w_0()
+        .px(px(rhythm::GAP_INNER_PX))
         .bg(widgets::bar_surface(palette))
         .border_b_1()
         .border_color(palette.border_hairline);
+    let mut tabs = div()
+        .id("right-tab-scroll")
+        .debug_selector(|| "right-tab-scroll".into())
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .overflow_x_scroll()
+        .gap(px(rhythm::GAP_TIGHT_PX));
     for tab in RightPanelTab::ALL {
         let selected = state.active == tab;
         let hover_bg = palette.interaction_hover;
@@ -59,11 +71,13 @@ pub(crate) fn tab_header<V: PanelHost>(
             .focus_visible(|style| style.border_color(palette.border_focus_ring))
             .flex()
             .items_center()
-            .gap(px(spacing::SPACE_1_PX))
+            .flex_shrink_0()
+            .gap(px(6.0))
             .h(px(TAB_BUTTON_HEIGHT_PX))
-            .px(px(spacing::SPACE_1_5_PX))
+            .px(px(spacing::SPACE_2_PX + spacing::SPACE_HALF_PX))
             .rounded(px(radius::RADIUS_XS_PX))
-            .text_size(px(typography::TEXT_MICRO_PX))
+            .text_meta_app(palette, cx)
+            .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |style| style.bg(hover_bg))
             .active(move |style| style.bg(pressed_bg))
@@ -73,22 +87,21 @@ pub(crate) fn tab_header<V: PanelHost>(
         button = if selected {
             button
                 .bg(palette.surface_raised)
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .border_1()
                 .border_color(palette.border_subtle)
         } else {
             button.text_color(palette.text_tertiary)
         };
-        header = header.child(button);
+        tabs = tabs.child(button);
     }
-    header
-        .child(div().flex_1().min_w_0())
-        .child(full_width_toggle(
-            state.review_full_width,
-            drawer,
-            palette,
-            cx,
-        ))
+    header.child(tabs).child(full_width_toggle(
+        state.review_full_width,
+        drawer,
+        palette,
+        cx,
+    ))
 }
 
 /// 全宽审阅只在并排布局下有意义；窄窗抽屉会隐式吃掉整个工作区，
@@ -170,6 +183,6 @@ pub(crate) fn full_width_drawer_hint(palette: &Palette) -> impl IntoElement {
         .child(copy::REVIEW_FULL_WIDTH_DRAWER_DISABLED)
 }
 
-/// 兼容断言：确保页签头高度取自子代理细轨令牌（舒适 `32px`）。
+/// 兼容断言：确保页签头高度取自统一栏高令牌。
 #[cfg(test)]
 pub(crate) const _TAB_HEADER_ASSERT: f32 = TAB_HEADER_HEIGHT_PX;

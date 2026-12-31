@@ -319,6 +319,36 @@ fn draw_modal(visual: &mut gpui::VisualTestContext) {
     visual.run_until_parked();
 }
 
+/// 设置分区可纵向滚动；行距改版后低处控件先滚动到完整可见再交互。
+fn reveal_in_settings(visual: &mut gpui::VisualTestContext, selector: &'static str) {
+    let pointer = visual
+        .debug_bounds("settings-section")
+        .expect("设置分区")
+        .center();
+    visual.simulate_mouse_move(pointer, None, gpui::Modifiers::none());
+    for _ in 0..16 {
+        let section = visual.debug_bounds("settings-section").expect("设置分区");
+        let target = visual.debug_bounds(selector).expect("目标控件");
+        if target.top() >= section.top() && target.bottom() <= section.bottom() {
+            return;
+        }
+        let delta = if target.bottom() > section.bottom() {
+            -(target.bottom() - section.bottom() + px(12.0))
+        } else {
+            target.top() - section.top() + px(12.0)
+        };
+        visual.simulate_event(gpui::ScrollEvent {
+            position: pointer,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), delta)),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        draw_modal(visual);
+    }
+    panic!("无法滚动至目标控件可见：{selector}");
+}
+
 #[gpui::test]
 fn accent_editor_rejects_invalid_hex_and_applies_valid_hex(cx: &mut TestAppContext) {
     cx.set_platform_info(gpui::PlatformInfo {
@@ -344,6 +374,7 @@ fn accent_editor_rejects_invalid_hex_and_applies_valid_hex(cx: &mut TestAppConte
         })
         .expect("打开外观设置");
     draw_modal(visual);
+    reveal_in_settings(visual, "settings-accent-hex");
     let field = visual
         .debug_bounds("settings-accent-hex")
         .expect("Hex 输入框");
@@ -430,7 +461,6 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
             .expect("打开字体分区");
         draw_modal(visual);
         let ui = visual.debug_bounds(UI_TRIGGER).expect("界面字体触发器");
-        let code = visual.debug_bounds(CODE_TRIGGER).expect("代码字体触发器");
         let elsewhere = point(ui.left() - px(8.), ui.center().y);
         visual.simulate_mouse_move(ui.center(), None, mods);
         visual.simulate_mouse_down(ui.center(), MouseButton::Right, mods);
@@ -480,6 +510,9 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
             WorkerRequest::Rpc(Box::new(RpcCommand::UpdatePreferences(baseline.clone())))
         );
 
+        reveal_in_settings(visual, CODE_TRIGGER);
+        let ui = visual.debug_bounds(UI_TRIGGER).expect("界面字体触发器");
+        let code = visual.debug_bounds(CODE_TRIGGER).expect("代码字体触发器");
         visual.simulate_click(ui.center(), mods);
         draw_modal(visual);
         visual.simulate_click(code.center(), mods);

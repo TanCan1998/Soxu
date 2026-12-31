@@ -40,12 +40,88 @@ fn tabs_follow_design_order() {
     assert_eq!(RightPanelTab::Artifact.index(), 1);
     assert_eq!(RightPanelTab::Artifact.selector(), "right-tab:1");
     assert_eq!(RightPanelTab::Files.focus_layer(), FocusLayer::ReviewDiff);
-    // 页签头高度收口为舒适 32px（Wave U3-B 28–32px 档）。
-    assert_eq!(
-        TAB_HEADER_HEIGHT_PX,
-        crate::tokens::sizing::SUBAGENT_BAR_HEIGHT_PX
-    );
-    assert_eq!(TAB_HEADER_HEIGHT_PX, 32.0);
+    // 页签头高度与工作台统一栏高同源。
+    assert_eq!(TAB_HEADER_HEIGHT_PX, soxu_ui::rhythm::BAR_HEIGHT_PX);
+    assert_eq!(TAB_HEADER_HEIGHT_PX, 42.0);
+}
+
+/// 极窄栏即使检查点加载失败，固定操作键仍在同一行且完全可见。
+#[gpui::test]
+fn narrow_diff_toolbar_keeps_commit_and_review_toggle_visible(cx: &mut gpui::TestAppContext) {
+    use crate::right_panel::{CheckpointListState, PanelHost, RightPanelCommand, diff, tabs};
+    use crate::ui::state::WorkbenchAction;
+    use gpui::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, size};
+    use soxu_ui::text_input::TextField;
+
+    struct Host {
+        field: Entity<TextField>,
+        state: RightPanelState,
+    }
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let palette = soxu_ui::Palette::dark();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(tabs::tab_header(&self.state, &palette, false, cx))
+                .child(diff::view::diff_toolbar(
+                    &self.state,
+                    &palette,
+                    window.viewport_size().width.as_f32(),
+                    &self.field,
+                    cx,
+                ))
+        }
+    }
+    impl PanelHost for Host {
+        fn dispatch_panel(&mut self, _: WorkbenchAction, _: &mut Window, _: &mut Context<Self>) {}
+        fn measure_terminal(&mut self, _: f32, _: f32, _: &mut Window, _: &mut Context<Self>) {}
+        fn send_panel_command(
+            &mut self,
+            _: RightPanelCommand,
+            _: &mut Window,
+            _: &mut Context<Self>,
+        ) {
+        }
+    }
+    cx.update(soxu_ui::init);
+    for width in [280.0, 320.0, 480.0] {
+        let handle = cx.open_window(size(px(width), px(480.0)), |_, cx| {
+            let mut state = RightPanelState::placeholder();
+            state.diff.checkpoint_load = CheckpointListState::Failed {
+                summary: "Error".into(),
+                remediation: "Retry".into(),
+            };
+            Host {
+                field: cx.new(|cx| TextField::new("", cx)),
+                state,
+            }
+        });
+        let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+        visual.run_until_parked();
+        let toolbar = visual.debug_bounds("diff-toolbar").expect("工具栏");
+        let inputs = visual
+            .debug_bounds("diff-toolbar-inputs")
+            .expect("左侧滚动槽");
+        let commit = visual.debug_bounds("diff-commit").expect("提交");
+        let mode = visual.debug_bounds("diff-mode").expect("单栏切换");
+        let refresh = visual.debug_bounds("diff-refresh").expect("刷新");
+        let tabs = visual.debug_bounds("right-tab-scroll").expect("页签滚动槽");
+        let review = visual.debug_bounds("review-full-width").expect("全宽切换");
+        assert_eq!(commit.size.height, px(32.0));
+        assert!(commit.right() <= px(width) && review.right() <= px(width));
+        assert!(tabs.right() <= review.left());
+        assert!(
+            inputs.right() <= mode.left()
+                && mode.right() <= refresh.left()
+                && refresh.right() <= commit.left()
+        );
+        for button in [mode, refresh, commit] {
+            assert!(button.top() >= toolbar.top() && button.bottom() <= toolbar.bottom());
+            assert!((button.center().y - commit.center().y).abs() <= px(1.0));
+        }
+    }
 }
 
 /// 页签循环切换回绕。

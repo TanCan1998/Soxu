@@ -45,7 +45,7 @@ use soxu_ui::{
 
 use crate::focus::FocusLayer;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{sizing, spacing};
+use crate::tokens::spacing;
 use crate::ui::state::WorkbenchAction;
 
 pub use artifact::{ArtifactEntry, ArtifactReviewState, ArtifactState};
@@ -191,8 +191,8 @@ pub(crate) fn on_row_click(
 /// 右栏页签数量（`pages/01` §4 + §8.3 五合一看板）。
 pub const TAB_COUNT: usize = 5;
 
-/// 页签头高度：舒适 `32px`（Wave U3-B 收敛为 28–32px 档，子代理细轨同源令牌）。
-pub const TAB_HEADER_HEIGHT_PX: f32 = sizing::SUBAGENT_BAR_HEIGHT_PX;
+/// 页签头高度，与主工作台栏高同源。
+pub const TAB_HEADER_HEIGHT_PX: f32 = soxu_ui::rhythm::BAR_HEIGHT_PX;
 
 /// 双栏视图最小宽度：低于该宽度强制回落单栏（`pages/01` §8.3「宽 < 480px 强制 Unified」）。
 pub const SPLIT_MIN_WIDTH_PX: f32 = 480.0;
@@ -401,6 +401,7 @@ pub(crate) fn render<V: PanelHost>(
         .w_full()
         .h_full()
         .min_h_0()
+        .min_w_0()
         .bg(surface)
         .child(tabs::tab_header(state, palette, drawer, cx));
     // 并排纸面浮岛由 paper_surface 统一绘制四边 1px 高光描边，避免左缘双重描边。

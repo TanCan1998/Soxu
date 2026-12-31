@@ -7,6 +7,7 @@ use soxu_protocol::{
 };
 use soxu_ui::measure::PrepaintMeasure;
 use soxu_ui::text_editor::TextEditor;
+use soxu_ui::{TypographyExt, rhythm};
 
 use super::{
     ComposerMenu, ComposerView, ConfirmEntry, DismissMenu, SelectNextEntry, SelectPreviousEntry,
@@ -134,15 +135,23 @@ impl Render for ComposerView {
             .flex_col()
             .items_center()
             .w_full()
-            .gap(px(spacing::SPACE_1_5_PX))
-            .py(px(spacing::SPACE_2_PX));
+            .gap(px(rhythm::GAP_INNER_PX))
+            .py(px(rhythm::GAP_INNER_PX));
 
         if !changes.is_empty() {
-            column = column.child(self.change_pill(changes, &palette, cx));
+            column = column.child(
+                self.change_pill(changes, &palette, cx)
+                    .min_h(px(rhythm::COMPACT_PILL_HEIGHT_LG_PX))
+                    .items_center(),
+            );
         }
         if let Some(message) = lost_controls {
             column = column.child(
                 self.hint_bar(message, palette.semantic_warning, &palette)
+                    .h(px(rhythm::COMPACT_PILL_HEIGHT_LG_PX))
+                    .gap(px(rhythm::GAP_INNER_PX))
+                    .text_meta_app(&palette, cx)
+                    .text_color(palette.semantic_warning)
                     .debug_selector(|| "composer-lost-controls".into()),
             );
         }
@@ -160,11 +169,16 @@ impl Render for ComposerView {
                         )),
                 );
             } else if queue_awaited {
-                column = column.child(self.hint_bar(
-                    copy::QUEUE_WAITING.to_owned(),
-                    palette.text_tertiary,
-                    &palette,
-                ));
+                column = column.child(
+                    self.hint_bar(
+                        copy::QUEUE_WAITING.to_owned(),
+                        palette.text_tertiary,
+                        &palette,
+                    )
+                    .h(px(rhythm::COMPACT_PILL_HEIGHT_LG_PX))
+                    .gap(px(rhythm::GAP_INNER_PX))
+                    .text_meta_app(&palette, cx),
+                );
             }
         }
         if !self.connected() {
@@ -197,7 +211,13 @@ impl Render for ComposerView {
             } else {
                 palette.semantic_danger
             };
-            column = column.child(self.hint_bar(message, color, &palette));
+            column = column.child(
+                self.hint_bar(message, color, &palette)
+                    .h(px(rhythm::COMPACT_PILL_HEIGHT_LG_PX))
+                    .gap(px(rhythm::GAP_INNER_PX))
+                    .text_meta_app(&palette, cx)
+                    .text_color(color),
+            );
         }
 
         let composer_placeholder = snap.draft_empty.then(crate::composer::text::placeholder);
@@ -216,7 +236,7 @@ impl Render for ComposerView {
                 palette.border_subtle
             }))
             .when(mode_border.is_some(), |frame| frame.border_2())
-            .rounded(px(radius::RADIUS_COMPOSER_PX));
+            .rounded(px(16.0));
 
         if !chips.is_empty() {
             frame = frame.child(self.chips_row(&chips, &palette, cx));
@@ -230,17 +250,17 @@ impl Render for ComposerView {
                     .relative()
                     .min_h(px(spec::EDITOR_MIN_HEIGHT_PX))
                     .max_h(px(spec::EDITOR_MAX_HEIGHT_PX))
-                    .px(px(spacing::SPACE_3_PX))
-                    .py(px(spacing::SPACE_2_PX))
+                    .px(px(rhythm::CARD_PAD_PX))
+                    .py(px(rhythm::CARD_PAD_PX))
                     .text_size(px(typography::TEXT_BODY_PX))
                     .text_color(palette.text_primary)
                     .when_some(composer_placeholder, |container, placeholder| {
                         container.child(
                             div()
                                 .absolute()
-                                .top(px(spacing::SPACE_2_PX))
-                                .left(px(spacing::SPACE_3_PX))
-                                .right(px(spacing::SPACE_3_PX))
+                                .top(px(rhythm::CARD_PAD_PX))
+                                .left(px(rhythm::CARD_PAD_PX))
+                                .right(px(rhythm::CARD_PAD_PX))
                                 .font_family(ui_family)
                                 .text_size(px(typography::TEXT_BODY_PX))
                                 .line_height(px(typography::TEXT_BODY_PX * 1.5))

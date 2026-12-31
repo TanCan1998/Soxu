@@ -225,13 +225,6 @@ impl Render for WorkbenchShell {
             .px(px(0.0))
             .overflow_hidden()
             .bg(palette.surface_canvas);
-        let composer = mount_composer(
-            &self.composer,
-            ComposerGeometry::new(geometry.logical_width, &plan, left_width, right_width),
-            px(geometry.body_height),
-            soxu_ui::a11y::active(),
-            cx,
-        );
         let snapshot = self.timeline.read(cx).snapshot();
         let no_rows = snapshot.rows().is_empty()
             && snapshot.turns().is_empty()
@@ -243,19 +236,64 @@ impl Render for WorkbenchShell {
                     .as_deref()
                     .is_some_and(|id| self.runtime.has_session(id))
         });
+        let empty_canvas = (tabs_empty && (!preview_mode || no_rows)) || (known_empty && no_rows);
+        let paper_inset = if framed {
+            2.0 * (paper_gap + paper::PAPER_BORDER_PX)
+        } else {
+            0.0
+        };
+        let canvas_width =
+            (geometry.logical_width - left_width - right_width - paper_inset).max(0.0);
+        let mut composer_geometry =
+            ComposerGeometry::new(geometry.logical_width, &plan, left_width, right_width);
+        if empty_canvas {
+            // 空态独立阅读列：先扣除纸面边缘与列内边距，再由同一几何入口判定控件密度。
+            let content_width = (canvas_width.min(views::EMPTY_CANVAS_MAX_WIDTH_PX)
+                - 2.0 * views::EMPTY_CANVAS_PAD_PX)
+                .max(0.0);
+            composer_geometry = ComposerGeometry::new(
+                left_width + right_width + content_width + 2.0 * composer_geometry.gutter,
+                &plan,
+                left_width,
+                right_width,
+            );
+        }
+        let composer = mount_composer(
+            &self.composer,
+            composer_geometry,
+            px(geometry.body_height),
+            soxu_ui::a11y::active(),
+            cx,
+        );
+        let toast_height = (px(geometry.body_height - paper_inset)
+            - self.composer.read(cx).cached_height()
+            - px(soxu_ui::rhythm::BAR_HEIGHT_PX + soxu_ui::rhythm::GAP_CARD_PX))
+        .max(px(0.0));
+        let toast_width = if empty_canvas {
+            composer_geometry.content_width
+        } else {
+            canvas_width
+        };
+        let toasts = if self.state.toasts.is_empty() {
+            None
+        } else {
+            self.overlay_host.update(cx, |host, cx| {
+                host.render_toasts(toast_width, toast_height, window, cx)
+            })
+        };
         if !tabs_empty {
             canvas = canvas.child(views::render_tab_strip(
                 &self.state.tabs,
                 &palette,
                 &self.i18n,
-                (geometry.logical_width - left_width - right_width).max(0.0),
+                canvas_width,
                 window,
                 cx,
             ));
         }
-        if (tabs_empty && (!preview_mode || no_rows)) || (known_empty && no_rows) {
+        if empty_canvas {
             canvas = canvas.child(
-                views::render_empty_canvas(&palette, &self.i18n, composer, cx)
+                views::render_empty_canvas(&palette, &self.i18n, composer, toasts, cx)
                     .debug_selector(|| "centered-empty-canvas".into()),
             );
         } else {
@@ -265,6 +303,7 @@ impl Render for WorkbenchShell {
             let mut layout = div().flex_1().min_h_0().min_w_0();
             canvas = canvas
                 .child(self.timeline.clone().cached(layout.style().clone()))
+                .children(toasts)
                 .child(composer);
         }
         if framed {

@@ -1,10 +1,11 @@
 //! 设置行：标题 + 说明 + 右侧控件槽；作为设置卡片内部的行原语使用。
 
 use super::common::*;
+use crate::theme::{TypographyExt, rhythm};
 
 /// 设置行：标题 + 说明，右侧控件靠 `label_scope` 获得「行标题, 控件」名称。
 ///
-/// 行本身透明且自带 `12px` 水平 / `8px` 垂直内边距，由外层分组卡片提供
+/// 行本身透明且自带 `16px` 水平 / `20px` 垂直内边距，由外层分组卡片提供
 /// `surface_card_muted` 底色、圆角与行间细分隔线。
 #[derive(gpui::IntoElement)]
 pub struct SettingRow {
@@ -41,6 +42,7 @@ impl SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
+        let typo = crate::theme::typography::current(cx);
         let title = self.title.clone();
         #[cfg(any(test, feature = "test-support"))]
         let selector = self.id.to_string();
@@ -51,9 +53,9 @@ impl RenderOnce for SettingRow {
             .justify_between()
             .w_full()
             .min_h(px(tokens::spacing::SPACE_8_PX))
-            .gap(px(tokens::spacing::SPACE_3_PX))
-            .px(px(tokens::spacing::SPACE_3_PX))
-            .py(px(tokens::spacing::SPACE_2_PX))
+            .gap(px(rhythm::CARD_PAD_PX))
+            .px(px(rhythm::CARD_PAD_PX))
+            .py(px(rhythm::GAP_SECTION_PX))
             .child(crate::a11y::described_scope(
                 title.clone(),
                 self.description.clone(),
@@ -71,19 +73,12 @@ impl RenderOnce for SettingRow {
                             label.debug_selector(|| format!("setting-row-label:{selector}"));
                         label
                     })
-                    .gap(px(tokens::spacing::SPACE_HALF_PX))
-                    .child(
-                        div()
-                            .text_size(px(tokens::typography::TEXT_BODY_PX))
-                            .text_color(palette.text_primary)
-                            .child(title),
-                    )
-                    .children(self.description.map(|description| {
-                        div()
-                            .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                            .text_color(palette.text_secondary)
-                            .child(description)
-                    })),
+                    .gap(px(rhythm::GAP_TIGHT_PX))
+                    .child(div().text_body_strong(&palette, &typo).child(title))
+                    .children(
+                        self.description
+                            .map(|description| div().text_meta(&palette, &typo).child(description)),
+                    ),
             )
             .children(self.control.map(|control| {
                 let slot = div().flex_none().child(control);

@@ -9,10 +9,87 @@
 //! 常量完全一致（`FONT_SANS` / `FONT_UI_SIZE_PX` / `FONT_MONO` / `13px`），因此既有
 //! 单测与宿主行为不变。
 
-use gpui::{App, FontFeatures, Global, Pixels, Rems, SharedString, px, rems};
+use gpui::{
+    App, FontFeatures, FontWeight, Global, Pixels, Rems, SharedString, Styled, px, relative, rems,
+};
 use std::sync::{Arc, LazyLock};
 
+use super::Palette;
 use super::tokens;
+
+/// 全局亲密性间距与控件几何节奏常量（方向一 · 静谧纸面）。
+///
+/// 统一托管栏高、分段控件、输入框、导航行、胶囊标签与容器留白，供 `soxu-ui`
+/// 共享组件与 `soxu-desktop` 视图同源复用，避免各处散落魔法数字。
+pub mod rhythm {
+    use super::tokens;
+
+    /// 亲密间距（标题与副标、主名称与说明之间）。
+    pub const GAP_TIGHT_PX: f32 = 4.0;
+    /// 内部紧凑间距（触发键与浮层、图标与文案之间）。
+    pub const GAP_INNER_PX: f32 = 8.0;
+    /// 卡片内常规区块间距。
+    pub const GAP_CARD_PX: f32 = 12.0;
+    /// 章节与设置行垂直节奏间距。
+    pub const GAP_SECTION_PX: f32 = 20.0;
+    /// 大分组之间外间距。
+    pub const GAP_GROUP_PX: f32 = 24.0;
+    /// 可滚动视图底部呼吸留白。
+    pub const SCROLL_BOTTOM_PAD_PX: f32 = 28.0;
+
+    /// 顶部栏 / 会话 Tab 栏 / 右侧面板 Tab 栏 / 顶部悬浮展开工具条统一高度。
+    pub const BAR_HEIGHT_PX: f32 = tokens::sizing::TITLEBAR_HEIGHT_PX;
+
+    /// 分段控制器外框高度。
+    pub const SEGMENTED_HEIGHT_PX: f32 = 38.0;
+    /// 分段控制器内边距（轨道与滑块间隙）。
+    pub const SEGMENTED_PAD_PX: f32 = 4.0;
+    /// 分段控制器内部滑块高度。
+    pub const SEGMENTED_ITEM_HEIGHT_PX: f32 = 30.0;
+
+    /// 标准单行输入框高度。
+    pub const INPUT_HEIGHT_PX: f32 = 38.0;
+    /// 大号输入框高度。
+    pub const INPUT_HEIGHT_LG_PX: f32 = 40.0;
+    /// 输入框与舒适按钮水平内边距。
+    pub const INPUT_PAD_X_PX: f32 = 14.0;
+
+    /// 导航行最小高度（单行）。
+    pub const NAV_ROW_MIN_HEIGHT_PX: f32 = 36.0;
+    /// 导航行舒适高度。
+    pub const NAV_ROW_COMFORT_HEIGHT_PX: f32 = 38.0;
+
+    /// 常规胶囊标签 / 紧凑胶囊按钮高度。
+    pub const PILL_HEIGHT_PX: f32 = 30.0;
+    /// 大号胶囊按钮高度。
+    pub const PILL_HEIGHT_LG_PX: f32 = 34.0;
+    /// 常规胶囊水平内边距。
+    pub const PILL_PAD_X_PX: f32 = 12.0;
+    /// 大号胶囊水平内边距。
+    pub const PILL_PAD_X_LG_PX: f32 = 14.0;
+
+    /// 紧凑状态徽标高度。
+    pub const COMPACT_PILL_HEIGHT_PX: f32 = 26.0;
+    /// 紧凑状态徽标高档高度。
+    pub const COMPACT_PILL_HEIGHT_LG_PX: f32 = 28.0;
+    /// 紧凑状态徽标水平内边距。
+    pub const COMPACT_PILL_PAD_X_PX: f32 = 10.0;
+
+    /// 双列健康矩阵微缩能力徽标高度。
+    pub const MATRIX_BADGE_HEIGHT_PX: f32 = 24.0;
+    /// 双列健康矩阵微缩能力徽标水平内边距。
+    pub const MATRIX_BADGE_PAD_X_PX: f32 = 8.0;
+
+    /// 常规卡片内边距。
+    pub const CARD_PAD_PX: f32 = 16.0;
+    /// 宽裕卡片内边距。
+    pub const CARD_PAD_LG_PX: f32 = 20.0;
+
+    /// 常规模态对话框内边距。
+    pub const MODAL_PAD_PX: f32 = 20.0;
+    /// 宽裕模态对话框内边距。
+    pub const MODAL_PAD_LG_PX: f32 = 24.0;
+}
 
 /// 字体与内容排版配置。
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +184,16 @@ impl TypographyConfig {
         px(self.ui_size_px * self.ui_line_height)
     }
 
+    /// 当前界面字号相对设计基准（14px）的等比缩放系数。
+    pub fn ui_scale(&self) -> f32 {
+        (self.ui_size_px / tokens::typography::FONT_UI_SIZE_PX).clamp(0.6, 2.5)
+    }
+
+    /// 将设计稿字号（px）按当前 [`Self::ui_scale`] 换算为逻辑像素。
+    pub fn scaled_px(&self, design_px: f32) -> Pixels {
+        px(design_px * self.ui_scale())
+    }
+
     /// 界面铬层尺寸：设计像素 → rem，随 `window.set_rem_size` 等比缩放。
     pub fn sp(&self, design_px: f32) -> Rems {
         if self.ui_size_px <= 0.0 {
@@ -142,78 +229,109 @@ pub fn set(config: TypographyConfig, cx: &mut App) {
     cx.set_global(config);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn code_ligatures_explicitly_enable_and_disable_both_features() {
-        for enabled in [true, false] {
-            let config = TypographyConfig {
-                code_ligatures: enabled,
-                ..Default::default()
-            };
-            let value = u32::from(enabled);
-            assert_eq!(
-                config.code_font_features().tag_value_list(),
-                &[("calt".to_owned(), value), ("liga".to_owned(), value)]
-            );
-        }
+/// 统一排版层次样式扩展（方向一 · 静谧纸面）。
+///
+/// 收敛 Hero / Title / Body Strong / Body / Meta 五级排版体系，自动绑定
+/// 字号缩放、字重、相对行高与三级灰度颜色，确保全端视觉层次一致。
+pub trait TypographyExt: Styled + Sized {
+    /// 空态主问候 Hero 级大标题：`24px SemiBold · 1.3 · text_primary`。
+    fn text_hero(self, palette: &Palette, typo: &TypographyConfig) -> Self {
+        self.text_size(typo.scaled_px(tokens::typography::TEXT_HERO_PX))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(relative(1.3))
+            .text_color(palette.text_primary)
     }
 
-    #[test]
-    fn defaults_match_the_existing_hardcoded_typography() {
-        let config = TypographyConfig::default();
-        assert_eq!(config.ui_family, tokens::typography::FONT_SANS);
-        assert_eq!(config.code_family, tokens::typography::FONT_MONO);
-        assert_eq!(config.code_size_px, 13.0);
-        assert_eq!(config.effective_code_family(), config.code_family);
-        assert_eq!(config.code_line_height(), px(13.0 * 1.55));
+    /// 面板与弹窗主标题：`17px SemiBold · 1.4 · text_primary`。
+    fn text_title(self, palette: &Palette, typo: &TypographyConfig) -> Self {
+        self.text_size(typo.scaled_px(tokens::typography::TEXT_TITLE_PX))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(relative(1.4))
+            .text_color(palette.text_primary)
     }
 
-    #[test]
-    fn code_follows_ui_switches_the_effective_family_and_clamps_sizes() {
-        let config = TypographyConfig {
-            code_follows_ui: true,
-            ..TypographyConfig::default()
-        };
-        assert_eq!(config.effective_code_family(), config.ui_family);
-        assert_eq!(
-            TypographyConfig::default()
-                .with_code_size_px(2.0)
-                .code_size_px,
-            8.0
-        );
-        assert_eq!(
-            TypographyConfig::default()
-                .with_ui_size_px(100.0)
-                .ui_size_px,
-            32.0
-        );
-        assert_eq!(
-            TypographyConfig {
-                tab_size: 0,
-                ..TypographyConfig::default()
-            }
-            .tab_width(),
-            1
-        );
+    /// 强调正文（设置行名称、卡片主标题）：`14px Medium · 1.5 · text_primary`。
+    fn text_body_strong(self, palette: &Palette, typo: &TypographyConfig) -> Self {
+        self.text_size(typo.scaled_px(tokens::typography::TEXT_BODY_PX))
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(relative(1.5))
+            .text_color(palette.text_primary)
     }
 
-    #[test]
-    fn sp_scales_with_the_ui_size_while_px_stays_fixed() {
-        let config = TypographyConfig::default().with_ui_size_px(18.0);
-        assert_eq!(config.sp(18.0), rems(1.0));
-        assert_eq!(config.px(18.0), px(18.0));
+    /// 常规正文：`14px Normal · 1.6 · text_secondary`。
+    fn text_body(self, palette: &Palette, typo: &TypographyConfig) -> Self {
+        self.text_size(typo.scaled_px(tokens::typography::TEXT_BODY_PX))
+            .font_weight(FontWeight::NORMAL)
+            .line_height(relative(1.6))
+            .text_color(palette.text_secondary)
     }
 
-    #[gpui::test]
-    fn global_falls_back_to_defaults_before_installation(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            assert!(!cx.has_global::<TypographyConfig>());
-            assert_eq!(current(cx), TypographyConfig::default());
-            set(TypographyConfig::default().with_code_size_px(16.0), cx);
-            assert_eq!(current(cx).code_size_px, 16.0);
-        });
+    /// 弱化元信息（时间、路径、说明文案）：`12px Normal · 1.5 · text_muted`。
+    fn text_meta(self, palette: &Palette, typo: &TypographyConfig) -> Self {
+        self.text_size(typo.scaled_px(tokens::typography::TEXT_CAPTION_PX))
+            .font_weight(FontWeight::NORMAL)
+            .line_height(relative(1.5))
+            .text_color(palette.text_muted())
+    }
+
+    /// 默认缩放下的 Hero 级大标题（适用于无 `App` 的纯构建函数）。
+    fn text_hero_default(self, palette: &Palette) -> Self {
+        self.text_hero(palette, &TypographyConfig::default())
+    }
+
+    /// 默认缩放下的面板主标题（适用于无 `App` 的纯构建函数）。
+    fn text_title_default(self, palette: &Palette) -> Self {
+        self.text_title(palette, &TypographyConfig::default())
+    }
+
+    /// 默认缩放下的强调正文（适用于无 `App` 的纯构建函数）。
+    fn text_body_strong_default(self, palette: &Palette) -> Self {
+        self.text_body_strong(palette, &TypographyConfig::default())
+    }
+
+    /// 默认缩放下的常规正文（适用于无 `App` 的纯构建函数）。
+    fn text_body_default(self, palette: &Palette) -> Self {
+        self.text_body(palette, &TypographyConfig::default())
+    }
+
+    /// 默认缩放下的弱化元信息（适用于无 `App` 的纯构建函数）。
+    fn text_meta_default(self, palette: &Palette) -> Self {
+        self.text_meta(palette, &TypographyConfig::default())
+    }
+
+    /// 读取全局 [`TypographyConfig`] 应用 Hero 级大标题样式。
+    fn text_hero_app(self, palette: &Palette, cx: &App) -> Self {
+        let typo = current(cx);
+        self.text_hero(palette, &typo)
+    }
+
+    /// 读取全局 [`TypographyConfig`] 应用面板主标题样式。
+    fn text_title_app(self, palette: &Palette, cx: &App) -> Self {
+        let typo = current(cx);
+        self.text_title(palette, &typo)
+    }
+
+    /// 读取全局 [`TypographyConfig`] 应用强调正文样式。
+    fn text_body_strong_app(self, palette: &Palette, cx: &App) -> Self {
+        let typo = current(cx);
+        self.text_body_strong(palette, &typo)
+    }
+
+    /// 读取全局 [`TypographyConfig`] 应用常规正文样式。
+    fn text_body_app(self, palette: &Palette, cx: &App) -> Self {
+        let typo = current(cx);
+        self.text_body(palette, &typo)
+    }
+
+    /// 读取全局 [`TypographyConfig`] 应用弱化元信息样式。
+    fn text_meta_app(self, palette: &Palette, cx: &App) -> Self {
+        let typo = current(cx);
+        self.text_meta(palette, &typo)
     }
 }
+
+impl<T: Styled + Sized> TypographyExt for T {}
+
+#[cfg(test)]
+#[path = "typography_tests.rs"]
+mod tests;

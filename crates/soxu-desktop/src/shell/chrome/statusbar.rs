@@ -7,16 +7,12 @@ use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
 use gpui::{
     Context, Div, FocusHandle, IntoElement, ParentElement, Render, SharedString, Stateful, Styled,
-    Window, div, prelude::*,
+    Window, div, prelude::*, px,
 };
 use soxu_ui::a11y::A11yExt;
-use soxu_ui::components::{
-    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, StatusDot, TooltipExt,
-};
+use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, TooltipExt};
 use soxu_ui::keynav::ActivationExt;
-use soxu_ui::sp;
-
-const STATUSBAR_FONT_PX: f32 = 11.5;
+use soxu_ui::{TypographyExt, rhythm, sp};
 
 #[derive(PartialEq)]
 pub(in crate::shell) struct StatusbarState {
@@ -167,10 +163,12 @@ impl Render for StatusbarView {
         let magpie_managed = state.magpie_managed;
         let palette = state.palette;
         let tone = match state.state {
-            ConnectionState::Offline => BadgeTone::Danger,
-            ConnectionState::Connecting | ConnectionState::Reconnecting { .. } => BadgeTone::Accent,
-            ConnectionState::Online => BadgeTone::Success,
-            ConnectionState::NeedsPairing => BadgeTone::Warning,
+            ConnectionState::Offline => palette.semantic_danger,
+            ConnectionState::Connecting | ConnectionState::Reconnecting { .. } => {
+                palette.semantic_accent
+            }
+            ConnectionState::Online => palette.semantic_success,
+            ConnectionState::NeedsPairing => palette.semantic_warning,
         };
         let online = matches!(state.state, ConnectionState::Online);
         let connection = div()
@@ -190,10 +188,15 @@ impl Render for StatusbarView {
                     ),
             )
             .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(StatusDot::new(tone, state.message.clone())),
+                div().min_w_0().overflow_hidden().child(
+                    div()
+                        .id(SharedString::from(format!("status-dot-{}", state.message)))
+                        .flex()
+                        .items_center()
+                        .gap(px(rhythm::GAP_TIGHT_PX))
+                        .child(div().size(px(6.0)).flex_none().rounded_full().bg(tone))
+                        .child(div().min_w_0().truncate().child(state.message.clone())),
+                ),
             )
             .when(!online, |bar| {
                 bar.child(
@@ -214,8 +217,7 @@ impl Render for StatusbarView {
                         .debug_selector(move || selector)
                         .min_w_0()
                         .truncate()
-                        .text_size(sp(STATUSBAR_FONT_PX))
-                        .text_color(palette.text_secondary)
+                        .text_meta_app(&palette, _cx)
                         .with_tooltip(reason.clone())
                         .child(reason.clone())
                 }))
@@ -256,13 +258,7 @@ impl Render for StatusbarView {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .gap(sp(spacing::SPACE_4_PX))
-                .text_size(sp(STATUSBAR_FONT_PX))
-                .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
-                    "tnum".to_owned(),
-                    1,
-                )])))
-                .text_color(palette.text_secondary)
+                .gap(px(rhythm::GAP_CARD_PX))
                 .when(!online, |row| {
                     row.child(
                         div()
@@ -284,7 +280,12 @@ impl Render for StatusbarView {
             .justify_between()
             .size_full()
             .overflow_hidden()
-            .gap(sp(spacing::SPACE_4_PX))
+            .gap(px(rhythm::GAP_CARD_PX))
+            .text_meta_app(&palette, _cx)
+            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                "tnum".to_owned(),
+                1,
+            )])))
             .px(sp(spacing::SPACE_3_PX))
             .bg(palette.surface_sidebar)
             .border_t_1()

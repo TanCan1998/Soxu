@@ -13,11 +13,11 @@ use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::IconButton;
 use soxu_ui::keynav::{ActivationExt, KeyStop};
 use soxu_ui::popup::{MenuState, PopupState};
-use soxu_ui::{BrandIcon, Icon as IconName, SurfaceMaterial};
+use soxu_ui::{BrandIcon, Icon as IconName, SurfaceMaterial, TypographyExt, rhythm};
 
 use crate::i18n::{I18n, MsgKey};
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, spacing};
 use crate::ui::state::WorkbenchAction;
 use crate::ui::status::{status_color, status_dot};
 use crate::ui::tabs::{SessionTab, SessionTabs, TAB_STRIP_HEIGHT_PX, TabStatus};
@@ -25,6 +25,9 @@ use crate::ui::views::WorkbenchHost;
 
 /// 活跃页签高度（px）：下沿平贴画布，仅顶部圆角。
 const ACTIVE_TAB_HEIGHT_PX: f32 = 34.0;
+const TAB_ACTION_SIZE_PX: f32 = 20.0;
+const TAB_STRIP_PADDING_PX: f32 = rhythm::GAP_INNER_PX;
+const TAB_ACTION_GROUP_PADDING_PX: f32 = rhythm::GAP_INNER_PX;
 /// 页签条在当前材质下的表面与描边口径（纯值对象，便于单测双材质分支）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TabStripChrome {
@@ -117,8 +120,12 @@ fn tab_surface(surface: TabSurface<'_>) -> Div {
     let mut tab_container = div()
         .group(group.clone())
         .flex()
-        .flex_none()
+        .flex_shrink_0()
         .items_center()
+        .min_w_0()
+        .overflow_hidden()
+        .px(px(spacing::SPACE_2_PX + spacing::SPACE_HALF_PX))
+        .gap(px(rhythm::GAP_TIGHT_PX))
         .w(px(tab_width))
         .h(px(ACTIVE_TAB_HEIGHT_PX))
         .rounded_tl(px(radius::RADIUS_SM_PX))
@@ -161,19 +168,18 @@ fn tab_surface(surface: TabSurface<'_>) -> Div {
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(soxu_ui::sp(spacing::SPACE_1_5_PX))
+                .gap(px(rhythm::GAP_INNER_PX))
                 .h_full()
                 .min_w_0()
                 .flex_1()
-                .px(soxu_ui::sp(spacing::SPACE_2_PX))
-                .when(selected, |tab| tab.text_color(palette.text_primary))
                 .child(status_dot(status_color(tab.status, &palette), true))
                 .child(agent_mark(&tab.agent_id, &palette))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(soxu_ui::sp(typography::TEXT_CODE_PX))
+                        .when(selected, |title| title.text_body_strong_default(&palette))
+                        .when(!selected, |title| title.text_body_default(&palette))
                         .child(title),
                 ),
         )
@@ -290,7 +296,7 @@ pub fn render_tab_strip<V: WorkbenchHost>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Div {
-    let geometry = tabs.geometry(available_width - spacing::SPACE_2_PX * 2.0);
+    let geometry = strip_geometry(tabs, available_width);
     let state = window.use_keyed_state("workbench-tab-scroll-state", cx, |_, _| {
         (
             gpui::ScrollHandle::new(),
@@ -358,20 +364,19 @@ pub fn render_tab_strip<V: WorkbenchHost>(
         .role(gpui::Role::TabList)
         .flex()
         .items_end()
-        .gap(soxu_ui::sp(spacing::SPACE_1_PX))
+        .gap(px(rhythm::GAP_TIGHT_PX))
+        .flex_1()
         .min_w_0()
         .h_full()
-        .when(geometry.scrollable, |strip| {
-            strip.overflow_x_scroll().track_scroll(&scroll)
-        })
+        .overflow_x_scroll()
+        .track_scroll(&scroll)
         .children(tab_items);
     let mut bar = div()
         .flex()
         .items_center()
-        .gap(soxu_ui::sp(spacing::SPACE_2_PX))
         .h(px(TAB_STRIP_HEIGHT_PX))
         .flex_shrink_0()
-        .px(soxu_ui::sp(spacing::SPACE_2_PX));
+        .px(px(TAB_STRIP_PADDING_PX));
     if let Some(background) = chrome.strip_background {
         bar = bar.bg(background);
     }
@@ -381,7 +386,9 @@ pub fn render_tab_strip<V: WorkbenchHost>(
     let context_menu = render_tab_context_menu(&menu_state, &weak, i18n, cx);
     bar.child(
         div()
+            .debug_selector(|| "session-tab-scroll".into())
             .relative()
+            .flex()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -393,14 +400,29 @@ pub fn render_tab_strip<V: WorkbenchHost>(
             ),
     )
     .child(
-        IconButton::new(
-            "tab-new",
-            IconName::Plus,
-            i18n.msg(MsgKey::ShellTabsNewQuick),
-        )
-        .on_click(workbench_control(cx, WorkbenchAction::CreateQuickChat)),
+        div()
+            .debug_selector(|| "session-tab-actions".into())
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .pl(px(TAB_ACTION_GROUP_PADDING_PX))
+            .gap(px(6.0))
+            .child(
+                IconButton::new(
+                    "tab-new",
+                    IconName::Plus,
+                    i18n.msg(MsgKey::ShellTabsNewQuick),
+                )
+                .on_click(workbench_control(cx, WorkbenchAction::CreateQuickChat)),
+            ),
     )
     .when_some(context_menu, |bar, menu| bar.child(menu))
+}
+
+/// 把间隙和固定操作区预留在滚动槽之外，尺寸分配与实际 Flex 布局一致。
+fn strip_geometry(tabs: &SessionTabs, available_width: f32) -> crate::ui::tabs::TabGeometry {
+    let gaps = tabs.len().saturating_sub(1) as f32 * rhythm::GAP_TIGHT_PX;
+    tabs.geometry(available_width - 2.0 * TAB_STRIP_PADDING_PX - TAB_ACTION_GROUP_PADDING_PX - gaps)
 }
 
 fn tab_action(
@@ -422,7 +444,7 @@ fn tab_action(
         .a11y_button(label)
         .cursor_pointer()
         .on_activate(move |window, cx| action(window, cx))
-        .size(soxu_ui::sp(spacing::SPACE_5_PX))
+        .size(px(TAB_ACTION_SIZE_PX))
         .flex_none()
         .flex()
         .items_center()

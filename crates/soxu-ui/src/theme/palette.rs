@@ -297,6 +297,11 @@ impl Palette {
         self
     }
 
+    /// 弱化元信息前景色（`text_tertiary` 的语义别名，用于时间戳、路径、说明与辅助元信息）。
+    pub fn text_muted(self) -> Hsla {
+        self.text_tertiary
+    }
+
     /// 禁用态（disabled）前景色。
     ///
     /// `text.ghost` 的合法用途只有 placeholder、disabled 与纯装饰；本方法把该语义集中到

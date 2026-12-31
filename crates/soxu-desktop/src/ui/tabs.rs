@@ -142,8 +142,8 @@ pub const TAB_BASIS_PX: f32 = 196.0;
 pub const TAB_MIN_WIDTH_PX: f32 = 116.0;
 /// 单页签最大宽度。
 pub const TAB_MAX_WIDTH_PX: f32 = 220.0;
-/// 页签条高度（`pages/01` §三：`40px`）。
-pub const TAB_STRIP_HEIGHT_PX: f32 = 40.0;
+/// 页签条高度，与工作台栏高同源。
+pub const TAB_STRIP_HEIGHT_PX: f32 = soxu_ui::rhythm::BAR_HEIGHT_PX;
 /// 右侧 `+` 新建按钮占宽（固定在滚动容器之外）。
 pub const NEW_TAB_BUTTON_PX: f32 = 32.0;
 

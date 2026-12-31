@@ -2,8 +2,8 @@
 
 use gpui::{Div, ElementId, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px};
 use soxu_protocol::{ActiveTurnBehavior, TurnLifecycleState};
-use soxu_ui::Icon;
 use soxu_ui::components::{Spinner, TooltipExt};
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::controls::send_look;
 use super::keys::activate_control;
@@ -13,7 +13,7 @@ use crate::composer::spec;
 use crate::composer::{hsla_transparent, text, with_alpha};
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, spacing};
 
 impl ComposerView {
     pub(super) fn control_right(
@@ -65,14 +65,14 @@ impl ComposerView {
             .min_w_0()
             .items_center()
             .gap(px(spacing::SPACE_1_PX))
-            .h(px(spec::CONTROL_HEIGHT_PX))
+            .h(px(32.0))
             .px(px(spacing::SPACE_1_5_PX))
-            .rounded(px(radius::RADIUS_SM_PX))
+            .rounded_full()
             .border_1()
             .border_color(hsla_transparent())
             .cursor_pointer()
             .aria_label(aria_label)
-            .text_size(px(typography::TEXT_CAPTION_PX))
+            .text_meta_app(palette, cx)
             .text_color(palette.text_secondary)
             .hover(|style| style.bg(palette.interaction_hover))
             .active(|style| style.bg(palette.interaction_pressed))
@@ -309,16 +309,17 @@ pub(super) fn steer_fallback_notice(palette: &Palette) -> Stateful<Div> {
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(spacing::SPACE_1_PX))
+        .gap(px(rhythm::GAP_INNER_PX))
         .mx(px(spacing::SPACE_3_PX))
         .mb(px(spacing::SPACE_1_PX))
         .px(px(spacing::SPACE_2_PX))
+        .min_h(px(rhythm::COMPACT_PILL_HEIGHT_LG_PX))
         .py(px(spacing::SPACE_HALF_PX))
-        .rounded(px(radius::RADIUS_SM_PX))
+        .rounded_full()
         .bg(palette.semantic_warning_soft)
         .border_1()
         .border_color(with_alpha(palette.semantic_warning, 0.45))
-        .text_size(px(typography::TEXT_MICRO_PX))
+        .text_meta_default(palette)
         .text_color(palette.semantic_warning)
         .child(
             Icon::RefreshCw

@@ -186,7 +186,7 @@ fn vertical_stack_matches_viewport_for_all_evidence_sizes() {
     let tabbar: f32 = sizing::TABBAR_HEIGHT_PX;
     let (default_sidebar, min_sidebar): (f32, f32) =
         (layout::SIDEBAR_DEFAULT_PX, layout::SIDEBAR_MIN_PX);
-    assert!(tabbar <= 40.0);
+    assert!(tabbar <= 42.0);
     assert!(default_sidebar >= min_sidebar);
 }
 

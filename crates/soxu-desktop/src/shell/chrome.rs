@@ -14,9 +14,9 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
-use soxu_ui::Icon;
 use soxu_ui::components::IconButton;
 use soxu_ui::sp;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 mod sidebar;
 mod statusbar;
@@ -220,7 +220,7 @@ impl Render for TitlebarView {
                     div()
                         .flex_none()
                         .w(px(chrome::BRAND_WIDTH_PX))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_title_app(palette, _cx)
                         .child(state.brand.clone()),
                 )
             })
@@ -230,16 +230,16 @@ impl Render for TitlebarView {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .h(px(crate::theme::tokens::spacing::SPACE_6_PX))
+                        .h(px(rhythm::PILL_HEIGHT_PX))
+                        .ml(px(chrome::BRAND_CAPSULE_GAP_PX - chrome::CLUSTER_GAP_PX))
                         .min_w_0()
                         .max_w(px(chrome::CAPSULE_MAX_WIDTH_PX))
                         .rounded(px(crate::theme::tokens::radius::RADIUS_PILL_PX))
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.surface_card)
-                        .px(px(crate::theme::tokens::spacing::SPACE_2_PX))
-                        .text_size(px(crate::theme::tokens::typography::TEXT_CAPTION_PX))
-                        .text_color(palette.text_secondary)
+                        .px(px(rhythm::PILL_PAD_X_PX))
+                        .text_meta_app(palette, _cx)
                         .child(
                             div().min_w_0().truncate().child(
                                 state

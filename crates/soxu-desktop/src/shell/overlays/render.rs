@@ -5,10 +5,10 @@ use gpui::{
     Context, Div, Entity, Focusable, IntoElement, ParentElement, Render, SharedString, Styled,
     Window, div, prelude::*, px,
 };
-use soxu_ui::Icon;
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::{Dialog, IconButton, Sheet, SheetSide};
 use soxu_ui::text_input::TextField;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::{
     ChromeActions, Layer, ModalKind, OverlayHost, Palette, PaletteState, ToastHost,
@@ -74,6 +74,11 @@ impl Render for OverlayHost {
                 ),
                 Layer::Modal(kind, pairing) => {
                     let mut dialog = Dialog::new("workbench-modal")
+                        .padding(px(if *kind == ModalKind::Pairing {
+                            rhythm::MODAL_PAD_LG_PX
+                        } else {
+                            rhythm::MODAL_PAD_PX
+                        }))
                         .open(open)
                         .on_dismiss(self.actions.control(WorkbenchAction::CloseModal));
                     if pairing.is_some() {
@@ -140,15 +145,28 @@ impl Render for OverlayHost {
                 ),
             };
         }
-        container.when(!self.toasts.is_empty(), |container| {
-            container.child(
-                ToastHost {
-                    messages: &self.toasts,
-                    actions: &self.actions,
-                    viewport_width: viewport.width.as_f32(),
-                }
-                .render(window, cx),
-            )
+        container
+    }
+}
+
+impl OverlayHost {
+    /// Toast 动效状态仍由同一宿主提供，但渲染节点在主画布中自然占位。
+    pub(in crate::shell) fn render_toasts(
+        &self,
+        canvas_width: f32,
+        max_height: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        (!self.toasts.is_empty()).then(|| {
+            ToastHost {
+                messages: &self.toasts,
+                actions: &self.actions,
+                viewport_width: canvas_width,
+                max_height,
+            }
+            .render(window, cx)
+            .into_any_element()
         })
     }
 }
@@ -168,7 +186,7 @@ fn render_modal_frame(
         .debug_selector(|| "soxu-modal-frame".into())
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_3_PX))
+        .gap(px(rhythm::GAP_SECTION_PX))
         .w(px(kind.width_px()))
         .max_w_full()
         .when_some(max_height, |card, height| card.max_h(height))
@@ -180,11 +198,7 @@ fn render_modal_frame(
                 .items_center()
                 .justify_between()
                 .flex_none()
-                .child(
-                    div()
-                        .text_size(px(typography::TEXT_TITLE_PX))
-                        .child(kind.label()),
-                )
+                .child(div().text_title_default(palette).child(kind.label()))
                 .child(
                     IconButton::new("modal-close", Icon::X, e2::MODAL_CLOSE)
                         .on_click(actions.control(WorkbenchAction::CloseModal)),

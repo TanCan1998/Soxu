@@ -1,18 +1,19 @@
-//! 独立 Toast 覆盖层的落图：底部居中上移 `24px`，关闭键内置于卡片且不抢焦。
+//! 主画布流式 Toast：位于输入舱上方，关闭键内置于卡片且不抢焦。
 
 use std::time::Instant;
 
-use super::{ChromeActions, ToastLevel, ToastMessage, WorkbenchAction, sizing, spacing};
+use super::{ChromeActions, ToastLevel, ToastMessage, WorkbenchAction, spacing};
 use gpui::{
     App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
 };
 use soxu_ui::components::{TOAST_EXIT_MS, Toast};
+use soxu_ui::rhythm;
 
 use crate::theme::theme_state;
 
 const TOAST_MAX_WIDTH_PX: f32 = 360.0;
-/// 距底部状态栏上沿的额外抬高（`24px`）。
-const TOAST_BOTTOM_GAP_PX: f32 = spacing::SPACE_6_PX;
+/// Toast 与输入舱之间保留独立空间，包含组件进退场的 8px 微位移。
+const TOAST_BOTTOM_GAP_PX: f32 = rhythm::GAP_CARD_PX;
 
 #[derive(Clone)]
 struct ClosingToast {
@@ -30,6 +31,7 @@ pub(super) struct ToastHost<'a> {
     pub(super) messages: &'a [ToastMessage],
     pub(super) actions: &'a ChromeActions,
     pub(super) viewport_width: f32,
+    pub(super) max_height: gpui::Pixels,
 }
 
 impl ToastHost<'_> {
@@ -78,10 +80,16 @@ impl ToastHost<'_> {
         entries.extend(closing.into_iter().map(|entry| (entry.message, false)));
         div()
             .debug_selector(|| "workbench-toasts".into())
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(sizing::STATUSBAR_HEIGHT_PX + TOAST_BOTTOM_GAP_PX))
+            .id("workbench-toast-scroll")
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .flex_shrink_0()
+            .max_h(self.max_height)
+            .overflow_y_scroll()
+            .mb(px(TOAST_BOTTOM_GAP_PX))
+            // 为 Toast 组件的进退场纵向位移预留裁切安全区。
+            .pb(px(rhythm::GAP_INNER_PX))
             .px(px(spacing::SPACE_4_PX))
             .flex()
             .flex_col()
@@ -134,6 +142,7 @@ impl ToastHost<'_> {
                     .w_full()
                     .max_w(px(max_width))
                     .min_w_0()
+                    .flex_shrink_0()
                     .flex()
                     .justify_center()
                     .child(div().flex().min_w_0().max_w_full().child(card))
@@ -315,17 +324,17 @@ mod tests {
             assert!(bounds.top() >= px(0.0) && bounds.bottom() <= viewport.height);
             assert!(bounds.size.width > px(0.0) && bounds.size.height > px(0.0));
         }
-        let expected_center = px(viewport.width.as_f32() / 2.0);
+        let composer = visual.debug_bounds("composer-frame").expect("输入舱外框");
+        let expected_center = composer.center().x;
         assert!(
             (body.center().x - expected_center).abs() <= px(2.0),
             "Toast 卡片必须水平居中：body={body:?} center={expected_center:?}"
         );
-        let expected_bottom =
-            viewport.height - px(sizing::STATUSBAR_HEIGHT_PX + TOAST_BOTTOM_GAP_PX);
         assert!(
-            (host.bottom() - expected_bottom).abs() <= px(1.5),
-            "Toast 底部间距必须为状态栏 + 24px：host={host:?} bottom={expected_bottom:?}"
+            host.bottom() + px(TOAST_BOTTOM_GAP_PX) <= composer.top() + tolerance,
+            "Toast 必须在输入舱上方且不重叠：host={host:?} composer={composer:?}"
         );
+        assert!(body.bottom() < composer.top(), "进场位移也不得遮挡输入舱");
         assert!(
             row.left() >= margin - tolerance && row.right() <= viewport.width - margin + tolerance
         );
@@ -368,6 +377,37 @@ mod tests {
     #[gpui::test]
     fn long_error_toast_fits_narrow_viewport(cx: &mut TestAppContext) {
         assert_long_error_toast_fits(cx, size(px(360.0), px(480.0)));
+    }
+
+    #[gpui::test]
+    fn conversation_error_toast_reserves_space_above_composer(cx: &mut TestAppContext) {
+        use crate::timeline::model::{TimelineRow, TimelineRowKind, TurnSnapshot};
+
+        let viewport = size(px(1280.0), px(720.0));
+        cx.update(|app| {
+            soxu_ui::init(app);
+            app.set_reduce_motion(true);
+            app.set_global(PreviewTimeline(TimelineSnapshot::new(
+                vec![TurnSnapshot::new(1, 0, "Prompt", 0)],
+                vec![TimelineRow::new(
+                    1,
+                    TimelineRowKind::UserMessage,
+                    "Prompt",
+                    1,
+                )],
+                None,
+            )));
+        });
+        let handle = cx.open_window(viewport, WorkbenchShell::new);
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.push_error_toast("保存失败", "错误摘要".into(), "请重试".into(), cx);
+            })
+            .expect("推送对话态错误 Toast");
+        let mut visual = VisualTestContext::from_window(*handle, cx);
+        draw(&mut visual);
+        assert!(visual.debug_bounds("timeline-viewport").is_some());
+        assert_toast_layout(&mut visual, viewport);
     }
 
     #[gpui::test]

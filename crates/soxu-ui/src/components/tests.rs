@@ -995,3 +995,81 @@ fn icon_button_sun_moon_rotation_runs_280ms_and_snaps_when_reduced(cx: &mut gpui
         "减弱动效下 Sun↔Moon 必须立即切换、零补帧"
     );
 }
+
+#[gpui::test]
+fn hover_expand_dock_panel_below_keeps_eight_pixel_gap(cx: &mut gpui::TestAppContext) {
+    use super::HoverExpandDock;
+
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().flex().justify_end().child(
+                HoverExpandDock::new("dock-below", Icon::LayoutGrid, "工具")
+                    .panel_below()
+                    .locked(true)
+                    .child(
+                        div()
+                            .w(px(96.0))
+                            .h(px(28.0))
+                            .debug_selector(|| "dock-below-child".into()),
+                    ),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let window = cx.open_window(gpui::size(px(320.0), px(200.0)), |_, _| Host);
+    let visual = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    visual.run_until_parked();
+    let clip = visual.debug_bounds("dock-clip").expect("坞裁剪层");
+    let panel = visual.debug_bounds("dock-panel").expect("下方展开面板");
+    let child = visual.debug_bounds("dock-below-child").expect("展开子项");
+    let gap = panel.top() - (clip.top() + px(28.0));
+    assert!(
+        gap >= px(7.5) && gap <= px(8.5),
+        "panel_below 触发键与下方展开面板必须留 8px 呼吸间距：clip={clip:?} panel={panel:?} gap={gap:?}"
+    );
+    assert!(
+        child.top() >= panel.top() && child.bottom() <= panel.bottom(),
+        "展开子项必须位于下方浮层面板内部：panel={panel:?} child={child:?}"
+    );
+}
+
+#[gpui::test]
+fn segmented_uses_38px_outer_height_contract(cx: &mut gpui::TestAppContext) {
+    use super::Segmented;
+
+    struct Host;
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .w(px(240.0))
+                    .debug_selector(|| "seg-wrap".into())
+                    .child(Segmented::new(
+                        "seg-height",
+                        ["浅色", "深色", "系统"],
+                        2,
+                        px(240.0),
+                    )),
+            )
+        }
+    }
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (_, visual) = cx.add_window_view(|_, _| Host);
+    visual.run_until_parked();
+    let wrap = visual.debug_bounds("seg-wrap").expect("分段控件外框");
+    let thumb = visual
+        .debug_bounds("segmented-thumb")
+        .expect("分段选中滑块");
+    assert_eq!(wrap.size.height, px(38.0));
+    assert_eq!(thumb.size.height, px(30.0));
+    assert_eq!(thumb.top() - wrap.top(), px(4.0));
+    assert_eq!(wrap.bottom() - thumb.bottom(), px(4.0));
+    assert_eq!(wrap.right() - thumb.right(), px(4.0));
+}

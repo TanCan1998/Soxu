@@ -2,17 +2,22 @@
 
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
-use gpui::{Div, Entity, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    App, Div, Entity, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, px,
+};
 use soxu_protocol::{
     PairedDeviceSummary, PairingCodeSnapshot, PairingOfferPayload, PairingTransportMode,
 };
-use soxu_ui::Icon;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant, ProgressRing};
+use soxu_ui::components::{
+    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, ProgressRing, Segmented,
+};
 use soxu_ui::text_input::TextField;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::data::{Load, OverlayContext, PairingData};
 use super::pairing_lifecycle::displayed_url;
-use super::{Hooks, empty_line, note_line};
+use super::{Hooks, note_line};
 use crate::modals::PairingModal;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, spacing, typography};
@@ -43,13 +48,56 @@ pub(super) fn render(
     palette: &Palette,
     hooks: &Hooks,
 ) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .gap(px(spacing::SPACE_4_PX))
-        .min_h_0()
-        .child(render_offer(data, context.connected, palette, hooks))
-        .child(render_actions(state, field, data, context, palette, hooks))
+    div().min_h_0().child(PairingLayout {
+        offer: render_offer(data, context.connected, palette, hooks),
+        actions: render_actions(state, field, data, context, palette, hooks),
+    })
+}
+
+/// 宽视口双栏，窄视口改为纵向滚动，避免固定分段栏和扫码卡互相挤压。
+#[derive(gpui::IntoElement)]
+struct PairingLayout {
+    offer: Div,
+    actions: Div,
+}
+
+impl RenderOnce for PairingLayout {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let narrow = viewport.width
+            < px(crate::modals::ModalKind::Pairing.width_px() + rhythm::MODAL_PAD_LG_PX * 2.0);
+        let reserved = rhythm::BAR_HEIGHT_PX + rhythm::MODAL_PAD_LG_PX * 2.0 + rhythm::GAP_GROUP_PX;
+        div()
+            .id("pairing-scroll")
+            .min_h_0()
+            .min_w_0()
+            .max_h((viewport.height - px(reserved)).max(px(0.0)))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .min_w_0()
+                    .gap(px(rhythm::GAP_SECTION_PX))
+                    .when(narrow, |body| body.flex_col())
+                    .when(!narrow, |body| body.flex_row())
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w_0()
+                            .when(narrow, |column| column.w_full())
+                            .when(!narrow, |column| column.w(gpui::relative(0.4)))
+                            .child(self.offer),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(narrow, |column| column.w_full())
+                            .child(self.actions),
+                    ),
+            )
+    }
 }
 
 fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &Hooks) -> Div {
@@ -58,20 +106,15 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(spacing::SPACE_2_PX))
-        .w(gpui::relative(0.4))
-        .flex_none()
-        .p(px(spacing::SPACE_3_PX))
+        .w_full()
+        .min_w_0()
+        .gap(px(rhythm::CARD_PAD_PX))
+        .p(px(rhythm::CARD_PAD_PX))
         .rounded(px(radius::RADIUS_MD_PX))
         .bg(palette.surface_card_muted)
         .border_1()
         .border_color(palette.border_subtle);
-    column = column.child(
-        div()
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_tertiary)
-            .child(e2::PAIRING_QR_TITLE),
-    );
+    column = column.child(div().text_meta_default(palette).child(e2::PAIRING_QR_TITLE));
     match &data.offer {
         Load::Idle | Load::Loading => {
             column = column.child(note_line(e2::PAIRING_LOADING, palette));
@@ -85,50 +128,68 @@ fn render_offer(data: &PairingData, connected: bool, palette: &Palette, hooks: &
             );
         }
         Load::Ready(offer) => {
+            let digits: Vec<_> = offer.code.six_digit_code.chars().collect();
+            let code = digits
+                .chunks(3)
+                .map(|part| part.iter().collect::<String>())
+                .collect::<Vec<_>>()
+                .join(" ");
             column = column
                 .child(render_qr_matrix(offer))
                 .child(
                     div()
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_tertiary)
-                        .child(e2::PAIRING_CODE),
-                )
-                .child(
-                    div()
-                        .text_size(px(typography::TEXT_DISPLAY_PX))
-                        .text_color(palette.text_primary)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(rhythm::GAP_INNER_PX))
+                        .child(div().text_meta_default(palette).child(e2::PAIRING_CODE))
                         .child(
-                            offer
-                                .code
-                                .six_digit_code
-                                .chars()
-                                .map(|digit| digit.to_string())
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        ),
+                            div()
+                                .font_family(typography::FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(typography::TEXT_DISPLAY_PX))
+                                .text_color(palette.text_primary)
+                                .child(code),
+                        )
+                        .child(render_countdown(
+                            offer,
+                            data.seconds_left().unwrap_or_default(),
+                        )),
                 )
-                .child(render_countdown(
-                    offer,
-                    data.seconds_left().unwrap_or_default(),
-                ))
-                .child(note_line(e2::PAIRING_QR_HINT, palette))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
                         .w_full()
-                        .p(px(spacing::SPACE_2_PX))
-                        .rounded(px(radius::RADIUS_XS_PX))
-                        .bg(palette.surface_terminal)
-                        .text_size(px(typography::TEXT_MICRO_PX))
-                        .text_color(palette.text_code)
-                        .child(displayed_url(&offer.code.offer_url)),
-                )
-                .child(note_line(e2::PAIRING_QR_MATRIX_HINT, palette));
+                        .min_w_0()
+                        .gap(px(rhythm::GAP_INNER_PX))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .p(px(rhythm::GAP_INNER_PX))
+                                .rounded(px(radius::RADIUS_XS_PX))
+                                .bg(palette.surface_inset)
+                                .font_family(typography::FONT_MONO)
+                                .text_size(px(typography::TEXT_CODE_PX))
+                                .text_color(palette.text_code)
+                                .child(displayed_url(&offer.code.offer_url)),
+                        )
+                        .child(div().text_meta_default(palette).child(e2::PAIRING_QR_HINT))
+                        .child(
+                            div()
+                                .text_meta_default(palette)
+                                .child(e2::PAIRING_QR_MATRIX_HINT),
+                        ),
+                );
         }
     }
     column.child(
         Button::new("pairing-regenerate", e2::PAIRING_REFRESH)
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Md)
+            .variant(ButtonVariant::Secondary)
+            .size(ButtonSize::Nav)
+            .full_width()
+            .pill()
             .disabled(!connected || data.offer.is_loading())
             .on_click(regenerate),
     )
@@ -143,7 +204,9 @@ fn render_qr_matrix(offer: &PairingOffer) -> Div {
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(spacing::SPACE_2_PX))
+        .max_w_full()
+        .min_w_0()
+        .gap(px(rhythm::GAP_INNER_PX))
         .p(px(QR_QUIET_ZONE_PX))
         .rounded(px(radius::RADIUS_MD_PX))
         .bg(gpui::white())
@@ -156,6 +219,9 @@ fn render_qr_matrix(offer: &PairingOffer) -> Div {
         )
         .child(
             div()
+                .min_w_0()
+                .max_w_full()
+                .text_center()
                 .text_size(px(typography::TEXT_MICRO_PX))
                 .text_color(gpui::black())
                 .child(displayed_url(&offer.code.offer_url)),
@@ -187,55 +253,60 @@ fn render_actions(
     let mode = state.map_or(PairingTransportMode::LanDirect, |state| state.mode);
     let pending = state.is_some_and(|state| state.claim_pending);
     let submit_enabled = context.connected && !pending;
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap(px(spacing::SPACE_2_PX));
-    column = column.child(
+    let mode_actions = actions.clone();
+    let mut column =
         div()
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(spacing::SPACE_1_PX))
-            .children(
-                [
-                    (PairingTransportMode::LanDirect, e2::PAIRING_LAN),
-                    (PairingTransportMode::EncryptedRelay, e2::PAIRING_RELAY),
-                ]
-                .map(|(mode_value, label)| {
-                    let actions = actions.clone();
-                    Button::new(label, label)
-                        .variant(if mode == mode_value {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .size(ButtonSize::Md)
-                        .on_click(move |window, cx| {
-                            actions.send(WorkbenchAction::SetPairingMode(mode_value), window, cx)
-                        })
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(rhythm::GAP_INNER_PX))
+            .child(
+                Segmented::new(
+                    "pairing-transport-mode",
+                    [e2::PAIRING_LAN, e2::PAIRING_RELAY],
+                    usize::from(mode == PairingTransportMode::EncryptedRelay),
+                    px(spacing::SPACE_8_PX * 8.0),
+                )
+                .on_change(move |index, window, cx| {
+                    let mode_value = if index == 0 {
+                        PairingTransportMode::LanDirect
+                    } else {
+                        PairingTransportMode::EncryptedRelay
+                    };
+                    mode_actions.send(WorkbenchAction::SetPairingMode(mode_value), window, cx);
                 }),
-            ),
-    );
-    column = column.child(note_line(
-        if mode == PairingTransportMode::LanDirect {
-            e2::PAIRING_LAN_HINT
-        } else {
-            e2::PAIRING_RELAY_HINT
-        },
-        palette,
-    ));
-    column = column.child(crate::ui::input_refresh::PlaceholderInput::new(
-        field,
-        crate::i18n::text::shell::PAIRING_PLACEHOLDER,
-        palette,
-    ));
+            )
+            .child(div().text_meta_default(palette).child(
+                if mode == PairingTransportMode::LanDirect {
+                    e2::PAIRING_LAN_HINT
+                } else {
+                    e2::PAIRING_RELAY_HINT
+                },
+            ))
+            .child(
+                div()
+                    .mt(px(rhythm::GAP_INNER_PX))
+                    .h(px(rhythm::INPUT_HEIGHT_LG_PX))
+                    .px(px(rhythm::GAP_CARD_PX))
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .rounded(px(radius::RADIUS_SM_PX))
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .bg(palette.surface_inset)
+                    .child(crate::ui::input_refresh::PlaceholderInput::new(
+                        field,
+                        crate::i18n::text::shell::PAIRING_PLACEHOLDER,
+                        palette,
+                    )),
+            );
     if let Some(message) = state.and_then(PairingModal::claim_message) {
         column = column.child(
             div()
-                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_meta_default(palette)
                 .text_color(if state.is_some_and(|state| state.claim_error.is_some()) {
                     palette.semantic_danger
                 } else {
@@ -247,7 +318,7 @@ fn render_actions(
     if let Some(device) = state.and_then(|state| state.claimed_device.as_ref()) {
         column = column.child(
             div()
-                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_meta_default(palette)
                 .text_color(palette.semantic_success)
                 .child(e2::pairing_claimed_device(device)),
         );
@@ -259,11 +330,13 @@ fn render_actions(
         div()
             .flex()
             .flex_row()
-            .gap(px(spacing::SPACE_2_PX))
+            .items_center()
+            .min_w_0()
+            .gap(px(rhythm::GAP_CARD_PX))
             .child({
                 let actions = actions.clone();
                 Button::new("pairing-submit", e2::PAIRING_SUBMIT)
-                    .size(ButtonSize::Md)
+                    .size(ButtonSize::Nav)
                     .disabled(!submit_enabled)
                     .on_click(move |window, cx| {
                         actions.send(WorkbenchAction::PairingSubmit, window, cx)
@@ -271,12 +344,17 @@ fn render_actions(
             })
             .child(
                 div()
-                    .text_size(px(typography::TEXT_MICRO_PX))
-                    .text_color(palette.text_tertiary)
+                    .flex_1()
+                    .min_w_0()
+                    .text_meta_default(palette)
                     .child(e2::PAIRING_INPUT_HINT),
             ),
     );
-    column = column.child(render_devices(data, context, palette, hooks));
+    column = column.child(
+        div()
+            .mt(px(rhythm::GAP_CARD_PX + rhythm::GAP_TIGHT_PX))
+            .child(render_devices(data, context, palette, hooks)),
+    );
     column
 }
 
@@ -289,8 +367,8 @@ fn render_devices(
     let mut block = div()
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_HALF_PX))
-        .p(px(spacing::SPACE_2_PX))
+        .gap(px(rhythm::GAP_INNER_PX))
+        .p(px(rhythm::CARD_PAD_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .bg(palette.surface_card_muted)
         .border_1()
@@ -306,12 +384,11 @@ fn render_devices(
             .flex_row()
             .items_center()
             .justify_between()
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_secondary)
+            .text_body_strong_default(palette)
             .child(e2::paired_device_count(context.devices.len(), online)),
     );
     if context.devices.is_empty() {
-        return block.child(empty_line(e2::DEVICES_EMPTY, palette));
+        return block.child(div().text_meta_default(palette).child(e2::DEVICES_EMPTY));
     }
     if !context.connected {
         block = block.child(note_line(e2::DEVICE_REVOKE_OFFLINE_HINT, palette));

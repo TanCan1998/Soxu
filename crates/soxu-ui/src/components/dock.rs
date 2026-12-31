@@ -14,7 +14,7 @@ use crate::components::tooltip::TooltipExt;
 use crate::keynav::{ActivationExt, KeyStop};
 use crate::measure::PrepaintMeasure;
 use crate::motion::ease_out_expo;
-use crate::theme::{state, tokens};
+use crate::theme::{rhythm, state, tokens};
 
 const ENTER_DELAY: Duration = Duration::from_millis(tokens::motion::HOVER_EXPAND_DELAY_MS);
 const LEAVE_DELAY: Duration = Duration::from_millis(tokens::motion::HOVER_COLLAPSE_DELAY_MS);
@@ -149,7 +149,7 @@ impl RenderOnce for HoverExpandDock {
             panel_below,
             &frame,
             &dock,
-            trigger_size,
+            &palette,
         );
         let clip_w =
             trigger_size + (frame.natural.0.max(trigger_size) - trigger_size) * frame.openness;
@@ -167,7 +167,7 @@ impl RenderOnce for HoverExpandDock {
             .items_start()
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
-            .border_color(if expanded || frame.openness > 0.001 {
+            .border_color(if !panel_below && (expanded || frame.openness > 0.001) {
                 palette.border_subtle
             } else {
                 gpui::transparent_black()
@@ -277,12 +277,26 @@ fn dock_content(
     panel_below: bool,
     frame: &DockFrame,
     dock: &gpui::Entity<DockState>,
-    trigger_size: f32,
+    palette: &crate::theme::Palette,
 ) -> Div {
     let openness = frame.openness;
     let children = div()
+        .debug_selector(|| "dock-panel".into())
         .flex()
-        .when(panel_below, |children| children.flex_col().items_end())
+        .when(panel_below, |children| {
+            children
+                .flex_col()
+                .items_end()
+                .when(show_children, |panel| {
+                    panel
+                        .p(px(tokens::spacing::SPACE_1_PX))
+                        .rounded(px(tokens::radius::RADIUS_MD_PX))
+                        .bg(palette.surface_floating)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .shadow(crate::theme::elevation::menu_elevation(palette))
+                })
+        })
         .when(!panel_below, |children| {
             children
                 .flex_row()
@@ -298,9 +312,15 @@ fn dock_content(
         .relative()
         .flex()
         .flex_none()
-        .when(panel_below, |content| content.flex_col().items_end())
-        .when(!panel_below, |content| content.flex_row().items_start())
-        .gap(px(tokens::spacing::SPACE_1_PX));
+        .when(panel_below, |content| {
+            content.flex_col().items_end().gap(px(rhythm::GAP_INNER_PX))
+        })
+        .when(!panel_below, |content| {
+            content
+                .flex_row()
+                .items_start()
+                .gap(px(tokens::spacing::SPACE_1_PX))
+        });
     let content = if panel_below {
         base.child(trigger).child(children)
     } else {
@@ -312,8 +332,8 @@ fn dock_content(
                 return;
             }
             let size = (
-                bounds.size.width.as_f32().max(trigger_size),
-                bounds.size.height.as_f32().max(trigger_size),
+                bounds.size.width.as_f32().max(DOCK_TRIGGER_PX),
+                bounds.size.height.as_f32().max(DOCK_TRIGGER_PX),
             );
             let _ = measure.update(cx, |state, cx| {
                 if !state.natural_known

@@ -5,6 +5,7 @@ use gpui::{Div, Hsla, SharedString, Window, div, px};
 use soxu_ui::markdown::MarkdownView;
 #[cfg(test)]
 use soxu_ui::measure::PrepaintMeasure;
+use soxu_ui::{TypographyConfig, TypographyExt};
 
 use crate::theme::gpui_colors::Palette;
 use crate::theme::tokens::{radius, spacing};
@@ -92,12 +93,7 @@ impl TimelineView {
         let header = super::message_header::assistant_header(
             self, row_id, &row.title, group, window, palette, cx,
         );
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(px(spacing::SPACE_2_PX))
-            .min_w_0()
-            .child(header);
+        let mut column = div().flex().flex_col().gap(px(6.0)).min_w_0().child(header);
         if let Some(body) = row.subtitle.clone() {
             let link_view = cx.weak_entity();
             let copy_view = cx.weak_entity();
@@ -221,7 +217,7 @@ fn user_bubble(palette: &Palette, row: &TimelineRow, measure: f32) -> Div {
         .bg(palette.surface_raised)
         .border_1()
         .border_color(palette.border_subtle)
-        .text_size(px(14.0))
+        .text_body(palette, &TypographyConfig::default())
         .text_color(palette.text_primary)
         .child(row.title.clone())
 }

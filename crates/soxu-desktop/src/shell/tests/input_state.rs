@@ -28,6 +28,36 @@ fn draw(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
+/// 设置分区可纵向滚动；行距改版后低处控件先滚动到完整可见再交互。
+fn reveal_in_settings(visual: &mut VisualTestContext, selector: &'static str) {
+    let pointer = visual
+        .debug_bounds("settings-section")
+        .expect("设置分区")
+        .center();
+    visual.simulate_mouse_move(pointer, None, Modifiers::none());
+    for _ in 0..16 {
+        let section = visual.debug_bounds("settings-section").expect("设置分区");
+        let target = visual.debug_bounds(selector).expect("目标控件");
+        if target.top() >= section.top() && target.bottom() <= section.bottom() {
+            return;
+        }
+        let delta = if target.bottom() > section.bottom() {
+            -(target.bottom() - section.bottom() + px(12.0))
+        } else {
+            target.top() - section.top() + px(12.0)
+        };
+        visual.simulate_event(gpui::ScrollEvent {
+            position: pointer,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), delta)),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        draw(visual);
+    }
+    panic!("无法滚动至目标控件可见：{selector}");
+}
+
 #[gpui::test]
 fn locale_switch_preserves_single_line_selection_ime_undo_and_focus(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -210,6 +240,7 @@ fn locale_switch_keeps_accent_draft_focus_and_entity(cx: &mut TestAppContext) {
         })
         .expect("打开设置外观分区");
     draw(visual);
+    reveal_in_settings(visual, "settings-accent-hex");
     let bounds = visual
         .debug_bounds("settings-accent-hex")
         .expect("增强色输入框可见");

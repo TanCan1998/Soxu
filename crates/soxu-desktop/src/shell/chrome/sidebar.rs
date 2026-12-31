@@ -1,18 +1,19 @@
 use super::ChromeActions;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{motion, sizing, spacing, typography};
+use crate::tokens::{motion, sizing, spacing};
 use crate::ui::state::{Density, WorkbenchAction};
 use crate::ui::tree::{SidebarRow, SidebarRowKind};
 use gpui::{
     AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use soxu_ui::Icon;
 use soxu_ui::components::{
-    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Collapsible, CollapsibleState, IconButton,
+    Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant, Collapsible, CollapsibleState,
+    IconButton,
 };
 use soxu_ui::motion::{FrameClock, WidthTween};
 use soxu_ui::popup::{MenuState, PopupState};
+use soxu_ui::{Icon, TypographyExt, rhythm};
 use std::time::{Duration, Instant};
 
 #[path = "sidebar_menu.rs"]
@@ -103,6 +104,16 @@ impl SidebarView {
 
 impl SidebarView {
     fn header_bar(&self, palette: Palette) -> impl IntoElement {
+        // 眉标计数只反映现有分组：快速对话数量 + 项目数量，折叠时保持稳定。
+        let count = self
+            .rows
+            .iter()
+            .map(|row| match row.kind {
+                SidebarRowKind::QuickChatGroup => row.badge.unwrap_or(0) as usize,
+                SidebarRowKind::Project { .. } => 1,
+                _ => 0,
+            })
+            .sum::<usize>();
         div()
             .flex()
             .items_center()
@@ -111,9 +122,15 @@ impl SidebarView {
             .h(px(sizing::TITLEBAR_HEIGHT_PX))
             .pl(px(spacing::SPACE_3_PX))
             .pr(px(spacing::SPACE_2_PX))
-            .text_size(px(typography::TEXT_CAPTION_PX))
-            .text_color(palette.text_tertiary)
-            .child(crate::i18n::text::shell::SIDEBAR_TITLE)
+            .text_meta_default(&palette)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(crate::i18n::text::shell::SIDEBAR_TITLE),
+            )
+            .child(Badge::new(count.to_string(), BadgeTone::Neutral).size(BadgeSize::Compact))
             .child(
                 div().flex_none().child(
                     IconButton::new("sidebar-new", Icon::Plus, crate::i18n::text::NEW_QUICK_CHAT)
@@ -126,19 +143,33 @@ impl SidebarView {
         div()
             .flex()
             .flex_col()
-            .gap(px(spacing::SPACE_1_PX))
-            .px(px(spacing::SPACE_2_PX))
-            .pb(px(spacing::SPACE_2_PX))
+            .gap(px(rhythm::GAP_INNER_PX))
+            .px(px(rhythm::GAP_INNER_PX))
+            .pt(px(rhythm::GAP_CARD_PX))
+            .child(
+                Button::new(
+                    "sidebar-open-workspace",
+                    crate::i18n::text::shell::SIDEBAR_OPEN_WORKSPACE,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Nav)
+                .bordered(palette.border_subtle)
+                .align_left()
+                .full_width()
+                .leading(Icon::Plus)
+                .on_click(self.actions.control(WorkbenchAction::OpenWorkspace)),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(spacing::SPACE_2_PX))
+                    .gap(px(rhythm::GAP_INNER_PX))
+                    .min_h(px(rhythm::NAV_ROW_MIN_HEIGHT_PX))
                     .child(
                         div().flex_1().min_w_0().child(
                             Button::new("sidebar-inbox", crate::i18n::text::shell::INBOX_LABEL)
                                 .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
+                                .size(ButtonSize::Nav)
                                 .align_left()
                                 .full_width()
                                 .leading(Icon::Inbox)
@@ -147,22 +178,10 @@ impl SidebarView {
                     )
                     .children((self.inbox.pending_count > 0).then(|| {
                         Badge::new(self.inbox.pending_count.to_string(), BadgeTone::Warning)
+                            .size(BadgeSize::Compact)
                     })),
             )
-            .child(
-                Button::new(
-                    "sidebar-open-workspace",
-                    crate::i18n::text::shell::SIDEBAR_OPEN_WORKSPACE,
-                )
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Sm)
-                .align_left()
-                .full_width()
-                .leading(Icon::Plus)
-                .on_click(self.actions.control(WorkbenchAction::OpenWorkspace)),
-            )
             .when_some(self.inbox.entries.as_ref(), |column, entries| {
-                let _ = palette;
                 column.child(
                     div()
                         .id("sidebar-inbox-items")
@@ -208,7 +227,8 @@ impl SidebarView {
             .collect();
         let mut list_children: Vec<AnyElement> = Vec::new();
         if !pinned_rows.is_empty() {
-            list_children.push(sidebar_rows::pinned_header(&palette).into_any_element());
+            list_children
+                .push(sidebar_rows::pinned_header(&palette, pinned_rows.len()).into_any_element());
             for row in &pinned_rows {
                 list_children.extend(sidebar_rows::render_row(
                     row, &actions, weak, density, true, &palette,
@@ -221,7 +241,7 @@ impl SidebarView {
             .debug_selector(|| "sidebar-project-tree".into())
             .flex()
             .flex_col()
-            .gap(px(spacing::SPACE_HALF_PX))
+            .gap(px(rhythm::GAP_TIGHT_PX))
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -258,7 +278,7 @@ impl SidebarView {
                             .id("sidebar-archived-items")
                             .flex()
                             .flex_col()
-                            .gap(px(spacing::SPACE_HALF_PX))
+                            .gap(px(rhythm::GAP_TIGHT_PX))
                             .max_h(px(sizing::TITLEBAR_HEIGHT_PX * 3.0))
                             .overflow_y_scroll()
                             .children(items.iter().flat_map(|row| {
@@ -311,29 +331,47 @@ impl Render for SidebarView {
             .bg(palette.surface_sidebar)
             .border_r_1()
             .border_color(palette.border_hairline)
-            .child(self.header_bar(palette))
             .child(self.top_actions(palette))
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(rhythm::GAP_SECTION_PX))
+                    .child(self.header_bar(palette)),
+            )
             .child(list)
-            .children(archived_section)
-            .when(!drawer_mode, |column| {
+            .when(archived_section.is_some() || !drawer_mode, |column| {
                 column.child(
                     div()
                         .flex_none()
-                        .debug_selector(|| "sidebar-import-history".into())
-                        .px(px(spacing::SPACE_2_PX))
-                        .py(px(spacing::SPACE_1_PX))
-                        .child(
-                            Button::new(
-                                "sidebar-import-history",
-                                crate::i18n::text::shell::IMPORT_HISTORY,
+                        .flex()
+                        .flex_col()
+                        .gap(px(rhythm::GAP_TIGHT_PX))
+                        .mt(px(rhythm::GAP_SECTION_PX))
+                        .pt(px(rhythm::GAP_INNER_PX))
+                        .px(px(rhythm::GAP_INNER_PX))
+                        .pb(px(rhythm::GAP_TIGHT_PX))
+                        .border_t_1()
+                        .border_color(palette.border_hairline)
+                        .children(archived_section)
+                        .when(!drawer_mode, |footer| {
+                            footer.child(
+                                div()
+                                    .debug_selector(|| "sidebar-import-history".into())
+                                    .min_h(px(rhythm::NAV_ROW_MIN_HEIGHT_PX))
+                                    .child(
+                                        Button::new(
+                                            "sidebar-import-history",
+                                            crate::i18n::text::shell::IMPORT_HISTORY,
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Nav)
+                                        .align_left()
+                                        .full_width()
+                                        .leading(Icon::History)
+                                        .on_click(self.actions.open_import_history()),
+                                    ),
                             )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .align_left()
-                            .full_width()
-                            .leading(Icon::History)
-                            .on_click(self.actions.open_import_history()),
-                        ),
+                        }),
                 )
             })
             .when_some(context_menu, |root, menu| root.child(menu))

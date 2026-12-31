@@ -34,7 +34,12 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
     let handle = open_shell(cx, 800.0, 480.0);
     let visual = VisualTestContext::from_window(*handle, cx).into_mut();
     visual.run_until_parked();
-    for (width, height) in [(800.0_f32, 480.0_f32), (1280.0, 720.0)] {
+    for (width, height) in [
+        (360.0_f32, 480.0_f32),
+        (520.0, 480.0),
+        (800.0, 480.0),
+        (1280.0, 720.0),
+    ] {
         visual.simulate_resize(size(px(width), px(height)));
         visual.run_until_parked();
         if visual.debug_bounds("topbar-tools-menu").is_none() {
@@ -78,28 +83,19 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
                 "{width}: {selector} 被视口裁切 {bounds:?}"
             );
         }
+        let search = visual
+            .debug_bounds("titlebar-search-slot")
+            .expect("搜索槽必须保持可见");
+        assert!(
+            panel.origin.y >= px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX),
+            "{width}: 工具坞必须在标题栏下方展开 {panel:?}"
+        );
+        assert!(
+            !panel.intersects(&search),
+            "{width}: 工具坞不得遮挡搜索槽 {panel:?} / {search:?}"
+        );
         if width >= 1024.0 {
-            assert!(
-                panel.origin.y < px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX),
-                "{width}: 宽屏工具坞应在标题栏同一行向左横展 {panel:?}"
-            );
-            assert!(
-                panel.bottom() <= px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX + 0.5),
-                "{width}: 宽屏工具坞横展总高不得超过标题栏，绝不向下压盖 TabStrip {panel:?}"
-            );
-            let trigger_right = px(width
-                - chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX
-                - chrome::DOCK_TO_CONTROLS_GAP_PX
-                - 1.0);
-            assert!(
-                panel.right() <= trigger_right + px(2.0) && panel.origin.x < trigger_right,
-                "{width}: 宽屏工具坞应锚定在触发键右缘并向左展开 {panel:?}"
-            );
-        } else {
-            assert!(
-                panel.origin.y >= px(40.0),
-                "{width}: 窄屏工具坞应转为触发键下方浮层 {panel:?}"
-            );
+            assert_eq!(panel.size.height, px(soxu_ui::rhythm::BAR_HEIGHT_PX));
         }
     }
 }

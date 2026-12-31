@@ -79,7 +79,7 @@ fn row(id: RowId, kind: TimelineRowKind, lines: usize) -> TimelineRow {
 fn viewport_height_subtracts_chrome() {
     assert_eq!(
         fallback_viewport_height(800.0),
-        800.0 - 48.0 - 30.0 - 40.0 - 112.0
+        800.0 - 42.0 - 30.0 - 42.0 - 112.0
     );
     // 极小窗口不出负值。
     assert_eq!(fallback_viewport_height(10.0), 0.0);

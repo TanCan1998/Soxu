@@ -4,8 +4,8 @@
 //! 加载骨架不说成空、能力缺失不说成失败、失败必须带修复路径。
 //! 文案统一引用 [`crate::i18n::right_panel_text`]，渲染文件不写裸字面量。
 
-use gpui::{Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
-use soxu_ui::{a11y::A11yExt, components::Skeleton, text_input::TextField};
+use gpui::{AnyElement, Context, Div, Entity, Hsla, SharedString, Stateful, div, prelude::*, px};
+use soxu_ui::{TypographyExt, a11y::A11yExt, components::Skeleton, rhythm, text_input::TextField};
 
 use crate::right_panel::PanelHost;
 use crate::right_panel::act;
@@ -108,7 +108,7 @@ pub(crate) fn bar_surface(palette: &Palette) -> Hsla {
     }
 }
 
-/// 空态/错误态/降级态卡片：`160px` 定高，标题 + 说明 + 可执行修复建议 + 可选重试。
+/// 空态/错误态/降级态卡片：最小高度 160px，标题 + 说明 + 修复建议 + 可选重试。
 pub(crate) fn empty_card<V: PanelHost>(
     empty: &RightPanelEmpty,
     palette: &crate::theme::gpui_colors::Palette,
@@ -123,42 +123,39 @@ pub(crate) fn empty_card<V: PanelHost>(
         .gap(px(spacing::SPACE_1_5_PX))
         .min_h(px(crate::right_panel::EMPTY_STATE_HEIGHT_PX))
         .w_full()
-        .px(px(spacing::SPACE_4_PX))
-        .py(px(spacing::SPACE_4_PX))
+        .p(px(rhythm::GAP_GROUP_PX))
         .bg(palette.surface_card)
         .rounded(px(radius::RADIUS_MD_PX));
     if empty.is_error {
         card = card.border_1().border_color(palette.semantic_danger);
     }
+    card = card.child(div().text_title_app(palette, cx).child(empty.title.clone()));
     card = card.child(
         div()
-            .text_size(px(typography::TEXT_CAPTION_PX))
-            .text_color(palette.text_secondary)
-            .child(empty.title.clone()),
-    );
-    card = card.child(
-        div()
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_tertiary)
+            .text_meta_app(palette, cx)
             .child(empty.description.clone()),
     );
     if let Some(remediation) = &empty.remediation {
-        card = card.child(
-            div()
-                .text_size(px(typography::TEXT_MICRO_PX))
-                .text_color(palette.text_tertiary)
-                .child(remediation.clone()),
-        );
+        card = card.child(div().text_meta_app(palette, cx).child(remediation.clone()));
     }
     if let Some(action) = retry {
-        card = card.child(toolbar_chip(
-            "empty-retry",
-            crate::i18n::right_panel_text::COMMON_RETRY,
-            true,
-            palette,
-            action,
-            cx,
-        ));
+        card = card.child(
+            toolbar_chip(
+                "empty-retry",
+                crate::i18n::right_panel_text::COMMON_RETRY,
+                true,
+                palette,
+                action,
+                cx,
+            )
+            .mt(px(rhythm::CARD_PAD_PX))
+            .h(px(rhythm::PILL_HEIGHT_LG_PX))
+            .px(px(rhythm::CARD_PAD_PX))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_body_strong_app(palette, cx),
+        );
     }
     card
 }
@@ -281,6 +278,41 @@ pub(crate) fn toolbar_chip<V: PanelHost>(
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
     toolbar_chip_state(id, label, emphasis, true, palette, Some(action), cx)
+}
+
+/// 单行 Diff 工具栏：窄栏保留图标热区，宽栏显示文字，动作与可访问名称一致。
+pub(crate) fn diff_toolbar_action<V: PanelHost>(
+    id: &'static str,
+    label: crate::i18n::LocalizedStr,
+    icon: soxu_ui::Icon,
+    compact: bool,
+    palette: &Palette,
+    action: WorkbenchAction,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let control = if compact {
+        let weak = cx.weak_entity();
+        soxu_ui::components::IconButton::new(id, icon, label)
+            .on_click(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.dispatch_panel(action.clone(), window, cx)
+                });
+            })
+            .into_any_element()
+    } else {
+        toolbar_chip(id, label, false, palette, action, cx)
+            .h(px(32.0))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .text_meta_app(palette, cx)
+            .into_any_element()
+    };
+    div()
+        .debug_selector(move || id.into())
+        .flex_shrink_0()
+        .child(control)
+        .into_any_element()
 }
 
 /// 输入始终可聚焦；占位文案由桌面层按当前语言动态叠加。

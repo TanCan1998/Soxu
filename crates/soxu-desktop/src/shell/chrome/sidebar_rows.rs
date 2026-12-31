@@ -3,16 +3,17 @@
 use gpui::{
     AnyElement, IntoElement, ParentElement, SharedString, Styled, WeakEntity, div, prelude::*, px,
 };
-use soxu_ui::Icon;
 use soxu_ui::components::{
-    Badge, BadgeTone, Button, ButtonSize, ButtonVariant, IconButton, TreeRow, TreeRowDensity,
-    TreeTone,
+    Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant, IconButton, TreeRow,
+    TreeRowDensity, TreeTone,
 };
+use soxu_ui::keynav::{ActivationExt, KeyStop};
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use crate::modals::ModalKind;
 use crate::shell::chrome::ChromeActions;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::radius;
 use crate::ui::state::{Density, WorkbenchAction};
 use crate::ui::tabs::TabStatus;
 use crate::ui::tree::{SidebarRow, SidebarRowKind};
@@ -130,6 +131,54 @@ pub(super) fn render_row(
                 .into_any_element(),
         ];
     };
+    if matches!(row.kind, SidebarRowKind::QuickChatGroup) {
+        return vec![
+            div()
+                .debug_selector(|| format!("sidebar-row:{row_selector}"))
+                .child(
+                    div()
+                        .id(SharedString::from(row.id()))
+                        .debug_selector(|| format!("tree-row:{}", row.id()))
+                        .flex()
+                        .items_center()
+                        .gap(px(rhythm::GAP_INNER_PX))
+                        .min_h(px(rhythm::NAV_ROW_MIN_HEIGHT_PX))
+                        .px(px(rhythm::GAP_CARD_PX))
+                        .rounded(px(radius::RADIUS_SM_PX))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .key_stop(palette.border_focus_ring)
+                        .role(gpui::Role::TreeItem)
+                        .aria_label(row.label.clone())
+                        .aria_expanded(row.expanded)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(palette.interaction_hover))
+                        .on_activate(actions.control(action))
+                        .child(
+                            if row.expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            }
+                            .render(14.0, palette.text_tertiary),
+                        )
+                        .child(Icon::MessageSquare.render(16.0, palette.text_tertiary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_meta_default(palette)
+                                .child(row.label.clone()),
+                        )
+                        .children(row.badge.map(|count| {
+                            Badge::new(count.to_string(), BadgeTone::Neutral)
+                                .size(BadgeSize::Compact)
+                        })),
+                )
+                .into_any_element(),
+        ];
+    }
     let mut tree = TreeRow::new(SharedString::from(row_selector.clone()), row.label.clone())
         .depth(if pinned { 0 } else { usize::from(row.depth) })
         .density(tree_density(density))
@@ -148,7 +197,8 @@ pub(super) fn render_row(
         tree = tree.subtitle(subtitle.clone());
     }
     if let Some(count) = row.badge {
-        tree = tree.trailing(Badge::new(count.to_string(), BadgeTone::Accent));
+        tree = tree
+            .trailing(Badge::new(count.to_string(), BadgeTone::Accent).size(BadgeSize::Compact));
     }
     if let Some(action) = archive_action_for_row(row) {
         let archive_id = SharedString::from(format!("row-archive:{}", row.id()));
@@ -170,18 +220,19 @@ pub(super) fn render_row(
             });
         });
     }
-    let mut children = vec![
+    vec![
         div()
-            .debug_selector(|| format!("sidebar-row:{}", row.id()))
             .flex()
             .flex_col()
-            .child(tree)
+            .gap(px(6.0))
+            .child(
+                div()
+                    .debug_selector(|| format!("sidebar-row:{}", row.id()))
+                    .child(tree),
+            )
+            .children(recovery_card(row, actions, palette))
             .into_any_element(),
-    ];
-    if let Some(card) = recovery_card(row, actions, palette) {
-        children.push(card);
-    }
-    children
+    ]
 }
 
 fn recovery_card(
@@ -208,18 +259,16 @@ fn recovery_card(
             .debug_selector(move || card_id.clone())
             .flex()
             .flex_col()
-            .gap(px(spacing::SPACE_1_PX))
-            .mx(px(spacing::SPACE_1_PX))
-            .mb(px(spacing::SPACE_1_PX))
-            .px(px(spacing::SPACE_2_PX))
-            .py(px(spacing::SPACE_1_5_PX))
+            .gap(px(rhythm::GAP_INNER_PX))
+            .mx(px(rhythm::GAP_TIGHT_PX))
+            .p(px(rhythm::GAP_CARD_PX))
             .rounded(px(radius::RADIUS_SM_PX))
             .bg(palette.surface_card)
             .border_1()
             .border_color(palette.semantic_danger)
             .child(
                 div()
-                    .text_size(px(typography::TEXT_MICRO_PX))
+                    .text_meta_default(palette)
                     .text_color(palette.semantic_danger)
                     .child(reason),
             )
@@ -227,12 +276,13 @@ fn recovery_card(
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(spacing::SPACE_1_PX))
+                    .flex_wrap()
+                    .gap(px(rhythm::GAP_INNER_PX))
                     .child(
                         div().debug_selector(move || retry_slot.clone()).child(
                             Button::new(retry_id, crate::i18n::text::shell::RECONNECT)
                                 .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Sm)
+                                .size(ButtonSize::Md)
                                 .on_click(actions.control(WorkbenchAction::ReconnectDaemon)),
                         ),
                     )
@@ -240,7 +290,7 @@ fn recovery_card(
                         div().debug_selector(move || diag_slot.clone()).child(
                             Button::new(diag_id, RECOVERY_DIAG)
                                 .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
+                                .size(ButtonSize::Md)
                                 .on_click(
                                     actions
                                         .control(WorkbenchAction::OpenModal(ModalKind::Inspector)),
@@ -253,13 +303,16 @@ fn recovery_card(
 }
 
 /// 供侧栏列表渲染已置顶分区标题的样式。
-pub(super) fn pinned_header(palette: &Palette) -> gpui::Div {
+pub(super) fn pinned_header(palette: &Palette, count: usize) -> gpui::Div {
     div()
         .debug_selector(|| "sidebar-pinned-header".into())
-        .px(px(spacing::SPACE_2_PX))
-        .pt(px(spacing::SPACE_2_PX))
-        .pb(px(spacing::SPACE_1_PX))
-        .text_size(px(typography::TEXT_MICRO_PX))
-        .text_color(palette.text_tertiary)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(rhythm::GAP_INNER_PX))
+        .px(px(rhythm::GAP_INNER_PX))
+        .py(px(rhythm::GAP_TIGHT_PX))
+        .text_meta_default(palette)
         .child(crate::i18n::tr("sidebar.pinned"))
+        .child(Badge::new(count.to_string(), BadgeTone::Neutral).size(BadgeSize::Compact))
 }

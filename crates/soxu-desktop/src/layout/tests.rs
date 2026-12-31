@@ -32,8 +32,8 @@ fn preview_viewports_preserve_chrome_and_panel_width_invariants() {
 
     let min = WorkbenchGeometry::for_logical_size(360.0, 480.0);
     assert!(min.vertical_stack_matches_viewport());
-    assert_eq!(min.body_height, 402.0);
-    assert_eq!(min.canvas_available_height(112.0), 290.0);
+    assert_eq!(min.body_height, 408.0);
+    assert_eq!(min.canvas_available_height(112.0), 296.0);
 }
 
 /// 断点边界矩阵：400/640/1024 三个阈值两侧各取一点 + 极端值。

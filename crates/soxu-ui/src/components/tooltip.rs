@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui::{AppContext as _, StatefulInteractiveElement};
 
 use super::common::*;
+use crate::theme::rhythm;
 
 /// 悬停触发 Tooltip 的延迟时长（设计契约 `400ms`）。
 pub const TOOLTIP_DELAY_MS: u64 = 400;
@@ -27,20 +28,23 @@ impl Tooltip {
 impl RenderOnce for Tooltip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = state::current(cx).palette();
-        div()
-            .id(SharedString::from(format!("tooltip-{}", self.text)))
-            .px(px(8.0))
-            .py(px(4.0))
-            .max_w(px(TOOLTIP_MAX_WIDTH_PX))
-            .rounded(px(tokens::radius::RADIUS_SM_PX))
-            .bg(palette.surface_floating)
-            .shadow(crate::theme::elevation::tooltip_elevation(&palette))
-            .border_1()
-            .border_color(palette.border_strong)
-            .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-            .text_color(palette.text_primary)
-            .a11y(gpui::Role::Tooltip, self.text.clone())
-            .child(self.text)
+        // 外层透明间距壳：保证气泡与触发图标保持 8px 垂直呼吸间距。
+        div().pt(px(rhythm::GAP_INNER_PX)).child(
+            div()
+                .id(SharedString::from(format!("tooltip-{}", self.text)))
+                .px(px(rhythm::GAP_CARD_PX))
+                .py(px(rhythm::GAP_INNER_PX))
+                .max_w(px(TOOLTIP_MAX_WIDTH_PX))
+                .rounded(px(tokens::radius::RADIUS_SM_PX))
+                .bg(palette.surface_floating)
+                .shadow(crate::theme::elevation::tooltip_elevation(&palette))
+                .border_1()
+                .border_color(palette.border_strong)
+                .text_size(px(tokens::typography::TEXT_CAPTION_PX))
+                .text_color(palette.text_primary)
+                .a11y(gpui::Role::Tooltip, self.text.clone())
+                .child(self.text),
+        )
     }
 }
 

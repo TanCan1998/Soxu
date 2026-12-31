@@ -7,15 +7,16 @@ use gpui::{
     Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use soxu_protocol::{AccentPresetId, LineHeightMode, TimestampFormatMode};
-use soxu_ui::components::{Button, ButtonVariant};
+use soxu_ui::components::{Button, ButtonSize, ButtonVariant};
 use soxu_ui::text_input::{TextField, TextInputEvent};
+use soxu_ui::{TypographyExt, rhythm};
 
 use super::super::model::{accent_label, validated_accent_hex};
 use super::super::state::SettingsPatch;
 use super::{SectionCtx, chips_row, field_row, patch_handler, segmented_row, switch_row};
 use crate::shell::WorkbenchShell;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{spacing, typography};
+use crate::tokens::{radius, spacing};
 use crate::ui::state::{PanelId, WorkbenchAction};
 
 /// 强调色预设顺序，独立于自定义 Hex 输入。
@@ -75,6 +76,8 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
         Some(e2::LOCALE_HINT),
         Button::new("settings-appearance-locale-button", ctx.locale.to_owned())
             .variant(ButtonVariant::Secondary)
+            .size(ButtonSize::Pill)
+            .pill()
             .on_click(move |window, cx| {
                 chrome_locale.send(
                     WorkbenchAction::SetLocale(next_locale.to_owned()),
@@ -98,7 +101,7 @@ pub(super) fn rows(ctx: &SectionCtx<'_>) -> Vec<AnyElement> {
             e2::ACCENT_PRESET_HINT
         }),
         &accent_labels,
-        None,
+        Some(px(spacing::SPACE_8_PX * 9.0)),
         move |index, window, cx| {
             if let Some(preset) = ACCENT_ORDER.get(index).copied() {
                 chrome_accent.send(WorkbenchAction::SetAccentPreset(preset), window, cx);
@@ -286,7 +289,19 @@ impl RenderOnce for CustomAccentField {
                     .child(
                         div()
                             .debug_selector(|| "settings-accent-hex".into())
-                            .w(px(spacing::SPACE_8_PX * 3.0))
+                            .w(px(spacing::SPACE_8_PX * 4.0))
+                            .h(px(rhythm::INPUT_HEIGHT_PX))
+                            .px(px(rhythm::GAP_CARD_PX))
+                            .flex()
+                            .items_center()
+                            .rounded(px(radius::RADIUS_SM_PX))
+                            .border_1()
+                            .border_color(if !valid && !composing {
+                                self.palette.semantic_danger_border
+                            } else {
+                                self.palette.border_strong
+                            })
+                            .bg(self.palette.surface_inset)
                             .child(crate::ui::input_refresh::PlaceholderInput::new(
                                 &field,
                                 e2::ACCENT_HEX_FORMAT,
@@ -299,6 +314,8 @@ impl RenderOnce for CustomAccentField {
                             .child(
                                 Button::new("settings-accent-apply", e2::ACCENT_HEX_APPLY)
                                     .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Nav)
+                                    .pill()
                                     .disabled(!valid || composing)
                                     .on_click(move |window, cx| {
                                         if let Some(field) = weak.upgrade() {
@@ -312,7 +329,7 @@ impl RenderOnce for CustomAccentField {
                 column.child(
                     div()
                         .debug_selector(|| "settings-accent-error".into())
-                        .text_size(px(typography::TEXT_MICRO_PX))
+                        .text_meta_app(&self.palette, cx)
                         .text_color(self.palette.semantic_danger)
                         .child(e2::ACCENT_HEX_INVALID),
                 )

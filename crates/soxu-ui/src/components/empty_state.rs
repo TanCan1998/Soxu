@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::assets::Icon;
-use crate::theme::{state as theme_state, tokens};
+use crate::theme::{TypographyExt, rhythm, state as theme_state, tokens};
 
 /// 说明文案最大宽度，避免长句撑满整块面板。
 const EMPTY_STATE_MAX_WIDTH_PX: f32 = 320.0;
@@ -94,16 +94,31 @@ fn glow_divider(palette_color: gpui::Hsla) -> impl IntoElement {
 impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();
+        let typo = crate::theme::typography::current(cx);
+        let mut text_group = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(tokens::spacing::SPACE_1_5_PX))
+            .child(div().text_title(&palette, &typo).child(self.title));
+        if let Some(description) = self.description {
+            text_group = text_group.child(
+                div()
+                    .max_w(px(EMPTY_STATE_MAX_WIDTH_PX))
+                    .text_meta(&palette, &typo)
+                    .child(description),
+            );
+        }
         let mut column = div()
             .id(self.id)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(tokens::spacing::SPACE_2_PX))
+            .gap(px(rhythm::GAP_CARD_PX))
             .size_full()
             .min_h_0()
-            .px(px(tokens::spacing::SPACE_4_PX))
+            .p(px(rhythm::GAP_GROUP_PX))
             .text_center()
             .child(
                 div()
@@ -121,31 +136,17 @@ impl RenderOnce for EmptyState {
                             .render(tokens::sizing::ICON_LG_PX, palette.text_tertiary),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(tokens::typography::TEXT_TITLE_PX))
-                    .text_color(palette.text_primary)
-                    .child(self.title),
-            )
-            .child(glow_divider(palette.border_subtle));
-        if let Some(description) = self.description {
-            column = column.child(
-                div()
-                    .max_w(px(EMPTY_STATE_MAX_WIDTH_PX))
-                    .text_size(px(tokens::typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_secondary)
-                    .child(description),
-            );
-        }
+            .child(glow_divider(palette.border_subtle))
+            .child(text_group);
         if !self.actions.is_empty() {
             column = column.child(
                 div()
-                    .mt(px(tokens::spacing::SPACE_1_PX))
+                    .mt(px(rhythm::CARD_PAD_PX))
                     .flex()
                     .flex_row()
                     .flex_wrap()
                     .justify_center()
-                    .gap(px(tokens::spacing::SPACE_2_PX))
+                    .gap(px(rhythm::GAP_INNER_PX))
                     .children(self.actions),
             );
         }

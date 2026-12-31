@@ -1,11 +1,11 @@
 //! 分段控制器：等分指示条。
 
+use gpui::FontWeight;
+
 use super::common::*;
+use crate::theme::rhythm;
 
 /// 分段控制器：指示条按选中序号等分，弹簧推进由 `with_animation` 驱动。
-/// 分段控制器高度（与 32px 命中区留 2px 内边距）。
-const SEGMENTED_HEIGHT_PX: f32 = 28.0;
-
 #[derive(gpui::IntoElement)]
 pub struct Segmented {
     id: ElementId,
@@ -59,20 +59,25 @@ impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use crate::motion::{AnimationExt, SpringAnimation, SpringConfig};
         let palette = state::current(cx).palette();
+        let typo = crate::theme::typography::current(cx);
         let count = self.items.len();
         let selected = self.selected.min(count.saturating_sub(1));
-        let segment_width = self.width / count.max(1) as f32;
+        // 外框 1px 边线计入 4px 内缩量；GPUI/Taffy 的绝对定位原点位于边线内侧。
+        let inset = px(rhythm::SEGMENTED_PAD_PX - 1.0);
+        let inner_width = (self.width - px(rhythm::SEGMENTED_PAD_PX * 2.0)).max(px(0.0));
+        let segment_width = inner_width / count.max(1) as f32;
         let mut bar = div()
             .id(self.id.clone())
             .relative()
             .flex()
             .items_center()
             .w(self.width)
-            .h(px(SEGMENTED_HEIGHT_PX))
+            .h(px(rhythm::SEGMENTED_HEIGHT_PX))
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .bg(palette.surface_inset)
             .border_1()
             .border_color(palette.border_hairline)
+            .p(inset)
             .a11y(
                 gpui::Role::RadioGroup,
                 crate::labels::current(cx).segmented_aria_label.clone(),
@@ -80,23 +85,27 @@ impl RenderOnce for Segmented {
         if count == 0 {
             return bar;
         }
-        bar = bar.child(
-            div()
-                .absolute()
-                .top(px(2.0))
-                .left(px(2.0))
-                .w((segment_width - px(4.0)).max(px(0.0)))
-                .h(px(24.0))
-                .rounded(px(tokens::radius::RADIUS_SM_PX))
-                .bg(palette.surface_raised)
-                .shadow(crate::theme::elevation::segment_thumb_elevation(&palette))
-                .with_spring(
-                    "indicator",
-                    SpringAnimation::new(SpringConfig::new(400.0, 34.0, 1.0))
-                        .to(indicator_offset(selected, count, self.width)),
-                    |indicator, x| indicator.ml(x),
-                ),
-        );
+        bar =
+            bar.child(
+                div()
+                    .debug_selector(|| "segmented-thumb".into())
+                    .absolute()
+                    .top(inset)
+                    .left(inset)
+                    .w(segment_width)
+                    .h(px(rhythm::SEGMENTED_ITEM_HEIGHT_PX))
+                    .rounded(px(tokens::radius::RADIUS_SM_PX))
+                    .bg(palette.surface_raised)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .shadow(crate::theme::elevation::segment_thumb_elevation(&palette))
+                    .with_spring(
+                        "indicator",
+                        SpringAnimation::new(SpringConfig::new(400.0, 34.0, 1.0))
+                            .to(indicator_offset(selected, count, inner_width)),
+                        |indicator, x| indicator.ml(x),
+                    ),
+            );
         let group = self.id.to_string();
         let enabled: Rc<Vec<_>> = Rc::new(
             (0..count)
@@ -123,7 +132,12 @@ impl RenderOnce for Segmented {
                 .border_color(transparent_black())
                 .track_focus(&focus.clone().tab_stop(!disabled && self.change.is_some()))
                 .debug_selector(|| focused_control_selector(&focus, window))
-                .text_size(px(tokens::typography::TEXT_CAPTION_PX))
+                .text_size(typo.scaled_px(tokens::typography::TEXT_CODE_PX))
+                .font_weight(if picked {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(if picked {
                     palette.text_primary
                 } else {

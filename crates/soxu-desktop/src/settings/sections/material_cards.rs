@@ -8,38 +8,57 @@ use gpui::{
     AnyElement, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use soxu_ui::SurfaceMaterial;
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::keynav::{ActivationExt, KeyStop};
 use soxu_ui::theme::elevation;
+use soxu_ui::{SurfaceMaterial, TypographyExt, rhythm};
 
 use super::SectionCtx;
+use crate::i18n::UiTextId;
 use crate::i18n::wave_e2_text as e2;
-use crate::settings::model::{field_row, material_description, material_label};
+use crate::settings::model::{material_description, material_label};
 use crate::shell::chrome::ChromeActions;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, sizing, spacing, typography};
+use crate::tokens::{radius, sizing, spacing};
 use crate::ui::state::WorkbenchAction;
 
-/// 卡片网格宽度：两列等宽卡片（每列 ≥ 160px）并给设置行左侧文案留出宽度。
-const GRID_WIDTH_PX: f32 = spacing::SPACE_8_PX * 10.0 + spacing::SPACE_4_PX;
-/// 卡片最小列宽：`flex_basis` 决定每行两列，`flex_1` 拉伸到等宽。
-const CARD_MIN_WIDTH_PX: f32 = spacing::SPACE_8_PX * 5.0;
 /// 迷你预览宽度：两格 32px 刻度。
 const PREVIEW_WIDTH_PX: f32 = spacing::SPACE_8_PX * 2.0;
 
 /// 外观分区「表面材质」行。
 pub(super) fn row(ctx: &SectionCtx<'_>) -> AnyElement {
-    field_row(
-        e2::SETTING_MATERIAL,
-        e2::SETTING_MATERIAL,
-        Some(e2::MATERIAL_HINT),
-        MaterialCards {
+    let id = e2::SETTING_MATERIAL.ui_id();
+    let title = e2::SETTING_MATERIAL.to_string();
+    let description = e2::MATERIAL_HINT.to_string();
+    div()
+        .debug_selector(move || format!("settings:{id}"))
+        .flex()
+        .flex_col()
+        .flex_none()
+        .min_w_0()
+        .w_full()
+        .px(px(rhythm::CARD_PAD_PX))
+        .py(px(rhythm::GAP_SECTION_PX))
+        .gap(px(rhythm::GAP_CARD_PX))
+        .child(soxu_ui::a11y::described_scope(
+            title.clone(),
+            Some(description.clone().into()),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(rhythm::GAP_TIGHT_PX))
+                .child(div().text_body_strong_default(ctx.palette).child(title))
+                .child(div().text_meta_default(ctx.palette).child(description)),
+        )
+        .child(MaterialCards {
             selected: crate::preferences::ui_material(ctx.dialog.preferences().surface_material),
             base: *ctx.palette,
             chrome: ctx.chrome.clone(),
-        },
-    )
+        })
+        .child(soxu_ui::a11y::end_label_scope())
+        .into_any_element()
 }
 
 struct MaterialCardFocus {
@@ -102,12 +121,11 @@ impl RenderOnce for MaterialCards {
 
         div()
             .debug_selector(|| "settings-material-cards".into())
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_stretch()
-            .gap(px(spacing::SPACE_2_PX))
-            .w(px(GRID_WIDTH_PX))
+            .grid()
+            .grid_cols(2)
+            .gap(px(rhythm::GAP_CARD_PX))
+            .w_full()
+            .min_w_0()
             .children(cards)
     }
 }
@@ -145,11 +163,9 @@ fn material_card(
         .flex()
         .flex_col()
         .items_center()
-        .flex_1()
-        .flex_basis(px(CARD_MIN_WIDTH_PX))
         .min_w_0()
-        .gap(px(spacing::SPACE_1_PX))
-        .p(px(spacing::SPACE_2_PX))
+        .gap(px(spacing::SPACE_1_5_PX))
+        .p(px(rhythm::CARD_PAD_PX))
         .rounded(px(radius::RADIUS_MD_PX))
         .border_1()
         .border_color(if selected {
@@ -179,7 +195,7 @@ fn material_card(
                 .flex_none()
                 .w_full()
                 .text_center()
-                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_body_strong_default(&base)
                 .text_color(label_color)
                 .child(label),
         )
@@ -189,7 +205,7 @@ fn material_card(
                 .flex_none()
                 .w_full()
                 .text_center()
-                .text_size(px(typography::TEXT_MICRO_PX))
+                .text_meta_default(&base)
                 .text_color(description_color)
                 .child(description),
         )
