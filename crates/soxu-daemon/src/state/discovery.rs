@@ -1065,8 +1065,10 @@ mod catalog_tests {
             envelopes.windows(2).all(|pair| pair[0].seq < pair[1].seq),
             "事件序号必须严格递增"
         );
+        let mut snapshot_count = 0;
         for envelope in &envelopes {
             if let DaemonEvent::SnapshotSynced(snapshot) = &envelope.payload {
+                snapshot_count += 1;
                 assert!(
                     snapshot.models.contains(&route),
                     "任何高序号快照都不得倒流到旧目录"
@@ -1087,11 +1089,28 @@ mod catalog_tests {
                 );
             }
         }
+        assert!(snapshot_count >= 2, "刷新与注册快照均须落序");
         assert!(
-            envelopes
-                .last()
-                .is_some_and(|event| matches!(&event.payload, DaemonEvent::SnapshotSynced(snapshot)
-                    if !snapshot.workspaces.iter().any(|item| item.workspace_id == local.workspace_id))),
+            envelopes.iter().any(|envelope| matches!(
+                &envelope.payload,
+                DaemonEvent::SessionUpdated(session) if session.session_id == session_id
+            )),
+            "目标会话更新事件不得丢失"
+        );
+        // 会话更新与注册事务可以按任一顺序获得发布边界，最后一条事件不一定是快照。
+        let last_snapshot = envelopes
+            .iter()
+            .rev()
+            .find_map(|envelope| match &envelope.payload {
+                DaemonEvent::SnapshotSynced(snapshot) => Some(snapshot),
+                _ => None,
+            })
+            .expect("最终高序号快照");
+        assert!(
+            !last_snapshot
+                .workspaces
+                .iter()
+                .any(|item| item.workspace_id == local.workspace_id),
             "最终高序号快照必须包含已提交的注册移除"
         );
         let final_snapshot = state.snapshot().expect("最终快照");
