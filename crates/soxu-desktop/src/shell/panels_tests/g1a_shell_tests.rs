@@ -43,6 +43,12 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
         visual.simulate_resize(size(px(width), px(height)));
         visual.run_until_parked();
         if visual.debug_bounds("topbar-tools-menu").is_none() {
+            let slot = visual.debug_bounds("titlebar-tools").expect("工具坞占位");
+            let trigger = visual.debug_bounds("dock-root").expect("收起的真实工具坞");
+            assert!(
+                trigger.contains(&slot.center()),
+                "{width}: 占位中心必须命中实际触发键：slot={slot:?} trigger={trigger:?}"
+            );
             click(visual, "titlebar-tools");
             draw(visual);
         }

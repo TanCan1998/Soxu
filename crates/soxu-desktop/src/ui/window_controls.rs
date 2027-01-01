@@ -520,6 +520,15 @@ fn availability_for(window: &Window) -> WindowButtonAvailability {
     WindowButtonAvailability::resolve(controls.minimize, controls.maximize, window.is_resizable())
 }
 
+/// 布局与实际控制簇共用可用性判定；系统装饰不占用右侧宽度。
+pub(crate) fn cluster_width(window: &Window, plan: WindowChromePlan) -> f32 {
+    if !plan.draw_own_controls {
+        return 0.0;
+    }
+    let count = availability_for(window).visible_buttons().len() as f32;
+    count * sizing::WINDOW_CONTROL_WIDTH_PX + (count - 1.0).max(0.0) * sizing::WINDOW_CONTROL_GAP_PX
+}
+
 impl Render for WindowControls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme_state::current(cx).palette();

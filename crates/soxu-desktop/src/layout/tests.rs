@@ -296,6 +296,32 @@ fn titlebar_regions_stay_disjoint_from_360_to_2560() {
     }
 }
 
+/// 系统装饰不应占用自绘控制簇宽度；覆盖 macOS 78px 红绿灯与 Linux Server 装饰。
+#[test]
+fn titlebar_system_decorations_keep_real_dock_slot_aligned() {
+    for inset in [0.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX] {
+        for window_width in 360..=1280 {
+            let width = window_width as f32 - inset;
+            let layout = TitlebarLayout::for_width_with_controls(width, 0.0);
+            assert_eq!(layout.window_controls_width, 0.0);
+            assert_eq!(
+                layout.right_width,
+                layout.dock_width + chrome::DOCK_TO_CONTROLS_GAP_PX
+            );
+            assert!(
+                layout.regions_do_not_overlap(),
+                "width={window_width} inset={inset}"
+            );
+            let actual_dock_left =
+                layout.left_width + layout.left_gap + layout.search_width + layout.right_gap;
+            assert!(
+                (actual_dock_left - layout.right_cluster_left()).abs() < 0.01,
+                "width={window_width} inset={inset} 实际工具坞与浮层锚点错位"
+            );
+        }
+    }
+}
+
 /// 显隐策略：品牌 `≥640`、胶囊 `≥1024`、搜索图标键 `<640`、工具坞三键 `<400`。
 #[test]
 fn titlebar_visibility_follows_breakpoints() {

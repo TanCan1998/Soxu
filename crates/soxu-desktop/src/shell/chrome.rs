@@ -200,13 +200,16 @@ impl Render for TitlebarView {
             0.0
         };
         let window_width = window.viewport_size().width.as_f32();
-        let titlebar = TitlebarLayout::for_width((window_width - inset).max(0.0));
         let plan = WindowChromePlan::resolve(
             current_platform(),
             matches!(
                 window.window_decorations(),
                 gpui::Decorations::Client { .. }
             ),
+        );
+        let titlebar = TitlebarLayout::for_width_with_controls(
+            (window_width - inset).max(0.0),
+            window_controls::cluster_width(window, plan),
         );
         let sidebar_visible = match LayoutPlan::for_width(window_width).sidebar {
             PanelVisibility::Docked => state.sidebar_visible,

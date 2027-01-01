@@ -162,31 +162,25 @@ mod tests {
 
     #[test]
     fn dock_anchor_includes_macos_traffic_light_inset() {
-        for (window_width, inset) in [
-            (360.0_f32, 0.0_f32),
-            (520.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
-            (800.0, 0.0),
-            (800.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
-            (1280.0, 0.0),
-            (1280.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
-        ] {
-            let titlebar = TitlebarLayout::for_width((window_width - inset).max(0.0));
-            let expected = window_width
-                - (titlebar.dock_width
-                    + chrome::DOCK_TO_CONTROLS_GAP_PX
-                    + chrome::WINDOW_CONTROL_SEPARATOR_PX
-                    + chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX)
-                + chrome::TITLEBAR_BUTTON_PX;
-            let actual = dock_anchor_right_edge(&titlebar, inset);
-            assert!(
-                (actual - expected).abs() <= 0.01,
-                "width={window_width} inset={inset}: {actual} vs {expected}"
-            );
-            let placeholder_left = inset + titlebar.right_cluster_left();
-            assert!(
-                (actual - placeholder_left - chrome::TITLEBAR_BUTTON_PX).abs() <= 0.01,
-                "width={window_width} inset={inset}: 锚点须与标题栏占位按钮右缘一致"
-            );
+        let mac_inset = crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX;
+        let full_controls = chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX;
+        for (inset, controls_width) in [(0.0, full_controls), (mac_inset, 0.0), (0.0, 0.0)] {
+            for window_width in [360.0_f32, 520.0, 800.0, 1280.0] {
+                let titlebar =
+                    TitlebarLayout::for_width_with_controls(window_width - inset, controls_width);
+                assert!(titlebar.regions_do_not_overlap());
+                let expected = inset
+                    + titlebar.left_width
+                    + titlebar.left_gap
+                    + titlebar.search_width
+                    + titlebar.right_gap
+                    + chrome::TITLEBAR_BUTTON_PX;
+                let actual = dock_anchor_right_edge(&titlebar, inset);
+                assert!(
+                    (actual - expected).abs() <= 0.01,
+                    "width={window_width} inset={inset}: 锚点须与真实布局的占位按钮右缘一致：{actual} vs {expected}"
+                );
+            }
         }
     }
 }
