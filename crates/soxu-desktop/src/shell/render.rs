@@ -138,6 +138,9 @@ impl Render for WorkbenchShell {
         let right_drawer_leaving = !drawer_open && right_drawer_extent > 0.0;
         self.right_drawer_leaving = right_drawer_leaving;
         let right_drawer_mounted = drawer_open || right_drawer_leaving;
+        self.titlebar.update(cx, |titlebar, cx| {
+            titlebar.set_drawer_occluded(mount_left_drawer || right_drawer_mounted, cx);
+        });
         let inspector_width = if right_drawer_mounted {
             right_drawer_last
         } else if dock_mounted {
@@ -225,13 +228,6 @@ impl Render for WorkbenchShell {
             .px(px(0.0))
             .overflow_hidden()
             .bg(palette.surface_canvas);
-        let composer = mount_composer(
-            &self.composer,
-            ComposerGeometry::new(geometry.logical_width, &plan, left_width, right_width),
-            px(geometry.body_height),
-            soxu_ui::a11y::active(),
-            cx,
-        );
         let snapshot = self.timeline.read(cx).snapshot();
         let no_rows = snapshot.rows().is_empty()
             && snapshot.turns().is_empty()
@@ -243,19 +239,77 @@ impl Render for WorkbenchShell {
                     .as_deref()
                     .is_some_and(|id| self.runtime.has_session(id))
         });
+        let empty_canvas = (tabs_empty && (!preview_mode || no_rows)) || (known_empty && no_rows);
+        let paper_inset = if framed {
+            2.0 * (paper_gap + paper::PAPER_BORDER_PX)
+        } else {
+            0.0
+        };
+        let canvas_width =
+            (geometry.logical_width - left_width - right_width - paper_inset).max(0.0);
+        let mut composer_geometry =
+            ComposerGeometry::new(geometry.logical_width, &plan, left_width, right_width);
+        if empty_canvas {
+            // 空态独立阅读列：先扣除纸面边缘与列内边距，再由同一几何入口判定控件密度。
+            let content_width = (canvas_width.min(views::EMPTY_CANVAS_MAX_WIDTH_PX)
+                - 2.0 * views::EMPTY_CANVAS_PAD_PX)
+                .max(0.0);
+            composer_geometry = ComposerGeometry::new(
+                left_width + right_width + content_width + 2.0 * composer_geometry.gutter,
+                &plan,
+                left_width,
+                right_width,
+            );
+        }
+        let composer = mount_composer(
+            &self.composer,
+            composer_geometry,
+            px(geometry.body_height),
+            soxu_ui::a11y::active(),
+            cx,
+        );
+        // 空态画布把 Toast 放在自然滚动的阅读列里，需要显式高度上限；
+        // 常规会话画布与时间线、输入舱同处定高 flex 列，由 flex 布局按实际固定区
+        // （标签栏、子代理栏、当前输入舱高度）自然扣减可用高度并允许 Toast 收缩滚动。
+        let toast_max_height = empty_canvas.then(|| {
+            (px(geometry.body_height - paper_inset)
+                - self.composer.read(cx).cached_height()
+                - px(soxu_ui::rhythm::BAR_HEIGHT_PX + soxu_ui::rhythm::GAP_CARD_PX))
+            .max(px(0.0))
+        });
+        let toast_width = if empty_canvas {
+            composer_geometry.content_width
+        } else {
+            canvas_width
+        };
+        let toasts = if self.state.toasts.is_empty() {
+            None
+        } else {
+            self.overlay_host.update(cx, |host, cx| {
+                host.render_toasts(toast_width, toast_max_height, window, cx)
+            })
+        }
+        // 保持在画布流里的占位与输入舱上方位置，但把绘制提升到根延迟层最高优先级：
+        // 模态(70)/命令面板(80)/浮动层(95)与抽屉都在其后绘制，Toast 始终可见且可点，
+        // 同时不改动其常规流布局，避免遮住输入舱。
+        .map(|toasts| {
+            gpui::deferred(toasts)
+                .with_priority(crate::tokens::z_index::TOAST as usize)
+                .into_any_element()
+        });
         if !tabs_empty {
             canvas = canvas.child(views::render_tab_strip(
                 &self.state.tabs,
                 &palette,
                 &self.i18n,
-                (geometry.logical_width - left_width - right_width).max(0.0),
+                canvas_width,
                 window,
                 cx,
             ));
         }
-        if (tabs_empty && (!preview_mode || no_rows)) || (known_empty && no_rows) {
+        if empty_canvas {
             canvas = canvas.child(
-                views::render_empty_canvas(&palette, &self.i18n, composer, cx)
+                views::render_empty_canvas(&palette, &self.i18n, composer, toasts, cx)
                     .debug_selector(|| "centered-empty-canvas".into()),
             );
         } else {
@@ -265,6 +319,7 @@ impl Render for WorkbenchShell {
             let mut layout = div().flex_1().min_h_0().min_w_0();
             canvas = canvas
                 .child(self.timeline.clone().cached(layout.style().clone()))
+                .children(toasts)
                 .child(composer);
         }
         if framed {
@@ -320,6 +375,8 @@ impl Render for WorkbenchShell {
             body = body.child(wrapper);
         }
         root = root.child(body);
+        // 抽屉（左、右）只占据状态栏上方区域：底边与状态栏顶边相接，避免遮罩/面板侵入底梁。
+        let statusbar_height = px(crate::tokens::sizing::STATUSBAR_HEIGHT_PX);
         if mount_left_drawer {
             let mut sidebar_bounds = div().w(px(drawer_width)).h_full().flex_none();
             let sidebar_style = sidebar_bounds.style().clone();
@@ -336,9 +393,9 @@ impl Render for WorkbenchShell {
                     .occlude()
                     .absolute()
                     .top_0()
+                    .bottom(statusbar_height)
                     .left_0()
                     .w_full()
-                    .h_full()
                     .flex()
                     .flex_row()
                     .tab_group()
@@ -353,6 +410,7 @@ impl Render for WorkbenchShell {
                             .child(
                                 sidebar_bounds
                                     .id("left-drawer-panel")
+                                    .debug_selector(|| "left-drawer-panel".into())
                                     .absolute()
                                     .top_0()
                                     .right_0()
@@ -417,15 +475,16 @@ impl Render for WorkbenchShell {
                 .occlude()
                 .absolute()
                 .top_0()
+                .bottom(statusbar_height)
                 .right_0()
                 .w_full()
-                .h_full()
                 .flex()
                 .flex_row()
                 .tab_group()
                 .child(
                     div()
                         .id("right-drawer-scrim")
+                        .debug_selector(|| "right-drawer-scrim".into())
                         .flex_1()
                         .h_full()
                         .bg(scrim)

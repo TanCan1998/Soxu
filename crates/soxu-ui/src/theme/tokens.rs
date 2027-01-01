@@ -54,6 +54,8 @@ pub mod typography {
     pub const TEXT_TITLE_PX: f32 = 17.0;
     /// 源令牌 `typography.scale.display`。
     pub const TEXT_DISPLAY_PX: f32 = 22.0;
+    /// 源令牌 `typography.scale.hero`。
+    pub const TEXT_HERO_PX: f32 = 24.0;
 }
 
 /// 双模式颜色令牌。
@@ -104,11 +106,11 @@ pub mod color {
         /// 源令牌 `color.dark.interaction.windowClosePressed`。
         pub const INTERACTION_WINDOW_CLOSE_PRESSED: u32 = 0xb02a1b;
         /// 源令牌 `color.dark.text.primary`。
-        pub const TEXT_PRIMARY: u32 = 0xececec;
+        pub const TEXT_PRIMARY: u32 = 0xf3f4f6;
         /// 源令牌 `color.dark.text.secondary`。
-        pub const TEXT_SECONDARY: u32 = 0xb4b4b4;
+        pub const TEXT_SECONDARY: u32 = 0xd1d5db;
         /// 源令牌 `color.dark.text.tertiary`。
-        pub const TEXT_TERTIARY: u32 = 0x8e8e8e;
+        pub const TEXT_TERTIARY: u32 = 0x8b949e;
         /// 源令牌 `color.dark.text.ghost`。
         pub const TEXT_GHOST: u32 = 0x5e5e5e;
         /// 源令牌 `color.dark.text.code`。
@@ -270,11 +272,11 @@ pub mod color {
         /// 源令牌 `color.light.interaction.windowClosePressed`。
         pub const INTERACTION_WINDOW_CLOSE_PRESSED: u32 = 0xb02a1b;
         /// 源令牌 `color.light.text.primary`。
-        pub const TEXT_PRIMARY: u32 = 0x0d0d0d;
+        pub const TEXT_PRIMARY: u32 = 0x171717;
         /// 源令牌 `color.light.text.secondary`。
-        pub const TEXT_SECONDARY: u32 = 0x5d5d5d;
+        pub const TEXT_SECONDARY: u32 = 0x374151;
         /// 源令牌 `color.light.text.tertiary`。
-        pub const TEXT_TERTIARY: u32 = 0x757575;
+        pub const TEXT_TERTIARY: u32 = 0x6b7280;
         /// 源令牌 `color.light.text.ghost`。
         pub const TEXT_GHOST: u32 = 0x9b9b9b;
         /// 源令牌 `color.light.text.code`。
@@ -473,9 +475,9 @@ pub mod layout {
 /// 组件几何尺寸（含 44 / 48 触控热区）。
 pub mod sizing {
     /// 源令牌 `sizing.titlebarHeight`。
-    pub const TITLEBAR_HEIGHT_PX: f32 = 48.0;
+    pub const TITLEBAR_HEIGHT_PX: f32 = 42.0;
     /// 源令牌 `sizing.tabbarHeight`。
-    pub const TABBAR_HEIGHT_PX: f32 = 40.0;
+    pub const TABBAR_HEIGHT_PX: f32 = 42.0;
     /// 源令牌 `sizing.subagentBarHeight`。
     pub const SUBAGENT_BAR_HEIGHT_PX: f32 = 32.0;
     /// 源令牌 `sizing.statusbarHeight`。
@@ -517,7 +519,7 @@ pub mod sizing {
     /// 源令牌 `sizing.windowControlWidth`。
     pub const WINDOW_CONTROL_WIDTH_PX: f32 = 46.0;
     /// 源令牌 `sizing.windowControlHeight`。
-    pub const WINDOW_CONTROL_HEIGHT_PX: f32 = 48.0;
+    pub const WINDOW_CONTROL_HEIGHT_PX: f32 = 42.0;
     /// 源令牌 `sizing.windowControlGlyph`。
     pub const WINDOW_CONTROL_GLYPH_PX: f32 = 12.0;
     /// 源令牌 `sizing.windowControlGap`。

@@ -431,3 +431,223 @@ fn pairing_reconnect_ignores_previous_connection_result(cx: &mut TestAppContext)
         })
         .expect("settle new connection offer");
 }
+
+#[gpui::test]
+fn pairing_modal_small_viewports_stack_with_margin_and_visible_scroll(cx: &mut TestAppContext) {
+    let (handle, mut next) = mount(cx);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(DaemonUpdate::Status(online()), window, cx);
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+        })
+        .expect("打开配对弹窗");
+    let request = next().expect("连接态打开配对弹窗应申请载荷");
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.apply_daemon_update(
+                response(request, fixture_offer(PairingTransportMode::LanDirect)),
+                window,
+                cx,
+            );
+        })
+        .expect("应用真实配对载荷");
+
+    // 小视口矩阵：面板留出 ≥20px 边距，纵向堆叠且内容不横向溢出。
+    for (width, height) in [(800.0_f32, 480.0_f32), (640.0, 480.0), (800.0, 400.0)] {
+        visual.simulate_resize(gpui::size(px(width), px(height)));
+        draw(visual);
+        let label = format!("{width}x{height}");
+        let panel = visual
+            .debug_bounds("soxu-dialog-panel")
+            .unwrap_or_else(|| panic!("{label} 弹窗面板缺失"));
+        assert!(
+            panel.left().as_f32() >= 19.5 && panel.top().as_f32() >= 19.5,
+            "{label} 弹窗必须与视口左上边缘留出清晰边距：{panel:?}"
+        );
+        assert!(
+            panel.right().as_f32() <= width - 19.5 && panel.bottom().as_f32() <= height - 19.5,
+            "{label} 弹窗必须与视口右下边缘留出清晰边距：{panel:?}"
+        );
+        let offer = visual
+            .debug_bounds("pairing-offer-card")
+            .unwrap_or_else(|| panic!("{label} 扫码卡缺失"));
+        let actions = visual
+            .debug_bounds("pairing-actions")
+            .unwrap_or_else(|| panic!("{label} 操作栏缺失"));
+        assert!(
+            actions.top().as_f32() >= offer.bottom().as_f32() - 0.5,
+            "{label} 高度不足时应纵向堆叠：offer={offer:?} actions={actions:?}"
+        );
+        assert!(
+            offer.left() >= panel.left() && offer.right() <= panel.right(),
+            "{label} 扫码卡不得水平溢出弹窗"
+        );
+        let scroll = visual
+            .debug_bounds("pairing-scroll")
+            .unwrap_or_else(|| panic!("{label} 滚动区缺失"));
+        assert!(
+            scroll.bottom() <= panel.bottom() + px(0.5),
+            "{label} 滚动区必须落在弹窗内：scroll={scroll:?} panel={panel:?}"
+        );
+        assert_scroll_clear_of_track(visual, &label);
+    }
+
+    // 800×480：纵向堆叠内容超出一屏，滚动后所有关键元素都能完整看到。
+    visual.simulate_resize(gpui::size(px(800.0), px(480.0)));
+    draw(visual);
+    assert_scroll_clear_of_track(visual, "800x480");
+    let scroll = visual.debug_bounds("pairing-scroll").expect("滚动区");
+    let actions = visual.debug_bounds("pairing-actions").expect("操作栏");
+    assert!(
+        actions.bottom() > scroll.bottom() + px(1.0),
+        "800×480 下内容应超出首屏形成可滚动区域：actions={actions:?} scroll={scroll:?}"
+    );
+    let pointer = scroll.center();
+    visual.simulate_mouse_move(pointer, None, gpui::Modifiers::none());
+    let targets = [
+        ("pairing-qr-matrix", "二维码"),
+        ("pairing-code", "配对码"),
+        ("pairing-countdown-ring", "倒计时环"),
+        ("pairing-offer-details", "载荷与提示说明"),
+        ("pairing-url-box", "载荷地址"),
+        ("pairing-regenerate", "重新生成"),
+        ("pairing-submit", "提交配对请求"),
+    ];
+    for (selector, name) in targets {
+        let mut revealed = false;
+        for _ in 0..16 {
+            draw(visual);
+            let area = visual.debug_bounds("pairing-scroll").expect("滚动区");
+            let target = visual
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("800×480 下 {name} 缺失"));
+            if target.top() >= area.top() - px(0.5) && target.bottom() <= area.bottom() + px(0.5) {
+                revealed = true;
+                break;
+            }
+            let delta = if target.bottom() > area.bottom() {
+                -(target.bottom() - area.bottom() + px(12.0))
+            } else {
+                target.top() - area.top() + px(12.0)
+            };
+            visual.simulate_event(gpui::ScrollEvent {
+                position: pointer,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), delta)),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            draw(visual);
+        }
+        let area = visual.debug_bounds("pairing-scroll").expect("滚动区");
+        let target = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("800×480 下 {name} 缺失"));
+        assert!(
+            revealed,
+            "800×480 下 {name} 应可滚动到完整可见：target={target:?} area={area:?}"
+        );
+        assert!(
+            target.left() >= area.left() - px(0.5) && target.right() <= area.right() + px(0.5),
+            "800×480 下 {name} 不得水平越界：target={target:?} area={area:?}"
+        );
+        if selector == "pairing-countdown-ring" {
+            assert!(
+                target.size.height >= px(55.0),
+                "倒计时环必须完整显示，实际高度 {}",
+                target.size.height
+            );
+        }
+        if selector == "pairing-qr-matrix" {
+            assert!(
+                target.size.width >= px(120.0) && target.size.height >= px(120.0),
+                "二维码区必须完整显示：{target:?}"
+            );
+        }
+    }
+
+    // 宽窗 1280×720 保持双栏：操作栏位于扫码卡右侧且顶部对齐。
+    visual.simulate_resize(gpui::size(px(1280.0), px(720.0)));
+    draw(visual);
+    let panel = visual.debug_bounds("soxu-dialog-panel").expect("宽窗面板");
+    assert!(
+        panel.left().as_f32() >= 19.5
+            && panel.top().as_f32() >= 19.5
+            && panel.right().as_f32() <= 1280.0 - 19.5
+            && panel.bottom().as_f32() <= 720.0 - 19.5,
+        "1280×720 弹窗应在视口内留出边距：{panel:?}"
+    );
+    let offer = visual
+        .debug_bounds("pairing-offer-card")
+        .expect("宽窗扫码卡");
+    let actions = visual.debug_bounds("pairing-actions").expect("宽窗操作栏");
+    assert!(
+        actions.left() >= offer.right() + px(19.0),
+        "1280×720 应保持双栏横向排布：offer={offer:?} actions={actions:?}"
+    );
+    assert!(
+        (offer.top() - actions.top()).abs() <= px(1.0),
+        "双栏顶部应对齐：offer={offer:?} actions={actions:?}"
+    );
+    assert_scroll_clear_of_track(visual, "1280x720");
+    let scroll = visual.debug_bounds("pairing-scroll").expect("宽窗滚动视口");
+    assert!(
+        actions.right() <= scroll.right(),
+        "右列不得越入滚动条轨道区域：actions={actions:?} scroll={scroll:?}"
+    );
+    assert!(
+        actions.size.width >= px(280.0),
+        "右列在留出滚动条间隙后不得被挤压：actions={actions:?}"
+    );
+    // 输入提示独占整行排在提交按钮下方：1280×720 双栏下必须单行完整显示
+    // （12px × 1.5 行高 = 18px），不得折成单字孤行或越出右列。
+    let hint = visual
+        .debug_bounds("pairing-input-hint")
+        .expect("宽窗输入提示缺失");
+    assert!(
+        hint.size.height.as_f32() <= 20.0,
+        "1280×720 双栏下输入提示必须单行完整显示，当前高度 {}：{hint:?}",
+        hint.size.height.as_f32()
+    );
+    assert!(
+        hint.left() >= actions.left() - px(0.5)
+            && hint.right() <= actions.right() + px(0.5)
+            && hint.top() >= actions.top() - px(0.5)
+            && hint.bottom() <= actions.bottom() + px(0.5),
+        "输入提示必须完整落在右列内：hint={hint:?} actions={actions:?}"
+    );
+    assert!(
+        (hint.size.width - actions.size.width).abs() <= px(1.0),
+        "输入提示应独占右列整行宽度：hint={hint:?} actions={actions:?}"
+    );
+}
+
+/// 常亮滚动条不得覆盖滚动内容：内容（视口与内容盒）右缘均须停在轨道左缘左侧并保留净距。
+fn assert_scroll_clear_of_track(visual: &mut VisualTestContext, label: &str) {
+    let viewport = visual
+        .debug_bounds("pairing-scroll")
+        .unwrap_or_else(|| panic!("{label} 滚动视口缺失"));
+    let content = visual
+        .debug_bounds("pairing-scroll-content")
+        .unwrap_or_else(|| panic!("{label} 滚动内容缺失"));
+    let track = visual
+        .debug_bounds("pairing-scroll-track")
+        .unwrap_or_else(|| panic!("{label} 滚动条轨道缺失"));
+    assert!(
+        viewport.right() <= track.left(),
+        "{label} 滚动视口右缘 {} 不得进入轨道（左缘 {}）",
+        viewport.right(),
+        track.left()
+    );
+    assert!(
+        content.right() <= track.left(),
+        "{label} 滚动内容右缘 {} 不得进入轨道（左缘 {}）",
+        content.right(),
+        track.left()
+    );
+    assert!(
+        track.left() - viewport.right() >= px(1.0),
+        "{label} 滚动内容与轨道之间必须保留净距：viewport={viewport:?} track={track:?}"
+    );
+}

@@ -8,10 +8,10 @@ pub mod tokens;
 pub mod typography;
 
 pub use gpui::px;
-pub use material::{SurfaceMaterial, over_material, window_background_appearance};
+pub use material::{SurfaceMaterial, opaque_over, over_material, window_background_appearance};
 pub use palette::Palette;
 pub use state::{ThemeMode, ThemeState};
-pub use typography::TypographyConfig;
+pub use typography::{TypographyConfig, TypographyExt, rhythm};
 
 /// 将界面铬层的设计像素转换为 rem。宿主窗口的 rem 大小应为当前 UI 字号。
 ///

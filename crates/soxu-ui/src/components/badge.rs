@@ -1,6 +1,39 @@
 //! 状态徽标与状态圆点。
 
 use super::common::*;
+use crate::theme::rhythm;
+
+/// 徽标尺寸档位（方向一 · 静谧纸面）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeSize {
+    /// `24px` 高、`8px` 水平内边距：双列健康矩阵能力徽标。
+    Micro,
+    /// `26px` 高、`10px` 水平内边距：常规紧凑状态徽标（默认）。
+    #[default]
+    Compact,
+    /// `30px` 高、`12px` 水平内边距：常规胶囊标签。
+    Regular,
+}
+
+impl BadgeSize {
+    /// 徽标高度（px）。
+    pub const fn height_px(self) -> f32 {
+        match self {
+            Self::Micro => rhythm::MATRIX_BADGE_HEIGHT_PX,
+            Self::Compact => rhythm::COMPACT_PILL_HEIGHT_PX,
+            Self::Regular => rhythm::PILL_HEIGHT_PX,
+        }
+    }
+
+    /// 徽标水平内边距（px）。
+    pub const fn horizontal_padding_px(self) -> f32 {
+        match self {
+            Self::Micro => rhythm::MATRIX_BADGE_PAD_X_PX,
+            Self::Compact => rhythm::COMPACT_PILL_PAD_X_PX,
+            Self::Regular => rhythm::PILL_PAD_X_PX,
+        }
+    }
+}
 
 /// 徽标和状态点使用的语义色调。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,15 +89,23 @@ fn badge_colors(tone: BadgeTone, palette: &Palette) -> (Hsla, Hsla, Hsla) {
 pub struct Badge {
     label: SharedString,
     tone: BadgeTone,
+    size: BadgeSize,
 }
 
 impl Badge {
-    /// 以文本和语义色调创建徽标。
+    /// 以文本和语义色调创建徽标（默认 [`BadgeSize::Compact`]）。
     pub fn new(label: impl Into<SharedString>, tone: BadgeTone) -> Self {
         Self {
             label: label.into(),
             tone,
+            size: BadgeSize::default(),
         }
+    }
+
+    /// 设置徽标尺寸档位。
+    pub fn size(mut self, size: BadgeSize) -> Self {
+        self.size = size;
+        self
     }
 }
 
@@ -74,13 +115,16 @@ impl RenderOnce for Badge {
         let (bg, border, color) = badge_colors(self.tone, &palette);
         div()
             .id(SharedString::from(format!("badge-{}", self.label)))
-            .px(px(6.0))
-            .py(px(tokens::spacing::SPACE_HALF_PX))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(self.size.height_px()))
+            .px(px(self.size.horizontal_padding_px()))
             .rounded_full()
             .border_1()
             .border_color(border)
             .bg(bg)
-            .text_size(px(tokens::typography::TEXT_MICRO_PX))
+            .text_size(px(tokens::typography::TEXT_CAPTION_PX))
             .text_color(color)
             .whitespace_nowrap()
             .child(self.label)
@@ -169,5 +213,16 @@ mod tests {
             assert_eq!(neutral_border, palette.border_subtle);
             assert_eq!(neutral_fg, palette.text_secondary);
         }
+    }
+
+    #[test]
+    fn badge_sizes_match_rhythm_tokens_with_compact_default() {
+        assert_eq!(BadgeSize::default(), BadgeSize::Compact);
+        assert_eq!(BadgeSize::Micro.height_px(), 24.0);
+        assert_eq!(BadgeSize::Micro.horizontal_padding_px(), 8.0);
+        assert_eq!(BadgeSize::Compact.height_px(), 26.0);
+        assert_eq!(BadgeSize::Compact.horizontal_padding_px(), 10.0);
+        assert_eq!(BadgeSize::Regular.height_px(), 30.0);
+        assert_eq!(BadgeSize::Regular.horizontal_padding_px(), 12.0);
     }
 }

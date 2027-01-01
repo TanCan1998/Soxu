@@ -7,7 +7,7 @@ use gpui::{
     Div, ElementId, ParentElement, Role, SharedString, Stateful, Styled, div, prelude::*, px,
 };
 use soxu_protocol::{ActiveTurnBehavior, SessionTelemetryStats, TurnLifecycleState};
-use soxu_ui::Icon;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::keys::activate_control;
 use super::render::ViewSnapshot;
@@ -17,7 +17,7 @@ use crate::composer::spec;
 use crate::composer::stats::{self, FooterReadout, UsageRing};
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, spacing};
 
 impl ComposerView {
     /// 底部遥测微脚条：`1px` hairline + 快捷键提示 + 三色圆环 + 速率/费用读数。
@@ -55,12 +55,15 @@ impl ComposerView {
             .items_center()
             .justify_between()
             .gap(px(spacing::SPACE_2_PX))
-            .px(px(spacing::SPACE_3_PX))
-            .py(px(spacing::SPACE_1_5_PX))
+            .px(px(if snap.geometry.content_width < 348.0 {
+                rhythm::GAP_INNER_PX
+            } else {
+                rhythm::CARD_PAD_PX
+            }))
+            .py(px(rhythm::GAP_TIGHT_PX))
             .border_t_1()
             .border_color(palette.border_hairline)
-            .text_size(px(typography::TEXT_MICRO_PX))
-            .text_color(palette.text_tertiary)
+            .text_meta_app(palette, cx)
             .child(left)
             .child(self.stats_control(
                 &snap.stats,

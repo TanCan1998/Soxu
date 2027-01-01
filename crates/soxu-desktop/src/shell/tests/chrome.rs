@@ -239,7 +239,7 @@ fn sidebar_row_height_follows_interface_density_setting(cx: &mut gpui::TestAppCo
     let compact = visual
         .debug_bounds("tree-row:project:density")
         .expect("紧凑档项目行");
-    assert_eq!(compact.size.height, px(38.0), "含副标题的紧凑档双行 38px");
+    assert_eq!(compact.size.height, px(44.0), "含副标题的紧凑档双行 44px");
 
     window
         .update(cx, |shell, window, cx| {
@@ -253,8 +253,8 @@ fn sidebar_row_height_follows_interface_density_setting(cx: &mut gpui::TestAppCo
         .expect("舒适档项目行");
     assert_eq!(
         comfortable.size.height,
-        px(42.0),
-        "含副标题的舒适档双行 42px"
+        px(52.0),
+        "含副标题的舒适档双行 52px"
     );
 
     window
@@ -267,7 +267,7 @@ fn sidebar_row_height_follows_interface_density_setting(cx: &mut gpui::TestAppCo
     let restored = visual
         .debug_bounds("tree-row:project:density")
         .expect("恢复后的项目行");
-    assert_eq!(restored.size.height, px(38.0), "切回紧凑档恢复 38px");
+    assert_eq!(restored.size.height, px(44.0), "切回紧凑档恢复 44px");
 }
 
 #[gpui::test]

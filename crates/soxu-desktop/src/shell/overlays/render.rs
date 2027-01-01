@@ -5,10 +5,10 @@ use gpui::{
     Context, Div, Entity, Focusable, IntoElement, ParentElement, Render, SharedString, Styled,
     Window, div, prelude::*, px,
 };
-use soxu_ui::Icon;
 use soxu_ui::a11y::A11yExt;
 use soxu_ui::components::{Dialog, IconButton, Sheet, SheetSide};
 use soxu_ui::text_input::TextField;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::{
     ChromeActions, Layer, ModalKind, OverlayHost, Palette, PaletteState, ToastHost,
@@ -70,10 +70,16 @@ impl Render for OverlayHost {
                                 diagnostics_supported: self.context.diagnostics,
                                 devices: &self.context.devices,
                             },
+                            cx,
                         )),
                 ),
                 Layer::Modal(kind, pairing) => {
                     let mut dialog = Dialog::new("workbench-modal")
+                        .padding(px(if *kind == ModalKind::Pairing {
+                            rhythm::MODAL_PAD_LG_PX
+                        } else {
+                            rhythm::MODAL_PAD_PX
+                        }))
                         .open(open)
                         .on_dismiss(self.actions.control(WorkbenchAction::CloseModal));
                     if pairing.is_some() {
@@ -81,7 +87,7 @@ impl Render for OverlayHost {
                     }
                     let body = match kind {
                         ModalKind::Inspector => {
-                            inspector::render(&self.inspector, &self.context, &palette, &hooks)
+                            inspector::render(&self.inspector, &self.context, &palette, &hooks, cx)
                         }
                         ModalKind::Pairing => pairing::render(
                             pairing.as_ref(),
@@ -90,6 +96,7 @@ impl Render for OverlayHost {
                             &self.context,
                             &palette,
                             &hooks,
+                            cx,
                         ),
                         ModalKind::Commit => commit::render(
                             &self.commit,
@@ -115,6 +122,7 @@ impl Render for OverlayHost {
                         &palette,
                         &self.actions,
                         viewport,
+                        cx,
                     )))
                 }
                 Layer::Onboarding => {
@@ -136,19 +144,39 @@ impl Render for OverlayHost {
                         .width(crate::tokens::layout::SIDEBAR_MAX_PX)
                         .aria_label(e2::INBOX_TITLE)
                         .on_dismiss(self.actions.control(WorkbenchAction::ToggleInbox))
-                        .pane(inbox::render(&self.inbox, &self.context, &palette, &hooks)),
+                        .pane(inbox::render(
+                            &self.inbox,
+                            &self.context,
+                            &palette,
+                            &hooks,
+                            cx,
+                        )),
                 ),
             };
         }
-        container.when(!self.toasts.is_empty(), |container| {
-            container.child(
-                ToastHost {
-                    messages: &self.toasts,
-                    actions: &self.actions,
-                    viewport_width: viewport.width.as_f32(),
-                }
-                .render(window, cx),
-            )
+        container
+    }
+}
+
+impl OverlayHost {
+    /// Toast 动效状态仍由同一宿主提供，但渲染节点在主画布中自然占位；
+    /// 绘制层级由主画布把返回节点包进 `deferred(...).with_priority(TOAST)` 提升到最上层。
+    pub(in crate::shell) fn render_toasts(
+        &self,
+        canvas_width: f32,
+        max_height: Option<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        (!self.toasts.is_empty()).then(|| {
+            ToastHost {
+                messages: &self.toasts,
+                actions: &self.actions,
+                viewport_width: canvas_width,
+                max_height,
+            }
+            .render(window, cx)
+            .into_any_element()
         })
     }
 }
@@ -160,16 +188,23 @@ fn render_modal_frame(
     palette: &Palette,
     actions: &ChromeActions,
     viewport: gpui::Size<gpui::Pixels>,
+    cx: &gpui::App,
 ) -> gpui::Div {
     let max_height = kind
         .max_height_vh()
         .map(|vh| viewport.height * (vh / 100.0));
+    // 配对弹窗按视口收窄，保证左右各留清晰边距；其余模态保持定宽。
+    let width = if kind == ModalKind::Pairing {
+        pairing::modal_content_width(viewport.width.as_f32())
+    } else {
+        kind.width_px()
+    };
     div()
         .debug_selector(|| "soxu-modal-frame".into())
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_3_PX))
-        .w(px(kind.width_px()))
+        .gap(px(rhythm::GAP_SECTION_PX))
+        .w(px(width))
         .max_w_full()
         .when_some(max_height, |card, height| card.max_h(height))
         .text_color(palette.text_primary)
@@ -180,11 +215,7 @@ fn render_modal_frame(
                 .items_center()
                 .justify_between()
                 .flex_none()
-                .child(
-                    div()
-                        .text_size(px(typography::TEXT_TITLE_PX))
-                        .child(kind.label()),
-                )
+                .child(div().text_title_app(palette, cx).child(kind.label()))
                 .child(
                     IconButton::new("modal-close", Icon::X, e2::MODAL_CLOSE)
                         .on_click(actions.control(WorkbenchAction::CloseModal)),

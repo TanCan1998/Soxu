@@ -5,14 +5,14 @@ use gpui::{
     point, px,
 };
 use soxu_ui::components::{Button, ButtonSize, ButtonVariant, HoverExpandDock};
-use soxu_ui::{Icon, Palette, sp};
+use soxu_ui::{Icon, Palette, rhythm};
 
 use super::{ChromeActions, TitlebarLabels};
 use crate::layout::chrome;
 use crate::layout::{Breakpoint, TitlebarLayout};
 use crate::modals::ModalKind;
 use crate::settings::SettingsSection;
-use crate::tokens::{radius, sizing, spacing, z_index};
+use crate::tokens::{radius, sizing, z_index};
 use crate::ui::state::WorkbenchAction;
 
 /// 触发键在窗口坐标系中的右缘：标题栏布局按 `width - inset` 计算，锚点必须补回
@@ -21,7 +21,7 @@ fn dock_anchor_right_edge(titlebar: &TitlebarLayout, inset: f32) -> f32 {
     inset + titlebar.right_cluster_left() + chrome::TITLEBAR_BUTTON_PX
 }
 
-/// 工具坞锚点纵坐标：触发键在 48px 标题栏内垂直居中（`(48 - 32) / 2 = 8px`）。
+/// 工具坞锚点纵坐标：触发键在 42px 标题栏内垂直居中（`(42 - 32) / 2 = 5px`）。
 fn dock_anchor_top() -> f32 {
     (sizing::TITLEBAR_HEIGHT_PX - chrome::TITLEBAR_BUTTON_PX) / 2.0
 }
@@ -33,17 +33,36 @@ pub(super) fn dock(
     compact: bool,
     titlebar: &TitlebarLayout,
     inset: f32,
+    drawer_occluded: bool,
 ) -> impl IntoElement {
+    // 抽屉挂载期间只在正常标题栏层保留静态图标；不创建可命中、可聚焦或延迟绘制的工具坞。
+    let slot = div()
+        .debug_selector(|| "titlebar-tools".into())
+        .relative()
+        .flex_none()
+        .size(px(chrome::TITLEBAR_BUTTON_PX));
+    if drawer_occluded {
+        return slot
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::LayoutGrid.render(16.0, palette.text_secondary));
+    }
     let [route, schedules, pair, history, commit] = labels.entries.clone();
     let route_actions = actions.clone();
     let schedule_actions = actions.clone();
     let history_actions = actions.clone();
     let wide = titlebar.breakpoint == Breakpoint::Wide;
     let entry = |id: &'static str, label: gpui::SharedString, icon: Icon| {
-        Button::new(id, label)
+        let button = Button::new(id, label)
             .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Sm)
-            .leading(icon)
+            .size(ButtonSize::Md)
+            .leading(icon);
+        if wide {
+            button
+        } else {
+            button.align_left().full_width()
+        }
     };
     let mut panel = div()
         .id("topbar-tools-menu")
@@ -51,16 +70,21 @@ pub(super) fn dock(
         .flex()
         .occlude()
         .flex_none()
-        .p(sp(spacing::SPACE_1_PX))
+        .px(px(rhythm::GAP_INNER_PX))
+        .gap(px(rhythm::GAP_TIGHT_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .border_1()
-        .border_color(palette.border_subtle)
-        .bg(palette.surface_floating);
+        .border_color(palette.border_strong)
+        .bg(palette.surface_floating)
+        .shadow(soxu_ui::theme::elevation::float_elevation(palette));
     panel = if wide {
-        panel.flex_row()
+        panel.flex_row().items_center().h(px(rhythm::BAR_HEIGHT_PX))
     } else {
         // pages/01 §1.2：`< 1024px` 悬停工具坞转为下拉胶囊浮层。
-        panel.flex_col().w(px(chrome::SEARCH_WIDTH_REGULAR_PX))
+        panel
+            .flex_col()
+            .py(px(rhythm::GAP_TIGHT_PX))
+            .w(px(chrome::SEARCH_WIDTH_REGULAR_PX))
     };
     let panel = panel
         .child(div().debug_selector(|| "dock-entry-route".into()).child(
@@ -103,27 +127,22 @@ pub(super) fn dock(
             entry("tb-theme-compact", labels.theme.clone(), Icon::Monitor)
                 .on_click(actions.control(WorkbenchAction::CycleTheme))
         }));
-    // 延迟绘制并锚定在触发键右缘：宽屏向左横展、窄屏向下展开，控制簇始终不被覆盖。
+    // 两档均从触发键下方展开：延迟绘制脱离标题栏布局，不遮挡搜索输入。
     let right_edge = dock_anchor_right_edge(titlebar, inset);
     let top = dock_anchor_top();
-    let dock =
-        HoverExpandDock::new("tb-tools", Icon::LayoutGrid, labels.tools.clone()).child(panel);
-    let dock = if wide { dock } else { dock.panel_below() };
-    div()
-        .debug_selector(|| "titlebar-tools".into())
-        .relative()
-        .flex_none()
-        .size(px(chrome::TITLEBAR_BUTTON_PX))
-        .child(
-            deferred(
-                anchored()
-                    .anchor(Anchor::TopRight)
-                    .position(point(px(right_edge), px(top)))
-                    .snap_to_window_with_margin(px(spacing::SPACE_2_PX))
-                    .child(dock),
-            )
-            .with_priority(z_index::POPOVER as usize),
+    let dock = HoverExpandDock::new("tb-tools", Icon::LayoutGrid, labels.tools.clone())
+        .panel_below()
+        .child(panel);
+    slot.child(
+        deferred(
+            anchored()
+                .anchor(Anchor::TopRight)
+                .position(point(px(right_edge), px(top)))
+                .snap_to_window_with_margin(px(rhythm::GAP_TIGHT_PX))
+                .child(dock),
         )
+        .with_priority(z_index::POPOVER as usize),
+    )
 }
 
 #[cfg(test)]
@@ -133,7 +152,7 @@ mod tests {
     /// macOS 红绿灯左内边距必须计入锚点，且不同 `inset` 下右缘仍与窗口控制簇预留区一致。
     #[test]
     fn dock_anchor_top_centers_trigger_inside_titlebar() {
-        assert_eq!(dock_anchor_top(), 8.0);
+        assert_eq!(dock_anchor_top(), 5.0);
         assert_eq!(
             dock_anchor_top() + chrome::TITLEBAR_BUTTON_PX,
             crate::tokens::sizing::TITLEBAR_HEIGHT_PX - dock_anchor_top(),
@@ -143,29 +162,25 @@ mod tests {
 
     #[test]
     fn dock_anchor_includes_macos_traffic_light_inset() {
-        for (window_width, inset) in [
-            (800.0_f32, 0.0_f32),
-            (800.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
-            (1280.0, 0.0),
-            (1280.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX),
-        ] {
-            let titlebar = TitlebarLayout::for_width((window_width - inset).max(0.0));
-            let expected = window_width
-                - (chrome::TOOL_DOCK_WIDTH_PX
-                    + chrome::DOCK_TO_CONTROLS_GAP_PX
-                    + chrome::WINDOW_CONTROL_SEPARATOR_PX
-                    + chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX)
-                + chrome::TITLEBAR_BUTTON_PX;
-            let actual = dock_anchor_right_edge(&titlebar, inset);
-            assert!(
-                (actual - expected).abs() <= 0.01,
-                "width={window_width} inset={inset}: {actual} vs {expected}"
-            );
-            let placeholder_left = inset + titlebar.right_cluster_left();
-            assert!(
-                (actual - placeholder_left - chrome::TITLEBAR_BUTTON_PX).abs() <= 0.01,
-                "width={window_width} inset={inset}: 锚点须与标题栏占位按钮右缘一致"
-            );
+        let mac_inset = crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX;
+        let full_controls = chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX;
+        for (inset, controls_width) in [(0.0, full_controls), (mac_inset, 0.0), (0.0, 0.0)] {
+            for window_width in [360.0_f32, 520.0, 800.0, 1280.0] {
+                let titlebar =
+                    TitlebarLayout::for_width_with_controls(window_width - inset, controls_width);
+                assert!(titlebar.regions_do_not_overlap());
+                let expected = inset
+                    + titlebar.left_width
+                    + titlebar.left_gap
+                    + titlebar.search_width
+                    + titlebar.right_gap
+                    + chrome::TITLEBAR_BUTTON_PX;
+                let actual = dock_anchor_right_edge(&titlebar, inset);
+                assert!(
+                    (actual - expected).abs() <= 0.01,
+                    "width={window_width} inset={inset}: 锚点须与真实布局的占位按钮右缘一致：{actual} vs {expected}"
+                );
+            }
         }
     }
 }

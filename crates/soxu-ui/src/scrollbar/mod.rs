@@ -33,6 +33,8 @@ const THUMB_WIDTH: f32 = 5.0;
 const THUMB_WIDTH_ACTIVE: f32 = 8.0;
 const THUMB_MIN: f32 = 28.0;
 const TRACK_INSET: f32 = 2.0;
+/// 常亮滚动条独占的右侧间隙：轨道宽 + 2px 净距，内容右缘不进入轨道区域。
+const PINNED_GUTTER_WIDTH: f32 = TRACK_WIDTH + 2.0;
 
 /// 滚动后保持常亮的时间，以及随后淡出的时长。
 pub const HOLD: Duration = Duration::from_millis(900);
@@ -47,6 +49,8 @@ pub struct ScrollArea {
     state: Option<Rc<ScrollbarState>>,
     max_height: Option<Pixels>,
     measure: Option<gpui::AnyElement>,
+    pin_scrollbar: bool,
+    track_debug_selector: Option<&'static str>,
 }
 
 impl ScrollArea {
@@ -59,6 +63,8 @@ impl ScrollArea {
             state: None,
             max_height: None,
             measure: None,
+            pin_scrollbar: false,
+            track_debug_selector: None,
         }
     }
 
@@ -80,22 +86,37 @@ impl ScrollArea {
         self
     }
 
+    /// 内容溢出时让滚动条常亮，明确提示还有可滚动内容（首屏静态也可见）。
+    pub fn always_show_scrollbar(mut self) -> Self {
+        self.pin_scrollbar = true;
+        self
+    }
+
     /// 在与滚动内容隔离的外层测量可视区。
     pub fn measure(mut self, measure: impl IntoElement) -> Self {
         self.measure = Some(measure.into_any_element());
+        self
+    }
+
+    /// 测试观测：为滚动条轨道叠加层记录 debug selector，用于几何断言。
+    pub fn debug_track_selector(mut self, selector: &'static str) -> Self {
+        self.track_debug_selector = Some(selector);
         self
     }
 }
 
 impl gpui::RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui::{ParentElement as _, StatefulInteractiveElement as _};
+        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
         let saved = window.use_keyed_state(self.id.clone(), cx, |_, _| {
             (ScrollHandle::new(), ScrollbarState::new())
         });
         let (saved_handle, state) = saved.read(cx);
         let handle = self.handle.unwrap_or_else(|| saved_handle.clone());
         let state = self.state.as_ref().unwrap_or(state);
+        if self.pin_scrollbar {
+            state.pin_visible();
+        }
         let mut content = self.content.overflow_y_scroll().track_scroll(&handle);
         let mut viewport = gpui::div().relative().w_full().min_w_0();
         if let Some(height) = self.max_height {
@@ -104,10 +125,32 @@ impl gpui::RenderOnce for ScrollArea {
             viewport = viewport.flex_1().min_h_0().flex().flex_col();
             content = content.flex_1().min_h_0();
         }
+        let body = if self.pin_scrollbar {
+            // 常亮滚动条独占右侧间隙：内容视口收窄到轨道左侧并保留净距，
+            // 轨道/滑块不再压住内容右缘或卡片边框。未 pin 的用法布局保持不变。
+            let mut row = gpui::div().flex().flex_row().w_full().min_w_0();
+            if self.max_height.is_none() {
+                row = row.flex_1().min_h_0();
+            }
+            row.child(content.flex_1().min_w_0())
+                .child(gpui::div().flex_none().w(px(PINNED_GUTTER_WIDTH)))
+                .into_any_element()
+        } else {
+            chain_vertical(content, &handle).into_any_element()
+        };
+        let mut track_layer = gpui::div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(TRACK_WIDTH));
+        if let Some(selector) = self.track_debug_selector {
+            track_layer = track_layer.debug_selector(move || selector.to_owned());
+        }
         viewport
-            .child(chain_vertical(content, &handle))
+            .child(body)
             .children(self.measure)
-            .child(vertical(&handle, state))
+            .child(track_layer.child(vertical(&handle, state)))
     }
 }
 
@@ -119,11 +162,23 @@ pub struct ScrollbarState {
     last_scroll: Cell<Option<Instant>>,
     last_offset: Cell<Option<Pixels>>,
     fade_armed: Cell<bool>,
+    /// 常亮：内容溢出时滚动条不随停留计时淡出，作为明确的滚动可见性提示。
+    pinned: Cell<bool>,
 }
 
 impl ScrollbarState {
     pub fn new() -> Rc<Self> {
         Rc::new(Self::default())
+    }
+
+    /// 让滚动条在内容溢出时常亮（不参与淡出计时）。
+    pub fn pin_visible(&self) {
+        self.pinned.set(true);
+    }
+
+    /// 是否被要求常亮。
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.get()
     }
 
     pub fn is_grabbed(&self) -> bool {
@@ -146,6 +201,19 @@ impl ScrollbarState {
 
 /// 常亮、停留或淡出中的透明度。
 pub fn opacity(since_scroll: Option<Duration>, hovered: bool, grabbed: bool) -> f32 {
+    bar_opacity(since_scroll, hovered, grabbed, false)
+}
+
+/// 叠加常亮开关后的滚动条透明度：常亮时内容溢出即恒为 1。
+pub fn bar_opacity(
+    since_scroll: Option<Duration>,
+    hovered: bool,
+    grabbed: bool,
+    pinned: bool,
+) -> f32 {
+    if pinned {
+        return 1.0;
+    }
     if hovered || grabbed {
         return 1.0;
     }

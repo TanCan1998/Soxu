@@ -17,13 +17,14 @@ pub mod scrollbar;
 pub mod splitter;
 pub mod text_editor;
 pub mod text_input;
+pub mod text_wrap;
 pub mod theme;
 
 pub use assets::{BrandIcon, Icon, SoxuAssets};
 pub use labels::UiLabels;
 pub use theme::{
-    Palette, SurfaceMaterial, ThemeMode, ThemeState, TypographyConfig, px, sp,
-    window_background_appearance,
+    Palette, SurfaceMaterial, ThemeMode, ThemeState, TypographyConfig, TypographyExt, px, rhythm,
+    sp, window_background_appearance,
 };
 
 /// 应用级初始化：注册唯一的主题状态与排版 / 文案默认值，并装载菜单键位。

@@ -14,13 +14,15 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
-use soxu_ui::Icon;
 use soxu_ui::components::IconButton;
 use soxu_ui::sp;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 mod sidebar;
 mod statusbar;
 mod tools;
+#[cfg(test)]
+pub(crate) use sidebar::sidebar_surface;
 pub(super) use sidebar::{PanelSlide, SidebarInbox, SidebarSlide, SidebarView};
 pub(super) use statusbar::{StatusbarState, StatusbarView};
 
@@ -129,6 +131,7 @@ pub(super) struct TitlebarView {
     focus: ShellFocusHandles,
     controls: Entity<WindowControls>,
     theme_focus: FocusHandle,
+    drawer_occluded: bool,
     state: Option<TitlebarState>,
     _activation: Subscription,
 }
@@ -146,6 +149,7 @@ impl TitlebarView {
             focus,
             controls,
             theme_focus: cx.focus_handle(),
+            drawer_occluded: false,
             state: None,
             _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         }
@@ -159,6 +163,17 @@ impl TitlebarView {
     #[cfg(test)]
     pub(in crate::shell) fn displayed_labels(&self) -> Option<&TitlebarLabels> {
         self.state.as_ref().map(|state| &state.labels)
+    }
+
+    /// 以抽屉实际挂载状态为准，含动画退场，禁止标题栏浮层越级。
+    pub(super) fn set_drawer_occluded(&mut self, occluded: bool, cx: &mut Context<Self>) {
+        if self.drawer_occluded != occluded {
+            self.drawer_occluded = occluded;
+            self.controls.update(cx, |controls, cx| {
+                controls.set_drawer_occluded(occluded, cx)
+            });
+            cx.notify();
+        }
     }
 
     pub(super) fn sync(&mut self, state: TitlebarState, cx: &mut Context<Self>) {
@@ -177,6 +192,7 @@ impl Render for TitlebarView {
             return div();
         };
         let palette = &state.palette;
+        let show_tooltips = !self.drawer_occluded;
         let mac_like = cfg!(target_os = "macos");
         let inset = if mac_like {
             layout::MACOS_TRAFFIC_LIGHTS_INSET_PX
@@ -184,13 +200,16 @@ impl Render for TitlebarView {
             0.0
         };
         let window_width = window.viewport_size().width.as_f32();
-        let titlebar = TitlebarLayout::for_width((window_width - inset).max(0.0));
         let plan = WindowChromePlan::resolve(
             current_platform(),
             matches!(
                 window.window_decorations(),
                 gpui::Decorations::Client { .. }
             ),
+        );
+        let titlebar = TitlebarLayout::for_width_with_controls(
+            (window_width - inset).max(0.0),
+            window_controls::cluster_width(window, plan),
         );
         let sidebar_visible = match LayoutPlan::for_width(window_width).sidebar {
             PanelVisibility::Docked => state.sidebar_visible,
@@ -199,6 +218,7 @@ impl Render for TitlebarView {
         let toggle_sidebar =
             IconButton::new("tb-sidebar", Icon::PanelLeft, state.labels.sidebar.clone())
                 .focus(self.focus.sidebar.clone())
+                .show_tooltip(show_tooltips)
                 .selected(sidebar_visible)
                 .on_click(self.actions.control(WorkbenchAction::ToggleSidebar));
         let brand = div()
@@ -219,8 +239,10 @@ impl Render for TitlebarView {
                 row.child(
                     div()
                         .flex_none()
+                        .debug_selector(|| "titlebar-brand".into())
                         .w(px(chrome::BRAND_WIDTH_PX))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .text_title_app(palette, _cx)
                         .child(state.brand.clone()),
                 )
             })
@@ -230,16 +252,16 @@ impl Render for TitlebarView {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .h(px(crate::theme::tokens::spacing::SPACE_6_PX))
+                        .h(px(rhythm::PILL_HEIGHT_PX))
+                        .ml(px(chrome::BRAND_CAPSULE_GAP_PX - chrome::CLUSTER_GAP_PX))
                         .min_w_0()
                         .max_w(px(chrome::CAPSULE_MAX_WIDTH_PX))
                         .rounded(px(crate::theme::tokens::radius::RADIUS_PILL_PX))
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.surface_card)
-                        .px(px(crate::theme::tokens::spacing::SPACE_2_PX))
-                        .text_size(px(crate::theme::tokens::typography::TEXT_CAPTION_PX))
-                        .text_color(palette.text_secondary)
+                        .px(px(rhythm::PILL_PAD_X_PX))
+                        .text_meta_app(palette, _cx)
                         .child(
                             div().min_w_0().truncate().child(
                                 state
@@ -258,6 +280,7 @@ impl Render for TitlebarView {
                 state.labels.search_icon.clone(),
             )
             .focus(self.focus.search_trigger.clone())
+            .show_tooltip(show_tooltips)
             .on_click(self.actions.control(WorkbenchAction::OpenSearch))
             .into_any_element()
         } else {
@@ -286,6 +309,7 @@ impl Render for TitlebarView {
             titlebar.dock_compact,
             &titlebar,
             inset,
+            self.drawer_occluded,
         );
         let theme = soxu_ui::components::IconButton::new(
             "tb-theme",
@@ -297,6 +321,7 @@ impl Render for TitlebarView {
             state.labels.theme.clone(),
         )
         .focus(self.theme_focus.clone())
+        .show_tooltip(show_tooltips)
         .on_click(self.actions.control(WorkbenchAction::CycleTheme));
         div()
             .flex()
@@ -346,17 +371,24 @@ impl Render for TitlebarView {
                             state.labels.settings.clone(),
                         )
                         .focus(self.focus.settings.clone())
+                        .show_tooltip(show_tooltips)
                         .on_click(self.actions.control(WorkbenchAction::OpenSettings)),
                     )
                     .child(
-                        IconButton::new(
-                            "tb-inspector",
-                            Icon::PanelRight,
-                            state.labels.inspector.clone(),
-                        )
-                        .focus(self.focus.inspector.clone())
-                        .selected(state.inspector_visible)
-                        .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "titlebar-inspector-toggle".into())
+                            .child(
+                                IconButton::new(
+                                    "tb-inspector",
+                                    Icon::PanelRight,
+                                    state.labels.inspector.clone(),
+                                )
+                                .focus(self.focus.inspector.clone())
+                                .show_tooltip(show_tooltips)
+                                .selected(state.inspector_visible)
+                                .on_click(self.actions.control(WorkbenchAction::ToggleInspector)),
+                            ),
                     ),
             )
             .child(window_controls::drag_slot(

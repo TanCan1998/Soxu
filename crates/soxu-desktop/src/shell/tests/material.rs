@@ -264,6 +264,23 @@ fn settings_material_cards_select_and_persist_surface_material(cx: &mut TestAppC
             "{selector} 卡片含双层迷你预览、强调点与材质说明"
         );
     }
+    // 说明文案单行回归：默认 12px × 1.5 行高为 18px，不得出现末字孤字折行（高度约 36px）。
+    for (index, selector) in [
+        "settings-material-desc:0",
+        "settings-material-desc:1",
+        "settings-material-desc:2",
+        "settings-material-desc:3",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let desc = visual.debug_bounds(selector).expect("材质说明存在");
+        assert!(
+            desc.size.height.as_f32() <= 20.0,
+            "材质说明 {index} 必须单行完整显示，当前高度 {}",
+            desc.size.height.as_f32()
+        );
+    }
     // P2-2 布局回归：2×2 等宽网格，同行卡片等高同宽，第二行位于第一行下方。
     let card0 = visual
         .debug_bounds("settings-material-card:0:false")
@@ -357,6 +374,54 @@ fn settings_material_cards_select_and_persist_surface_material(cx: &mut TestAppC
             .is_some(),
         "键盘激活后选中态迁移到云母卡片"
     );
+}
+
+/// 抽屉形态（窄窗口浮层）在全部材质与明暗下使用完全不透明的同源表面，
+/// 宽屏并排的左栏与右栏纸面浮岛保持既有材质语义不变。
+#[test]
+fn drawer_panels_use_opaque_surface_across_materials_and_themes() {
+    for material in SurfaceMaterial::ALL {
+        for dark in [true, false] {
+            let base = if dark {
+                Palette::dark()
+            } else {
+                Palette::light()
+            };
+            let palette = base.with_material(material);
+            let left_drawer = crate::shell::chrome::sidebar_surface(palette, true);
+            let right_drawer = crate::right_panel::panel_surface(&palette, true);
+            assert!(
+                (left_drawer.a - 1.0).abs() <= 1.0 / 512.0,
+                "{material:?} dark={dark} 左抽屉表面必须完全不透明，实际 alpha={}",
+                left_drawer.a
+            );
+            assert!(
+                (right_drawer.a - 1.0).abs() <= 1.0 / 512.0,
+                "{material:?} dark={dark} 右抽屉表面必须完全不透明，实际 alpha={}",
+                right_drawer.a
+            );
+            assert_eq!(
+                left_drawer, right_drawer,
+                "{material:?} dark={dark} 左右抽屉必须使用同源表面，保持一致的明度关系"
+            );
+
+            let docked_left = crate::shell::chrome::sidebar_surface(palette, false);
+            assert_eq!(
+                docked_left, palette.surface_sidebar,
+                "{material:?} dark={dark} 并排左栏必须保持原表面"
+            );
+            let docked_right = crate::right_panel::panel_surface(&palette, false);
+            let expected = if material == SurfaceMaterial::Solid {
+                palette.surface_sidebar
+            } else {
+                palette.surface_card
+            };
+            assert_eq!(
+                docked_right, expected,
+                "{material:?} dark={dark} 并排右栏必须保持既有表面语义"
+            );
+        }
+    }
 }
 
 #[gpui::test]

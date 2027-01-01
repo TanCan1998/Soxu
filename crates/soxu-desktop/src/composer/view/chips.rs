@@ -126,6 +126,7 @@ impl ComposerView {
             .px(px(spacing::SPACE_2_PX))
             .pt(px(spacing::SPACE_1_5_PX));
 
+        let typo = soxu_ui::theme::typography::current(cx);
         for (index, row) in rows.iter().enumerate() {
             let toggle = row.toggle;
             let focus = self.focus_for(format!("handoff-scope:{toggle:?}"), cx);
@@ -134,9 +135,10 @@ impl ComposerView {
                 format!("{} · {}", row.label, row.mark),
                 true,
                 palette,
+                cx,
             )
             .h(px(spec::CHIP_HEIGHT_PX))
-            .text_size(px(typography::TEXT_MICRO_PX))
+            .text_size(typo.scaled_px(typography::TEXT_MICRO_PX))
             .border_color(if row.enabled {
                 with_alpha(palette.semantic_handoff, 0.48)
             } else {
@@ -184,6 +186,7 @@ impl ComposerView {
             changes.pill_label(),
             true,
             palette,
+            cx,
         )
         .rounded(px(radius::RADIUS_PILL_PX))
         .bg(palette.surface_floating)

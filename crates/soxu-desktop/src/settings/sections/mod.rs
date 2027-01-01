@@ -14,7 +14,8 @@ use gpui::{
     AnyElement, App, IntoElement, ParentElement, Pixels, Styled, WeakEntity, Window, div, px,
 };
 use soxu_protocol::{EnvironmentDiagnostics, PairedDeviceSummary};
-use soxu_ui::components::{Button, ButtonVariant, SettingRow};
+use soxu_ui::components::{Button, ButtonSize, ButtonVariant, SettingRow};
+use soxu_ui::rhythm;
 
 use super::model::{SettingsSection, field_row};
 use super::state::{FontPicker, SettingsDialog, SettingsPatch};
@@ -22,7 +23,6 @@ use crate::i18n::{LocalizedStr, UiTextId};
 use crate::shell::chrome::ChromeActions;
 use crate::shell::{Load, WorkbenchShell};
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::spacing;
 use crate::ui::state::Density;
 
 /// 分区渲染上下文（全部只读 + 两条动作通道）。
@@ -52,6 +52,8 @@ pub(super) struct SectionCtx<'a> {
     pub(super) devices: &'a [PairedDeviceSummary],
     /// 当帧色板。
     pub(super) palette: &'a Palette,
+    /// 当帧视口宽度（逻辑 px）：用于推导受控折行的可用行宽。
+    pub(super) viewport_width_px: f32,
 }
 
 /// 把一条偏好补丁包装成点击处理器。
@@ -197,7 +199,7 @@ pub(super) fn chips_row<L: AsRef<str> + Copy>(
         .flex_row()
         .flex_wrap()
         .when_some(max_width, |group, width| group.max_w(width))
-        .gap(px(spacing::SPACE_1_PX));
+        .gap(px(rhythm::GAP_INNER_PX));
     for (index, &(label, selected)) in labels.iter().enumerate() {
         let handler = on_click.clone();
         group = group.child(
@@ -211,6 +213,8 @@ pub(super) fn chips_row<L: AsRef<str> + Copy>(
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .size(ButtonSize::Pill)
+                        .pill()
                         .on_click(move |window, cx| handler(index, window, cx)),
                 ),
         );

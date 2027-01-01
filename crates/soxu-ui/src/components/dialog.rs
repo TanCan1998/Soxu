@@ -8,8 +8,8 @@ use crate::motion::{Presence, PresenceClock};
 pub const DIALOG_ENTER_MS: u64 = 220;
 /// 退场时长。
 pub const DIALOG_EXIT_MS: u64 = 150;
-/// 默认外框内边距（`20px`）。
-pub const DIALOG_DEFAULT_PADDING_PX: f32 = 20.0;
+/// 默认外框内边距（`20px`，与 `rhythm::MODAL_PAD_PX` 同源）。
+pub const DIALOG_DEFAULT_PADDING_PX: f32 = crate::theme::rhythm::MODAL_PAD_PX;
 /// 入场起始微缩放比例。
 pub const DIALOG_MIN_SCALE: f32 = 0.97;
 /// 入场起始微位移（px）。

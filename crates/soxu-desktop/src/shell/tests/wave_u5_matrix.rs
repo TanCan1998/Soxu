@@ -176,6 +176,19 @@ fn assert_geometry(
         !overlaps(sidebar_toggle, search_slot) && !overlaps(search_slot, tools),
         "{label} Titlebar 三区不得重叠：toggle={sidebar_toggle:?} search={search_slot:?} tools={tools:?}"
     );
+    // 品牌名「Soxu」在 ≥640px 档必须单行显示（17px × 1.4 行高约 23.8px），
+    // 不得因预留宽度不足折成两行（折行高度约 47.6px）。
+    if let Some(brand) = visual.debug_bounds("titlebar-brand") {
+        assert!(
+            brand.size.height.as_f32() <= 26.0,
+            "{label} 品牌名必须单行显示，当前高度 {}",
+            brand.size.height.as_f32()
+        );
+        assert!(
+            brand.right().as_f32() <= search_slot.left().as_f32() + 0.5,
+            "{label} 品牌名不得侵入搜索槽：brand={brand:?} search={search_slot:?}"
+        );
+    }
 
     // Statusbar：刷新、设备与路由入口完整落在 30px 底梁内且互不重叠。
     let refresh = visual
@@ -384,7 +397,11 @@ fn open_and_verify_drawers(
         .unwrap_or_else(|| panic!("{label}: 窄视口左抽屉未落位"));
     assert_within(viewport, drawer, &format!("{label} left-drawer"));
     assert_close(drawer.size.width, width, &format!("{label} 左抽屉宽"));
-    assert_close(drawer.size.height, height, &format!("{label} 左抽屉高"));
+    assert_close(
+        drawer.size.height,
+        height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX,
+        &format!("{label} 左抽屉高（扣除状态栏）"),
+    );
     let clip = visual
         .debug_bounds("left-drawer-clip")
         .unwrap_or_else(|| panic!("{label}: 左抽屉裁切区缺失"));
@@ -419,7 +436,11 @@ fn open_and_verify_drawers(
         .unwrap_or_else(|| panic!("{label}: 窄视口右抽屉未落位"));
     assert_within(viewport, drawer, &format!("{label} right-drawer"));
     assert_close(drawer.size.width, width, &format!("{label} 右抽屉宽"));
-    assert_close(drawer.size.height, height, &format!("{label} 右抽屉高"));
+    assert_close(
+        drawer.size.height,
+        height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX,
+        &format!("{label} 右抽屉高（扣除状态栏）"),
+    );
     let clip = visual
         .debug_bounds("right-drawer-clip")
         .unwrap_or_else(|| panic!("{label}: 右抽屉裁切区缺失"));
@@ -436,8 +457,8 @@ fn open_and_verify_drawers(
     );
     assert_close(
         right_panel.bottom(),
-        height,
-        &format!("{label} 抽屉内右栏底到视口"),
+        height - crate::tokens::sizing::STATUSBAR_HEIGHT_PX,
+        &format!("{label} 抽屉内右栏底到状态栏上沿"),
     );
     window
         .update(cx, |shell, window, cx| {

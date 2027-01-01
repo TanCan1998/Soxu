@@ -28,7 +28,7 @@ mod toast;
 mod tooltip;
 mod tree_row;
 
-pub use self::badge::{Badge, BadgeTone, StatusDot};
+pub use self::badge::{Badge, BadgeSize, BadgeTone, StatusDot};
 pub use self::button::{Button, ButtonSize, ButtonVariant};
 pub use self::card::Card;
 pub use self::checkbox::Checkbox;

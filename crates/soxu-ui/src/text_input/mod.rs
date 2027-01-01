@@ -8,8 +8,9 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 use gpui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Render, Role, ShapedLine, SharedString, StatefulInteractiveElement, Styled, TextAlign,
-    TextRun, UTF16Selection, Window, canvas, div, fill, font, point, px, size,
+    Pixels, Render, Role, ShapedLine, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, font, point, px,
+    size,
 };
 
 use crate::{
@@ -25,6 +26,15 @@ pub use model::{TextModel, byte_index_of_utf16, utf16_index_of_byte, utf16_len};
 
 /// 光标竖线宽度（亚像素宽度保证高 DPI 下不断线）。
 const CARET_WIDTH_PX: f32 = 1.5;
+
+/// 插入符与占位首字之间的水平净距（px）。
+const CARET_PLACEHOLDER_GAP_PX: f32 = 2.5;
+
+/// 聚焦且为空时，占位文案相对文本绘制原点需要让出的左偏移（插入符宽 + 净距）。
+///
+/// 供桌面端占位叠加层与 [`TextField`] 内部的占位绘制共用，保证两者原点一致且在
+/// 聚焦空态下插入符不压住占位首字；未聚焦时偏移为 0，与输入文本起点对齐。
+pub const FOCUSED_PLACEHOLDER_INSET_PX: f32 = CARET_WIDTH_PX + CARET_PLACEHOLDER_GAP_PX;
 
 /// 单行输入事件：组合期绝不派发 `Submitted` / `Cancelled`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +65,8 @@ pub struct TextField {
     shaped: Option<(Hsla, SharedString, ShapedLine)>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     scroll_x: Rc<Cell<Pixels>>,
+    /// 焦点进入/离开时通知观察者（桌面端占位层据此更新空态左偏移）。
+    focus_subscriptions: Option<(Subscription, Subscription)>,
 }
 
 impl EventEmitter<TextInputEvent> for TextField {}
@@ -76,7 +88,13 @@ impl TextField {
             shaped: None,
             bounds: Rc::default(),
             scroll_x: Rc::default(),
+            focus_subscriptions: None,
         }
+    }
+
+    /// 当前是否持有键盘焦点。
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
     }
 
     /// 返回当前文档的只读模型。
@@ -306,6 +324,12 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = state::current(cx).palette();
         let ui_family = crate::theme::typography::current(cx).ui_family;
+        if self.focus_subscriptions.is_none() {
+            let handle = self.focus.clone();
+            let on_focus = cx.on_focus(&handle, window, |_, _, cx| cx.notify());
+            let on_blur = cx.on_blur(&handle, window, |_, _, cx| cx.notify());
+            self.focus_subscriptions = Some((on_focus, on_blur));
+        }
         let focused = self.focus.is_focused(window);
         let font_size = px(self.font_size);
         let (display, color) = if self.model.is_empty() {
@@ -454,8 +478,15 @@ impl Render for TextField {
                                     palette.text_primary,
                                 );
                             }
+                            // 聚焦空态：占位文案让出插入符宽度与净距，避免插入符压住首字；
+                            // 未聚焦或已有文本时与文本绘制原点保持一致。
+                            let paint_origin = if focused && empty {
+                                origin + point(px(FOCUSED_PLACEHOLDER_INSET_PX), px(0.0))
+                            } else {
+                                origin
+                            };
                             let _ = line.paint(
-                                origin,
+                                paint_origin,
                                 bounds.size.height,
                                 TextAlign::Left,
                                 None,

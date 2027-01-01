@@ -192,7 +192,6 @@ fn locale_switch_refreshes_mounted_surfaces_and_preserves_state(cx: &mut gpui::T
     for (locale, simplified_check) in [("en-US", false), ("zh-TW", true)] {
         window
             .update(cx, |shell, window, cx| {
-                let overlay_before = soxu_ui::redraw::renders(shell.overlay_host.entity_id());
                 let composer_before = soxu_ui::redraw::renders(shell.composer.entity_id());
                 let timeline_before = soxu_ui::redraw::renders(shell.timeline.entity_id());
                 let right_before = soxu_ui::redraw::renders(shell.right_panel.entity_id());
@@ -296,8 +295,7 @@ fn locale_switch_refreshes_mounted_surfaces_and_preserves_state(cx: &mut gpui::T
 
                 // 视图实际进入重绘队列（在窗口帧推进后可观测）。
                 assert!(
-                    soxu_ui::redraw::renders(shell.overlay_host.entity_id()) >= overlay_before
-                        && soxu_ui::redraw::renders(shell.composer.entity_id()) >= composer_before
+                    soxu_ui::redraw::renders(shell.composer.entity_id()) >= composer_before
                         && soxu_ui::redraw::renders(shell.timeline.entity_id()) >= timeline_before
                         && soxu_ui::redraw::renders(shell.right_panel.entity_id()) >= right_before
                         && soxu_ui::redraw::renders(shell.sidebar.entity_id()) >= sidebar_before
@@ -307,10 +305,18 @@ fn locale_switch_refreshes_mounted_surfaces_and_preserves_state(cx: &mut gpui::T
         cx.run_until_parked();
         window
             .update(cx, |shell, _, cx| {
-                // 每个本地化面在切换后确实重绘过；覆盖层/时间线/输入舱增量可观测。
+                // 每个本地化面在切换后确实重绘过；时间线/输入舱增量可观测。
                 assert!(soxu_ui::redraw::renders(shell.composer.entity_id()) > 0);
                 assert!(soxu_ui::redraw::renders(shell.timeline.entity_id()) > 0);
-                assert!(soxu_ui::redraw::renders(shell.overlay_host.entity_id()) > 0);
+                // 本夹具只有 Toast 没有模态/抽屉：Toast 随主画布重绘，不再挂载整窗浮层宿主。
+                assert!(
+                    !shell.overlay_host.read(cx).is_visible(),
+                    "仅 Toast 时不得挂载空 deferred 浮层宿主"
+                );
+                assert!(
+                    soxu_ui::redraw::renders(cx.entity_id()) > 0,
+                    "主画布根视图必须已重绘并承载本地化后的 Toast"
+                );
 
                 let expected_title = expected(locale, QUICK_CHAT);
                 let actual_title = sidebar_quick_chat_label(shell);

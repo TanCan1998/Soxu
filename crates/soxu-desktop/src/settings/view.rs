@@ -6,9 +6,9 @@ use gpui::{
     prelude::*, px,
 };
 use soxu_protocol::{EnvironmentDiagnostics, PairedDeviceSummary};
-use soxu_ui::Icon;
 use soxu_ui::components::{Button, ButtonSize, ButtonVariant, IconButton};
 use soxu_ui::text_input::TextField;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::model::{SettingsGeometry, SettingsLayout, SettingsSection};
 use super::sections::{self, SectionCtx};
@@ -17,7 +17,7 @@ use crate::shell::chrome::ChromeActions;
 use crate::shell::{Load, WorkbenchShell};
 use crate::theme::gpui_colors::Palette;
 use crate::theme::theme_state::ThemeMode;
-use crate::tokens::{radius, sizing, spacing, typography};
+use crate::tokens::{radius, sizing, spacing};
 use crate::ui::state::{Density, WorkbenchAction};
 
 /// 设置面板的渲染钩子：既有动作通道 + 壳层 RPC 通道 + 只读快照。
@@ -44,6 +44,7 @@ pub(crate) fn render_interactive(
     palette: &Palette,
     viewport: Size<Pixels>,
     hooks: &SettingsHooks<'_>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let geometry = SettingsGeometry::for_window(viewport.width.as_f32());
     let narrow = geometry.layout == SettingsLayout::MobileDrawer;
@@ -75,8 +76,9 @@ pub(crate) fn render_interactive(
         diagnostics_supported: hooks.diagnostics_supported,
         devices: hooks.devices,
         palette,
+        viewport_width_px: viewport.width.as_f32(),
     };
-    let panel = render_section_panel(section, section_padding, palette, &ctx);
+    let panel = render_section_panel(section, section_padding, palette, &ctx, cx);
     let available_width =
         (viewport.width - px(spacing::SPACE_8_PX + spacing::SPACE_2_PX)).max(px(0.0));
     let available_height =
@@ -124,8 +126,8 @@ fn render_nav(
         .id("settings-navigation")
         .flex()
         .flex_none()
-        .gap(px(spacing::SPACE_1_PX))
-        .p(px(spacing::SPACE_2_PX))
+        .gap(px(rhythm::GAP_TIGHT_PX))
+        .p(px(rhythm::GAP_INNER_PX))
         .bg(palette.surface_sidebar)
         .when(narrow, |rail| rail.flex_row().w_full().overflow_x_scroll())
         .when(!narrow, |rail| {
@@ -144,7 +146,7 @@ fn render_nav(
             } else {
                 ButtonVariant::Ghost
             })
-            .size(ButtonSize::Md)
+            .size(ButtonSize::Nav)
             .align_left()
             .leading(section_icon(item));
             let button = if narrow { button } else { button.full_width() };
@@ -161,6 +163,7 @@ fn render_section_panel(
     section_padding: Pixels,
     palette: &Palette,
     ctx: &SectionCtx<'_>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let mut panel = div()
         .id("settings-section")
@@ -170,13 +173,15 @@ fn render_section_panel(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .gap(px(spacing::SPACE_3_PX))
         .overflow_y_scroll()
         .p(section_padding)
+        .pb(px(rhythm::SCROLL_BOTTOM_PAD_PX))
         .child(
             div()
+                .debug_selector(|| "settings-section-title".into())
                 .flex_none()
-                .text_size(px(typography::TEXT_TITLE_PX))
+                .mb(px(rhythm::CARD_PAD_PX))
+                .text_title_app(palette, cx)
                 .child(section.label()),
         );
     let rows = sections::render(section, ctx);

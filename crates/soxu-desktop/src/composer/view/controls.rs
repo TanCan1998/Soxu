@@ -8,8 +8,8 @@ use gpui::{
     Div, ElementId, Hsla, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px,
 };
 use soxu_protocol::{PermissionTone, TurnLifecycleState};
-use soxu_ui::Icon;
 use soxu_ui::components::TooltipExt;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::keys::activate_control;
 use super::render::ViewSnapshot;
@@ -37,8 +37,12 @@ impl ComposerView {
             .items_center()
             .justify_between()
             .gap(px(spacing::SPACE_2_PX))
-            .px(px(spacing::SPACE_3_PX))
-            .pb(px(spacing::SPACE_2_PX))
+            .px(px(if snap.geometry.content_width < 348.0 {
+                rhythm::GAP_INNER_PX
+            } else {
+                rhythm::CARD_PAD_PX
+            }))
+            .pb(px(rhythm::GAP_CARD_PX))
             .debug_selector(|| "composer-control-row".into())
             .child(left)
             .child(right)
@@ -94,7 +98,7 @@ impl ComposerView {
             .h(px(spec::CONTROL_HEIGHT_PX))
             .px(px(spacing::SPACE_1_5_PX))
             .justify_center()
-            .rounded(px(radius::RADIUS_SM_PX))
+            .rounded_full()
             .border_1()
             .border_color(hsla_transparent())
             .cursor(if permission_enabled {
@@ -102,7 +106,7 @@ impl ComposerView {
             } else {
                 gpui::CursorStyle::Arrow
             })
-            .text_size(px(typography::TEXT_CAPTION_PX))
+            .text_meta_app(palette, cx)
             .text_color(permission_color)
             // 按输入舱宽度收掉文字，热区不参与挤压。
             .flex_none()
@@ -339,9 +343,16 @@ pub(crate) fn button_base(
     label: impl Into<gpui::SharedString>,
     enabled: bool,
     palette: &Palette,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     let label = label.into();
     button_shell(id, label.clone(), enabled, palette)
-        .px(px(spacing::SPACE_2_PX))
+        .px(px(rhythm::PILL_PAD_X_PX))
+        .text_meta_app(palette, cx)
+        .text_color(if enabled {
+            palette.text_secondary
+        } else {
+            palette.action_disabled_fg
+        })
         .child(label)
 }

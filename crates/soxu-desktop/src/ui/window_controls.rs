@@ -300,6 +300,7 @@ pub fn click_is_stationary(dx: f32, dy: f32) -> bool {
 pub struct WindowControls {
     pointer: PointerState,
     maximized: bool,
+    drawer_occluded: bool,
     focus_min: FocusHandle,
     focus_max: FocusHandle,
     focus_close: FocusHandle,
@@ -328,10 +329,19 @@ impl WindowControls {
         Self {
             pointer: PointerState::default(),
             maximized,
+            drawer_occluded: false,
             focus_min: cx.focus_handle(),
             focus_max: cx.focus_handle(),
             focus_close: cx.focus_handle(),
             _subscriptions: [bounds_observer, activation],
+        }
+    }
+
+    /// 抽屉覆盖标题栏时停止注册窗口控制键的提示。
+    pub(crate) fn set_drawer_occluded(&mut self, occluded: bool, cx: &mut Context<Self>) {
+        if self.drawer_occluded != occluded {
+            self.drawer_occluded = occluded;
+            cx.notify();
         }
     }
 
@@ -483,9 +493,15 @@ impl WindowControls {
             }));
         }
 
-        element
-            .tooltip_show_delay(TOOLTIP_DELAY)
-            .tooltip(move |_window, cx| tooltip_view(tooltip_label.clone(), tooltip_palette, cx))
+        if self.drawer_occluded {
+            element
+        } else {
+            element
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(move |_window, cx| {
+                    tooltip_view(tooltip_label.clone(), tooltip_palette, cx)
+                })
+        }
     }
 }
 
@@ -502,6 +518,15 @@ fn activate(button: WindowButton, window: &mut Window) {
 fn availability_for(window: &Window) -> WindowButtonAvailability {
     let controls = window.window_controls();
     WindowButtonAvailability::resolve(controls.minimize, controls.maximize, window.is_resizable())
+}
+
+/// 布局与实际控制簇共用可用性判定；系统装饰不占用右侧宽度。
+pub(crate) fn cluster_width(window: &Window, plan: WindowChromePlan) -> f32 {
+    if !plan.draw_own_controls {
+        return 0.0;
+    }
+    let count = availability_for(window).visible_buttons().len() as f32;
+    count * sizing::WINDOW_CONTROL_WIDTH_PX + (count - 1.0).max(0.0) * sizing::WINDOW_CONTROL_GAP_PX
 }
 
 impl Render for WindowControls {

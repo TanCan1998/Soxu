@@ -32,8 +32,8 @@ fn preview_viewports_preserve_chrome_and_panel_width_invariants() {
 
     let min = WorkbenchGeometry::for_logical_size(360.0, 480.0);
     assert!(min.vertical_stack_matches_viewport());
-    assert_eq!(min.body_height, 402.0);
-    assert_eq!(min.canvas_available_height(112.0), 290.0);
+    assert_eq!(min.body_height, 408.0);
+    assert_eq!(min.canvas_available_height(112.0), 296.0);
 }
 
 /// 断点边界矩阵：400/640/1024 三个阈值两侧各取一点 + 极端值。
@@ -293,6 +293,32 @@ fn titlebar_regions_stay_disjoint_from_360_to_2560() {
             "宽度 {width} 右簇未贴右"
         );
         width += 1.0;
+    }
+}
+
+/// 系统装饰不应占用自绘控制簇宽度；覆盖 macOS 78px 红绿灯与 Linux Server 装饰。
+#[test]
+fn titlebar_system_decorations_keep_real_dock_slot_aligned() {
+    for inset in [0.0, crate::tokens::layout::MACOS_TRAFFIC_LIGHTS_INSET_PX] {
+        for window_width in 360..=1280 {
+            let width = window_width as f32 - inset;
+            let layout = TitlebarLayout::for_width_with_controls(width, 0.0);
+            assert_eq!(layout.window_controls_width, 0.0);
+            assert_eq!(
+                layout.right_width,
+                layout.dock_width + chrome::DOCK_TO_CONTROLS_GAP_PX
+            );
+            assert!(
+                layout.regions_do_not_overlap(),
+                "width={window_width} inset={inset}"
+            );
+            let actual_dock_left =
+                layout.left_width + layout.left_gap + layout.search_width + layout.right_gap;
+            assert!(
+                (actual_dock_left - layout.right_cluster_left()).abs() < 0.01,
+                "width={window_width} inset={inset} 实际工具坞与浮层锚点错位"
+            );
+        }
     }
 }
 

@@ -142,10 +142,17 @@ pub const TAB_BASIS_PX: f32 = 196.0;
 pub const TAB_MIN_WIDTH_PX: f32 = 116.0;
 /// 单页签最大宽度。
 pub const TAB_MAX_WIDTH_PX: f32 = 220.0;
-/// 页签条高度（`pages/01` §三：`40px`）。
-pub const TAB_STRIP_HEIGHT_PX: f32 = 40.0;
+/// 页签条高度，与工作台栏高同源。
+pub const TAB_STRIP_HEIGHT_PX: f32 = soxu_ui::rhythm::BAR_HEIGHT_PX;
 /// 右侧 `+` 新建按钮占宽（固定在滚动容器之外）。
 pub const NEW_TAB_BUTTON_PX: f32 = 32.0;
+/// 右侧固定操作组内收件箱 / 历史图标键的独立热区边长。
+pub const TAB_FIXED_ACTION_PX: f32 = 28.0;
+/// 右侧固定操作组内子项间距。
+pub const TAB_FIXED_ACTION_GAP_PX: f32 = 6.0;
+/// 右侧固定操作组总占宽：`+`（32）+ 2 ×（28 + 6）。
+pub const TAB_FIXED_ACTIONS_WIDTH_PX: f32 =
+    NEW_TAB_BUTTON_PX + 2.0 * (TAB_FIXED_ACTION_PX + TAB_FIXED_ACTION_GAP_PX);
 
 /// 会话页签集合。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -337,7 +344,7 @@ impl SessionTabs {
         changed
     }
 
-    /// 页签条几何：给定可用宽度（已扣除右侧 `+` 按钮与内边距）。
+    /// 页签条几何：给定可用宽度（已扣除右侧固定操作组与内边距）。
     ///
     /// 规则与 `pages/01` §三一致：先按 `basis 196` 均分；均分后小于 `min 116` 时
     /// 改为按最小宽横向滚动；均分后大于 `max 220` 时钳制到 `max`。
@@ -350,7 +357,7 @@ impl SessionTabs {
                 scrollable: false,
             };
         }
-        let available = (available_width - NEW_TAB_BUTTON_PX).max(0.0);
+        let available = (available_width - TAB_FIXED_ACTIONS_WIDTH_PX).max(0.0);
         let count_f = count as f32;
         let even = (available / count_f).clamp(TAB_MIN_WIDTH_PX, TAB_MAX_WIDTH_PX);
         let content_width = even * count_f;

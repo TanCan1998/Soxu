@@ -9,11 +9,12 @@
 //!   选中/禁用来自 [`WorkbenchState`]，不靠样式猜测。
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    Styled, Window, canvas, div, fill, point, px, size,
+    App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
+    px, size,
 };
-use soxu_ui::components::{Button, ButtonVariant};
-use soxu_ui::{BrandIcon, Icon as IconName};
+use soxu_ui::components::{Button, ButtonSize, ButtonVariant};
+use soxu_ui::{BrandIcon, Icon as IconName, TypographyExt, rhythm};
 
 use crate::daemon::DaemonStatus;
 use crate::focus::FocusLayer;
@@ -21,7 +22,7 @@ use crate::i18n::{I18n, MsgKey};
 use crate::layout::PanelVisibility;
 use crate::search;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{sizing, spacing, typography};
+use crate::tokens::spacing;
 use crate::ui::state::{ActionContext, PanelId, WorkbenchAction, WorkbenchState};
 use crate::ui::tabs::{TabCloseOutcome, TabStatus};
 use crate::ui::tree::{SidebarRow, SidebarTree, TreeStatus};
@@ -29,7 +30,8 @@ use soxu_ui::text_input::TextField;
 
 pub use crate::ui::tab_strip::render_tab_strip;
 
-const EMPTY_CANVAS_GLOW_WIDTH_PX: f32 = 240.0;
+pub(crate) const EMPTY_CANVAS_MAX_WIDTH_PX: f32 = 720.0;
+pub(crate) const EMPTY_CANVAS_PAD_PX: f32 = rhythm::GAP_GROUP_PX;
 
 /// 壳层对视图暴露的最小能力（渲染函数只依赖这条接口，便于测试替身）。
 pub trait WorkbenchHost: 'static + Render {
@@ -103,6 +105,7 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
     palette: &Palette,
     i18n: &I18n,
     composer: impl IntoElement,
+    toasts: Option<gpui::AnyElement>,
     cx: &mut Context<V>,
 ) -> Div {
     let actions = [
@@ -129,6 +132,8 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
         let shell = cx.weak_entity();
         Button::new(id, i18n.msg(key))
             .variant(ButtonVariant::Secondary)
+            .size(ButtonSize::Nav)
+            .pill()
             .leading(icon)
             .on_click(move |window, cx| {
                 let _ = shell.update(cx, |shell, cx| {
@@ -174,46 +179,71 @@ pub fn render_empty_canvas<V: WorkbenchHost>(
         .flex_col()
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .items_center()
-        .justify_center()
-        .gap(px(spacing::SPACE_3_PX))
         .child(dots.absolute().inset_0())
-        .child(BrandIcon::Soxu.render_in(sizing::TITLEBAR_HEIGHT_PX, palette))
         .child(
             div()
-                .text_size(soxu_ui::theme::sp(typography::TEXT_DISPLAY_PX))
-                .text_color(palette.text_primary)
-                .child(i18n.msg(MsgKey::ShellPanelCanvasEmpty)),
-        )
-        .child(empty_canvas_glow(palette))
-        .child(composer)
-        .child(
-            div()
+                .id("empty-canvas-scroll")
                 .flex()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(spacing::SPACE_2_PX))
-                .children(actions),
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .items_center()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .w_full()
+                        .max_w(px(EMPTY_CANVAS_MAX_WIDTH_PX))
+                        .my_auto()
+                        .min_w_0()
+                        .px(px(EMPTY_CANVAS_PAD_PX))
+                        .py(px(rhythm::GAP_CARD_PX))
+                        .items_start()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .text_meta_app(palette, cx)
+                                        .gap(px(rhythm::GAP_INNER_PX))
+                                        .child(BrandIcon::Soxu.render_in(24.0, palette))
+                                        .child(crate::i18n::LocalizedStr::new("brand.name")),
+                                )
+                                .child(
+                                    div()
+                                        .text_hero_app(palette, cx)
+                                        .child(i18n.msg(MsgKey::ShellPanelCanvasEmpty)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .mt(px(rhythm::GAP_SECTION_PX))
+                                .children(toasts)
+                                .child(composer),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .mt(px(rhythm::GAP_GROUP_PX))
+                                .gap(px(spacing::SPACE_2_PX + spacing::SPACE_HALF_PX))
+                                .children(actions),
+                        ),
+                ),
         )
-}
-
-fn empty_canvas_glow(palette: &Palette) -> impl IntoElement {
-    let peak = palette.border_subtle;
-    let clear = gpui::Hsla { a: 0.0, ..peak };
-    let half = move |from: gpui::Hsla, to: gpui::Hsla| {
-        div().flex_1().bg(gpui::linear_gradient(
-            90.0,
-            gpui::linear_color_stop(from, 0.0),
-            gpui::linear_color_stop(to, 1.0),
-        ))
-    };
-    div()
-        .flex_none()
-        .flex()
-        .w(px(EMPTY_CANVAS_GLOW_WIDTH_PX))
-        .h(px(1.0))
-        .child(half(clear, peak))
-        .child(half(peak, clear))
 }
 /// 组装 reducer 上下文（壳层每次分发前调用）。
 #[allow(clippy::too_many_arguments)]

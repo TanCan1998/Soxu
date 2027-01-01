@@ -34,10 +34,21 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
     let handle = open_shell(cx, 800.0, 480.0);
     let visual = VisualTestContext::from_window(*handle, cx).into_mut();
     visual.run_until_parked();
-    for (width, height) in [(800.0_f32, 480.0_f32), (1280.0, 720.0)] {
+    for (width, height) in [
+        (360.0_f32, 480.0_f32),
+        (520.0, 480.0),
+        (800.0, 480.0),
+        (1280.0, 720.0),
+    ] {
         visual.simulate_resize(size(px(width), px(height)));
         visual.run_until_parked();
         if visual.debug_bounds("topbar-tools-menu").is_none() {
+            let slot = visual.debug_bounds("titlebar-tools").expect("工具坞占位");
+            let trigger = visual.debug_bounds("dock-root").expect("收起的真实工具坞");
+            assert!(
+                trigger.contains(&slot.center()),
+                "{width}: 占位中心必须命中实际触发键：slot={slot:?} trigger={trigger:?}"
+            );
             click(visual, "titlebar-tools");
             draw(visual);
         }
@@ -78,28 +89,31 @@ fn tool_dock_expands_within_viewport_and_keeps_controls_visible(cx: &mut TestApp
                 "{width}: {selector} 被视口裁切 {bounds:?}"
             );
         }
+        // 表面只由 topbar-tools-menu 单层绘制：dock 的 panel_below 包装层必须与其完全重合，
+        // 不得再带 4px 外圈、第二层背景/边框/阴影或冲突圆角。
+        let wrapper = visual
+            .debug_bounds("dock-panel")
+            .unwrap_or_else(|| panic!("{width}: dock 包装层应存在"));
+        assert!(
+            (wrapper.left() - panel.left()).abs() <= px(0.5)
+                && (wrapper.right() - panel.right()).abs() <= px(0.5)
+                && (wrapper.top() - panel.top()).abs() <= px(0.5)
+                && (wrapper.bottom() - panel.bottom()).abs() <= px(0.5),
+            "{width}: 工具坞只允许一层表面，包装层不得外扩或加内边距              wrapper={wrapper:?} panel={panel:?}"
+        );
+        let search = visual
+            .debug_bounds("titlebar-search-slot")
+            .expect("搜索槽必须保持可见");
+        assert!(
+            panel.origin.y >= px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX),
+            "{width}: 工具坞必须在标题栏下方展开 {panel:?}"
+        );
+        assert!(
+            !panel.intersects(&search),
+            "{width}: 工具坞不得遮挡搜索槽 {panel:?} / {search:?}"
+        );
         if width >= 1024.0 {
-            assert!(
-                panel.origin.y < px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX),
-                "{width}: 宽屏工具坞应在标题栏同一行向左横展 {panel:?}"
-            );
-            assert!(
-                panel.bottom() <= px(crate::tokens::sizing::TITLEBAR_HEIGHT_PX + 0.5),
-                "{width}: 宽屏工具坞横展总高不得超过标题栏，绝不向下压盖 TabStrip {panel:?}"
-            );
-            let trigger_right = px(width
-                - chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX
-                - chrome::DOCK_TO_CONTROLS_GAP_PX
-                - 1.0);
-            assert!(
-                panel.right() <= trigger_right + px(2.0) && panel.origin.x < trigger_right,
-                "{width}: 宽屏工具坞应锚定在触发键右缘并向左展开 {panel:?}"
-            );
-        } else {
-            assert!(
-                panel.origin.y >= px(40.0),
-                "{width}: 窄屏工具坞应转为触发键下方浮层 {panel:?}"
-            );
+            assert_eq!(panel.size.height, px(soxu_ui::rhythm::BAR_HEIGHT_PX));
         }
     }
 }
@@ -433,4 +447,153 @@ fn leaving_hosted_settings_blocks_splitter_until_exit_completes(cx: &mut TestApp
         press_splitter(&handle, cx, visual),
         "退场结束后分隔条应恢复可拖"
     );
+}
+
+#[gpui::test]
+fn drawer_occludes_titlebar_dock_and_stale_tooltips(cx: &mut TestAppContext) {
+    init(cx, TimelineSnapshot::default());
+    let handle = cx.open_window(size(px(800.0), px(480.0)), WorkbenchShell::new);
+    let visual = VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("激活测试窗口");
+    let clock = cx.executor();
+    let advance = |visual: &mut VisualTestContext, ms| {
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        draw(visual);
+    };
+    draw(visual);
+    let tool = visual.debug_bounds("titlebar-tools").expect("工具坞槽");
+    click(visual, "titlebar-tools");
+    advance(visual, 300);
+    assert!(
+        visual.debug_bounds("topbar-tools-menu").is_some(),
+        "工具坞初始可展开"
+    );
+    visual.simulate_keystrokes("ctrl-j");
+    draw(visual);
+    assert!(
+        visual.debug_bounds("dock-root").is_none(),
+        "入场首帧即卸载延迟工具坞"
+    );
+    advance(visual, 300);
+    // 必须选择与旧工具坞触发键真实相交的 Tab，而不是只点未覆盖区域。
+    let (selector, tab, overlap) = [
+        ("right-tab:0", RightPanelTab::Diff),
+        ("right-tab:1", RightPanelTab::Artifact),
+        ("right-tab:2", RightPanelTab::Files),
+        ("right-tab:3", RightPanelTab::Scripts),
+    ]
+    .into_iter()
+    .find_map(|(selector, tab)| {
+        let bounds = visual.debug_bounds(selector)?;
+        tool.intersects(&bounds)
+            .then(|| (selector, tab, tool.intersect(&bounds)))
+    })
+    .expect("夹具须复现旧工具坞与右栏 Tab 的重叠");
+    let other = if tab == RightPanelTab::Diff {
+        RightPanelTab::Files
+    } else {
+        RightPanelTab::Diff
+    };
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::ActivateRightPanelTab(other), window, cx)
+        })
+        .expect("切换到不同页签");
+    draw(visual);
+    visual.simulate_mouse_move(overlap.center(), None, Modifiers::none());
+    advance(visual, 500);
+    visual.simulate_click(overlap.center(), Modifiers::none());
+    draw(visual);
+    handle
+        .update(cx, |shell, _, _| {
+            assert_eq!(
+                shell.state.right_panel.active, tab,
+                "重叠点必须命中 {selector}"
+            )
+        })
+        .expect("页签实际切换");
+    assert!(visual.debug_bounds("topbar-tools-menu").is_none());
+    for _ in 0..12 {
+        visual.simulate_keystrokes("tab");
+        assert!(
+            visual.debug_bounds("dock-trigger-focused").is_none(),
+            "工具坞不能进入抽屉焦点链"
+        );
+    }
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(
+                WorkbenchAction::ToggleDrawer(OverlayKind::RightDrawer),
+                window,
+                cx,
+            )
+        })
+        .expect("关闭右抽屉");
+    advance(visual, 80);
+    assert!(visual.debug_bounds("right-drawer-leaving").is_some());
+    assert!(
+        visual.debug_bounds("dock-root").is_none(),
+        "退场仍不能抢占命中"
+    );
+    advance(visual, 300);
+    assert!(visual.debug_bounds("right-drawer-leaving").is_none());
+    visual.simulate_mouse_move(gpui::point(px(10.0), px(350.0)), None, Modifiers::none());
+    draw(visual);
+    click(visual, "titlebar-tools");
+    advance(visual, 300);
+    assert!(
+        visual.debug_bounds("topbar-tools-menu").is_some(),
+        "卸载抽屉后工具坞恢复正常展开"
+    );
+    visual.simulate_keystrokes("escape");
+    advance(visual, 300);
+
+    // 两个侧栏切换按钮的原生 tooltip 都应在打开前出现，并在抽屉挂载期间立即消失。
+    for (trigger, tooltip, shortcut, drawer) in [
+        (
+            "titlebar-sidebar-toggle",
+            "tooltip:折叠或展开左侧栏",
+            "ctrl-b",
+            "left-drawer",
+        ),
+        (
+            "titlebar-inspector-toggle",
+            "tooltip:折叠或展开右侧审阅栏",
+            "ctrl-j",
+            "right-drawer",
+        ),
+    ] {
+        let point = visual.debug_bounds(trigger).expect("标题栏按钮").center();
+        visual.simulate_mouse_move(point, None, Modifiers::none());
+        draw(visual);
+        advance(visual, 500);
+        assert!(
+            visual.debug_bounds(tooltip).is_some(),
+            "必须先真实展示标题栏提示：{tooltip}"
+        );
+        visual.simulate_keystrokes(shortcut);
+        draw(visual);
+        assert!(
+            visual.debug_bounds(tooltip).is_none(),
+            "抽屉入场即撤销已显示的标题栏提示"
+        );
+        advance(visual, 500);
+        assert!(visual.debug_bounds(drawer).is_some());
+        assert!(
+            visual.debug_bounds(tooltip).is_none(),
+            "保持悬停不得重新显示标题栏提示"
+        );
+        visual.simulate_keystrokes("escape");
+        advance(visual, 80);
+        assert!(
+            visual.debug_bounds(tooltip).is_none(),
+            "退场期间仍禁止标题栏提示"
+        );
+        advance(visual, 300);
+        assert!(visual.debug_bounds(drawer).is_none());
+        visual.simulate_mouse_move(gpui::point(px(10.0), px(350.0)), None, Modifiers::none());
+        draw(visual);
+    }
 }

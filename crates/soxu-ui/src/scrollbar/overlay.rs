@@ -10,7 +10,9 @@ use gpui::{
 
 use super::geometry::{geometry, geometry_h, offset_at};
 use super::surface::{HorizontalScrollable, Scrollable};
-use super::{HOLD, ScrollbarState, THUMB_WIDTH, THUMB_WIDTH_ACTIVE, TRACK_WIDTH, opacity};
+use super::{
+    HOLD, ScrollbarState, THUMB_WIDTH, THUMB_WIDTH_ACTIVE, TRACK_WIDTH, bar_opacity, opacity,
+};
 use crate::theme::Palette;
 
 fn wake_for_fade(state: &Rc<ScrollbarState>, view: gpui::EntityId, delay: Duration, cx: &mut App) {
@@ -75,7 +77,8 @@ where
                 .last_scroll
                 .get()
                 .map(|last| now.saturating_duration_since(last));
-            let alpha = opacity(since, bar.hovered.get(), bar.is_grabbed());
+            let pinned = bar.is_pinned();
+            let alpha = bar_opacity(since, bar.hovered.get(), bar.is_grabbed(), pinned);
             if alpha > 0.0 {
                 window.paint_quad(quad(
                     geometry.thumb,
@@ -85,7 +88,7 @@ where
                     gpui::transparent_black(),
                     BorderStyle::default(),
                 ));
-                if !active {
+                if !active && !pinned {
                     match since {
                         Some(elapsed) if elapsed < HOLD => {
                             wake_for_fade(&bar, window.current_view(), HOLD - elapsed, cx)

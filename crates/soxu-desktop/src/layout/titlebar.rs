@@ -8,7 +8,7 @@ use super::chrome;
 /// 标题栏三区布局（Issue #316 R3 修订 D5）。
 ///
 /// 三区恒等式：`L + left_gap + S + right_gap + R == W`，其中
-/// `R = D + 8 + 1 + 138`（工具坞 + 拖拽槽 + 分隔线 + 窗口控制簇）。
+/// 自绘窗口控制簇时 `R = D + 8 + 1 + 138`；系统装饰时仅保留工具坞和拖拽槽。
 ///
 /// 搜索只有两态，且这是几何必然而非实现可选：
 /// - `W ≥ W_true`：真居中，搜索中心 = `W / 2`；
@@ -25,9 +25,9 @@ pub struct TitlebarLayout {
     pub search_width: f32,
     /// 右工具坞宽度 `D`。
     pub dock_width: f32,
-    /// 窗口控制簇宽度（`3 × 46`）。
+    /// 实际自绘窗口控制簇宽度（系统装饰时为 0）。
     pub window_controls_width: f32,
-    /// 右簇总宽 `R = D + 8 + 1 + 138`。
+    /// 右簇总宽，含工具坞、拖拽槽和实际自绘控制簇及其分隔线。
     pub right_width: f32,
     /// 是否真居中（`W ≥ W_true`）。
     pub true_centered: bool,
@@ -50,7 +50,13 @@ impl TitlebarLayout {
     ///
     /// 传入宽度必须已经是逻辑像素（gpui-pre 已按 `scale_factor` 归一）。
     pub fn for_width(width: f32) -> Self {
+        Self::for_width_with_controls(width, chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX)
+    }
+
+    /// 按实际自绘控制簇宽度计算；系统装饰传 0，不再预留不存在的右侧三键。
+    pub fn for_width_with_controls(width: f32, window_controls_width: f32) -> Self {
         let width = width.max(0.0);
+        let window_controls_width = window_controls_width.max(0.0);
         let breakpoint = Breakpoint::from_width(width);
         let (
             left_width,
@@ -98,16 +104,26 @@ impl TitlebarLayout {
                 true,
             ),
         };
-        let window_controls_width = chrome::WINDOW_CONTROL_CLUSTER_WIDTH_PX;
         let right_width = dock_width
             + chrome::DOCK_TO_CONTROLS_GAP_PX
-            + chrome::WINDOW_CONTROL_SEPARATOR_PX
-            + window_controls_width;
+            + if window_controls_width > 0.0 {
+                chrome::WINDOW_CONTROL_SEPARATOR_PX + window_controls_width
+            } else {
+                0.0
+            };
 
         // 真居中可行宽度：左、右两侧各留 `SEARCH_MIN_GAP_PX` 时的最小宽度。
         let true_width = (2.0 * left_width + search_width + chrome::SEARCH_MIN_GAP_PX * 2.0)
             .max(search_width + 2.0 * right_width + chrome::SEARCH_MIN_GAP_PX * 2.0);
         let true_centered = width >= true_width;
+        // Regular 档品牌加宽到 48px 后，640–646px 区间按最小 8px 间隙收敛搜索宽度
+        // （偏好 240px → 最低 233px），避免挤压两侧拖拽槽或产生重叠。
+        let search_width = if breakpoint == Breakpoint::Regular && !true_centered {
+            let available = width - left_width - right_width - chrome::SEARCH_MIN_GAP_PX * 2.0;
+            search_width.min(available.max(0.0))
+        } else {
+            search_width
+        };
 
         let (left_gap, right_gap) = if true_centered {
             let centered_left = (width - search_width) / 2.0;
@@ -140,9 +156,16 @@ impl TitlebarLayout {
     }
 
     /// 真居中可行宽度 `W_true`（`W ≥ W_true` 时搜索中心恒为 `W / 2`）。
+    ///
+    /// 使用该断点的搜索偏好宽度计算，而非窄区间为保住 8px 间隙收敛后的实时宽度。
     pub fn true_center_width(&self) -> f32 {
-        (2.0 * self.left_width + self.search_width + chrome::SEARCH_MIN_GAP_PX * 2.0)
-            .max(self.search_width + 2.0 * self.right_width + chrome::SEARCH_MIN_GAP_PX * 2.0)
+        let preferred = match self.breakpoint {
+            Breakpoint::Wide => chrome::SEARCH_WIDTH_WIDE_PX,
+            Breakpoint::Regular => chrome::SEARCH_WIDTH_REGULAR_PX,
+            Breakpoint::Compact | Breakpoint::UltraCompact => chrome::SEARCH_WIDTH_ICON_PX,
+        };
+        (2.0 * self.left_width + preferred + chrome::SEARCH_MIN_GAP_PX * 2.0)
+            .max(preferred + 2.0 * self.right_width + chrome::SEARCH_MIN_GAP_PX * 2.0)
     }
 
     /// 搜索矩形左边界（相对标题栏原点）。

@@ -1,15 +1,16 @@
 //! 诊断浮层的启动环境变量透视与脱敏回归。
 
-use gpui::{Div, ParentElement, Styled, div, px};
+use gpui::{App, Div, ParentElement, Styled, div, px};
 
 use crate::i18n::wave_e2_text as e2;
 use crate::modals::inspector::redact_value;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, typography};
 use soxu_protocol::EnvironmentPresence;
+use soxu_ui::{TypographyExt, rhythm};
 
 /// 启动环境变量透视：只显示键名与「是否设置」，敏感键名按脱敏规则隐藏。
-pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette) -> Div {
+pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette, cx: &App) -> Div {
     let rows = [
         ("PATH", env.path),
         ("HOME", env.home),
@@ -26,14 +27,16 @@ pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette) 
     let mut block = div()
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_HALF_PX))
-        .p(px(spacing::SPACE_2_PX))
-        .rounded(px(radius::RADIUS_XS_PX))
-        .bg(palette.surface_terminal)
-        .text_size(px(typography::TEXT_MICRO_PX));
+        .gap(px(rhythm::GAP_TIGHT_PX))
+        .p(px(rhythm::CARD_PAD_PX))
+        .rounded(px(radius::RADIUS_SM_PX))
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.border_subtle);
     block = block.child(
         div()
-            .text_color(palette.text_secondary)
+            .text_meta_app(palette, cx)
+            .mb(px(rhythm::GAP_INNER_PX))
             .child(e2::ENV_PRESENCE),
     );
     for (key, present) in rows {
@@ -43,19 +46,25 @@ pub(super) fn render_env_presence(env: &EnvironmentPresence, palette: &Palette) 
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(spacing::SPACE_2_PX))
+                .gap(px(rhythm::GAP_INNER_PX))
+                .min_h(px(32.0))
+                .border_t_1()
+                .border_color(palette.border_hairline)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .font_family(typography::FONT_MONO)
+                        .text_size(px(typography::TEXT_CODE_PX))
                         .text_color(palette.text_code)
                         .child(redact_value(key, key)),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_color(palette.text_tertiary)
+                        .text_meta_app(palette, cx)
+                        .text_right()
                         .child(if present {
                             e2::ENV_PRESENT
                         } else {

@@ -199,6 +199,7 @@ impl ComposerView {
             }),
             true,
             palette,
+            cx,
         )
         .aria_expanded(more_open)
         .justify_start()

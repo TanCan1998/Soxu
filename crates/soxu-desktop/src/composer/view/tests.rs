@@ -2030,7 +2030,7 @@ fn place_overlay_keeps_panels_below_titlebar_and_above_composer() {
     assert_eq!(narrow.width, px(320.0));
     assert_eq!(narrow.x, px(240.0));
     assert_eq!(narrow.bottom, px(302.0));
-    assert_eq!(narrow.max_height, px(244.0));
+    assert_eq!(narrow.max_height, px(250.0));
     assert!(
         narrow.bottom - narrow.max_height - px(2.0) >= titlebar,
         "窄视口浮层顶部必须避开标题栏：{narrow:?}"
@@ -2045,7 +2045,7 @@ fn place_overlay_keeps_panels_below_titlebar_and_above_composer() {
     assert_eq!(desktop.width, px(320.0));
     assert_eq!(desktop.x, px(480.0));
     assert_eq!(desktop.bottom, px(522.0));
-    assert_eq!(desktop.max_height, px(464.0));
+    assert_eq!(desktop.max_height, px(470.0));
     assert!(desktop.bottom - desktop.max_height - px(2.0) >= titlebar);
 
     let ultra_narrow = place_overlay(gpui::size(px(320.0), px(480.0)), None, px(140.0), 320.0);
@@ -2388,7 +2388,7 @@ fn place_overlay_anchors_to_measured_trigger_source_not_viewport_bottom() {
     );
     assert_eq!(centered.x, px(480.0), "横向居中于输入舱所在列");
     assert_eq!(centered.bottom, px(232.0), "底边紧贴输入舱上沿上方 8px");
-    assert_eq!(centered.max_height, px(174.0));
+    assert_eq!(centered.max_height, px(180.0));
     assert!(
         centered.bottom < px(522.0),
         "空画布居中布局下浮层不得漂底：{centered:?}"

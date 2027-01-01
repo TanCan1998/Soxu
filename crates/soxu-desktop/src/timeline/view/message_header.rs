@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, Context, IntoElement, MouseButton, Pixels, Point, SharedString, Window, div, px,
 };
 use soxu_protocol::TimestampFormatMode;
+use soxu_ui::TypographyExt;
 use soxu_ui::assets::{BrandIcon, Icon};
 use soxu_ui::components::TooltipExt;
 use soxu_ui::popup::MenuItem;
@@ -364,6 +365,7 @@ pub(super) fn assistant_header(
         view.focus_for(&format!("msg-action:{row_id}:{order}"), cx)
             .is_focused(window)
     });
+    let typography = soxu_ui::theme::typography::current(cx);
     let actions = header_actions(view, row_id, palette, cx);
     let group_for_hover = group.clone();
     div()
@@ -375,8 +377,7 @@ pub(super) fn assistant_header(
         .min_w_0()
         .h(px(crate::timeline::model::ASSISTANT_HEADER_HEIGHT_PX))
         .gap(px(spacing::SPACE_2_PX))
-        .text_size(px(crate::theme::tokens::typography::TEXT_CAPTION_PX))
-        .text_color(palette.text_tertiary)
+        .text_meta(palette, &typography)
         .child(
             div()
                 .flex()
@@ -404,7 +405,7 @@ pub(super) fn assistant_header(
                     header.child(
                         div()
                             .debug_selector(move || format!("timeline-msg-time:{row_id}"))
-                            .text_color(palette.text_tertiary)
+                            .text_meta(palette, &typography)
                             .child(text),
                     )
                 })

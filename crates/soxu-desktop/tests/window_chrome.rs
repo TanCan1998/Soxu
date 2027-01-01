@@ -154,7 +154,7 @@ fn titlebar_regions_disjoint_and_cluster_intact() {
 fn titlebar_reserved_widths_match_contract() {
     let wide = TitlebarLayout::for_width(1024.0);
     assert_eq!(wide.breakpoint, Breakpoint::Wide);
-    assert_eq!(wide.left_width, 212.0);
+    assert_eq!(wide.left_width, 228.0);
     assert_eq!(wide.dock_width, 146.0);
     assert_eq!(
         wide.right_width,
@@ -168,8 +168,15 @@ fn titlebar_reserved_widths_match_contract() {
     );
 
     let regular = TitlebarLayout::for_width(640.0);
-    assert_eq!(regular.left_width, 86.0);
+    assert_eq!(regular.left_width, 98.0);
     assert_eq!(regular.true_center_width(), 842.0);
+    // 640–646px 品牌加宽后按最小 8px 间隙收敛搜索宽度（240 → 233 起）。
+    let tight = TitlebarLayout::for_width(640.0);
+    assert_eq!(tight.search_width, 233.0);
+    assert_eq!(tight.min_gap(), chrome::SEARCH_MIN_GAP_PX);
+    let full = TitlebarLayout::for_width(647.0);
+    assert_eq!(full.search_width, chrome::SEARCH_WIDTH_REGULAR_PX);
+    assert_eq!(full.min_gap(), chrome::SEARCH_MIN_GAP_PX);
 
     let compact = TitlebarLayout::for_width(400.0);
     assert_eq!(compact.left_width, 44.0);

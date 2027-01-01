@@ -14,7 +14,7 @@ use crate::components::tooltip::TooltipExt;
 use crate::keynav::{ActivationExt, KeyStop};
 use crate::measure::PrepaintMeasure;
 use crate::motion::ease_out_expo;
-use crate::theme::{state, tokens};
+use crate::theme::{rhythm, state, tokens};
 
 const ENTER_DELAY: Duration = Duration::from_millis(tokens::motion::HOVER_EXPAND_DELAY_MS);
 const LEAVE_DELAY: Duration = Duration::from_millis(tokens::motion::HOVER_COLLAPSE_DELAY_MS);
@@ -149,7 +149,6 @@ impl RenderOnce for HoverExpandDock {
             panel_below,
             &frame,
             &dock,
-            trigger_size,
         );
         let clip_w =
             trigger_size + (frame.natural.0.max(trigger_size) - trigger_size) * frame.openness;
@@ -167,7 +166,7 @@ impl RenderOnce for HoverExpandDock {
             .items_start()
             .rounded(px(tokens::radius::RADIUS_MD_PX))
             .border_1()
-            .border_color(if expanded || frame.openness > 0.001 {
+            .border_color(if !panel_below && (expanded || frame.openness > 0.001) {
                 palette.border_subtle
             } else {
                 gpui::transparent_black()
@@ -270,6 +269,9 @@ fn dock_trigger(
         .child(icon.render(16.0, palette.text_secondary))
 }
 
+/// 组装触发键与展开内容；`panel_below` 的包装层只负责布局、锚定与裁切，
+/// 不绘制背景/边框/圆角/阴影/内边距——表面样式由调用方传入的内容自行统一绘制，
+/// 避免与外层浮层叠加出双层边框与多余外圈。
 fn dock_content(
     trigger: Stateful<Div>,
     children: Vec<gpui::AnyElement>,
@@ -277,10 +279,10 @@ fn dock_content(
     panel_below: bool,
     frame: &DockFrame,
     dock: &gpui::Entity<DockState>,
-    trigger_size: f32,
 ) -> Div {
     let openness = frame.openness;
     let children = div()
+        .debug_selector(|| "dock-panel".into())
         .flex()
         .when(panel_below, |children| children.flex_col().items_end())
         .when(!panel_below, |children| {
@@ -298,9 +300,15 @@ fn dock_content(
         .relative()
         .flex()
         .flex_none()
-        .when(panel_below, |content| content.flex_col().items_end())
-        .when(!panel_below, |content| content.flex_row().items_start())
-        .gap(px(tokens::spacing::SPACE_1_PX));
+        .when(panel_below, |content| {
+            content.flex_col().items_end().gap(px(rhythm::GAP_INNER_PX))
+        })
+        .when(!panel_below, |content| {
+            content
+                .flex_row()
+                .items_start()
+                .gap(px(tokens::spacing::SPACE_1_PX))
+        });
     let content = if panel_below {
         base.child(trigger).child(children)
     } else {
@@ -312,8 +320,8 @@ fn dock_content(
                 return;
             }
             let size = (
-                bounds.size.width.as_f32().max(trigger_size),
-                bounds.size.height.as_f32().max(trigger_size),
+                bounds.size.width.as_f32().max(DOCK_TRIGGER_PX),
+                bounds.size.height.as_f32().max(DOCK_TRIGGER_PX),
             );
             let _ = measure.update(cx, |state, cx| {
                 if !state.natural_known

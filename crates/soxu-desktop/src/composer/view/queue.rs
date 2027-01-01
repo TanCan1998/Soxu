@@ -6,8 +6,8 @@
 
 use gpui::{Div, ElementId, ParentElement, SharedString, Styled, div, prelude::*, px};
 use soxu_protocol::{ActiveTurnBehavior, QueuedMessageItem};
-use soxu_ui::Icon;
 use soxu_ui::components::TooltipExt;
+use soxu_ui::{Icon, TypographyExt, rhythm};
 
 use super::controls::button_shell;
 use super::keys::activate_control;
@@ -16,7 +16,7 @@ use crate::composer::spec;
 use crate::composer::{hsla_transparent, queue, with_alpha};
 use crate::i18n::composer_text as copy;
 use crate::theme::gpui_colors::Palette;
-use crate::tokens::{radius, spacing, typography};
+use crate::tokens::{radius, spacing};
 
 impl ComposerView {
     /// 队列条整体：标题行 + 每条的摘要与图标动作行。
@@ -31,7 +31,7 @@ impl ComposerView {
         let mut bar = div()
             .flex()
             .flex_col()
-            .gap(px(spacing::SPACE_1_PX))
+            .gap(px(rhythm::GAP_INNER_PX))
             .rounded(px(radius::RADIUS_MD_PX))
             .bg(palette.surface_card_muted)
             .border_1()
@@ -50,8 +50,9 @@ impl ComposerView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(spacing::SPACE_1_PX))
-                            .text_size(px(typography::TEXT_MICRO_PX))
+                            .gap(px(rhythm::GAP_INNER_PX))
+                            .min_h(px(rhythm::COMPACT_PILL_HEIGHT_LG_PX))
+                            .text_meta_app(palette, cx)
                             .text_color(palette.text_secondary)
                             .child(
                                 Icon::ListPlus.render(spec::INLINE_ICON_PX, palette.text_secondary),
@@ -60,8 +61,7 @@ impl ComposerView {
                     )
                     .child(
                         div()
-                            .text_size(px(typography::TEXT_MICRO_PX))
-                            .text_color(palette.text_tertiary)
+                            .text_meta_app(palette, cx)
                             .child(copy::QUEUE_PROTOCOL_NOTE),
                     ),
             );
@@ -176,8 +176,8 @@ impl ComposerView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_secondary)
+                    .text_meta_app(palette, cx)
+                    .truncate()
                     .child(SharedString::from(preview)),
             )
             .child(actions)

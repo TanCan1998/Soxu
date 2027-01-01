@@ -311,12 +311,95 @@ fn settings_pairing_button_replaces_modal_and_returns_focus(cx: &mut TestAppCont
         .expect("关闭配对后还焦设置齿轮");
 }
 
+#[gpui::test]
+fn pairing_focused_placeholder_clears_caret(cx: &mut TestAppContext) {
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Windows,
+        target: gpui::PlatformTarget::Native,
+    });
+    cx.update(|app| {
+        soxu_ui::init(app);
+        app.set_reduce_motion(true);
+        app.set_global(PreviewTimeline(TimelineSnapshot::default()));
+    });
+    let handle = cx.open_window(
+        gpui::size(px(1280.), px(720.)),
+        super::super::WorkbenchShell::new,
+    );
+    let visual = gpui::VisualTestContext::from_window(*handle, cx).into_mut();
+    handle
+        .update(cx, |shell, window, cx| {
+            shell.dispatch_workbench(WorkbenchAction::OpenModal(ModalKind::Pairing), window, cx);
+        })
+        .expect("打开配对弹窗");
+    draw_modal(visual);
+    handle
+        .update(cx, |shell, window, cx| {
+            assert!(
+                shell
+                    .pairing_field
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "配对输入框初始聚焦"
+            );
+        })
+        .expect("确认焦点");
+    let field = visual
+        .debug_bounds("input-field:legacy.shell.pairing_placeholder")
+        .expect("配对输入框容器");
+    let placeholder = visual
+        .debug_bounds("input-placeholder:legacy.shell.pairing_placeholder")
+        .expect("配对占位层");
+    let offset = placeholder.left().as_f32() - field.left().as_f32();
+    let expected = soxu_ui::text_input::FOCUSED_PLACEHOLDER_INSET_PX;
+    assert!(
+        (offset - expected).abs() <= 0.51,
+        "聚焦空态占位层必须让出插入符宽度与净距 {expected}px，实际偏移 {offset}px"
+    );
+    assert!(
+        offset >= 3.5,
+        "占位首字必须离开 1.5px 插入符与 2px 净距，实际 {offset}px"
+    );
+    assert!(placeholder.right() <= field.right(), "占位层不得溢出输入框");
+}
+
 fn draw_modal(visual: &mut gpui::VisualTestContext) {
     for _ in 0..3 {
         visual.run_until_parked();
         visual.update(|window, cx| window.simulate_next_frame(cx));
     }
     visual.run_until_parked();
+}
+
+/// 设置分区可纵向滚动；行距改版后低处控件先滚动到完整可见再交互。
+fn reveal_in_settings(visual: &mut gpui::VisualTestContext, selector: &'static str) {
+    let pointer = visual
+        .debug_bounds("settings-section")
+        .expect("设置分区")
+        .center();
+    visual.simulate_mouse_move(pointer, None, gpui::Modifiers::none());
+    for _ in 0..16 {
+        let section = visual.debug_bounds("settings-section").expect("设置分区");
+        let target = visual.debug_bounds(selector).expect("目标控件");
+        if target.top() >= section.top() && target.bottom() <= section.bottom() {
+            return;
+        }
+        let delta = if target.bottom() > section.bottom() {
+            -(target.bottom() - section.bottom() + px(12.0))
+        } else {
+            target.top() - section.top() + px(12.0)
+        };
+        visual.simulate_event(gpui::ScrollEvent {
+            position: pointer,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), delta)),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        draw_modal(visual);
+    }
+    panic!("无法滚动至目标控件可见：{selector}");
 }
 
 #[gpui::test]
@@ -344,6 +427,7 @@ fn accent_editor_rejects_invalid_hex_and_applies_valid_hex(cx: &mut TestAppConte
         })
         .expect("打开外观设置");
     draw_modal(visual);
+    reveal_in_settings(visual, "settings-accent-hex");
     let field = visual
         .debug_bounds("settings-accent-hex")
         .expect("Hex 输入框");
@@ -430,7 +514,6 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
             .expect("打开字体分区");
         draw_modal(visual);
         let ui = visual.debug_bounds(UI_TRIGGER).expect("界面字体触发器");
-        let code = visual.debug_bounds(CODE_TRIGGER).expect("代码字体触发器");
         let elsewhere = point(ui.left() - px(8.), ui.center().y);
         visual.simulate_mouse_move(ui.center(), None, mods);
         visual.simulate_mouse_down(ui.center(), MouseButton::Right, mods);
@@ -480,6 +563,9 @@ fn font_dropdowns_are_operable_in_all_locales_at_800x480(cx: &mut TestAppContext
             WorkerRequest::Rpc(Box::new(RpcCommand::UpdatePreferences(baseline.clone())))
         );
 
+        reveal_in_settings(visual, CODE_TRIGGER);
+        let ui = visual.debug_bounds(UI_TRIGGER).expect("界面字体触发器");
+        let code = visual.debug_bounds(CODE_TRIGGER).expect("代码字体触发器");
         visual.simulate_click(ui.center(), mods);
         draw_modal(visual);
         visual.simulate_click(code.center(), mods);

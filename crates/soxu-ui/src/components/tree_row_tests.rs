@@ -1,6 +1,7 @@
 //! TreeRow 树行回归测试（从 `tree_row.rs` 拆分，保持生产文件 ≤ 500 行）。
 
 use super::*;
+use crate::theme::Palette;
 use gpui::px;
 
 #[test]
@@ -8,15 +9,15 @@ fn row_heights_follow_single_and_two_line_contract() {
     let single = TreeRow::new("tree-single", "Soxu");
     assert_eq!(single.row_height(), 36.0);
     let subtitle = TreeRow::new("tree-subtitle", "Soxu").subtitle("~/soxu");
-    assert_eq!(subtitle.row_height(), 42.0);
+    assert_eq!(subtitle.row_height(), 52.0);
     let intent = TreeRow::new("tree-intent", "feat").intent("running");
-    assert_eq!(intent.row_height(), 42.0);
+    assert_eq!(intent.row_height(), 52.0);
     let compact = TreeRow::new("tree-compact", "Soxu").density(TreeRowDensity::Compact);
     assert_eq!(compact.row_height(), 32.0);
     let compact_two = TreeRow::new("tree-compact-two", "feat")
         .density(TreeRowDensity::Compact)
         .intent("running");
-    assert_eq!(compact_two.row_height(), 38.0);
+    assert_eq!(compact_two.row_height(), 44.0);
 }
 
 #[gpui::test]
@@ -28,12 +29,13 @@ fn subtitle_and_intent_slots_raise_rendered_height(cx: &mut gpui::TestAppContext
                 .flex()
                 .flex_col()
                 .w(px(260.0))
-                .child(TreeRow::new("probe-single", "Soxu"))
+                .child(TreeRow::new("probe-single", "Soxu").trailing_meta("2m"))
                 .child(
                     TreeRow::new("probe-double", "Soxu")
                         .depth(1)
                         .subtitle("~/soxu")
-                        .intent("running"),
+                        .intent("running")
+                        .trailing_meta("刚刚"),
                 )
         }
     }
@@ -41,8 +43,15 @@ fn subtitle_and_intent_slots_raise_rendered_height(cx: &mut gpui::TestAppContext
     visual.run_until_parked();
     let single = visual.debug_bounds("tree-row:probe-single").expect("单行");
     let double = visual.debug_bounds("tree-row:probe-double").expect("双行");
+    let meta = visual
+        .debug_bounds("tree-row-meta:probe-double")
+        .expect("右侧元信息必须渲染");
     assert_eq!(single.size.height, px(36.0));
-    assert_eq!(double.size.height, px(42.0));
+    assert_eq!(double.size.height, px(52.0));
+    assert!(
+        meta.right() <= double.right() && meta.left() >= double.left(),
+        "右侧元信息必须落在行容器内：meta={meta:?} double={double:?}"
+    );
 }
 
 #[gpui::test]
@@ -125,4 +134,30 @@ fn shift_f10_and_secondary_click_request_context_menu(cx: &mut gpui::TestAppCont
     );
     visual.run_until_parked();
     assert_eq!(requests.get(), 2, "鼠标右击必须触发上下文菜单回调");
+}
+
+#[test]
+fn disabled_muted_row_uses_text_muted_instead_of_low_contrast_disabled_fg() {
+    for palette in [Palette::light(), Palette::dark()] {
+        assert_eq!(
+            row_foreground(&palette, true, true, false),
+            palette.text_muted(),
+            "禁用提示行（侧栏未连接说明）必须用三级灰度 text_muted"
+        );
+        assert_eq!(
+            row_foreground(&palette, true, false, false),
+            palette.action_disabled_fg,
+            "普通禁用控件保持原禁用色"
+        );
+        assert_eq!(
+            row_foreground(&palette, false, true, false),
+            palette.text_secondary,
+            "muted 只影响禁用提示行，不改变常规行"
+        );
+        assert_eq!(
+            row_foreground(&palette, false, true, true),
+            palette.text_primary,
+            "选中态保持主前景色"
+        );
+    }
 }

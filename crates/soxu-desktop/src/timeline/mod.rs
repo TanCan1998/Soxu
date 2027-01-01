@@ -53,7 +53,7 @@ use crate::theme::tokens::sizing;
 /// 主对话阅读列最大宽度（px）：`layout.transcriptMaxWidth` = 760。
 pub const READING_MEASURE_PX: f32 = crate::tokens::layout::TRANSCRIPT_MAX_WIDTH_PX;
 
-/// 中栏上下必须让出的壳层高度（Titlebar 48 + Statusbar 30）。
+/// 中栏上下必须让出的壳层高度（Titlebar 42 + Statusbar 30）。
 pub const CHROME_HEIGHT_PX: f32 = sizing::TITLEBAR_HEIGHT_PX + sizing::STATUSBAR_HEIGHT_PX;
 
 #[cfg(test)]
@@ -64,7 +64,7 @@ mod tests {
     #[test]
     fn geometry_constants_match_tokens() {
         assert_eq!(READING_MEASURE_PX, 760.0);
-        assert_eq!(CHROME_HEIGHT_PX, 78.0);
+        assert_eq!(CHROME_HEIGHT_PX, 72.0);
         assert_eq!(sizing::TURN_NAV_RAIL_WIDTH_PX, rail::RAIL_WIDTH_PX);
         assert_eq!(
             sizing::ACTIVITY_DIFF_MAX_HEIGHT_PX,

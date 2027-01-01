@@ -5,7 +5,7 @@ use gpui::{IntoElement, MouseButton, Window, div, point, px};
 use soxu_ui::assets::Icon;
 use soxu_ui::measure::PrepaintMeasure;
 use soxu_ui::popup;
-use soxu_ui::scrollbar;
+use soxu_ui::{TypographyExt, scrollbar};
 
 use crate::layout::WorkbenchGeometry;
 use crate::theme::gpui_colors::Palette;
@@ -73,7 +73,7 @@ impl TimelineView {
                 .bg(timeline_surface(&palette))
                 .child(
                     div()
-                        .text_size(px(17.0))
+                        .text_title_app(&palette, cx)
                         .text_color(palette.text_secondary)
                         .child(text::CANVAS_EMPTY),
                 );

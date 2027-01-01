@@ -2,6 +2,36 @@
 
 use super::*;
 use crate::theme::gpui_colors::Palette;
+use crate::ui::tabs::TAB_FIXED_ACTIONS_WIDTH_PX;
+
+#[test]
+fn session_tab_layout_reserves_fixed_actions_and_gaps() {
+    let mut tabs = SessionTabs::new();
+    for index in 0..5 {
+        tabs.open(SessionTab::new(
+            index.to_string(),
+            "Session",
+            "codex",
+            TabStatus::Idle,
+        ));
+    }
+    let fixed =
+        2.0 * TAB_STRIP_PADDING_PX + TAB_ACTION_GROUP_PADDING_PX + TAB_FIXED_ACTIONS_WIDTH_PX;
+    let gaps = 4.0 * rhythm::GAP_TIGHT_PX;
+    let available = 5.0 * crate::ui::tabs::TAB_MIN_WIDTH_PX + fixed + gaps;
+    assert_eq!(TAB_STRIP_HEIGHT_PX, 42.0);
+    assert!(!strip_geometry(&tabs, available).scrollable);
+    assert!(strip_geometry(&tabs, available - 1.0).scrollable);
+    assert_eq!(TAB_ACTION_SIZE_PX, 20.0);
+    assert_eq!(
+        FIXED_ACTION_SIZE_PX, 28.0,
+        "收件箱/历史固定键为 28×28 独立热区"
+    );
+    assert_eq!(
+        TAB_FIXED_ACTIONS_WIDTH_PX, 100.0,
+        "右侧固定操作组 = +（32）+ 收件箱（28）+ 历史（28）+ 两处 6px 间隙"
+    );
+}
 
 #[test]
 fn solid_and_mica_alt_tab_strip_branches_follow_material_contract() {

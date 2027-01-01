@@ -3,7 +3,9 @@
 use crate::i18n::LocalizedStr;
 use crate::i18n::wave_e2_text as e2;
 use gpui::prelude::*;
-use gpui::{Div, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    App, Div, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
+};
 use soxu_protocol::{EnvironmentMode, NativeCliDiagnostics, ProbeStatus};
 
 use super::data::{
@@ -14,8 +16,8 @@ use super::{Hooks, empty_line, note_line};
 use crate::shell::diagnostics_controls::rescan_button;
 use crate::theme::gpui_colors::Palette;
 use crate::tokens::{radius, sizing, spacing, typography};
-use soxu_ui::BrandIcon;
-use soxu_ui::components::{Badge, BadgeTone, Button, ButtonSize, ButtonVariant};
+use soxu_ui::components::{Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant};
+use soxu_ui::{BrandIcon, TypographyExt, rhythm};
 
 /// 非公网 IPv4 折叠，保留地址后的标点。
 pub(super) fn mask_private_ipv4(text: &str) -> String {
@@ -90,16 +92,42 @@ pub(super) fn render(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .gap(px(spacing::SPACE_2_PX))
-        .min_h_0();
-    column = column.child(note_line(e2::DIAGNOSTICS_PRIVACY, palette));
-    column = column.child(render_diagnostics(data, context, palette, hooks));
-    column = column.child(render_history(data, context, palette, hooks));
-    column
+    div().min_h_0().child(InspectorScroll {
+        body: div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(rhythm::GAP_GROUP_PX))
+            .pb(px(rhythm::GAP_GROUP_PX))
+            .child(
+                div()
+                    .text_meta_app(palette, cx)
+                    .child(e2::DIAGNOSTICS_PRIVACY),
+            )
+            .child(render_diagnostics(data, context, palette, hooks, cx))
+            .child(render_history(data, context, palette, hooks, cx)),
+    })
+}
+
+/// 主体限高滚动，给外层标题、模态内边距和视口边缘留出空间。
+#[derive(gpui::IntoElement)]
+struct InspectorScroll {
+    body: Div,
+}
+
+impl RenderOnce for InspectorScroll {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let reserved = rhythm::BAR_HEIGHT_PX + rhythm::MODAL_PAD_PX * 2.0 + rhythm::GAP_GROUP_PX;
+        div()
+            .id("inspector-scroll")
+            .min_h_0()
+            .min_w_0()
+            .max_h((window.viewport_size().height - px(reserved)).max(px(0.0)))
+            .overflow_y_scroll()
+            .child(self.body)
+    }
 }
 
 fn render_diagnostics(
@@ -107,12 +135,13 @@ fn render_diagnostics(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let mut block = div()
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_2_PX))
-        .p(px(spacing::SPACE_3_PX))
+        .gap(px(rhythm::GAP_SECTION_PX))
+        .p(px(rhythm::CARD_PAD_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .bg(palette.surface_card_muted)
         .border_1()
@@ -130,8 +159,7 @@ fn render_diagnostics(
             .justify_between()
             .child(
                 div()
-                    .text_size(px(typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_secondary)
+                    .text_body_strong_app(palette, cx)
                     .child(e2::DIAGNOSTICS_TITLE),
             )
             .child(
@@ -194,59 +222,65 @@ fn render_diagnostics(
                     BadgeTone::Neutral,
                 ),
             ];
-            let mut grid = div()
-                .flex()
-                .flex_col()
-                .gap(px(spacing::SPACE_1_PX))
-                .child(note_line(e2::DIAGNOSTICS_METRICS, palette));
-            for pair in metrics.chunks(2) {
-                grid = grid.child(
+            let grid = div()
+                .grid()
+                .grid_cols(2)
+                .gap(px(rhythm::GAP_CARD_PX))
+                .min_w_0()
+                .children(metrics.into_iter().map(|(label, value, tone)| {
                     div()
                         .flex()
-                        .flex_row()
-                        .gap(px(spacing::SPACE_2_PX))
-                        .children(pair.iter().map(|(label, value, tone)| {
-                            div()
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .flex_col()
-                                .gap(px(spacing::SPACE_HALF_PX))
-                                .p(px(spacing::SPACE_2_PX))
-                                .rounded(px(radius::RADIUS_XS_PX))
-                                .bg(palette.surface_raised)
-                                .child(
-                                    div()
-                                        .text_size(px(typography::TEXT_MICRO_PX))
-                                        .text_color(palette.text_tertiary)
-                                        .child(label.clone()),
-                                )
-                                .child(Badge::new(value.clone(), *tone))
-                        })),
-                );
-            }
-            block = block.child(grid);
+                        .flex_col()
+                        .items_start()
+                        .min_w_0()
+                        .gap(px(rhythm::GAP_INNER_PX))
+                        .p(px(rhythm::INPUT_PAD_X_PX))
+                        .rounded(px(radius::RADIUS_SM_PX))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.surface_card)
+                        .child(div().text_meta_app(palette, cx).child(label))
+                        .child(Badge::new(value, tone).size(BadgeSize::Regular))
+                }));
+            block = block.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(rhythm::GAP_CARD_PX))
+                    .child(
+                        div()
+                            .text_meta_app(palette, cx)
+                            .child(e2::DIAGNOSTICS_METRICS),
+                    )
+                    .child(grid),
+            );
             let (mcp_label, mcp_tone) = probe_label(diagnostics.mcp.services_status);
             block = block.child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .gap(px(spacing::SPACE_1_PX))
-                    .child(Badge::new(e2::inspector_mcp_entries(mcp_label), mcp_tone))
+                    .gap(px(rhythm::GAP_INNER_PX))
+                    .child(
+                        Badge::new(e2::inspector_mcp_entries(mcp_label), mcp_tone)
+                            .size(BadgeSize::Regular),
+                    )
                     .child({
                         let (label, tone) = probe_label(diagnostics.skills.entries_status);
                         Badge::new(e2::inspector_skill_entries(label), tone)
+                            .size(BadgeSize::Regular)
                     }),
             );
             block = block.child(render_cli_health(
                 &diagnostics.native_clis,
                 context.redact_home,
                 palette,
+                cx,
             ));
             block = block.child(super::inspector_env::render_env_presence(
                 &diagnostics.environment,
                 palette,
+                cx,
             ));
             block
         }
@@ -266,67 +300,108 @@ pub(crate) fn brand_icon(agent_id: &str) -> BrandIcon {
         _ => BrandIcon::Soxu,
     }
 }
-fn render_cli_health(clis: &[NativeCliDiagnostics], redact_home: bool, palette: &Palette) -> Div {
+fn render_cli_health(
+    clis: &[NativeCliDiagnostics],
+    redact_home: bool,
+    palette: &Palette,
+    cx: &App,
+) -> Div {
     if clis.is_empty() {
         return note_line(e2::DIAGNOSTICS_CLI_EMPTY, palette);
     }
-    let mut grid = div()
+    let grid = div()
+        .grid()
+        .grid_cols(2)
+        .gap_x(px(rhythm::CARD_PAD_PX))
+        .gap_y(px(rhythm::GAP_CARD_PX))
+        .min_w_0()
+        .children(clis.iter().map(|cli| {
+            let (status, tone) = probe_label(cli.executable_status);
+            let version = cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN.text());
+            let agent_id = cli.agent_id.clone();
+            let badges_id = agent_id.clone();
+            div()
+                .debug_selector(move || format!("inspector-cli-cell:{agent_id}"))
+                .flex()
+                .flex_col()
+                .gap(px(rhythm::GAP_INNER_PX))
+                .min_w_0()
+                .overflow_hidden()
+                .p(px(rhythm::GAP_CARD_PX))
+                .rounded(px(radius::RADIUS_SM_PX))
+                .bg(palette.surface_card)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(rhythm::GAP_INNER_PX))
+                        .child(div().flex_shrink_0().child(
+                            brand_icon(&cli.agent_id).render_in(sizing::ICON_MD_PX, palette),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_body_strong_app(palette, cx)
+                                .when(!cli.installed, |name| {
+                                    name.text_color(palette.text_secondary)
+                                })
+                                .child(redact_export_text(&cli.display_name, redact_home)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(gpui::relative(0.45))
+                                .truncate()
+                                .text_meta_app(palette, cx)
+                                .child(redact_export_text(version, redact_home)),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("inspector-cli-badges:{badges_id}"))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .min_w_0()
+                        .gap(px(spacing::SPACE_1_5_PX))
+                        .child(Badge::new(status, tone).size(BadgeSize::Micro))
+                        .when(cli.supports_thinking, |cell| {
+                            cell.child(
+                                Badge::new(e2::THINKING_SUPPORT, BadgeTone::Neutral)
+                                    .size(BadgeSize::Micro),
+                            )
+                        })
+                        .when(cli.supports_live_steer, |cell| {
+                            cell.child(
+                                Badge::new(e2::STEER_SUPPORT, BadgeTone::Neutral)
+                                    .size(BadgeSize::Micro),
+                            )
+                        })
+                        .when(cli.supports_history_listing, |cell| {
+                            cell.child(
+                                Badge::new(e2::HISTORY_SUPPORT, BadgeTone::Neutral)
+                                    .size(BadgeSize::Micro),
+                            )
+                        }),
+                )
+        }));
+    div()
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_1_PX))
-        .child(note_line(e2::CLI_HEALTH_MATRIX, palette));
-    for pair in clis.chunks(2) {
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .gap(px(spacing::SPACE_2_PX))
-            .children(pair.iter().map(|cli| {
-                let (status, tone) = probe_label(cli.executable_status);
-                let version = cli.version.as_deref().unwrap_or(e2::VERSION_UNKNOWN.text());
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(spacing::SPACE_2_PX))
-                    .text_size(px(typography::TEXT_MICRO_PX))
-                    .child(brand_icon(&cli.agent_id).render_in(sizing::ICON_MD_PX, palette))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(if cli.installed {
-                                palette.text_primary
-                            } else {
-                                palette.text_tertiary
-                            })
-                            .child(redact_export_text(&cli.display_name, redact_home)),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(palette.text_tertiary)
-                            .child(redact_export_text(version, redact_home)),
-                    )
-                    .child(Badge::new(status, tone))
-                    .when(cli.supports_thinking, |cell| {
-                        cell.child(Badge::new(e2::THINKING_SUPPORT, BadgeTone::Neutral))
-                    })
-                    .when(cli.supports_live_steer, |cell| {
-                        cell.child(Badge::new(e2::STEER_SUPPORT, BadgeTone::Neutral))
-                    })
-                    .when(cli.supports_history_listing, |cell| {
-                        cell.child(Badge::new(e2::HISTORY_SUPPORT, BadgeTone::Neutral))
-                    })
-            }));
-        if pair.len() == 1 {
-            row = row.child(div().flex_1());
-        }
-        grid = grid.child(row);
-    }
-    grid
+        .min_w_0()
+        .gap(px(rhythm::GAP_CARD_PX))
+        .child(
+            div()
+                .text_body_strong_app(palette, cx)
+                .child(e2::CLI_HEALTH_MATRIX),
+        )
+        .child(grid)
 }
 
 fn render_history(
@@ -334,12 +409,13 @@ fn render_history(
     context: &OverlayContext,
     palette: &Palette,
     hooks: &Hooks,
+    cx: &App,
 ) -> Div {
     let mut block = div()
         .flex()
         .flex_col()
-        .gap(px(spacing::SPACE_2_PX))
-        .p(px(spacing::SPACE_3_PX))
+        .gap(px(rhythm::GAP_CARD_PX))
+        .p(px(rhythm::CARD_PAD_PX))
         .rounded(px(radius::RADIUS_SM_PX))
         .bg(palette.surface_card_muted)
         .border_1()
@@ -353,8 +429,7 @@ fn render_history(
             .justify_between()
             .child(
                 div()
-                    .text_size(px(typography::TEXT_CAPTION_PX))
-                    .text_color(palette.text_secondary)
+                    .text_body_strong_app(palette, cx)
                     .child(e2::HISTORY_TITLE),
             )
             .child(
@@ -366,6 +441,8 @@ fn render_history(
                         Button::new("inspector-history-all", e2::HISTORY_FETCH)
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Md)
+                            .pill()
+                            .bordered(palette.border_subtle)
                             .disabled(!context.native_history)
                             .on_click(load_all),
                     )
@@ -413,8 +490,8 @@ fn render_history(
                 .id("inspector-history")
                 .flex()
                 .flex_col()
-                .max_h(px(crate::tokens::sizing::SIDEBAR_ROW_HEIGHT_PX * 6.0))
-                .overflow_y_scroll();
+                .min_h_0()
+                .min_w_0();
             let mut groups: std::collections::BTreeMap<
                 &str,
                 Vec<&soxu_protocol::NativeHistoryEntry>,
@@ -472,26 +549,98 @@ fn render_history(
                     list = list.child(
                         div()
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(spacing::SPACE_2_PX))
-                            .py(px(spacing::SPACE_HALF_PX))
-                            .text_size(px(typography::TEXT_MICRO_PX))
-                            .child(
-                                brand_icon(&entry.agent_id).render_in(sizing::ICON_MD_PX, palette),
-                            )
+                            .flex_col()
+                            .gap(px(rhythm::GAP_TIGHT_PX))
+                            .min_w_0()
+                            .border_t_1()
+                            .border_color(palette.border_hairline)
                             .child(
                                 div()
-                                    .flex_1()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_color(palette.text_primary)
-                                    .child(normalize_title(&entry.title, context.redact_home)),
+                                    .min_h(px(42.0))
+                                    .gap(px(rhythm::GAP_INNER_PX))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(rhythm::GAP_TIGHT_PX))
+                                            .child(
+                                                div().flex_shrink_0().child(
+                                                    brand_icon(&entry.agent_id)
+                                                        .render_in(sizing::ICON_MD_PX, palette),
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_body_strong_app(palette, cx)
+                                                    .child(normalize_title(
+                                                        &entry.title,
+                                                        context.redact_home,
+                                                    )),
+                                            )
+                                            .child(
+                                                Badge::new(
+                                                    entry.agent_id.clone(),
+                                                    BadgeTone::Neutral,
+                                                )
+                                                .size(BadgeSize::Micro),
+                                            )
+                                            .when(entry.read_only, |row| {
+                                                row.child(
+                                                    Badge::new(
+                                                        e2::HISTORY_READ_ONLY,
+                                                        BadgeTone::Neutral,
+                                                    )
+                                                    .size(BadgeSize::Micro),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(px(rhythm::GAP_INNER_PX))
+                                            .child(
+                                                Button::new(
+                                                    SharedString::from(format!(
+                                                        "history-resume:{}",
+                                                        entry.entry_id
+                                                    )),
+                                                    e2::HISTORY_RESUME,
+                                                )
+                                                .variant(ButtonVariant::Secondary)
+                                                .size(ButtonSize::Compact)
+                                                .pill()
+                                                .bordered(palette.border_subtle)
+                                                .disabled(disabled)
+                                                .on_click(resume),
+                                            )
+                                            .child(
+                                                Button::new(
+                                                    SharedString::from(format!(
+                                                        "history-fork:{}",
+                                                        entry.entry_id
+                                                    )),
+                                                    e2::HISTORY_FORK,
+                                                )
+                                                .variant(ButtonVariant::Secondary)
+                                                .size(ButtonSize::Compact)
+                                                .pill()
+                                                .bordered(palette.border_subtle)
+                                                .disabled(disabled)
+                                                .on_click(fork),
+                                            ),
+                                    ),
                             )
-                            .child(Badge::new(entry.agent_id.clone(), BadgeTone::Neutral))
-                            .when(entry.read_only, |row| {
-                                row.child(Badge::new(e2::HISTORY_READ_ONLY, BadgeTone::Neutral))
-                            })
                             .when(
                                 blocker == Some(HistoryActionBlocker::InvalidHandle),
                                 |row| {
@@ -500,29 +649,6 @@ fn render_history(
                                         palette,
                                     ))
                                 },
-                            )
-                            .child(
-                                Button::new(
-                                    SharedString::from(format!(
-                                        "history-resume:{}",
-                                        entry.entry_id
-                                    )),
-                                    e2::HISTORY_RESUME,
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Md)
-                                .disabled(disabled)
-                                .on_click(resume),
-                            )
-                            .child(
-                                Button::new(
-                                    SharedString::from(format!("history-fork:{}", entry.entry_id)),
-                                    e2::HISTORY_FORK,
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Md)
-                                .disabled(disabled)
-                                .on_click(fork),
                             ),
                     );
                 }
@@ -535,6 +661,49 @@ fn render_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn health_matrix_wraps_badges_inside_equal_columns(cx: &mut gpui::TestAppContext) {
+        struct Matrix;
+        impl gpui::Render for Matrix {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let clis = ["claude", "opencode"].map(|agent_id| NativeCliDiagnostics {
+                    agent_id: agent_id.into(),
+                    display_name: agent_id.into(),
+                    version: Some("1.2.3-long-version".into()),
+                    installed: true,
+                    executable_status: ProbeStatus::Available,
+                    supports_thinking: true,
+                    supports_live_steer: true,
+                    supports_history_listing: true,
+                    ..Default::default()
+                });
+                div()
+                    .w(px(420.0))
+                    .child(render_cli_health(&clis, true, &Palette::dark(), cx))
+            }
+        }
+        cx.update(soxu_ui::init);
+        let (_, visual) = cx.add_window_view(|_, _| Matrix);
+        visual.run_until_parked();
+        let left = visual
+            .debug_bounds("inspector-cli-cell:claude")
+            .expect("左列代理卡");
+        let right = visual
+            .debug_bounds("inspector-cli-cell:opencode")
+            .expect("右列代理卡");
+        let badges = visual
+            .debug_bounds("inspector-cli-badges:claude")
+            .expect("左列能力徽标区");
+        assert_eq!(left.origin.y, right.origin.y);
+        assert_eq!(left.size.width, right.size.width);
+        assert!(left.origin.x + left.size.width + px(rhythm::CARD_PAD_PX) <= right.origin.x);
+        assert!(badges.origin.x + badges.size.width <= left.origin.x + left.size.width);
+        assert!(
+            badges.size.height > px(rhythm::MATRIX_BADGE_HEIGHT_PX),
+            "徽标必须换行而不是挤到右列"
+        );
+    }
 
     #[test]
     fn private_addresses_are_folded_but_public_kept() {
